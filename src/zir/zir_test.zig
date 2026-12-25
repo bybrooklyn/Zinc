@@ -654,7 +654,7 @@ test "zir verify: an experts header that disagrees with the manifest is refused"
             var h = good;
             h.version = 4;
             break :blk h;
-        }, // per-expert: not packaged
+        }, // per-expert: the manifest names no such formats
         blk: {
             var h = good;
             h.rot = 1;
@@ -700,4 +700,68 @@ test "zir: rotated and per-layer experts files carry their seed and plan, in req
     // a reader that lacks the capability refuses the package before reading the shape
     const bad = try std.mem.replaceOwned(u8, a, pkg.raw, "\"experts.rot1\"", "\"experts.rot9\"");
     try testing.expectError(error.UnknownCapability, mf.parse(testing.allocator, bad));
+}
+
+/// The fixture's experts file as `l` says: the right header and table, its payload noise.
+pub fn putExperts(f: *Fixture, l: bpx.Layout) !void {
+    const io = testing.io;
+    const a = f.arena.allocator();
+    const old = try std.Io.Dir.cwd().readFileAlloc(io, f.opts.experts, a, .unlimited);
+    const h = bpx.Header.make(std.mem.bytesToValue(bpx.Header, old[0..@sizeOf(bpx.Header)]).fingerprint, l, null);
+    const ex = try a.alloc(u8, l.fileBytes());
+    fill(ex, 3);
+    @memcpy(ex[0..@sizeOf(bpx.Header)], std.mem.asBytes(&h));
+    if (l.plan.perExpert()) bpx.Header.writeKindTable(l, ex[@sizeOf(bpx.Header)..][0 .. L * E * 2]);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = f.opts.experts, .data = ex });
+}
+
+/// Tests: 3 and 4 bits by turns, or (mixed = false) 3 bits everywhere.
+pub fn trellis(mixed: bool, ks: *[L * E]bpx.Kind) bpx.Layout {
+    var l: bpx.Layout = .{ .layers = L, .experts = E, .hidden = 128, .inter = 128 };
+    for (ks, 0..) |*k, i| k.* = if (i % 3 == 1) .tcq4 else .tcq3r;
+    for (0..L) |li| {
+        l.plan.gu[li] = if (mixed) ks[li * E] else .tcq3r;
+        l.plan.dn[li] = l.plan.gu[li];
+    }
+    if (mixed) l.plan.gu_e = ks;
+    if (mixed) l.plan.dn_e = ks;
+    return l;
+}
+
+test "zir: experts at 3 bits, and at 3 and 4 bits in one layer, are built and verified; an older zn is told it is too old" {
+    const io = testing.io;
+    var ks: [L * E]bpx.Kind = undefined;
+    for ([_]bool{ false, true }) |mixed| {
+        var f = try fixture();
+        defer f.deinit();
+        const a = f.arena.allocator();
+        try putExperts(&f, trellis(mixed, &ks));
+        _ = try zb.build(io, testing.allocator, &f.opts, null);
+        _ = try zv.verify(io, testing.allocator, f.opts.out_dir, null);
+        var pkg = try zv.open(io, testing.allocator, f.opts.out_dir);
+        defer pkg.deinit();
+        const m = pkg.manifest();
+        try testing.expectEqualStrings("a newer zn, this one is too old", m.requires[0]);
+        try testing.expect(needsCap(m, "experts.tcq3r") and needsCap(m, "experts.tcq4") == mixed and needsCap(m, "experts.each1") == mixed);
+        const q = find(m, "experts").?.q4zb.?;
+        if (mixed) try testing.expectEqualStrings("4334", q.each.?[1]) else try testing.expectEqualStrings("tcq3r/tcq3r", q.plan.?[1]);
+        // the manifest's word against the file's own table
+        if (!mixed) continue;
+        const bad = try std.mem.replaceOwned(u8, a, pkg.raw, "\"4334\"", "\"3434\"");
+        try testing.expect(!std.mem.eql(u8, bad, pkg.raw));
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = f.path("pkg/manifest.json"), .data = bad });
+        try testing.expectError(error.BadExperts, zv.verify(io, testing.allocator, f.opts.out_dir, null));
+        for ([_][]const u8{ "\"433\"", "\"4335\"" }) |s| // too few experts, a format it does not have
+            try testing.expectError(error.BadEntry, mf.parse(testing.allocator, try std.mem.replaceOwned(u8, a, pkg.raw, "\"4334\"", s)));
+        try testing.expectError(error.BadEntry, mf.parse(testing.allocator, try std.mem.replaceOwned(u8, a, pkg.raw, "\"experts.each1\",", "")));
+    }
+    // formats the card cannot run side by side are not packaged
+    var f = try fixture();
+    defer f.deinit();
+    var l = trellis(true, &ks);
+    ks[2] = .q4;
+    l.plan.gu_e = &ks;
+    try putExperts(&f, l);
+    try testing.expectError(error.BadExperts, zb.build(io, testing.allocator, &f.opts, null));
+    try testing.expect(std.mem.indexOf(u8, diag.last, "only tcq3r and tcq4 experts") != null);
 }

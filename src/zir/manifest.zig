@@ -23,11 +23,16 @@ pub const max_dims = 8;
 /// Capabilities a reader must have; any it does not know rejects the package.
 /// experts.rot1: Hadamard-rotated inputs (rot_seed); experts.plan1: per-layer formats (plan);
 /// ple.hot1: PLE row tables with BF16 hot rows beside them (rowq.markHot);
-/// experts.q6, experts.q8s: a layer in the 6- or 8-bit split format (zir build adds them from the plan).
+/// experts.q6, experts.q8s: a layer in the 6- or 8-bit split format (zir build adds them from the plan);
+/// experts.tcq4, experts.tcq3r: experts in a trellis along a row; experts.each1: formats by expert (each).
 pub const known_caps = [_][]const u8{
-    "arch.qwen4_moe", "codec.raw",    "codec.q8r64",   "codec.q8g128", "codec.q4g32", "codec.q8g32",
-    "experts.q4zb1",  "experts.rot1", "experts.plan1", "ple.hot1",     "experts.q6",  "experts.q8s",
+    "arch.qwen4_moe", "codec.raw",     "codec.q8r64",   "codec.q8g128", "codec.q4g32", "codec.q8g32",
+    "experts.q4zb1",  "experts.rot1",  "experts.plan1", "ple.hot1",     "experts.q6",  "experts.q8s",
+    "experts.tcq4",   "experts.tcq3r", "experts.each1", too_old,
 };
+/// First in `requires` of a package with trellis experts. zn 1.1 says "needs capability '...'" and stops at the first it
+/// does not know, so the name itself says what to do.
+pub const too_old = "a newer zn, this one is too old";
 
 pub const Kind = enum { file, tensor, q4zb };
 pub const Codec = enum {
@@ -66,6 +71,9 @@ pub const Q4zb = struct {
     rot_seed: ?[]const u8 = null,
     /// Each layer's "gate_up/down" formats, e.g. "bp3/q4" (a version 2 header).
     plan: ?[]const []const u8 = null,
+    /// Formats that differ inside a layer (a version 4 header): a string a layer, a character an expert, both of its
+    /// halves alike: '3' tcq3r, '4' tcq4.
+    each: ?[]const []const u8 = null,
 };
 
 pub const Entry = struct {
@@ -211,12 +219,48 @@ pub fn q4zbLayout(q: Q4zb) ?bpx.Layout {
     return l;
 }
 
+/// q4zbLayout with each expert's formats, which lie in `a`.
+pub fn layoutOf(a: std.mem.Allocator, q: Q4zb) error{OutOfMemory}!?bpx.Layout {
+    @setRuntimeSafety(true);
+    var l = q4zbLayout(q) orelse return null;
+    const each = q.each orelse return l;
+    if (q.plan != null or each.len != q.layers or q.experts == 0) return null;
+    for (each) |s| if (s.len != q.experts or std.mem.indexOfNone(u8, s, "34") != null) return null;
+    const k = try a.alloc(bpx.Kind, each.len * each[0].len);
+    for (each, 0..) |s, li| {
+        for (s, k[li * s.len ..][0..s.len]) |c, *v| v.* = if (c == '3') .tcq3r else .tcq4;
+        l.plan.gu[li] = k[li * s.len];
+        l.plan.dn[li] = k[li * s.len];
+    }
+    l.plan.gu_e = k;
+    l.plan.dn_e = k;
+    return l;
+}
+
+/// A layout's formats as `each`, or null: not only tcq3r and tcq4, or an expert's halves differ.
+pub fn eachOf(a: std.mem.Allocator, l: bpx.Layout) error{OutOfMemory}!?[]const []const u8 {
+    const out = try a.alloc([]const u8, l.layers);
+    for (out, 0..) |*s, li| {
+        const b = try a.alloc(u8, l.experts);
+        for (b, 0..) |*c, e| {
+            if (l.guKind(li, e) != l.dnKind(li, e)) return null;
+            c.* = switch (l.guKind(li, e)) {
+                .tcq3r => '3',
+                .tcq4 => '4',
+                else => return null,
+            };
+        }
+        s.* = b;
+    }
+    return out;
+}
+
 /// The capability a format needs beyond experts.plan1, if any. A new expert format (the
 /// trellis tcqs7) gets its name here, so a reader without its kernels refuses the package.
 pub fn kindCap(k: bpx.Kind) ?[]const u8 {
     return switch (k) {
         .bp2, .bp3, .q4, .q8 => null,
-        // not in known_caps yet: zir build takes v1/v2 Q4ZB files only, so no package has it
+        // not in known_caps: zir build refuses it, so no package has it
         .tcq3 => "experts.tcq3",
         .tcq4 => "experts.tcq4",
         .tcq3r => "experts.tcq3r",
@@ -274,7 +318,7 @@ pub fn validate(gpa: std.mem.Allocator, m: *const Manifest) Error!void {
         n_entries += c.entries.len;
         if (n_entries > max_entries) return fail(Error.BadEntry, "more than {d} entries", .{max_entries});
         for (c.entries) |*e| {
-            try checkEntry(m, e);
+            try checkEntry(gpa, m, e);
             const gop = try names.getOrPut(gpa, e.name);
             if (gop.found_existing) return fail(Error.DuplicateName, "'{s}' twice", .{e.name});
             for (e.parts) |p| try spans.append(gpa, .{ .shard = p.shard, .lo = p.offset, .hi = p.offset + p.bytes });
@@ -298,7 +342,7 @@ pub fn validate(gpa: std.mem.Allocator, m: *const Manifest) Error!void {
     if (used != m.shards.len) return fail(Error.UnusedShard, "{d} of {d} shards are referenced", .{ used, m.shards.len });
 }
 
-fn checkEntry(m: *const Manifest, e: *const Entry) Error!void {
+fn checkEntry(gpa: std.mem.Allocator, m: *const Manifest, e: *const Entry) Error!void {
     @setRuntimeSafety(true);
     if (!goodName(e.name)) return fail(Error.BadEntry, "bad entry name", .{});
     if (e.parts.len == 0 or e.parts.len > max_parts) return fail(Error.BadEntry, "'{s}': {d} parts", .{ e.name, e.parts.len });
@@ -334,13 +378,16 @@ fn checkEntry(m: *const Manifest, e: *const Entry) Error!void {
             if (e.dtype != null or e.shape != null or e.codec != null) return fail(Error.BadEntry, "'{s}': experts with tensor fields", .{e.name});
             const q = e.q4zb orelse return fail(Error.BadEntry, "'{s}': no experts shape", .{e.name});
             if (!isHex(q.fingerprint, 16)) return fail(Error.BadHash, "'{s}': fingerprint is not 16 lowercase hex digits", .{e.name});
-            const l = q4zbLayout(q) orelse return fail(Error.BadEntry, "'{s}': unknown expert formats in plan", .{e.name});
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const l = try layoutOf(arena.allocator(), q) orelse return fail(Error.BadEntry, "'{s}': unknown expert formats in plan", .{e.name});
+            if (q.each != null and !needs(m, "experts.each1")) return fail(Error.BadEntry, "'{s}': experts.each1 not in requires", .{e.name});
             if (q.rot_seed) |r| if (!isHex(r, 16)) return fail(Error.BadHash, "'{s}': rot_seed is not 16 hex digits", .{e.name});
             if (q.rot_seed != null and !needs(m, "experts.rot1")) return fail(Error.BadEntry, "'{s}': experts.rot1 not in requires", .{e.name});
             if (q.plan != null and !needs(m, "experts.plan1")) return fail(Error.BadEntry, "'{s}': experts.plan1 not in requires", .{e.name});
             if (l.layers == 0 or l.experts == 0 or l.hidden == 0 or l.inter == 0 or !l.ok() or l.hidden > 1 << 20 or l.inter > 1 << 20 or l.experts > 1 << 16 or l.layers > 1 << 12)
                 return fail(Error.BadEntry, "'{s}': experts shape cannot be Q4ZB", .{e.name});
-            for (0..l.layers) |li| for ([_]bpx.Kind{ l.plan.gu[li], l.plan.dn[li] }) |k| if (kindCap(k)) |c| if (!needs(m, c))
+            for (0..l.layers) |li| for (0..if (l.plan.perExpert()) l.experts else 1) |x| for ([_]bpx.Kind{ l.guKind(li, x), l.dnKind(li, x) }) |k| if (kindCap(k)) |c| if (!needs(m, c))
                 return fail(Error.BadEntry, "'{s}': {s} not in requires", .{ e.name, c });
             if (l.fileBytes() != total) return fail(Error.BadEntry, "'{s}': {d} bytes, Q4ZB shape says {d}", .{ e.name, total, l.fileBytes() });
             if (!needs(m, "experts.q4zb1")) return fail(Error.BadEntry, "'{s}': experts.q4zb1 not in requires", .{e.name});
@@ -376,6 +423,6 @@ test "q4zb entry with layers past max_layers and no plan is refused before the p
             .q4zb = .{ .layers = layers, .experts = 1, .hidden = 128, .inter = 128, .fingerprint = "0123456789abcdef" },
             .parts = &.{.{ .shard = 0, .offset = 0, .bytes = 4096 }},
         };
-        try std.testing.expectError(Error.BadEntry, checkEntry(&m, &e));
+        try std.testing.expectError(Error.BadEntry, checkEntry(std.testing.allocator, &m, &e));
     }
 }

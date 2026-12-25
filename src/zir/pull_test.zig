@@ -571,6 +571,21 @@ test "pull --from: a directory mirror installs, verifies, stamps and mounts (no 
     try testing.expect(std.mem.indexOf(u8, sink.written(), "zn pull") != null);
 }
 
+test "pull --from: a package with experts at 3 and 4 bits installs, and its experts file attaches as it was" {
+    const io = testing.io;
+    var f = try zt.fixture();
+    defer f.deinit();
+    var ks: [20]@import("../engine/bpx.zig").Kind = undefined;
+    try zt.putExperts(&f, zt.trellis(true, &ks));
+    _ = try zb.build(io, testing.allocator, &f.opts, null);
+    var o: pull.Options = .{ .dest = f.path("dl"), .source = .{ .dir = f.path("pkg") }, .keys = &.{}, .allow_unsigned = true, .free = 1 << 40 };
+    _ = try pull.run(io, testing.allocator, &o);
+    var ck = try @import("mount.zig").open(io, testing.allocator, f.path("dl"));
+    defer ck.deinit();
+    const want = try std.Io.Dir.cwd().readFileAlloc(io, f.opts.experts, f.arena.allocator(), .unlimited);
+    try testing.expectEqualSlices(u8, want, ck.experts.?.bytes[0..want.len]);
+}
+
 test "zir CLI: keygen, sign, verify against the built-in keys, publish dry run" {
     var f = try zt.fixture();
     defer f.deinit();
