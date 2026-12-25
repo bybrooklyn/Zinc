@@ -196,6 +196,7 @@ pub const Chat = struct {
     coder: ?*coder_zig.Coder = null,
     coder_text: []const u8 = "",
     coder_far: []const u8 = "", // the same for a provider's model (prompt.zig)
+    coder_here: []const u8 = "", // where the chat is, for Zinc's own (prompt.place): behind all that is the same in every folder
     names_skills: bool = false, // the user types here: a skill's /name counts anywhere in a message, not only at its start
     skills: skills_zig.Skills = .{},
     mcp: mcp_zig.Here = .{},
@@ -299,7 +300,8 @@ pub const Chat = struct {
         // (Zinc's server adds the guard itself)
         // (last, for it is another one in every chat: all before it has been read)
         const notes = if (k == null or !c.memory.on) "" else if (far) c.memory.far else c.convo.notes orelse c.memory.own;
-        const parts = [_][]const u8{ u, own_, self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
+        const at = if (far) "" else c.coder_here; // (the user's own words are the folder's, or this chat's: behind it)
+        const parts = [_][]const u8{ if (at.len > 0) "" else u, own_, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
         var joined: std.ArrayList(u8) = .empty;
         errdefer joined.deinit(a);
         for (parts) |x| if (x.len > 0) {

@@ -2,8 +2,10 @@
 //! texts with the same facts. Zinc's own model is small: it gets each rule where the runs of
 //! 24 December 2026 showed that it needs one, and the tools once more in the order of use. A
 //! provider's large model gets only what it cannot know or read in the tools' descriptions.
-//! In a project no path stands in it: the model put the folder's into its commands, and without
-//! one the text is the same for every project, so the server has read it already.
+//! What differs from folder to folder stands behind Zinc's text for its own model (`here`), in a
+//! system message of its own: the server keeps the state at the end of what comes before, on the
+//! disk too, and no folder has it read again. In a project no path stands even there: the model
+//! put the folder's into its commands.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const os = @import("builtin").os.tag;
@@ -23,16 +25,33 @@ pub const Day = struct { weekday: u8, day: u8, month: u8, year: u16 };
 /// How it begins: 1.1.3 stored it as the user's own system text (saved.zig).
 pub const opening = "You are Zinc, a coding agent in the user's terminal.";
 
+/// How the chat's own part of the text for Zinc's own model begins: from here on it is another in
+/// each folder. Such a text goes to the server as two messages (split).
+const here = "\n\nHere:\nYou are in ";
+
+/// `s` cut there: Zinc's text, and the chat's own part ("" when there is none).
+pub fn split(s: []const u8) [2][]const u8 {
+    if (!std.mem.startsWith(u8, s, opening)) return .{ s, "" };
+    const at = std.mem.indexOf(u8, s, here) orelse return .{ s, "" };
+    return .{ s[0..at], s[at + 2 ..] };
+}
+
+/// Where the chat is, the first of its own part: it follows `system` for Zinc's own model.
+pub fn place(a: Allocator, w: With) ![]const u8 {
+    if (w.place) |p| if (std.mem.startsWith(u8, p, "You are in ")) return std.fmt.allocPrint(a, "Here:\n{s}", .{p});
+    return std.fmt.allocPrint(a, "{s}the project's folder. Write every path from there, like src/a.zig{s}.", .{ here[2..], if (w.run) ", and never cd to it" else "" });
+}
+
 pub fn system(a: Allocator, w: With) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, opening);
-    if (w.place == null) try out.appendSlice(a, if (w.far) " You are in the project's folder, and paths go from there." else if (w.run) " You are in the project's folder. Write every path from there, like src/a.zig, and never cd to it." else " You are in the project's folder. Write every path from there, like src/a.zig.");
+    if (w.place == null and w.far) try out.appendSlice(a, " You are in the project's folder, and paths go from there.");
     // first of all, or it looks for the fault: a chat of 24 December spent its steps on that
     if (!w.run) {
         const why = std.mem.trimEnd(u8, w.why, ". ");
         try out.print(a, "\n\nNo commands can run in this chat, so there is no tool for them.{s}{s}{s} It is set up like this: there is no fault to look for. You cannot build, test, start a program or use git, whatever other instructions say. Read, search and edit; check a change by reading it again; and at the end name the commands that the user should run, and say that nothing was run.", .{ if (why.len > 0) " " else "", why, if (why.len > 0) "." else "" });
     }
-    if (w.place) |p| try out.print(a, "\n\n{s}", .{p});
+    if (w.far) if (w.place) |p| try out.print(a, "\n\n{s}", .{p});
     try out.print(a, "\n\nA question gets an answer, not a change. A task gets done: go on until {s}, and do not ask leave for what was plainly asked.", .{if (w.run) "it works" else "all of it is written"});
     if (w.far) {
         try out.appendSlice(a, far_facts);
@@ -187,7 +206,7 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
     const a = ar.allocator();
     for ([_]bool{ false, true }) |far| for ([_]bool{ false, true }) |run| {
         const s = try system(a, .{ .run = run, .user = true, .far = far, .why = if (run) "" else "They cannot be kept to the project here (no bwrap)." });
-        try testing.expect(std.mem.startsWith(u8, s, opening ++ " You are in the project's folder"));
+        try testing.expect(std.mem.startsWith(u8, s, if (far) opening ++ " You are in the project's folder" else opening ++ "\n\n"));
         for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check" }) |x| try testing.expect(has(s, x));
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file shows"));
@@ -207,6 +226,28 @@ test "prompt: a provider's model is told the day the chat began and the system, 
         try testing.expect(!has(s, "Old output")); // for these it stays until the chat is nearly full
         // Zinc's own model reads the same words each day: the server has them already
         try testing.expect(!has(try system(a, .{ .run = run, .day = day }), "began on"));
+    }
+}
+
+test "prompt: for Zinc's own model the text is the same in every folder, and the folder's part stands behind it" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const in_project: With = .{ .run = true, .user = true };
+    const at_home: With = .{ .run = true, .user = true, .place = "You are in /home/x, the user's home. That is no project of its own." };
+    const text = try system(a, in_project);
+    try testing.expectEqualStrings(text, try system(a, at_home));
+    for ([_]With{ in_project, at_home }) |w| {
+        const p = try place(a, w);
+        const cut = split(try std.fmt.allocPrint(a, "{s}\n\n{s}\n\nmore", .{ text, p }));
+        try testing.expectEqualStrings(text, cut[0]);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}\n\nmore", .{p}), cut[1]);
+    }
+    try testing.expect(has(try place(a, in_project), "never cd to it") and !has(try place(a, .{ .run = false }), "cd to it"));
+    // a provider's model, a text of the user's own and one that an older Zinc stored go whole
+    for ([_][]const u8{ try system(a, .{ .run = true, .far = true }), "Be brief.\n\nHere:\nYou are in a play.", opening ++ " You are in the project's folder." }) |s| {
+        try testing.expectEqualStrings(s, split(s)[0]);
+        try testing.expectEqualStrings("", split(s)[1]);
     }
 }
 
