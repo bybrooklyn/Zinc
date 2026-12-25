@@ -75,11 +75,24 @@ pub const Store = struct {
     io: std.Io,
     file: []const u8,
     d: Data = .{},
+    was: Data = .{}, // as it was read, or last saved: what differs is this chat's own (shared.zig)
+    damaged: bool = false, // the file is there and cannot be read: it is kept beside before anything is saved
+
+    pub const damaged_text = "~/.zinc/providers.json cannot be read, so no model of a provider is connected. Mend the file and start zinc again, or connect them anew with /providers: the old file then stays beside it as providers.json.damaged.";
 
     pub fn load(a: Allocator, io: std.Io, file: []const u8) Store {
+        var s = read(a, io, file);
+        s.was = s.d;
+        return s;
+    }
+
+    fn read(a: Allocator, io: std.Io, file: []const u8) Store {
         var s: Store = .{ .a = a, .io = io, .file = file };
         const text = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(4 << 20)) catch return s;
-        s.d = std.json.parseFromSliceLeaky(Data, a, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return s;
+        s.d = std.json.parseFromSliceLeaky(Data, a, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch {
+            s.damaged = std.mem.trim(u8, text, " \t\r\n").len > 0;
+            return s;
+        };
         // an address with a key must stay the one it was given for: only sound ones are taken
         for (s.d.providers) |*p| if (p.url.len > 0 and (table.address(a, p.url) catch null) == null) {
             s.d.providers = &.{};
@@ -88,8 +101,18 @@ pub const Store = struct {
         return s;
     }
 
+    /// Into the file as it is now: another chat may have saved meanwhile.
     pub fn save(s: *Store) !void {
-        try @import("../../server/settings_api.zig").writeAtomic(s.a, s.io, s.file, try std.json.Stringify.valueAlloc(s.a, s.d, .{ .whitespace = .indent_1, .emit_null_optional_fields = false }));
+        const now = read(s.a, s.io, s.file);
+        const there = if (std.Io.Dir.cwd().access(s.io, s.file, .{})) |_| true else |_| false;
+        if (now.damaged) {
+            const cwd = std.Io.Dir.cwd();
+            try cwd.rename(s.file, cwd, try std.mem.concat(s.a, u8, &.{ s.file, ".damaged" }), s.io);
+        }
+        const all = if (there and !now.damaged) try @import("shared.zig").over(s.a, s.was, s.d, now.d) else s.d;
+        try @import("../../server/settings_api.zig").writeAtomic(s.a, s.io, s.file, try std.json.Stringify.valueAlloc(s.a, all, .{ .whitespace = .indent_1, .emit_null_optional_fields = false }));
+        s.was = s.d; // (its lists are never changed in place, only others put there)
+        s.damaged = false;
     }
 
     pub fn connect(s: *Store, p: Provider) !void {
