@@ -7,6 +7,7 @@ if __name__ != '__main__':
 
     class H(Harness):
         name = program = 'mini'
+        own = ('.mini.json',)
 
         def __init__(self):
             self.path = os.path.abspath(__file__)

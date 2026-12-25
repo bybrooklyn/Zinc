@@ -6,7 +6,7 @@ from .base import OPT, Harness, Turn, events, step
 
 class H(Harness):
     name, program = 'codex', 'codex'
-    dropped = ('.codex', '.agents')
+    dropped = own = ('.codex', '.agents')
 
     def ro(self):
         d = os.path.dirname(self.path)

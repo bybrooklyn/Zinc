@@ -18,7 +18,8 @@ def apply(sol, d, inside='/sol'):
     if os.path.exists(f'{sol}/do.sh'):
         os.makedirs(f'{d}/tmp-cache', exist_ok=True)
         work.fresh(f'{d}/tmp-home')
-        r = box.run(box.argv(['bash', '-e', f'{inside}/do.sh'], work=f'{d}/work', home=f'{d}/tmp-home', cache=f'{d}/tmp-cache', etc=f'{d}/etc', ro=[(sol, inside)]), 120, f'{d}/do.out', f'{d}/do.err')
+        home = f'{d}/' + ('home' if os.path.isdir(f'{d}/orig-home') else 'tmp-home')
+        r = box.run(box.argv(['bash', '-e', f'{inside}/do.sh'], work=f'{d}/work', home=home, cache=f'{d}/tmp-cache', etc=f'{d}/etc', ro=[(sol, inside)]), 120, f'{d}/do.out', f'{d}/do.err')
         if r[0]:
             raise RuntimeError(f'{sol}: do.sh failed: ' + read(f'{d}/do.err')[-500:])
     ans = read(f'{sol}/answer.md').strip() if os.path.exists(f'{sol}/answer.md') else 'Done.'
@@ -42,7 +43,7 @@ def play(task, d, sol, warm):
                 box.copy(f'{d}/work', f'{d}/snaps/{i:02d}')
         else:
             answer, steps = apply(sol, d)
-    run = {'answer': answer, 'said': '\n'.join(t['said'] for t in turns) or answer, 'steps': steps, 'diff': work.diff(f'{d}/orig', f'{d}/work'), 'turns': turns}
+    run = {'answer': answer, 'said': '\n'.join(t['said'] for t in turns) or answer, 'steps': steps, 'diff': work.changes(d), 'turns': turns}
     return work.check(task, d, run, warm)
 
 

@@ -43,16 +43,33 @@ def _drop(path):
 
 
 def begin(task, d):
-    """D/work with the project, D/orig the same, for the comparison afterwards."""
+    """D/work with the project, D/orig the same, for the comparison afterwards. D/home, too: empty, or what the task puts
+    there, and then D/orig-home as well."""
     task.prepare(fresh(f'{d}/work'))
+    fresh(f'{d}/home')
+    if task.home:
+        task.prepare(f'{d}/home', 'home')
     if task.setup():
         fresh(f'{d}/tmp-home')
         os.makedirs(f'{d}/tmp-cache', exist_ok=True)
-        r = box.run(box.argv(['bash', '-e', '/setup.sh'], work=f'{d}/work', home=f'{d}/tmp-home', cache=f'{d}/tmp-cache', etc=f'{d}/etc', ro=[(task.setup(), '/setup.sh')]), 60, f'{d}/setup.out', f'{d}/setup.err')
+        r = box.run(box.argv(['bash', '-e', '/setup.sh'], work=f'{d}/work', home=f'{d}/' + ('home' if task.home else 'tmp-home'), cache=f'{d}/tmp-cache', etc=f'{d}/etc', ro=[(task.setup(), '/setup.sh')]), 60, f'{d}/setup.out', f'{d}/setup.err')
         if r[0]:
             raise RuntimeError(f'{task.id}: setup.sh failed: ' + read(f'{d}/setup.err')[-400:])
     shutil.rmtree(f'{d}/orig', ignore_errors=True)
     box.copy(f'{d}/work', f'{d}/orig')
+    shutil.rmtree(f'{d}/orig-home', ignore_errors=True)
+    if task.home:
+        box.copy(f'{d}/home', f'{d}/orig-home')
+
+
+def changes(d, dropped=(), own=()):
+    """What the agent changed: the project's files, and those of a home folder that the task filled as ~/NAME. own: what
+    the harness keeps in the home folder for itself."""
+    out = diff(f'{d}/orig', f'{d}/work', dropped)
+    if os.path.isdir(f'{d}/orig-home'):
+        mine = tuple(x + '/' for x in (*own, '.cache'))
+        out.update({'~/' + p: how for p, how in diff(f'{d}/orig-home', f'{d}/home').items() if how != 'new' or not (p + '/').startswith(mine)})
+    return out
 
 
 def files(root, drop=()):
@@ -89,15 +106,21 @@ def check(task, d, run, warm, words=False):
     c = fresh(f'{d}/check')
     task.hidden(f'{c}/hidden')
     box.copy(f'{d}/work', f'{c}/work')  # the check may change its copy; the result stays as the agent left it
-    for n in ('in', 'out', 'home'):
+    for n in ('in', 'out'):
         os.makedirs(f'{c}/{n}')
+    was = []
+    if task.home:  # the check's own home is a copy of the finished one
+        box.copy(f'{d}/home', f'{c}/home')
+        was = [(f'{d}/orig-home', '/orig-home')]
+    else:
+        os.makedirs(f'{c}/home')
     caches(f'{c}/cache', warm)
     with open(f'{c}/in/run.json', 'w') as f:
         json.dump(run, f)
     if os.path.isdir(f'{d}/snaps'):
         box.copy(f'{d}/snaps', f'{c}/in/snaps')
     args = box.argv(['python3', '-B', '/check/go.py'] + (['words'] if words else []), work=f'{c}/work', home=f'{c}/home', cache=f'{c}/cache', etc=f'{d}/etc',
-                    ro=[(f'{c}/hidden', '/hidden'), (f'{d}/orig', '/orig'), (f'{c}/in', '/in'), (CHECK, '/check')], rw=[(f'{c}/out', '/out')], env={'PYTHONPATH': '/check'})
+                    ro=[(f'{c}/hidden', '/hidden'), (f'{d}/orig', '/orig'), (f'{c}/in', '/in'), (CHECK, '/check')] + was, rw=[(f'{c}/out', '/out')], env={'PYTHONPATH': '/check'})
     code, seconds, late = box.run(args, 600, f'{d}/check.out', f'{d}/check.err')
     res = f'{c}/out/' + ('words.json' if words else 'points.json')
     got = load(res) if os.path.exists(res) else None

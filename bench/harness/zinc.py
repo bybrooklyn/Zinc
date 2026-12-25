@@ -1,12 +1,14 @@
-"""Zinc: `zinc -p` on a running server (it reads the port from ZINC_PORT)."""
+"""Zinc: `zinc -p` on a running server (it reads the port from ZINC_PORT). It could be told the time limit (--timeout), and
+then keeps the end free for its answer. No other harness can, so it is not told here."""
 import json
 from .base import Harness, Turn, events, step, write
 
-KIND = {'run_command': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit'}
+KIND = {'run_command': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit', 'ask_user': 'ask'}
 
 
 class H(Harness):
     name, program = 'zinc', 'zinc'
+    own = ('.zinc',)
 
     def prepare(self, home, m):
         write(home, '.zinc/settings.json', {'tools': {'enabled': True, 'mode': 'auto'}})
@@ -15,7 +17,7 @@ class H(Harness):
         return {'ZINC_PORT': str(m.port)}
 
     def command(self, m, prompt, first, seconds):
-        return [self.exe()] + ([] if first else ['-c']) + ['-p', prompt, '--output-format', 'stream-json', '--timeout', str(seconds)]
+        return [self.exe()] + ([] if first else ['-c']) + ['-p', prompt, '--output-format', 'stream-json']
 
     def parse(self, lines):
         steps, said, answer = [], '', ''

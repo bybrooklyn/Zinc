@@ -5,6 +5,7 @@ from .base import Harness
 
 class H(pi.H):
     name, program, cloud = 'pig', 'pig', True
+    own = ('.pig', '.pi')
     home, prefix = '.pig/agent/', 'PIG_'
 
     def ro(self):
