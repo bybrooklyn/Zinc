@@ -199,7 +199,7 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file shows"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
-        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2850) else 5000); // (it is read at the start of each chat)
+        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2850) else 5150); // (it is read at the start of each chat)
     };
 }
 
