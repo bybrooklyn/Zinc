@@ -55,7 +55,7 @@ zn's built-in tools are a sandbox for the web UI and `zn chat`. A real repo is w
 `zn chat` in its folder (below) or by harness clients (`zn claude`, opencode, pi) with their
 own tools. Names the model sees (JSON schema args), executed by zn:
 - `web_search {query, n?, recency?: "day"|"week"|"month"|"year"}`: DuckDuckGo (no key; `recency`
-  is its `df=`) or the backend in `<data>/search.json` (below). All hits on the page are parsed;
+  is its `df=`) or the backends in `<data>/search.json` (below). All hits on the page are parsed;
   listing, tag, search, login and feed pages are dropped, the same page (canonical URL) once, at
   most two a site; the rest reranked (engine order + BM25 of title and snippet, a date, a real
   snippet) and cut to n. The text: `Results for "q" (past month; today is YYYY-MM-DD):`, then per
@@ -63,12 +63,11 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   was left out. The same query again in a turn answers with its earlier numbers, no request.
   A query with "newest", "latest", "recent", "today", "this week"… gets the current year added
   (when it names none) and, without a `recency`, the past month (any date if that finds
-  nothing); the result says so. Engines (src/tools/chain.zig): the search.json backend first, then
-  DuckDuckGo html and lite at once (the first with hits wins), then public SearXNG instances, then
-  Wikipedia (opensearch); a refusal
+  nothing); the result says so. Engines (src/tools/chain.zig): the search.json backends first, in
+  their order, each only when the one before it failed or had nothing, then DuckDuckGo html and lite
+  at once (the first with hits wins), then Wikipedia (opensearch); a refusal
   (202/403/429/503, a bot or captcha page) moves on at once and the host rests 30 s, doubling
-  to 10 min. Every host is paced process-wide (pacer.zig: DuckDuckGo 2 s, a public instance
-  10 s, Wikipedia 1 s apart), so a reply's parallel searches take turns; a turn more than 10 s
+  to 10 min. Every host is paced process-wide (pacer.zig: DuckDuckGo 2 s, Wikipedia 1 s apart), so a reply's parallel searches take turns; a turn more than 10 s
   off skips the host. The result names the engine and what was skipped. None answering: "No
   search engine answered (reasons)".
 - `fetch_url {url, query?, section?}`: the page's main text (src/tools/reader.zig: title, date and
@@ -88,17 +87,32 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   steps: show each n once. A call numbers its own sources from `Ctx.first_source` and reads the
   table only through `Ctx.turn` (so calls can run at once); the loop then merges each result in
   call order (`tool.intoTurn`), which renumbers the `[n] ` opening each source's line.
-- `<data>/search.json` (read at start, no API; nothing on by default):
-  `{"backend":"searxng","url":"http://host:8888"}` (needs `format: json` enabled in SearXNG's
-  settings.yml; this one URL may be on the LAN or Tailscale, no redirects followed),
-  `{"backend":"brave","key":"…"}` or `{"backend":"tavily","key":"…"}` (`url` overrides the
-  endpoint; the key goes only there, no redirects). A failing backend falls back to the keyless
-  engines and the result says so. `"public": false` turns the public SearXNG tier off. That
-  tier's list comes from searx.space at most daily into `<data>/cache/searx-public.json`
-  (clear-web https, search success >= 90 %, weekly uptime >= 95 %); at most two instances a
-  search, User-Agent `Zinc/1.0 (local assistant; …)`, and one that refuses or answers with a
-  page instead of JSON is skipped for a day. Most public instances refuse JSON to non-browsers
-  (none of 13 on 2026-12-08), so the owner's own instance is the reliable path.
+- `<data>/search.json` (read for each search, so a change holds at once; nothing on by default):
+  `{"backends":[{"backend":"searxng","url":"http://host:8888"},{"backend":"serper"}]}`. One alone
+  can stand there without the list, as before: `{"backend":"searxng","url":"..."}`.
+
+  | `backend` | What it is | Price (December 2026) |
+  |---|---|---|
+  | `searxng` | the user's own instance, `url`; its settings.yml needs `json` in `search: formats` | free |
+  | `serper` | Google, through serper.dev | 2,500 free, then 0.1 cent a search, packs from $50 |
+  | `serpex` | Google and others, through serpex.dev | 200 free, then 0.08 cents, packs from $40 |
+  | `brave`, `tavily` | their own index | see there |
+
+  SearXNG's URL may be on the LAN or Tailscale. An answer without hits whose engines were all blocked
+  counts as a failure. `url` overrides the endpoint of the others. A key goes only to its own API,
+  and no redirect is followed. It is in the system's keyring (`search.serper`, src/cli/providers/keys.zig);
+  a `key` in the file goes before it. `/config`, Web search, sets all of that: a pasted key does not
+  show, and is tried with one search before it is kept. A file that cannot be read is not written over.
+  With another computer's Zinc (over ssh) its own `search.json` holds.
+
+  What a search cost is in the chat's cost and in the month's (`spent/`), at the price of the smallest
+  pack and by the credits that the answer names; the free ones are counted too. The server says it with
+  a `paid` event before the `tool_end`. A key that is refused or has no credit left is said once in
+  the chat, and the next engine is asked. The search that runs ahead of the model (prefetch.zig) never asks
+  a paid engine.
+
+  Public SearXNG instances were a tier of their own until 25 December 2026: of all 79 on searx.space none
+  answered a program (57 with 429, 13 with a page instead of JSON, 8 with 403).
 - `run_code {language: "python"|"bash", code}`: bubblewrap, no network, workspace
   `~/.zinc/workspaces/<conversation>/` read-write, rest of the system read-only or absent,
   CPU/RAM/time limits; returns stdout/stderr/exit code and new files. Per conversation one
@@ -1260,7 +1274,8 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   a command outside the sandbox (`judge.zig`) goes to the model that answers.
 - **Claude's web search** (`own_search.zig`, `searches.zig`) is Anthropic's own, `web_search_20260318`,
   one cent a search: search engines block a program at home sooner or later. `/config` has Zinc's own
-  instead. It is settled for a model when it comes into a chat (`Convo.First.search`), as its cache
+  instead: the same engines as every other model's, so a tenth of a cent with a paid one or nothing.
+  It is settled for a model when it comes into a chat (`Convo.First.search`), as its cache
   begins with the tools. Which model has it says the list of models (`server_tools`, `code_execution`).
   - Newer Claudes search from code at Anthropic and read only what the code prints. Three searches put
     3,500 tokens into a chat that way and 26,400 without (Haiku 5.5, the same question). It costs 3,300
@@ -1328,6 +1343,8 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
 - `{"type":"tool_start","id":"t1","name":"web_search","args":{...},"description":"…","summary":"Searching “x”"}`
 - `{"type":"tool_approval","id":"t1","name":"run_code","args":{...},"conversation":"…",...}`:
   manual mode, or the injection gate (see below); the turn waits
+- `{"type":"paid","by":"serper","dollars":0.001,"trouble":""}`: a search cost that, or its key is no
+  good (`trouble`, in words); only then, and before its tool_end
 - `{"type":"tool_end","id":"t1","ok":true,"summary":"Read 4 pages","ms":812,"preview":"…",
    "sources":[{"n":1,"title":"…","url":"…","domain":"…","date":"YYYY-MM-DD"|"","icon":"/zinc/favicon/<domain>"}],"files":[{"name":"plot.png","url":"/zinc/files/…"}],"description":"…"}`
   (`preview`: the tool's own one-line view when it has one, e.g. web_search's `[1] title (domain) · …`;

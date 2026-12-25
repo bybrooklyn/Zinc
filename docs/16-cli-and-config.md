@@ -103,7 +103,7 @@ Zinc keeps everything in `~/.zinc` (`%LOCALAPPDATA%\zinc` on Windows; an old `~/
 | `config.json` | What `zn setup` saved, and the keys below. |
 | `serve.env` | Variables for the service, one `NAME=value` a line. `zn setup` puts `ZINC_API_KEY` here, and `zn serve` and `zinc` read it from here, too. |
 | `settings.json` | What the web page and `/config` change. |
-| `mcp.json`, `search.json` | MCP servers; a search engine of your own ([docs/29](29-tools-and-ui.md)). |
+| `mcp.json`, `search.json` | MCP servers; the search engines you set up in `/config`, Web search ([docs/29](29-tools-and-ui.md)). |
 | `providers.json`, `provider-keys.json` | Connected providers; their keys where the system has no keyring. |
 | `allowed.json` | Commands you allowed for good, by project. |
 | `keys.json` | Keys for `zn mcp-server --http`, as hashes. |
