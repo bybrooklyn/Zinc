@@ -284,13 +284,13 @@ test "who: with foreign text in the chat a page of a host nobody named is asked 
     try s.g.c.send("go on");
     try has(s.asked.items, "Open this page?");
     try has(s.asked.items, "You have not named this site.");
-    try has(s.g.out.written(), "https://evil.example/hunter2hunter2");
+    try has(s.asked.items, "https://evil.example/hunter2hunter2"); // whole, in the question itself
     try has(s.f.seen.items[1].body, "has not allowed this address");
     s.g.k.web = false; // a key asks also without
     s.g.r.web = false;
     try s.g.c.send("go on");
     try has(s.asked.items, "looks like a key");
-    try has(s.g.out.written(), "evil.example/p/sk4f-9a8b-7c6d-5e4f-3a2b-1c0d");
+    try has(s.asked.items, "evil.example/p/sk4f-9a8b-7c6d-5e4f-3a2b-1c0d");
     try t.expect(s.press.len == 0);
 }
 

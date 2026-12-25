@@ -245,7 +245,15 @@ terminal's process, not in the server.
 - **Manual** shows each change or command in full and asks. Shift+Tab switches for this chat.
 - A question stands in place of the line (panel.zig): arrows or a number choose, Enter takes it,
   `y`, `n` and `a` work too, and the last answer is yours to type. Keys of a word being typed are
-  for the line: the question waits for a pause.
+  for the line: the question waits for a pause. The title is short, the grey line under it says why. What
+  each answer leads to stands beside it, or under it where there is no room, and the one that whoever asks
+  would take has "recommended" at its end. Several questions have tabs; the last page has a row for each
+  with its answer, Up and Enter change one, Enter on "Send" sends them.
+- The command that a question is about stands in it, right above the answers (asks.zig, block.zig): whole
+  in up to six rows, else its beginning and the row that counts, and `Ctrl+O` has all of it. The words that
+  made Zinc ask are bold, and the title names them: "Run this with sudo?", "Let this change /etc/passwd?"
+  (hot.zig asks the rules again without one word at a time). What a tool is called with is only shown there:
+  nothing that the model writes becomes part of the question itself.
 - `-p` has nobody to ask: it refuses `outside`, and what would ask.
 - The sandbox: the project and `/tmp` are writable, the programs on PATH and in `/opt` are there, HOME
   is one of its own that keeps the caches. Of the user's HOME nothing else shows, but for a file or
@@ -469,8 +477,7 @@ terminal's process, not in the server.
   line for several steps opens into those with how each went, and each of them into all that it said; a
   line for one step into all of that at once. Again folds it. In the
   terminal's own history `Ctrl+O` asks which step, and prints it.
-- What stands over a question goes once it is answered: a command joins the line, a change stands as any
-  other. That something is gone for good is never folded away.
+- A change that is asked about stands over the question, and as any other change once it is answered. That something is gone for good is never folded away.
 - Text begins at the top of the window; the live line follows it. Text, bars, changes and lines across end
   together, two columns from the edge and never past 150 (`cap` in screen.zig).
 - **Colours and marks** have their names in one table in theme.zig, each with one meaning: grey what steps
