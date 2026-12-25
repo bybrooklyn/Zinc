@@ -97,7 +97,7 @@ test "zn doctor with a GPU driver that never answers: GPU FAIL, the rest reporte
     try t.expect(has(out, "FAIL GPU          the driver did not answer within 1 s (a new CUDA context is blocked)"));
     try t.expect(has(out, "FAIL Vulkan       the driver did not answer within 1 s (a new Vulkan device is blocked)"));
     try t.expect(has(out, "nvidia_uvm"));
-    for ([_][]const u8{ "Machine", "RAM", "Storage", "Files", "Config", "Tools", "blocking," }) |w| try t.expect(has(out, w));
+    for ([_][]const u8{ "Machine", "RAM", "Storage", "Files", "Config", "Tools", "to fix before Zinc can run" }) |w| try t.expect(has(out, w));
     try t.expect(got.r.term == .exited and got.r.term.exited == 2);
 }
 
