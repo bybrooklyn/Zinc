@@ -107,8 +107,8 @@ test "zn pull fetches the repo, and a rerun downloads no shard again" {
 
     const before = e.srv.requests.load(.acquire);
     try e.pullInto("out");
-    // config, index, generation_config (404), tokenizer: the small files only
-    try testing.expectEqual(@as(u32, 4), e.srv.requests.load(.acquire) - before);
+    // config, index, generation_config (404), tokenizer, and a HEAD for each of the two shards
+    try testing.expectEqual(@as(u32, 6), e.srv.requests.load(.acquire) - before);
     try expectPulled(&e, "out", "{\"tok\":1}");
 }
 
@@ -161,4 +161,46 @@ test "zn pull gives up on a shard that keeps dropping, and a rerun finishes it" 
     try testing.expectError(error.DownloadFailed, e.pullInto("out"));
     try e.pullInto("out");
     try expectPulled(&e, "out", "{\"tok\":1}");
+}
+
+/// One byte of a shard's data changed: the header still parses.
+fn flipped(e: *Env, i: usize) ![]u8 {
+    const x = try e.arena.allocator().dupe(u8, e.shards[i]);
+    x[x.len - 5] ^= 0x40;
+    return x;
+}
+
+test "zn pull: a shard whose checksum is wrong is fetched again, and refused when it stays wrong" {
+    var e: Env = undefined;
+    try setup(&e, true);
+    defer e.deinit();
+    e.srv.etags = true;
+    // the first half is from a damaged file: resumed, found out, fetched whole
+    const half = try flipped(&e, 0);
+    half[half.len / 2 - 5] ^= 1;
+    try e.put("out/" ++ shard_names[0], half[0 .. half.len / 2]);
+    try e.pullInto("out");
+    try expectPulled(&e, "out", "{\"tok\":1}");
+    // damaged on the way every time: refused, and not left there looking complete
+    e.srv.corrupt = shard_names[1];
+    try testing.expectError(error.WrongChecksum, e.pullInto("out2"));
+    try testing.expectError(error.FileNotFound, e.read("out2/" ++ shard_names[1]));
+    e.srv.corrupt = null;
+    try e.pullInto("out2");
+    try expectPulled(&e, "out2", "{\"tok\":1}");
+}
+
+test "zn pull: a complete shard that is another file is named and never deleted" {
+    var e: Env = undefined;
+    try setup(&e, true);
+    defer e.deinit();
+    e.srv.etags = true;
+    const mine = try flipped(&e, 0);
+    try e.put("out/" ++ shard_names[0], mine);
+    try testing.expectError(error.ShardsDiffer, e.pullInto("out"));
+    try testing.expectEqualSlices(u8, mine, try e.read("out/" ++ shard_names[0]));
+    try testing.expectEqualSlices(u8, e.shards[1], try e.read("out/" ++ shard_names[1])); // the others still come
+    // the good one is noted, as sha256sum -c reads it, and not hashed again: a change shows only to that
+    const sums = try e.read("out/pull.sha256");
+    try testing.expect(std.mem.endsWith(u8, sums, "  " ++ shard_names[1] ++ "\n") and std.mem.count(u8, sums, "\n") == 1);
 }

@@ -16,6 +16,9 @@ pub const Server = struct {
     cuts: std.atomic.Value(u32) = .init(0),
     cut_at: usize = 1000,
     corrupt: ?[]const u8 = null,
+    /// Name each file's SHA-256 in X-Linked-Etag, as huggingface.co does (of the file as it is
+    /// on disk: what `corrupt` changes on the way does not fit it).
+    etags: bool = false,
     /// Requests that asked for a range from a nonzero offset.
     ranged: std.atomic.Value(u32) = .init(0),
     requests: std.atomic.Value(u32) = .init(0),
@@ -93,7 +96,7 @@ pub const Server = struct {
         }
         const head = buf[0..n];
         var it = std.mem.splitScalar(u8, std.mem.sliceTo(head, '\r'), ' ');
-        _ = it.next();
+        const head_only = std.mem.eql(u8, it.next() orelse "", "HEAD");
         const target = it.next() orelse return;
         var from: usize = 0;
         var lines = std.mem.splitSequence(u8, head, "\r\n");
@@ -122,17 +125,25 @@ pub const Server = struct {
         const data = std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, s.gpa, .unlimited) catch
             return write(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         defer s.gpa.free(data);
+        var tag_buf: [100]u8 = undefined;
+        var tag: []const u8 = "";
+        if (s.etags) {
+            var d: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(data, &d, .{});
+            tag = std.fmt.bufPrint(&tag_buf, "X-Linked-Etag: \"{x}\"\r\n", .{d}) catch unreachable;
+        }
         if (s.corrupt) |c| if (std.mem.indexOf(u8, target, c) != null) {
             data[data.len / 2] ^= 0x40;
         };
         if (from > 0) _ = s.ranged.fetchAdd(1, .monotonic);
         if (from > data.len) return write(fd, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        var hb: [256]u8 = undefined;
+        var hb: [400]u8 = undefined;
         const h = if (from > 0)
             std.fmt.bufPrint(&hb, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {d}-{d}/{d}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ from, data.len - 1, data.len, data.len - from }) catch return
         else
-            std.fmt.bufPrint(&hb, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{data.len}) catch return;
+            std.fmt.bufPrint(&hb, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n", .{ data.len, tag }) catch return;
         write(fd, h);
+        if (head_only) return;
         var body = data[from..];
         if (std.mem.indexOf(u8, target, "/shards/") != null and s.stall_once.load(.acquire) > 0) {
             _ = s.stall_once.fetchSub(1, .acq_rel);
