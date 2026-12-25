@@ -733,6 +733,32 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   without a question, but for Godot, which opens the whole project. In Manual `cargo`, `go` and `tsc` run
   only when that command is allowed for good. One that was slow twice is left alone.
 
+### Language servers (off; `ZINC_LSP=1` turns them on, to compare)
+
+- With the first change to a file of its language the user's own server starts (tools/lsp.zig, chat/servers.zig):
+  rust-analyzer, clangd, zls, gopls, tsgo or typescript-language-server, basedpyright, pyright or ty,
+  sourcekit-lsp (tools/lsp_servers.zig). None is fetched, and one that lies in a project is not taken. Tried
+  with real projects are rust-analyzer and clangd, the others are written from their documentation.
+- What it finds new goes into the change's own result, in other files too: "[clangd finds 1 error that was
+  not there before]", with the place and the code. A server only looks at files that it was shown. So the
+  names of what the file declares are compared before and after (lsp_others.zig), and up to six files that use
+  one that went or changed are shown to it as well. In a file that it sees for the first time only errors
+  that have to do with the change count as new.
+- A change waits 1.5 s for it, half a second while it still reads the project, and not at all after it took
+  longer than that. What comes later stands under the next result. Of several changes in one reply only the
+  state after the last one counts.
+- It runs in `run_command`'s sandbox (shell.zig), started like a command, with two named pipes to talk over:
+  no network, no logins, and the project read-only. rust-analyzer builds into the sandbox's own cache, and
+  clangd keeps its index in memory. A change that the server wants to make itself is refused. In Manual one
+  that runs the project's code (Rust's build scripts) starts only when it is allowed for good; while planning
+  none does, nor for a subagent.
+- Memory: each has a limit (rust-analyzer 4 GB, clangd 3 GB), and none starts when less than it needs is free
+  beside the model and 2 GB for other programs. The model's file pages count as taken: Linux calls them free,
+  but the model would read them from the drive again. The step says so once.
+- One per language and root (the outermost folder with a `Cargo.toml`, `compile_commands.json`, ...), three at
+  the most. It ends after ten minutes without a change and with the chat. One that falls over is started once
+  more, one that ran out of memory is not.
+
 ### Outlines (off; `ZINC_OUTLINE=1` turns them on for files over 24 KB, `ZINC_OUTLINE=32` over 32 KB)
 
 - `read_file` with a path and no lines gives a long source file as its outline first (tools/outline.zig):
