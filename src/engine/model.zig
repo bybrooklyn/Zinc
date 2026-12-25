@@ -117,6 +117,9 @@ pub const Model = struct {
     /// From a ZIR package: its verified experts fingerprint. The BF16 routed experts are
     /// then absent (empty `gate_up`/`down`) and the Q4ZB experts must be attached.
     experts_fp: ?u64 = null,
+    /// Some of the BF16 routed experts' files are not there (Checkpoint.absent): an experts file must be attached, and
+    /// its fingerprint cannot be checked, so bpx.check and xfile.attach take it as the model's (experts_fp).
+    experts_absent: bool = false,
     /// The correction head beside the experts file (qch.zig), applied before lm_head.
     qch: ?qch_mod.Qch = null,
 
@@ -156,9 +159,9 @@ pub const Model = struct {
             fn mat(s: @This(), suffix: []const u8, shape: []const usize) !Mat {
                 return s.ckpt.mat(s.name(suffix), shape);
             }
-            /// Routed experts; a package has none in BF16 (Q4ZB instead): an empty matrix.
+            /// Routed experts; a package has none in BF16 (Q4ZB instead), and their files may be missing: an empty matrix.
             fn experts(s: @This(), suffix: []const u8, shape: []const usize) !Mat {
-                if (s.ckpt.experts != null and s.ckpt.get(s.name(suffix)) == null)
+                if ((s.ckpt.experts != null or s.ckpt.absent.len > 0) and s.ckpt.get(s.name(suffix)) == null)
                     return .{ .enc = .bf16, .rows = 0, .cols = shape[shape.len - 1], .data = &.{} };
                 return s.mat(suffix, shape);
             }
@@ -336,6 +339,7 @@ pub const Model = struct {
             .layers = layers,
             .inv_freq = inv_freq,
             .experts_fp = if (base == null and ckpt.experts != null) ckpt.experts.?.fingerprint else null,
+            .experts_absent = base == null and ckpt.absent.len > 0,
         };
     }
 

@@ -34,6 +34,11 @@ fn shardName(s: []const u8) bool {
         s[0] != '.' and std.mem.indexOfAny(u8, s, "/\\\x00") == null;
 }
 
+/// A tensor of the routed experts, which an experts file replaces.
+fn routedExpert(name: []const u8) bool {
+    return std.mem.indexOf(u8, name, ".mlp.experts.") != null;
+}
+
 threadlocal var last_stat: [3]u64 = .{ 0, 0, 0 }; // mapFile's file, for addFile
 
 pub const Checkpoint = struct {
@@ -48,6 +53,9 @@ pub const Checkpoint = struct {
     /// package has no BF16 routed experts.
     files: std.StringHashMapUnmanaged([]const u8) = .empty,
     experts: ?Experts = null,
+    /// Files the index names that are not in the directory: they hold routed experts only
+    /// (openDir refuses a missing file with anything else in it), so an experts file must be attached.
+    absent: []const []const u8 = &.{},
     /// A package's mapped shards and their files, for reads past the mapping (ple_direct.zig).
     shard_files: std.ArrayList(ShardFile) = .empty,
     /// From a ZIR package (zir/mount.zig): the trunk disk cache must not rewrite
@@ -161,7 +169,8 @@ pub const Checkpoint = struct {
             if (parsed.value != .object) return Error.InvalidCheckpoint;
             const wm = parsed.value.object.get("weight_map") orelse return Error.InvalidCheckpoint;
             if (wm != .object) return Error.InvalidCheckpoint;
-            var seen: std.StringHashMapUnmanaged(void) = .empty;
+            var seen: std.StringHashMapUnmanaged(bool) = .empty; // file -> is it here
+            var absent: std.ArrayList([]const u8) = .empty;
             var it = wm.object.iterator();
             while (it.next()) |kv| {
                 if (kv.value_ptr.* != .string) return Error.InvalidCheckpoint;
@@ -171,9 +180,19 @@ pub const Checkpoint = struct {
                     return Error.InvalidCheckpoint;
                 }
                 if (seen.contains(shard)) continue;
-                try seen.put(alloc, try alloc.dupe(u8, shard), {});
+                const file = try alloc.dupe(u8, shard);
                 const path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, shard });
-                try self.addFile(io, path);
+                const here = if (self.addFile(io, path)) true else |e| if (e == error.FileNotFound) false else return e;
+                try seen.put(alloc, file, here);
+                if (!here) try absent.append(alloc, file);
+            }
+            if (absent.items.len > 0) {
+                it = wm.object.iterator();
+                while (it.next()) |kv| if (!seen.get(kv.value_ptr.string).? and !routedExpert(kv.key_ptr.*)) {
+                    diag.set("{d} of the model's {d} files are not there; '{s}' is needed: it holds {s}", .{ absent.items.len, seen.count(), kv.value_ptr.string, kv.key_ptr.* });
+                    return error.MissingModelFile;
+                };
+                self.absent = absent.items;
             }
         } else |e| {
             if (e != error.FileNotFound) {
@@ -361,4 +380,31 @@ test "checkpoint index: shard names stay in the directory, tensors appear once" 
     });
     var ok = try Checkpoint.openDir(io, a, dir);
     ok.deinit();
+}
+
+test "checkpoint index: a missing file is fine when it holds routed experts only, else it is named" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const shard = try testFile(a,
+        \\{"w":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}}
+    , 4);
+    defer a.free(shard);
+    try tmp.dir.writeFile(io, .{ .sub_path = "x.safetensors", .data = shard });
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data =
+        \\{"weight_map":{"w":"x.safetensors","m.layers.0.mlp.experts.down_proj":"e1.safetensors","m.layers.1.mlp.experts.gate_up_proj":"e1.safetensors","m.layers.1.mlp.experts.down_proj":"e2.safetensors"}}
+    });
+    var ck = try Checkpoint.openDir(io, a, dir);
+    defer ck.deinit();
+    try std.testing.expectEqual(@as(usize, 2), ck.absent.len);
+    try std.testing.expect(ck.get("w") != null and ck.get("m.layers.0.mlp.experts.down_proj") == null);
+    // the same file with one tensor zn needs
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data =
+        \\{"weight_map":{"w":"x.safetensors","m.layers.0.mlp.experts.down_proj":"e1.safetensors","m.layers.0.mlp.gate.weight":"e1.safetensors"}}
+    });
+    try std.testing.expectError(error.MissingModelFile, Checkpoint.openDir(io, a, dir));
+    try std.testing.expectEqualStrings("1 of the model's 2 files are not there; 'e1.safetensors' is needed: it holds m.layers.0.mlp.gate.weight", diag.last);
 }

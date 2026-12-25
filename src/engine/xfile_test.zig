@@ -70,6 +70,80 @@ test "quantized experts attach, run, and more bits stay closer to BF16" {
     _ = try xfile.attach(&model, bytes);
 }
 
+test "a model whose routed experts' files are missing runs on its experts file, with the same logits" {
+    const gpa = testing.allocator;
+    var whole = model_zig.Checkpoint.init(gpa);
+    defer whole.deinit();
+    try whole.addSafetensors(tiny.model);
+    var full = try model_zig.Model.init(gpa, &whole, tiny.config);
+    defer full.deinit();
+    const f: qmat.Format = .{ .bits = 4, .levels = 16 };
+    const bytes = try build(gpa, &full, f, f);
+    defer gpa.free(bytes);
+    _ = try xfile.attach(&full, bytes);
+
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var gone: usize = 0;
+    for (0..full.layers.len) |li| for ([_][]const u8{ "gate_up_proj", "down_proj" }) |n| {
+        const name = try std.fmt.allocPrint(gpa, "model.language_model.layers.{d}.mlp.experts.{s}", .{ li, n });
+        defer gpa.free(name);
+        gone += @intFromBool(li > 0 and ckpt.map.remove(name)); // layer 0's are here: a file held them beside others
+    };
+    try testing.expectEqual(2 * (full.layers.len - 1), gone);
+    try testing.expectError(error.MissingTensor, model_zig.Model.init(gpa, &ckpt, tiny.config)); // not known to be missing
+    ckpt.absent = &.{"model-00002-of-00003.safetensors"};
+    var model = try model_zig.Model.init(gpa, &ckpt, tiny.config);
+    defer model.deinit();
+    try testing.expect(model.experts_absent and model.layers[1].moe.gate_up.rows == 0 and model.layers[0].moe.gate_up.rows > 0);
+    _ = try xfile.attach(&model, bytes);
+    try testing.expectEqual(xfile.fingerprint(&full), xfile.fingerprint(&model)); // the file's word for it
+    var a = try model_zig.State.init(gpa, &full);
+    defer a.deinit();
+    var b = try model_zig.State.init(gpa, &model);
+    defer b.deinit();
+    for ([_]u32{ 3, 7, 11 }) |tok| try testing.expectEqualSlices(f32, (try full.step(&a, tok, true)).?, (try model.step(&b, tok, true)).?);
+    // files of another shape are still refused
+    try testing.expectError(error.BadExpertsFile, xfile.attach(&model, bytes[0 .. bytes.len - 1]));
+}
+
+test "a model without its routed experts' weights takes a bitplane experts file, then only files of the same weights" {
+    const gpa = testing.allocator;
+    const bpx = @import("bpx.zig");
+    const rig = @import("rot_test.zig");
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = try rig.wideConfig(a);
+    var whole = model_zig.Checkpoint.init(gpa);
+    defer whole.deinit();
+    try whole.addSafetensors(try rig.widen(a));
+    var full = try model_zig.Model.init(gpa, &whole, cfg);
+    defer full.deinit();
+    const bytes = try a.alignedAlloc(u8, .@"64", bpx.Layout.forModel(&full).fileBytes());
+    @memset(bytes, 0);
+    var sink: bpx.MemSink = .{ .bytes = bytes };
+    _ = try bpx.fill(gpa, null, &full, null, false, &sink, null);
+    try bpx.attach(&full, bytes);
+
+    for (0..full.layers.len) |li| for ([_][]const u8{ "gate_up_proj", "down_proj" }) |n|
+        try testing.expect(whole.map.remove(try std.fmt.allocPrint(a, "model.language_model.layers.{d}.mlp.experts.{s}", .{ li, n })));
+    whole.absent = &.{"model-00002-of-00003.safetensors"};
+    var model = try model_zig.Model.init(gpa, &whole, cfg);
+    defer model.deinit();
+    try testing.expectError(error.BadExpertsFile, bpx.attach(&model, bytes[0 .. bytes.len - 64]));
+    try testing.expectEqual(null, model.experts_fp); // a damaged file has no say
+    try bpx.attach(&model, bytes);
+    var x = try model_zig.State.init(gpa, &full);
+    defer x.deinit();
+    var y = try model_zig.State.init(gpa, &model);
+    defer y.deinit();
+    for ([_]u32{ 3, 7, 11 }) |tok| try testing.expectEqualSlices(f32, (try full.step(&x, tok, true)).?, (try model.step(&y, tok, true)).?);
+    bytes[8] ^= 1; // the fingerprint: a second file, made from other weights
+    try testing.expectError(error.BadExpertsFile, bpx.attach(&model, bytes));
+}
+
 test "fingerprint does not panic on a tiny expert tensor" {
     const gpa = testing.allocator;
     var ckpt = model_zig.Checkpoint.init(gpa);
