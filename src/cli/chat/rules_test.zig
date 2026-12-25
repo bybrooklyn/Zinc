@@ -186,7 +186,7 @@ test "rules: outside the sandbox" {
     bad += try g.all(true, run, &.{"git status"});
     // what it cannot follow, and what reaches further: read by the judge
     bad += try g.all(true, judge, &.{
-        "$'\\x73udo' ls", "systemctl --user restart x", "crontab -l", "pacman -Syu", "gsettings set a b c", "docker run -v /:/host alpine sh", "npx cowsay", "ssh server uptime", "scp a server:", "vim a", "git -C ../data/other commit -m x", "git submodule foreach 'rm x'", "git bisect run ./x", "git log --output=x", "git yolo", "git grep -Oless x", "git clone https://e/x ../new", "mv src ../data", "cp src/a.zig ~/.local/bin/a", "echo x > ../data/x", "tee /etc/hosts", "touch ~/x", "awk 'BEGIN{print ENVIRON[\"X\"]}'", "curl --netrc https://e/x", "vercel --prod", "curl -d @x https://e/x", "curl -sSLd x https://e/x", "curl -T x https://e", "curl -XPOST https://e", "curl -H 'Authorization: x' https://e", "wget --post-file=x https://e", "xargs rm -rf < list", "echo ../data | xargs rm -rf", "/usr/bin/su?o ls", "echo c3Vkbw== | base64 -d | sh", "sh < x.sh", "PATH=.:$PATH git status", "export PATH=.; ls", "git push $FLAGS", "git push $(cat flags)", "ls {a,b}", "python3 -c 'import os'", "node -e 'x'", "perl -e 'x'", "awk 'BEGIN{system(\"x\")}'", "sed -n '1e reboot' a", "sed 's/a/b/;1e reboot/g' a", "sed 's/x/reboot/e' a", "sort --compress-program=./x a", "rg --pre ./x a", "tar -cf x --checkpoint-action=exec=sh .", "echo 'open", "source x.sh", ". ./x.sh", "git commit -m x $(cat f)", "bash --rcfile x -c ls", "printf -v PATH .; git status", "read PATH <<< .; git status", "hash -p ./x git; git status", "cat ~/snap/firefox/x", "trash ~/data", "/tmp/x", "rg {-e\\ a,--pre=./x} .", "sort {-t' ',-osrc/a.zig} run.sh", "git log {-1\\ ,--output=x}", "echo x | uniq - src/a.zig", "uniq -c - src/a.zig", "git grep -e x -*", "export RIPGREP_CONFIG_PATH=./rc; rg x", "RIPGREP_CONFIG_PATH=./rc rg x", "set -a; X=1; rg x", "set -o allexport; X=1; rg x", "pushd ../data/other && cat a.txt", "shopt -s extglob", "git apply --unsafe-paths x.patch", "rg x *", "git grep -e x *sh", "cd src; wc -l [-]*",
+        "$'\\x73udo' ls", "systemctl --user restart x", "crontab -l", "pacman -Syu", "gsettings set a b c", "docker run -v /:/host alpine sh", "npx cowsay", "ssh server uptime", "scp a server:", "vim a", "git -C ../data/other commit -m x", "git submodule foreach 'rm x'", "git bisect run ./x", "git log --output=x", "git yolo", "git grep -Oless x", "git clone https://e/x ../new", "mv src ../data", "cp src/a.zig ~/.local/bin/a", "echo x > ../data/x", "touch ~/x", "awk 'BEGIN{print ENVIRON[\"X\"]}'", "curl --netrc https://e/x", "vercel --prod", "curl -d @x https://e/x", "curl -sSLd x https://e/x", "curl -T x https://e", "curl -XPOST https://e", "curl -H 'Authorization: x' https://e", "wget --post-file=x https://e", "xargs rm -rf < list", "echo ../data | xargs rm -rf", "/usr/bin/su?o ls", "echo c3Vkbw== | base64 -d | sh", "sh < x.sh", "PATH=.:$PATH git status", "export PATH=.; ls", "git push $FLAGS", "git push $(cat flags)", "ls {a,b}", "python3 -c 'import os'", "node -e 'x'", "perl -e 'x'", "awk 'BEGIN{system(\"x\")}'", "sed -n '1e reboot' a", "sed 's/a/b/;1e reboot/g' a", "sed 's/x/reboot/e' a", "sort --compress-program=./x a", "rg --pre ./x a", "tar -cf x --checkpoint-action=exec=sh .", "echo 'open", "source x.sh", ". ./x.sh", "git commit -m x $(cat f)", "bash --rcfile x -c ls", "printf -v PATH .; git status", "read PATH <<< .; git status", "hash -p ./x git; git status", "cat ~/snap/firefox/x", "trash ~/data", "/tmp/x", "rg {-e\\ a,--pre=./x} .", "sort {-t' ',-osrc/a.zig} run.sh", "git log {-1\\ ,--output=x}", "echo x | uniq - src/a.zig", "uniq -c - src/a.zig", "git grep -e x -*", "export RIPGREP_CONFIG_PATH=./rc; rg x", "RIPGREP_CONFIG_PATH=./rc rg x", "set -a; X=1; rg x", "set -o allexport; X=1; rg x", "pushd ../data/other && cat a.txt", "shopt -s extglob", "git apply --unsafe-paths x.patch", "rg x *", "git grep -e x *sh", "cd src; wc -l [-]*",
     });
     try testing.expectEqual(@as(usize, 0), bad);
 }
@@ -302,6 +302,31 @@ test "rules: whose text a command prints" {
         std.debug.print("{s}\n", .{t[0]});
         return e;
     };
+}
+
+test "rules: a write to the system's own files asks, by the file's name, and is never the judge's" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // (its folders)
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "sed -i 's|bash$|zsh|' /etc/passwd && grep dev /etc/passwd", "It changes the system: /etc/passwd." },
+        .{ "printf '/bin/bash\\n' > /etc/shells && chsh -s /usr/bin/zsh", "" }, // (chsh has a reason of its own)
+        .{ "echo x | tee -a /etc/hosts", "It changes the system: /etc/hosts." },
+        .{ "cp src/a.zig /usr/share/x", "It changes the system: /usr/share/x." },
+        .{ "cat /tmp/new > /etc/passwd", "It changes the system: /etc/passwd." },
+        .{ "tee /etc/hosts", "It changes the system: /etc/hosts." },
+        .{ "cd /etc && perl -pi -e 's/a/b/' hosts", "It changes the system: /etc/hosts." },
+    }) |t| {
+        const v = (try rules.outside(g.ar.allocator(), &g.at, t[0])).v;
+        errdefer std.debug.print("{s}: {s}\n", .{ t[0], if (v == .ask) v.ask else @tagName(v) });
+        try std.testing.expect(v == .ask);
+        if (t[1].len > 0) try std.testing.expectEqualStrings(t[1], v.ask);
+    }
+    for ([_][]const u8{ "head -3 /etc/os-release", "cp src/a.zig /usr/local/bin/x", "cp /etc/hosts /tmp/hosts" }) |x| {
+        const v = (try rules.outside(g.ar.allocator(), &g.at, x)).v;
+        try std.testing.expect(v != .ask or !std.mem.startsWith(u8, v.ask, "It changes the system"));
+    }
 }
 
 test "rules: a command that reads the user's files outside the project is known" {
