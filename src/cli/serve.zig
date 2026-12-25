@@ -492,6 +492,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const adapt_on = gpu != null and adaptOn();
     engine.xcache.keep_empty = adapt_on;
     @import("../engine/xfreq.zig").variant = variant; // the last session's counts seed the cache
+    if (@import("../engine/xtier.zig").current) |t| @import("../engine/xtier_keep.zig").start(t);
     const dev = gpu_opt.devstep(gpa, gpu, &model, out);
     var ple_moved = try load.pleVram(gpa, io, pool, &model, gpu, out);
     defer ple_moved.deinit();
