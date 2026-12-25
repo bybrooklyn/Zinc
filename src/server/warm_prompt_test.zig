@@ -18,6 +18,11 @@ const starts = [_]i64{ 1796756580_000, 1796760180_000, 1796763780_000 };
 /// `warm`; one chat per start; at its end the pinned entry is spilled, as serve's stop does.
 /// Returns the warm's result.
 fn server(f: *Fixture, disk: *ConvStore, warm: bool, out: []Chat) !Scheduler.Warmed {
+    return serverUntil(f, disk, warm, true, &starts, out);
+}
+
+/// `stops`: false: it goes without a stop's writes.
+fn serverUntil(f: *Fixture, disk: *ConvStore, warm: bool, stops: bool, times: []const i64, out: []Chat) !Scheduler.Warmed {
     const gpa = std.testing.allocator;
     var sl = try Slots.init(gpa, &f.model, .{ .max_context = 4096, .turn = 200, .conv = disk }, 3, std.math.maxInt(usize));
     defer sl.deinit();
@@ -39,7 +44,7 @@ fn server(f: *Fixture, disk: *ConvStore, warm: bool, out: []Chat) !Scheduler.War
         }
         try std.testing.expectEqual(@as(usize, (try warm_prompt.ids(f.arena.allocator(), cfg)).len), w.tokens);
     }
-    for (starts, out) |t, *o| {
+    for (times, out) |t, *o| {
         const imp = try f.path("{{\"title\":\"t\",\"messages\":[{{\"role\":\"user\",\"content\":\"what is a zebra?\",\"time\":{d}}}]}}", .{t});
         const id = (try f.json("POST", "/zinc/conversations/import", imp)).object.get("id").?.string;
         const r = try f.call(cfg, "POST", try f.path("/zinc/conversations/{s}/regenerate", .{id}), "{\"settings\":{\"thinking\":\"off\",\"temperature\":0}}");
@@ -49,8 +54,30 @@ fn server(f: *Fixture, disk: *ConvStore, warm: bool, out: []Chat) !Scheduler.War
         o.* = .{ .cache_n = st.get("cache_n").?.integer, .prompt_n = st.get("prompt_n").?.integer, .content = msgs[1].object.get("content").?.string };
     }
     sched.stop();
-    sched.cache.spillPinned();
+    if (stops) sched.cache.spillPinned();
     return w;
+}
+
+test "a system text that nobody warmed is read once: from the disk after a stop, and after none where it is written at once" {
+    const pc = @import("../engine/prefix_cache.zig");
+    for ([_]bool{ false, true }) |at_once| {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        _ = try f.json("PUT", "/zinc/settings", "{\"thinking\":\"off\"}");
+        var disk = ConvStore.init(std.testing.io, std.testing.allocator, try f.path("{s}/cache/conv", .{f.cfg.home.?}), 7, 1 << 40);
+        const prefix: i64 = @intCast((try warm_prompt.ids(f.arena.allocator(), f.cfg)).len);
+        pc.base_at_once = at_once;
+        defer pc.base_at_once = false;
+        // (the web page's system text ends with the chat's start time: the same one twice)
+        var first: [1]Chat = undefined;
+        _ = try serverUntil(&f, &disk, false, !at_once, starts[0..1], &first);
+        try std.testing.expect(first[0].cache_n < prefix);
+        var next: [1]Chat = undefined;
+        _ = try serverUntil(&f, &disk, false, false, starts[0..1], &next);
+        try std.testing.expect(next[0].cache_n >= prefix);
+        try std.testing.expectEqualStrings(first[0].content, next[0].content);
+    }
 }
 
 test "warm system prompt: every new chat restores it, a restart reads it from disk, replies unchanged" {
