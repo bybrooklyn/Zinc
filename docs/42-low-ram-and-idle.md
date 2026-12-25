@@ -7,7 +7,7 @@ modelled; nothing was run on the real model.
 
 ## 1. PLE rows by direct I/O (`ple_direct.zig`, `sys/dio.zig`)
 
-As Strata does (`docs/research/strata-comparison.md` §3): the read-ahead (decode) and warmer
+As Strata does: the read-ahead (decode) and warmer
 (prefill) threads `pread` the 4 KiB page(s) under each row from the extract opened with
 `O_DIRECT` (macOS: `F_NOCACHE`), then copy the row into the row cache. 16 threads each
 (were 8): blocking reads, so threads are the queue depth. The table's pages never enter the
@@ -109,7 +109,8 @@ meanwhile; release ~0.3 s. A partial tier comes back expert by expert, slower (n
 ## Lite mode: one RAM budget (`ram_budget.zig`)
 
 `zn serve|chat|gen|bench model|plan --ram N` (GB = GiB, resident RAM for the whole engine) or
-`--lite` (= `--ram 8`). Without either, nothing changes. The budget is split once, when the
+`--lite` (= `--ram 8`). Without either, a computer with 20 GiB of RAM or more has no limit; with less Zinc
+sets one itself, 12 GiB or 4 less than there is, and says so (`ZINC_NO_LITE=1` stops that). The budget is split once, when the
 experts file is known, and printed at load:
 
 ```

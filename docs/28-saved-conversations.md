@@ -175,10 +175,10 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
 
 A stored conversation (web UI, `/zinc/conversations`) that reaches the trigger is compacted instead
 of refused. API clients that send their own history are not touched (that is later work, on request
-only). Code: `src/server/compact*.zig`; the design is in the main session's notes.
+only). Code: `src/server/compact*.zig`.
 
-- **Trigger.** `--compact-at N` tokens (default 131072, provisional until the needle sweep gives a
-  measured knee; `/health` says `provisional`; 0 turns it off), never past 80% of the context
+- **Trigger.** `--compact-at N` tokens (default 131072, under `--ram` 60% of what its share for conversations
+  holds if that is less; `/health` says `provisional`: no measurement chose it; 0 turns it off), never past 80% of the context
   (`--ctx`). `/health` `context`: `limit`, `compact_at`, `compactions`, `failed`, `blocked`,
   `tokens_saved`; `/v1/models` has `context_length`.
 - **The log is never rewritten.** A compaction is one record (`{"t":"compact",rec}`) in the

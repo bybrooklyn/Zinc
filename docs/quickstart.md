@@ -2,9 +2,10 @@
 
 ## Use Zinc
 
-1. Install it: see [the README](../README.md#install). `install.sh` also runs `zn doctor` and `zn setup`, which downloads the model (45 GB of disk).
-2. Start it: `zn serve`, then open <http://127.0.0.1:8080>. For the coding agent, run `zinc` in a project folder, or in your home folder to work on any project below it. `zn` controls everything else: `zn help` lists it.
-3. Something wrong? `zn doctor` checks this machine and says what to fix.
+1. Install it: see [the README](../README.md#install). `install.sh` also runs `zn doctor` and `zn setup`, which downloads the model (42 GB, so have 45 GB of disk). If you left that out: `zn setup`, or `zn pull` for the download alone.
+2. For the coding agent, run `zinc` in a project folder, or in your home folder to work on any project below it. It starts the server when there is none. `/help` in it lists the commands. Without Zinc's own model on the computer it works with another one: `/model` connects them.
+3. For the web page, run `zn serve` and open <http://127.0.0.1:8080>. `zn stop` ends the server, `zn pause` gives its memory back for a while.
+4. Something wrong? `zn doctor` checks this machine and says what to fix. `zn help` lists everything else, and [docs/16](16-cli-and-config.md) explains it.
 
 ## Work on Zinc
 
@@ -25,7 +26,7 @@ scripts/start-server.sh     # builds zn if needed, then starts it
 | `scripts/run-tests.sh` | The fast tests. `gpu`, `e2e` or `all` for the others ([TESTING.md](TESTING.md)). |
 | `scripts/run-benchmark.sh` | Speed and quality on the real model. Flags go to `zn bench model`. |
 
-The scripts build only when there is no `zig-out/bin/zn`. After a change, run `zig build --release=fast`.
+`start-server.sh` and `run-benchmark.sh` build only when there is no `zig-out/bin/zn`. After a change, run `zig build --release=fast`.
 
 Zinc keeps models and data in `~/.zinc`, never in this folder. To use a model from another place, pass `--model DIR`.
 Git ignores `models` and `.worktrees` here, so you can keep your own there. `git clean -x` deletes ignored files: use a link to a folder outside for anything you want to keep.

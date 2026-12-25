@@ -9,7 +9,7 @@ Which tests to run, and when. The tiers are one test binary; the runner
 | `just test-gpu` | GPU tier: every test that uses the GPU | after GPU or engine changes |
 | `just test-e2e` | forked `zn serve`, `zn eval --local`, signals and shutdown | after server/CLI changes |
 | `just test-all` | every test (the union of the three) | before reporting work done |
-| `just ci` | format, `test-all`, release build, aarch64-macos/linux cross builds | before a push (the gate) |
+| `just ci` | format, `test-all`, release build, cross builds for macOS, Windows and aarch64 Linux | before a push (the gate) |
 
 `-Dtest-filter=TEXT` (repeatable) narrows any of them. All use `--release=fast` and `nice`.
 

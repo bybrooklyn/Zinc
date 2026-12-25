@@ -5,6 +5,9 @@ no winpthread DLL). CI cross-builds it on every push; a tag releases
 `zn-x86_64-windows-{avx512,v3}.exe` with the chat UI built in. `install.ps1` installs one.
 Linux code paths are unchanged: every Windows path sits behind a comptime OS check.
 
+**To use it:** `zn serve` and the web page, and `zinc` for reading and changing files. `zinc` runs no
+commands yet (below), and `/undo` has what the file tools changed.
+
 ## How it is put together
 
 | Need | Linux | Windows (file) |
@@ -30,7 +33,7 @@ The hand-written Zen 5 asm is SysV-only and left out; the C AVX-512 kernels take
   files or network. `zn doctor` says so and the tool answers "no sandbox". An AppContainer
   runner (no file or network access by default, Job Object limits, kill-on-close) is the way
   to turn it on; it needs a real Windows machine to build and check.
-- **`zinc`'s commands are off too, for now.** The sandbox for them is written (tools/shell_win.zig) and
+- **`zinc`'s commands are off too, for now.** The sandbox for them is written (`src/tools/shell_win.zig`) and
   nobody has seen it hold on a real PC. `ZINC_WIN_COMMANDS=1` turns them on for a trial; then zinc first
   tries to break each rule itself (some seconds, at each start), and stays without commands where one
   does not hold. `!command`, which
@@ -44,7 +47,7 @@ The hand-written Zen 5 asm is SysV-only and left out; the C AVX-512 kernels take
 
 | Need | Choice | What it cannot do |
 |---|---|---|
-| Files | `CreateProcessSecurityEnvironment` (processmodel.dll): an AppContainer with a list of folders, made for one command and gone after it. No administrator, no user of its own, no file's rights changed. tools/psec.zig writes its specification, by Microsoft's published schema (github.com/microsoft/mxc, MIT) | Windows 11 24H2 or newer with the updates since August 2026; without it there are no commands. A folder that programs of all apps may read (`C:\Program Files`) can be read |
+| Files | `CreateProcessSecurityEnvironment` (processmodel.dll): an AppContainer with a list of folders, made for one command and gone after it. No administrator, no user of its own, no file's rights changed. `src/tools/psec.zig` writes its specification, by Microsoft's published schema (github.com/microsoft/mxc, MIT) | Windows 11 24H2 or newer with the updates since August 2026; without it there are no commands. A folder that programs of all apps may read (`C:\Program Files`) can be read |
 | Read-only folders in the project (`.git\hooks`) | The same list: the nearer path counts. Because a folder over them could be renamed (mxc issue 1822), zinc holds each one open meanwhile, which Windows does not allow to be moved | A file that is not there yet cannot be named. zinc looks every 50 ms and takes it away, as on Linux |
 | Network | None. The specification can name one proxy, but it opens the computer's loopback for the command, and Microsoft gives no guarantee about the other ports | Installs and downloads run `outside`, with a question |
 | The end of all it started | A job object with kill-on-close, 1,024 processes, half of the free RAM | |
