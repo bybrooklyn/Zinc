@@ -97,7 +97,7 @@ pub var pause_ms: i64 = 1000; // a second of waiting; tests shorten it
 const tries = 6; // of a provider that is busy
 const cuts = 2; // that often it is asked again after it broke off; once on this computer
 const patience = 300; // seconds without a way to it, before a task ends for that: the Wi-Fi changes, a train is in a tunnel
-pub var silent_ms: i64 = 3000; // then the user reads who is waited for; tests shorten it
+pub var silent_ms: i64 = 2000; // then the user reads who is waited for; tests shorten it
 pub var beat_ms: i64 = 90_000; // of a provider whose streams are never silent (table.Entry.beats); tests shorten it
 const longest_wait = 120; // seconds; a limit for hours is told, not waited for
 
