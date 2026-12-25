@@ -33,7 +33,10 @@ pub fn all(c: *Chat) !void {
         _ = ar.reset(.retain_capacity);
         const a = ar.allocator();
         switch (m.role) {
-            .user => if (m.words()) try c.disp.said(m.request()),
+            .user => if (m.words()) {
+                try c.disp.turnOver();
+                try c.disp.said(m.request());
+            },
             .assistant => {
                 calls = m.calls;
                 try c.disp.thinks(m.reasoning);
@@ -48,6 +51,7 @@ pub fn all(c: *Chat) !void {
             },
         }
     }
+    try c.disp.turnOver();
     if (c.leave.news.len > 0) try c.note("{s}", .{c.leave.news}) else if (c.recovered > 0) try c.note("This task was cut off in the middle. Its steps are back; say \"go on\" to finish it.", .{});
     if (c.returns.len > 0) try c.note("{s}", .{c.returns});
     try c.log.flush();
@@ -95,6 +99,7 @@ fn rows(c: *Chat, ar: *std.heap.ArenaAllocator, msgs: []const std.json.Value, fr
 
 fn user(c: *Chat, s: []const u8) !void {
     const words = (convo.Msg{ .role = .user, .content = s }).request();
+    try c.disp.turnOver(); // the reply before it
     if (words.len > 0) return c.disp.said(words);
     if (std.mem.startsWith(u8, s, convo.job_mark)) return c.note("{s}", .{convo.jobLine(s)});
     if (!std.mem.startsWith(u8, s, convo.ran_mark ++ "$ ")) return;

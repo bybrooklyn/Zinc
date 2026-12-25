@@ -62,9 +62,11 @@ pub const Display = struct {
     /// what was drawn last, for the blank lines between
     last: Kind = .none,
     open: bool = false, // a text of the model's is being written
-    /// the work since the last text, for its one line (deeds.zig); `group`: its block on the screen
-    deeds: std.ArrayList(deeds_zig.Deed) = .empty,
+    /// what was done since the message, and from `since` on the work since the last text, for its one
+    /// line (deeds.zig); `group`: its block on the screen
+    deeds: std.ArrayList(Done) = .empty,
     deeds_ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+    since: usize = 0,
     group: u32 = 0,
     question: struct { id: u32 = 0, last: Kind = .none, tall: bool = false, diff: []u8 = &.{} } = .{}, // what stands over a question goes once it is answered
     peek: ?*@import("../../tools/shell.zig").Peek = null, // what the running command prints
@@ -107,7 +109,10 @@ pub const Display = struct {
     pics: Pictures.Pictures = .{},
 
     /// `group`: the line it stands in; `change`: its hunk, all of it.
-    const Step = struct { id: u32, group: u32 = 0, ok: bool, call: []u8, what: []u8, out: []u8, how: []u8 = &.{}, change: []u8 = &.{} };
+    /// `red`: it is broken still, and the reply is over.
+    const Step = struct { id: u32, group: u32 = 0, ok: bool, red: bool = false, call: []u8, what: []u8, out: []u8, how: []u8 = &.{}, change: []u8 = &.{} };
+    /// `step`: the one that is kept of it (0: none), `group`: its line on the screen (0: it has none there).
+    const Done = struct { deed: deeds_zig.Deed, step: u32 = 0, group: u32 = 0 };
     const max_steps = 400; // (Ctrl+O in the terminal's own history lists the last of them)
 
     fn keepStep(d: *Display, x: struct { group: u32 = 0, ok: bool, call: []const u8, what: []const u8, out: []const u8, how: []const u8 = "", change: []const u8 = "" }) void {
@@ -184,7 +189,7 @@ pub const Display = struct {
         try d.flowTo(w, 2, false);
         try w.splatByteAll(' ', d.margin() + 2);
         try w.print("{s}{f}{s}", .{ if (c) theme.dim else "", text.safe(s.what), if (c) theme.reset else "" });
-        if (s.how.len > 0) try w.print("{s}{s}{f}{s}", .{ text.sep, if (!c) "" else if (s.ok) theme.good else theme.bad, text.safe(s.how), if (c) theme.reset else "" });
+        if (s.how.len > 0) try w.print("{s}{s}{f}{s}", .{ text.sep, if (!c) "" else if (s.ok) theme.good else if (s.red) theme.bad else theme.dim, text.safe(s.how), if (c) theme.reset else "" });
         try w.writeAll("\n");
     }
 
@@ -263,34 +268,72 @@ pub const Display = struct {
 
     /// The work since the last text is done: its line stands.
     pub fn settle(d: *Display) Error!void {
-        if (d.deeds.items.len == 0) return;
+        if (d.deeds.items.len == d.since) return;
         if (!d.flows) {
+            // what stands in the terminal's own history can turn red no more: it is as it is by now
+            for (d.since..d.deeds.items.len) |i| d.deeds.items[i].deed.red = deeds_zig.broken(d.deeds.items, i);
             try d.gap(.deeds);
-            try d.deedLine();
+            try d.deedLine(d.deeds.items[d.since..]);
         }
-        d.deeds.clearRetainingCapacity();
-        _ = d.deeds_ar.reset(.retain_capacity);
+        d.since = d.deeds.items.len;
         d.group = 0;
     }
 
-    fn deedLine(d: *Display) !void {
+    fn deedLine(d: *Display, all: []const Done) !void {
         try d.flow(0, false);
         try d.indent();
-        try deeds_zig.write(d.out, d.deeds.items, d.color);
+        try deeds_zig.write(d.out, all, d.color);
         try d.out.writeAll("\n");
+    }
+
+    /// The reply is over: the lines of what is broken still turn red, where they stand.
+    pub fn turnOver(d: *Display) !void {
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        try d.turnOverLocked();
+        try d.out.flush();
+    }
+
+    fn turnOverLocked(d: *Display) !void {
+        try d.settle();
+        const all = d.deeds.items;
+        var i: usize = 0;
+        while (i < all.len) {
+            const from = i;
+            var red = false;
+            while (i < all.len and (i == from or (all[i].group == all[from].group and all[i].group > 0))) : (i += 1) {
+                const x = &all[i];
+                if (x.group == 0 or !deeds_zig.broken(all, i)) continue;
+                x.deed.red = true;
+                red = true;
+                for (d.steps.items) |*s| if (s.id == x.step) {
+                    s.red = true;
+                };
+            }
+            if (!red) continue;
+            try d.out.print(Screen.block ++ "u;{d}\x07", .{all[from].group});
+            try d.deedLine(all[from..i]);
+            try d.out.writeAll(Screen.block ++ "\x07");
+        }
+        d.deeds.clearRetainingCapacity();
+        d.since = 0;
+        _ = d.deeds_ar.reset(.retain_capacity);
     }
 
     /// One more step into the line; on its own screen it grows where it stands.
     fn did(d: *Display, x: deeds_zig.Deed) !void {
-        try d.deeds.append(d.gpa, x);
-        if (!d.flows) return d.closeText(); // (what is said after it begins anew, and the line stands between the two)
+        if (!d.flows) {
+            try d.closeText(); // (what is said after it begins anew, and the line stands between the two)
+            return d.deeds.append(d.gpa, .{ .deed = x });
+        }
         if (d.group == 0) {
             try d.gap(.deeds);
             d.step_id += 1;
             d.group = d.step_id;
             try d.out.print(Screen.block ++ "s;{d}\x07", .{d.group});
         } else try d.out.print(Screen.block ++ "u;{d}\x07", .{d.group});
-        try d.deedLine();
+        try d.deeds.append(d.gpa, .{ .deed = x, .group = d.group });
+        try d.deedLine(d.deeds.items[d.since..]);
         try d.out.writeAll(Screen.block ++ "\x07");
     }
 
@@ -513,6 +556,7 @@ pub const Display = struct {
     pub fn finished(d: *Display, s: []const u8) !void {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        try d.turnOverLocked();
         try d.gap(.end);
         try d.flow(0, false);
         try d.indent();
@@ -716,6 +760,7 @@ pub const Display = struct {
         if (hunk or (ok and edits)) {
             d.keepStep(.{ .ok = true, .call = call_json, .what = if (hunk) bareName(what) else what, .out = output, .change = if (hunk) got else "" });
             if (asked and !d.flows) { // it stands above already
+                try d.made(call.arguments);
                 d.last = .step;
                 d.tall = true;
                 return d.out.flush();
@@ -726,6 +771,7 @@ pub const Display = struct {
             try d.changed(d.out, s, true);
             d.tall = hunk;
             if (d.flows) try d.out.writeAll(Screen.block ++ "\x07");
+            try d.made(call.arguments);
         } else if (ok and std.mem.eql(u8, call.name, "ask_user") and output.len > 0) {
             d.keepStep(.{ .ok = ok, .call = call_json, .what = what, .out = output });
             try d.gap(.answer);
@@ -734,10 +780,21 @@ pub const Display = struct {
             const x = try deeds_zig.of(d.deeds_ar.allocator(), call.name, call.arguments, if (sum.len > 0) sum else what, output, ok);
             try d.did(x);
             const group = if (d.flows) d.group else 0;
+            const at = d.deeds.items.len - 1;
             if (std.mem.indexOf(u8, output, @import("missing.zig").lost)) |i| try d.warned(output[i .. std.mem.indexOfScalarPos(u8, output, i, '\n') orelse output.len]);
             d.keepStep(.{ .group = group, .ok = !x.bad, .call = call_json, .what = what, .out = output, .how = x.how });
+            d.deeds.items[at].step = d.step_id;
         }
         try d.out.flush();
+    }
+
+    /// A file was changed: what could not be changed in it before is put right.
+    fn made(d: *Display, args: std.json.Value) !void {
+        const path = if (args == .object) args.object.get("path") orelse return else return;
+        if (path != .string) return;
+        try d.settle(); // (it has a line of its own)
+        try d.deeds.append(d.gpa, .{ .deed = .{ .line = "", .change = try d.deeds_ar.allocator().dupe(u8, path.string) } });
+        d.since = d.deeds.items.len;
     }
 
     /// "Changed a.zig at line 3", "at lines 3, 9", "a.zig: lines 3-5 replaced", "Created b.zig, 50
@@ -1447,7 +1504,7 @@ test "tool text never reaches the terminal with control bytes; our colours and U
     }
     try std.testing.expectEqual(@as(usize, 0), bad);
     try std.testing.expect(std.mem.indexOf(u8, w, clean) != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "\x1b[31m") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, theme.dim) != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "]0;t") != null); // the ESC went, the rest is plain text
     d.deinit();
 }
@@ -1778,4 +1835,87 @@ test "in the terminal's own history too the work stands between the words it was
     try d.finished("4s");
     var b: [1024]u8 = undefined;
     try std.testing.expectEqualStrings("● First.\n  Ran make\n\n● Second.\n  Ran make\n\n  4s\n", live.strip(&b, out.written()));
+}
+
+test "a failure is grey while the reply runs; what is broken still as it ends turns red where it stands" {
+    const a = std.testing.allocator;
+    const Run = struct {
+        d: Display,
+        out: std.Io.Writer.Allocating,
+        s: Screen,
+
+        fn run(r: *@This(), cmd: []const u8, show: []const u8, ok: bool) !void {
+            var b: [400]u8 = undefined;
+            const k = r.d.sink();
+            try k.tool.?(k.ctx, try std.fmt.bufPrint(&b, "{{\"name\":\"run_command\",\"arguments\":{{\"command\":\"{s}\"}}}}", .{cmd}), try std.fmt.bufPrint(b[300..], "Ran {s}", .{cmd}), show, ok, 1);
+        }
+        fn says(r: *@This(), t: []const u8) !void {
+            r.d.begin();
+            const k = r.d.sink();
+            try k.text(k.ctx, t);
+            try r.d.end();
+        }
+        /// All that stands there by now.
+        fn seen(r: *@This()) ![]const u8 {
+            try r.d.out.flush();
+            if (!r.d.flows) return r.out.written();
+            var past: std.ArrayList(u8) = .empty;
+            defer past.deinit(a);
+            try r.s.add(r.out.written(), &past);
+            r.out.clearRetainingCapacity();
+            return r.s.b.items;
+        }
+        /// The lines with red in them.
+        fn red(r: *@This(), want: []const []const u8) !void {
+            var it = std.mem.splitScalar(u8, try r.seen(), '\n');
+            var n: usize = 0;
+            while (it.next()) |l| if (std.mem.indexOf(u8, l, theme.bad) != null) {
+                errdefer std.debug.print("{s}\n", .{l});
+                try std.testing.expect(n < want.len and std.mem.indexOf(u8, l, want[n]) != null);
+                n += 1;
+            };
+            errdefer std.debug.print("{s}\n", .{r.seen() catch ""});
+            try std.testing.expectEqual(want.len, n);
+        }
+    };
+    for ([_]bool{ true, false }) |own| for ([_]usize{ 148, 60 }) |cols| {
+        var r: Run = .{ .d = undefined, .out = .init(a), .s = .{ .gpa = a, .width = cols } };
+        defer r.out.deinit();
+        defer r.s.deinit();
+        r.d = .{ .out = &r.out.writer, .io = std.testing.io, .color = true, .width = cols, .gpa = a, .docked = true, .flows = own };
+        defer r.d.deinit();
+        try r.d.said("go");
+        try r.run("pacman -Q tmux", "exit 1   config file could not be read", false);
+        try r.says("No pacman here.\n");
+        try r.run("python3 -m unittest", "1 of 4 failed   test_late: no", false);
+        try r.run("make", "exit 2   a.c:3: expected ';'", false);
+        try r.red(&.{});
+        try r.says("I repair the test first.\n");
+        try r.run("python3 -m unittest", "4 passed", true);
+        // the terminal's own history keeps what was true when it was written there
+        try r.red(if (own) &.{} else &.{"2 failed"});
+        try r.says("The build is still broken.\n");
+        const before = try a.dupe(u8, try r.seen());
+        defer a.free(before);
+        try r.d.finished("4s");
+        try r.red(&.{"2 failed"});
+        if (!own) continue;
+        // the same words and rows, and once it is opened only what is broken is red
+        var x: std.ArrayList(u8) = .empty;
+        defer x.deinit(a);
+        var b1: [4096]u8 = undefined;
+        var b2: [4096]u8 = undefined;
+        try std.testing.expect(std.mem.startsWith(u8, live.strip(&b1, try r.seen()), live.strip(&b2, before)));
+        const id = for (r.d.steps.items) |s| {
+            if (s.red) break s.group;
+        } else return error.TestUnexpectedResult;
+        try std.testing.expect(try r.d.whole(a, id, &x) == .under);
+        var it = std.mem.splitScalar(u8, x.items, '\n');
+        while (it.next()) |l| try std.testing.expectEqual(std.mem.indexOf(u8, l, "Ran make") != null, std.mem.indexOf(u8, l, theme.bad) != null);
+        // the next message has nothing to do with it
+        try r.d.said("and now");
+        try r.run("make", "", true);
+        try r.d.finished("1s");
+        try r.red(&.{"2 failed"});
+    };
 }

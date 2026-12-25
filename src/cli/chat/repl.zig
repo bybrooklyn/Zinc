@@ -663,6 +663,7 @@ pub const Chat = struct {
         if (c.still) |s| s.take(c);
         defer if (c.still) |s| s.drop(c.io);
         defer if (!c.leave.mid) journal.done(c);
+        defer c.disp.turnOver() catch {}; // (also one that was stopped, or broke)
         c.generate() catch |e| {
             if (c.leave.mid) return e; // its steps are in the journal, for the chat that goes on
             const lost = c.eng == .remote and c.eng.remote.lost;
