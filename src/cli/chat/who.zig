@@ -360,16 +360,13 @@ pub fn envKey(e: *const table.Entry) ?[]const u8 {
     return @import("../providers/keys.zig").tidy(v);
 }
 
-/// Who answers, for the start of a chat, in `a`; "": Zinc's own.
+/// What the start of a chat has to say about who answers, beyond the name in its first line, in `a`; "": nothing.
 pub fn banner(a: Allocator, r: *const Remote) ![]const u8 {
     const w = r.who orelse return "";
     const c = r.far() orelse return a.dupe(u8, if (r.port == 0) "Nobody answers yet: /model connects one." else "");
-    return std.fmt.allocPrint(a, "{s}{s} from {s} answers. /model changes that.{s}", .{
-        if (w.steps_in) "Zinc's own model is not on this computer (zn setup brings it), so " else "",
-        c.model.label(),
-        c.entry.name,
-        if (c.entry.plan) " It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else "",
-    });
+    const plan = if (c.entry.plan) "It uses your ChatGPT plan: https://chatgpt.com/settings/usage" else "";
+    if (!w.steps_in) return a.dupe(u8, plan);
+    return std.fmt.allocPrint(a, "Zinc's own model is not on this computer (zn setup brings it), so {s} answers.{s}{s}", .{ c.model.label(), if (plan.len > 0) " " else "", plan });
 }
 
 /// Dollars as people write them, small sums with one more digit.
