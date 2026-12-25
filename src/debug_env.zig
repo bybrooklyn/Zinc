@@ -1,6 +1,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+/// Built with -Dmetal-sim: the Metal backend on Linux, its kernels run on the CPU.
+pub const metal_sim = @import("build_opts").metal_sim;
+
 var test_epoch: usize = 1;
 
 /// Call after changing the environment in a test, with readers stopped.
