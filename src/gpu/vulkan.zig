@@ -10,6 +10,7 @@ const Module = hal.Module;
 const Func = hal.Func;
 const manifest = @import("vk/kernels.zig");
 const watch = @import("init_watch.zig");
+const facts = @import("vk_facts.zig");
 
 /// A kernel's SPIR-V, as the HAL reads it.
 const Entry = extern struct { name: [*:0]const u8, spv: [*]const u8, len: usize };
@@ -35,6 +36,8 @@ extern "c" fn zinc_vk_init(ordinal: c_int) bool;
 extern "c" fn zinc_vk_device_count() c_int;
 extern "c" fn zinc_vk_set_device(ordinal: c_int) bool;
 extern "c" fn zinc_vk_shutdown() void;
+extern "c" fn zinc_vk_lost() bool;
+extern "c" fn zinc_vk_fake(cards: ?[*]const facts.Facts, n: c_int, mode: c_int, good: c_int) void;
 extern "c" fn zinc_vk_dev_info(out: *hal.DevInfo) bool;
 extern "c" fn zinc_vk_mem_info(free: *u64, total: *u64) bool;
 extern "c" fn zinc_vk_describe(out: [*]u8, n: usize) void;
@@ -95,7 +98,27 @@ pub const Backend = struct {
     /// Facts for enumerated device `ordinal` (no logical device created).
     pub fn deviceInfo(ordinal: c_int) ?VkDevInfo {
         var d: VkDevInfo = undefined;
-        return if (zinc_vk_device_info(ordinal, &d)) d else null;
+        if (!zinc_vk_device_info(ordinal, &d)) return null;
+        rename(&d.name);
+        return d;
+    }
+    /// A driver's name for its card, as people know it (vk_facts.niceName), in place.
+    fn rename(name: *[128]u8) void {
+        var b: [128]u8 = undefined;
+        const n = facts.niceName(&b, std.mem.sliceTo(name, 0));
+        const k = @min(n.len, name.len - 1);
+        @memcpy(name[0..k], n[0..k]);
+        @memset(name[k..], 0);
+    }
+    /// The driver reset the device, or it stopped answering: nothing on it works any more.
+    pub fn lost() bool {
+        return zinc_vk_lost();
+    }
+    pub const Fault = enum(c_int) { none, lost, hangs };
+    /// Tests: a driver with these cards, which after `good` submissions has `fault`; null: the real
+    /// loader again. Only where no real device was opened.
+    pub fn fake(cards: ?[]const facts.Facts, fault: Fault, good: c_int) void {
+        zinc_vk_fake(if (cards) |c| c.ptr else null, if (cards) |c| @intCast(c.len) else 0, @backingInt(fault), good);
     }
     pub fn candidatesInto(buf: []hal.Cand) []hal.Cand {
         var k: usize = 0;
@@ -116,7 +139,9 @@ pub const Backend = struct {
     }
     pub fn info() ?hal.DevInfo {
         var d: hal.DevInfo = undefined;
-        return if (zinc_vk_dev_info(&d)) d else null;
+        if (!zinc_vk_dev_info(&d)) return null;
+        rename(&d.name);
+        return d;
     }
     pub fn memInfo() ?struct { free: u64, total: u64 } {
         var f: u64 = 0;

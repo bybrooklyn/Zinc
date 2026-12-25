@@ -233,6 +233,8 @@ pub fn resetForTest() void {
 
 pub fn ctxDead() bool {
     if (ctx_dead) return true;
+    if (!metal and vulkan() and Vk.lost()) ctx_dead = true;
+    if (ctx_dead) return true;
     if (metal or vulkan() or api != .cuda) return false;
     if (stickyCode(Cuda.lastError())) {
         ctx_dead = true;
@@ -455,6 +457,12 @@ pub const ledger = struct {
         mem.vram.getPtr(kv.value.acct).give(kv.value.bytes);
         _ = ops.fetchAdd(1, .monotonic);
     }
+    /// Bytes this process holds on the card.
+    pub fn held() u64 {
+        var n: u64 = 0;
+        for (std.enums.values(mem.Vram)) |a| n += mem.vram.getPtr(a).get();
+        return n;
+    }
     /// The context is gone: nothing is held.
     pub fn clear() void {
         take();
@@ -487,6 +495,11 @@ const watch = @import("init_watch.zig");
 pub const Api = enum { none, cuda, vulkan };
 pub var api: Api = .none;
 var chosen = false;
+/// The backend of the card saved by `zn setup` (cli/gpu_saved.zig); ZINC_GPU goes before it.
+pub var prefer: Api = .none;
+/// A chip that shares the PC's RAM (engine/placement_shared.zig): what it may still take of it, given
+/// what this process holds on it. Its driver counts only what the GPU may address.
+pub var ram_left: ?*const fn (used: u64) u64 = null;
 
 /// Whether a display runs on the GPU (CUDA's KERNEL_EXEC_TIMEOUT: its watchdog); null when
 /// it cannot be told (Vulkan, HIP). A Mac always has one.
@@ -516,7 +529,7 @@ fn choose(ordinal: c_int) void {
     const hip_on = if (std.c.getenv("ZINC_HIP")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
     // auto (-1) asks as ordinal 0 does: CUDA when any card answers, the pick after (was
     // init(-1), always false: an NVIDIA box ran on Vulkan, its display unknown)
-    if (std.mem.eql(u8, want, "vulkan")) {
+    if (std.mem.eql(u8, want, "vulkan") or (want.len == 0 and prefer == .vulkan)) {
         api = .vulkan;
     } else if (hip_on or std.mem.eql(u8, want, "cuda") or watch.run(.cuda, zinc_cuda_init, .{@max(ordinal, 0)})) {
         api = .cuda; // (ZINC_HIP=1: the Cuda struct's calls go to hip_hal.c)
@@ -622,7 +635,7 @@ const Dispatch = struct {
     fn memInfoReal() ?MemInfo {
         if (vulkan()) {
             const m = Vk.memInfo() orelse return null;
-            return .{ .free = m.free, .total = m.total };
+            return .{ .free = if (ram_left) |f| @min(m.free, f(ledger.held())) else m.free, .total = m.total };
         }
         const m = Cuda.memInfo() orelse {
             if (stickyCode(Cuda.lastError())) ctx_dead = true;
@@ -1305,6 +1318,8 @@ test "ptxTargetCc and isPtx" {
 
 test {
     _ = @import("metal.zig");
+    _ = @import("vk_facts.zig");
+    if (!metal) _ = @import("vk_fake_test.zig");
     if (!metal) _ = @import("hip_test.zig");
     if (!metal) _ = @import("vulkan.zig");
     _ = @import("vk/smem_test.zig");
