@@ -111,7 +111,7 @@ def one(s, task, d, warm):
     import facts
     r.update(points=points, score=sum(p['ok'] for p in points.values()) / len(points), solved=all(p['ok'] for p in points.values()),
              seconds=round(sum(t['seconds'] for t in turns), 1), late=late, messages=[len(turns), len(texts)], turn_seconds=[t['seconds'] for t in turns], turn_tokens=[t['tokens'] for t in turns],
-             tokens=m.tokens, requests=m.requests, uncounted=m.uncounted, dollars=round(m.dollars, 4), steps=len(run['steps']), failed_steps=sum(not x['ok'] for x in run['steps']),
+             tokens=m.tokens, requests=m.requests, first=m.first, uncounted=m.uncounted, dollars=round(m.dollars, 4), steps=len(run['steps']), failed_steps=sum(not x['ok'] for x in run['steps']),
              changed=run['diff'], report_facts=facts.check(run['answer'], run['said'], run['steps'], run['diff']), model_errors=m.errors[:5])
     return r
 
@@ -160,8 +160,9 @@ def start(out, systems, note):
     return n
 
 
-def run(out, systems, tasks, repeats, note='', say=print):
-    """0 all done, 3 the model went away, 4 the money limit, 5 the model did not answer. The same command goes on."""
+def run(out, systems, tasks, repeats, note='', say=print, until=None):
+    """0 all done, 3 the model went away, 4 the money limit, 5 the model did not answer, 6 `until` (seconds since 1970) has
+    come and no run began after it. The same command goes on."""
     out = os.path.abspath(out)
     for t in tasks:  # without its tools a task would be lost by everybody, and nobody would know why
         lack = [NEEDS[l] for l in t.meta['language'].split(', ') if not shutil.which(NEEDS[l])]
@@ -181,12 +182,15 @@ def run(out, systems, tasks, repeats, note='', say=print):
 
     def aside(why, kind):
         tidy(d)
-        save(f'{d}/void.json', {'task': t.id, 'system': s.name, 'repeat': r, 'session': session, 'why': why, 'kind': kind})
+        save(f'{d}/void.json', {'task': t.id, 'system': s.name, 'repeat': r, 'session': session, 'why': why, 'kind': kind, 'seconds': round(time.time() - began)})
         os.makedirs(f'{out}/void', exist_ok=True)
         shutil.move(d, f'{out}/void/{time.time_ns() // 10**6}-{s.name}-{t.id}-{r}')
 
     for n, (r, t, s) in enumerate(todo, 1):
-        d = f'{out}/runs/{s.name}/{t.id}/{r}'
+        if until and time.time() >= until:
+            say(f'stopped: the time is up, {len(todo) - n + 1} runs are left. The same command goes on from here.')
+            return 6
+        d, began = f'{out}/runs/{s.name}/{t.id}/{r}', time.time()
         if os.path.isdir(d):
             work._drop(d)
         os.makedirs(d)

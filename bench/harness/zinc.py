@@ -3,7 +3,7 @@ then keeps the end free for its answer. No other harness can, so it is not told 
 import json
 from .base import Harness, Turn, events, step, write
 
-KIND = {'run_command': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit', 'ask_user': 'ask'}
+KIND = {'run_command': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit', 'ask_user': 'ask', 'task': 'agent'}
 
 
 class H(Harness):

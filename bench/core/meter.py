@@ -57,6 +57,15 @@ def has_tools(body):
         return False
 
 
+def effort(body):
+    """How much thinking a request asks for, in its own word; '' when it does not say."""
+    try:
+        j = json.loads(body)
+        return str(j.get('reasoning_effort') or (j.get('output_config') or {}).get('effort') or (j.get('reasoning') or {}).get('effort') or '')
+    except (ValueError, AttributeError):
+        return ''
+
+
 def service_ended(why):
     """The service, not the agent, ended the work: the key, the credit, a rate limit, too much load."""
     return bool(why) and (why.startswith(('401,', '402,', '429,', '529,')) or 'credit balance' in why)
@@ -128,6 +137,7 @@ class Meter:
         self.requests = self.uncounted = 0
         self.dollars, self.broken, self.errors = 0.0, [], []
         self.asked = self.open = 0
+        self.first = None  # the agent's first request: the thinking it asks for, the tokens of its prompt
         self.replies = []  # for each request to the model: whether it was the agent's work, and why it was refused (None: answered)
         self.lock, self.start = threading.Lock(), time.monotonic()
 
@@ -173,6 +183,8 @@ class Meter:
             self.requests += path.split('?')[0] not in ('/health', '/props', '/v1/models', '/models')
             if body and path.split('?')[0].endswith(ASKS) and status:
                 self.replies.append((has_tools(body), trouble(status, answer)))
+                if u and self.first is None and has_tools(body):
+                    self.first = {'effort': effort(body), 'prompt': sum(u.get(k, 0) for k in ('in', 'write5', 'write1h', 'cached'))}
             if u:
                 for k, n in u.items():
                     self.tokens[k] += n

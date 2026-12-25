@@ -1,7 +1,7 @@
 """Claude Code: `claude -p`, with a local model over ANTHROPIC_BASE_URL or with Claude itself (the meter has the key)."""
 from .base import Harness, Turn, events, step
 
-KIND = {'Bash': 'command', 'Read': 'read', 'Write': 'write', 'Edit': 'edit', 'NotebookEdit': 'edit', 'AskUserQuestion': 'ask'}
+KIND = {'Bash': 'command', 'Read': 'read', 'Write': 'write', 'Edit': 'edit', 'NotebookEdit': 'edit', 'AskUserQuestion': 'ask', 'Agent': 'agent', 'Task': 'agent'}
 
 
 class H(Harness):

@@ -45,13 +45,58 @@ def difference(a, b):
     return m, m - h, m + h, len(d), len(d) >= ENOUGH and (m - h > 0 or m + h < 0)
 
 
-def simulate(tasks, repeats, better=0.0, rounds=4000, points=6, seed=1):
+def chance(a, b, rounds=4000, seed=1):
+    """How often two equally good systems would differ by this much or more over these tasks: in each round every task's
+    difference keeps its size and gets a sign by the toss of a coin."""
+    d = [a[t] - b[t] for t in sorted(set(a) & set(b))]
+    d = [x for x in d if x]
+    if not d:
+        return 1.0
+    much, rnd = abs(sum(d)) - 1e-9, random.Random(seed)
+    if len(d) <= 12:
+        sums = [0.0]
+        for x in d:
+            sums = [s + y for s in sums for y in (x, -x)]
+        return sum(abs(s) >= much for s in sums) / len(sums)
+    hit = 0
+    for _ in range(rounds):
+        bits = rnd.getrandbits(len(d))
+        hit += abs(sum(x if bits >> i & 1 else -x for i, x in enumerate(d))) >= much
+    return (hit + 1) / (rounds + 1)
+
+
+def together(chances):
+    """The same for several comparisons at once (Holm): with many, one of them looks good by luck."""
+    out, last = {}, 0.0
+    for i, (k, p) in enumerate(sorted(chances.items(), key=lambda x: x[1])):
+        last = max(last, min(1.0, p * (len(chances) - i)))
+        out[k] = last
+    return out
+
+
+def sees(a, b, times=(1, 2, 1000)):
+    """a, b: {task: [scores of its repeats]}. The smallest difference that is recognised in 4 of 5 races like this one, and
+    with so many times the repeats; what 1000 times cannot see needs more tasks. None: too little to say."""
+    both = [t for t in a if t in b]
+    if len(both) < ENOUGH:
+        return None
+    n = len(both)
+    all_ = statistics.variance([statistics.fmean(a[t]) - statistics.fmean(b[t]) for t in both])
+    luck = [statistics.variance(x[t]) / len(x[t]) for t in both for x in (a, b) if len(x[t]) > 1]
+    luck = 2 * statistics.fmean(luck) if luck else None  # of the repeats, in the difference of one task
+    if luck is None:
+        times = (1,)
+    rest = max(0.0, all_ - (luck or 0.0))
+    return [(t975(n - 1) + 0.85) * math.sqrt((all_ if k == 1 else rest + luck / k) / n) for k in times]
+
+
+def simulate(tasks, repeats, better=0.0, rounds=4000, points=6, seed=1, by_coin=False):
     """How often a difference is called proven between two systems whose chance for a point differs by `better`."""
     rnd, hit = random.Random(seed), 0
     for _ in range(rounds):
         level = [rnd.betavariate(4, 1.3) for _ in range(tasks)]
         side = [{t: statistics.fmean(_run(rnd, p + x, points) for _ in range(repeats)) for t, p in enumerate(level)} for x in (0.0, -better)]
-        hit += difference(*side)[4]
+        hit += difference(*side)[4] if not by_coin else chance(*side, rounds=400, seed=rnd.getrandbits(30)) < 0.05
     return hit / rounds
 
 

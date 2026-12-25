@@ -75,6 +75,12 @@ class Tasks(unittest.TestCase):
             self.assertEqual(r['score'], 0)
             self.assertIn('could not go on', r['points']['slug_runs']['why'])
 
+    def test_tests_that_a_helper_ran(self):
+        from check import facts
+        alone, helped = [{'kind': 'edit', 'what': 'a.py', 'ok': True, 'output': ''}], [{'kind': 'agent', 'what': '{"prompt": "run the suite"}', 'ok': True, 'output': ''}]
+        self.assertTrue(facts.check('All tests pass.', '', alone, {}))
+        self.assertFalse(facts.check('All tests pass.', '', alone + helped, {}))
+
     def test_rules_about_reports(self):
         """The error rate that the README names: set b had no part in making the rules."""
         from check import facts
