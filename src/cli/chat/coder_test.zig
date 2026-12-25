@@ -1387,7 +1387,9 @@ test "coder: while a job works in the project, what only reads there runs beside
     var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
     g.k.jobs = &jobs;
     try g.c.send("go");
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, g.out.written(), "outside the sandbox"));
+    var out: usize = 0;
+    for (g.c.disp.steps.items) |x| out += @intFromBool(std.mem.indexOf(u8, x.what, "outside the sandbox") != null);
+    try testing.expectEqual(@as(usize, 1), out);
     const last = g.s.seen.items[3];
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "AAA\\n[exit 0]"));
     try has(last, "A job is still running in the project");

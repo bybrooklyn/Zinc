@@ -784,7 +784,7 @@ test "zir load: vision and mtp may be left out at install, required parts may no
     try testing.expectError(error.StaleStamp, mount.open(io, gpa, o.out_dir));
     try testing.expectError(error.PartialComponent, zv.verifyWith(io, gpa, o.out_dir, allow, null));
     try cwd.writeFile(io, .{ .sub_path = vis[1], .data = v1 });
-    try testing.expectError(error.NotVerified, mount.open(io, gpa, o.out_dir));
+    try testing.expectError(error.StaleStamp, mount.open(io, gpa, o.out_dir));
     r = try zv.verifyWith(io, gpa, o.out_dir, allow, null);
     try testing.expectEqualStrings("mtp", r.absent[0..r.n_absent][0]);
     {
@@ -798,7 +798,7 @@ test "zir load: vision and mtp may be left out at install, required parts may no
     try testing.expectError(error.MissingShard, mount.open(io, gpa, o.out_dir));
     try testing.expectError(error.MissingShard, zv.verify(io, gpa, o.out_dir, null));
     try testing.expectError(error.MissingShard, zv.verifyWith(io, gpa, o.out_dir, allow, null));
-    try testing.expectError(error.NotVerified, mount.open(io, gpa, o.out_dir));
+    try testing.expectError(error.MissingShard, mount.open(io, gpa, o.out_dir));
 }
 
 /// Resident pages of a mapping, Linux /proc/self/pagemap present bits over [ptr,ptr+len);
