@@ -11,10 +11,11 @@ const Mat = @import("mat.zig").Mat;
 /// address) would bind the short one for both. (The simulator's have no pages: its tests go lower.)
 pub var least: usize = 1 << 20;
 
-/// Whether m can be read in place: int8 rows inside a mapped file (not rows built on the heap).
+/// Whether m can be read in place: int8 rows inside a mapped file (not rows built on the heap), from
+/// a multiple of 16 bytes on (the matvecs load that much at once).
 pub fn fits(m: Mat) bool {
     if (comptime !hal.metal) return false;
-    return m.enc == .q8r64 and m.data.len >= least and @import("../sys/guard.zig").lookupAddr(@intFromPtr(m.data.ptr)) != null;
+    return m.enc == .q8r64 and m.data.len >= least and @intFromPtr(m.data.ptr) % 16 == 0 and @import("../sys/guard.zig").lookupAddr(@intFromPtr(m.data.ptr)) != null;
 }
 
 test "a package's int8 rows are read where they are mapped, neighbours in launches of their own" {
@@ -27,7 +28,7 @@ test "a package's int8 rows are read where they are mapped, neighbours in launch
     const cols = 512;
     const rb = @import("mat.zig").q8RowBytes(cols);
     const rows = 2048; // just over 1 MiB each
-    const file = try gpa.alignedAlloc(u8, .fromByteUnits(16384), 2 * rows * rb);
+    const file = try gpa.alignedAlloc(u8, .fromByteUnits(16384), 2 * rows * rb + 16);
     defer gpa.free(file);
     var prng = std.Random.DefaultPrng.init(3);
     const r = prng.random();
@@ -37,12 +38,13 @@ test "a package's int8 rows are read where they are mapped, neighbours in launch
         for (0..cols / 64) |g| std.mem.writeInt(u16, file[i * rb + cols + 2 * g ..][0..2], @bitCast(@as(f16, 0.01)), .little);
     }
     const a: Mat = .{ .enc = .q8r64, .rows = rows, .cols = cols, .data = file[0 .. rows * rb] };
-    const b: Mat = .{ .enc = .q8r64, .rows = rows, .cols = cols, .data = file[rows * rb ..] };
+    const b: Mat = .{ .enc = .q8r64, .rows = rows, .cols = cols, .data = file[rows * rb ..][0 .. rows * rb] };
     try std.testing.expect(!fits(a));
     guard.noteMap(@intFromPtr(file.ptr), file.len, null, 0);
     defer guard.forgetMap(@intFromPtr(file.ptr), file.len);
     try std.testing.expect(fits(a) and fits(b));
     try std.testing.expect(!fits(a.rowsView(0, 16))); // a few KiB: copied
+    try std.testing.expect(!fits(.{ .enc = .q8r64, .rows = rows, .cols = cols, .data = file[8..][0 .. rows * rb] })); // not at 16 bytes
     try gpu.uploadQ8(a);
     try gpu.uploadQ8(b);
     try std.testing.expectEqual(@intFromPtr(a.data.ptr), gpu.find(a).?);
