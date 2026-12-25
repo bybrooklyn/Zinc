@@ -162,6 +162,23 @@ test "who: a provider's model works in the project, gets nothing of Zinc's own f
     try t.expectEqual(@as(usize, 2), s.f.seen.items.len);
 }
 
+test "who: back to Zinc's own model when its server is gone meanwhile: it does not say that it answers" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{says("I am Qwen.")}, &.{ .{ .body = says("I am big.") }, .{ .body = says("still big") } });
+    defer s.deinit();
+    const c = &s.g.c;
+    try s.connect();
+    try t.expect(try c.line("hello") and try c.line("/model big") and try c.line("who?"));
+    const libc = @import("../../sys/pc.zig").c;
+    _ = libc.shutdown(s.g.s.fd, libc.SHUT.RDWR);
+    try t.expect(try c.line("/model zinc"));
+    try has(s.g.out.written(), "Qwen4 does not run any more. zn serve starts it, then pick it again.");
+    try t.expect(std.mem.indexOf(u8, s.g.out.written(), "Qwen4 answers now") == null);
+    try t.expect(try c.line("and now?")); // whoever answered goes on
+    try t.expectEqualStrings("still big", c.convo.last().?.content);
+}
+
 test "who: Zinc's model asks a bigger one for advice after one question" {
     if (win) return error.SkipZigTest;
     const ask = comptime calls(&.{.{ "advice", "{\\\"problem\\\":\\\"It prints 3, not 4.\\\",\\\"code\\\":[\\\"a.txt\\\"]}" }});

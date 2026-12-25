@@ -2,6 +2,7 @@
 //! all of them and leads to the providers (providers.zig).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const libc = @import("../../sys/pc.zig").c;
 const Chat = @import("repl.zig").Chat;
 const board = @import("board.zig");
 const size = @import("stats.zig").size;
@@ -416,8 +417,14 @@ fn own(c: *Chat, w: *Who) !void {
 
 /// Zinc's server runs, started now if need be. False: it was said why not.
 fn ready(c: *Chat, w: *Who) !bool {
-    // (it may have been started meanwhile, when the chat began without it)
+    // (it may have been started meanwhile, when the chat began without it; or have gone while another model answered)
+    const had = w.zinc;
+    if (had) w.zinc = stands(c.eng.remote.port);
     if (w.zinc or try w.look(c.eng.remote)) return true;
+    if (!w.installed and had) {
+        try c.note("{s} does not run any more. zn serve starts it, then pick it again.", .{w.ownName()});
+        return false;
+    }
     if (!w.installed) {
         try c.note("{s} is not on this computer yet. To get it leave zinc and run zn setup, a 42 GB download.{s}", .{ w.ownName(), if (w.small) " This computer has little memory for it: it would run, but slowly." else "" });
         return false;
@@ -432,6 +439,14 @@ fn ready(c: *Chat, w: *Who) !bool {
     }
     try c.note("{s} did not start. zn doctor says what is wrong.", .{w.ownName()});
     return false;
+}
+
+/// Whether somebody still listens where Zinc's server was.
+fn stands(port: u16) bool {
+    const hc = @import("../hclient.zig");
+    const fd = hc.connect(port, 3) orelse return false;
+    _ = libc.close(fd);
+    return true;
 }
 
 /// `x` answers from now on.
