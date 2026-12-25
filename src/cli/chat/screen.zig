@@ -172,6 +172,7 @@ pub const Screen = struct {
         const new = try s.gpa.dupe(u8, s.b.items[at..]);
         defer s.gpa.free(new);
         s.b.items.len = at;
+        s.from = @min(s.from, at); // (it may have come in several parts)
         const i = s.step(id) orelse return;
         const x = &s.blocks.items[i];
         if (x.open and new.len > 0) {
