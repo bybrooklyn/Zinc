@@ -911,8 +911,10 @@ pub const Coder = struct {
     /// Null: it runs. What always asks has no keys, so "always" is not offered for it, and a
     /// saved one does not help it.
     pub fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []const u8, sink: Sink, at: ?*const places.Places) !?Question {
-        // (nothing here reads PowerShell, and /undo does not see there what a command did)
-        if (comptime win) return .{ .why = "On Windows Zinc asks before each command: /undo cannot take back what one does." };
+        if (comptime win) { // (/undo does not see there what a command did)
+            const v = (try rules.outside(a, &c.where(false), cmd)).v;
+            return if (v == .run and !outside and c.mode != .manual) null else .{ .why = if (v == .ask) v.ask else "On Windows Zinc asks before each command that may change something: /undo cannot take that back." };
+        }
         const manual = c.mode == .manual;
         const in = c.where(true);
         const out = if (at) |x| x.* else c.where(false);

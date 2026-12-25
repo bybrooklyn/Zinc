@@ -238,6 +238,7 @@ test "npm: only an install on its own reaches the registry" {
 }
 
 test "npm: publishing and signing in are found, also behind other programs" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (PowerShell there: ps_rules.zig)
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
