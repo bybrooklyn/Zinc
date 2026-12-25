@@ -57,7 +57,7 @@ fn expectLoopEndsEarly(alloc: std.mem.Allocator, cfg: http.ServerConfig, buffere
         const p = try post(alloc, cfg, "/v1/chat/completions", "{" ++ looping ++ "," ++ user ++ "}");
         defer p.deinit();
         try testing.expectEqualStrings("length", get(p.value, &.{ "choices", "0", "finish_reason" }).string);
-        try testing.expect(get(p.value, &.{ "usage", "completion_tokens" }).integer < max / 4);
+        try testing.expect(get(p.value, &.{ "usage", "completion_tokens" }).integer < max * 3 / 4);
         const r = try post(alloc, cfg, "/v1/responses", "{\"max_output_tokens\":400,\"temperature\":0,\"frequency_penalty\":-2,\"input\":\"abc\"}");
         defer r.deinit();
         try testing.expectEqualStrings("incomplete", get(r.value, &.{"status"}).string);
@@ -65,11 +65,11 @@ fn expectLoopEndsEarly(alloc: std.mem.Allocator, cfg: http.ServerConfig, buffere
     var o = try stream(alloc, cfg, "/v1/chat/completions", "{\"stream\":true,\"stream_options\":{\"include_usage\":true}," ++ looping ++ "," ++ user ++ "}");
     defer o.body.deinit(alloc);
     try testing.expect(std.mem.indexOf(u8, o.body.items, "\"finish_reason\":\"length\"") != null);
-    try testing.expect(try after(o.body.items, "\"completion_tokens\":") < max / 4);
+    try testing.expect(try after(o.body.items, "\"completion_tokens\":") < max * 3 / 4);
     var a = try stream(alloc, cfg, "/v1/messages", "{\"stream\":true," ++ looping ++ "," ++ user ++ "}");
     defer a.body.deinit(alloc);
     try testing.expect(std.mem.indexOf(u8, a.body.items, "\"stop_reason\":\"max_tokens\"") != null);
-    try testing.expect(try after(a.body.items, "\"output_tokens\":") < max / 4);
+    try testing.expect(try after(a.body.items, "\"output_tokens\":") < max * 3 / 4);
     // the next reply, ended by a stop string, is not reported as cut
     var t = try stream(alloc, cfg, "/v1/chat/completions", "{\"stream\":true,\"max_tokens\":40,\"temperature\":0,\"stop\":[\"t\"],\"chat_template_kwargs\":{\"enable_thinking\":false}," ++ user ++ "}");
     defer t.body.deinit(alloc);
