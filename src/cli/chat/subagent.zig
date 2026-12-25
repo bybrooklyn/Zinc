@@ -158,7 +158,7 @@ const Team = struct {
             j.got = if (j.prompt) |p| one(t, j, p) catch |e| Got{ .ok = false, .text = @errorName(e) } else .{ .ok = false, .text = j.why };
             j.ms = @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds - t0, std.time.ns_per_ms));
             if (j.pane()) |p| p.over(if (j.got.ok) "" else j.got.text, j.ms) catch {};
-            t.c.disp.crew.end(j.row, j.got.ok);
+            t.c.disp.subOver(j.row, j.got.ok, j.got.text);
         }
     }
 };
@@ -397,12 +397,16 @@ const Quiet = struct {
     fn approve(ctx: *anyopaque, n: []const u8, args: []const u8, conv: []const u8) anyerror![]const u8 {
         const q = of(ctx);
         const mine = !q.held;
+        q.t.c.disp.crew.asks(q.j.row, true); // (also while another one's question stands there)
+        defer q.t.c.disp.crew.asks(q.j.row, false);
         if (mine) q.lock();
         defer if (mine) q.unlock();
         return q.t.to.approve.?(q.t.to.ctx, n, args, conv);
     }
     fn questions(ctx: *anyopaque, a: Allocator, qs: []const panel.Question) anyerror!?[]const []const u8 {
         const q = of(ctx);
+        q.t.c.disp.crew.asks(q.j.row, true);
+        defer q.t.c.disp.crew.asks(q.j.row, false);
         return q.t.to.questions.?(q.t.to.ctx, a, qs); // (only from a tool: the lock is held)
     }
 };

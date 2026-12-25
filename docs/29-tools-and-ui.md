@@ -541,12 +541,14 @@ terminal's process, not in the server.
   over other words. Only its mark and words have the colour. All that needs 24-bit colour and a known
   background; elsewhere there are the three fixed steps (`heat`), with 16 colours no orange, with NO_COLOR
   nothing.
-- **Subagents and jobs** stand in a list right under the line you type in (under.zig), where you are in
-  the last row below it. A row says what that one does now or did last ("reads src/build.ts", does.zig),
-  never "Thinking"; nothing in the list moves. One that is over has a green dot and its time, one without
-  an answer a red one. Down from the last row of the line goes into the list, Up from its first row, Esc
-  or a letter back; a click marks a row. When all are done the list goes away, and Down brings it back:
-  the subagents of a chat stay for as long as it is open, and /undo after /clear brings them back too.
+- **Subagents and jobs** stand in a list right under the line you type in (under.zig): a name, and at the
+  right how long it is at it ("waits" before its turn). A word stands only where one asks something, with a
+  yellow dot, or has failed, with a red one and why. One that is done leaves the list at once and one line in
+  the chat, `Finished "Audit codecs"   31s`, that a click opens with its answer; one that failed stays until
+  the model has gone on. The line does not move while rows go, only when the list is empty. Down from the
+  last row of the line goes into the list, and from its last row on to those of this chat that are over;
+  `/subagents` shows all of them at once. Up from its first row, Esc or a letter goes back; a click marks a
+  row. The subagents of a chat stay for as long as it is open, and /undo after /clear brings them back too.
 - Enter on a row, or a second click, shows that one in the chat's place (pane.zig): a subagent's whole task,
   then its words, steps and changes as the chat draws them, live and also when it is over; of a job its
   command and what it prints. The last row says whose it is. Left and Right go to the others, Esc back to

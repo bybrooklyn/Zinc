@@ -119,11 +119,11 @@ pub const Display = struct {
     const Done = struct { deed: deeds_zig.Deed, step: u32 = 0, group: u32 = 0, alone: bool = false };
     const max_steps = 400; // (Ctrl+O in the terminal's own history lists the last of them)
 
-    fn keepStep(d: *Display, x: struct { group: u32 = 0, ok: bool, call: []const u8, what: []const u8, out: []const u8, how: []const u8 = "", change: []const u8 = "" }) void {
+    fn keepStep(d: *Display, x: struct { id: u32 = 0, group: u32 = 0, ok: bool, call: []const u8, what: []const u8, out: []const u8, how: []const u8 = "", change: []const u8 = "" }) void {
         const g = d.gpa;
-        d.step_id += 1;
+        if (x.id == 0) d.step_id += 1;
         d.steps.append(g, .{
-            .id = d.step_id,
+            .id = if (x.id > 0) x.id else d.step_id,
             .group = x.group,
             .ok = x.ok,
             .call = g.dupe(u8, x.call) catch &.{},
@@ -351,6 +351,64 @@ pub const Display = struct {
         try d.deeds.append(d.gpa, .{ .deed = x, .group = d.group, .alone = alone });
         try d.deedLine(d.deeds.items[d.since..], alone);
         try d.out.writeAll(Screen.block ++ "\x07");
+    }
+
+    /// A subagent is over, from its own thread: its line stands under the words that sent it. A click
+    /// opens its answer, once the model has it (onTool).
+    pub fn subOver(d: *Display, x_: ?*@import("crew.zig").One, ok: bool, said_: []const u8) void {
+        const x = x_ orelse return;
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        if (!ok) x.why_n = put(&x.why, whyShort(said_));
+        d.crew.end(x, ok);
+        if (!d.docked) return;
+        d.helped(x.title[0..x.title_n], ok, said_, x.ms) catch return;
+        x.line = d.step_id;
+        d.out.flush() catch {};
+    }
+
+    fn put(b: []u8, s: []const u8) usize {
+        const t = text.completePrefix(s[0..@min(s.len, b.len)]);
+        @memcpy(b[0..t.len], t);
+        return t.len;
+    }
+
+    /// "Finished "Audit codecs"   31s", "Failed "Audit minis"   no connection   40s".
+    fn helped(d: *Display, title: []const u8, ok: bool, said_: []const u8, ms: i64) !void {
+        try d.settle();
+        try d.gap(.deeds);
+        d.step_id += 1;
+        if (d.flows) try d.out.print(Screen.block ++ "s;{d}\x07", .{d.step_id});
+        try d.flow(0, false);
+        const dim, const off = if (d.color) .{ theme.dim, theme.reset } else .{ "", "" };
+        try d.out.print("{s}{s}{s}{s}{s} \"{f}\"", .{ d.dotted(d.alone), if (ok or !d.color) dim else theme.bad, if (ok) "Finished" else "Failed", off, dim, text.safe(title) });
+        var b: [24]u8 = undefined;
+        const time = if (ms > 0) @import("under.zig").List.whole(&b, ms) else "";
+        if (!ok) { // all of it in one row
+            var cut: [400]u8 = undefined;
+            const why = wrap.truncate(&cut, whyShort(said_), d.textWidth() -| (d.margin() + "Failed \"\"".len + text.width(title) + 2 * text.sep.len + time.len));
+            if (why.len > 3) try d.out.print(text.sep ++ "{f}", .{text.safe(why)});
+        }
+        if (time.len > 0) try d.out.print(text.sep ++ "{s}", .{time});
+        try d.out.print("{s}\n", .{off});
+        if (d.flows) try d.out.writeAll(Screen.block ++ "\x07");
+    }
+
+    /// Of "The subagent stopped: No connection to a.org could be made (its certificate). It was asked
+    /// twice." what fits into a line: "No connection to a.org could be made".
+    fn whyShort(s_: []const u8) []const u8 {
+        var s = std.mem.trim(u8, s_[0 .. std.mem.indexOfScalar(u8, s_, '\n') orelse s_.len], " ");
+        for ([_][]const u8{ "The subagent stopped: ", "The subagent was ", "The subagent " }) |lead| if (std.mem.startsWith(u8, s, lead)) {
+            s = s[lead.len..];
+        };
+        for ([_][]const u8{ ". ", " (" }) |x| s = s[0 .. std.mem.indexOf(u8, s, x) orelse s.len];
+        return std.mem.trimEnd(u8, s, ". ");
+    }
+
+    fn titleOf(args: std.json.Value, sum: []const u8) []const u8 {
+        if (args == .object) if (args.object.get("title")) |t| if (t == .string and t.string.len > 0) return t.string;
+        const from = std.mem.indexOf(u8, sum, ": ") orelse return "a subagent"; // "Subagent: Audit codecs, 3 steps"
+        return sum[from + 2 .. std.mem.lastIndexOf(u8, sum, ", ") orelse sum.len];
     }
 
     /// What nothing may fold away stands right under the line.
@@ -594,6 +652,7 @@ pub const Display = struct {
         try d.flow(0, false);
         try d.out.print("{s}{s}{f}{s}\n", .{ d.dotted(true), if (d.color) theme.dim else "", text.safe(s), if (d.color) theme.reset else "" });
         try d.out.flush();
+        d.crew.settle();
     }
 
     /// A message was sent: its tokens count from zero.
@@ -763,7 +822,6 @@ pub const Display = struct {
     };
 
     fn onTool(ctx: *anyopaque, call_json: []const u8, sum: []const u8, output: []const u8, ok: bool, ms: i64) !void {
-        _ = ms;
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
@@ -811,6 +869,15 @@ pub const Display = struct {
             d.keepStep(.{ .ok = ok, .call = call_json, .what = what, .out = output });
             try d.gap(.answer);
             try d.answered(call.arguments, output);
+        } else if (d.docked and std.mem.eql(u8, call.name, @import("subagent.zig").name)) {
+            const title = titleOf(call.arguments, sum);
+            var id = d.crew.lineOf(title); // (it stands there since that one was over)
+            if (id == 0) {
+                try d.helped(title, ok, output, ms);
+                id = d.step_id;
+            }
+            if (std.mem.indexOf(u8, output, @import("missing.zig").lost)) |i| try d.warned(output[i .. std.mem.indexOfScalarPos(u8, output, i, '\n') orelse output.len]);
+            d.keepStep(.{ .id = id, .ok = ok, .call = call_json, .what = what, .out = output });
         } else if (ok and @import("memory_tool.zig").stands(call.name, sum)) {
             d.keepStep(.{ .ok = ok, .call = call_json, .what = sum, .out = output });
             try d.settle(); // (counted with other steps nobody would see it)
@@ -1157,6 +1224,7 @@ pub const Display = struct {
         try d.md.finish();
         if (!d.docked) try d.settle();
         try d.out.flush();
+        d.crew.settle();
     }
 
     /// Free the kept last tool call (Ctrl+O copy).
@@ -1776,6 +1844,43 @@ test "a line opens with all that its step said, one for several into those, a ch
         const flat = bare;
         try std.testing.expectEqualStrings(x[2], std.mem.trim(u8, flat, " "));
     }
+}
+
+test "a subagent leaves one line, at once when it is over, and a click opens its answer; a chat from before has the same" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .gpa = a, .flows = true, .width = 74 };
+    defer d.deinit();
+    d.docked = true;
+    d.crew.gpa = a;
+    try std.testing.expectEqualStrings("stuck on the same call", Display.whyShort("The subagent was stuck on the same call.\nmore"));
+    d.crew.start();
+    var two: [2]?*@import("crew.zig").One = undefined;
+    for (&two, [_][]const u8{ "Audit codecs", "Audit minis" }) |*x, n| {
+        x.* = d.crew.add(n);
+        d.crew.begin(x.*);
+    }
+    d.subOver(two[0], true, "All good.");
+    d.subOver(two[1], false, "The subagent stopped: No connection to a.org could be made (its certificate). It was asked twice.");
+    d.crew.over();
+    const seen = try a.dupe(u8, out.written());
+    defer a.free(seen);
+    for ([_][]const u8{ "Finished \"Audit codecs\"", "Failed \"Audit minis\"   No connection to a.org could be made\n" }) |s| {
+        errdefer std.debug.print("{s}\n", .{seen});
+        try std.testing.expect(std.mem.indexOf(u8, seen, s) != null);
+    }
+    const s = d.sink();
+    const call = "{\"name\":\"task\",\"arguments\":{\"title\":\"Audit codecs\",\"prompt\":\"p\"}}";
+    try s.tool.?(s.ctx, call, "Subagent: Audit codecs, 3 steps", "All good.", true, 5);
+    try std.testing.expectEqualStrings(seen, out.written()); // nothing is said twice
+    var o: std.ArrayList(u8) = .empty;
+    defer o.deinit(a);
+    try std.testing.expect(try d.whole(a, d.step_id - 1, &o) == .under and std.mem.indexOf(u8, o.items, "All good.") != null);
+    // as it is shown again later there is no row of it
+    out.clearRetainingCapacity();
+    try s.tool.?(s.ctx, call, "Subagent: Audit codecs, 3 steps", "All good.", true, 31_000);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Finished \"Audit codecs\"   31s\n") != null and std.mem.indexOf(u8, out.written(), "Ran") == null);
 }
 
 test "what stood over a question goes once it is answered, and what came of it has its usual place" {

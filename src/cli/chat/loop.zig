@@ -1002,7 +1002,7 @@ const Composer = struct {
         }
     }
 
-    /// The subagents and jobs, those at work first. `old`: also the subagents of earlier turns.
+    /// The subagents and jobs, those at work first. `old`: also those of this chat that are over.
     fn listed(b: *Composer, a: std.mem.Allocator, old: bool) ![]under_zig.Item {
         var all: std.ArrayList(under_zig.Item) = .empty;
         const crew = &b.c.disp.crew;
@@ -1099,11 +1099,21 @@ const Composer = struct {
     fn enterList(b: *Composer) !bool {
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
-        const all = try b.listed(ar.allocator(), true);
+        var all = try b.listed(ar.allocator(), b.under.all);
+        if (all.len == 0) { // (nothing goes on: those that are over)
+            b.under.all = true;
+            all = try b.listed(ar.allocator(), true);
+        }
         if (all.len == 0) return false;
         b.under.go(all, 0);
         b.handed = true;
         return true;
+    }
+
+    /// /subagents: all of this chat, also while they work.
+    fn allOfThem(b: *Composer) !void {
+        b.under.all = true;
+        if (!try b.enterList()) b.say("no subagents or jobs in this chat yet");
     }
 
     /// A key while the user is in the list. False: it is for the line, and the list is left.
@@ -1112,7 +1122,12 @@ const Composer = struct {
             .up, .down => {
                 var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
                 defer ar.deinit();
-                if (!b.under.move(try b.listed(ar.allocator(), true), k == .up)) b.under.on = null;
+                var all = try b.listed(ar.allocator(), b.under.all);
+                if (k == .down and !b.under.all and b.under.at + 1 >= all.len) { // on from the last one: those that are over
+                    b.under.all = true;
+                    all = try b.listed(ar.allocator(), true);
+                }
+                if (!b.under.move(all, k == .up)) b.under.on = null;
                 return true;
             },
             .escape => {
@@ -1224,6 +1239,11 @@ const Composer = struct {
     /// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
     /// chat after this step (Ctrl+D at once). The other commands wait.
     fn atOnce(b: *Composer, t: []const u8) !bool {
+        if (cmds.parse(t)) |x| if (x == .subagents) {
+            b.ed.reset();
+            try b.allOfThem();
+            return true;
+        };
         const cmd = (if (b.busy) cmds.parse(t) else null) orelse return false;
         if (cmd == .exit) {
             b.ed.reset();
@@ -1914,9 +1934,9 @@ const Composer = struct {
         if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, if (x.made) @max(3, b.dock.rows -| 14) else @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
-        const all = b.listed(ar.allocator(), b.under.on != null) catch &.{};
+        const all = b.listed(ar.allocator(), b.under.on != null and b.under.all) catch &.{};
         b.under.follow(all);
-        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color) catch {};
+        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color, now) catch {};
         v.under = uw.written();
         v.listed = b.under.on != null;
         if (v.listed and v.left.len == 0) v.left = if (b.dock.scr != null) "enter looks inside" ++ text.sep ++ "esc goes back" else "esc goes back"; // (the terminal's own history has no place for it)
@@ -2934,7 +2954,7 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     c.disp.crew.over();
     try eq("", try T.mark(&b, &.{}));
     try std.testing.expect(b.dock.hit.under_n == 0);
-    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site     done") != null and b.dock.hit.under_n == 2);
+    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site   ") != null and b.dock.hit.under_n == 2);
     try std.testing.expect((try T.mark(&b, &.{.clear_screen})).len > 0); // the same picture anew, and still in the list
     const own = b.dock.scr; // in the terminal's own history there is no place to look inside: that is said
     b.dock.scr = null;
@@ -3191,6 +3211,30 @@ test "chat composer: scrolled up, a button leads back and the first row to its m
     try b.mouse(.{ .what = .press, .y = 0, .x = 30 });
     try std.testing.expectEqual(@as(isize, 0), T.rest(&x) - @as(isize, @intCast(d.scr.?.asked() orelse 0)));
     try std.testing.expect(d.scr.?.asked() == null);
+}
+
+test "chat composer: the list has the subagents at work; Down from the last one, or /subagents, brings those that are done" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const crew = &x.c.disp.crew;
+    for ([_][]const u8{ "Audit the site", "Audit the codecs" }, 0..) |n, i| {
+        crew.start();
+        const one = crew.add(n);
+        crew.begin(one);
+        if (i > 0) break;
+        crew.end(one, true);
+        crew.over();
+    }
+    try std.testing.expect(x.shows("Audit the codecs") and !x.shows("Audit the site"));
+    try x.keys_("\x1b[B");
+    try std.testing.expect(x.b.under.on != null and !x.shows("Audit the site"));
+    try x.keys_("\x1b[B");
+    try std.testing.expect(x.shows(theme.pick ++ " Audit the site") and x.shows("Audit the codecs"));
+    x.b.under.on = null;
+    try std.testing.expect(!x.shows("Audit the site") and !x.b.under.all);
+    try x.keys_("/subagents\r");
+    try std.testing.expect(x.line().len == 0 and !x.b.waiting.any() and x.shows(theme.pick ++ " Audit the codecs") and x.shows("Audit the site"));
 }
 
 test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {

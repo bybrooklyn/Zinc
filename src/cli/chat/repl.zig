@@ -1279,6 +1279,7 @@ pub const Chat = struct {
                 try c.log.flush();
             },
             .exit => return false,
+            .subagents => try c.note("Subagents show under the line you type in, and there is none here.", .{}),
             .bad => |msg| try c.fail("{s}", .{msg}),
             .unknown => |name| {
                 var b: [40]u8 = undefined;
