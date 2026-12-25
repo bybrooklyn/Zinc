@@ -440,14 +440,14 @@ pub const Convo = struct {
     /// The value of "messages".
     pub fn list(c: *const Convo, j: *std.json.Stringify) !void {
         try j.beginArray();
-        if (c.system.len > 0) {
+        for (@import("prompt.zig").split(c.system)) |s| if (s.len > 0) {
             try j.beginObject();
             try j.objectField("role");
             try j.write("system");
             try j.objectField("content");
-            try quoted(j, c.system, false);
+            try quoted(j, s, false);
             try j.endObject();
-        }
+        };
         for (c.msgs.items) |*m| try writeInto(j, m, false);
         try j.endArray();
     }
@@ -471,7 +471,8 @@ pub const Convo = struct {
         if (msgs != .array) return error.InvalidConversation;
         for (msgs.array.items) |mv| {
             const m = try read(na, mv) orelse {
-                next.system = try msgs_zig.flattenText(na, mv.object.get("content"));
+                const s = try msgs_zig.flattenText(na, mv.object.get("content"));
+                next.system = if (next.system.len > 0) try std.mem.concat(na, u8, &.{ next.system, "\n\n", s }) else s; // (list writes it as two)
                 continue;
             };
             try next.msgs.append(na, m);

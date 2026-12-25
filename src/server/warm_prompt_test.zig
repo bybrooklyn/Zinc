@@ -77,6 +77,10 @@ test "a system text that nobody warmed is read once: from the disk after a stop,
         _ = try serverUntil(&f, &disk, false, false, starts[0..1], &next);
         try std.testing.expect(next[0].cache_n >= prefix);
         try std.testing.expectEqualStrings(first[0].content, next[0].content);
+        // a chat with a last system turn of its own (another start time, another folder) reads only that
+        var other: [1]Chat = undefined;
+        _ = try serverUntil(&f, &disk, false, false, starts[1..2], &other);
+        try std.testing.expect(other[0].cache_n >= prefix and other[0].cache_n < next[0].cache_n);
     }
 }
 
@@ -90,7 +94,7 @@ test "warm system prompt: every new chat restores it, a restart reads it from di
     try std.testing.expect(prefix > 1000); // the template's turn and the default prompt
 
     var cold: [3]Chat = undefined;
-    _ = try server(&f, &disk, false, &cold);
+    _ = try serverUntil(&f, &disk, false, false, &starts, &cold); // (its stop would write the prefix)
     try std.testing.expect(cold[0].cache_n < prefix); // nothing to reuse yet
 
     var hot: [3]Chat = undefined;
