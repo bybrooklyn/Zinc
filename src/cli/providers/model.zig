@@ -35,6 +35,8 @@ pub const Model = struct {
     over: ?struct { at: usize, price: Price } = null, // a longer request costs this instead
     family: []const u8 = "", // "claude-opus": what its maker goes on with under new numbers
     made: u32 = 0, // the day it came out, 20261224; 0: not known
+    most: usize = 0, // the longest context it can have, where its server may give it less (Ollama)
+    disk: u64 = 0, // bytes on this computer
     host: []const u8 = "", // who runs it, when the server only passes it on: "ollama.com" (ollama.zig)
 
     pub fn label(m: *const Model) []const u8 {

@@ -249,7 +249,9 @@ const Sheet = struct {
             .words = m.id,
             .from = g.name,
         };
-        r.cols[0] = if (m.ctx > 0) try a.dupe(u8, size(&b, m.ctx)) else "";
+        const room = if (m.most > 0) m.most else m.ctx;
+        r.cols[0] = if (room > 0) try a.dupe(u8, size(&b, room)) else "";
+        if (m.disk > 0) r.cols[1] = try std.fmt.allocPrint(a, "{d:.1} GB", .{@as(f64, @floatFromInt(m.disk)) / 1e9}); // (as Ollama counts)
         if (!g.plan) if (m.price) |p| {
             r.cols[1] = try dollars(a, p.in, if (unit.*) " in" else "");
             r.cols[2] = try dollars(a, p.out, if (unit.*) " out" else "");

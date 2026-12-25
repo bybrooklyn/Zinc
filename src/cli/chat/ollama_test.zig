@@ -22,7 +22,7 @@ const lists = [_]fake.Answer{
 /// How many requests carried something of a chat.
 fn sent(s: *const Two) usize {
     var n: usize = 0;
-    for (s.f.seen.items) |x| n += @intFromBool(std.mem.startsWith(u8, x.head, "POST"));
+    for (s.f.seen.items) |x| n += @intFromBool(std.mem.startsWith(u8, x.head, "POST /v1/"));
     return n;
 }
 
@@ -63,6 +63,35 @@ test "ollama: what runs in its cloud stands apart, is asked about once, and gets
     try has(s.f.seen.items[s.f.seen.items.len - 1].body, "zebra-zebra-77");
     // and it helps Zinc's own model only because it is far and allowed
     try t.expectEqualStrings("mine:latest", s.w.helps().?.model.id);
+}
+
+test "ollama: how long a context is and how large a model is on this computer come from Ollama itself" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &(lists ++ .{
+        fake.Answer{ .path = "/api/show", .kind = "application/json", .stays = true, .body = "{\"capabilities\":[\"completion\",\"tools\",\"vision\"],\"model_info\":{\"general.architecture\":\"gemma4\",\"gemma4.context_length\":131072,\"gemma4.vision.context_length\":9}}" },
+        fake.Answer{ .path = "/api/ps", .kind = "application/json", .stays = true, .body = "{\"models\":[{\"name\":\"gemma4:31b\",\"context_length\":4096}]}" },
+    }));
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1"), .passes = true });
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items, "    gemma4:31b                     Ollama                             128K  19.9 GB\n");
+    try has(s.asked.items, "    glm-5.2:cloud                                                     128K\n");
+    // the chat counts with what the model really has here, which is less, and in the cloud with all of it
+    try t.expect(try s.g.c.line("/model gemma4:31b"));
+    try t.expect(s.g.r.n_ctx == 4096 and s.g.r.vision);
+    try t.expect(try s.g.c.line("/model glm-5.2:cloud"));
+    try t.expectEqual(@as(usize, 131072), s.g.r.n_ctx);
+}
+
+test "ollama: one that only makes vectors is not in the list" {
+    if (win) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &(lists ++ .{fake.Answer{ .path = "/api/show", .kind = "application/json", .stays = true, .body = "{\"capabilities\":[\"embedding\"]}" }}));
+    defer s.deinit();
+    try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1") });
+    try t.expect(try s.g.c.line("/model"));
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "gemma4:31b") == null);
 }
 
 test "ollama: the mark stands at the model that answers from the first moment, also while Ollama is slow, or gone" {

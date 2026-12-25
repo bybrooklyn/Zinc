@@ -62,17 +62,50 @@ pub fn trouble(f: *const Fault) ?struct { Kind, []const u8 } {
     return null;
 }
 
-/// The list again, with where each of them runs.
+/// The list again, with what Ollama's own API says of each: where it runs, how long its context
+/// is, how large it is on this computer. What is no model to talk to is left out.
 pub fn mark(a: Allocator, w: *wire.Wire, e: *const table.Entry, l: []const Model, stop: ?wire.Stop, ms: i64) ![]const Model {
     // (another server under an address of the user's is not asked: Ollama's names all have a tag)
     if (l.len == 0) return l;
     for (l) |*m| if (std.mem.indexOfScalar(u8, m.id, ':') == null) return l;
     const all = tags(a, w, e, stop, ms) orelse return l;
-    const out = try a.dupe(Model, l);
-    for (out) |*m| if (find(all, m.id)) |t| {
-        m.host = remote(t);
-    };
-    return out;
+    const live = ask(a, w, e, "/api/ps", "", stop, 2000);
+    const end = wire.ms(w.http.io) + @min(ms, 4000);
+    var out: std.ArrayList(Model) = .empty;
+    for (l) |m_| {
+        var m = m_;
+        if (find(all, m.id)) |t| {
+            m.host = remote(t);
+            m.disk = if (m.host.len > 0) 0 else got.int(t, "size") orelse 0;
+        }
+        const left = end - wire.ms(w.http.io); // (a list with less in it is better than none)
+        if (left > 0) if (ask(a, w, e, "/api/show", try std.json.Stringify.valueAlloc(a, .{ .model = m.id }, .{}), stop, left)) |o| if (!shown(&m, o, passed(e, &m).len > 0)) continue;
+        // (one that is loaded has the context that it has)
+        if (live) |o| if (find(got.list(o, "models"), m.id)) |x| {
+            m.ctx = got.int(x, "context_length") orelse m.ctx;
+        };
+        try out.append(a, m);
+    }
+    return out.items;
+}
+
+/// What /api/show has for `m`. False: it is not one to talk to.
+fn shown(m: *Model, o: got.Obj, cloudy: bool) bool {
+    const can = got.list(o, "capabilities");
+    if (can.len > 0 and !holds(can, "completion")) return false;
+    m.eyes = m.eyes or holds(can, "vision");
+    const info = got.obj(o, "model_info") orelse return true;
+    var b: [120]u8 = undefined;
+    m.most = got.int(info, std.fmt.bufPrint(&b, "{s}.context_length", .{got.str(info, "general.architecture")}) catch return true) orelse 0;
+    // Its cloud gives a model all of it. On this computer Ollama gives it what the memory allows,
+    // and says how much only when that is set by hand, or once it runs.
+    m.ctx = if (cloudy) m.most else got.int(o, "serving_context_length") orelse m.ctx;
+    return true;
+}
+
+fn holds(l: []const std.json.Value, w: []const u8) bool {
+    for (l) |x| if (x == .string and eql(u8, x.string, w)) return true;
+    return false;
 }
 
 /// The same for one model, before the first words go to it: since it was listed, its name can
@@ -91,10 +124,13 @@ fn remote(t: got.Obj) []const u8 {
 }
 
 fn tags(a: Allocator, w: *wire.Wire, e: *const table.Entry, stop: ?wire.Stop, ms: i64) ?[]const std.json.Value {
+    return got.list(ask(a, w, e, "/api/tags", "", stop, ms) orelse return null, "models");
+}
+
+fn ask(a: Allocator, w: *wire.Wire, e: *const table.Entry, path: []const u8, body: []const u8, stop: ?wire.Stop, ms: i64) ?got.Obj {
     const at = api(e) orelse return null;
-    const r = w.fetch(a, .{ .method = .GET, .url = std.mem.concat(a, u8, &.{ at, "/api/tags" }) catch return null, .quiet_ms = ms, .connect_ms = @min(ms, 2000), .stop = stop }) catch return null;
-    if (r.status != 200) return null;
-    return got.list(got.parse(a, r.body) orelse return null, "models");
+    const r = w.fetch(a, .{ .method = if (body.len > 0) .POST else .GET, .url = std.mem.concat(a, u8, &.{ at, path }) catch return null, .body = body, .quiet_ms = ms, .connect_ms = @min(ms, 2000), .stop = stop }) catch return null;
+    return if (r.status == 200) got.parse(a, r.body) else null;
 }
 
 /// ("gemma4" and "gemma4:latest" are one)
