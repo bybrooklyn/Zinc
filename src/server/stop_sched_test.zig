@@ -70,5 +70,5 @@ test "scheduler: a stop string ends the stream there; the next turn reuses the r
 
 test "scheduler: the same on the GPU trunk, plain and with drafts" {
     try check(true, false);
-    try check(true, true);
+    if (@import("../engine/batch_dev.zig").together) try check(true, true); // (a Mac's GPU takes no drafts)
 }
