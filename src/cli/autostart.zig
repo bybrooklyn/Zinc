@@ -14,23 +14,14 @@ pub const Opts = struct {
     exe_override: ?[]const u8 = null,
     timeout_s: u64 = launch.start_timeout_s,
     poll_ms: u64 = 250,
+    /// The terminal itself, to draw on how far it is: `out` can be the log's filter (startup_ui.zig),
+    /// which passes whole lines only.
+    bar: ?*std.Io.Writer = null,
+    why: ?*[]const u8 = null, // it did not come up: launch.zig's
 };
 
 pub fn progressLine(out: *std.Io.Writer, ready_s: f64) !void {
     try out.print("zinc: server ready in {d:.1} s\n", .{ready_s});
-}
-
-fn tailLine(log: []const u8) []const u8 {
-    const t = std.mem.trimEnd(u8, log, " \t\r\n");
-    const at = std.mem.lastIndexOfScalar(u8, t, '\n');
-    const line = if (at) |i| t[i + 1 ..] else t;
-    return if (line.len > 200) line[line.len - 200 ..] else line;
-}
-
-test "tailLine caps a last line that has no newline" {
-    const long: [500]u8 = @splat('x');
-    try std.testing.expectEqual(@as(usize, 200), tailLine(&long).len);
-    try std.testing.expectEqualStrings("b", tailLine("a\nb\n"));
 }
 
 /// One `zn chat` progress line while the server loads (percent when the log
@@ -47,8 +38,8 @@ pub fn logProgress(out: *std.Io.Writer, pct: ?u32) !void {
 /// was, or launch started it). On failure `err_out` gets startupFailure for
 /// the real model `dir` after launch's log tail.
 pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: running.Target, dir: []const u8, out: *std.Io.Writer, err_out: *std.Io.Writer, o: Opts) !bool {
-    if (running.probe(a, t.port) != null) return true;
     if (o.exe_override == null and !friendly.modelPresent(io, dir)) { // (a server would only say the same)
+        if (running.probe(a, t.port) != null) return true;
         try friendly.explain(err_out, error.FileNotFound, "", dir);
         try err_out.flush();
         return false;
@@ -58,23 +49,22 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     serve_args[1] = dir;
     // Straight to `out`: live progress, and no fixed buffer to overflow
     // (a WriteFailed mid-launch would skip killing a timed-out server).
+    var screen = if (o.exe_override == null) @import("chat/loading.zig").Screen.start(o.bar orelse out) else null;
+    defer if (screen) |*s| s.stop();
+    const t0 = std.Io.Clock.awake.now(io);
+    var why: []const u8 = "";
     const ok = try launch.ensureServerOpts(io, a, home, t.port, serve_args, out, .{
         .exe_override = o.exe_override,
         .timeout_s = o.timeout_s,
-        .poll_ms = o.poll_ms,
+        .poll_ms = if (screen != null) 100 else o.poll_ms,
+        .show = if (screen) |*s| s else null,
+        .why = &why,
     });
     try out.flush();
     if (ok) return true;
-    const logp = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, @import("../config.zig").dataDirName(io, home) });
-    const text = std.Io.Dir.cwd().readFileAlloc(io, logp, a, .limited(64 << 10)) catch "";
-    const own_start = @import("chat/own_start.zig");
-    if (std.mem.startsWith(u8, own_start.reason(text), "not started, ")) { // its own whole sentence: too little memory
-        try err_out.print("{s}\n", .{try own_start.sentence(a, "Qwen4", own_start.reason(text))});
-        try err_out.flush();
-        return false;
-    }
-    const tail = tailLine(text);
-    try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, tail);
+    if (screen) |*s| s.stop(); // (before the first line of it)
+    if (o.why) |p| p.* = why;
+    try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, why);
     try err_out.flush();
     return false;
 }
@@ -90,33 +80,6 @@ test "progress line names the ready seconds" {
     aw.clearRetainingCapacity();
     try logProgress(&aw.writer, null);
     try std.testing.expectEqualStrings("zinc: starting the server (loading the model)...\n", aw.written());
-}
-
-test "tailLine: last line wins, untrimmed tail capped at 200 bytes" {
-    const testing = std.testing;
-    try testing.expectEqualStrings("", tailLine(""));
-    try testing.expectEqualStrings("", tailLine(" \t\r\n"));
-    try testing.expectEqualStrings("only", tailLine("only\n\n"));
-    try testing.expectEqualStrings("last", tailLine("first\nlast  \t\r\n"));
-    try testing.expectEqualStrings("second", tailLine("first\nsecond"));
-    // inner whitespace and a trailing CR are trimmed only at the very end
-    try testing.expectEqualStrings("a  b", tailLine("a  b\n"));
-    // no newline at all: the end of the one line
-    var big: [250]u8 = undefined;
-    @memset(&big, 'x');
-    @memcpy(big[240..], "0123456789");
-    const got = tailLine(&big);
-    try testing.expectEqual(@as(usize, 200), got.len);
-    try testing.expect(std.mem.endsWith(u8, got, "0123456789"));
-    // multi-line: a long final line is capped the same way
-    const two = try std.testing.allocator.dupe(u8, "head\n");
-    defer std.testing.allocator.free(two);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const joined = try std.mem.concat(arena.allocator(), u8, &.{ two, &big, "\n" });
-    const got2 = tailLine(joined);
-    try testing.expectEqual(@as(usize, 200), got2.len);
-    try testing.expect(std.mem.endsWith(u8, got2, "0123456789"));
 }
 
 // Item 7: ephemeral port, kill only our own child by its PID (recorded by the

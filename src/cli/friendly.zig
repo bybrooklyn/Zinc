@@ -2,6 +2,7 @@
 //! `zn chat` (auto-start, local load, remote replies), `zn serve` (startup) and
 //! the API error bodies (message text only; shapes stay OpenAI/Anthropic standard).
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const Gib = 1 << 30;
 
@@ -141,12 +142,59 @@ fn ownerName(a: std.mem.Allocator, inode: []const u8) ?[]const u8 {
     return null;
 }
 
+/// "Qwen4 did not start: ..." as a sentence, from a server's last word (launch.zig).
+pub fn notStarted(a: std.mem.Allocator, who: []const u8, why: []const u8) ![]const u8 {
+    const s = std.mem.trimEnd(u8, why, ". \n");
+    const no = "not started, "; // (mac_start.zig's)
+    if (s.len == 0) return std.fmt.allocPrint(a, "{s} did not start. zn doctor looks for the reason.", .{who});
+    return if (std.mem.startsWith(u8, s, no)) std.fmt.allocPrint(a, "{s} did not start, {s}.", .{ who, s[no.len..] }) else std.fmt.allocPrint(a, "{s} did not start: {s}.", .{ who, s });
+}
+
+test "why Zinc's model did not start is one sentence" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    for ([_][2][]const u8{ .{ "", "Q did not start. zn doctor looks for the reason." }, .{ "no room.", "Q did not start: no room." }, .{ "not started, so that your Mac does not swap", "Q did not start, so that your Mac does not swap." } }) |x|
+        try std.testing.expectEqualStrings(x[1], try notStarted(ar.allocator(), "Q", x[0]));
+}
+
+/// What to type when something else listens where Zinc's server belongs; null: the port is free.
+pub fn portTaken(a: std.mem.Allocator, port: u16) ?[]const u8 {
+    const who = portOwner(a, port) orelse blk: {
+        if (builtin.os.tag == .linux) return null;
+        const fd = @import("hclient.zig").connect(port, 2) orelse return null; // (no /proc there)
+        _ = @import("../sys/pc.zig").c.close(fd);
+        break :blk "another program";
+    };
+    return takenBy(a, port, who) catch null;
+}
+
+fn takenBy(a: std.mem.Allocator, port: u16, who: []const u8) ![]const u8 {
+    for ([_][]const u8{ "(zn)", "(zinc)" }) |x| if (std.mem.endsWith(u8, who, x))
+        return std.fmt.allocPrint(a, "Zinc's server is there already and does not answer ({s}). zn stop ends it, then try again", .{who[0 .. who.len - x.len - 1]});
+    const other: u16 = if (port < 65535) port + 1 else port - 1;
+    return std.fmt.allocPrint(a, "port {d} is taken by {s}. Close that, or give Zinc another port: {s}{d}{s} (\"port\" in ~/.zinc/config.json keeps it)", .{
+        port,                                                                who,
+        if (builtin.os.tag == .windows) "$env:ZINC_PORT=" else "ZINC_PORT=", other,
+        if (builtin.os.tag == .windows) "; zinc" else " zinc",
+    });
+}
+
+test "a port that is taken: what to type, and that it is our own server" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const s = try takenBy(ar.allocator(), 8080, "pid 7 (python3)");
+    try std.testing.expect(std.mem.startsWith(u8, s, "port 8080 is taken by pid 7 (python3). Close that, or give Zinc another port: ") and std.mem.indexOf(u8, s, "ZINC_PORT=8081") != null);
+    try std.testing.expectEqualStrings("Zinc's server is there already and does not answer (pid 7). zn stop ends it, then try again", try takenBy(ar.allocator(), 8080, "pid 7 (zn)"));
+}
+
 /// One line for a failed auto-start: why, and the fix (model/port/RAM named specifically).
 pub fn startupFailure(out: *std.Io.Writer, io: std.Io, a: std.mem.Allocator, dir: []const u8, port: u16, err: anyerror, detail: []const u8) !void {
     if (!modelPresent(io, dir)) {
         try explain(out, error.FileNotFound, "", dir);
-    } else if (portOwner(a, port)) |who| {
-        try out.print("zinc: port {d} is taken by {s}: `zn stop` stops our server, or serve on another --port; `zn doctor` checks the machine\n", .{ port, who });
+    } else if (portTaken(a, port)) |s| {
+        try out.print("zinc: {s}\n", .{s});
+    } else if (err == error.ServerDidNotStart) {
+        try out.print("zinc: {s}\n", .{try notStarted(a, "Zinc's server", detail)});
     } else if (err == error.OutOfMemory) {
         try out.print("zinc: could not start (not enough RAM){s}: close other apps or try `zinc --lite`; `zn doctor` shows what fits\n", .{detail});
     } else {
@@ -186,7 +234,7 @@ test "explain names the fix for missing model, OOM and bind failures" {
 }
 
 test "portOwner names this process for a socket it listens on" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: portOwner reads /proc
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // Windows: portOwner reads /proc
     const fd = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
     defer _ = std.c.close(fd);
     var addr: std.c.sockaddr.in = .{ .family = std.c.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
@@ -235,7 +283,7 @@ test "listenInode handles short ports, lowercase hex and early lines" {
 }
 
 test "freeRam parses MemAvailable and refuses garbage" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     const free = freeRam(std.testing.io) orelse return error.SkipZigTest;
     const gibibytes = gib(free);
     try std.testing.expect(gibibytes >= 0 and gibibytes < 1e6);

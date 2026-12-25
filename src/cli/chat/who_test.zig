@@ -501,4 +501,12 @@ test "who: money, and a chat where nobody answers" {
     defer c.deinit();
     try t.expectError(error.Server, r.reply(&c, @import("../providers/got.zig").quiet.sink));
     try has(r.err_msg, "/providers");
+    // its own model is here and did not start: why, at the start and at a message
+    w.installed = true;
+    w.why = "Qwen4 did not start: no room.";
+    const why = try @import("who.zig").banner(t.allocator, &r);
+    defer t.allocator.free(why);
+    try t.expectEqualStrings("Qwen4 did not start: no room. /model tries again, or connects another model.", why);
+    try t.expectError(error.Server, r.reply(&c, @import("../providers/got.zig").quiet.sink));
+    try t.expectEqualStrings(why, r.err_msg);
 }
