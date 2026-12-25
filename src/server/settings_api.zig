@@ -78,6 +78,16 @@ pub fn load(a: std.mem.Allocator, io: std.Io, home: []const u8) Settings {
     return if (valid(s)) s else .{};
 }
 
+pub const damaged_text = "~/.zinc/settings.json cannot be read as settings, so what is usual holds, and nothing is saved over it. Mend the file, or delete it.";
+
+/// The file is there, and is not what `load` takes: what the user had set does not hold.
+pub fn damaged(a: std.mem.Allocator, io: std.Io, home: []const u8) bool {
+    const p = dataPath(a, io, home, "settings.json") catch return false;
+    const raw = std.Io.Dir.cwd().readFileAlloc(io, p, a, .limited(max_file)) catch |e| return e != error.FileNotFound;
+    const s = std.json.parseFromSliceLeaky(Settings, a, raw, .{ .ignore_unknown_fields = true }) catch return true;
+    return !valid(s);
+}
+
 fn valid(s: Settings) bool {
     const t = for (thinking_values) |v| (if (std.mem.eql(u8, v, s.thinking)) break true) else false;
     const p = std.meta.stringToEnum(sys_prompt.Personality, s.prompt.personality) != null and std.meta.stringToEnum(sys_prompt.Verbosity, s.prompt.verbosity) != null;
@@ -135,6 +145,7 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
     if (std.mem.eql(u8, path, "/zinc/settings")) {
         var s = load(a, io, home);
         if (put) {
+            if (damaged(a, io, home)) return .{ .status = "409 Conflict", .body = try std.json.Stringify.valueAlloc(a, .{ .@"error" = .{ .type = "conflict", .message = damaged_text } }, .{}) };
             const v = std.json.parseFromSliceLeaky(Value, a, body, .{}) catch return try bad(a, "body must be JSON");
             if (v != .object) return try bad(a, "body must be an object");
             const o = v.object;
@@ -652,4 +663,22 @@ test "admin: a config zn cannot read makes the PUT a 409 naming the file; an exi
     _ = std.c.chmod(try a.dupeSentinel(u8, d, 0), 0o755);
     privateDir(a, io, d);
     try std.testing.expectEqual(@as(u32, 0o755), (try tmp.dir.statFile(io, ".zinc", .{})).permissions.toMode() & 0o777);
+}
+
+test "a settings file that cannot be read is not written over" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, ".zinc");
+    try std.testing.expect(!damaged(a, io, home)); // none yet
+    for ([_][]const u8{ "{\"tools\":{\"mode\":\"manual\"},}", "{\"tools\":{\"mode\":\"Manual\"}}" }) |s| {
+        try tmp.dir.writeFile(io, .{ .sub_path = ".zinc/settings.json", .data = s });
+        const r = (try handle(a, io, home, "PUT", "/zinc/settings", "{\"theme\":\"dark\"}", null, .{ .peer = .loopback, .keyed = true })).?;
+        try std.testing.expect(std.mem.startsWith(u8, r.status, "409") and std.mem.indexOf(u8, r.body, "cannot be read as settings") != null);
+        try std.testing.expectEqualStrings(s, try tmp.dir.readFileAlloc(io, ".zinc/settings.json", a, .limited(1 << 10)));
+    }
 }
