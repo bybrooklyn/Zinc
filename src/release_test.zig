@@ -381,6 +381,28 @@ test "install.sh against a made-up release, and signing one (tools/install_test.
     try t.expectEqual(@as(u8, 0), r.code);
 }
 
+test "install.sh on a Mac: a provider's model works, its own is not offered, and no setup runs" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = t.io;
+    var ar = arena();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const F = try load(io, a);
+    const at = std.mem.indexOf(u8, F.install_sh, "\nmac_model() {").? + 1;
+    const end = std.mem.indexOfPos(u8, F.install_sh, at, "\n}\n").? + 3;
+    const fun = F.install_sh[at..end];
+    const small = try runv(io, a, try std.fmt.allocPrint(a, "{s}mac_model 8", .{fun}), null);
+    try expectHas(small.out, "/providers");
+    try expectHas(small.out, "needs a Mac with 16 GB of memory; this one has 8.");
+    const big = try runv(io, a, try std.fmt.allocPrint(a, "{s}mac_model 16", .{fun}), null);
+    try expectHas(big.out, "/providers");
+    try expectHas(big.out, "not ready for Macs yet");
+    // the Mac's branch ends before the setup step
+    const mac = std.mem.indexOf(u8, F.install_sh, "    mac_model \"").?;
+    const setup = std.mem.indexOf(u8, F.install_sh, "\"$ZINC_BIN_DIR/zn\" setup </dev/tty").?;
+    try t.expect(mac < setup and std.mem.indexOf(u8, F.install_sh[mac..setup], "    exit 0\n  fi\n") != null);
+}
+
 test "data dir: install.sh mirrors config.dataDirName (.q4z only when .zinc absent)" {
     const io = t.io;
     var ar = arena();

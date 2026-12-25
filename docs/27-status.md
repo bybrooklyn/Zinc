@@ -62,7 +62,7 @@ Checked means that a test or a measurement stands behind it.
 
 ## Install
 
-`install.sh` takes the release for the CPU: `zn-x86_64-linux-avx512` for Zen 4 and newer or Ice Lake and newer (AVX-512 with VNNI and GFNI), else `zn-x86_64-linux-v3` (AVX2, slower experts). It is checked against `SHA256SUMS`. `ZINC_FROM_SOURCE=1` builds it instead, with the Zig on `PATH` if that is 0.17 or newer, else with one it fetches into `~/.zinc/toolchain`.
+`install.sh` takes the release for the CPU: `zn-x86_64-linux-avx512` for Zen 4 and newer or Ice Lake and newer (AVX-512 with VNNI, GFNI, VBMI and VBMI2), else `zn-x86_64-linux-v3` (AVX2, slower experts). It is checked against `SHA256SUMS`. `ZINC_FROM_SOURCE=1` builds it instead, with the Zig on `PATH` if that is 0.17 or newer, else with one it fetches into `~/.zinc/toolchain`.
 
 Then `zn doctor` looks at the machine, and `zn setup` gets to a working model. It can be stopped and started again. It asks whether to go on in the terminal or in the browser, offers the package (42 GB) first and the checkpoint (112 GB, with an experts file made here) after that, sets devices and context, and tries ten tokens. `zn setup --yes` asks nothing.
 
