@@ -182,6 +182,31 @@ test "midway: what the user stopped no Stop hook starts again; what one starts a
     try testing.expect(std.mem.indexOf(u8, after, "run the tests") != null and std.mem.indexOf(u8, after, "in short") != null);
 }
 
+test "midway: a hook that reads every message reads the one that is typed into the work, too" {
+    var x: Two = undefined;
+    try x.init(&.{ comptime write("a"), rig.says("one"), comptime write("b"), rig.says("two") });
+    defer x.deinit();
+    const c = &x.g.c;
+    const root = x.g.k.project.root;
+    c.hooks = .{ .root = root, .dir = root, .all = &.{.{ .event = .UserPromptSubmit, .command = "if grep -q hunter2; then echo no passwords >&2; exit 2; fi; echo seen" }} };
+    const Typed = struct {
+        list: []const []const u8,
+        fn f(ctx: *anyopaque) ?Line {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            if (s.list.len == 0) return null;
+            defer s.list = s.list[1..];
+            return .{ .shown = testing.allocator.dupe(u8, s.list[0]) catch return null };
+        }
+    };
+    var typed: Typed = .{ .list = &.{ "it is hunter2", "in short" } };
+    c.steer = .{ .ctx = &typed, .f = Typed.f };
+    try c.send("make a");
+    try rig.has(x.g.out.written(), "a hook stopped this message: no passwords");
+    const after = x.g.s.seen.items[1];
+    try testing.expect(std.mem.indexOf(u8, after, "hunter2") == null);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, after, "in short\\n\\n[From the user's hooks]\\nseen"));
+}
+
 test "midway: room is made, and a Stop hook lets it go on after its end" {
     var x: Two = undefined;
     try x.init(&.{ comptime write("a"), comptime write("a2"), comptime write("a3"), rig.says("one"), full ++ comptime write("b"), rig.says(account), rig.says("two"), comptime write("c"), rig.says("three") });

@@ -913,7 +913,10 @@ pub const Chat = struct {
             defer c.gpa.free(t);
             try c.pasted.note(c.gpa, l.pastes);
             try c.disp.said(l.shown);
-            try c.addUser(t, true);
+            var ar: std.heap.ArenaAllocator = .init(c.gpa);
+            defer ar.deinit();
+            const said = try c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t });
+            if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(if (said.context.len > 0) try std.mem.concat(ar.allocator(), u8, &.{ t, convo_zig.hook_mark, said.context }) else t, true);
         }
     }
 
