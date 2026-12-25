@@ -102,6 +102,15 @@ pub fn pickVulkan(cands: []const Cand) Pick {
     return .{ .idx = i, .why = if (i == 0) "best device type" else "most VRAM in its device type" };
 }
 
+/// Vulkan's number of the card a run takes (`want`, or auto_ordinal: its own pick), without opening it.
+pub fn vulkanOrdinal(want: c_int) ?c_int {
+    if (metal) return null;
+    if (want >= 0) return want;
+    var buf: [16]Cand = undefined;
+    const cs = Vk.candidatesInto(&buf);
+    return cs[pickVulkan(cs).idx orelse return null].ordinal;
+}
+
 /// Zero-copy mapped host ring for 4 KB layer-boundary activations (docs/11 §4, docs/17 §6).
 pub const HostRing = extern struct {
     host_ptr: ?*anyopaque = null,

@@ -463,5 +463,6 @@ void zinc_vk_describe(char *out, size_t n) {
              l->maxComputeSharedMemorySize >> 10, l->maxPushConstantsSize);
 }
 
+#include "vulkan_trial.c"
 #include "vulkan_fake.c"
 #endif

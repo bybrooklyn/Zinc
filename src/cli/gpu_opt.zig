@@ -72,6 +72,10 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
         return null;
     }
     const want = spec.wanted();
+    if (spec.mode == .auto and !try @import("gpu_trial.zig").passes(gpa, std.Io.Threaded.global_single_threaded.io(), want, out)) {
+        _ = try plan.startup(model, null, out);
+        return null;
+    }
     const gpu = engine.Gpu.init(gpa, want) catch |e| {
         try out.print("zn: no GPU ({s}{s}): {s}\n", .{ engine.diag.last, if (spec.mode == .auto) "" else "; --gpu asked for one, so this is fatal", @import("../server/friendly_err.zig").gpu_fallback });
         try out.flush();
