@@ -1,4 +1,4 @@
-//! Connections that stay, and one that went without a word.
+//! Connections that stay, one that went without a word, and one that is made ahead.
 const std = @import("std");
 const t = std.testing;
 const io = t.io;
@@ -95,4 +95,32 @@ test "wire: what is too old, outlived a sleep or was not read to its end is not 
         try s.w.go(s.ar.allocator(), .{ .url = s.f.url("/slow"), .body = "{}" }, &x);
         try t.expect(wire.ms(io) - t0 < most and s.came() == n);
     }
+}
+
+test "wire: a connection stands ready for who writes, one at a time, and the first request takes it" {
+    var s: Two = undefined;
+    try s.init(&.{ok});
+    defer s.deinit();
+    const K = struct {
+        var n: std.atomic.Value(usize) = .init(0);
+        fn f(_: *anyopaque) void {
+            _ = n.fetchAdd(1, .acq_rel);
+        }
+    };
+    const was = pool.new_ms;
+    defer pool.new_ms = was;
+    pool.new_ms = 100;
+    for (0..60) |_| { // (it is not kept for long until its first request: another one follows)
+        s.w.ahead.stir(&s.w, s.f.url("/v1"), 3000, .{ .ctx = &s, .f = K.f });
+        fake.nap(10);
+    }
+    const n = s.w.pool.made.load(.acquire);
+    try t.expect(n >= 2 and n <= 6 and K.n.load(.acquire) == 1);
+    pool.new_ms = was;
+    while (!s.w.pool.has(&s.w.http, (try pool.Place.of(try std.Uri.parse(s.f.url("/")), &struct {
+        var b: [std.Io.net.HostName.max_len]u8 = undefined;
+    }.b)).key)) fake.nap(5);
+    const m = s.w.pool.made.load(.acquire);
+    for (0..3) |_| _ = try s.ask();
+    try t.expect(s.w.pool.made.load(.acquire) <= m + 1); // (one can have been on its way)
 }

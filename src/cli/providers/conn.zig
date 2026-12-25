@@ -228,6 +228,20 @@ pub const Conn = struct {
         return if (c.far() and c.root.len > 0) @import("hold.zig").inProject(a, c.io, c.root, stop) else .{};
     }
 
+    /// The user writes: the next request finds its way made (ahead.zig).
+    pub fn stir(c: *const Conn) void {
+        if (!c.distant()) return;
+        const late = if (c.keyer) |k| !k.renews else false;
+        c.wire.ahead.stir(c.wire, c.entry.url, writing_ms, if (late) .{ .ctx = @constCast(c), .f = lookUp } else null);
+    }
+    const writing_ms = 15_000;
+
+    /// The key, out of the keyring: its program can take a while.
+    fn lookUp(ctx: *anyopaque) void {
+        const c: *const Conn = @ptrCast(@alignCast(ctx));
+        _ = c.keyer.?.f(c.keyer.?.ctx, std.heap.page_allocator, false, c.wire.ahead.stop()) catch {};
+    }
+
     /// It has a sign-in that can be renewed, not a key.
     fn signs(c: *const Conn) bool {
         return if (c.keyer) |k| k.renews else false;
