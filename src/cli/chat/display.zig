@@ -69,6 +69,7 @@ pub const Display = struct {
     deeds_ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
     since: usize = 0,
     group: u32 = 0,
+    alone: bool = false, // what comes now hangs under nothing: it begins with a dot
     question: struct { id: u32 = 0, last: Kind = .none, tall: bool = false, diff: []u8 = &.{} } = .{}, // what stands over a question goes once it is answered
     peek: ?*@import("../../tools/shell.zig").Peek = null, // what the running command prints
     turn: ?@import("page.zig").Turn = null, // another text over the box
@@ -113,7 +114,7 @@ pub const Display = struct {
     /// `red`: it is broken still, and the reply is over.
     const Step = struct { id: u32, group: u32 = 0, ok: bool, red: bool = false, call: []u8, what: []u8, out: []u8, how: []u8 = &.{}, change: []u8 = &.{} };
     /// `step`: the one that is kept of it (0: none), `group`: its line on the screen (0: it has none there).
-    const Done = struct { deed: deeds_zig.Deed, step: u32 = 0, group: u32 = 0 };
+    const Done = struct { deed: deeds_zig.Deed, step: u32 = 0, group: u32 = 0, alone: bool = false };
     const max_steps = 400; // (Ctrl+O in the terminal's own history lists the last of them)
 
     fn keepStep(d: *Display, x: struct { group: u32 = 0, ok: bool, call: []const u8, what: []const u8, out: []const u8, how: []const u8 = "", change: []const u8 = "" }) void {
@@ -234,9 +235,10 @@ pub const Display = struct {
 
     pub const Kind = enum { none, said, command, thought, step, deeds, answer, text, note, page, end };
 
-    /// A blank line where another kind of thing begins. The work stands right under the words it
-    /// belongs to, a change right under another, unless rows of its own are in between. A command and
-    /// its few words are one thing, and so are several of them.
+    /// Every block begins with a dot, and an empty row stands before it: white for the model's words,
+    /// grey for what was done, green for a change, yellow for what waits for you. The work stands right
+    /// under the words it belongs to, without a dot. A command of the user's and its few words are one
+    /// thing, and so are several of them.
     pub fn gap(d: *Display, next: Kind) Error!void {
         if (next != .deeds) try d.settle();
         try d.unhold();
@@ -251,16 +253,23 @@ pub const Display = struct {
         d.last = next;
         d.tall = false;
         try d.closeText();
+        d.alone = was != .none or next != .note; // (the first lines of all have none)
         if (was == .none) return;
         const near = !tall and switch (next) {
-            .deeds, .answer => was == .text or was == .step or was == .answer or was == .deeds,
-            .step => was == .step,
+            .deeds, .answer => was == .text or was == .answer or was == .deeds,
             .note => was == .note or was == .command,
             .command => was == .command or (was == .note and few),
             .thought => was == .thought,
             else => false,
         };
+        d.alone = !near;
         if (!near) try d.out.writeAll("\n");
+    }
+
+    /// The margin of a block's first line, whose words are not the model's.
+    pub fn dotted(d: *const Display, alone: bool) []const u8 {
+        if (!d.docked) return "";
+        return if (!alone) "  " else if (d.color) theme.dim ++ theme.dot ++ theme.reset ++ " " else theme.dot ++ " ";
     }
 
     fn closeText(d: *Display) Error!void {
@@ -276,15 +285,15 @@ pub const Display = struct {
             // what stands in the terminal's own history can turn red no more: it is as it is by now
             for (d.since..d.deeds.items.len) |i| d.deeds.items[i].deed.red = deeds_zig.broken(d.deeds.items, i);
             try d.gap(.deeds);
-            try d.deedLine(d.deeds.items[d.since..]);
+            try d.deedLine(d.deeds.items[d.since..], d.alone);
         }
         d.since = d.deeds.items.len;
         d.group = 0;
     }
 
-    fn deedLine(d: *Display, all: []const Done) !void {
+    fn deedLine(d: *Display, all: []const Done, alone: bool) !void {
         try d.flow(0, false);
-        try d.indent();
+        try d.out.writeAll(d.dotted(alone));
         try deeds_zig.write(d.out, all, d.color);
         try d.out.writeAll("\n");
     }
@@ -315,7 +324,7 @@ pub const Display = struct {
             }
             if (!red) continue;
             try d.out.print(Screen.block ++ "u;{d}\x07", .{all[from].group});
-            try d.deedLine(all[from..i]);
+            try d.deedLine(all[from..i], all[from].alone);
             try d.out.writeAll(Screen.block ++ "\x07");
         }
         d.deeds.clearRetainingCapacity();
@@ -335,8 +344,9 @@ pub const Display = struct {
             d.group = d.step_id;
             try d.out.print(Screen.block ++ "s;{d}\x07", .{d.group});
         } else try d.out.print(Screen.block ++ "u;{d}\x07", .{d.group});
-        try d.deeds.append(d.gpa, .{ .deed = x, .group = d.group });
-        try d.deedLine(d.deeds.items[d.since..]);
+        const alone = if (d.deeds.items.len > d.since) d.deeds.items[d.since].alone else d.alone;
+        try d.deeds.append(d.gpa, .{ .deed = x, .group = d.group, .alone = alone });
+        try d.deedLine(d.deeds.items[d.since..], alone);
         try d.out.writeAll(Screen.block ++ "\x07");
     }
 
@@ -377,7 +387,7 @@ pub const Display = struct {
         const t = std.mem.trim(u8, s, " \n\r\t");
         if (!d.show_thinking or t.len == 0) return;
         try d.gap(.thought);
-        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = theme.note };
+        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = theme.note, .mark = if (d.docked) theme.dot ++ " " else "", .mark_look = theme.dim };
         try d.dim.feed(t);
         try d.dim.finish();
     }
@@ -562,8 +572,7 @@ pub const Display = struct {
         try d.turnOverLocked();
         try d.gap(.end);
         try d.flow(0, false);
-        try d.indent();
-        try d.out.print("{s}{f}{s}\n", .{ if (d.color) theme.dim else "", text.safe(s), if (d.color) theme.reset else "" });
+        try d.out.print("{s}{s}{f}{s}\n", .{ d.dotted(true), if (d.color) theme.dim else "", text.safe(s), if (d.color) theme.reset else "" });
         try d.out.flush();
     }
 
@@ -605,8 +614,7 @@ pub const Display = struct {
         const d = cast(ctx);
         try d.end();
         try d.gap(.note);
-        try d.indent();
-        try d.out.print("{s}{f}{s}\n", .{ if (d.color) theme.dim else "", text.safe(why), if (d.color) theme.reset else "" });
+        try d.out.print("{s}{s}{f}{s}\n", .{ d.dotted(d.alone), if (d.color) theme.dim else "", text.safe(why), if (d.color) theme.reset else "" });
         d.begin();
     }
 
@@ -688,8 +696,7 @@ pub const Display = struct {
         const n = last.len;
         if (n == 0) {
             try d.gap(.note);
-            try d.indent();
-            try d.out.print("{s}nothing has run yet{s}\n", .{ if (d.color) theme.dim else "", if (d.color) theme.reset else "" });
+            try d.out.print("{s}{s}nothing has run yet{s}\n", .{ d.dotted(d.alone), if (d.color) theme.dim else "", if (d.color) theme.reset else "" });
             return d.out.flush();
         }
         var at = n - 1;
@@ -867,8 +874,7 @@ pub const Display = struct {
             if (q.len == 0) q = l[0..at];
             const answer = if (std.mem.endsWith(u8, l, " (Recommended)")) l[from .. l.len - " (Recommended)".len] else l[from..];
             try d.flow(0, false);
-            try d.indent();
-            try d.out.print("{s}{f}{s}  {f}\n", .{ if (d.color) theme.dim else "", text.safe(q), if (d.color) theme.reset else "", text.safe(answer) });
+            try d.out.print("{s}{s}{f}{s}  {f}\n", .{ d.dotted(d.alone and i == 0), if (d.color) theme.dim else "", text.safe(q), if (d.color) theme.reset else "", text.safe(answer) });
         }
     }
 
@@ -1260,6 +1266,8 @@ pub const Display = struct {
             if (d.think == .shown) {
                 d.stopLive();
                 try d.gap(.thought);
+                if (d.docked) d.dim.mark = theme.dot ++ " ";
+                d.dim.mark_look = theme.dim;
             }
         }
         if (d.think == .done) return;
@@ -1604,11 +1612,11 @@ test "chat display: the words are the thread, the work between them is one line 
         \\● Created c.zig   +1
         \\     1 + a
         \\
-        \\  Ran 1 command
+        \\● Ran 1 command
         \\
         \\● Done.
         \\
-        \\  41s   $0.09
+        \\● 41s   $0.09
         \\
         \\› /stats
         \\
@@ -1647,7 +1655,7 @@ test "a command and what comes of it are one thing, several of them too, and one
     const vis = try a.alloc(u8, out.written().len);
     defer a.free(vis);
     try std.testing.expectEqualStrings(
-        \\  41s   $0.09
+        \\● 41s   $0.09
         \\
         \\› /model
         \\  Haiku answers now.
@@ -1749,7 +1757,7 @@ test "what stood over a question goes once it is answered, and what came of it h
     try s.tool.?(s.ctx, "{\"name\":\"edit_file\"}", "Changed a.py at line 3.", "", true, 5);
     try s.diff.?(s.ctx, "Change b.py", "@@ -1,1 +1,1 @@\n-x\n+y\n");
     try s.tool.?(s.ctx, "{\"name\":\"edit_file\"}", "Not changed: b.py", "", false, 5);
-    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran 1 command\n\n● Changed a.py   +1 -1\n     3 - x\n     3 + y\n\n  1 change not made\n");
+    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran 1 command\n\n● Changed a.py   +1 -1\n     3 - x\n     3 + y\n\n● 1 change not made\n");
 }
 
 test "what a running command prints shows in its last rows, a progress bar as it stands" {
@@ -1839,7 +1847,7 @@ test "in the terminal's own history too the work stands between the words it was
     }
     try d.finished("4s");
     var b: [1024]u8 = undefined;
-    try std.testing.expectEqualStrings("● First.\n  Ran 1 command\n\n● Second.\n  Ran 1 command\n\n  4s\n", live.strip(&b, out.written()));
+    try std.testing.expectEqualStrings("● First.\n  Ran 1 command\n\n● Second.\n  Ran 1 command\n\n● 4s\n", live.strip(&b, out.written()));
 }
 
 test "a failure is grey while the reply runs; what is broken still as it ends turns red where it stands" {

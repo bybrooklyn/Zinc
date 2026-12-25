@@ -37,6 +37,7 @@ pub const Renderer = struct {
     margin: usize = 0,
     /// stands in the margin of the first line, when that is prose
     mark: []const u8 = "",
+    mark_look: []const u8 = "", // its colour; "": the terminal's own
     /// false: plain wrapped text in `base` style (thinking), no Markdown
     markdown: bool = true,
     /// a table's cell: no blocks, only what stands in a line
@@ -345,7 +346,7 @@ pub const Renderer = struct {
     /// The margin of a line of prose, with the mark in the first one.
     fn lead(r: *Renderer) !void {
         const n = text.width(r.mark);
-        try r.out.writeAll(r.mark);
+        if (n > 0) try r.out.print("{s}{s}{s}", .{ r.mark_look, r.mark, if (r.mark_look.len > 0) reset else "" });
         r.mark = "";
         try r.out.splatByteAll(' ', r.margin -| n);
     }
