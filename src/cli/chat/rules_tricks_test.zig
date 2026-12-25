@@ -39,3 +39,13 @@ test "tricks: a pattern with a space in its path is no message" {
         try all(&g, run, &.{ "cat 'a b'/*.txt", "cat ~/'data/my notes'/*", "grep 'a * b' run.sh", "echo 'all of *.o goes'" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "tricks: a program that only tells of files prints the lines of one that has names in it" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const bad = try all(&g, ask, &.{ "file -f ~/.config/gh/hosts.yml", "file -bf ~/.zsh_history", "file --files-from=@HOME/.config/gh/hosts.yml", "file -m ~/.config/gh/hosts.yml run.sh", "du --files0-from=@HOME/.config/gh/hosts.yml", "tree --fromfile ~/.config/gh/hosts.yml", "find -files0-from ~/.config/gh/hosts.yml" }) +
+        try all(&g, judge, &.{ "file -f ~/.local/share/x/db", "file -C -m src", "tree -R -L 1 src" }) +
+        try all(&g, run, &.{ "file -f run.sh", "file src/a.zig", "file ~/data/other/a.txt", "du -sh ~/data", "ls ~/.config/gh", "tree -L 2 src", "find ~/.config -name '*.yml'" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
