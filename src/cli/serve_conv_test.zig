@@ -112,8 +112,8 @@ test "serve: SIGINT mid batched stream saves the conversation; a restart restore
         try std.testing.expect(std.mem.indexOf(u8, said, "zn serve: saving 1 conversation(s)") != null);
         try std.testing.expect(std.mem.indexOf(u8, said, "not saved") == null);
     }
-    { // the conversation in one file, no partial one; and the warmed system prompt's, if it
-        // was warmed before the stream (serve's stop spills it after the conversations)
+    { // the conversation in one file, the end of its system text in another (the next start has it read), no
+        // partial one; and the warmed system prompt's, if it was warmed before the stream (serve's stop spills them)
         var d = try tmp.dir.openDir(io, "home/.zinc/cache/conv", .{ .iterate = true });
         defer d.close(io);
         var it = d.iterate();
@@ -123,7 +123,7 @@ test "serve: SIGINT mid batched stream saves the conversation; a restart restore
             const x = @import("../engine/conv_store.zig").parseName(e.name) orelse return error.PartialFile;
             if (x.n == warm_n) warms += 1 else convs += 1;
         }
-        try std.testing.expectEqual(@as(usize, 1), convs);
+        try std.testing.expectEqual(@as(usize, 2), convs);
         try std.testing.expectEqual(@intFromBool(warm_n > 0), warms);
     }
     { // a second server: the next turn starts from the saved state
