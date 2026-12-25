@@ -264,6 +264,16 @@ test "retry: an answer that was cut says how long it got, not how long it might 
     try has(g.out.written(), "/max auto allows longer ones");
 }
 
+test "retry: counts that no server can mean do not end the program" {
+    var g: Rig = undefined;
+    const most = "9223372036854775807";
+    const odd = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fine\"},\"finish_reason\":\"stop\"}],\"timings\":{\"prompt_n\":" ++ most ++ ",\"cache_n\":" ++ most ++ ",\"predicted_n\":" ++ most ++ ",\"prompt_ms\":-1e300,\"predicted_ms\":1e300}}\n\ndata: [DONE]\n\n";
+    try start(&g, &.{ odd, says("and on") });
+    defer g.deinit();
+    try g.c.send("one");
+    try testing.expectEqualStrings("fine", g.c.convo.last().?.content);
+}
+
 test "retry: an answer that was cut goes on, and the old name does so too" {
     var g: Rig = undefined;
     const cut = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Half of\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";

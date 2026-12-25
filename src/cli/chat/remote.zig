@@ -129,7 +129,7 @@ pub const Remote = struct {
             hc.writeAll(fd, x.body) catch return;
             var b: [4096]u8 = undefined;
             while (true) {
-                const n = libc.read(fd, &b, b.len);
+                const n = hc.read(fd, &b);
                 if (n <= 0) break;
                 const s = b[0..@intCast(n)];
                 const key = "\"reading\",\"done\":";
@@ -503,7 +503,7 @@ pub const Remote = struct {
         var buf: [512]u8 = undefined;
         var got: usize = 0;
         while (got < 12) { // the status line may come in pieces
-            const n = libc.read(fd, buf[got..].ptr, buf.len - got);
+            const n = hc.read(fd, buf[got..]);
             if (n <= 0) break;
             got += @intCast(n);
         }
@@ -586,13 +586,17 @@ const Stream = struct {
                 return;
             }
             var pfd = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
-            if (libc.poll(&pfd, 1, 100) == 0) {
-                quiet += 1;
-                if (quiet == 30 and !s.head) if (s.sink.waits) |f| if (other_pc.through(s.r) != null) f(s.sink.ctx, other_pc.which(s.r.who.?));
-                continue;
+            switch (libc.poll(&pfd, 1, 100)) {
+                0 => {
+                    quiet += 1;
+                    if (quiet == 30 and !s.head) if (s.sink.waits) |f| if (other_pc.through(s.r) != null) f(s.sink.ctx, other_pc.which(s.r.who.?));
+                    continue;
+                },
+                1 => {},
+                else => continue, // a signal ended it, and there is nothing to read
             }
             if (quiet >= 30 and !s.head) if (s.sink.waits) |f| f(s.sink.ctx, "");
-            const n = libc.read(fd, &buf, buf.len);
+            const n = hc.read(fd, &buf);
             if (n < 0 and (s.head or other_pc.through(s.r) == null)) return s.r.drop("the connection to the server broke; /retry asks again", .{});
             if (n <= 0) break;
             try pending.appendSlice(s.a, buf[0..@intCast(n)]);
@@ -782,10 +786,11 @@ const Stream = struct {
     }
 
     fn timings(s: *Stream, t: std.json.ObjectMap) void {
-        const new: usize = @intCast(int(t.get("prompt_n")) orelse 0);
-        s.stats.reused = @intCast(int(t.get("cache_n")) orelse 0);
+        const most = 1 << 40; // (a broken server cannot overflow the sums)
+        const new: usize = @intCast(@min(int(t.get("prompt_n")) orelse 0, most));
+        s.stats.reused = @intCast(@min(int(t.get("cache_n")) orelse 0, most));
         s.stats.prompt = new + s.stats.reused;
-        s.stats.tokens = @intCast(int(t.get("predicted_n")) orelse 0);
+        s.stats.tokens = @intCast(@min(int(t.get("predicted_n")) orelse 0, most));
         s.stats.prefill_ns = @intFromFloat(std.math.clamp((num(t.get("prompt_ms")) orelse 0) * 1e6, 0, 1e18));
         s.stats.decode_ns = @intFromFloat(std.math.clamp((num(t.get("predicted_ms")) orelse 0) * 1e6, 0, 1e18));
         s.stats.context = s.stats.prompt + s.stats.tokens;

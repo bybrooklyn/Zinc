@@ -1193,8 +1193,8 @@ const RemoteAcc = struct {
         while (true) {
             if (r.deadline.expired(r.io)) return error.Timeout;
             var pfd = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
-            if (libc.poll(&pfd, 1, 100) == 0) continue;
-            const n = libc.read(fd, &buf, buf.len);
+            if (libc.poll(&pfd, 1, 100) <= 0) continue;
+            const n = hc.read(fd, &buf);
             if (n <= 0) break;
             try pending.appendSlice(r.a, buf[0..@intCast(n)]);
             if (!head) {

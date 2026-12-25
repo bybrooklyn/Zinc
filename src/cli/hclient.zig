@@ -19,17 +19,41 @@ pub fn connect(port: u16, timeout_s: i64) ?libc.fd_t {
     _ = libc.setsockopt(fd, libc.SOL.SOCKET, libc.SO.RCVTIMEO, &tv, @sizeOf(libc.timeval));
     _ = libc.setsockopt(fd, libc.SOL.SOCKET, libc.SO.SNDTIMEO, &tv, @sizeOf(libc.timeval));
     var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-    if (libc.connect(fd, @ptrCast(&addr), @sizeOf(libc.sockaddr.in)) != 0) {
+    const rc = libc.connect(fd, @ptrCast(&addr), @sizeOf(libc.sockaddr.in));
+    if (rc != 0 and !(broken(rc) and arrived(fd, timeout_s))) {
         _ = libc.close(fd);
         return null;
     }
     return fd;
 }
 
+/// A signal ended the call. On a socket with a time limit it does, also where SA_RESTART is set, and
+/// a window that changes its size sends one.
+fn broken(n: anytype) bool {
+    return os != .windows and n < 0 and libc.errno(n) == .INTR;
+}
+
+/// A connect that a signal broke into goes on by itself.
+fn arrived(fd: libc.fd_t, timeout_s: i64) bool {
+    var p = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.OUT, .revents = 0 }};
+    var left: i64 = timeout_s * 10;
+    while (left > 0) : (left -= 1) if (libc.poll(&p, 1, 100) > 0) return p[0].revents & (libc.POLL.ERR | libc.POLL.HUP) == 0;
+    return false;
+}
+
+/// What is there, or comes; 0 or less: its end, or the time is over.
+pub fn read(fd: libc.fd_t, buf: []u8) isize {
+    while (true) {
+        const n = libc.read(fd, buf.ptr, buf.len);
+        if (!broken(n)) return n;
+    }
+}
+
 pub fn writeAll(fd: libc.fd_t, bytes: []const u8) !void {
     var off: usize = 0;
     while (off < bytes.len) {
         const n = libc.write(fd, bytes[off..].ptr, bytes.len - off);
+        if (broken(n)) continue;
         if (n <= 0) return error.WriteFailed;
         off += @intCast(n);
     }
@@ -73,7 +97,7 @@ pub fn fetch(a: std.mem.Allocator, method: []const u8, port: u16, path: []const 
     var all: std.ArrayList(u8) = .empty;
     var buf: [16384]u8 = undefined;
     while (all.items.len < 64 << 20) {
-        const n = libc.read(fd, &buf, buf.len);
+        const n = read(fd, &buf);
         if (n <= 0) break;
         try all.appendSlice(a, buf[0..@intCast(n)]);
     }
@@ -122,6 +146,46 @@ test "fetch refuses a closed port and rounds trips a reply over a socketpair" {
     try std.testing.expect(n > 0);
     try all.appendSlice(a, buf[0..@intCast(n)]);
     try std.testing.expect(std.mem.startsWith(u8, all.items, "GET /x HTTP/1.1\r\n"));
+}
+
+test "a signal ends no wait for the server" {
+    if (os != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const T = struct {
+        fn nothing(_: libc.SIG) callconv(.c) void {}
+        /// Signals to the thread that waits, and only then what it waits for.
+        fn later(tid: linux.pid_t, fd: libc.fd_t, take: usize) void {
+            for (0..5) |_| {
+                std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
+                _ = linux.tgkill(linux.getpid(), tid, .USR2);
+            }
+            var b: [4096]u8 = undefined;
+            var got: usize = 0;
+            while (got < take) got += @intCast(@max(1, libc.read(fd, &b, b.len)));
+            _ = libc.write(fd, "hi", 2);
+        }
+    };
+    var old: libc.Sigaction = undefined;
+    const act: libc.Sigaction = .{ .handler = .{ .handler = T.nothing }, .mask = std.posix.sigemptyset(), .flags = libc.SA.RESTART };
+    try std.testing.expectEqual(0, libc.sigaction(.USR2, &act, &old));
+    defer _ = libc.sigaction(.USR2, &old, null);
+    var fds: [2]libc.fd_t = undefined;
+    try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
+    defer _ = libc.close(fds[0]);
+    defer _ = libc.close(fds[1]);
+    var tv: libc.timeval = .{ .sec = 30, .usec = 0 };
+    _ = libc.setsockopt(fds[0], libc.SOL.SOCKET, libc.SO.RCVTIMEO, &tv, @sizeOf(libc.timeval));
+    _ = libc.setsockopt(fds[0], libc.SOL.SOCKET, libc.SO.SNDTIMEO, &tv, @sizeOf(libc.timeval));
+    const long = try std.testing.allocator.alloc(u8, 4 << 20); // more than the socket holds
+    defer std.testing.allocator.free(long);
+    @memset(long, 'x');
+    for ([_]usize{ 0, long.len }) |n| {
+        const th = try std.Thread.spawn(.{}, T.later, .{ linux.gettid(), fds[1], n });
+        defer th.join();
+        try writeAll(fds[0], long[0..n]);
+        var buf: [8]u8 = undefined;
+        try std.testing.expectEqual(@as(isize, 2), read(fds[0], &buf));
+    }
 }
 
 test "writeAll fails on a closed fd instead of spinning" {
