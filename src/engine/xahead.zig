@@ -1,7 +1,10 @@
 //! Experts read ahead of their use where the tier is the file's own pages (xpaged.zig). The thread
 //! that computes only leaves a number here: asking the kernel itself held it up for a quarter of the
-//! time, and a page fault brings a few pages at a time. A few threads read each expert in large
-//! pieces, which puts it in the file cache, where the mapping finds it. Reads only: no bit changes.
+//! time, and a page fault brings a few pages at a time (0.5 GB/s where the drive has 2.4). A few
+//! threads see to it that each expert is in the file cache, where the mapping finds it. macOS reads
+//! what is missing of a range at full speed and without a copy (F_RDADVISE), and says in a
+//! microsecond that nothing is: so it is asked about every expert in use, also one the tier counts
+//! on, for macOS takes such pages away when it likes. Reads only: no bit changes.
 //! ZINC_XAHEAD=0: off, the kernel is asked at the use as before.
 const std = @import("std");
 const prefetch = @import("prefetch.zig");
@@ -23,6 +26,9 @@ pub const Ahead = struct {
     seq: std.atomic.Value(u32) = .init(0),
     asleep: std.atomic.Value(u32) = .init(0),
     stopping: std.atomic.Value(bool) = .init(false),
+    /// Read when nobody asks for anything: the tier's own at a start, the most used first.
+    fill: []const u32 = &.{},
+    filled: usize = 0,
     read: std.atomic.Value(u64) = .init(0), // bytes, since the start
     threads: [n_threads]std.Thread = undefined,
     n: usize = 0,
@@ -51,17 +57,32 @@ pub const Ahead = struct {
         a.wake();
         for (a.threads[0..a.n]) |th| th.join();
         a.gpa.free(a.ring);
+        a.gpa.free(a.fill);
         a.gpa.destroy(a);
     }
 
-    /// Expert i is to be read (any thread); wake() once all are in. A full ring drops it: its use
-    /// reads it then.
-    pub fn ask(a: *Ahead, i: usize) void {
+    /// `list` (a's from now on) is read whenever nothing else is asked for: once.
+    pub fn fillFrom(a: *Ahead, list: []const u32) void {
+        {
+            while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+            defer a.mu.unlock();
+            if (a.fill.len > 0) return a.gpa.free(list);
+            a.fill = list;
+        }
+        a.wake();
+    }
+
+    const missing: u32 = 1 << 31; // in the ring: not in memory for all we know
+
+    /// Expert i is about to be used (any thread); wake() once all are in. `first`: its pages have to
+    /// come from the file. A full ring drops it: its use reads it then.
+    pub fn ask(a: *Ahead, i: usize, first: bool) void {
+        if (!first and !os.darwin) return; // (looking page by page would cost more than it finds)
         while (!a.mu.tryLock()) std.atomic.spinLoopHint();
         defer a.mu.unlock();
         const next = (a.tail + 1) % a.ring.len;
         if (next == a.head) return;
-        a.ring[a.tail] = @intCast(i);
+        a.ring[a.tail] = @as(u32, @intCast(i)) | if (first) missing else 0;
         a.tail = next;
     }
 
@@ -70,13 +91,22 @@ pub const Ahead = struct {
         if (a.asleep.load(.seq_cst) > 0) a.io.futexWake(u32, &a.seq.raw, std.math.maxInt(u32));
     }
 
-    fn take(a: *Ahead) ?usize {
+    /// An expert as it stands in the ring.
+    fn take(a: *Ahead) ?u32 {
         while (!a.mu.tryLock()) std.atomic.spinLoopHint();
         defer a.mu.unlock();
-        if (a.head == a.tail) return null;
-        const i = a.ring[a.head];
-        a.head = (a.head + 1) % a.ring.len;
-        return i;
+        if (a.head != a.tail) {
+            const i = a.ring[a.head];
+            a.head = (a.head + 1) % a.ring.len;
+            return i;
+        }
+        const p = a.t.paged orelse return null;
+        while (a.filled < a.fill.len) {
+            const i = a.fill[a.filled];
+            a.filled += 1;
+            if (@atomicLoad(bool, &a.t.hot[i], .monotonic) and p.first(i)) return i | missing;
+        }
+        return null;
     }
 
     // (the pool waits for these reads: they are no background work)
@@ -96,10 +126,18 @@ pub const Ahead = struct {
         }
     }
 
-    fn expert(a: *Ahead, i: usize, buf: []u8) void {
+    fn expert(a: *Ahead, asked: u32, buf: []u8) void {
         const ne = a.t.layers[0].gu.len;
+        const i = asked & ~missing;
         var rs: [4][]const u8 = undefined;
         _ = prefetch.ranges(a.t.layers[i / ne], &.{@intCast(i % ne)}, &rs);
+        if (comptime os.darwin) {
+            for (rs) |r| {
+                advise(r);
+                if (asked & missing != 0) _ = a.read.fetchAdd(r.len, .monotonic);
+            }
+            return;
+        }
         for (rs) |r| {
             var p = @intFromPtr(r.ptr);
             const end = p + r.len;
@@ -113,6 +151,20 @@ pub const Ahead = struct {
         }
     }
 };
+
+/// macOS: read what of r is not in the file cache; returns once that is under way.
+fn advise(r: []const u8) void {
+    var p = @intFromPtr(r.ptr);
+    const end = p + r.len;
+    while (p < end) {
+        const f = filemap.piece(p) orelse return;
+        const n = @min(end, f.hi) - p;
+        const what: extern struct { off: i64, count: c_int } = .{ .off = @intCast(f.off), .count = @intCast(n) };
+        const F_RDADVISE = 44;
+        _ = std.c.fcntl(f.fd, F_RDADVISE, &what);
+        p += n;
+    }
+}
 
 pub fn onFromEnv() bool {
     const v = std.c.getenv("ZINC_XAHEAD") orelse return true;
