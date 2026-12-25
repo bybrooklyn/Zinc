@@ -26,10 +26,10 @@ pub const Spill = struct {
         const path = try std.fmt.bufPrintSentinel(&pb, "{s}/zn-kv-spill-{d}", .{ dir, libc.getpid() }, 0);
         var fd: c_int = -1;
         var direct = true;
-        if (@import("builtin").os.tag == .linux) fd = std.c.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .DIRECT = true, .CLOEXEC = true }, @as(c_uint, 0o600));
+        if (@import("builtin").os.tag == .linux) fd = openNew(path, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .DIRECT = true, .CLOEXEC = true });
         if (fd < 0) {
             direct = false;
-            fd = std.c.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, @as(c_uint, 0o600));
+            fd = openNew(path, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true });
         }
         if (fd < 0) return error.Open;
         _ = std.c.unlink(path);
@@ -39,6 +39,17 @@ pub const Spill = struct {
         errdefer gpa.destroy(s);
         s.* = .{ .fd = fd, .f = .{ .fd = fd, .size = 0, .direct = direct }, .page_bytes = pg, .gpa = gpa, .bounce = try gpa.alignedAlloc(u8, .fromByteUnits(dio.page), pg) };
         return s;
+    }
+
+    /// The name can be guessed, so a file or link that is there already is never written
+    /// to: it is removed (the link itself, not its target) and a new one made, once. It may
+    /// be left from a dead run with this pid, or from the O_DIRECT open of a file system
+    /// that has none.
+    fn openNew(path: [:0]const u8, flags: std.c.O) c_int {
+        const fd = std.c.open(path, flags, @as(c_uint, 0o600));
+        if (fd >= 0 or std.c._errno().* != @backingInt(std.c.E.EXIST)) return fd;
+        _ = std.c.unlink(path);
+        return std.c.open(path, flags, @as(c_uint, 0o600));
     }
 
     pub fn destroy(s: *Spill) void {
@@ -151,4 +162,24 @@ test "spilled pages read back bit for bit, in parallel; slots reused; coldest fi
     const c = try coldest(gpa, &last, 100, 20, 3);
     defer gpa.free(c);
     try t.expectEqualSlices(u32, &.{ 5, 1, 3 }, c);
+}
+
+test "a link planted at the spill file's name is replaced, not followed" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: spill uses POSIX file calls
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "victim", .data = "keep" });
+    var nb: [64]u8 = undefined;
+    const name = try std.fmt.bufPrint(&nb, "zn-kv-spill-{d}", .{libc.getpid()});
+    try tmp.dir.symLink(t.io, "victim", name, .{});
+    var db: [128]u8 = undefined;
+    const s = try Spill.create(t.allocator, try std.fmt.bufPrint(&db, ".zig-cache/tmp/{s}", .{tmp.sub_path}), 100);
+    defer s.destroy();
+    var out: [100]u8 = undefined;
+    try s.getMany(&.{.{ .slot = try s.put(&@as([100]u8, @splat(7))), .out = &out }}, 1);
+    try t.expectEqualSlices(u8, &@as([100]u8, @splat(7)), &out);
+    var buf: [8]u8 = undefined;
+    try t.expectEqualStrings("keep", try tmp.dir.readFile(t.io, "victim", &buf));
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, name, .{}));
 }
