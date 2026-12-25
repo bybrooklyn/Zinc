@@ -80,7 +80,9 @@ pub const Inflater = struct {
     }
 };
 
-fn inflateAll(e: *const Entry, alloc: std.mem.Allocator) ![]u8 {
+/// The file itself, uncompressed.
+pub fn plain(e: *const Entry, alloc: std.mem.Allocator) ![]u8 {
+    if (!e.gzipped) return alloc.dupe(u8, e.bytes);
     const z = try alloc.create(Inflater);
     defer alloc.destroy(z);
     z.init(e.bytes);
@@ -112,13 +114,13 @@ test "embedded lookup: path, type, SPA fallback, gzip round trip" {
     const raw = @embedFile("../testdata/ui/_app/immutable/app.abc123.js");
     const app = b.get("_app/immutable/app.abc123.js").?;
     try std.testing.expect(app.gzipped and app.bytes.len < raw.len);
-    const back = try inflateAll(app, std.testing.allocator);
+    const back = try plain(app, std.testing.allocator);
     defer std.testing.allocator.free(back);
     try std.testing.expectEqualStrings(raw, back);
     try std.testing.expectEqual(raw.len, app.size);
 
     // uipack roots the index like static_ui does for a directory
-    const html = if (index.gzipped) try inflateAll(index, std.testing.allocator) else try std.testing.allocator.dupe(u8, index.bytes);
+    const html = try plain(index, std.testing.allocator);
     defer std.testing.allocator.free(html);
     try std.testing.expect(std.mem.indexOf(u8, html, "<base href=\"/\">") != null);
     try std.testing.expectEqual(html.len, index.size);
