@@ -42,6 +42,11 @@ pub const Aid = struct {
     path: []const u8, // stands first on PATH
     name: []const u8,
     value: []const u8,
+    lead: []const u8 = "", // stands before the command in its bash
+
+    pub fn line(o: *const Options, a: Allocator) ![]const u8 {
+        return if (o.aid) |x| std.mem.concat(a, u8, &.{ x.lead, run_line }) else run_line;
+    }
 
     pub fn put(x: *const Aid, a: Allocator, env: *std.process.Environ.Map) !void {
         try env.put("PATH", try std.mem.concat(a, u8, &.{ x.path, ":", env.get("PATH") orelse "/usr/bin:/bin" }));
@@ -179,6 +184,8 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     if (o.command.len > 100 << 10) return error.TooLarge; // one argument holds 128 KiB
     if (!o.outside and !o.ground) @import("on_path.zig").guard(o.root);
     if (comptime builtin.is_test) if (o.outside and !ofTest(o.command, o.root)) return error.NotFromATest;
+    // nor the real sudo, not even in the sandbox, where it can do nothing (a test's own stands in its place: `aid`)
+    if (comptime builtin.is_test and builtin.os.tag == .linux) if (o.aid == null and std.mem.indexOf(u8, o.command, "sudo") != null) return error.NotFromATest;
     if (comptime win) return @import("shell_win.zig").run(a, io, o);
     if (comptime mac) return @import("shell_mac.zig").run(a, io, o);
     if (o.outside) return runOutside(a, io, o);
@@ -289,7 +296,7 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     const t0 = ms(io);
     keepOwn();
     var child = try std.process.spawn(io, .{
-        .argv = &.{ setsid, "/usr/bin/bash", "-c", run_line, "bash", o.command },
+        .argv = &.{ setsid, "/usr/bin/bash", "-c", try Aid.line(&o, a), "bash", o.command },
         .environ_map = &env,
         .cwd = .{ .path = o.root },
         .stdin = .ignore,

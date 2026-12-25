@@ -1,127 +1,83 @@
-//! /sudo: the panel, and the terminal lent to sudo for the password. What is on, and for how long,
-//! is sudo.zig's.
+//! /sudo: one question, and the terminal lent to sudo for the password. What is on, and for how
+//! long, is sudo.zig's.
 const std = @import("std");
 const panel = @import("panel.zig");
 const sudo = @import("sudo.zig");
 const Chat = @import("repl.zig").Chat;
+const Display = @import("display.zig").Display;
 const win = @import("builtin").os.tag == .windows;
+const eql = std.mem.eql;
 
-const Way = struct { span: sudo.Span, every: bool };
-const ways = [_]Way{ .{ .span = .turn, .every = false }, .{ .span = .chat, .every = false }, .{ .span = .turn, .every = true }, .{ .span = .chat, .every = true } };
-
-/// What /sudo and its word mean; null: the panel asks.
-fn of(arg: []const u8) union(enum) { off, way: Way, ask, unknown } {
-    var w: Way = .{ .span = .turn, .every = false };
-    var any = false;
-    var it = std.mem.tokenizeScalar(u8, arg, ' ');
-    while (it.next()) |x| {
-        any = true;
-        if (std.mem.eql(u8, x, "off")) return .off;
-        if (std.mem.eql(u8, x, "turn") or std.mem.eql(u8, x, "once")) w.span = .turn else if (std.mem.eql(u8, x, "chat")) w.span = .chat else if (std.mem.eql(u8, x, "ask")) w.every = true else return .unknown;
-    }
-    return if (any) .{ .way = w } else .ask;
+/// What the word behind /sudo means.
+fn of(arg: []const u8) union(enum) { off, on: sudo.Span, unknown } {
+    const x = std.mem.trim(u8, arg, " ");
+    return if (x.len == 0) .{ .on = .chat } else if (eql(u8, x, "once")) .{ .on = .turn } else if (eql(u8, x, "off")) .off else .unknown;
 }
 
 pub fn run(c: *Chat, arg: []const u8) !void {
     if (win) return c.note("Windows has no sudo: run what needs an administrator in a window of its own.", .{});
     const k = c.coder orelse return c.note("/sudo needs Zinc's tools, and they are off in this chat.", .{});
     const s = &k.sudo;
-    const way: Way = switch (of(arg)) {
+    if (s.broken()) s.end();
+    const span = switch (of(arg)) {
         .off => {
-            if (s.on == null) return c.note("sudo is off.", .{});
+            const was = s.on != null;
             s.stop();
-            return c.note("sudo is off again.", .{});
+            return c.note("{s}", .{if (was) "sudo is off again." else "sudo is off."});
         },
-        .unknown => return c.note("/sudo turn, /sudo chat, with ask behind it to be asked each time, or /sudo off", .{}),
-        .way => |w| w,
-        .ask => try choose(c, s) orelse return,
+        .unknown => return c.note("/sudo, /sudo once for the next message only, or /sudo off", .{}),
+        .on => |x| x,
     };
-    const p = c.disp.panel orelse return c.note("sudo asks for the password on the terminal, and there is none here.", .{});
+    if (s.on == .chat or s.on == span) return c.note("sudo is on for {s} already. /sudo off ends it.", .{name(s.on.?)});
+    const p = c.disp.panel orelse return c.note("{s}", .{sudo.nowhere});
     if (k.cache == null) return c.note("Zinc runs no commands on this system, so there is nothing for sudo to do.", .{});
-    s.lend = .{ .ctx = @ptrCast(@constCast(&c.disp)), .f = again };
-    var job: Job = .{ .c = c, .s = s, .way = way };
-    var box: panel.Panel = .init(c.gpa, "", &.{});
-    defer box.deinit();
-    box.own = true;
-    box.aside = .{ .ctx = &job, .f = Job.begin };
-    p.f(p.ctx, &box);
-    if (job.no.len > 0 or s.on == null) return c.note("{s}", .{if (job.no.len > 0) job.no else "sudo stays off."});
-    try c.note("sudo is on for {s}. {s} /sudo off ends it.", .{
-        if (way.span == .turn) "your next message" else "this chat",
-        if (way.every) "It asks before each command." else "Installing and updating just runs, all else asks.",
-    });
+    if (!try yes(c, p, span)) return c.note("sudo stays off.", .{});
+    const no = try s.begin(c.gpa, c.io, span);
+    if (no.len > 0) return c.note("{s}", .{no});
+    try c.note("sudo is on for {s}. Installing and updating just runs, all else asks. /sudo off ends it.", .{name(span)});
 }
 
-fn choose(c: *Chat, s: *sudo.Sudo) !?Way {
-    const p = c.disp.panel orelse return .{ .span = .turn, .every = false };
+fn name(x: sudo.Span) []const u8 {
+    return if (x == .chat) "this chat" else "your next message";
+}
+
+fn yes(c: *Chat, p: anytype, span: sudo.Span) !bool {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    if (s.on == null) {
-        const near = try sudo.neighbours(a, c.io);
-        if (near.len > 0) try c.note("This terminal also runs {s}{s}. While sudo is on, {s} could use it too.", .{ try std.mem.join(a, ", ", near[0..@min(near.len, 5)]), if (near.len > 5) " and more" else "", if (near.len == 1) "it" else "they" });
-    }
-    var cs: [5]panel.Choice = undefined;
-    cs[0..4].* = .{
-        .{ .label = "For my next message", .note = "installing and updating just runs, all else asks" },
-        .{ .label = "For this chat", .note = "the same, until the chat ends or /sudo off" },
-        .{ .label = "For my next message, and ask each time" },
-        .{ .label = "For this chat, and ask each time" },
-    };
-    cs[4] = .{ .label = "Turn it off" };
-    const n: usize = if (s.on != null) 5 else 4;
+    const near = try sudo.neighbours(a, c.io);
+    if (near.len > 0) try c.note("This terminal also runs {s}{s}. While sudo is on, {s} could use it too.", .{ try std.mem.join(a, ", ", near[0..@min(near.len, 5)]), if (near.len > 5) " and more" else "", if (near.len == 1) "it" else "they" });
     const q = [_]panel.Question{.{
-        .text = if (s.on) |x| (if (x == .turn) "sudo is on for your next message." else "sudo is on for this chat.") else "Let Zinc run commands as root?",
-        .note = "sudo asks for your password itself. Zinc never sees it.",
-        .choices = cs[0..n],
+        .text = if (span == .chat) "Let Zinc run commands as root in this chat?" else "Let Zinc run commands as root for your next message?",
+        .note = "Installing and updating just runs, all else asks.",
+        .choices = &.{ .{ .label = "Yes", .note = "sudo asks for your password then, Zinc never sees it", .letter = 'y' }, .{ .label = "No", .letter = 'n' } },
         .other = "",
-        .at = if (s.on == null) 0 else 4,
     }};
     var box: panel.Panel = .init(c.gpa, "", &q);
     box.own = true;
     defer box.deinit();
     p.f(p.ctx, &box);
-    if (box.state != .done) return null;
-    if (box.cur[0] == 4) {
-        s.stop();
-        try c.note("sudo is off again.", .{});
-        return null;
-    }
-    return ways[box.cur[0]];
+    return box.state == .done and box.cur[0] == 0;
 }
 
-/// What happens while the terminal is lent, on the thread that reads its keys.
-const Job = struct {
-    c: *Chat,
-    s: *sudo.Sudo,
-    way: Way,
-    no: []const u8 = "",
-
-    fn begin(ctx: *anyopaque) void {
-        const j: *Job = @ptrCast(@alignCast(ctx));
-        j.no = j.s.begin(j.c.gpa, j.c.io, j.way.span, j.way.every) catch |e| @errorName(e);
-    }
-};
-
-/// The ticket ran out at rest: sudo asks once more.
-fn again(ctx: *anyopaque, l: *sudo.Live) void {
-    const d: *@import("display.zig").Display = @ptrCast(@alignCast(ctx));
-    const p = d.panel orelse return;
+/// The terminal of this chat, for sudo.zig.
+pub fn lend(d: *Display) sudo.Lend {
     const T = struct {
-        fn f(x: *anyopaque) void {
-            _ = @as(*sudo.Live, @ptrCast(@alignCast(x))).prompt();
+        fn f(ctx: *anyopaque, job: sudo.Job) bool {
+            const x: *Display = @ptrCast(@alignCast(ctx));
+            const p = x.panel orelse return false;
+            var box: panel.Panel = .init(x.gpa, "", &.{});
+            defer box.deinit();
+            box.aside = .{ .ctx = job.ctx, .f = job.f };
+            p.f(p.ctx, &box);
+            return true;
         }
     };
-    var box: panel.Panel = .init(d.gpa, "", &.{});
-    defer box.deinit();
-    box.aside = .{ .ctx = l, .f = T.f };
-    p.f(p.ctx, &box);
+    return .{ .ctx = d, .f = T.f };
 }
 
 test "sudo panel: the words behind /sudo" {
     const t = std.testing;
-    try t.expect(of("") == .ask and of("off") == .off and of("for ever") == .unknown);
-    try t.expect(of("chat").way.span == .chat and !of("chat").way.every);
-    try t.expect(of("turn ask").way.span == .turn and of("turn ask").way.every);
-    try t.expect(of("once").way.span == .turn);
+    try t.expect(of("").on == .chat and of("once").on == .turn and of("off") == .off);
+    for ([_][]const u8{ "for ever", "turn", "chat", "ask", "once ask" }) |x| try t.expect(of(x) == .unknown);
 }

@@ -5,6 +5,8 @@
 //! Who is heard: a process of the session of that command, which knows its secret, and which is
 //! still the one that called. The door is made for one command and gone with it, so nothing that
 //! ran before or goes on after it has one; inside the sandbox its folder is not there.
+//! Whether the command itself asks, or a program that it runs, a second secret tells: only the bash
+//! of the command has it, in a variable that is not passed on (`lead`).
 const std = @import("std");
 const builtin = @import("builtin");
 const win = builtin.os.tag == .windows;
@@ -13,6 +15,11 @@ const c = if (win) @import("../sys/pc.zig").c else std.c;
 const Allocator = std.mem.Allocator;
 
 pub const env_name = "ZINC_SUDO"; // "SECRET:PATH", for `knock`
+const own_name = "ZINC_SUDO_OWN"; // with each `sudo` of the command's own shell
+/// Stands before the command in its bash: takes the second secret and empties its file, before
+/// anything of the command runs. (`timeout 9 sudo x` is timeout's call, not the shell's.)
+pub const lead = "{ IFS= read -r zinc_own < \"${" ++ env_name ++ "#*:}-own\"; : > \"${" ++ env_name ++ "#*:}-own\"; } 2>/dev/null; " ++
+    "sudo() { " ++ own_name ++ "=$zinc_own command sudo \"$@\"; }; ";
 const most = 128 << 10; // of words
 const secret_len = 32;
 extern "c" fn getsid(pid: std.c.pid_t) std.c.pid_t;
@@ -60,6 +67,7 @@ pub const Request = struct {
     conn: c_int, // its answer goes there, then it ends
     argv: []const []const u8,
     files: [4]c_int, // 0 to 2, and its folder
+    own: bool = false, // it stands in the command itself: no script or program thought of it
 
     /// How its program ended, and what it has to say about it.
     pub fn answer(r: *const Request, code: u8, text: []const u8) void {
@@ -99,6 +107,7 @@ pub const Door = struct {
     dir: []const u8, // where the socket and the name `sudo` lie: only this user may enter it
     path: []const u8,
     secret: [secret_len]u8,
+    own: [secret_len]u8,
 
     /// `dir` is new; `self` is this program. `a` keeps the texts.
     pub fn open(a: Allocator, io: std.Io, dir: []const u8, self: []const u8) !Door {
@@ -114,9 +123,11 @@ pub const Door = struct {
         errdefer _ = c.close(fd);
         _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
         if (c.bind(fd, @ptrCast(&sa), @sizeOf(@TypeOf(sa))) != 0 or c.listen(fd, 16) != 0) return error.SystemResources;
-        var raw: [secret_len / 2]u8 = undefined;
-        io.random(&raw);
-        return .{ .fd = fd, .dir = try a.dupe(u8, dir), .path = path, .secret = std.fmt.bytesToHex(raw, .lower) };
+        var raw: [2][secret_len / 2]u8 = undefined;
+        for (&raw) |*x| io.random(x);
+        const own = std.fmt.bytesToHex(raw[1], .lower);
+        try cwd.writeFile(io, .{ .sub_path = try std.mem.concat(a, u8, &.{ path, "-own" }), .data = own ++ "\n" });
+        return .{ .fd = fd, .dir = try a.dupe(u8, dir), .path = path, .secret = std.fmt.bytesToHex(raw[0], .lower), .own = own };
     }
 
     pub fn close(d: *const Door, io: std.Io) void {
@@ -185,7 +196,7 @@ pub const Door = struct {
             for (files) |fd| _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
         }
         const n = std.mem.readInt(u32, &head, .little);
-        if (got == head.len and files[3] >= 0 and n > secret_len and n <= most) {
+        if (got == head.len and files[3] >= 0 and n > 2 * secret_len and n <= most) {
             const text = try a.alloc(u8, n);
             var at: usize = 0;
             while (at < n) {
@@ -195,9 +206,10 @@ pub const Door = struct {
             }
             if (at == n and text[n - 1] == 0 and std.crypto.timing_safe.eql([secret_len]u8, text[0..secret_len].*, d.secret)) {
                 var argv: std.ArrayList([]const u8) = .empty;
-                var it = std.mem.splitScalar(u8, text[secret_len .. n - 1], 0);
+                var it = std.mem.splitScalar(u8, text[2 * secret_len .. n - 1], 0);
                 while (it.next()) |x| try argv.append(a, x);
-                return .{ .conn = conn, .argv = argv.items[1..], .files = files }; // (its own name comes first)
+                const own = std.crypto.timing_safe.eql([secret_len]u8, text[secret_len..][0..secret_len].*, d.own);
+                return .{ .conn = conn, .argv = argv.items[1..], .files = files, .own = own }; // (its own name comes first)
             }
         }
         shut(&files);
@@ -228,10 +240,16 @@ fn whole(fd: c_int, s: []const u8) bool {
 /// This program as `sudo`: ask the chat, wait for how it ended.
 pub fn knock(args: []const [:0]const u8) u8 {
     if (comptime win) return 1;
-    return ask(std.mem.span(std.c.getenv(env_name) orelse return 1), args);
+    var own: [secret_len]u8 = @splat('-');
+    if (std.c.getenv(own_name)) |v| {
+        const x = std.mem.span(v);
+        if (x.len == own.len) @memcpy(&own, x);
+        @memset(@constCast(x), 0); // (others of this user can read our environment)
+    }
+    return ask(std.mem.span(std.c.getenv(env_name) orelse return 1), &own, args);
 }
 
-fn ask(to: []const u8, args: []const [:0]const u8) u8 {
+fn ask(to: []const u8, own: *const [secret_len]u8, args: []const [:0]const u8) u8 {
     const gone = "sudo: Zinc does not hear this one, so nothing was run as root.\n";
     if (to.len <= secret_len + 1) return 1;
     const sa = address(to[secret_len + 1 ..]) orelse return 1;
@@ -242,7 +260,7 @@ fn ask(to: []const u8, args: []const [:0]const u8) u8 {
     }
     defer _ = c.close(fd);
     _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
-    var n: usize = secret_len;
+    var n: usize = 2 * secret_len;
     for (args) |x| n += x.len + 1;
     if (n > most) {
         say("sudo: that is too long for Zinc to look at.\n");
@@ -260,7 +278,7 @@ fn ask(to: []const u8, args: []const [:0]const u8) u8 {
     std.mem.writeInt(u32, &head, @intCast(n), .little);
     var iov: Iov = .{ .base = &head, .len = head.len };
     const m: Msg = .{ .iov = @ptrCast(&iov), .control = &ctl, .controllen = files_len };
-    var sent = sendmsg(fd, &m, 0) == head.len and whole(fd, to[0..secret_len]);
+    var sent = sendmsg(fd, &m, 0) == head.len and whole(fd, to[0..secret_len]) and whole(fd, own);
     for (args) |x| sent = sent and whole(fd, x.ptr[0 .. x.len + 1]); // (with the 0 at its end)
     var b: [1200]u8 = undefined;
     var at: usize = 0;
@@ -296,9 +314,10 @@ test "sudo door: words, files and the answer go through; another session, a wron
     const me = getsid(0);
     const Side = struct {
         to: []const u8,
+        own: [secret_len]u8 = @splat('-'),
         code: std.atomic.Value(i32) = .init(-1),
         fn run(s: *@This()) void {
-            s.code.store(ask(s.to, &.{ "sudo", "pacman", "-S", "two words", "" }), .release);
+            s.code.store(ask(s.to, &s.own, &.{ "sudo", "pacman", "-S", "two words", "" }), .release);
         }
         fn end(s: *@This(), io_: std.Io) i32 {
             for (0..500) |_| {
@@ -318,7 +337,7 @@ test "sudo door: words, files and the answer go through; another session, a wron
     try std.testing.expectEqual(@as(usize, 4), r.argv.len);
     try std.testing.expectEqualStrings("two words", r.argv[2]);
     try std.testing.expectEqualStrings("", r.argv[3]);
-    try std.testing.expect(r.files[0] > 2 and r.files[3] > 2 and !r.gone());
+    try std.testing.expect(r.files[0] > 2 and r.files[3] > 2 and !r.gone() and !r.own);
     r.answer(7, "");
     try std.testing.expectEqual(@as(i32, 7), one.end(io));
     th.join();
@@ -341,4 +360,25 @@ test "sudo door: words, files and the answer go through; another session, a wron
     var late: Side = .{ .to = one.to };
     late.run();
     try std.testing.expectEqual(@as(i32, 1), late.code.load(.acquire));
+}
+
+test "sudo door: a sudo of the command's own shell is told from one of a script that it runs" {
+    if (win) return error.SkipZigTest;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const top = try t.dir.realPathFileAlloc(io, ".", a);
+    const exe: std.Io.Dir.CreateFileOptions = .{ .permissions = if (win) .default_file else .fromMode(0o755) };
+    // (in place of this program: says whose call it is)
+    try t.dir.writeFile(io, .{ .sub_path = "sudo", .data = "#!/bin/sh\nread -r _ < /dev/null\necho \"$1 ${" ++ own_name ++ ":-none}\"\n", .flags = exe });
+    try t.dir.writeFile(io, .{ .sub_path = "script", .data = "#!/bin/bash\nsudo b\nenv | grep -cE '^(" ++ own_name ++ "|zinc_own)='\nexec sudo c\n", .flags = exe });
+    try t.dir.writeFile(io, .{ .sub_path = "s-own", .data = "0123\n" });
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", try std.fmt.allocPrint(a, "{s}:/usr/bin:/bin", .{top}));
+    try env.put(env_name, try std.fmt.allocPrint(a, "secret:{s}/s", .{top}));
+    const r = try std.process.run(a, io, .{ .argv = &.{ "/bin/bash", "-c", lead ++ "eval \"$1\"", "bash", "sudo a; ./script; echo x | sudo d; (sudo e); echo \"$(sudo f)\"; env sudo g; wc -c < s-own" }, .environ_map = &env, .cwd = .{ .path = top } });
+    try std.testing.expectEqualStrings("a 0123\nb none\n0\nc none\nd 0123\ne 0123\nf 0123\ng none\n0\n", r.stdout);
 }

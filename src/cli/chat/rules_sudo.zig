@@ -28,14 +28,17 @@ pub const Parsed = struct {
 /// How a check of a command's text sees the mode, and what it finds (Places.sudo).
 pub const Seen = struct {
     a: Allocator,
-    every: bool = false, // the user wants to be asked for each one
+    on: bool = true, // /sudo is on; else each one asks, and runs for that yes alone
     web: bool = false, // text from the web or from other people is in the chat
     any: bool = false, // there is a sudo in it
     never: []const u8 = "", // why one of them cannot run
+    why: []const u8 = "", // the first reason to ask that it would have with /sudo on, too
     known: std.ArrayList([]const []const u8) = .empty, // the ones whose words stand there as they are
 };
 
-pub const off = "It runs as root. /sudo lets Zinc do that, for one message or for this chat.";
+pub const off = "It runs with the rights of root.";
+pub const alone = "It is for this one command. /sudo turns it on for the chat.";
+pub const later = "Some of its words show only when it runs. Zinc may ask again then.";
 const shell = "A shell as root can do anything.";
 const files = "It changes files of the system.";
 const removes = "It removes packages.";
@@ -317,26 +320,29 @@ pub fn verdict(c: *rules.Ctx, w: []const Word) Allocator.Error!rules.Verdict {
     s.any = true;
     var argv: std.ArrayList([]const u8) = .empty;
     // what only the shell will know is looked at when it is there: sudo.zig gets the real words
-    for (w[1..]) |x| if (x.unknown or x.glob) return .run else try argv.append(c.a, x.text);
+    for (w[1..]) |x| if (x.unknown or x.glob) return if (s.on) .run else .{ .ask = later } else try argv.append(c.a, x.text);
     const p = of(c.a, argv.items) catch return error.OutOfMemory;
     switch (p.kind) {
         .never => |x| {
             s.never = x;
             return .{ .ask = x };
         },
-        .nothing => return .run,
+        .nothing => return if (s.on) .run else .{ .ask = alone },
         .free, .ask => try s.known.append(c.a, argv.items),
     }
-    return if (try asks(c.a, p.kind, s.every, s.web)) |x| .{ .ask = x } else .run;
+    if (try asks(c.a, p.kind, s.web)) |x| {
+        if (s.why.len == 0) s.why = x;
+        return .{ .ask = x };
+    }
+    return if (s.on) .run else .{ .ask = alone };
 }
 
-/// Why this one asks; null: it runs.
-pub fn asks(a: Allocator, k: Kind, every: bool, web: bool) !?[]const u8 {
-    const page = "Text from the web is in this chat, so each sudo command asks.";
+/// Why this one asks also while /sudo is on; null: it runs then.
+pub fn asks(a: Allocator, k: Kind, web: bool) !?[]const u8 {
     return switch (k) {
         .nothing => null,
         .never => |x| x,
-        .free => if (web) page else if (every) "You want to be asked for each sudo command." else null,
+        .free => if (web) "Text from the web is in this chat, so each sudo command asks." else null,
         .ask => |x| if (web) try std.fmt.allocPrint(a, "{s} Text from the web is in this chat.", .{x}) else x,
     };
 }
