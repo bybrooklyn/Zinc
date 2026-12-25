@@ -136,13 +136,16 @@ const tone = "Write dry and blunt: the outcome first, short, plain and honest, w
 /// each word of this on a small computer.
 const plain = "Write like a person who knows the work: no \"it's not X, it's Y\", \"honestly\" or \"worth noting\", no three things in a row for the sound, no bold word before every point, no more word about a mistake once it is put right, no closing line that sums up or offers more.";
 
+/// What mermaid.zig draws, and the page of `zn serve` too.
+const pictures = " A ```mermaid block is shown as a picture: use one for a flow, a sequence or numbers over time, never for two numbers.";
+
 const talk = "\n\n" ++ tone ++
     \\
     \\- With a tool call: no text, or one sentence of at most 15 words with what you just found. "The parent class breaks it, not our patch." Never what you will do next, never your reasoning.
     \\- At the end of a task: two to four short sentences, or a short list: the result, what changed, how it was checked, what is left. "Fixed in parse.zig:40. Not tested on Windows." No headings, no table.
     \\- A question, an opinion or an explanation gets the room it needs, the answer first.
     \\Write in Markdown. Never use an em dash or an en dash: write a full stop or a comma. Name a place in the code as file:line. Never claim a check you did not run.
-;
+++ pictures;
 
 const far_facts =
     \\
@@ -162,7 +165,7 @@ const far_talk =
     \\
     \\Before a task of more than a few steps, say in a sentence or two what you plan. While you work, put a short sentence beside a tool call when a new part of the work begins, the plan changes or something slow starts; the other calls need none. After a task: the result first, then what changed, how it was checked and what is left, in a few sentences. A question, an opinion or an explanation gets the room it needs.
     \\
-++ tone ++ " " ++ plain ++ " Use Markdown, without em dashes or en dashes. Name a place in the code as file:line.";
+++ tone ++ " " ++ plain ++ " Use Markdown, without em dashes or en dashes. Name a place in the code as file:line." ++ pictures;
 
 /// "Thursday, 24 December 2026".
 fn words(a: Allocator, d: Day) ![]const u8 {
@@ -192,11 +195,11 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
     for ([_]bool{ false, true }) |far| for ([_]bool{ false, true }) |run| {
         const s = try system(a, .{ .run = run, .user = true, .far = far, .why = if (run) "" else "They cannot be kept to the project here (no bwrap)." });
         try testing.expect(std.mem.startsWith(u8, s, opening ++ " You are in the project's folder"));
-        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check" }) |x| try testing.expect(has(s, x));
+        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check", "```mermaid block is shown" }) |x| try testing.expect(has(s, x));
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file shows"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
-        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2700) else 5000); // (it is read at the start of each chat)
+        try testing.expect(s.len < system_note.len + if (far) @as(usize, 2850) else 5000); // (it is read at the start of each chat)
     };
 }
 
