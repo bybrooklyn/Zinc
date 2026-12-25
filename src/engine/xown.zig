@@ -14,7 +14,7 @@ const vmem = @import("../sys/vmem.zig");
 const os = @import("../sys/os.zig");
 
 pub const slots_per_chunk = 192;
-const max_chunks = 256;
+pub const max_chunks = 256;
 const none = std.math.maxInt(u32);
 const spin = std.atomic.spinLoopHint;
 

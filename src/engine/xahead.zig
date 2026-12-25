@@ -194,7 +194,7 @@ pub const Ahead = struct {
 };
 
 /// `from`, bytes of a mapped file, read into `to`; false: not all of it.
-fn readFile(from: []const u8, to: []u8) bool {
+pub fn readFile(from: []const u8, to: []u8) bool {
     var p = @intFromPtr(from.ptr);
     var at: usize = 0;
     while (at < to.len) {
