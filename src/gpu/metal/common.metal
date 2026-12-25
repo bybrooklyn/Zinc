@@ -9,6 +9,9 @@ using namespace metal;
 
 #define IDX uint3 bid [[threadgroup_position_in_grid]], uint3 tid [[thread_position_in_threadgroup]], \
             uint3 bdim [[threads_per_threadgroup]], uint3 gdim [[threadgroups_per_grid]]
+// The last parameter of a kernel that tests pointers for null: bit i set when pointer i is (the
+// HAL fills it; it is not one of CUDA's parameters).
+#define NULLS constant uint &nulls [[buffer(30)]]
 
 static inline float bf(ushort b) { return as_type<float>(uint(b) << 16); }
 static inline float hf(ushort b) { return float(as_type<half>(b)); }
@@ -28,6 +31,7 @@ static inline float block_sum(float v, threadgroup float *part, uint t, uint n) 
     threadgroup_barrier(mem_flags::mem_threadgroup);
     return r;
 }
+
 // values a, b (base + lane, base + 32 + lane of out) and their int8 copy, one scale a 64: a simdgroup calls it
 static inline void put64q(device float *out, device char *xq, device float *xs, size_t base, uint lane, float a, float b) {
     out[base + lane] = a;
