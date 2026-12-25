@@ -511,8 +511,8 @@ pub const BatchDev = struct {
         return verify_dev.longRows(m, st, b.d, want);
     }
 
-    /// st's long round alone (verify_dev.runLong); then its rows (verify_dev.Rows) and soloKeep.
-    pub fn longRound(b: *BatchDev, m: *const Model, st: *State, tokens: []const u32) !void {
+    /// st's long round alone (verify_dev.runLong; all: runSure); then its rows (verify_dev.Rows) and soloKeep.
+    pub fn longRound(b: *BatchDev, m: *const Model, st: *State, tokens: []const u32, all: bool) !void {
         const s = try b.makeResident(st);
         _ = b.mirror(m, s);
         const saved = b.d.ad;
@@ -521,7 +521,7 @@ pub const BatchDev = struct {
             s.ad = b.d.ad;
             b.d.ad = saved;
         }
-        try verify_dev.runLong(m, st, b.d, tokens);
+        try (if (all) verify_dev.runSure(m, st, b.d, tokens) else verify_dev.runLong(m, st, b.d, tokens));
     }
 
     /// After soloRound: keep n nodes of path si.

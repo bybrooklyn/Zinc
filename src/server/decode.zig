@@ -622,7 +622,7 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
     if (r.wide) {
         r.lg = &.{};
         r.rw = &.{};
-        return b.longRound(m, st, r.long.items);
+        return b.longRound(m, st, r.long.items, false);
     }
     selBegin(r, st);
     defer selEnd(s, t);

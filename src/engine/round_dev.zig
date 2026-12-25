@@ -181,7 +181,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
                 const g = &layer.gdn.?;
                 const sv = v.gdn[li].?;
                 try gpu.mmDevEach(&.{ g.qkv, g.z, g.a, g.b }, n, b.x, &.{ sv.raw, sv.z, sv.a, sv.b });
-                if (v.long) try gpu.copy(sv.x, b.x, n * H); // (sv.raw is the next layer's too)
+                if (v.long and v.tree != null) try gpu.copy(sv.x, b.x, n * H); // (sv.raw is the next layer's too)
                 if (v.tree != null) {
                     try v.gdnTree(d, c, li, b.o, b.qkv); // every node, the state untouched
                 } else for (0..segs.len) |si| { // each branch from the round's starting state

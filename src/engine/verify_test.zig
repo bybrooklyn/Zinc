@@ -630,6 +630,55 @@ test "a long round cut back at any row leaves the state of short rounds of the k
     try testing.expect(!rig.gpu.failed);
 }
 
+test "a round whose tokens all stay leaves what a prompt's chunk of them leaves" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa);
+    defer rig.deinit();
+    defer devstep.gpu_attn = false;
+    devstep.gpu_attn = true;
+    const m = &rig.model;
+    const V = m.cfg.vocab_size;
+    var toks: [70]u32 = undefined;
+    for (&toks, 0..) |*t, i| t.* = @intCast((23 + 31 * i) % 300);
+    for ([_]usize{ 2, 16, 17, 33, 70 }) |n| {
+        var devs: [2]*devstep.Dev = undefined;
+        var sts: [2]model_zig.State = undefined;
+        for (&devs, &sts) |*d, *st| {
+            d.* = try devstep.Dev.init(gpa, rig.gpu, m);
+            st.* = try model_zig.State.init(gpa, m);
+            st.gpu = rig.gpu;
+            st.trunk = d.*;
+            st.prefill_chunk = toks.len;
+            _ = try m.prefill(st, &.{ 31, 38, 45, 52, 59, 66, 73, 80, 87 }, false, null);
+            try d.*.push(st);
+            st.dev = d.*;
+            _ = try m.step(st, 5, false); // builds the attention mirror
+        }
+        defer for (&devs, &sts) |d, *st| {
+            st.deinit();
+            d.deinit();
+        };
+        try testing.expectEqual(n, verify_dev.longRows(m, &sts[0], devs[0], n));
+        try verify_dev.runSure(m, &sts[0], devs[0], toks[0..n]);
+        var last: [320]f32 = undefined;
+        try verify_dev.head(m, devs[0], n - 1, 1, last[0..V]);
+        try verify_dev.keep(m, &sts[0], devs[0], 0, toks[0..n], n);
+        try devs[1].pull(&sts[1]);
+        sts[1].dev = null;
+        const chunk = (try m.prefill(&sts[1], toks[0..n], true, null)).?;
+        try near(last[0..V], chunk[0..V], false);
+        try devs[1].push(&sts[1]);
+        sts[1].dev = devs[1];
+        try expectSameState(&sts[0], &sts[1], devs, false);
+        try expectMirror(&sts[0], devs[0]);
+        const la = try gpa.dupe(f32, (try m.step(&sts[0], 9, true)).?);
+        defer gpa.free(la);
+        try near(la, (try m.step(&sts[1], 9, true)).?, false);
+    }
+    try testing.expect(!rig.gpu.failed);
+}
+
 /// Proposes the known greedy continuation: wrong from its second token every third round,
 /// from its first every fourth (then the other branch must win); with `prefix`, only its
 /// first token (a prefix of a right draft: the branches fold into one chain).
