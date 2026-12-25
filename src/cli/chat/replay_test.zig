@@ -80,7 +80,7 @@ fn plain(a: std.mem.Allocator, s: []const u8) ![]const []const u8 {
     var it = std.mem.splitScalar(u8, one.items, '\n');
     while (it.next()) |l| {
         const x = std.mem.trimEnd(u8, l, " ");
-        for ([_][]const u8{ "tok/s", "made room: ", "Thought for", "thought for", "Room was made here." }) |p| {
+        for ([_][]const u8{ "tok/s", "Shortened: ", "Thought for", "thought for", "Room was made here." }) |p| {
             if (std.mem.indexOf(u8, x, p) != null) break;
         } else if (x.len > 0) try out.append(a, x);
     }
