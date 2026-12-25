@@ -323,6 +323,7 @@ fn vulkan(r: *Report, p: ?*const dg.Probe, cuda: bool) !bool {
         var db: [256]u8 = undefined;
         try r.line(.ok, "Vulkan", "{s}, {s}: {d:.1} of {d:.1} GiB {s}{s}", .{ vkf.niceName(&nb, f.rawName()), vkf.driverText(&db, f), gib(v.vk_free), gib(v.vk_total), if (f.sharesRam()) "of the PC's memory free for it" else "free", if (used) " (in use)" else " (ZINC_GPU=vulkan uses it)" });
         if (r.all) try r.line(.info, "Vulkan", "{s}", .{std.mem.sliceTo(&v.vk_desc, 0)});
+        if (used and f.sharesRam()) try r.line(.info, "Vulkan", "it holds the experts itself, without the copy in RAM that \"residency\" is about", .{});
         if (r.all and !f.sharesRam() and v.vk_total > 0) try r.line(.info, "Vulkan", "resizable BAR {s} (Zinc does not need it)", .{if (f.mapped() >= v.vk_total / 10 * 9) "on" else "off"});
         if (v.vk_info and !v.vk_int8) try r.line(.warn, "Vulkan", "no int8 dot product: the int8 kernels take the slower path", .{});
     }
