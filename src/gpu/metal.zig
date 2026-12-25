@@ -11,7 +11,8 @@ const Func = hal.Func;
 
 /// Every MSL kernel, one library.
 pub const source: [:0]const u8 = @embedFile("metal/common.metal") ++ @embedFile("metal/matvec.metal") ++
-    @embedFile("metal/trunk.metal") ++ @embedFile("metal/experts.metal") ++
+    @embedFile("metal/trunk.metal") ++ @embedFile("metal/fused.metal") ++ @embedFile("metal/gdn.metal") ++
+    @embedFile("metal/experts.metal") ++
     @embedFile("metal/attn_kv.metal") ++ @embedFile("metal/attn.metal") ++ @embedFile("metal/pf_attn.metal");
 
 extern "c" fn zinc_mtl_init(ordinal: c_int) bool;
@@ -44,6 +45,9 @@ extern "c" fn zinc_mtl_unload_module(m: Module) void;
 extern "c" fn zinc_mtl_get_func(m: Module, name: [*:0]const u8) Func;
 extern "c" fn zinc_mtl_param_sizes(f: Func, sizes: *[24]u8) c_int;
 extern "c" fn zinc_mtl_launch(f: Func, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, smem: u32, s: Stream, params: [*]?*anyopaque) bool;
+
+/// Tests: a kernel the library is asked for and does not have.
+pub var missing: ?[]const u8 = null;
 
 pub const Backend = struct {
     /// Auto-pick bookkeeping, same shape as the Dispatch Backend (hal.zig);
@@ -201,6 +205,7 @@ pub const Backend = struct {
         zinc_mtl_unload_module(m);
     }
     pub fn getFunc(m: Module, name: [*:0]const u8) !Func {
+        if (missing) |x| if (std.mem.eql(u8, x, std.mem.span(name))) return error.PtxFuncNotFound;
         return zinc_mtl_get_func(m, name) orelse error.PtxFuncNotFound;
     }
     /// Byte sizes of f's parameters, as gpu.zig's ptxParams reads them from PTX.

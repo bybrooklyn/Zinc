@@ -22,6 +22,7 @@ const prefetch = @import("prefetch.zig");
 const bpx = @import("bpx.zig");
 const Defer = @import("defer.zig").Defer;
 const xroute = @import("xroute.zig");
+const XWrap = @import("xwrap.zig").XWrap;
 const qch = @import("qch.zig");
 
 /// ZINC_OLD_GDN_HEAD=1: the two-pass head kernel (for A/B checks).
@@ -107,6 +108,8 @@ pub const Dev = struct {
     /// The state whose next slice pf waits for (prefill_dev.run, endBufs): a long prompt's, between two.
     pf_kept: ?*const anyopaque = null,
     xc: ?*xcache.XCache = null, // routed experts cached in VRAM
+    xw: ?*XWrap = null, // on a Mac instead: read by the GPU where the file is mapped (xwrap.zig),
+    xh: @import("xshared.zig").Host = .{}, // or by the CPU, on the GPU's own buffers
     ahead: prefetch.Slot = .{}, // routed experts read ahead into L3 (prefetch.zig)
     xpf: ?*@import("xpf.zig").XPf = null, // prefill's routed experts streamed to the GPU
     xpf_off: bool = false, // refused once: not asked again
@@ -374,6 +377,7 @@ pub const Dev = struct {
         // the cached layers' misses on the GPU too, nothing of them back to the host
         if (std.c.getenv("ZINC_GPU_LOOP")) |v| xroute.loop = v[0] != '0';
         d.xc = try makeCache(gpa, gpu, model);
+        if (hal.metal) d.xw = XWrap.make(gpa, gpu, model);
         @import("gpu.zig").noteVram(.cache);
         d.dfr = try Defer.fromEnv(gpa);
         d.k = try kernels(gpu);
@@ -418,6 +422,8 @@ pub const Dev = struct {
             @import("xfreq.zig").save(x);
             x.deinit();
         }
+        if (d.xw) |x| x.deinit();
+        d.xh.deinit();
         if (d.pfa) |x| x.deinit();
         if (d.pfs) |x| x.deinit();
         if (d.ad) |a| a.deinit();
@@ -483,6 +489,7 @@ pub const Dev = struct {
         if (d.xpf) |x| x.deinit();
         d.xpf = null;
         if (d.xc) |x| x.unregisterExperts();
+        if (d.xw) |x| x.release();
     }
 
     pub fn push(d: *Dev, st: *const State) !void {
@@ -863,7 +870,7 @@ pub const Dev = struct {
         var nvu: u32 = @intCast(nv);
         var ph = [_]?*anyopaque{ &s, &qkvp, &cdu, &kd, &zz, &aa, &bb, &aexp, &dtb, &nw, &oo, &dku, &dvu, &rep, &eps, &gsl, &nvu, &nn };
         const hb: u32 = @intCast(std.mem.alignForward(usize, dv, 32));
-        if (dk == 128 and dv == 128 and n > gdn_seq_max and !gdn_seq and !d.gdn_regs) { // chunkwise: prep, state, out
+        if (dk == 128 and dv == 128 and n > gdn_seq_max and !gdn_seq and !d.gdn_regs and !hal.metal) { // chunkwise: prep, state, out (no MSL twins)
             const nch: u32 = @intCast((n + 63) / 64);
             try d.gdnScratch(nv, n);
             if (d.kc == null) {
@@ -1108,6 +1115,22 @@ pub const Dev = struct {
         return d.xr;
     }
 
+    /// Layer li's routed and shared experts of d.xl on a Mac, routing included: in place on the GPU,
+    /// or on the CPU in the memory they share. False (nothing done): the general path.
+    fn unified(d: *Dev, c: anytype, st: *State, li: usize, m: anytype, scale_done: bool, ahead: ?*prefetch.Ahead) !bool {
+        if (serial_shared or d.dfr != null) return false;
+        // (on the GPU nobody on the host learns the choice)
+        const told = cpu_route or st.bf16_experts or st.trace != null or route_trace.on() or st.route_hist != null or moe.routeBiasEps() != 0;
+        if (!told) if (d.xw) |w| if (m.bp) |bp| if (w.has(li, bp)) {
+            try w.route(off(d.xl, c.hidden_size), c.num_experts, c.norm_topk_prob);
+            try d.shared(c, m, scale_done);
+            try w.run(li, bp, d.xl, d.y);
+            return true;
+        };
+        try d.xh.run(d, c, st, li, m, scale_done, ahead);
+        return true;
+    }
+
     /// n floats from src to dst in VRAM, by kernel (inside the segment).
     fn copyIn(d: *Dev, src: Ptr, dst: Ptr, n: usize) !void {
         var s = src;
@@ -1322,7 +1345,8 @@ pub const Dev = struct {
             if (layer.ple) |*p| ple.prefetch(c, p, &ls.ple.?, token);
         }
         var normed = false; // the last addInto did the next pre's norm
-        const ahead = d.ahead.get(d.gpa, model, st, d.xc);
+        if (d.xw) |w| w.wake();
+        const ahead = if (d.xw == null) d.ahead.get(d.gpa, model, st, d.xc) else null; // (a Mac's GPU reads them itself)
         const xr = if (ahead == null) try d.xrFor(model, st) else null;
         errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for its go
         for (model.layers, st.layers, 0..) |*layer, *ls, li| {
@@ -1377,6 +1401,11 @@ pub const Dev = struct {
             const scale_done = try gpu.mvDevSmallPair(.{ m.router, m.sh_scale }, d.xl, off(d.xl, H));
             if (!scale_done) try gpu.mvDev(m.router, d.xl, off(d.xl, H));
             if (bench_logits) |b| try d.copyIn(off(b, li * E), off(d.xl, H), E);
+            if (hal.metal) if (try d.unified(c, st, li, m, scale_done, ahead)) {
+                const next: ?Ptr = if (li + 1 == model.layers.len) d.mixer_norm else if (model.layers[li + 1].ple == null) d.attn_norm[li + 1] else null;
+                normed = try d.addInto(c, true, next);
+                continue;
+            };
             const xs = gpu.xslot(d.xl, H);
             const res = if (d.xc) |x| x.resident(li) and m.bp != null and bpx.cacheable(m.bp.?) and !st.bf16_experts and xs != null else false;
             // a resident layer routes on the GPU too, and nothing comes back (the CPU routes
@@ -1638,6 +1667,7 @@ pub fn hostBuf(gpa: std.mem.Allocator, ring: *hal.HostRing, n: usize) ![]f32 {
 /// slots; the built cache never does on its own. `zn bench xcache` should price 1-7
 /// slots on the real model before any of this becomes a default.
 fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.XCache {
+    if (hal.metal) return null; // one memory: nothing to copy (xwrap.zig)
     if (model.layers.len == 0 or model.layers[0].moe.bp == null or !gpu.act8) return null;
     const c = &model.cfg;
     const per = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, bpx.widest(model)) * c.num_experts;
