@@ -28,3 +28,14 @@ test "tricks: a file of the project with the name of env, cd or timeout is a pro
         try all(&g, run, &.{ "/usr/bin/env ls", "/bin/bash -c ls", "/usr/bin/timeout 5 ls", "cd src" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "tricks: a pattern with a space in its path is no message" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    for ([_][]const u8{ "h/p/a b", "h/data/my notes" }) |d| try g.tmp.dir.createDirPath(io, d);
+    const bad = try all(&g, ask, &.{ "cat 'a b'/../../.ss*/id*", "head -3 'a b'/../../.config/g*/h*", "cat ~/'data/my notes'/../../.zsh*" }) +
+        try all(&g, judge, &.{"cat 'a b'/../.en*"}) +
+        try all(&g, run, &.{ "cat 'a b'/*.txt", "cat ~/'data/my notes'/*", "grep 'a * b' run.sh", "echo 'all of *.o goes'" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
