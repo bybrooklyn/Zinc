@@ -9,6 +9,7 @@ typedef struct {
     uint32_t n_heaps, has_budget;
     uint64_t size[MAX_HEAPS], budget[MAX_HEAPS], usage[MAX_HEAPS];
     uint32_t local[MAX_HEAPS], visible[MAX_HEAPS]; /* the GPU's own; of its own, mapped by the CPU too */
+    uint64_t max_alloc; /* the largest allocation the driver states; 0: it does not say */
 } VkFacts;
 
 /* the parts that change while others use the card: sizes, budgets, use */
@@ -33,7 +34,8 @@ static void read_memory(VkPhysicalDevice p, bool budget, VkFacts *f) {
 
 static void read_facts(VkPhysicalDevice p, VkFacts *f) {
     memset(f, 0, sizeof *f);
-    VkPhysicalDeviceDriverProperties dp = { ST_DRIVER_PROPERTIES, NULL, 0, {0}, {0}, {0} };
+    VkPhysicalDeviceMaintenance3Properties m3 = { ST_MAINTENANCE_3_PROPERTIES, NULL, 0, 0 };
+    VkPhysicalDeviceDriverProperties dp = { ST_DRIVER_PROPERTIES, &m3, 0, {0}, {0}, {0} };
     VkPhysicalDeviceProperties2 pr;
     memset(&pr, 0, sizeof pr);
     pr.sType = ST_PROPERTIES_2, pr.pNext = &dp;
@@ -42,6 +44,7 @@ static void read_facts(VkPhysicalDevice p, VkFacts *f) {
     snprintf(f->driver, sizeof f->driver, "%s", dp.driverName);
     snprintf(f->info, sizeof f->info, "%s", dp.driverInfo);
     f->vendor = pr.properties.vendorID, f->device = pr.properties.deviceID, f->type = pr.properties.deviceType;
+    f->max_alloc = m3.maxMemoryAllocationSize;
     f->driver_id = (uint32_t)dp.driverID, f->driver_version = pr.properties.driverVersion, f->api = pr.properties.apiVersion;
     read_memory(p, has_ext(p, "VK_EXT_memory_budget"), f);
 }

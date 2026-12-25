@@ -22,6 +22,7 @@ pub const Facts = extern struct {
     usage: [max_heaps]u64 = @splat(0),
     local: [max_heaps]u32 = @splat(0),
     visible: [max_heaps]u32 = @splat(0),
+    max_alloc: u64 = 0, // the largest allocation it states
 
     pub fn rawName(f: *const Facts) []const u8 {
         return std.mem.sliceTo(&f.name, 0);

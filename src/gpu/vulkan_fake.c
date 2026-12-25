@@ -33,6 +33,8 @@ static void fkProperties(VkPhysicalDevice p, VkPhysicalDeviceProperties2 *o) {
             d->driverID = (int)f->driver_id;
             snprintf(d->driverName, sizeof d->driverName, "%s", f->driver);
             snprintf(d->driverInfo, sizeof d->driverInfo, "%s", f->info);
+        } else if (x->sType == ST_MAINTENANCE_3_PROPERTIES) {
+            ((VkPhysicalDeviceMaintenance3Properties *)(void *)x)->maxMemoryAllocationSize = f->max_alloc;
         } else if (x->sType == ST_SUBGROUP_PROPERTIES) ((VkPhysicalDeviceSubgroupProperties *)(void *)x)->subgroupSize = 64;
         else if (x->sType == ST_SUBGROUP_SIZE_CONTROL_PROPERTIES) {
             VkPhysicalDeviceSubgroupSizeControlProperties *s = (void *)x;

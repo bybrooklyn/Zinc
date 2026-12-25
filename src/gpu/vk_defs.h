@@ -24,6 +24,7 @@ typedef struct { uint32_t a0[8], maxPushConstantsSize, maxMemoryAllocationCount,
 typedef struct { uint32_t apiVersion, driverVersion, vendorID, deviceID, deviceType; char deviceName[256];
     uint8_t uuid[16]; VkPhysicalDeviceLimits limits; VkBool32 sparse[5]; } VkPhysicalDeviceProperties;
 typedef struct { HDR; VkPhysicalDeviceProperties properties; } VkPhysicalDeviceProperties2;
+typedef struct { HDR; uint32_t maxPerSetDescriptors; uint64_t maxMemoryAllocationSize; } VkPhysicalDeviceMaintenance3Properties;
 typedef struct { HDR; uint32_t subgroupSize, supportedStages, supportedOperations; VkBool32 quadAll; } VkPhysicalDeviceSubgroupProperties;
 typedef struct { HDR; uint32_t minSubgroupSize, maxSubgroupSize, maxComputeWorkgroupSubgroups, requiredSubgroupSizeStages; } VkPhysicalDeviceSubgroupSizeControlProperties;
 typedef struct { HDR; int driverID; char driverName[256], driverInfo[256]; uint8_t conformance[4]; } VkPhysicalDeviceDriverProperties;
@@ -105,7 +106,7 @@ enum { /* sType */
     ST_PROPERTIES_2 = 1000059001, ST_MEMORY_PROPERTIES_2 = 1000059006, ST_EXTERNAL_MEMORY_BUFFER_CREATE_INFO = 1000072000,
     ST_SUBGROUP_PROPERTIES = 1000094000, ST_IMPORT_MEMORY_HOST_POINTER_INFO = 1000178000,
     ST_MEMORY_HOST_POINTER_PROPERTIES = 1000178001, ST_EXTERNAL_MEMORY_HOST_PROPERTIES = 1000178002,
-    ST_DRIVER_PROPERTIES = 1000196000, ST_SEMAPHORE_TYPE_CREATE_INFO = 1000207002, ST_TIMELINE_SEMAPHORE_SUBMIT_INFO = 1000207003,
+    ST_DRIVER_PROPERTIES = 1000196000, ST_MAINTENANCE_3_PROPERTIES = 1000168000, ST_SEMAPHORE_TYPE_CREATE_INFO = 1000207002, ST_TIMELINE_SEMAPHORE_SUBMIT_INFO = 1000207003,
     ST_SEMAPHORE_WAIT_INFO = 1000207004, ST_SUBGROUP_SIZE_CONTROL_PROPERTIES = 1000225000,
     ST_REQUIRED_SUBGROUP_SIZE_CREATE_INFO = 1000225001, ST_MEMORY_BUDGET_PROPERTIES = 1000237000,
     ST_BUFFER_DEVICE_ADDRESS_INFO = 1000244001, ST_COOPERATIVE_MATRIX_FEATURES = 1000506000, ST_COOPERATIVE_MATRIX_PROPERTIES = 1000506001,
