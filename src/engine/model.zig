@@ -604,6 +604,7 @@ test {
     _ = @import("dflash_test.zig");
     _ = @import("taps.zig");
     _ = @import("gdn_round.zig");
+    _ = @import("gdn_chunk.zig");
     _ = @import("gdn_tree_test.zig");
     _ = @import("round_x_test.zig");
     _ = @import("pf_xcache_test.zig");

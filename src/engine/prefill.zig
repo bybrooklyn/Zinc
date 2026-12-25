@@ -280,10 +280,19 @@ fn perToken(st: *State, n: usize, ctx: anytype, comptime f: anytype) void {
     if (st.pool) |pl| pl.run(n, &job, Job.work) else for (0..n) |t| Job.work(&job, t);
 }
 
-pub fn inject(st: *const State, H: usize, hc: usize, ch: *Chunk, n: usize) void {
+pub fn inject(st: *State, H: usize, hc: usize, ch: *Chunk, n: usize) void {
     const start = st.decodeNow();
     defer st.timeDecode(.hyper, start);
-    for (0..n) |t| hyper.inject(row(ch.streams, t, H * hc), row(ch.ys, t, H), row(ch.injs, t, hc));
+    if (n < 16) { // (a decode round: less work than waking the pool)
+        for (0..n) |t| hyper.inject(row(ch.streams, t, H * hc), row(ch.ys, t, H), row(ch.injs, t, hc));
+        return;
+    }
+    const X = struct { H: usize, hc: usize, ch: *Chunk };
+    perToken(st, n, X{ .H = H, .hc = hc, .ch = ch }, struct {
+        fn f(x: X, t: usize) void {
+            hyper.inject(row(x.ch.streams, t, x.H * x.hc), row(x.ch.ys, t, x.H), row(x.ch.injs, t, x.hc));
+        }
+    }.f);
 }
 
 pub fn plePart(cfg: *const Config, st: *State, p: *const ple.Ple, ps: *ple.PleState, ch: *Chunk, chunk: []const u32) void {
@@ -327,7 +336,7 @@ fn gdnPart(cfg: *const Config, st: *State, li: usize, g: *const gdn.Gdn, gs: *gd
         d.gdnChunk(cfg, li, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o) catch break :blk false;
         break :blk true;
     } else false;
-    if (!on_gpu) for (0..n) |t| gdn.core(cfg, st.pool, g, gs, row(ch.raw, t, cd), row(ch.z, t, vd), row(ch.ga, t, nv), row(ch.gb, t, nv), st.gdn_qkv[0..cd], row(ch.o, t, vd));
+    if (!on_gpu and !@import("gdn_chunk.zig").core(cfg, st.pool, g, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o)) for (0..n) |t| gdn.core(cfg, st.pool, g, gs, row(ch.raw, t, cd), row(ch.z, t, vd), row(ch.ga, t, nv), row(ch.gb, t, nv), st.gdn_qkv[0..cd], row(ch.o, t, vd));
     st.matmat(g.out, n, ch.o[0 .. n * vd], ch.ys[0 .. n * H]);
 }
 
