@@ -167,9 +167,18 @@ pub fn mixedKernels(l: Layer) bool {
     return false;
 }
 
+/// Whether the layer runs on those kernels here: Vulkan has them (mix.comp) for every trellis layer, tcq4 alone too.
+pub fn onMix(l: Layer) bool {
+    return l.mix_ or (hal.vulkan() and trellis(l));
+}
+
+fn trellis(l: Layer) bool {
+    return l.gu.len > 0 and l.gu[0].kind.rowTrellis() and l.dn[0].kind.rowTrellis();
+}
+
 /// Which of a mixed layer's two formats expert e has: 1 tcq4 beside tcq3r experts, else 0 (a uniform layer).
 pub fn slotClass(l: Layer, e: usize) u1 {
-    return @intFromBool(l.mix_ and l.gu[e].kind == .tcq4);
+    return @intFromBool(onMix(l) and l.gu[e].kind == .tcq4);
 }
 
 /// Layer li's matrices in `bytes` (a whole file of layout l; tcq3 reads its table from the header).
@@ -188,11 +197,11 @@ pub fn layerMats(a: std.mem.Allocator, l: Layout, li: usize, bytes: []const u8) 
 /// Whether the VRAM cache can serve the layer exactly as stored. The GPU slots hold the
 /// layer's widest codes and the cache's kernels run one layer's formats for every expert,
 /// so a layer mixing formats between experts (or carrying q8/tcq3) stays on the CPU, but for
-/// tcq3r and tcq4 experts side by side; q6, q8s and the row trellises are cached on CUDA only.
+/// tcq3r and tcq4 experts side by side; q6 and q8s are cached on CUDA only, the row trellises on Vulkan too.
 pub fn cacheable(l: Layer) bool {
     if (!(l.cacheable_ orelse computeCacheable(l))) return false;
     // q6, q8s and the row trellises only where the backend decodes them (experts of two formats are both row trellises)
-    return wideBackend() or !(cudaOnly(l.gu[0].kind) or cudaOnly(l.dn[0].kind));
+    return wideBackend() or !(cudaOnly(l.gu[0].kind) or cudaOnly(l.dn[0].kind)) or (hal.vulkan() and trellis(l));
 }
 
 /// The widest gate_up and down formats (bits) of the model's cacheable layers: the VRAM

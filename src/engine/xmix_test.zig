@@ -252,11 +252,10 @@ const Bed = struct {
 };
 
 test "the VRAM cache runs tcq3r and tcq4 experts of one layer as the CPU does, bit for bit (slots, resident; 1 to 16 rows)" {
-    if (hal.metal or hal.hip) return testkit.skip("CUDA kernels", .{});
+    if (hal.metal or hal.hip) return testkit.skip("no kernels for trellis experts", .{});
     const gpa = t.allocator;
     const gpu = Gpu.init(gpa, 0) catch return testkit.noGpu("no device", .{});
     defer gpu.deinit();
-    if (hal.vulkan()) return testkit.skip("CUDA kernels", .{});
     gpu.act8 = true;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -344,11 +343,10 @@ pub fn trellisFile(w: *det.Wide, rotation: ?u64, seed: u64) !void {
 }
 
 test "a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as with every expert on the CPU, bit for bit" {
-    if (hal.metal or hal.hip) return testkit.skip("CUDA kernels", .{});
+    if (hal.metal or hal.hip) return testkit.skip("no kernels for trellis experts", .{});
     const gpa = t.allocator;
     const gpu = Gpu.init(gpa, 0) catch return testkit.noGpu("no device", .{});
     defer gpu.deinit();
-    if (hal.vulkan()) return testkit.skip("CUDA kernels", .{});
     const xroute = @import("xroute.zig");
     const saved = .{ xcache.one_size, xroute.on };
     defer {
@@ -372,7 +370,7 @@ test "a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as wi
             var s: [2]u64 = undefined;
             const on = try det.run(&w, gpu, pool, slots, &s);
             defer gpa.free(on);
-            try t.expect(s[0] > 0 and (det.last_xr[0] > 0) == routed); // experts ran on the GPU
+            try t.expect(s[0] > 0 and (det.last_xr[0] > 0) == (routed and !hal.vulkan())); // experts ran on the GPU (routed by it on CUDA)
             try t.expectEqualSlices(u32, @ptrCast(off), @ptrCast(on));
         };
         det.all_resident = true; // routed on the GPU, the tables naming experts
@@ -434,7 +432,7 @@ test "expert kernels by format: microseconds an expert on the GPU" {
         const gx = [1]bpx.XMat{.init(c.gu, 8, 128, &d1, &s1)};
         const dx = [1]bpx.XMat{.init(c.dn, 8, 128, &d1, &s1)};
         const bp: bpx.Layer = .{ .gu = &gx, .dn = &dx, .mix_ = c.gu == .tcq3r };
-        if (bp.mix_) try x.mixKernels();
+        if (bpx.onMix(bp)) try x.mixKernels();
         x.setLayer(bp);
         if (c.mix) {
             x.fm = .{ Kind.tcq3r.gpuFmt(), Kind.tcq4.gpuFmt() };
