@@ -1,6 +1,5 @@
 //! What the server's own tools read stays in the chat ("zinc_rounds"): remote.zig, `round`.
 const std = @import("std");
-const win = @import("builtin").os.tag == .windows;
 const Chat = @import("repl.zig").Chat;
 const Store = @import("../../server/conv_store.zig").Store;
 const saved = @import("saved.zig");
@@ -30,7 +29,7 @@ fn count(s: []const u8, part: []const u8) usize {
 }
 
 test "rounds: a fact on a page is there three steps later, once, and after zinc -c; it is nobody's words" {
-    if (win) return error.SkipZigTest;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (not seen to end there yet)
     var g: rig.Rig = undefined;
     try g.init(&.{ comptime words("I look it up.") ++ fetch ++ round ++ words(then) ++ read("a"), comptime read("b"), comptime read("a"), rig.says("done"), rig.says("4711"), rig.says("The user wants the port in a file, and that is done; nothing is left.") });
     defer g.deinit();
@@ -65,7 +64,6 @@ test "rounds: a fact on a page is there three steps later, once, and after zinc 
 }
 
 test "rounds: a search beside a call of the terminal's: both have their results, in the model's order" {
-    if (win) return error.SkipZigTest;
     var g: rig.Rig = undefined;
     const beside = "event: zinc\ndata: {\"type\":\"round\",\"beside\":true,\"calls\":[{\"id\":\"t1\",\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"port\\\"}\",\"at\":1,\"text\":\"[1] 4711\"}]}\n\n";
     try g.init(&.{ comptime words("Both.") ++ fetch ++ beside ++ rig.calls(&.{ .{ "read_file", "{\\\"path\\\":\\\"a\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"b\\\"}" } }), rig.says("done") });
@@ -84,7 +82,6 @@ test "rounds: a search beside a call of the terminal's: both have their results,
 }
 
 test "rounds: what was read before the server went away stays, and /retry goes on from there" {
-    if (win) return error.SkipZigTest;
     var g: rig.Rig = undefined;
     const head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
     try g.init(&.{ comptime head ++ fetch ++ round ++ words("So the"), rig.says("4711") });
@@ -96,7 +93,6 @@ test "rounds: what was read before the server went away stays, and /retry goes o
 }
 
 test "rounds: a subagent keeps what it read too, and the chat gets only its answer" {
-    if (win) return error.SkipZigTest;
     var g: rig.Rig = undefined;
     try g.init(&.{ comptime rig.calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"find the port\\\"}" }}), comptime fetch ++ round ++ words(then) ++ read("a"), rig.says("It is 4711."), rig.says("ok") });
     defer g.deinit();

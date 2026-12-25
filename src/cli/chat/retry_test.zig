@@ -1,6 +1,5 @@
 //! What /retry and /undo do after a request that broke (repl.zig, `Failed`).
 const std = @import("std");
-const win = @import("builtin").os.tag == .windows;
 const Store = @import("../../server/conv_store.zig").Store;
 const saved = @import("saved.zig");
 const rig = @import("coder_test.zig");
@@ -17,7 +16,6 @@ const write = struct {
 const refused = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"message\":\"no such thing\"}}";
 
 fn start(g: *Rig, replies: []const []const u8) !void {
-    if (win) return error.SkipZigTest;
     try g.init(replies);
     g.k.mode = .auto;
 }
@@ -122,6 +120,7 @@ test "retry: a chat that /undo brings back after /clear still knows what got no 
 }
 
 test "retry: an exchange that broke off in a chat before this one goes on, and nothing of it goes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (not seen to end there yet)
     var g: Rig = undefined;
     try start(&g, &.{ comptime write("a", "1"), "gone", says("so it does") });
     defer g.deinit();
@@ -193,7 +192,6 @@ test "retry: a dropped request is asked again by itself, twice at most, and neve
 }
 
 test "retry: a server that restarts is waited for, one that was never there is not" {
-    if (win) return error.SkipZigTest;
     const libc = @import("../../sys/pc.zig").c;
     const Remote = @import("remote.zig").Remote;
     const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);

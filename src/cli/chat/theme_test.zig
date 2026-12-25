@@ -15,7 +15,7 @@ test "theme: no colour is written by its number outside of theme.zig" {
     var bad: usize = 0;
     next: while (try it.next(io)) |x| {
         if (x.kind != .file or !std.mem.endsWith(u8, x.path, ".zig") or std.mem.endsWith(u8, x.path, "_test.zig")) continue;
-        for (free) |f| if (std.mem.eql(u8, x.path, f)) continue :next;
+        for (free) |f| if (std.mem.endsWith(u8, f, std.fs.path.basename(x.path))) continue :next;
         const all = try src.readFileAlloc(io, x.path, a, .limited(4 << 20));
         defer a.free(all);
         files += 1;

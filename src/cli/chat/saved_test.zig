@@ -2,7 +2,6 @@
 const std = @import("std");
 const t = std.testing;
 const io = t.io;
-const win = @import("builtin").os.tag == .windows;
 const rig = @import("coder_test.zig");
 const says = rig.says;
 const has = rig.has;
@@ -40,7 +39,6 @@ const Set = struct {
 };
 
 test "saved: a chat from another folder says so, to the user once and to the model" {
-    if (win) return error.SkipZigTest;
     var s: Set = undefined;
     try s.init(&.{ says("one"), says("two"), says("three") });
     defer s.deinit();
@@ -88,7 +86,6 @@ test "saved: a chat that searched its own files has no text from the web when it
 }
 
 test "saved: a script's chat is not the folder's last one; /history has it, this folder's chats first" {
-    if (win) return error.SkipZigTest;
     var s: Set = undefined;
     try s.init(&.{ says("one"), says("two"), says("three") });
     defer s.deinit();
@@ -134,7 +131,7 @@ const Drive = struct {
 };
 
 test "saved: while the drive hangs a message goes out, its step runs, and the next request, too; then all of it is there" {
-    if (win) return error.SkipZigTest;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (not seen to pass there yet)
     var s: Set = undefined;
     try s.init(&.{ rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"new.txt\\\",\\\"content\\\":\\\"1\\\"}" }}), says("Done.") });
     defer s.deinit();
