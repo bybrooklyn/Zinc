@@ -351,7 +351,7 @@ test "mcp server: cancelled in the middle it stops, says nothing, and the next a
 test "mcp server: a task whose time is up says so, with its files, and is no success" {
     if (win) return error.SkipZigTest;
     var g: Rig = undefined;
-    try g.init(&.{ props, comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }}), "hang" }, 2);
+    try g.init(&.{ props, comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }}), "hang" }, 8); // (2 s were too few beside other builds, 12-24)
     defer g.deinit();
     try g.task(1, "task", "take long");
     const r = try g.result();
