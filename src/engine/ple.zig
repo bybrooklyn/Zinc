@@ -14,6 +14,7 @@ const silu = math.silu;
 const dot = math.dot;
 const groupRms = math.groupRms;
 const rowq = @import("../quant/rowq.zig");
+const rprof = @import("round_prof.zig");
 pub const RowCache = @import("ple_cache.zig").RowCache;
 pub const Ahead = @import("ple_ahead.zig").Ahead;
 pub const Direct = @import("ple_direct.zig").Direct;
@@ -352,6 +353,8 @@ pub fn gatherChunk(c: *const Config, st: *const State, p: *const Ple, ps: *PleSt
             gatherWith(j.c, j.st, j.p, hist, j.tokens[t], j.emb[t * E ..][0..E]);
         }
     };
+    const was = rprof.in(.rows);
+    defer _ = rprof.to(was);
     var ctx: Ctx = .{ .c = c, .st = st, .p = p, .before = ps.hist, .tokens = tokens, .emb = emb };
     if (st.weight_probe == null) {
         if (st.pool) |pl| {

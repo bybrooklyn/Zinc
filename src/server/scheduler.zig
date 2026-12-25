@@ -1421,6 +1421,7 @@ pub const Scheduler = struct {
             return s.done(t, error.ClientDisconnected);
         }
         const ss = s.sessionOf(t.slot);
+        @import("../engine/round_prof.zig").report();
         if (s.bd) |*b| b.detach(&ss.st) catch {
             ss.forget();
         };

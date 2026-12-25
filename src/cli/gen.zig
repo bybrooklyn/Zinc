@@ -284,6 +284,11 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
                 self.first = std.Io.Timestamp.now(self.io, .awake);
                 self.gpu_prefill = if (self.st.gpu) |g| g.busy_ns else 0;
                 self.exp_prefill = self.st.expert_ns;
+                const kprof = @import("../engine/gpu_prof.zig"); // ZINC_GPU_PROF=1: the reply's kernels, not the prompt's
+                if (kprof.on) {
+                    kprof.collect();
+                    kprof.reset();
+                }
             }
             self.text.clearRetainingCapacity();
             try self.tok.appendDecodedToken(self.arena, &self.text, id);
@@ -310,6 +315,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         }
         return e;
     };
+    @import("../engine/round_prof.zig").report();
     session.think = null;
     if (budget) |b| if (b.cut) try out.print("\n[thinking capped at {d} tokens]", .{b.limit});
     const end = std.Io.Timestamp.now(io, .awake);

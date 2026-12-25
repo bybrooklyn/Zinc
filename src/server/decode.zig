@@ -10,6 +10,7 @@ const batch = @import("../engine/batch.zig");
 const batch_dev = @import("../engine/batch_dev.zig");
 const Snapshot = @import("../engine/snapshot.zig").Snapshot;
 const verify_dev = @import("../engine/verify_dev.zig");
+const rprof = @import("../engine/round_prof.zig");
 const gdn_round = @import("../engine/gdn_round.zig");
 const sampler = @import("../tok/sampler.zig");
 const lane = @import("lane.zig");
@@ -113,6 +114,8 @@ pub fn tick(s: *Scheduler) void {
     };
     if (n == 0) return;
     const ts = all[0..n];
+    _ = rprof.to(.draft);
+    defer rprof.loop();
     for (ts) |t| propose(s, t, n == 1) catch { // no drafts this round
         t.rd.?.wide = false;
         t.rd.?.len = 1;
@@ -120,6 +123,7 @@ pub fn tick(s: *Scheduler) void {
         t.rd.?.alt_n = 0;
         t.rd.?.proposed = 0;
     };
+    _ = rprof.to(.launch);
     // Streams with a slot record decode on the device (batched when slotted, alone
     // otherwise: makeResident pushes their host state); a stream with no record
     // (it could not attach at admission) runs this tick on the host path. The
@@ -649,6 +653,7 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
         r.rw = if (fed) r.rows[0 .. r.len * W] else &.{};
         return;
     }
+    _ = rprof.to(.step);
     @memcpy(r.logits[0..V], try b.single(m, st, r.toks[0], fed));
     r.lg = r.logits[0..V];
     r.rw = st.streams;
@@ -749,6 +754,7 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     const ss = s.sessionOf(t.slot);
     const st = &ss.st;
     defer st.gdn_round = null; // a chain begun for this round must not leak into prefill
+    _ = rprof.to(.sample);
     var path = r.path();
     var w: Walk = undefined;
     var rows = r.rw;
@@ -773,6 +779,7 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     // A keep that fails (or cannot run, device gone) loses only the state: the tokens go on
     // into the history and out, then the state is rebuilt from it (replay.zig).
     var lost: ?anyerror = w.lost;
+    _ = rprof.to(.keep);
     if (r.wide and lost == null) if (r.opts) |o| if (o.drafter.accept != null and !o.drafter.taps) {
         rows = if (longRows(s, r, consumed)) |x| x else |e| blk: {
             if (!gpuFault(e)) return e;
@@ -810,6 +817,8 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
     }
     // a plain device member after the device went down: nothing shows its host state current
     if (lost == null and r.dev and r.len == 1 and s.bd == null and !r.snap_live) lost = error.GpuDead;
+    _ = rprof.to(.rest);
+    if (rprof.on) rprof.round(r.len, consumed, r.proposed, if (s.bd) |*b| (if (b.d.vf) |v| &v.prof else null) else null);
     try ss.history.appendSlice(s.gpa, path[0..consumed]);
     if (builtin.is_test and lost == null and (r.len > 1) != test_fault.plain) lost = injectedKeep(); // (plain: rounds of one row)
     if (lost) |e| {

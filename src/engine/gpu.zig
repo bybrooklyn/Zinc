@@ -118,6 +118,7 @@ fn printVram() void {
 
 /// Weights copied to VRAM, and one-token matvecs over them.
 const prof = @import("gpu_prof.zig");
+const rprof = @import("round_prof.zig");
 const handoff = @import("handoff.zig");
 
 /// Byte sizes of a PTX entry's parameters (what the driver copies for a launch).
@@ -1847,6 +1848,8 @@ pub const Gpu = struct {
         }
         const r = if (prof.segs) prof.segBefore(self.stream) else null;
         defer prof.segAfter(r, self.waiting, self.stream);
+        if (rprof.card) rprof.jobBegin(self.stream);
+        defer if (rprof.card) rprof.jobEnd(self.stream);
         try self.join(); // no side stream stays open across a segment end
         return self.segRun();
     }

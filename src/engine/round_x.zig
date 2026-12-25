@@ -16,6 +16,7 @@ const xcache = @import("xcache.zig");
 const prefill = @import("prefill.zig");
 const Model = @import("model.zig").Model;
 const defer_rows = @import("defer_rows.zig");
+const rprof = @import("round_prof.zig");
 const Ptr = hal.DevPtr;
 const off = Dev.off;
 const mh = xcache.max_hits;
@@ -111,6 +112,8 @@ pub fn begin(d: *Dev, c: *const Config, st: *const State, mo: anytype, li: usize
     const vf = if (d.long_round) d.vfw else d.vf;
     const xs_ring = vf != null and vf.?.pinned[1].host_ptr != null and ch.xs.ptr == vf.?.ch.xs.ptr;
     const lg_ring = vf != null and vf.?.pinned[2].host_ptr != null and ch.mb.logits.ptr == vf.?.ch.mb.logits.ptr;
+    const was = rprof.to(.card);
+    defer _ = rprof.to(was);
     try d.gpu.getWithPinned(ch.mb.logits[0 .. n * c.num_experts], bf.logits, lg_ring);
     try d.gpu.getWithPinned(ch.xs[0 .. n * c.hidden_size], bf.x, xs_ring);
 }
@@ -226,7 +229,9 @@ pub fn mixed(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, st: *St
     try d.gpu.put(rx.tw, @ptrCast(rx.host[0 .. 2 * rx.cap * (1 + mh) + n * mh]));
     try runHits(x, rx, k, bp, n, if (resident) x.res[li] else x.pool, xr);
     try d.gpu.segEnd(); // the GPU's share runs while the CPU runs the rest
+    const was = rprof.in(.experts);
     moe.batchSlots(c, st, mo, li, mb, n, xs);
+    _ = rprof.to(was);
     // the CPU's rows packed in their codes' order (slots[i] >= i: in place)
     for (slots[0..nm], 0..) |sl, i| if (sl != i) @memcpy(mb.slot_y[i * H ..][0..H], mb.slot_y[sl * H ..][0..H]);
     if (nm > 0) try d.gpu.put(rx.yc, mb.slot_y[0 .. nm * H]);

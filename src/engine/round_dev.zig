@@ -21,6 +21,7 @@ const xround = @import("xround.zig");
 const row = prefill.row;
 const grid = Dev.grid;
 const qch = @import("qch.zig");
+const rprof = @import("round_prof.zig");
 
 /// Graph banks (Gpu.stepBeginAt), in disjoint ranges: the device step 0 and 1, an MTP
 /// head's steps head_bank and head_bank + 1, then chains, cuts and two-branch trees.
@@ -134,6 +135,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     d.gdn_on_dev = true;
     defer d.gdn_on_dev = false;
     if (d.xc) |x| x.beginToken();
+    rprof.jobsBegin();
+    defer rprof.jobsDone(gpu.stream);
 
     v.landed = ga == null;
     v.n_segs = segs.len;
@@ -168,10 +171,14 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
                 try prefill_dev.finishPending(d, b, c, n, pj);
                 pending = null;
             }
-            // one path: the projections and core on the device, no stream round trip and no wait
+// one path: the projections and core on the device, no stream round trip and no wait
+            const was = rprof.to(.ngrams);
+            defer _ = rprof.to(was);
             if (!(segs.len == 1 and pleRoundGpu() and !v.long and st.trace == null and st.weight_probe == null and try v.plePathDev(c, st, d, b, p, li, tokens))) {
                 if (xr) |r| try r.drain();
+                _ = rprof.to(.card);
                 try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
+                _ = rprof.to(.ngrams);
                 for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
                 try gpu.put(b.streams, ch.streams[0 .. n * H4]);
             }
@@ -270,6 +277,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     try gpu.mmDev(m.lm_head, n, b.x, v.logits);
     if (d.greedy_rounds) try argmax(d, v.logits, V, n, v.am_part, v.ids); // the rows stay (verify_dev.rowTo)
     if (xr) |r| try r.drain();
+    const was = rprof.to(.last);
+    defer _ = rprof.to(was);
     if (ga) |a| try a.sendRound(n);
     if (st.taps) |tp| try tp.land(gpu, n);
     // the final streams only leave the device when a drafter takes them (streams):

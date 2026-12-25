@@ -347,6 +347,7 @@ pub const Dev = struct {
         // the PLE core on the GPU (ZINC_PLE_GPU=1)
         if (libc.getenv("ZINC_PLE_GPU")) |v| ple_gpu = !std.mem.eql(u8, std.mem.span(v), "0");
         gpu.graphs_on = hal.Backend.graphsAvailable() and !debug_env.noGraphs();
+        @import("round_prof.zig").init();
         // int8 activations into the int8 matvecs (ZINC_GPU_ACT8=0: float activations)
         gpu.act8 = if (libc.getenv("ZINC_GPU_ACT8")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
         no_fuse = debug_env.noFuse();

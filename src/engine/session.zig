@@ -12,6 +12,7 @@ const disk_cache = @import("disk_cache.zig");
 const disk_saver = @import("disk_saver.zig");
 const prefill = @import("prefill.zig");
 const verify_dev = @import("verify_dev.zig");
+const rprof = @import("round_prof.zig");
 const Gpu = @import("gpu.zig").Gpu;
 const Constraint = @import("../tok/grammar_constraint.zig").Constraint;
 const Tokenizer = @import("../tok/bpe.zig").Tokenizer;
@@ -1162,6 +1163,7 @@ pub const Session = struct {
                 const want = if (options.mix) |mx| (if (mx.plan(&self.spec_depth, most, tree, self.history.items).a) |a| a.k else 0) else if (options.adapt) self.spec_depth.pick(most) else most;
                 if (want == 0) break :blk 0;
                 const clock = HeadClock.start(self);
+                _ = rprof.to(.draft);
                 const t0 = Gpu.now();
                 const count = options.drafter.propose(options.drafter.ctx, self.history.items, out[0..want]);
                 draft_ns = Gpu.now() - t0;
@@ -1227,16 +1229,19 @@ pub const Session = struct {
             tokens[0] = last;
             @memcpy(chain[0 .. k + 1], tokens[0 .. k + 1]);
             const verify_start = Gpu.now();
+            _ = rprof.to(if (k > 0) .launch else .step);
             const round = self.verifyRound(alloc, params, stop_id, tokens, k, logits, rows, &snapshot, alt, nodes) catch |e| {
                 if (sel) |s| s.abort(&self.st);
                 return e;
             };
             const verify_ns = Gpu.now() - verify_start;
+            _ = rprof.to(.rest);
             // two branches that went as one (no mirror, no room): the mix stops planning trees
             if (options.mix) |mx| if (k > 0 and alt.len > 0 and !round.tree) mx.treeFailed();
             const distinct = if (sel) |s| s.end(&self.spec_depth, &self.st) else null;
             // a round's rows as verified (drafts dropped for want of room: a plain step)
             const rows_n = if (!round.verified_draft) 1 else if (round.tree) k + alt.len + 2 else k + 1;
+            if (rprof.on) rprof.round(rows_n, round.consumed, proposed, if (self.st.dev) |dv| (if (dv.vf) |v| &v.prof else null) else null);
             self.recycle(options, params, round, if (round.tree) nodes[0..rows_n] else chain[0..rows_n], logits);
             // each drafter scored by how many of its own drafts lead what came out
             const emitted = tokens[1 .. round.consumed + 1];
@@ -1590,7 +1595,9 @@ pub const Session = struct {
         }
 
         const gids = if (dev != null and k > 0 and self.greedyRounds(params)) verify_dev.ids(dev.?) else null;
+        _ = rprof.to(.sample);
         const w = try self.walk(alloc, params, stop_id, tokens[0 .. k + 1], logits, gids, null);
+        _ = rprof.to(.keep);
         const accepted = w.accepted;
         const position = w.position;
         const sample_ns = w.ns;
@@ -1652,12 +1659,14 @@ pub const Session = struct {
         };
         self.spec_stats.device_verify_ns += self.decodeElapsed(start);
         const gids = if (greedy) verify_dev.ids(d) else null;
+        _ = rprof.to(.sample);
         const tw = try self.walkTree(alloc, params, stop_id, nodes[0..n], la, logits, if (gids) |g| g[0..n] else null);
         const b_wins = tw.b;
         const w = tw.w;
         const consumed = w.position + 1;
         const o: usize = if (b_wins) la else 0;
         const cut = self.st.decodeNow();
+        _ = rprof.to(.keep);
         try verify_dev.keep(self.model, &self.st, d, @intFromBool(b_wins), nodes[o..][0..consumed], consumed);
         self.spec_stats.device_cutback_ns += self.decodeElapsed(cut);
         // the kept path in the places the caller reads

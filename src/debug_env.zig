@@ -413,6 +413,11 @@ pub fn exact() bool {
     return read("ZINC_EXACT", bool, switchedOn);
 }
 
+/// 1: a line a reply on where its rounds' time went; 2: the card's side too (engine/round_prof.zig).
+pub fn roundProf() u8 {
+    return read("ZINC_ROUND_PROF", u8, integer(u8, 0));
+}
+
 pub fn pfGsel() bool {
     return read("ZINC_PF_GSEL", bool, notZero);
 }

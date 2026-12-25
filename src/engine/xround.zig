@@ -17,6 +17,7 @@ const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
 const prof = @import("gpu_prof.zig");
+const rprof = @import("round_prof.zig");
 const devstep = @import("devstep.zig");
 const Dev = devstep.Dev;
 const Model = @import("model.zig").Model;
@@ -138,7 +139,10 @@ pub const XRound = struct {
         const nk = x.n * c.top_k;
         const w = x.words();
         const t0 = Gpu.now();
+        const was = rprof.to(.card);
+        defer _ = rprof.to(was);
         try B.waitFlag(&w[li], d.gpu.stream);
+        _ = rprof.to(was);
         const t1 = Gpu.now();
         d.gpu.busy_ns += t1 - t0;
         defer {
@@ -180,7 +184,9 @@ pub const XRound = struct {
         if (nm == 0) return;
         d.gpu.trips += 1;
         const mo = &x.m.layers[li].moe;
+        _ = rprof.to(.experts);
         moe.batchSlots(c, x.st, mo, li, &mb, x.n, x.ch.xs[0 .. x.n * H]);
+        _ = rprof.to(was);
         for (slots[0..nm], 0..) |sl, i| if (sl != i) @memcpy(mb.slot_y[i * H ..][0..H], mb.slot_y[sl * H ..][0..H]);
         if (late_ms > 0) {
             const end = Gpu.now() + late_ms * std.time.ns_per_ms;
@@ -275,6 +281,10 @@ pub const XRound = struct {
             var ns = gate_ns;
             var p = [_]?*anyopaque{ &nm, &go, &late, &ns };
             try gpu.launch(x.k[1], .{ 1, 1, 1 }, .{ 1, 1, 1 }, 0, &p);
+            if (rprof.card) { // a job of its own: its time is the wait
+                rprof.gate = true;
+                try gpu.segEnd();
+            }
         }
         try xc.sumRows(n, O, W, rx.yk, x.rows.dev_ptr, bf.y);
     }
