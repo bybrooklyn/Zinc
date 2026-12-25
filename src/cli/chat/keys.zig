@@ -81,7 +81,7 @@ fn mouse(p: []const u8, low: bool) ?Key {
 }
 
 pub const Parser = struct {
-    state: enum { ground, esc, csi, ss3, utf8, osc } = .ground,
+    state: enum { ground, esc, csi, ss3, utf8, osc, st } = .ground,
     params: [16]u8 = undefined,
     np: usize = 0,
     answer: bool = false, // "$" and the like in a sequence: the terminal's answer to a question, no key
@@ -148,11 +148,15 @@ pub const Parser = struct {
                     p.keep(b);
                     return null;
                 }
-                p.state = if (b == 7) .ground else .esc; // its end is BEL, or ESC \\
+                p.state = if (b == 7) .ground else .st; // its end is BEL, or ESC \\
                 if (x != null) return .clip;
                 return if (theme.parse(p.said[0..p.said_n])) |c| .{ .tone = c } else null;
             },
             .ss3 => {
+            .st => { // (that ESC was no key, also when the rest of it comes late)
+                p.state = if (b == '\\') .ground else .esc;
+                return if (b == '\\') null else p.feed(b);
+            },
                 p.state = .ground;
                 return if (b == 'M') .enter else final(b, ""); // (Enter of the number pad)
             },
