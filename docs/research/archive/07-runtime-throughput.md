@@ -158,7 +158,7 @@ Greedy outputs of every speculative mode, prompt lookup included, part from plai
 ### Measurement run (from the repo root; needs the box to itself, ~1.5 h, times estimated)
 
 ```
-S=/home/brook/data/zinc-scratch/mtp; M=~/.zinc/models; mkdir -p $S
+S=SCRATCH/mtp; M=~/.zinc/models; mkdir -p $S
 zn calib-gen --model $M/raw --out $S/chat.txt --tokens 30000            # ~20 min: chat and tool turns
 zn mtp-accept --model $M/raw --mtp $M/mtp.safetensors --text tools/gate/code.txt --tokens 2000
 #   (also prose, math, tools) -> "draft 1: NN% ... tokens a round at depth k", "head: X ms a draft"

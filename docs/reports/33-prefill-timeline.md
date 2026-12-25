@@ -173,8 +173,8 @@ real texts is the owner's check below.
 
 Real-model commands (owner's; traces need prompts of 256+ tokens for the streamed path):
 
-    ZINC_ROUTE_TRACE=/home/brook/data/zinc-scratch/rt_a.zrt zn gen --model M --prompt-file A --max-tokens 1
-    ZINC_ROUTE_TRACE=/home/brook/data/zinc-scratch/rt_b.zrt zn gen --model M --prompt-file B --max-tokens 1
+    ZINC_ROUTE_TRACE=rt_a.zrt zn gen --model M --prompt-file A --max-tokens 1
+    ZINC_ROUTE_TRACE=rt_b.zrt zn gen --model M --prompt-file B --max-tokens 1
     zn bench xhot --check rt_a.zrt rt_b.zrt          # does hotness hold across texts?
     zn bench xhot --gain rt_b.zrt --from rt_a.zrt    # modelled ms a chunk, three orders
     zn bench xhot --out hot.zxh rt_a.zrt rt_b.zrt     # the profile

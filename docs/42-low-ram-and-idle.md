@@ -2,7 +2,7 @@
 
 Zinc on a 16 GB machine, and cheap when nobody is using it. Four parts, each off or inert
 unless the plan or the governor picks it. Every figure here is synthetic (files in
-`~/data/zinc-scratch` on this NVMe, the box under load: load average ~20, IO PSI ~20%) or
+a scratch folder on this NVMe, the box under load: load average ~20, IO PSI ~20%) or
 modelled; nothing was run on the real model.
 
 ## 1. PLE rows by direct I/O (`ple_direct.zig`, `sys/dio.zig`)

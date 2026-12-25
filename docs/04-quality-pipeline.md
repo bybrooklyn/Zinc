@@ -68,7 +68,7 @@ Both candidates score the **same rows**; the report gives, per domain and pooled
 Paired mode refuses the GPU (VRAM expert state would go stale when candidates swap; the candidates must also be alike in kind: two files, or one file under two env switches). Tonight's expert-file comparison, once both files exist and the top-k reference is dumped:
 
 ```
-zn kld --model RAW --experts-a tonight-old.q4zb --experts-b tonight-new.q4zb --ref-topk ~/data/zinc-scratch/kl-ref --json paired.json --gpu off
+zn kld --model RAW --experts-a tonight-old.q4zb --experts-b tonight-new.q4zb --ref-topk SCRATCH/kl-ref --json paired.json --gpu off
 ```
 
 needs the real-model check before any shipping decision (see the run report).

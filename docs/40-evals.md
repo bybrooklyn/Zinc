@@ -134,8 +134,8 @@ Exit codes: 0 ok, 2 invalid, 3 regression, 4 no server or missing data.
 ## KL at scale
 
 ```
-zn kld --model RAW --texts ~/.zinc/evals/kl --save-topk ~/data/zinc-scratch/kl-ref   # BF16, once
-zn kld --model RAW --experts experts.q4x --ref-topk ~/data/zinc-scratch/kl-ref --json kl.json [--baseline kl-base.json]
+zn kld --model RAW --texts ~/.zinc/evals/kl --save-topk SCRATCH/kl-ref   # BF16, once
+zn kld --model RAW --experts experts.q4x --ref-topk SCRATCH/kl-ref --json kl.json [--baseline kl-base.json]
 ```
 
 Five domains of 12,800 tokens each, 64,000 positions in all:
@@ -154,7 +154,7 @@ here. Instead, each position keeps the reference's top k logits and ids, its log
 and the logit of the true next token: 8 + 8k bytes, 520 B at k = 64, 33 MB in all. Each
 window is its own file (`DOMAIN-NNN.topk`, magic `Q4ZT`), written to `.new` and renamed
 when done. A stopped dump resumes at the first missing window. Put it on disk
-(`~/data/zinc-scratch`), not `/tmp`, which is RAM.
+(SCRATCH here), not in `/tmp` where that is RAM.
 
 For a decision between two candidates, paired mode scores both on the same cached
 rows (`--experts-a`/`--experts-b`, or one file under two `--env-a`/`--env-b` switches
