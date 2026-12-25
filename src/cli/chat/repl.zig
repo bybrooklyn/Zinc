@@ -560,12 +560,35 @@ pub const Chat = struct {
         var more: std.json.ObjectMap = .empty;
         if (key.len > 0) try more.put(a, key, value);
         if (e == .Stop) try more.put(a, "stop_hook_active", .{ .bool = c.nags > 0 });
-        const said = try c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default");
+        const said = c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default", if (c.to != null or c.disp.docked) (if (e == .SessionEnd) null else c.sink()) else if (c.log_color) startSink(c) else null) catch |err| {
+            if (err != error.Interrupted) return err;
+            if (e == .SessionStart) return .{};
+            if (e != .Stop) try c.note("Stopped.", .{});
+            return error.ReplyFailed;
+        };
+        if (c.disp.docked) c.disp.doing("");
         if (said.warn.len > 0) try c.note("{s}", .{said.warn});
         return said;
     }
 
     /// "/plugins": what they add; "/plugins add": the project's too, from the next message on.
+    /// Before the box stands, and after it is gone: a line of its own says what is waited for (Ctrl+C
+    /// ends the program there).
+    fn startSink(c: *Chat) turn.Sink {
+        const S = struct {
+            fn say(ctx: *anyopaque, line_: []const u8) anyerror!void {
+                const x: *Chat = @ptrCast(@alignCast(ctx));
+                try x.note("{s}", .{line_});
+                try x.log.flush();
+            }
+            fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+            fn no(_: *anyopaque) bool {
+                return false;
+            }
+        };
+        return .{ .ctx = c, .thinking = S.put, .text = S.put, .stop = S.no, .tool_start = S.say };
+    }
+
     pub fn showPlugins(c: *Chat, arg: []const u8) !void {
         const k = c.coder orelse return c.note("Plugins need a project.", .{});
         const p = &k.plugins;
@@ -628,7 +651,7 @@ pub const Chat = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const last = if (c.convo.last()) |m| m.content else "";
-        const s = try c.hook(a, .Stop, "last_assistant_message", .{ .string = last });
+        const s = c.hook(a, .Stop, "last_assistant_message", .{ .string = last }) catch |e| return if (e == error.ReplyFailed) false else e;
         const why = s.deny orelse if (s.context.len > 0) s.context else return false;
         if (s.stop) return false;
         c.nags += 1;
@@ -641,7 +664,11 @@ pub const Chat = struct {
     pub fn send(c: *Chat, msg_: []const u8) !void {
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
-        const said = try c.hook(arena.allocator(), .UserPromptSubmit, "prompt", .{ .string = msg_ });
+        if (c.disp.docked) c.disp.doing(""); // (else the last reply's words stand there until the request goes out)
+        const said = c.hook(arena.allocator(), .UserPromptSubmit, "prompt", .{ .string = msg_ }) catch |e| {
+            if (e == error.ReplyFailed) c.failed = .{ .held = try c.convo.arena.allocator().dupe(u8, msg_) };
+            return e;
+        };
         if (said.deny) |why| {
             c.failed = .{ .held = try c.convo.arena.allocator().dupe(u8, msg_) };
             try c.fail("a hook stopped this message: {s}", .{why});
@@ -922,7 +949,10 @@ pub const Chat = struct {
             try c.disp.said(l.shown);
             var ar: std.heap.ArenaAllocator = .init(c.gpa);
             defer ar.deinit();
-            const said = try c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t });
+            const said = c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t }) catch |e| {
+                if (e == error.ReplyFailed and c.refill == null) c.refill = try c.gpa.dupe(u8, t); // back into the line
+                return e;
+            };
             if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(if (said.context.len > 0) try std.mem.concat(ar.allocator(), u8, &.{ t, convo_zig.hook_mark, said.context }) else t, true);
         }
         return c.convo.msgs.items.len > n;
