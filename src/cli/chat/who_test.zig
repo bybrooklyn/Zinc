@@ -93,15 +93,15 @@ test "who: once the provider has forgotten the chat, the status line has what th
     defer s.g.c.store = null;
     var bar: @import("remote_info.zig").Bar = .{};
     try s.g.c.send("one");
-    bar.fill(&s.g.c, 140);
+    bar.fill(&s.g.c, &s.g.c.disp, 140);
     try has(bar.right(), "$0.47"); // (what it has cost)
     try t.expect(std.mem.indexOf(u8, bar.right(), "next") == null);
     const till = &s.w.cached.till[0];
     till.store(till.load(.acquire) - 121 * min, .release); // two hours later
-    bar.fill(&s.g.c, 140);
+    bar.fill(&s.g.c, &s.g.c.disp, 140);
     try t.expect(std.mem.endsWith(u8, bar.right(), "cache gone, the next message costs about $0.47"));
     try s.g.c.send("two");
-    bar.fill(&s.g.c, 140);
+    bar.fill(&s.g.c, &s.g.c.disp, 140);
     try t.expect(std.mem.endsWith(u8, bar.right(), "$0.93") and std.mem.indexOf(u8, bar.right(), "next") == null);
     // closed and opened again: the provider still has it for the rest of its time
     const id = try s.g.ar.allocator().dupe(u8, s.g.c.conv_id.?);

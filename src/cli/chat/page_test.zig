@@ -89,7 +89,15 @@ test "/clear empties the screen; /undo after it brings the old chat back as it s
     c.eng.remote.last.context = 3001; // as the server counted it
     c.disp.seedMeters(3001, c.eng.remote.n_ctx, 0);
 
+    c.disp.crew.start();
+    const sub = c.disp.crew.add("a subagent of it").?;
+    c.disp.crew.over();
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = a, .io = io, .last = 3 }; // and three commands that have ended
+    s.g.k.jobs = &jobs;
+    defer s.g.k.jobs = null;
+
     try s.types("/clear");
+    try testing.expect(c.disp.crew.left(sub) and c.disp.crew.jobs == 3);
     const new = s.says();
     try rig.has(new, "New chat. /undo brings the last one back.");
     for ([_][]const u8{ "make a", "Created", "/clear", "/system" }) |no| try testing.expect(std.mem.indexOf(u8, new, no) == null);
@@ -104,6 +112,7 @@ test "/clear empties the screen; /undo after it brings the old chat back as it s
     try rig.has(s.says(), "Took back: \"go on\"");
     try s.types("/undo");
     try testing.expectEqualStrings(was, s.says());
+    try testing.expect(!c.disp.crew.left(sub) and c.disp.crew.jobs == 0);
     try testing.expect(s.d.scr.?.top == null and s.d.scr.?.width == s.d.cols);
     try testing.expect(c.disp.pics.n == 2 and c.disp.pics.first == 0x100000);
     try testing.expect(c.disp.ctx_used == 3001 and c.eng.remote.last.context == 3001);

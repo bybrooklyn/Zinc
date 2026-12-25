@@ -11,6 +11,7 @@ const panel = @import("panel.zig");
 const tool = @import("../../tools/tool.zig");
 const text = @import("text.zig");
 const One = @import("crew.zig").One;
+const Pane = @import("pane.zig").Pane;
 const does = @import("does.zig");
 const Chat = @import("repl.zig").Chat;
 const who = @import("who.zig");
@@ -63,6 +64,11 @@ const Job = struct {
     steps: usize = 0,
     ms: i64 = 0,
     got: Got = .{ .ok = false, .text = "It did not run." },
+
+    /// Where its work is drawn for who wants to look.
+    fn pane(j: *const Job) ?*Pane {
+        return if (j.row) |x| x.pane else null;
+    }
 };
 
 const Got = struct { ok: bool = true, stop: bool = false, text: []const u8 };
@@ -86,7 +92,13 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
     if (jobs.items.len == 0) return out;
     c.disp.crew.start();
     defer c.disp.crew.over();
-    for (jobs.items) |j| j.row = c.disp.crew.add(j.title);
+    for (jobs.items) |j| {
+        j.row = c.disp.crew.add(j.title);
+        const x = j.row orelse continue;
+        const p = Pane.create(c.disp.crew.gpa, c.disp.crew.dock orelse continue, &c.disp) catch continue;
+        p.disp.said(j.prompt orelse j.title) catch {}; // its task, all of it
+        x.pane = p;
+    }
     if (sink.tool_start) |f| try f(sink.ctx, if (jobs.items.len == 1) "1 subagent at work" else try std.fmt.allocPrint(a, "{d} subagents at work", .{jobs.items.len}));
     // whether others may be asked is settled before they start
     for (jobs.items) |j| if (j.model.len > 0 and !std.mem.eql(u8, j.model, who.zinc)) {
@@ -145,6 +157,7 @@ const Team = struct {
             t.c.disp.crew.begin(j.row);
             j.got = if (j.prompt) |p| one(t, j, p) catch |e| Got{ .ok = false, .text = @errorName(e) } else .{ .ok = false, .text = j.why };
             j.ms = @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds - t0, std.time.ns_per_ms));
+            if (j.pane()) |p| p.over(if (j.got.ok) "" else j.got.text, j.ms) catch {};
             t.c.disp.crew.end(j.row, j.got.ok);
         }
     }
@@ -156,7 +169,8 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     if (c.eng != .remote) return .{ .ok = false, .text = "subagents need a running server" };
     const a = j.arena.allocator();
     const crew = &c.disp.crew;
-    var q: Quiet = .{ .t = t, .j = j };
+    var q: Quiet = .{ .t = t, .j = j, .own = if (j.pane()) |p| p.disp.sink() else null };
+    defer c.gpa.free(q.change);
     var r = c.eng.remote.*;
     r.ahead = null;
     r.hour = false;
@@ -192,10 +206,14 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     var asked = false; // for an answer it did not write
     for (0..max_replies) |_| {
         if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
-        var rep = size.reply(q.sink()) catch |e| return if (e == error.Interrupted and k.time.closing(c.io)) too_late else .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) (if (r.wrong.kind != null) try r.wrong.told(a) else r.err_msg) else @errorName(e)}) };
+        if (j.pane()) |p| p.disp.begin();
+        const got = size.reply(q.sink());
+        if (j.pane()) |p| p.disp.end() catch {};
+        var rep = got catch |e| return if (e == error.Interrupted and k.time.closing(c.io)) too_late else .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) (if (r.wrong.kind != null) try r.wrong.told(a) else r.err_msg) else @errorName(e)}) };
         defer rep.deinit(c.gpa);
         left -|= rep.reasoning.len / 4;
-        crew.wrote(j.row, true);
+        crew.wrote(j.row, 0);
+        if (j.pane()) |p| p.disp.counted(rep.stats.tokens);
         q.lock();
         defer q.unlock();
         // what it read stands behind its answer in the chat
@@ -243,10 +261,12 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
 
 const too_late: Got = .{ .ok = false, .text = "The time for this run is nearly over, so the subagent was ended before it had an answer." };
 
-/// A subagent's steps show in its row; a question of its is asked as ever.
+/// A subagent's steps show in its row and its own view; a question of its is asked in the chat.
 const Quiet = struct {
     t: *Team,
     j: *Job,
+    own: ?turn.Sink, // its view
+    change: []u8 = &.{}, // what it was asked about: the view gets it once it is made
     held: bool = false, // this thread has the team's lock
 
     fn lock(q: *Quiet) void {
@@ -262,9 +282,13 @@ const Quiet = struct {
         const to = &q.t.to;
         return .{
             .ctx = q,
-            .thinking = piece,
-            .text = piece,
-            .again = turn.unseen,
+            .thinking = thinks,
+            .text = says,
+            .again = again,
+            .wrote = wrote,
+            .writing = if (q.own != null) writing else null,
+            .progress = if (q.own != null) progress else null,
+            .tool_all = if (q.own != null) all else null,
             .stop = stop,
             .tool_start = start,
             .tool = done,
@@ -279,9 +303,35 @@ const Quiet = struct {
     fn of(ctx: *anyopaque) *Quiet {
         return @ptrCast(@alignCast(ctx));
     }
-    fn piece(ctx: *anyopaque, _: []const u8) anyerror!void {
+    fn thinks(ctx: *anyopaque, s: []const u8) anyerror!void {
         const q = of(ctx);
-        q.t.c.disp.crew.wrote(q.j.row, false);
+        q.t.c.disp.crew.wrote(q.j.row, null);
+        if (q.own) |o| try o.thinking(o.ctx, s);
+    }
+    fn says(ctx: *anyopaque, s: []const u8) anyerror!void {
+        const q = of(ctx);
+        q.t.c.disp.crew.wrote(q.j.row, null);
+        if (q.own) |o| try o.text(o.ctx, s);
+    }
+    fn again(ctx: *anyopaque, why: []const u8) anyerror!void {
+        if (of(ctx).own) |o| try o.again.?(o.ctx, why);
+    }
+    fn wrote(ctx: *anyopaque, n: usize) void {
+        const q = of(ctx);
+        q.t.c.disp.crew.wrote(q.j.row, n);
+        if (q.own) |o| o.wrote.?(o.ctx, n);
+    }
+    fn writing(ctx: *anyopaque, tool_: []const u8, what: []const u8, lines: usize, tokens: usize) void {
+        const o = &of(ctx).own.?;
+        o.writing.?(o.ctx, tool_, what, lines, tokens);
+    }
+    fn progress(ctx: *anyopaque, n: usize, whole: usize) void {
+        const o = &of(ctx).own.?;
+        o.progress.?(o.ctx, n, whole);
+    }
+    fn all(ctx: *anyopaque, s: []const u8) anyerror!void {
+        const o = &of(ctx).own.?;
+        try o.tool_all.?(o.ctx, s);
     }
     fn stop(ctx: *anyopaque) bool {
         const q = of(ctx);
@@ -293,14 +343,18 @@ const Quiet = struct {
         var ar: std.heap.ArenaAllocator = .init(q.t.c.gpa);
         defer ar.deinit();
         q.t.c.disp.crew.doing(q.j.row, try does.line(ar.allocator(), line));
+        if (q.own) |o| try o.tool_start.?(o.ctx, line);
     }
     /// A step that ended, the server's own (a page, a search) among them.
-    fn done(ctx: *anyopaque, call: []const u8, sum: []const u8, show: []const u8, ok: bool, _: i64) anyerror!void {
+    fn done(ctx: *anyopaque, call: []const u8, sum: []const u8, show: []const u8, ok: bool, ms: i64) anyerror!void {
         const q = of(ctx);
         var ar: std.heap.ArenaAllocator = .init(q.t.c.gpa);
         defer ar.deinit();
         q.t.c.disp.crew.doing(q.j.row, try does.step(ar.allocator(), call, sum, show, ok));
         if (!q.held) q.j.steps += 1; // (else it is counted with its call)
+        if (q.own) |o| try o.tool.?(o.ctx, call, sum, if (show.len == 0 and ok) q.change else show, ok, ms);
+        q.t.c.gpa.free(q.change);
+        q.change = &.{};
     }
     fn denied(ctx: *anyopaque, what: []const u8, why: []const u8) anyerror!void {
         const to = &of(ctx).t.to;
@@ -315,6 +369,8 @@ const Quiet = struct {
         const mine = !q.held;
         if (mine) q.lock();
         defer if (mine) q.unlock();
+        q.t.c.gpa.free(q.change);
+        q.change = q.t.c.gpa.dupe(u8, d) catch &.{};
         return q.t.to.diff.?(q.t.to.ctx, what, d);
     }
     fn approve(ctx: *anyopaque, n: []const u8, args: []const u8, conv: []const u8) anyerror![]const u8 {

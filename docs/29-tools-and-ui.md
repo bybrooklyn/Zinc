@@ -392,7 +392,13 @@ terminal's process, not in the server.
   never "Thinking"; nothing in the list moves. One that is over has a green dot and its time, one without
   an answer a red one. Down from the last row of the line goes into the list, Up from its first row, Esc
   or a letter back; a click marks a row. When all are done the list goes away, and Down brings it back:
-  the subagents of a chat stay for as long as it is open.
+  the subagents of a chat stay for as long as it is open, and /undo after /clear brings them back too.
+- Enter on a row, or a second click, shows that one in the chat's place (pane.zig): a subagent's whole task,
+  then its words, steps and changes as the chat draws them, live and also when it is over; of a job its
+  command and what it prints. The last row says whose it is. Left and Right go to the others, Esc back to
+  the list; nothing is typed there. Each subagent has a Display and a Screen of its own that its thread
+  writes, looked at or not (up to 1 MB of text each, the last 100 of them). A question comes up in the
+  chat, where what it is about stands, and the view is back once it is answered.
 - `Ctrl+O` opens the last line of work in sight, a click any of the last 400 steps (up to 4 MB of them): a
   line for several steps opens into those, and each of them into all that it said. Again folds it. In the
   terminal's own history `Ctrl+O` asks which step, and prints it.

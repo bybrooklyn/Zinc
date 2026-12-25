@@ -361,6 +361,9 @@ pub const Chat = struct {
         c.skills.forget();
         c.disp.dropPictures();
         c.disp.crew.clear();
+        if (c.coder) |k| if (k.jobs) |s| {
+            c.disp.crew.jobs = s.last;
+        };
     }
 
     /// What the drive refused meanwhile is said now, not with the next message, and given once more.

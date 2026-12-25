@@ -72,6 +72,7 @@ pub const Display = struct {
     /// the last steps in full, for Ctrl+O
     steps: std.ArrayList(Step) = .empty,
     steps_bytes: usize = 0,
+    steps_most: usize = 4 << 20, // of those bytes
     step_id: u32 = 0,
     gpa: std.mem.Allocator = std.heap.page_allocator,
 
@@ -108,7 +109,6 @@ pub const Display = struct {
     /// `group`: the line it stands in; `change`: its hunk, all of it.
     const Step = struct { id: u32, group: u32 = 0, ok: bool, call: []u8, what: []u8, out: []u8, how: []u8 = &.{}, change: []u8 = &.{} };
     const max_steps = 400; // (Ctrl+O in the terminal's own history lists the last of them)
-    const max_steps_bytes = 4 << 20;
 
     fn keepStep(d: *Display, x: struct { group: u32 = 0, ok: bool, call: []const u8, what: []const u8, out: []const u8, how: []const u8 = "", change: []const u8 = "" }) void {
         const g = d.gpa;
@@ -124,7 +124,7 @@ pub const Display = struct {
             .change = g.dupe(u8, x.change) catch &.{},
         }) catch return;
         d.steps_bytes += size(&d.steps.items[d.steps.items.len - 1]);
-        while (d.steps.items.len > max_steps or (d.steps_bytes > max_steps_bytes and d.steps.items.len > 1)) d.dropStep();
+        while (d.steps.items.len > max_steps or (d.steps_bytes > d.steps_most and d.steps.items.len > 1)) d.dropStep();
     }
 
     fn size(s: *const Step) usize {

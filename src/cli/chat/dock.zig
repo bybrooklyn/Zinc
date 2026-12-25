@@ -35,6 +35,8 @@ const View_ = struct {
     aside: []const u8 = "", // over all of it: a side question and its answer (btw.zig)
     waiting: []const Row = &.{}, // messages for after this step, `on`: in the line now
     tone: []const u8 = "", // the background the user's messages have
+    alone: bool = false, // no line to type in: another text than the chat's shows, and `whose` it is
+    whose: []const u8 = "",
     /// under the line: the mode, `loose` when it is not the usual one, and what there is to say
     mode: []const u8 = "",
     loose: bool = false,
@@ -107,6 +109,22 @@ const Hit = struct {
     }
 };
 
+/// A text beside the conversation, that can stand in its place.
+pub const Sheet = struct {
+    scr: screen.Screen,
+    fresh: bool = true, // its last line is whole
+    pend: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(s: *Sheet) void {
+        s.pend.deinit(s.scr.gpa);
+        s.scr.deinit();
+    }
+
+    pub fn keep(s: *Sheet, t: []const u8) void {
+        s.pend.appendSlice(s.scr.gpa, t) catch {};
+    }
+};
+
 pub const Dock = struct {
     pub const View = View_;
     gpa: std.mem.Allocator,
@@ -129,6 +147,7 @@ pub const Dock = struct {
     empty: bool = false, // nothing was written since Ctrl+L
     fresh: bool = true, // the text's place is at the start of a row
     scr: ?screen.Screen = null, // the conversation, when it has a screen of its own
+    over: ?*Sheet = null, // what shows instead of it: a subagent's work (pane.zig)
     held: bool = false, // much is on its way: drawn once it is all there (`hold`)
     /// The terminal is on another computer: the text is drawn at the composer's beat (`due`),
     /// not with each word that comes, and only the composer writes. The chat never waits for the line.
@@ -187,14 +206,18 @@ pub const Dock = struct {
         if (d.far and !term.takes(d.fd, 500)) term.discard(d.fd);
         if (d.scr == null) d.words();
         if (d.keys) d.print("{s}", .{screen.keys_off});
-        if (d.scr) |*x| {
+        if (d.scr != null) {
             d.print("\x1b[?25h\x1b[0m{s}", .{screen.leave});
-            x.deinit();
         } else d.print("\x1b[?25h\x1b8\x1b[0m{s}\x1b7\x1b[r\x1b8\r\x1b[J", .{if (d.fresh) "" else "\n"});
         d.send();
+        d.free();
+        if (d.own_fd >= 0) _ = libc.close(d.own_fd);
+    }
+
+    pub fn free(d: *Dock) void {
+        if (d.scr) |*x| x.deinit();
         for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
         d.starts.deinit(d.gpa);
-        if (d.own_fd >= 0) _ = libc.close(d.own_fd);
     }
 
     /// Another program has the terminal (`to`), or it is the chat's again. What is written
@@ -204,9 +227,9 @@ pub const Dock = struct {
         d.held = to;
         d.begin();
         if (d.keys and to) d.print("{s}", .{screen.keys_off});
-        if (d.scr) |*x| {
+        if (d.scr != null) {
             d.print("\x1b[?25h\x1b[0m{s}", .{if (to) screen.leave else screen.enter});
-            x.forget();
+            d.front().?.forget();
             d.anew = true;
         } else if (to) {
             d.print("\x1b[?25h\x1b8\x1b[0m{s}\x1b7\x1b[r\x1b8\r\x1b[J", .{if (d.fresh) "" else "\n"});
@@ -278,6 +301,36 @@ pub const Dock = struct {
         d.stale = true;
     }
 
+    /// What came for another text than the conversation. The caller holds the lock.
+    pub fn takeSheet(d: *Dock, s: *Sheet, all: bool) void {
+        const n = whole(s.pend.items);
+        if (n > 0) {
+            if (lastShown(s.pend.items[0..n])) |b| s.fresh = b == '\n';
+            var none: std.ArrayList(u8) = .empty; // (it draws no pictures)
+            defer none.deinit(d.gpa);
+            s.scr.add(s.pend.items[0..n], &none) catch {};
+            s.pend.replaceRangeAssumeCapacity(0, n, &.{});
+            if (d.over != s) return;
+            if (d.far and !d.stale) term.ring();
+            d.stale = true;
+        }
+        if (all and d.over == s and d.stale and !d.far) d.paint();
+    }
+
+    /// From now on that text shows, or (null) the conversation. The caller holds the lock.
+    pub fn turnTo(d: *Dock, to: ?*Sheet) void {
+        if (d.scr == null or d.over == to) return;
+        d.over = to;
+        const x = d.front().?;
+        if (x.width != d.cols) x.resize(d.cols) catch {};
+        d.clear();
+    }
+
+    /// The text that shows; null: it is in the terminal's own history.
+    pub fn front(d: *Dock) ?*screen.Screen {
+        return if (d.over) |s| &s.scr else if (d.scr) |*x| x else null;
+    }
+
     /// The text as it is now, by itself.
     fn paint(d: *Dock) void {
         d.begin();
@@ -293,7 +346,7 @@ pub const Dock = struct {
         d.drawn_at = term.nowMs();
         const at = d.open();
         const from = d.o.items.len;
-        if (d.scr) |*x| {
+        if (d.front()) |x| {
             d.passed();
             d.grown(x.total());
             x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
@@ -379,7 +432,7 @@ pub const Dock = struct {
     /// Up (less than 0) or down in the conversation. The caller holds the lock, and shows it
     /// (`show`): many steps of a wheel are one picture.
     pub fn scroll(d: *Dock, by: isize) void {
-        const x = if (d.scr) |*x| x else return;
+        const x = d.front() orelse return;
         x.scroll(by, d.rows - d.h);
         d.marked();
     }
@@ -395,8 +448,8 @@ pub const Dock = struct {
     }
 
     /// Rows under those that show; 0: it follows the newest.
-    pub fn below(d: *const Dock) usize {
-        return if (d.scr) |*x| x.below(d.rows - d.h) else 0;
+    pub fn below(d: *Dock) usize {
+        return if (d.front()) |x| x.below(d.rows - d.h) else 0;
     }
 
     /// Straight to the terminal (the clipboard). The caller holds the lock.
@@ -408,7 +461,7 @@ pub const Dock = struct {
 
     /// Ctrl+L: an empty screen (the scrollback stays), or on its own screen all of it anew.
     pub fn clear(d: *Dock) void {
-        if (d.scr) |*x| {
+        if (d.front()) |x| {
             x.forget();
             d.stale = true;
             d.anew = true;
@@ -496,7 +549,7 @@ pub const Dock = struct {
         // stands alone
         const up = d.below() > 0;
         // (a line still being written has no blank one under it yet)
-        if ((up or !d.fresh) and v.aside.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
+        if ((up or !(if (d.over) |s| s.fresh else d.fresh)) and v.aside.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
         if (v.aside.len > 0) {
             var rows = std.mem.splitScalar(u8, v.aside[0 .. v.aside.len - 1], '\n');
             while (rows.next()) |l| {
@@ -533,6 +586,12 @@ pub const Dock = struct {
         if (v.now.len + v.waiting.len > 0) r.end();
         const top = r.n;
         d.rule();
+        if (v.alone) {
+            d.hit.place = r.n;
+            d.place(v);
+            r.end();
+            return d.put_rows(d.fill(low) + top, 0, false);
+        }
 
         const inner = d.cols - 3; // "› ", and the cursor after the last column
         d.wrapped(v.line, inner);
@@ -604,7 +663,7 @@ pub const Dock = struct {
     /// line, from row `at` on. How many those are.
     fn fill(d: *Dock, at: usize) usize {
         const r = &d.new;
-        const x = if (d.scr) |*x| x else return 0;
+        const x = d.front() orelse return 0;
         const n = @min(d.rows -| (r.n + x.total()), r.ends.len - r.n);
         r.pad(at, @intCast(n));
         r.free = n;
@@ -700,6 +759,15 @@ pub const Dock = struct {
         const dim = if (d.color) theme.dim else "";
         const off = if (d.color) theme.reset else "";
         var lb: [300]u8 = undefined;
+        if (v.alone) {
+            const name = wrap.truncate(&lb, v.whose, d.wide() * 3 / 5);
+            const w = text.width(name);
+            const more = w + text.sep.len + text.width(v.left) < d.wide() - 4;
+            d.put(b, "  {f}{s}{s}{f}", .{ text.safe(name), dim, if (more) text.sep else "", text.safe(if (more) v.left else "") });
+            d.right(if (more) w + text.sep.len + text.width(v.left) else w, v.right);
+            b.appendSlice(d.gpa, off) catch {};
+            return;
+        }
         const m = text.width(v.mode);
         const between = if (m > 0 and v.left.len > 0) text.sep else "";
         const l = wrap.truncate(&lb, v.left, (d.wide() - 4) -| (m + between.len));
@@ -790,7 +858,7 @@ pub const Dock = struct {
 
     /// They take `h` rows from now on.
     fn fit(d: *Dock, h: usize) void {
-        if (d.scr) |*x| {
+        if (d.front()) |x| {
             d.h = h;
             if (d.held) return;
             d.passed();
@@ -822,6 +890,7 @@ pub const Dock = struct {
             d.rows = rows;
             d.h = @min(d.h, rows - 2);
             x.resize(cols) catch {};
+            if (d.over) |o| o.scr.resize(cols) catch {};
             d.was.clear();
             d.stale = true;
             d.anew = true;
@@ -929,11 +998,7 @@ fn lastShown(s: []const u8) ?u8 {
 test "chat dock: the text begins at the top, and what stands under the free rows is where a click finds it" {
     const a = std.testing.allocator;
     var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 40, .rows = 20, .scr = .{ .gpa = a, .width = 40 } };
-    defer {
-        d.scr.?.deinit();
-        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(a);
-        d.starts.deinit(a);
-    }
+    defer d.free();
     var past: std.ArrayList(u8) = .empty;
     const T = struct {
         /// The row of the box with `s` in it.

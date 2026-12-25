@@ -3,6 +3,9 @@
 const std = @import("std");
 const term = @import("term.zig");
 const notify = @import("notify.zig");
+const crew_zig = @import("crew.zig");
+const tasks = @import("tasks.zig");
+const Pane = @import("pane.zig").Pane;
 const under_zig = @import("under.zig");
 const btw_zig = @import("btw.zig");
 const beside = @import("beside.zig");
@@ -117,9 +120,13 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.away = .{ .ctx = &b, .f = Composer.away };
     c.still = &still;
+    if (own) c.disp.crew.dock = &b.dock;
     defer {
         c.back.unpage();
         c.disp.turn = null;
+        b.dock.over = null;
+        c.disp.crew.deinit(); // (what they drew stands on this box)
+        c.disp.crew.dock = null;
         c.disp.undock(out);
         c.log = log;
         c.disp.poll = null;
@@ -211,6 +218,7 @@ const Composer = struct {
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
     under: under_zig.List = .{}, // the subagents and jobs under the line
+    view: ?Look = null, // the one that shows in the chat's place
     tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
     far: bool = false, // the screen is on another computer
@@ -225,7 +233,43 @@ const Composer = struct {
     said: [200]u8 = undefined, // under the line until the next key
     said_n: usize = 0,
 
+    const Look = struct {
+        key: under_zig.Key,
+        pane: *Pane,
+        one: ?*crew_zig.One = null, // it has the pane; else it is a job's, made here
+        job: ?*jobs_zig.Job = null,
+        read: u64 = 0, // bytes of what it printed
+        begun: bool = false,
+        ended: bool = false,
+
+        /// Down to the lines that are new. (The pane takes the box's lock: not for who holds it.)
+        fn follow(l: *Look, io: std.Io) !void {
+            const j = l.job orelse return;
+            if (l.ended) return;
+            const over = j.done.load(.acquire);
+            if (!l.begun) try l.pane.command(j.o.command);
+            if (!l.begun) l.read = j.printed() -| (256 << 10);
+            var buf: [16 << 10]u8 = undefined;
+            const skip = !l.begun and l.read > 0; // (it begins in the middle of a line)
+            l.begun = true;
+            while (true) {
+                const got = tasks.part(j, io, &buf, l.read) catch "";
+                const n = if (std.mem.lastIndexOfScalar(u8, got, '\n')) |i| i + 1 else if (over or got.len == buf.len) got.len else 0;
+                if (n == 0) break;
+                l.read += n;
+                try l.pane.printed(if (skip) got[(std.mem.indexOfScalar(u8, got[0..n], '\n') orelse 0) + 1 .. n] else got[0..n]);
+                if (skip) return; // (the rest at the next look)
+            }
+            if (!over) return;
+            l.ended = true;
+            var b: [24]u8 = undefined;
+            var s: [48]u8 = undefined;
+            try l.pane.disp.finished(try std.fmt.bufPrint(&s, "{s}" ++ text.sep ++ "{s}", .{ tasks.ended(j), info.took(&b, j.ms()) }));
+        }
+    };
+
     fn deinit(b: *Composer) void {
+        if (b.view) |l| if (l.one == null) l.pane.destroy();
         b.waiting.deinit();
         if (b.btw) |*x| x.deinit();
         b.menu.deinit();
@@ -400,9 +444,12 @@ const Composer = struct {
             } else n = term.readSome(0, &buf, wait, &eof);
             fresh = false;
             const more = n == buf.len and term.moreInput(0); // a paste still arriving: drawn at its end
-            sb.fill(b.c, b.dock.cols);
+            const shows = b.pane();
+            if (b.view) |*l| l.follow(b.c.io) catch {};
+            sb.fill(b.c, if (shows) |p| &p.disp else &b.c.disp, b.dock.cols);
             b.dock.lock();
             defer b.dock.unlock();
+            b.swept();
             const quiet = term.nowMs() - fed;
             if (n > 0) fed = term.nowMs();
             var typed = !eof and b.heard(buf[0..n], quiet);
@@ -426,6 +473,11 @@ const Composer = struct {
                 b.cond.signal(b.c.io);
             };
             if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null) b.push(.job) catch {};
+            if (b.pane() != shows) { // what goes on is another's now
+                fresh = true;
+                b.dock.marked();
+                continue;
+            }
             // nothing goes on and nothing changed: the same picture is not even put together again
             const now = term.nowMs();
             const rest = b.atRest() and (if (b.jobs()) |s| s.running() == 0 else true);
@@ -506,7 +558,7 @@ const Composer = struct {
 
     /// Nothing goes on that shows.
     fn atRest(b: *const Composer) bool {
-        return !b.busy and !b.tidy and b.menu.lister.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
+        return !b.busy and !b.tidy and (b.view == null or b.view.?.job == null or b.view.?.ended) and b.menu.lister.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
     }
 
     /// The running step is the last one here (leaving.zig).
@@ -546,11 +598,14 @@ const Composer = struct {
             .char, .enter, .newline, .newline_ctrl, .tab, .paste_end, .mouse => {},
             else => return,
         };
+        const looks_on = b.pane() != null;
         switch (k) {
             .mouse => |m| return b.mouse(m),
             .page_up => return b.dock.scroll(-b.dock.page()),
             .page_down => return b.dock.scroll(b.dock.page()),
-            else => if (b.dock.below() > 0 and !b.asking()) { // (a question's keys are its own)
+            else => if (looks_on) {
+                if (try b.viewKey(k)) return;
+            } else if (b.dock.below() > 0 and !b.asking()) { // (a question's keys are its own)
                 b.dock.scroll(std.math.maxInt(i32)); // back to the newest, where the line is
                 if (k == .escape or k == .end) return;
             },
@@ -662,10 +717,7 @@ const Composer = struct {
             .back_tab => if (b.c.coder) |x| {
                 b.say(x.nextMode());
             },
-            .expand_last => if (b.dock.scr) |*x| { // the last one in sight opens where it stands
-                const id = x.stepNear(b.dock.rows - b.dock.h);
-                if (id > 0) try b.unfold(id) else b.say("nothing has run yet");
-            } else {
+            .expand_last => if (b.dock.scr != null) try b.openNear() else {
                 try b.push(.expand);
                 b.handed = true;
             },
@@ -719,9 +771,92 @@ const Composer = struct {
         var all: std.ArrayList(under_zig.Item) = .empty;
         const crew = &b.c.disp.crew;
         try crew.list(a, &all, false);
-        if (b.jobs()) |s| try @import("tasks.zig").list(s, a, &all);
+        if (b.jobs()) |s| try tasks.list(s, a, &all, null);
         if (old) try crew.list(a, &all, true);
+        if (old) if (b.jobs()) |s| try tasks.list(s, a, &all, crew.jobs);
         return all.items;
+    }
+
+    /// The text of a subagent or job that shows in the chat's place. (A question of the chat's needs
+    /// what stands over it: until it is answered the chat shows.)
+    fn pane(b: *const Composer) ?*Pane {
+        return if (b.asking()) null else if (b.view) |l| l.pane else null;
+    }
+
+    fn openView(b: *Composer, key_: under_zig.Key) !void {
+        if (b.dock.scr == null) return b.say("the terminal keeps this chat's text: only on a screen of its own (/config, Stays after leaving)");
+        var l: Look = undefined;
+        if (key_.job) {
+            const j = (b.jobs() orelse return).get(key_.id) orelse return;
+            l = .{ .key = key_, .job = j, .pane = try Pane.create(b.c.gpa, &b.dock, &b.c.disp) };
+        } else {
+            const x = b.c.disp.crew.get(key_.id) orelse return;
+            l = .{ .key = key_, .one = x, .pane = x.pane orelse return };
+        }
+        b.closeView();
+        b.view = l;
+        b.dock.turnTo(&l.pane.sheet);
+    }
+
+    /// The chat again.
+    fn closeView(b: *Composer) void {
+        const l = b.view orelse return;
+        b.view = null;
+        b.dock.turnTo(null);
+        b.from = null; // (a mark that was begun in the other text)
+        b.clicked = null;
+        b.text_n = 0;
+        if (l.one == null) l.pane.destroy();
+    }
+
+    /// The subagents of a chat that is over go once nobody looks at them.
+    fn swept(b: *Composer) void {
+        const crew = &b.c.disp.crew;
+        if (b.view) |l| if (l.one) |x| if (crew.left(x)) b.closeView();
+        crew.sweep();
+    }
+
+    /// A key while a subagent or a job shows. False: it is for the chat, which shows again.
+    fn viewKey(b: *Composer, k: keys.Key) !bool {
+        const d = &b.dock;
+        b.last_key = term.nowMs();
+        b.said_n = 0;
+        b.handed = true; // (nothing is being typed)
+        switch (k) {
+            .escape => b.closeView(), // back to its row in the list
+            .left, .right => {
+                var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+                defer ar.deinit();
+                const all = try b.listed(ar.allocator(), true);
+                const i = for (all, 0..) |x, n| {
+                    if (std.meta.eql(x.key, b.view.?.key)) break n;
+                } else return true;
+                const to = if (k == .right) (i + 1) % all.len else (i + all.len - 1) % all.len;
+                if (to == i) return true;
+                b.under.go(all, to);
+                try b.openView(all[to].key);
+            },
+            .up => d.scroll(-3),
+            .down => d.scroll(3),
+            .home => d.scroll(-std.math.maxInt(i32)),
+            .end => d.scroll(std.math.maxInt(i32)),
+            .expand_last => try b.openNear(),
+            .clear_screen => d.clear(),
+            .interrupt => if (b.busy) b.halt() else b.closeView(),
+            .paste_begin => { // all of it is for the line
+                b.closeView();
+                b.under.on = null;
+                return false;
+            },
+            else => {},
+        }
+        return true;
+    }
+
+    /// The last step in sight opens where it stands.
+    fn openNear(b: *Composer) !void {
+        const id = b.dock.front().?.stepNear(b.dock.rows - b.dock.h);
+        if (id > 0) try b.unfold(id) else b.say("nothing has run yet");
     }
 
     /// Down from the last row of the line. False: there is no list.
@@ -748,7 +883,10 @@ const Composer = struct {
                 b.under.on = null;
                 return true;
             },
-            .enter => return true,
+            .enter => {
+                try b.openView(b.under.on.?);
+                return true;
+            },
             else => {
                 b.under.on = null;
                 return false;
@@ -840,7 +978,21 @@ const Composer = struct {
             defer b.dock.lock();
             b.c.disp.lock.lockUncancelable(b.c.io);
             defer b.c.disp.lock.unlock(b.c.io);
-            if (b.dock.scr) |*x| if (b.theme.bg != null) try x.old.append(b.c.gpa, b.theme);
+            var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+            defer ar.deinit();
+            var all: std.ArrayList(*Pane) = .empty; // (theirs are written by the subagents' threads)
+            try b.c.disp.crew.panes(ar.allocator(), &all);
+            if (b.view) |l| if (l.one == null) try all.append(ar.allocator(), l.pane);
+            for (all.items) |p| p.disp.lock.lockUncancelable(b.c.io);
+            defer for (all.items) |p| p.disp.lock.unlock(b.c.io);
+            if (b.theme.bg != null) {
+                if (b.dock.scr) |*x| try x.old.append(b.c.gpa, b.theme);
+                for (all.items) |p| {
+                    p.dock.lock();
+                    defer p.dock.unlock();
+                    try p.sheet.scr.old.append(b.c.gpa, b.theme);
+                }
+            }
             b.theme = new;
         }
         @import("cells.zig").grey = new.grey;
@@ -872,7 +1024,7 @@ const Composer = struct {
     /// What was clicked in the chat: a web address, or a step.
     fn openAt(b: *Composer, at: screen.Spot) !void {
         b.clicked = null;
-        const s = if (b.dock.scr) |*x| x else return;
+        const s = b.dock.front() orelse return;
         if (try b.link(at)) return;
         const x = s.stepAt(at);
         if (x.id > 0) try b.unfold(x.id);
@@ -884,7 +1036,7 @@ const Composer = struct {
     fn link(b: *Composer, at: screen.Spot) !bool {
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
-        const url = (try b.dock.scr.?.linkAt(ar.allocator(), at)) orelse return false;
+        const url = (try b.dock.front().?.linkAt(ar.allocator(), at)) orelse return false;
         if (@import("../../tools/url_out.zig").carries(url)) {
             b.say("Not opened: that address may carry a key");
             return true;
@@ -906,7 +1058,8 @@ const Composer = struct {
 
     /// A step that was clicked opens where it stands with all that it said, or folds again.
     fn unfold(b: *Composer, id: u32) !void {
-        const s = if (b.dock.scr) |*x| x else return;
+        const s = b.dock.front() orelse return;
+        const from = if (b.pane()) |p| &p.disp else &b.c.disp;
         b.dock.marked();
         if (s.isOpen(id)) return s.fold(id);
         const gpa = b.c.gpa;
@@ -915,7 +1068,7 @@ const Composer = struct {
         const got = blk: { // (the chat's thread holds that lock while it writes here)
             b.dock.unlock();
             defer b.dock.lock();
-            break :blk try b.c.disp.whole(gpa, id, &o);
+            break :blk try from.whole(gpa, id, &o);
         };
         if (got == .gone) return b.say("that step is too far back: only its line is kept");
         if (!try s.open(id, o.items, got == .all)) b.say("that is all of it");
@@ -943,7 +1096,9 @@ const Composer = struct {
             defer ar.deinit();
             const all = try b.listed(ar.allocator(), true);
             const i = b.under.first + row;
-            if (i < all.len) b.under.go(all, i);
+            if (i >= all.len) return;
+            if (b.under.on) |k| if (std.meta.eql(k, all[i].key)) return b.openView(k); // (the second one takes it)
+            b.under.go(all, i);
             return;
         }
         if (b.dock.inLine(b.ed.line(), y, x)) |i| {
@@ -967,7 +1122,7 @@ const Composer = struct {
     /// presses take the word, three the line.
     fn mouse(b: *Composer, m: keys.Mouse) !void {
         const d = &b.dock;
-        const s = if (d.scr) |*x| x else return;
+        const s = d.front() orelse return;
         const h = d.rows - d.h;
         if (m.what == .press) b.said_n = 0;
         if (m.y >= h) switch (m.what) { // down here
@@ -1126,8 +1281,37 @@ const Composer = struct {
         return theme.spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 125 else 100)), theme.spin.len))];
     }
 
+    /// A subagent or a job in the chat's place: what goes on there, whose it is, and the way back.
+    fn drawView(b: *Composer, sb: *info.Bar, now: i64) !void {
+        var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        const all = try b.listed(a, true);
+        const i = for (all, 0..) |x, n| {
+            if (std.meta.eql(x.key, b.view.?.key)) break n;
+        } else return b.closeView();
+        const x = &all[i];
+        var v: Dock.View = .{ .alone = true, .whose = x.name, .right = if (all.len > 1) "left and right: the others" ++ text.sep ++ "esc goes back" else "esc goes back" };
+        var nb: [64]u8 = undefined;
+        if (x.is == .works) {
+            v.spin = b.turn(now);
+            const waits = !x.key.job and x.from == 0;
+            const what = if (x.key.job) try std.mem.concat(a, u8, &.{ "Running ", if (b.view.?.job) |j| j.name else "" }) else if (waits) "Waits for its turn" else sb.now();
+            v.now = b.steady(what, now);
+            v.heat = theme.heat(if (x.key.job) x.ms.? else if (waits) 0 else now - sb.since);
+            if (!waits) v.figures = figures(&nb, x.ms orelse now - x.from, if (x.key.job) 0 else sb.tokens);
+            if (!x.key.job) v.thought = sb.thought();
+            if (!x.key.job) v.tail = sb.tail();
+        }
+        v.left = if (b.said_n > 0) b.said[0..b.said_n] else if (b.dock.below() > 0) try std.fmt.allocPrint(a, "{d} rows below", .{b.dock.below()}) else if (all.len > 1) try std.fmt.allocPrint(a, "{d} of {d}", .{ i + 1, all.len }) else "";
+        b.dock.show(v);
+    }
+
     fn draw(b: *Composer, sb: *info.Bar) void {
         const now = term.nowMs();
+        if (b.panel != null and now >= b.typing) b.stand(now);
+        b.dock.turnTo(if (b.pane()) |p| &p.sheet else null);
+        if (b.pane() != null) return b.drawView(sb, now) catch {};
         b.ed.width = b.dock.cols - 3;
         b.menu.jobs = if (b.jobs()) |s| s.any() else false;
         var v: Dock.View = .{
@@ -1148,7 +1332,6 @@ const Composer = struct {
         defer pb.deinit();
         if (b.panel) |p| {
             if (now >= b.typing) {
-                b.stand(now);
                 const d = p.draw(&pb.writer, b.dock.cols, b.dock.rows -| 6, b.dock.color) catch return;
                 v.panel = pb.written();
                 b.drawn = d;
@@ -1219,7 +1402,7 @@ const Composer = struct {
         if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color) catch {};
         v.under = uw.written();
         v.listed = b.under.on != null;
-        if (v.listed and v.left.len == 0) v.left = "esc goes back";
+        if (v.listed and v.left.len == 0) v.left = "enter looks inside" ++ text.sep ++ "esc goes back";
         b.dock.show(v);
     }
 };
@@ -1296,11 +1479,7 @@ test "chat composer: the live line heats up with the step that runs, its figures
     defer hist.deinit();
     var b: Composer = .{ .c = &c, .busy = true, .dock = .{ .gpa = a, .io = c.io, .fd = -1, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
     defer b.deinit();
-    defer {
-        b.dock.scr.?.deinit();
-        for ([_]*std.ArrayList(u8){ &b.dock.pend, &b.dock.past, &b.dock.o, &b.dock.new.b, &b.dock.was.b, &b.dock.of }) |l| l.deinit(a);
-        b.dock.starts.deinit(a);
-    }
+    defer b.dock.free();
     var sb: info.Bar = .{};
     @memcpy(sb.nb[0..12], "Running make");
     sb.nn = 12;
@@ -1629,6 +1808,7 @@ test "chat composer: the terminal went from dark to light: it is asked for its b
     c.io = std.testing.io;
     c.coder = null;
     c.disp.lock = .init;
+    c.disp.crew = .{};
     var hist = History.init(a, 10);
     defer hist.deinit();
     var p: [2]std.c.fd_t = undefined;
@@ -1944,11 +2124,7 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     try hist.add("an earlier one");
     var b: Composer = .{ .c = &c, .busy = true, .dock = .{ .gpa = a, .io = c.io, .fd = -1, .cols = 80, .rows = 30, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
     defer b.deinit();
-    defer {
-        b.dock.scr.?.deinit();
-        for ([_]*std.ArrayList(u8){ &b.dock.pend, &b.dock.past, &b.dock.o, &b.dock.new.b, &b.dock.was.b, &b.dock.of }) |l| l.deinit(a);
-        b.dock.starts.deinit(a);
-    }
+    defer b.dock.free();
     const T = struct {
         /// The keys, a picture, and the row that has the mark; "": none.
         fn mark(x: *Composer, ks: []const keys.Key) ![]const u8 {
@@ -1994,7 +2170,59 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     try eq("", try T.mark(&b, &.{}));
     try std.testing.expect(b.dock.hit.under_n == 0);
     try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site     done") != null and b.dock.hit.under_n == 2);
-    c.disp.crew.clear(); // another chat
+    // Enter: that one in the chat's place, with nothing to type in; Esc goes back to its row
+    try b.dock.scr.?.add("the chat", &b.dock.past);
+    c.disp.crew.dock = &b.dock;
+    const two = c.disp.crew.all.items[1];
+    for ([_]*crew_zig.One{ one.?, two }, [_][]const u8{ "Look at the site.", "Look at the codecs." }) |x, t| {
+        x.pane = try Pane.create(a, &b.dock, &c.disp);
+        try x.pane.?.disp.said(t);
+    }
+    const S = struct {
+        fn shows(x: *Composer, k: keys.Key, t: []const u8) !bool {
+            try x.key(k);
+            var sb: info.Bar = .{};
+            x.draw(&sb);
+            x.dock.o.clearRetainingCapacity();
+            x.dock.clear();
+            x.draw(&sb);
+            return std.mem.indexOf(u8, x.dock.o.items, t) != null;
+        }
+    };
+    const letter: keys.Key = .{ .char = .{ .b = .{ 'y', 0, 0, 0 }, .n = 1 } };
+    try std.testing.expect(b.under.on != null and try S.shows(&b, .enter, "the site.") and b.dock.hidden);
+    try std.testing.expect(has(u8, b.dock.was.get(b.dock.was.n - 1), "Audit site") != null and has(u8, b.dock.was.get(b.dock.was.n - 1), "esc goes back") != null);
+    try std.testing.expect(try S.shows(&b, .right, "the codecs.") and try S.shows(&b, .right, "the site.") and try S.shows(&b, .left, "the codecs."));
+    try std.testing.expect(try S.shows(&b, letter, "the codecs.") and try S.shows(&b, .enter, "the codecs."));
+    try eq("x", b.ed.line()); // (from before)
+    try std.testing.expect(try S.shows(&b, .escape, "the chat") and b.under.on.?.id == two.id);
+    // a question needs the chat: what it is about stands there
+    try std.testing.expect(try S.shows(&b, .enter, "the codecs."));
+    const q = [_]panel_zig.Question{.{ .text = "Run this?", .choices = &.{.{ .label = "Yes" }} }};
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    b.panel = &p;
+    b.typing = 0;
+    try std.testing.expect(try S.shows(&b, .up, "the chat") and b.dock.over == null);
+    try std.testing.expect(for (0..b.dock.was.n) |i| {
+        if (has(u8, b.dock.was.get(i), "Run this?") != null) break true;
+    } else false);
+    b.panel = null;
+    b.stood = 0;
+    try std.testing.expect(try S.shows(&b, .up, "the codecs."));
+    // what is pasted is for the line
+    try b.key(.paste_begin);
+    try std.testing.expect(b.view == null and b.under.on == null and b.ed.pasting);
+    try b.key(letter);
+    try b.key(.paste_end);
+    try eq("xy", b.ed.line());
+    // another chat: who looks at one of them sees the chat again, and only then it is freed
+    try std.testing.expect(try S.shows(&b, .down, "the chat") and try S.shows(&b, .enter, "the site."));
+    c.disp.crew.clear();
+    try std.testing.expect(c.disp.crew.gone.items.len == 2);
+    b.swept();
+    try std.testing.expect(b.view == null and b.dock.over == null and c.disp.crew.gone.items.len == 0);
     try eq("", try T.mark(&b, &.{}));
     try std.testing.expect(b.under.on == null and !b.dock.hidden);
+    c.disp.crew.dock = null;
 }

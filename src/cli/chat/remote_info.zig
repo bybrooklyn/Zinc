@@ -68,8 +68,9 @@ pub const Bar = struct {
     rb: [400]u8 = undefined,
     rn: usize = 0,
 
-    pub fn fill(b: *Bar, c: *Chat, cols: usize) void {
-        const n = c.disp.now(&b.nb, &b.tb, &b.qb, @min(cols, @import("screen.zig").cap) -| 4);
+    /// `of`: whose work shows, the chat's own or a subagent's (pane.zig).
+    pub fn fill(b: *Bar, c: *Chat, of: *@import("display.zig").Display, cols: usize) void {
+        const n = of.now(&b.nb, &b.tb, &b.qb, @min(cols, @import("screen.zig").cap) -| 4);
         b.nn = n.what.len;
         b.tn = n.thought.len;
         b.tokens = n.tokens;

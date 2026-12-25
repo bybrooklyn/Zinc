@@ -14,6 +14,8 @@ pub const Page = struct {
     scr: Screen,
     steps: @FieldType(Display, "steps"), // so that a click still opens them
     bytes: usize,
+    crew: @FieldType(@import("crew.zig").Crew, "all"), // its subagents
+    jobs: u32, // and its commands in the background: those behind this one
     last: Display.Kind,
     tall: bool,
     first: u24, // its pictures stay in the terminal's memory
@@ -26,7 +28,7 @@ pub const Page = struct {
         const scr = turn.f(turn.ctx, null) orelse return null;
         d.lock.lockUncancelable(d.io); // (a click reads the steps)
         defer d.lock.unlock(d.io);
-        const p: Page = .{ .d = d, .scr = scr, .steps = d.steps, .bytes = d.steps_bytes, .last = d.last, .tall = d.tall, .first = d.pics.first, .n = d.pics.n };
+        const p: Page = .{ .d = d, .scr = scr, .steps = d.steps, .bytes = d.steps_bytes, .crew = d.crew.take(), .jobs = d.crew.jobs, .last = d.last, .tall = d.tall, .first = d.pics.first, .n = d.pics.n };
         d.steps = .empty;
         d.steps_bytes = 0;
         d.last = .none;
@@ -52,6 +54,8 @@ pub const Page = struct {
         d.dropSteps(&d.steps);
         d.steps = p.steps;
         d.steps_bytes = p.bytes;
+        d.crew.give(p.crew);
+        d.crew.jobs = p.jobs;
         d.last = p.last;
         d.tall = p.tall;
         d.pics.first = p.first;
@@ -64,6 +68,7 @@ pub const Page = struct {
         pics.n = p.n;
         pics.free(p.d.out) catch {};
         p.d.dropSteps(&p.steps);
+        p.d.crew.forget(&p.crew);
         p.scr.deinit();
     }
 };

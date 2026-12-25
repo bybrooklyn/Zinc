@@ -1,20 +1,45 @@
 //! The commands in the background as the user sees them: in the list under the composer, and /jobs.
 const std = @import("std");
 const Jobs = @import("../../tools/jobs.zig").Jobs;
+const Job = @import("../../tools/jobs.zig").Job;
 const Chat = @import("repl.zig").Chat;
 const Item = @import("under.zig").Item;
 const took = @import("remote_info.zig").took;
 
-/// Those that run, for the list (under.zig).
-pub fn list(s: *Jobs, a: std.mem.Allocator, out: *std.ArrayList(Item)) !void {
+/// Those that run, for the list (under.zig), or those behind number `after` that have ended, the newest
+/// first.
+pub fn list(s: *Jobs, a: std.mem.Allocator, out: *std.ArrayList(Item), after: ?u32) !void {
+    const old = after != null;
     s.lock();
     defer s.busy.unlock();
-    for (s.list.items) |j| if (!j.done.load(.acquire)) try out.append(a, .{
-        .key = .{ .job = true, .id = j.id },
-        .name = try std.fmt.allocPrint(a, "job {d}", .{j.id}),
-        .what = try std.mem.concat(a, u8, &.{ "runs ", j.name }),
-        .ms = j.ms(),
-    });
+    const all = s.list.items;
+    for (0..all.len) |i| {
+        const j = if (old) all[all.len - 1 - i] else all[i];
+        if (j.done.load(.acquire) != old or j.id <= after orelse 0) continue;
+        const how = if (old) ended(j) else "";
+        try out.append(a, .{
+            .key = .{ .job = true, .id = j.id },
+            .name = try std.fmt.allocPrint(a, "job {d}", .{j.id}),
+            .what = if (old) how else try std.mem.concat(a, u8, &.{ "runs ", j.name }),
+            .ms = j.ms(),
+            .is = if (!old) .works else if (std.mem.eql(u8, how, "done")) .done else .failed,
+        });
+    }
+}
+
+/// How one that is over ended.
+pub fn ended(j: *const Job) []const u8 {
+    const r = j.got catch return "failed";
+    return if (r.end != .exited) "stopped" else if (r.code == 0) "done" else "failed";
+}
+
+/// What it has printed from byte `from` on, as much as fits.
+pub fn part(j: *Job, io: std.Io, buf: []u8, from: u64) ![]const u8 {
+    const d = try std.Io.Dir.cwd().openDir(io, j.log.dir, .{});
+    defer d.close(io);
+    const f = try @import("../../tools/beneath.zig").openRead(io, d, j.log.name);
+    defer f.close(io);
+    return buf[0..try f.readPositionalAll(io, buf, from)];
 }
 
 /// "/tasks": all of them; "/tasks 2": what it printed last; "/tasks stop 2".
@@ -23,14 +48,14 @@ pub fn command(c: *Chat, arg: []const u8) !void {
     var it = std.mem.tokenizeScalar(u8, arg, ' ');
     var word = it.next() orelse {
         s.lock(); // (this can be another thread than the one that adds to them: beside.zig)
-        const l = c.gpa.dupe(*@import("../../tools/jobs.zig").Job, s.list.items);
+        const l = c.gpa.dupe(*Job, s.list.items);
         s.busy.unlock();
         const all = try l;
         defer c.gpa.free(all);
         if (all.len == 0) return c.note("Nothing runs in the background. Ctrl+B sends the running command there.", .{});
         for (all) |j| {
             var tb: [16]u8 = undefined;
-            const how = if (!j.done.load(.acquire)) "runs" else if (j.got) |r| (if (r.end != .exited) "stopped" else if (r.code == 0) "done" else "failed") else |_| "failed";
+            const how = if (!j.done.load(.acquire)) "runs" else ended(j);
             try c.note("job {d}   {s: <8}{s: >8}   {s}", .{ j.id, how, took(&tb, j.ms()), j.name });
         }
         return c.note("/jobs 1 shows what job 1 printed, /jobs stop 1 ends it.", .{});
@@ -83,9 +108,14 @@ test "tasks: those that run are in the list, with their time so far" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     var all: std.ArrayList(Item) = .empty;
-    try list(&s, ar.allocator(), &all);
+    try list(&s, ar.allocator(), &all, null);
     try std.testing.expectEqual(@as(usize, 1), all.items.len);
     try std.testing.expectEqualStrings("job 7", all.items[0].name);
     try std.testing.expectEqualStrings("runs cargo build --release", all.items[0].what);
     try std.testing.expect(all.items[0].key.job and all.items[0].ms.? < 60_000);
+    out[1].got = error.Unfinished; // the one that has ended, for who asks
+    try list(&s, ar.allocator(), &all, 14); // (it was an earlier chat's)
+    try std.testing.expectEqual(@as(usize, 1), all.items.len);
+    try list(&s, ar.allocator(), &all, 0);
+    try std.testing.expect(all.items.len == 2 and all.items[1].key.id == 14 and all.items[1].is == .failed);
 }

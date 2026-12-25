@@ -11,8 +11,9 @@ pub const Key = struct { job: bool = false, id: u32 };
 pub const Item = struct {
     key: Key,
     name: []const u8,
-    what: []const u8 = "",
+    what: []const u8 = "", // (of a job that failed: how)
     ms: ?i64 = null, // how long it took, or a command's time so far
+    from: i64 = 0, // when it began (term.nowMs); 0: it waits
     is: enum { works, done, failed } = .works,
 };
 
@@ -70,7 +71,7 @@ pub const List = struct {
             const says = switch (x.is) {
                 .works => x.what,
                 .done => "done",
-                .failed => "no answer",
+                .failed => if (x.key.job) x.what else "no answer",
             };
             if (on) {
                 try w.print("{s}" ++ theme.pick ++ " ", .{if (color) theme.picked else ""});
