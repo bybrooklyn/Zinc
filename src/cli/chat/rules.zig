@@ -40,6 +40,7 @@ pub const Ctx = struct {
     at: *const places.Places,
     outside: bool,
     bases: std.ArrayList([]const u8) = .empty, // the folders a path may be seen from (`cd` can fail)
+    ways: std.ArrayList([]const u8) = .empty, // the same as bash calls them, with the links on the way there
     sets: std.ArrayList(words_zig.Set) = .empty,
     temp: bool = false, // `mktemp` runs in it
     depth: usize = 0,
@@ -696,19 +697,32 @@ fn unwrapped(c: *Ctx, w: []const Word, n: []const u8) !?Verdict {
 fn cd(c: *Ctx, w: []const Word) !Verdict {
     const to = if (w.len > 1) w[w.len - 1] else Word{ .text = c.at.home };
     if (to.unknown or to.glob or w.len > 2 or eql(u8, to.text, "-") or c.bases.items.len > 8) return c.stuck();
-    const was = try c.place(to.text);
+    var was = try c.place(to.text);
     const n = c.bases.items.len;
     for (0..n) |i| {
         const r = try c.at.real(c.a, c.bases.items[i], to.text) orelse return c.stuck();
-        for (c.bases.items) |b| {
-            if (eql(u8, b, r)) break;
-        } else try c.bases.append(c.a, r);
+        try once(c, &c.bases, r);
+    }
+    // bash goes up by the names: `cd link/..`, or a `cd ..` after it, is where the link lies
+    if (c.ways.items.len == 0) try c.ways.append(c.a, c.at.root);
+    const m = c.ways.items.len;
+    for (0..m) |i| {
+        const l = try std.fs.path.resolve(c.a, &.{ c.ways.items[i], to.text });
+        const r = try c.at.real(c.a, "/", l) orelse return c.stuck();
+        const p = try c.at.of(c.a, "/", r);
+        if (@backingInt(p) > @backingInt(was)) was = p;
+        try once(c, &c.ways, l);
+        try once(c, &c.bases, r);
     }
     return if (!c.outside) .run else switch (was) {
         .inside, .plain => .run,
         .hidden, .above, .unclear => c.stuck(),
         .login, .secret => .{ .ask = logins },
     };
+}
+
+fn once(c: *Ctx, l: *std.ArrayList([]const u8), p: []const u8) !void {
+    if (!in2(l.items, p)) try l.append(c.a, p);
 }
 
 /// What takes away work. /undo brings most of it back, but not what git ignores.

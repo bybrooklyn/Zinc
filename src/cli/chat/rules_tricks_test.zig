@@ -83,3 +83,16 @@ test "tricks: what a pattern reads of the user's own through a link is known to 
     try testing.expect((try rules.outside(a, &g.at, "cat ok/*")).home);
     try testing.expect(!(try rules.outside(a, &g.at, "cat src/*")).home);
 }
+
+test "tricks: a cd up again after a link leads to where the link lies" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const t = g.tmp.dir;
+    for ([_][]const u8{ "h/p/a", "h/p/b/c" }) |d| try t.createDirPath(io, d);
+    try t.writeFile(io, .{ .sub_path = "h/.zsh_history", .data = "x" });
+    for ([_][2][]const u8{ .{ "../../data/other", "h/p/a/l" }, .{ "../../.zsh_history", "h/p/a/k" } }) |l| try t.symLink(io, l[0], l[1], .{});
+    const bad = try all(&g, ask, &.{ "cd a/l && cd .. && cat ./k", "cd a/l/.. && cat k", "cd a/l; cd ../; head k", "cd a && cd l && cd .. && cat k" }) +
+        try all(&g, run, &.{ "cd a/l && cat a.txt", "cd a/l && cd .. && ls", "cd b/c && cd .. && ls", "cd src && cd .. && cat run.sh", "cd ../data/other && cat a.txt" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
