@@ -1106,8 +1106,7 @@ const Composer = struct {
         new.keys = b.theme.keys;
         new.sync = b.theme.sync;
         new.pictures = b.theme.pictures;
-        new.few = b.theme.few;
-        if (new.few) new.glow = 0;
+        new.limit(b.theme.few);
         { // (the chat's thread writes with it, under a lock that comes before the dock's)
             b.dock.unlock();
             defer b.dock.lock();
@@ -1497,12 +1496,13 @@ const Composer = struct {
         var v: Dock.View = .{
             .line = b.ed.line(),
             .cur = b.ed.cur,
-            .mode = if (b.c.coder) |k| k.modeShown() else "",
             .loose = if (b.c.coder) |k| k.modeOdd() else false,
             .right = sb.right(),
+            .who = sb.wn,
             .menu = if (b.ed.searching) &.{} else b.menu.rows(),
             .ghost = b.ghost(),
         };
+        if (b.c.coder) |k| v.says(k.modeShown());
         var wb: [Waiting.shown]Row = undefined;
         v.waiting = b.waiting.rows(&wb);
         v.tone = b.theme.user.seq();

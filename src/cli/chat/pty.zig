@@ -55,10 +55,10 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     try d.w.flush();
     try Master.has(Master.read(p.m, &buf), &.{"\x1b8Hello \x1b[1mworld\r\n\x1b7\x1b[18;5H"});
     T.draw(&d, "one\ntwo", &.{ .{ .name = "/a", .on = true }, .{ .name = "/b" } });
-    try Master.has(Master.read(p.m, &buf), &.{ "\x1b[2A\x1b7\x1b[1;12r", "two", "/a" });
+    try Master.has(Master.read(p.m, &buf), &.{ "\x1b[4A\x1b7\x1b[1;10r", "two", "/a" });
     T.draw(&d, "", &.{}); // fewer rows: the text stays where it is
     const less = Master.read(p.m, &buf);
-    try Master.has(less, &.{ "\x1b[13;1H\x1b[0m\x1b[K\x1b[14;1H\x1b[0m\x1b[K\x1b[1;14r", "\x1b[18;3H" });
+    try Master.has(less, &.{ "\x1b[11;1H\x1b[0m\x1b[K\x1b[12;1H\x1b[0m\x1b[K\x1b[13;1H\x1b[0m\x1b[K\x1b[14;1H\x1b[0m\x1b[K\x1b[1;14r", "\x1b[18;3H" });
     try std.testing.expect(std.mem.indexOf(u8, less, "\x1b7") == null);
     T.draw(&d, "x", &.{}); // a letter costs its place and itself
     try std.testing.expectEqualStrings("\x1b[18;3H\x1b[mx", Master.read(p.m, &buf));
@@ -85,8 +85,8 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     for (&menu, 0..) |*m, i| m.* = .{ .name = ([_][]const u8{ "/m0", "/m1", "/m2", "/m3", "/m4", "/m5", "/m6", "/m7", "/m8" })[i], .on = i == 5 };
     T.draw(&d, "/lin", &menu);
     const low = Master.read(p.m, &buf);
-    try Master.has(low, &.{ "/lin", "/m2", "/m5" });
-    try std.testing.expect(std.mem.indexOf(u8, low, "/m1") == null and std.mem.indexOf(u8, low, "/m6") == null);
+    try Master.has(low, &.{ "/lin", "/m3", "/m5" });
+    try std.testing.expect(std.mem.indexOf(u8, low, "/m2") == null and std.mem.indexOf(u8, low, "/m6") == null);
     d.rows = 20;
     T.draw(&d, "x", &.{});
     _ = Master.read(p.m, &buf);

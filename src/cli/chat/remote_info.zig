@@ -3,7 +3,6 @@ const std = @import("std");
 const Remote = @import("remote.zig").Remote;
 const Chat = @import("repl.zig").Chat;
 const running = @import("../running.zig");
-const files = @import("files.zig");
 const text = @import("text.zig");
 const count = @import("stats.zig").count;
 
@@ -34,20 +33,9 @@ test "chat info: which build it is" {
     try std.testing.expectEqualStrings("1.1.3", build(&b, "1.1.3", "unknown"));
 }
 
-/// Under the name: the folder, its branch, and whose rules it follows.
+/// Under the name and the folder: that there is no work on files here.
 pub fn banner(c: *Chat) !void {
-    const k = c.coder orelse return c.note("No project here, so no work on files. Start zinc in one.", .{});
-    var b: [600]u8 = undefined;
-    var g: [80]u8 = undefined;
-    const on = files.branch(c.io, k.project.root, &g);
-    const rules = c.instructions.labels;
-    try c.note("{s}{s}{s}{s}{s}", .{
-        short(&b, k.project.root),
-        if (on.len > 0) " on " else "",
-        on,
-        if (rules.len > 0) ", with " else "",
-        if (rules.len > 0) std.fs.path.basename(rules[rules.len - 1].path) else "",
-    });
+    if (c.coder == null) try c.note("No project here, so no work on files. Start zinc in one.", .{});
 }
 
 /// What stands around the line: what goes on over it, where you are under it.
@@ -63,6 +51,7 @@ pub const Bar = struct {
     qn: usize = 0,
     rb: [400]u8 = undefined,
     rn: usize = 0,
+    wn: usize = 0, // so much of it is who answers
 
     /// `of`: whose work shows, the chat's own or a subagent's (pane.zig).
     pub fn fill(b: *Bar, c: *Chat, of: *@import("display.zig").Display, cols: usize) void {
@@ -82,6 +71,7 @@ pub const Bar = struct {
         var nb: [160]u8 = undefined;
         const name = @import("wrap.zig").truncate(&nb, if (who) |x| x.label() else c.info.model, 40);
         if (name.len > 0) w.print("{s}" ++ text.sep, .{name}) catch {};
+        b.wn = name.len;
         if (d.rate > 0) w.print("{d:.0} tok/s" ++ text.sep, .{d.rate}) catch {};
         if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {} else if (d.ctx_used > 0) w.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {};
         if (who) |x| {
