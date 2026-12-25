@@ -21,7 +21,7 @@ pub fn reason(log: []const u8) []const u8 {
     var it = std.mem.tokenizeAny(u8, log, "\r\n");
     while (it.next()) |raw| {
         const l = std.mem.trim(u8, raw, " \t");
-        if (l.len > 0 and !std.mem.startsWith(u8, l, "zn-serve: starting")) last = l;
+        if (l.len > 0 and raw[0] != ' ' and !std.mem.startsWith(u8, l, "zn-serve: starting")) last = l;
     }
     for ([_][]const u8{ "zn serve: ", "zn: ", "error: " }) |x| if (std.mem.startsWith(u8, last, x)) {
         last = last[x.len..];
@@ -34,6 +34,7 @@ test "own_start: the reason is the server's last word, and none when it said not
     try t.expectEqualStrings("not started, so that your Mac does not have to swap: 3.7 GB of memory is free", reason("zn-serve: starting /x/zn [serve] [--port] [8080]\nzn: not started, so that your Mac does not have to swap: 3.7 GB of memory is free\n\n"));
     try t.expectEqualStrings("package '/m' is not verified", reason("zn-serve: starting /x/zn\nzn serve: package '/m' is not verified"));
     try t.expectEqualStrings("", reason("zn-serve: starting /x/zn [serve]\n"));
+    try t.expectEqualStrings("There is no model yet.", reason("zn-serve: starting /x/zn\nThere is no model yet.\n  zn setup    get it\n  zn doctor   check this computer\n")); // (what to do about it stands under it)
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();
     try t.expectEqualStrings("Qwen4 did not start, so that your Mac does not have to swap", try sentence(ar.allocator(), "Qwen4", "not started, so that your Mac does not have to swap"));
