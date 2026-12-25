@@ -10,6 +10,8 @@ pub const Options = struct {
     timeout_ms: u64 = 15_000,
     /// Give up on a host that sends no first byte within this (0: only timeout_ms applies).
     first_byte_ms: u64 = 0,
+    /// Asked while it waits, from any thread: true gives up (error.Canceled).
+    halt: ?@import("listing.zig").Halt = null,
     max_bytes: usize = 4 << 20,
     max_redirects: usize = 5,
     // web_search's keyless engines, in the order chain.zig asks them
@@ -69,10 +71,10 @@ pub fn getFlag(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options
     const t0 = nowMs();
     var waited: u64 = 0;
     while (!done.load(.acquire)) : (waited = nowMs() - t0) {
-        if (abandoned) |ab| if (ab.load(.acquire)) {
+        if ((if (abandoned) |ab| ab.load(.acquire) else false) or @import("listing.zig").Halt.now(o.halt)) {
             _ = fut.cancel(io) catch {};
             return error.Canceled;
-        };
+        }
         if (o.first_byte_ms > 0 and head_at.load(.acquire) < 0 and waited >= o.first_byte_ms) {
             _ = fut.cancel(io) catch {};
             return error.FirstByteTimeout;
