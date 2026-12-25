@@ -15,6 +15,7 @@ pub const Pen = struct {
     todo: std.ArrayList(Job) = .empty,
     at: usize = 0, // of `todo`: done until here
     over: bool = false,
+    out: bool = false, // its thread is at its end
     wrong: ?anyerror = null,
     th: ?std.Thread = null,
 
@@ -54,6 +55,7 @@ pub const Pen = struct {
     fn run(p: *Pen) void {
         p.mu.lockUncancelable(p.io);
         defer p.mu.unlock(p.io);
+        defer p.out = true;
         while (true) {
             while (p.at == p.todo.items.len and !p.over) p.cond.waitUncancelable(p.io, &p.mu);
             if (p.at == p.todo.items.len) return;
@@ -116,6 +118,21 @@ pub const Pen = struct {
         return p.wrong;
     }
 
+    /// Nothing comes any more. True: `end` has nothing to wait for, seen for so many ms at most (what is
+    /// on its way to the drive cannot be left: the program would stand there until it is done).
+    pub fn ends(p: *Pen, ms: usize) bool {
+        var t: usize = 0;
+        while (true) : (t += 5) {
+            p.mu.lockUncancelable(p.io);
+            p.over = true;
+            p.cond.broadcast(p.io);
+            const done = p.out or p.th == null;
+            p.mu.unlock(p.io);
+            if (done or t >= ms) return done;
+            std.Io.sleep(p.io, .fromMilliseconds(5), .awake) catch return false;
+        }
+    }
+
     /// All of it is written when this is over.
     pub fn end(p: *Pen) void {
         p.mu.lockUncancelable(p.io);
@@ -125,6 +142,7 @@ pub const Pen = struct {
         if (p.th) |t| t.join();
         p.th = null;
         p.over = false;
+        p.out = false;
         p.todo.deinit(p.gpa);
         p.todo = .empty;
     }
@@ -164,4 +182,18 @@ test "pen: nobody waits for a slow drive, all is written in order, and what went
     p.end();
     try std.testing.expectEqualStrings("one two three", Slow.log[0..Slow.n]);
     try std.testing.expect(Slow.synced <= 1); // (only the last one, once nothing comes after it)
+}
+
+test "pen: the end is waited for only as long as somebody wants to, and then said" {
+    Slow.go.store(false, .release);
+    Slow.n = 0;
+    var p: Pen = .{ .gpa = std.testing.allocator, .io = std.testing.io };
+    try std.testing.expect(p.ends(0)); // nothing was ever given
+    p.end();
+    p.give(Slow.write, "x", "a");
+    try std.testing.expect(!p.ends(20));
+    Slow.go.store(true, .release);
+    try std.testing.expect(p.ends(20_000));
+    p.end();
+    try std.testing.expectEqualStrings("a", Slow.log[0..Slow.n]);
 }

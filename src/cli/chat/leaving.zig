@@ -96,6 +96,7 @@ pub const Leave = struct {
     mid: bool = false,
     unanswered: Flag = .init(false), // a question was open when the terminal went
     on: bool = false, // a chat in a terminal: only those hold the lock
+    slow: bool = false, // it was said that the drive is waited for
     has: bool = false, // this chat is `id`'s, or will be once the thread that writes gets to it (Store.pen)
     file: ?std.Io.File = null, // the lock; only that thread's while it has work
     id: [80]u8 = undefined,
@@ -243,7 +244,8 @@ pub const Leave = struct {
         // and so has the running exchange (journal.zig): the next chat reads it once this one let go
         if (c.live) |x| x.leave(c);
         if (c.store) |st| if (st.pen) |p| {
-            if (!p.within(1000)) c.note("Saving the chat. The drive is busy.", .{}) catch {};
+            l.slow = !p.within(1000);
+            if (l.slow) c.note("Saving the chat. The drive is busy.", .{}) catch {};
             p.rest();
             if (p.failed()) saved.persist(c) catch {}; // once more, all of it; Chat.deinit says it if that fails, too
         };

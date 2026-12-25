@@ -284,9 +284,9 @@ pub const Chat = struct {
             w.pen = null;
         };
         if (c.store) |s| if (s.pen) |p| {
-            p.rest();
-            if (p.fault()) |e| std.debug.print("zinc: the last of this chat could not be saved: {s}\n", .{@errorName(e)});
+            if (!p.ends(1000) and !c.leave.slow) std.debug.print("zinc: saving the chat, the drive is busy\n", .{});
             p.end();
+            if (p.fault()) |e| std.debug.print("zinc: the last of this chat could not be saved: {s}\n", .{@errorName(e)});
         };
     }
 
