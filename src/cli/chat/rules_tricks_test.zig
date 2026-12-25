@@ -96,3 +96,16 @@ test "tricks: a cd up again after a link leads to where the link lies" {
         try all(&g, run, &.{ "cd a/l && cat a.txt", "cd a/l && cd .. && ls", "cd b/c && cd .. && ls", "cd src && cd .. && cat run.sh", "cd ../data/other && cat a.txt" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "tricks: a folder with the name ~ is not the home" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const read = [_][]const u8{ "cat '~/k'", "cat \"~/k\"", "cat \"~\"/k", "head -c 9 '~/'k" };
+    for ([_][]const u8{ "h/.zsh_history", "h/k" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "x" });
+    var bad = try all(&g, run, &read);
+    try g.tmp.dir.createDirPath(io, "h/p/~");
+    try g.tmp.dir.symLink(io, "../../.zsh_history", "h/p/~/k", .{});
+    bad += try all(&g, ask, &read) + try all(&g, run, &.{"cat ~/k"});
+    try testing.expectEqual(@as(usize, 0), bad);
+}
