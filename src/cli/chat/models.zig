@@ -198,7 +198,10 @@ const Sheet = struct {
         };
         try s.add(.{ .kind = .gap }, .none);
         try s.add(.{ .kind = .group, .name = "Connect another", .note = try others(a, w, 2), .long = try others(a, w, 3), .words = "providers key sign in" }, .connect);
-        if (now == null and !w.zinc and !w.installed and connected == 0) s.at = s.rows.items.len - 1; // nothing else helps here
+        // nobody answers, and Zinc's own model is a download away: the mark stands at the first that can
+        if (now == null and !w.zinc and !w.installed) s.at = for (s.acts.items, 0..) |x, i| {
+            if (x == .model) break i;
+        } else s.rows.items.len - 1;
         if ((w.zinc or w.installed) and connected > 0) {
             try s.add(.{ .kind = .gap }, .none);
             try s.add(.{ .kind = .group, .name = "When Qwen gets stuck", .note = if (w.s.d.advice == .no) "it works alone" else if (w.helps()) |x| try std.fmt.allocPrint(a, "ask {s}, {s}", .{ x.model.label(), if (w.s.d.advice == .yes) "by itself" else "after asking you" }) else "nobody helps yet", .words = "helper advice" }, .stuck);
@@ -474,7 +477,6 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     try c.changed();
     c.beyond = 0; // (another model's own rules)
     c.disp.rate = 0; // nor its speed
-    c.weigh();
     const e = w.s.d.provider(x.provider).?.entry();
     var b: [320]u8 = undefined;
     const little = if (w.now.load(.acquire)) |n| short: {
@@ -486,6 +488,7 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
         w.fit(c.eng.remote, n);
         break :short n.little(&b);
     } else "";
+    c.weigh();
     try c.note("{s} from {s} answers now.{s}{s}{s}{s}", .{
         w.label(),
         e.name,

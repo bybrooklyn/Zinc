@@ -385,10 +385,13 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     };
     // little RAM: with nobody else to answer the model runs in here, within its budget
     if (!o.local and !server_up and engine.ram_budget.picked) {
-        if (o.dir == null and !one_shot and !o.via_dash_p) if (try getModel(io, arena, home, stdout)) |code| {
-            if (code != connect_instead) return code;
-            ctx.o.first = "/providers";
-            return remote(ctx, target, false);
+        if (o.dir == null and !one_shot and !o.via_dash_p) switch (try @import("first_start.zig").run(io, arena, home, ctx.who, stdout)) {
+            .ready => {},
+            .code => |code| return code,
+            .models => {
+                ctx.o.first = "/providers";
+                return remote(ctx, target, false);
+            },
         };
         const n = engine.ram_budget.request.?;
         if (engine.ram_budget.split(engine.placement.qwen4, n, 1 << 20, .{})) |_| {} else |_| {
@@ -415,10 +418,13 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
             if (!o.local) {
                 if (server_up) return remote(ctx, target, true);
                 // no server: start one (progress below), unless -p (handled above)
-                if (o.dir == null and !one_shot) if (try getModel(io, arena, home, stdout)) |code| {
-                    if (code != connect_instead) return code;
-                    ctx.o.first = "/providers";
-                    return remote(ctx, target, false);
+                if (o.dir == null and !one_shot) switch (try @import("first_start.zig").run(io, arena, home, ctx.who, stdout)) {
+                    .ready => {},
+                    .code => |code| return code,
+                    .models => {
+                        ctx.o.first = "/providers";
+                        return remote(ctx, target, false);
+                    },
                 };
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
@@ -834,26 +840,6 @@ pub const Ctx = struct {
         return 0;
     }
 };
-
-const connect_instead = 0xff; // getModel: no download, a provider
-
-/// The first start: no model yet, so setup is offered here. Null: there is one (now).
-fn getModel(io: std.Io, a: std.mem.Allocator, home: []const u8, out: *std.Io.Writer) !?u8 {
-    if (friendly.modelPresent(io, try load.defaultModelDir(io, a, home))) return null;
-    const ask = @import("setup.zig").Ask.open();
-    if (!ask.tty) return null; // told below, with the commands
-    if (!try ask.yes(out, "Zinc has no model yet. Set it up now (a 42 GB download)?", true)) {
-        if (try ask.yes(out, "Use a model from elsewhere instead (OpenRouter, ChatGPT, Ollama, another server)?", false)) return connect_instead;
-        try out.writeAll("`zn setup` does it whenever you like.\n");
-        try out.flush();
-        return 0;
-    }
-    wizard.runWizard(io, a, false, false, out) catch |e| {
-        if (e == error.BadConfig) return @backingInt(config.ExitCode.usage); // already explained
-        return e;
-    };
-    return if (friendly.modelPresent(io, try load.defaultModelDir(io, a, home))) null else @backingInt(config.ExitCode.refused_resource);
-}
 
 fn whyNot(e: anyerror) []const u8 {
     return switch (e) {
@@ -1392,6 +1378,7 @@ test {
     _ = @import("chat/spend.zig");
     _ = @import("chat/lists.zig");
     _ = @import("chat/cached.zig");
+    _ = @import("first_start.zig");
     _ = @import("chat/web_here.zig");
     _ = @import("chat/providers.zig");
 }

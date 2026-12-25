@@ -76,6 +76,10 @@ test "ollama: how long a context is and how large a model is on this computer co
     try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1"), .passes = true });
     try t.expect(try s.g.c.line("/model"));
     try has(s.asked.items, "    gemma4:31b                     Ollama                             128K  19.9 GB\n");
+    s.w.zinc = false; // nobody answers: the mark is at the first model that can
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items, "›   gemma4:31b                     Ollama ");
+    s.w.zinc = true;
     try has(s.asked.items, "    glm-5.2:cloud                                                     128K\n");
     // the chat counts with what the model really has here, which is less, and in the cloud with all of it
     try t.expect(try s.g.c.line("/model gemma4:31b"));
