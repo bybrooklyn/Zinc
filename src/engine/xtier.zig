@@ -160,7 +160,7 @@ pub const Tiers = struct {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
             const first = t.passing(li * ne + e);
             if (t.paged != null) look.count(@atomicLoad(bool, &t.hot[li * ne + e], .monotonic), first);
-            if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
+            if (t.ahead) |a| a.ask(li * ne + e, first) else if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
         };
         if (t.ahead) |a| a.wake();
     }
@@ -171,7 +171,7 @@ pub const Tiers = struct {
         const a = t.ahead orelse return;
         const li = t.layerOf(l) orelse return;
         const ne = t.layers[0].gu.len;
-        for (li * ne..(li + 1) * ne) |i| if (t.passing(i)) a.ask(i);
+        for (li * ne..(li + 1) * ne) |i| a.ask(i, t.passing(i));
         a.wake();
     }
 
@@ -185,9 +185,12 @@ pub const Tiers = struct {
         if (e >= ne) return;
         _ = t.pfcounts[li * ne + e].fetchAdd(@intCast(n), .monotonic);
         // the cold read still starts at route time (coldread_bench measures it here)
-        if (!t.passing(li * ne + e) or !t.willneed or !t.wnAllowed(li, e)) return;
-        t.willNeed(li, e);
-        if (t.ahead) |a| a.wake();
+        const first = t.passing(li * ne + e);
+        if (t.ahead) |a| {
+            if (!first) return; // (asked for when the layer was routed: soon, inOrder)
+            a.ask(li * ne + e, true);
+            a.wake();
+        } else if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
     }
 
     /// Expert i is used now; whether its pages have to come from the file first. (xpaged: those of
@@ -268,7 +271,6 @@ pub const Tiers = struct {
     /// Start reading a cold expert's pages (async readahead): a layer's misses then load
     /// together (bench-lowram experts: 8 in flight 2.6 GB/s vs 0.3 one fault at a time).
     fn willNeed(t: *Tiers, li: usize, e: u32) void {
-        if (t.ahead) |a| return a.ask(li * t.layers[0].gu.len + e);
         var rs: [4][]const u8 = undefined;
         _ = prefetch.ranges(t.layers[li], &.{e}, &rs);
         for (rs) |r| (t.advise_hook orelse &filemap.advise)(r);
@@ -663,7 +665,7 @@ pub fn inOrder(l: bpx.Layer, start: []const u32, out: []u16) ?[]const u16 {
         if (start[e] == start[e + 1] or @atomicLoad(bool, &t.hot[i], .monotonic) != hot) continue;
         out[n] = @intCast(e);
         n += 1;
-        if (t.passing(i)) a.ask(i);
+        a.ask(i, t.passing(i));
     };
     a.wake();
     return out[0..n];

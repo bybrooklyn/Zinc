@@ -133,6 +133,12 @@ test "paged tier: what is about to be used is read by other threads, once, and i
     for (0..2) |_| t.soon(t.layers[1]);
     t.note(t.layers[0], &.{1});
     try done(t.ahead.?, (t.layers[0].gu.len + 1) * size);
+    // the tier's own at a start: those that nothing has read yet
+    _ = xpaged.apply(t, p, 7, true);
+    t.ahead.?.fillFrom(try testing.allocator.dupe(u32, &.{ 7, @intCast(t.layers[0].gu.len + 5), 6 }));
+    try done(t.ahead.?, (t.layers[0].gu.len + 2) * size);
+    t.note(t.layers[0], &.{7});
+    try testing.expectEqual((t.layers[0].gu.len + 2) * size, t.ahead.?.read.load(.monotonic));
 }
 
 test "paged tier: a prompt's experts are taken in memory first, and the result is the same" {
@@ -248,6 +254,7 @@ test "paged tier: tokens as without it, and what it gave back is out of memory" 
     try greedy(&f.model, &want, null);
     xtier.current = t;
     defer xtier.current = null;
+    t.ahead = @import("xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
     p.cap = 2 * t.expert_bytes[0];
     t.setBudget(t.total / 3);
     var got: [12]u32 = undefined;
