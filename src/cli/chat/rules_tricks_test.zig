@@ -58,3 +58,28 @@ test "tricks: a list of files to read, or of options, in a file asks: the comman
         try all(&g, run, &.{ "sort run.sh", "strings run.sh", "wc --files0-from=run.sh" });
     try testing.expectEqual(@as(usize, 0), bad);
 }
+
+test "tricks: a link behind a pattern, or below a folder that a command goes through, is looked at" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const t = g.tmp.dir;
+    for ([_][]const u8{ "h/p/l", "h/p/ok", "h/p/far/in", "h/.config/x" }) |d| try t.createDirPath(io, d);
+    for ([_][]const u8{ "h/.zsh_history", "h/.config/x/y", "h/data/other/secrets.json", "h/p/ok/secrets.json", "h/p/ok/a" }) |f| try t.writeFile(io, .{ .sub_path = f, .data = "x" });
+    for ([_][2][]const u8{ .{ "../../.zsh_history", "h/p/l/k" }, .{ "a", "h/p/ok/b" }, .{ "../../../.config/x", "h/p/far/in/x" }, .{ "../../data/other", "h/p/ok/other" } }) |l| try t.symLink(io, l[0], l[1], .{});
+    var bad = try all(&g, ask, &.{ "cat l/*", "cat ./l*/k", "head -5 l*/?", "cat l/[k]", "sort l/k*", "cat @HOME/p/l/*", "cd l && cat ./k*", "rg -L x l", "rg --follow x", "rg -nL x l", "grep -R x l", "diff -rN l ok", "rg --iglob '**/.env' x .", "cat l/[^x]", "cat l/[[:alpha:]]" });
+    bad += try all(&g, judge, &.{ "cat far/in/*/y", "cat far/*/x/*", "rg -L x far", "cat ../data/other/*", "cat ok/other/*", "diff -r ok src", "rg -L x ok", "grep -d recurse x ../data/other", "grep --directories=recurse x .", "rg -g '.en*' x ../data/other", "rg --glob=.e* x ../data/other", "rg -g'{.env,a}' x .", "rg -g '*' x ../data/other", "rg -g '[.]env' x .", "rg --type-add 'e:.en*' -te x ." });
+    bad += try all(&g, run, &.{ "cat ok/*", "ls l/*", "cat ok/b", "wc -l src/*", "cat ../data/other/*.txt", "rg -g '*.zig' x src", "rg -g '!*.md' x", "rg -g '*.{ts,tsx}' x src", "rg -g 'src/**/*.zig' x", "rg -tzig x", "diff run.sh src/a.zig", "git log -- src/*" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
+test "tricks: what a pattern reads of the user's own through a link is known to be theirs" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    try g.tmp.dir.createDirPath(io, "h/p/ok");
+    try g.tmp.dir.symLink(io, "../../data/other/a.txt", "h/p/ok/b", .{});
+    const a = g.ar.allocator();
+    try testing.expect((try rules.outside(a, &g.at, "cat ok/*")).home);
+    try testing.expect(!(try rules.outside(a, &g.at, "cat src/*")).home);
+}
