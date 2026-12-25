@@ -61,7 +61,7 @@ zinc                         # or: zinc "fix the failing test"
 - `zinc -c` goes on with the last chat in the folder. `zinc -p "fix the failing test"` does one task and prints the answer.
 - Claude Code and Codex can give Zinc work. `zinc mcp-server --help` says how.
 
-A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with the DSpine2 drafter: 92 in short chats, 65 at 85,000 tokens.
+A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with Tencent's [DSpine2 drafter](docs/16-cli-and-config.md#zn-serve): 92 in short chats, 65 at 85,000 tokens.
 
 [How it works](docs/29-tools-and-ui.md), [commands and keys](docs/29-tools-and-ui.md#commands-and-keys)
 
