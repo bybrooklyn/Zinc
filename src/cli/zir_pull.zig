@@ -59,7 +59,7 @@ test "published variants: default first, lite smaller and lighter" {
 
 const usage =
     \\usage: zn pull [REPO|URL] [--revision REV] [--from DIR] [--out DIR] [--variant NAME]
-    \\               [--no-vision] [--no-mtp] [--jobs N] [--allow-unsigned]
+    \\               [--no-vision] [--no-mtp] [--jobs N] [--allow-unsigned] [--allow-older]
     \\  a ZIR package from Hugging Face (owner/name), a URL or a mirror directory; resumable,
     \\  every shard checked against the signed manifest. Default --out ~/.zinc/models/zir.
     \\  With several variants: --variant NAME (default|lite), else the best the RAM and disk allow
@@ -86,7 +86,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (std.mem.eql(u8, a, "--no-vision")) o.no_vision = true else if (std.mem.eql(u8, a, "--no-mtp")) o.no_mtp = true else if (std.mem.eql(u8, a, "--allow-unsigned")) o.allow_unsigned = true else if (!std.mem.startsWith(u8, a, "--")) repo = a else {
+        if (std.mem.eql(u8, a, "--no-vision")) o.no_vision = true else if (std.mem.eql(u8, a, "--no-mtp")) o.no_mtp = true else if (std.mem.eql(u8, a, "--allow-unsigned")) o.allow_unsigned = true else if (std.mem.eql(u8, a, "--allow-older")) o.allow_older = true else if (!std.mem.startsWith(u8, a, "--")) repo = a else {
             if (i + 1 >= args.len) return badFlag(out, a);
             i += 1;
             const v = args[i];

@@ -29,6 +29,8 @@ pub const Options = struct {
     /// Network retries of a shard (each resumes); 0 in tests that stop mid-shard.
     retries: usize = 3,
     allow_unsigned: bool = false,
+    /// Go back to a lower release number than the installed package has.
+    allow_older: bool = false,
     keys: []const [32]u8 = &sign.trusted,
     ram_gib: ?f64 = null, // total RAM, for the variant
     free: ?u64 = null, // free bytes at dest; null: ask the file system
@@ -299,10 +301,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
     // signature over the raw bytes, before the manifest is parsed
     const raw = try get(a, io, cp, o.source, try std.fmt.allocPrint(a, "{s}manifest.json", .{prefix}), mf.max_manifest) orelse return bad("no manifest.json in the source");
     const sig = try get(a, io, cp, o.source, try std.fmt.allocPrint(a, "{s}" ++ sign.sig_name, .{prefix}), 4096);
-    _ = try sign.require(raw, sig, o.keys, o.allow_unsigned);
+    const signer = try sign.require(raw, sig, o.keys, o.allow_unsigned);
     const parsed = try mf.parse(gpa, raw);
     defer parsed.deinit();
     const m = &parsed.value;
+    if (signer != null and !o.allow_older) try notOlder(m.release orelse 0, installedRelease(io, gpa, o.dest));
 
     var set: stamp.Set = 0;
     for (m.components, 0..) |c, ci| {
@@ -403,6 +406,20 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
     };
     r.rehashed = rep.rehashed;
     return r;
+}
+
+/// An old package has a good signature too: whoever controls the server could put it back.
+fn notOlder(new: u32, installed: u32) !void {
+    if (new >= installed) return;
+    diag.set("this package is older (release {d}) than the installed one (release {d}); to go back on purpose: --allow-older", .{ new, installed });
+    return error.OlderPackage;
+}
+
+/// 0: nothing installed, or a package from before release numbers.
+fn installedRelease(io: std.Io, gpa: std.mem.Allocator, dest: []const u8) u32 {
+    var p = zv.open(io, gpa, dest) catch return 0;
+    defer p.deinit();
+    return p.manifest().release orelse 0;
 }
 
 fn atomicWrite(io: std.Io, a: std.mem.Allocator, dir: []const u8, name: []const u8, data: []const u8) !void {

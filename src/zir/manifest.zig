@@ -102,6 +102,9 @@ pub const Provenance = struct {
 pub const Manifest = struct {
     format: []const u8,
     schema: u32,
+    /// Counts up with every package published (`zn zir sign --release`): `zn pull` puts no
+    /// lower one over the installed one. Readers from before it skip the field.
+    release: ?u32 = null,
     arch: []const u8,
     provenance: Provenance,
     requires: []const []const u8,

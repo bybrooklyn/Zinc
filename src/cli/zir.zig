@@ -10,7 +10,7 @@ const usage =
     \\                     [--no-vision] [--ple-codec q8g32|q8g128|q4g32|bf16] [--ple-hot N|0]
     \\                     [--hot-text FILE] [--ple-q8] [--shard-mib N] [--repo ID] [--revision SHA]
     \\       zn zir verify [--allow-missing-optional] [--allow-unsigned] DIR
-    \\       zn zir sign --key FILE DIR
+    \\       zn zir sign --key FILE [--release N] DIR
     \\       zn zir keygen FILE
     \\       zn zir publish --repo ID [--variant NAME] [--private] [--yes] DIR
     \\  build: PLE q8g32 with 1% hot rows BF16 by default; --mtp FILE takes FILE.vocab, else
@@ -18,6 +18,8 @@ const usage =
     \\  verify re-hashes every shard, checks the signature (manifest.json.sig) against the keys
     \\  built into zn and writes the stamp loading checks. --allow-unsigned: a local build.
     \\  keygen writes a private key (0600; keep it out of any repository); sign signs DIR.
+    \\  --release N: the package's number, one more than the last published; `zn pull` puts no
+    \\  lower one over a higher one. It goes into the manifest, so verify DIR again after it.
     \\  publish prints the Hugging Face upload steps; --yes runs them with `hf`.
     \\
 ;
@@ -118,8 +120,12 @@ pub fn readIn(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, name: []const
 }
 
 fn signCmd(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
-    if (args.len != 3 or !std.mem.eql(u8, args[0], "--key")) return bad(out);
-    const dir = args[2];
+    if ((args.len != 3 and args.len != 5) or !std.mem.eql(u8, args[0], "--key")) return bad(out);
+    const dir = args[args.len - 1];
+    const release: ?u32 = if (args.len == 5) blk: {
+        if (!std.mem.eql(u8, args[2], "--release")) return badFlag(out, args[2]);
+        break :blk std.fmt.parseInt(u32, args[3], 10) catch return bad(out);
+    } else null;
     const kt = std.Io.Dir.cwd().readFileAlloc(io, args[1], gpa, .limited(4096)) catch |e| return fail(out, "sign", e);
     defer {
         std.crypto.secureZero(u8, kt);
@@ -128,10 +134,17 @@ fn signCmd(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     const kp = zir.sign.readKey(kt) catch |e| return fail(out, "sign", e);
     var pkg = zir.verify.open(io, gpa, dir) catch |e| return fail(out, "sign", e); // a valid manifest
     defer pkg.deinit();
-    const s = try zir.sign.sign(gpa, kp, pkg.raw);
+    var numbered: ?[]u8 = null;
+    defer if (numbered) |x| gpa.free(x);
+    if (release) |n| numbered = withRelease(gpa, &pkg, n) catch |e| return fail(out, "sign", e);
+    const s = try zir.sign.sign(gpa, kp, numbered orelse pkg.raw);
     defer gpa.free(s);
     var d = try std.Io.Dir.cwd().openDir(io, dir, .{});
     defer d.close(io);
+    if (numbered) |x| {
+        zir.stamp.remove(io, dir) catch |e| return fail(out, "sign", e); // it was for the manifest without the number
+        try d.writeFile(io, .{ .sub_path = "manifest.json", .data = x });
+    }
     try d.writeFile(io, .{ .sub_path = zir.sign.sig_name, .data = s });
     const pk = kp.public_key.toBytes();
     try out.print("signed {s}/manifest.json with key {x}\n", .{ dir, pk });
@@ -139,8 +152,27 @@ fn signCmd(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         if (std.mem.eql(u8, &k, &pk)) break true;
     } else false;
     if (!known) try out.writeAll("note: this zn does not trust that key yet (add it to src/zir/sign.zig `trusted`)\n");
+    if (release) |n| try out.print("release {d}. Next: zn zir verify {s}\n", .{ n, dir }) else if (pkg.manifest().release == null)
+        try out.writeAll("note: no release number: once published, `zn pull` cannot tell it from an older package (--release N)\n");
     try out.flush();
     return 0;
+}
+
+/// The manifest's text with this release number. One this zn would not write the same way
+/// (a newer zn's) is refused: fields it does not know would be lost.
+fn withRelease(gpa: std.mem.Allocator, pkg: *const zir.verify.Package, n: u32) ![]u8 {
+    var w: std.Io.Writer.Allocating = .init(gpa);
+    defer w.deinit();
+    var m = pkg.manifest().*;
+    try zir.manifest.write(&m, &w.writer);
+    if (!std.mem.eql(u8, w.written(), pkg.raw)) {
+        diag.set("this manifest was written by another zn: number it with that one", .{});
+        return error.OtherWriter;
+    }
+    w.clearRetainingCapacity();
+    m.release = n;
+    try zir.manifest.write(&m, &w.writer);
+    return w.toOwnedSlice();
 }
 
 fn keygen(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
