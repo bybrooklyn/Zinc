@@ -110,7 +110,7 @@ pub fn beneath(root: []const u8, path: []const u8) bool {
 /// directory from the git root down to `cwd`. Missing files are skipped.
 pub fn load(a: std.mem.Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Instructions {
     var st: State = .{ .a = a, .io = io };
-    const dirs = try chain(a, io, cwd);
+    const dirs = try chain(a, io, if (std.fs.path.isAbsolute(cwd)) cwd else realDir(a, io, cwd) orelse cwd); // (its parents have to have names)
     // each file's own root: project files (and their imports) under the project
     // root alone; home is never an allowed root for them. The two home files
     // are allowed by exact path; only their own imports may use home.
@@ -480,6 +480,21 @@ test "audit1-fix: a project import into home is refused (home is the parent of t
     try std.testing.expect(std.mem.indexOf(u8, got2.text, "PRIVATEKEY") == null);
     try std.testing.expect(std.mem.indexOf(u8, got2.text, "HOMEKEY") == null);
     try std.testing.expect(std.mem.indexOf(u8, got2.text, "home claude") == null);
+}
+
+test "a folder by a path from here has the rules of the folders over it, as far as its repository goes" {
+    const io = std.testing.io;
+    std.Io.Dir.cwd().access(io, ".git", .{}) catch return error.SkipZigTest; // (this one: the tests run at its top)
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "packages/app", "home" }) |d| try tmp.dir.createDirPath(io, d);
+    try tmp.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "Tabs, no spaces." });
+    const top = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const got = try load(a, io, try join(a, top, "home"), try join(a, top, "packages/app"));
+    try std.testing.expect(std.mem.indexOf(u8, got.text, "Tabs, no spaces.") != null);
 }
 
 test "nothing found: no instructions" {
