@@ -9,6 +9,7 @@ const mem = @import("../mem/mem.zig");
 const Mat = @import("mat.zig").Mat;
 const diag = @import("diag.zig");
 const tcache = @import("trunk_cache.zig");
+const trunk_wrap = @import("trunk_wrap.zig");
 const spec = @import("mv_spec.zig");
 const ktune = @import("ktune.zig");
 const pin = @import("../gpu/ptx_pin.zig");
@@ -302,11 +303,11 @@ pub const Gpu = struct {
 
     /// A resident matrix. Int8 ones have narrower rows on the device than on the host, so a
     /// row view maps by row index.
-    const Region = struct { host: usize, len: usize, dev: hal.DevPtr, q8: bool = false, gl: u8 = 6, fact: bool = false, host_row: usize = 0, dev_row: usize = 0, owned: bool = true, group_rows: u32 = 0, q6: bool = false, q4: bool = false };
+    const Region = struct { host: usize, len: usize, dev: hal.DevPtr, q8: bool = false, gl: u8 = 6, fact: bool = false, host_row: usize = 0, dev_row: usize = 0, owned: bool = true, group_rows: u32 = 0, q6: bool = false, q4: bool = false, wrapped: bool = false };
     /// fact: int8 weights read with float activations (never the dp4a kernels).
     /// q6/q4: q6g/q4g rows, only the q6/q4 kernels and unpack read them; q8 and gl 6 are
     /// set too, so nothing treats them as float rows.
-    pub const Hit = struct { dev: hal.DevPtr, q8: bool, gl: u8 = 6, fact: bool = false, group_rows: u32 = 0, q6: bool = false, q4: bool = false };
+    pub const Hit = struct { dev: hal.DevPtr, q8: bool, gl: u8 = 6, fact: bool = false, group_rows: u32 = 0, q6: bool = false, q4: bool = false, wrapped: bool = false };
     const Seg = struct { exec: ?*anyopaque = null, sig: u64 = 0 };
     pub const XSlot = struct { src: hal.DevPtr, cols: usize, xq: hal.DevPtr, xs: hal.DevPtr };
     /// Most kernel params a graph segment records (k_xloop_route has 22 with the route bias).
@@ -1124,7 +1125,7 @@ pub const Gpu = struct {
         self.segs.deinit(self.gpa);
         self.pend.deinit(self.gpa);
         self.params.deinit(self.gpa);
-        for (self.regions.items) |r| if (r.owned) B.free(r.dev);
+        for (self.regions.items) |r| freeRegion(r);
         self.regions.deinit(self.gpa);
         self.freeScratch();
         B.free(self.q6w); // (0 is a no-op)
@@ -1182,7 +1183,7 @@ pub const Gpu = struct {
             const r = self.regions.items[i];
             if (r.host >= lo and r.host < lo + @max(m.data.len, 1)) {
                 if (self.lent_copy) |k| if (k.dev == r.dev) self.dropLentCopy();
-                if (r.owned) B.free(r.dev);
+                freeRegion(r);
                 _ = self.regions.orderedRemove(i);
             } else i += 1;
         }
@@ -1248,6 +1249,20 @@ pub const Gpu = struct {
         self.lent_copy = null;
     }
 
+    fn freeRegion(r: Region) void {
+        if (r.wrapped) B.hostUnregister(@as([*]const u8, @ptrFromInt(r.host))[0..r.len]) else if (r.owned) B.free(r.dev);
+    }
+
+    /// m read in place (trunk_wrap.zig). False: it has to be copied.
+    fn wrapQ8(self: *Gpu, m: Mat) !bool {
+        if (!trunk_wrap.fits(m)) return false;
+        try self.regions.ensureUnusedCapacity(self.gpa, 1);
+        if (!B.hostRegister(m.data)) return false;
+        const at = @intFromPtr(m.data.ptr);
+        self.insertRegion(.{ .host = at, .len = m.data.len, .dev = at, .q8 = true, .host_row = m.rowBytes(), .dev_row = m.rowBytes(), .owned = false, .group_rows = @intCast(m.rows), .wrapped = true });
+        return true;
+    }
+
     /// Room for it was reserved: its buffer is on the card already, and must have a record.
     fn insertRegion(self: *Gpu, r: Region) void {
         var i = self.regions.items.len;
@@ -1291,6 +1306,7 @@ pub const Gpu = struct {
     pub fn uploadQ8ManyG(self: *Gpu, ms: []const Mat, gl_want: u8, fact: bool) !void {
         const cols = ms[0].cols;
         for (ms) |m| if (m.cols != cols or !q8Ok(m) or self.find(m) != null) return error.CannotGroup;
+        if (ms.len == 1 and try self.wrapQ8(ms[0])) return;
         var pre = false; // q8r64 rows are copied as is: per 64
         for (ms) |m| pre = pre or m.enc == .q8r64;
         const gl: u8 = if (pre) 6 else gl_want;
@@ -1471,6 +1487,7 @@ pub const Gpu = struct {
         var rows: usize = 0;
         for (ms) |m| {
             const h = self.findHit(m) orelse break;
+            if (n > 0 and (first.wrapped or h.wrapped)) break; // (neighbours in the file, each in its own buffer)
             if (h.dev != next or h.q8 != first.q8 or h.q6 != first.q6 or h.q4 != first.q4 or h.gl != first.gl or h.fact != first.fact or m.enc != ms[0].enc or m.cols != ms[0].cols) break;
             next += m.rows * (if (h.q4) q4gRowBytes(m.cols, 64) else if (h.q6) q6gRowBytes(m.cols, 64) else if (h.q8) q8gRowBytes(m.cols, h.gl) else m.rowBytes());
             n += 1;
@@ -1537,7 +1554,7 @@ pub const Gpu = struct {
         if (!r.q8) return .{ .dev = r.dev + (p - r.host), .q8 = false, .group_rows = r.group_rows };
         // a row view: whole rows of the matrix, mapped by row index
         if ((p - r.host) % r.host_row != 0 or m.data.len % r.host_row != 0) return null;
-        return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4 };
+        return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4, .wrapped = r.wrapped };
     }
     /// y = m x on the GPU when `m` is resident. False: the caller computes it.
     pub fn matvec(self: *Gpu, m: Mat, x: []const f32, y: []f32) bool {
