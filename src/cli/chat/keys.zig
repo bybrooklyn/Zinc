@@ -53,7 +53,7 @@ pub const Key = union(enum) {
     }
 };
 
-pub const Mouse = struct { what: enum { up, down, press, drag, release }, x: u16, y: u16 }; // up, down: the wheel; from 0
+pub const Mouse = struct { what: enum { up, down, press, drag, release, move }, x: u16, y: u16 }; // up, down: the wheel; from 0
 
 /// "<0;12;5" and M or m: the left button and the wheel.
 fn mouse(p: []const u8, low: bool) ?Key {
@@ -70,6 +70,7 @@ fn mouse(p: []const u8, low: bool) ?Key {
                 65 => .down,
                 0 => if (low) .release else .press,
                 32 => .drag,
+                35 => .move, // (with nothing held; only where it was asked for: hand.zig)
                 else => return null,
             },
         },
@@ -368,9 +369,9 @@ fn keysOf(s: []const u8, out: []Key) []Key {
 test "the mouse and the page keys" {
     var buf: [16]Key = undefined;
     const ks = keysOf("\x1b[<64;5;7M\x1b[<65;5;7M\x1b[<0;1;1M\x1b[<36;200;60M\x1b[<0;3;2m\x1b[<35;1;1M\x1b[<0;0;1M\x1b[5~\x1b[6~a", &buf);
-    try std.testing.expectEqual(@as(usize, 8), ks.len);
-    for ([_]Mouse{ .{ .what = .up, .x = 4, .y = 6 }, .{ .what = .down, .x = 4, .y = 6 }, .{ .what = .press, .x = 0, .y = 0 }, .{ .what = .drag, .x = 199, .y = 59 }, .{ .what = .release, .x = 2, .y = 1 } }, ks[0..5]) |w, k| try std.testing.expectEqual(w, k.mouse);
-    try std.testing.expect(ks[5] == .page_up and ks[6] == .page_down and ks[7] == .char);
+    try std.testing.expectEqual(@as(usize, 9), ks.len);
+    for ([_]Mouse{ .{ .what = .up, .x = 4, .y = 6 }, .{ .what = .down, .x = 4, .y = 6 }, .{ .what = .press, .x = 0, .y = 0 }, .{ .what = .drag, .x = 199, .y = 59 }, .{ .what = .release, .x = 2, .y = 1 }, .{ .what = .move, .x = 0, .y = 0 } }, ks[0..6]) |w, k| try std.testing.expectEqual(w, k.mouse);
+    try std.testing.expect(ks[6] == .page_up and ks[7] == .page_down and ks[8] == .char);
 }
 
 test "escape sequences, UTF-8 and paste marks" {

@@ -248,6 +248,15 @@ pub const Panel = struct {
         return true;
     }
 
+    /// Whether a click there does something, for the mouse pointer.
+    pub fn takes(p: *const Panel, d: *const Drawn, row: usize, col: usize) bool {
+        if (p.state != .open) return false;
+        if (p.board) |b| return row < b.drawn and b.shows(b.lines[row]);
+        if (row == 0) for (d.tabs) |t| if (t[0] != Drawn.none and col >= t[0] and col < t[1]) return true;
+        for (d.at) |from| if (from != Drawn.none and row >= from and row < d.end) return true;
+        return p.tab == p.qs.len and row == d.end + 1; // "Send"
+    }
+
     /// The wheel over it: the mark goes up (less than 0) or down, and stops at the ends.
     pub fn turn(p: *Panel, by: isize) void {
         if (p.board) |b| return b.turn(by);

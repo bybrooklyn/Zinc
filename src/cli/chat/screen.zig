@@ -258,7 +258,38 @@ pub const Screen = struct {
     }
 
     /// The step that stands at a spot (0: none), and whether its row says that there is more.
-    pub fn stepAt(s: *const Screen, p: Spot) struct { id: u32 = 0, more: bool = false } {
+    /// Whether it shows that a click there takes something: a file (they are blue), a link, the first line
+    /// of a step or the one that says there is more of it.
+    pub fn takes(s: *const Screen, a: Allocator, p: Spot) bool {
+        if (p.row >= s.rows.items.len) return false;
+        const r = s.rows.items[p.row];
+        const b = s.b.items;
+        var col = s.textAt(r);
+        if (p.col < col) return false;
+        var blue = false;
+        var k: usize = r.line;
+        while (k < r.to) {
+            if (b[k] == 0x1b) {
+                const n = seq(b[k..r.to]);
+                if (b[k + n - 1] == 'm') blue = std.mem.eql(u8, b[k..][0..n], theme.code) or (blue and !std.mem.eql(u8, b[k..][0..n], theme.reset));
+                k += n;
+                continue;
+            }
+            const j = text.next(b, k);
+            if (k >= r.from) {
+                col += text.seqWidth(b[k..j]);
+                if (p.col < col) break;
+            }
+            k = j;
+        } else return false; // (behind its end)
+        if (blue) return true;
+        const x = s.stepAt(p);
+        if (x.id > 0 and (x.more or x.first)) return true;
+        const line = b[r.line .. std.mem.indexOfScalarPos(u8, b, r.line, '\n') orelse b.len];
+        return std.mem.indexOf(u8, line, "://") != null and (s.linkAt(a, p) catch null) != null;
+    }
+
+    pub fn stepAt(s: *const Screen, p: Spot) struct { id: u32 = 0, more: bool = false, first: bool = false } {
         if (p.row >= s.rows.items.len or p.col >= s.width) return .{};
         const r = s.rows.items[p.row];
         var k_ = s.blocks.items.len;
@@ -268,7 +299,7 @@ pub const Screen = struct {
             if (x.id > 0 and r.line >= x.at and r.line < x.to) {
                 var k: usize = r.line;
                 while (k < r.to) k += if (s.b.items[k] == 0x1b) seq(s.b.items[k..]) else if (s.b.items[k] == ' ') 1 else break;
-                return .{ .id = x.id, .more = std.mem.startsWith(u8, s.b.items[k..r.to], "…") };
+                return .{ .id = x.id, .more = std.mem.startsWith(u8, s.b.items[k..r.to], "…"), .first = r.line == x.at };
             }
         }
         return .{};
@@ -1214,6 +1245,8 @@ test "screen: a step opens where it stands, folds again, and the rows over it st
     try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
     try std.testing.expect(s.stepAt(s.spot(0, 1)).id == 7 and !s.stepAt(s.spot(0, 1)).more and s.stepAt(s.spot(1, 3)).more);
     try std.testing.expect(s.stepAt(s.spot(2, 1)).id == 0 and s.stepAt(s.spot(3, 1)).id == 8 and s.stepAt(s.spot(4, 1)).id == 0);
+    // where the pointer is a hand: the words of a step's first line and of "more", not beside them
+    for ([_][3]usize{ .{ 0, 1, 1 }, .{ 0, 6, 1 }, .{ 0, 7, 0 }, .{ 1, 3, 1 }, .{ 2, 1, 0 }, .{ 3, 1, 1 }, .{ 4, 1, 0 } }) |x| try std.testing.expectEqual(x[2] == 1, s.takes(a, s.spot(@intCast(x[0]), x[1])));
     try std.testing.expect(!try s.open(8, "\x1b[1m* ran\x1b[0m b\n", true) and !try s.open(8, "", false)); // no more to it
     try std.testing.expect(try s.open(7, "* ran a\n1\n2\n3\n4\n5\n", true));
     try T.see(&s, a, "* ran a|1|2|3|4"); // its first row has not moved
@@ -1229,6 +1262,20 @@ test "screen: a step opens where it stands, folds again, and the rows over it st
     try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
     try std.testing.expect(s.top == null);
     try std.testing.expect(!s.isOpen(7) and s.top == null and !try s.open(9, "x", false));
+}
+
+test "screen: the pointer is a hand over a file and a link, and over nothing else in the text" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    var s: Screen = .{ .gpa = std.testing.allocator, .width = 40 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    try s.add("\x1b[1mSee\x1b[0m " ++ theme.code ++ "a.zig" ++ theme.reset ++ " (https://x.org/a), and more\nplain\n", &past);
+    for (0..40) |x| { // (a click on the ")," behind a link takes it too)
+        errdefer std.debug.print("column {d}\n", .{x});
+        try std.testing.expectEqual((x >= 4 and x < 9) or (x >= 11 and x < 28), s.takes(ar.allocator(), .{ .row = 0, .col = x }));
+    }
+    for ([_]usize{ 1, 2, 9 }) |y| try std.testing.expect(!s.takes(ar.allocator(), .{ .row = y, .col = 1 }));
 }
 
 test "screen: a line grows where it stands, opens into its steps, and each of them opens by itself" {
