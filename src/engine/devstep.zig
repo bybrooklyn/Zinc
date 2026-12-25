@@ -1620,23 +1620,30 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
     const c = &model.cfg;
     const per = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, bpx.widest(model)) * c.num_experts;
     const cap = placement.cacheMax() orelse std.math.maxInt(u64);
-    const nres = @min(residentLayers(gpu, model), cap / per);
+    var nres = @min(residentLayers(gpu, model), cap / per);
     const room = ((cap - nres * per) / xcache.slab_bytes * xcache.slab_bytes) >> 20; // MB the slots may take, whole slabs
-    const mb: u64 = @min(room, if (libc.getenv("ZINC_XCACHE_MB")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch 0 else if (placement.current) |p| planned(p, gpu, model, nres, per) else blk: {
+    var mb: u64 = @min(room, if (libc.getenv("ZINC_XCACHE_MB")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch 0 else if (placement.current) |p| planned(p, gpu, model, nres, per) else blk: {
         const free = gpu.freeVram() -| placement.keepBytes();
         const keep: u64 = 700 << 20;
         break :blk if (free > keep) @min((free - keep) >> 20, 3072, room) / 256 * 256 else 0;
     });
     if (mb == 0 and nres == 0 and !xcache.keep_empty) return null;
-    const x = (xcache.XCache.init(gpa, gpu, model.layers.len, c.num_experts, c.hidden_size, c.moe_inter, mb << 20, c.top_k, opts: {
+    const whole: @import("one_piece.zig").Fit = .{ .mb = mb, .nres = nres };
+    var refused = false; // (by the driver, for its size: once more with what it states)
+    const made = while (true) : (refused = true) {
+        const f = @import("one_piece.zig").fit(whole.mb, whole.nres, @import("one_piece.zig").most(refused), per, model.layers.len);
+        mb = f.mb;
+        nres = f.nres;
         var o = xcache.envOpts();
         o.res_layers = nres;
         o.bits = bpx.widest(model);
-        break :opts o;
-    }) catch |e| {
-        std.debug.print("expert cache: {d} MB failed ({s}); none\n", .{ mb, @errorName(e) });
-        return null;
-    }) orelse return null;
+        break xcache.XCache.init(gpa, gpu, model.layers.len, c.num_experts, c.hidden_size, c.moe_inter, mb << 20, c.top_k, o) catch |e| {
+            if (!refused and mb << 20 > @import("one_piece.zig").most(true)) continue;
+            std.debug.print("expert cache: {d} MB failed ({s}); none\n", .{ mb, @errorName(e) });
+            return null;
+        };
+    };
+    const x = made orelse return null;
     errdefer x.deinit();
     x.background = x.s.o.policy == .lfu and hal.api == .cuda and !hal.metal;
     if (model.layers[0].moe.bp.?.rot != null) {
