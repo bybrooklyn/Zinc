@@ -25,6 +25,24 @@ const Ptr = hal.DevPtr;
 
 const reserve: u64 = 300 << 20; // VRAM left free
 
+/// What of `free` bytes the K/V here may count on, `beside` them the bytes left or spent otherwise.
+/// In shared RAM (attn_dev.unified) this copy too keeps to the mirror's share of the plan.
+fn shared(free: u64, beside: u64) u64 {
+    const ad = @import("attn_dev.zig");
+    return if (ad.ram_shared) @min(free, ad.plan_grant + beside) else free;
+}
+
+test "shared RAM: the prompt's K/V copy keeps to the mirror's share, on a card it may use what is free" {
+    const ad = @import("attn_dev.zig");
+    const was = .{ ad.ram_shared, ad.plan_grant, ad.max_cap };
+    defer ad.ram_shared, ad.plan_grant, ad.max_cap = was;
+    ad.ram_shared = false;
+    try std.testing.expectEqual(@as(u64, 8 << 30), shared(8 << 30, reserve));
+    ad.unified(400 << 20);
+    try std.testing.expectEqual((200 << 20) + reserve, shared(8 << 30, reserve));
+    try std.testing.expectEqual(@as(u64, 100 << 20), shared(100 << 20, reserve)); // less is free
+}
+
 pub const PfAttn = struct {
     gpa: std.mem.Allocator,
     gpu: *Gpu,
@@ -111,7 +129,7 @@ pub const PfAttn = struct {
         var n_attn: usize = 0;
         for (c.layer_kinds) |k| n_attn += @intFromBool(k == .indexed_attention);
         if (n_attn == 0) return null;
-        const free = @import("placement.zig").avail(gpu);
+        const free = shared(@import("placement.zig").avail(gpu), reserve + leave);
         var slots = @min(n_attn, max_slots orelse n_attn);
         while (slots > 0 and slotBytes(c, slots, n_attn, cap, n) + reserve + leave > free) slots -= 1;
         if (slots == 0) {
@@ -203,7 +221,7 @@ pub const PfAttn = struct {
             const want = @min(rows, max_gather) * 4 * kvd + fixed + reserve;
             if (@import("placement.zig").avail(gpu) < want) _ = p(want, want);
         };
-        const free = @import("placement.zig").avail(gpu) -| reserve -| fixed;
+        const free = shared(@import("placement.zig").avail(gpu), reserve + fixed) -| reserve -| fixed;
         const room = if (gather_vram) |g| @min(free, g) else free;
         return @min(rows, room / (4 * kvd), max_gather);
     }
