@@ -395,7 +395,11 @@ terminal's process, not in the server.
 - Ctrl+Z takes back an edit of the line, also one that Ctrl+C or Esc cleared, and Ctrl+Y puts back what was cut. A paste of more than
   8 lines stands as a short mark. Ctrl+T shows the thinking in full. Esc or Ctrl+C stops the reply.
 - The same call three times gets a hint, five times ends the exchange.
-- **How a chat reads** (display.zig): the model's words are the thread, each with a round dot. What it
+- **Every block begins with a dot**, with an empty row before and behind it (`gap` in display.zig): white
+  the model's words, grey what was done and the time at the end, green a change, yellow what waits for you.
+  What belongs to a block hangs under it without one, so the work under its sentence. The lines of the start
+  and those under a command of yours have none.
+- **How a chat reads** (display.zig): the model's words are the thread. What it
   did between two texts is one grey line right under them (deeds.zig) that only counts: "Read 3 files, ran 2
   commands, 1 failed". What they were, how they went and what they printed stands where a click or Ctrl+O
   opens it; while a command runs the live line names it. The line grows where it stands. A change of a

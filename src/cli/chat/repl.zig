@@ -392,7 +392,7 @@ pub const Chat = struct {
         if (c.log_color) { // dim, word-wrapped to the terminal
             const s = try std.fmt.allocPrint(c.gpa, fmt, args);
             defer c.gpa.free(s);
-            var r: Renderer = .{ .out = w, .width = c.disp.textWidth(), .margin = c.disp.margin(), .flows = c.disp.flows, .markdown = false, .base = theme_zig.dim };
+            var r: Renderer = .{ .out = w, .width = c.disp.textWidth(), .margin = c.disp.margin(), .flows = c.disp.flows, .markdown = false, .base = theme_zig.dim, .mark = if (c.disp.docked and c.disp.alone) theme_zig.dot ++ " " else "", .mark_look = theme_zig.dim };
             try r.feed(s);
             try r.finish();
         } else {
@@ -427,9 +427,8 @@ pub const Chat = struct {
                 try w.print("{s}{f}\n", .{ if (k == 0) "error: " else "", text_mod.safe(s) });
                 continue;
             }
-            for (try Renderer.lines(a, s, @max(c.disp.textWidth(), margin + 28) - margin - 2, .{ .out = undefined, .cell = true, .markdown = false, .base = if (k == 1) theme_zig.dim else "" }), 0..) |l, i| {
-                try w.splatByteAll(' ', margin);
-                try w.print("{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0 and k == 0) theme_zig.bad ++ theme_zig.dot ++ theme_zig.reset ++ " " else "  ", l });
+            for (try Renderer.lines(a, s, @max(c.disp.textWidth(), margin + 28) - margin - 2, .{ .out = undefined, .cell = true, .markdown = false, .base = if (k == 1) theme_zig.dim else theme_zig.bad }), 0..) |l, i| {
+                try w.print("{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0 and k == 0) c.disp.dotted(c.disp.alone) else "  "[0..@min(margin, 2)], l });
             }
         }
         try w.flush();
@@ -468,11 +467,10 @@ pub const Chat = struct {
             defer arena.deinit();
             const margin = c.disp.margin();
             for (try Renderer.lines(arena.allocator(), s, @max(c.disp.width, margin + 28) - margin - 8, .{ .out = undefined, .cell = true, .markdown = false }), 0..) |l, i| {
-                try w.splatByteAll(' ', margin);
-                try w.print("{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0) theme_zig.bad ++ "error:" ++ theme_zig.reset ++ " " else "       ", l });
+                try w.print("{s}{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0) c.disp.dotted(c.disp.alone) else "  "[0..@min(margin, 2)], if (i == 0) theme_zig.bad ++ "error:" ++ theme_zig.reset ++ " " else "       ", l });
             }
         } else {
-            if (c.disp.docked) try w.splatByteAll(' ', c.disp.margin());
+            try w.writeAll(c.disp.dotted(c.disp.alone));
             try w.print("error: {f}\n", .{text_mod.safe(s)});
         }
         try w.flush();
