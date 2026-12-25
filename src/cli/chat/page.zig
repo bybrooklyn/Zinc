@@ -6,8 +6,8 @@ const Display = @import("display.zig").Display;
 const Screen = @import("screen.zig").Screen;
 
 /// Who has the screen (loop.zig): it takes a page (null: an empty one) for the one that stands there.
-/// Null: it has none of its own.
-pub const Turn = struct { ctx: *anyopaque, f: *const fn (*anyopaque, ?Screen) ?Screen };
+/// Null: it has none of its own. `hold`: nothing is drawn until it is let go.
+pub const Turn = struct { ctx: *anyopaque, f: *const fn (*anyopaque, ?Screen) ?Screen, hold: *const fn (*anyopaque, bool) void };
 
 pub const Page = struct {
     d: *Display,

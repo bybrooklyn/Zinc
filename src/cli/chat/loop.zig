@@ -112,7 +112,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
     c.disp.panel = .{ .ctx = &b, .f = Composer.ask };
     c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
-    if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf };
+    if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf, .hold = Composer.hold };
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.away = .{ .ctx = &b, .f = Composer.away };
     c.still = &still;
@@ -806,6 +806,16 @@ const Composer = struct {
         b.clicked = null; // (places in the old one)
         b.from = null;
         return b.dock.swap(x);
+    }
+
+    fn hold(ctx: *anyopaque, on: bool) void {
+        const b = of(ctx);
+        if (on or !b.far) return b.dock.hold(on);
+        b.dock.lock(); // (far away only this box's thread writes)
+        defer b.dock.unlock();
+        b.dock.held = false;
+        b.dock.stale = true;
+        term.ring();
     }
 
     /// What was clicked in the chat: a web address, or a step.

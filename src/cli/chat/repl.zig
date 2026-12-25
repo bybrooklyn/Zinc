@@ -485,7 +485,7 @@ pub const Chat = struct {
     }
 
     /// The first lines of a chat: who answers, and where.
-    fn head(c: *Chat) !void {
+    pub fn head(c: *Chat) !void {
         const w = c.log;
         const bold, const dim, const off = if (c.disp.color) .{ theme_zig.bold, theme_zig.dim, theme_zig.reset } else .{ "", "", "" };
         if (c.disp.flows) try w.writeAll("\n"); // (at the top of the window)

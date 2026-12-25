@@ -181,11 +181,25 @@ pub fn undo(c: *Chat) !void {
         var shown = false;
         const how = try goBack(c, &shown) orelse return c.note("Nothing to undo.", .{});
         if (shown) return; // (all of it, as it was)
+        if (how == .clear) if (c.disp.turn) |t| return anew(c, t);
         const n = saved.rowOf(c.convo.msgs.items, c.convo.msgs.items.len); // (an answer with its steps is one)
         if (how == .clear) return c.note("The last chat is back: {d} message{s}.", .{ n, if (n == 1) "" else "s" });
         break :blk c.lastAsked() orelse return c.note("The full chat is back.", .{});
     };
     return backTo(c, at);
+}
+
+/// Zinc was started anew after the /clear, so what stood on the screen is gone: the chat comes from
+/// the disk, as `zinc -c` shows it.
+fn anew(c: *Chat, turn: @import("page.zig").Turn) !void {
+    turn.hold(turn.ctx, true);
+    defer turn.hold(turn.ctx, false);
+    if (try Page.aside(&c.disp)) |x| {
+        var gone = x;
+        gone.drop();
+    }
+    try c.head();
+    try @import("replay.zig").all(c);
 }
 
 /// The messages from `at` on leave the chat, and what they did leaves the files.

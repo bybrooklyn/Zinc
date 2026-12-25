@@ -2,6 +2,7 @@
 const std = @import("std");
 const rig = @import("coder_test.zig");
 const theme = @import("theme.zig");
+const Kept = @import("takeback_test.zig").Rig; // (with a store)
 const Dock = @import("dock.zig").Dock;
 const Screen = @import("screen.zig").Screen;
 const testing = std.testing;
@@ -12,21 +13,21 @@ const win = @import("builtin").os.tag == .windows;
 
 /// A chat whose text goes to a screen of its own that nobody sees.
 const Seen = struct {
-    g: rig.Rig,
+    r: Kept,
     d: Dock,
     th: theme.Theme,
 
     fn init(s: *Seen, replies: []const []const u8) !void {
-        try s.g.init(replies);
+        try s.r.init(replies);
         s.th = .{};
         s.d = .{ .gpa = a, .io = io, .fd = -1, .scr = .{ .gpa = a, .th = &s.th } };
         s.d.start();
         s.d.far = true; // (what is for the terminal stays where the test can read it)
-        s.g.k.mode = .auto;
-        const c = &s.g.c;
+        s.r.g.k.mode = .auto;
+        const c = &s.r.g.c;
         c.disp.dock(&s.d.w, &s.th);
         c.disp.flows = true;
-        c.disp.turn = .{ .ctx = s, .f = leaf };
+        c.disp.turn = .{ .ctx = s, .f = leaf, .hold = hold };
         c.log = &s.d.w;
     }
 
@@ -37,24 +38,29 @@ const Seen = struct {
         return s.d.swap(x);
     }
 
+    fn hold(ctx: *anyopaque, on: bool) void {
+        const s: *Seen = @ptrCast(@alignCast(ctx));
+        s.d.hold(on);
+    }
+
     fn deinit(s: *Seen) void {
-        s.g.c.back.unpage();
-        s.g.c.disp.turn = null;
-        s.g.c.disp.undock(&s.g.out.writer);
-        s.g.c.log = &s.g.out.writer;
+        s.r.g.c.back.unpage();
+        s.r.g.c.disp.turn = null;
+        s.r.g.c.disp.undock(&s.r.g.out.writer);
+        s.r.g.c.log = &s.r.g.out.writer;
         s.d.stop();
-        s.g.deinit();
+        s.r.deinit();
     }
 
     fn says(s: *Seen) []const u8 {
-        s.g.c.log.flush() catch {};
+        s.r.g.c.log.flush() catch {};
         return s.d.scr.?.b.items;
     }
 
     /// As the box does it.
     fn types(s: *Seen, l: []const u8) !void {
-        try s.g.c.disp.sent(l);
-        try testing.expect(try s.g.c.line(l));
+        try s.r.g.c.disp.sent(l);
+        try testing.expect(try s.r.g.c.line(l));
     }
 };
 
@@ -65,7 +71,7 @@ test "/clear empties the screen; /undo after it brings the old chat back as it s
     var s: Seen = undefined;
     try s.init(&.{ make, rig.says("one"), rig.says("two") });
     defer s.deinit();
-    const c = &s.g.c;
+    const c = &s.r.g.c;
     try s.types("make a");
     try s.types("/system");
     const was = try a.dupe(u8, s.says());
@@ -112,7 +118,7 @@ test "/clear: a window of another width meanwhile, and a chat that nobody goes b
     var s: Seen = undefined;
     try s.init(&.{ rig.says("a line of words that is as long as it takes to be more than one in a narrow window"), rig.says("two") });
     defer s.deinit();
-    const c = &s.g.c;
+    const c = &s.r.g.c;
     try s.types("one");
     try s.types("/clear");
     s.d.cols = 40;
@@ -128,4 +134,25 @@ test "/clear: a window of another width meanwhile, and a chat that nobody goes b
     try c.log.flush();
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, s.d.past.items, "a=d"));
     try testing.expect(c.back.past == null);
+}
+
+test "/clear, and Zinc is started anew: /undo prints the last chat as zinc -c does" {
+    if (win) return error.SkipZigTest;
+    var s: Seen = undefined;
+    try s.init(&.{ make, rig.says("that is a"), rig.says("two") });
+    defer s.deinit();
+    const c = &s.r.g.c;
+    try s.types("make a");
+    try s.types("/clear");
+    try s.types("go on");
+    try s.r.again();
+    try testing.expect(c.back.past == null);
+    try s.types("/undo"); // that message
+    try s.types("/undo");
+    const got = s.says();
+    for ([_][]const u8{ "Zinc", "make a", "Created", "that is a" }) |x| try rig.has(got, x);
+    for ([_][]const u8{ "go on", "Took back", "New chat", "/undo" }) |no| try testing.expect(std.mem.indexOf(u8, got, no) == null);
+    try testing.expect(c.convo.msgs.items.len >= 2 and !s.d.held);
+    try s.types("/undo"); // and on in it
+    try rig.has(s.says(), "Took back: \"make a\"");
 }

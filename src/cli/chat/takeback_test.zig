@@ -13,12 +13,12 @@ const testing = std.testing;
 const io = testing.io;
 
 /// The rig with a store and a place for the undo outside the project.
-const Rig = struct {
+pub const Rig = struct {
     g: t_.Rig,
     out: std.testing.TmpDir,
     store: Store,
 
-    fn init(r: *Rig, replies: []const []const u8) !void {
+    pub fn init(r: *Rig, replies: []const []const u8) !void {
         if (win) return error.SkipZigTest;
         try r.g.init(replies);
         const g = &r.g;
@@ -32,7 +32,7 @@ const Rig = struct {
         if (linux and @import("../../tools/sandbox.zig").check(testing.allocator, io) == null) g.k.cache = try std.fs.path.join(a, &.{ top, "home" });
     }
 
-    fn deinit(r: *Rig) void {
+    pub fn deinit(r: *Rig) void {
         r.g.deinit();
         r.out.cleanup();
     }
@@ -51,7 +51,7 @@ const Rig = struct {
     }
 
     /// The chat ends and another process goes on with it.
-    fn again(r: *Rig) !void {
+    pub fn again(r: *Rig) !void {
         const g = &r.g;
         const a = g.ar.allocator();
         const id = try a.dupe(u8, g.c.conv_id.?);

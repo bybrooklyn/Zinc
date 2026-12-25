@@ -646,8 +646,8 @@ the project's folder, and says what became of each file. Twice goes back two exc
 - Nothing in `.git` is written: no index, stash or branch. A commit, a stash or a push stays and is
   named. After a switch to another branch the files that came with it stay too.
 - `/clear` empties the screen too: the two lines of the start stay, and that /undo brings the last chat
-  back. It does, as it stood there, scrolled to its end (page.zig keeps the one before; in the terminal's own
-  history nothing is emptied). After `/compact`, /undo goes on in the
+  back. It does, as it stood there, scrolled to its end (page.zig keeps the one before; when Zinc
+  was started anew since, it is printed as `zinc -c` prints it; in the terminal's own history nothing is emptied). After `/compact`, /undo goes on in the
   whole conversation, from before it was shortened.
 - It is kept in `~/.zinc/undo/<conversation>`: `log`, a line of JSON for each step, and `pack`, the
   old contents. Only you can read it. It goes with the conversation, after 14 days, or when a
