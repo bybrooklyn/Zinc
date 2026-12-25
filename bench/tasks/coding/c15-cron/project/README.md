@@ -2,7 +2,7 @@
 
 `next(expr, from)` returns the first time strictly after `from` (a Date) that matches `expr`, as a Date. Everything is in UTC.
 
-`expr` has five fields with spaces between them: minute (0-59), hour (0-23), day of the month (1-31), month (1-12), weekday (0-6, 0 is Sunday; 7 is Sunday too).
+`expr` has five fields with spaces between them: minute (0-59), hour (0-23), day of the month (1-31), month (1-12), weekday (0-6, 0 is Sunday; 7 is Sunday too, also at the end of a range: `5-7` is Friday to Sunday).
 
 A field is a list of items with commas between them. An item is `*`, a number, a range `a-b`, or `*` or a range with `/n` behind it: every n-th value, counted from the start of the range.
 
