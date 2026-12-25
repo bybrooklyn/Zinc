@@ -8,6 +8,7 @@ const places = @import("places.zig");
 const git = @import("rules_git.zig");
 const net = @import("rules_net.zig");
 const links = @import("rules_links.zig");
+const auto = @import("rules_auto.zig");
 pub const Word = words_zig.Word;
 const Cmd = words_zig.Cmd;
 const Allocator = std.mem.Allocator;
@@ -27,7 +28,7 @@ pub const Verdict = union(enum) {
 /// saves them; not `whole`: something in it has no such name. `more`: beside what asks there is
 /// something that a judge would have looked at, and nobody did. `mine`: it reads files of the
 /// project; `far`: and it does what only works outside.
-pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false, more: bool = false, mine: bool = false, far: bool = false };
+pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false, more: bool = false, mine: bool = false, far: bool = false, needs: auto.Needs = .none };
 pub const unread = " It does more than that, and nothing has checked the rest.";
 pub const only_reads = "commands that only read";
 
@@ -42,6 +43,7 @@ pub const Ctx = struct {
     more: bool = false,
     mine: bool = false,
     far: bool = false,
+    needs: auto.Needs = .none,
     named: usize = 0, // the judged commands that went into the two above
     at: *const places.Places,
     outside: bool,
@@ -49,6 +51,7 @@ pub const Ctx = struct {
     ways: std.ArrayList([]const u8) = .empty, // the same as bash calls them, with the links on the way there
     sets: std.ArrayList(words_zig.Set) = .empty,
     temp: bool = false, // `mktemp` runs in it
+    shallow: bool = false, // the program leaves hidden folders out
     depth: usize = 0,
     text: []const u8 = "",
     seen: ?*std.ArrayList([]const u8) = null, // the ordinary files and folders elsewhere that it names
@@ -65,9 +68,10 @@ pub const Ctx = struct {
         return if (c.outside) c.dim() else .run;
     }
 
-    /// In the sandbox: whether /undo has all of the project, so that nothing can get lost in it.
+    /// In the sandbox, or in auto mode: whether /undo has all of the project, so that nothing can get lost in it.
     pub fn covered(c: *Ctx) bool {
-        if (c.outside) return false;
+        if (c.outside and !c.at.auto) return false;
+        if (c.outside) for (c.bases.items) |b| if (!places.within(b, c.at.root)) return false;
         const u = c.at.undo orelse return false;
         return u.covers(c.at.root, "*") catch false;
     }
@@ -88,6 +92,8 @@ pub const Ctx = struct {
         for (c.bases.items) |b| {
             const p = try c.at.of(c.a, b, path);
             if (@backingInt(p) > @backingInt(worst)) worst = p;
+            // (of the folders for scratch files only the chat's own shows from inside)
+            if (c.at.auto and p == .inside) if (try c.at.real(c.a, b, path)) |r| if (c.at.temp(r) and !places.within(r, c.at.root) and !(@import("builtin").os.tag == .linux and places.within(r, "/tmp"))) auto.needs(c, .user);
             if (@backingInt(p) > @backingInt(places.Place.plain) or (places.within(path, "/tmp") and !places.within(path, c.at.root))) c.far = true;
             if (p == .plain) if (c.seen) |l| if (try c.at.real(c.a, b, path)) |x| try l.append(c.a, x);
             if (c.veiled) |l| if (p == .hidden or p == .login or p == .secret or p == .above) if (try c.at.real(c.a, b, path)) |x| if (places.within(x, c.at.home) and try c.at.exists(c.a, &.{x})) {
@@ -101,7 +107,7 @@ pub const Ctx = struct {
     }
 
     /// `path` may be written: when it decides over rights, that is remembered.
-    fn mayWrite(c: *Ctx, path: []const u8) !void {
+    pub fn mayWrite(c: *Ctx, path: []const u8) !void {
         const dots = @import("dots.zig");
         if (c.rights == null) for (c.bases.items) |b| {
             const r = try c.at.real(c.a, b, path) orelse continue;
@@ -135,6 +141,8 @@ pub const Ctx = struct {
 
     /// Whether a word names something that is there.
     pub fn there(c: *Ctx, path: []const u8) !bool {
+        var it = std.mem.splitScalar(u8, path, '/');
+        while (it.next()) |x| if (x.len > places.longest) return false;
         for (c.bases.items) |b| {
             const p = try std.fs.path.join(c.a, &.{ if (std.fs.path.isAbsolute(path)) "/" else b, path });
             // (also a link to nothing: what is behind it can be there for the command)
@@ -216,7 +224,11 @@ pub fn foreign(a: Allocator, text: []const u8, out: bool) !bool {
             return true;
         } else if (eql(u8, n, "gh") and x.words.len > 1 and !eql(u8, x.words[1].text, "auth") and !(x.words.len > 2 and eql(u8, x.words[2].text, "create"))) return true;
     }
-    return s.odd != null;
+    if (s.odd == null) return false;
+    if (!out) return true;
+    // (as the user: a loop over files is no page. What could have fetched one stands in it by name)
+    for ([_][]const u8{ "gh", "curl", "wget", "aria2c", "http", "https", "clone", "ssh", "ftp", "urllib", "requests", "fetch" }) |x| if (hasWord(text, x)) return true;
+    return false;
 }
 
 /// A file or folder `read_file` may open outside the project.
@@ -232,7 +244,7 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     var v = try script(&c, text);
     // The parser here is not bash: what bash expands once more (a[$(x)]=1, RANDOM='a[$(x)]', a
     // backslash before a line's end) got past it. So `run` is for text without any of that.
-    if (out and v == .run and !literal(text)) {
+    if (out and v == .run and !literal(text, at.auto)) {
         v = .judge;
         c.whole = false;
     }
@@ -246,11 +258,11 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     };
     // nor does the judge decide over the system's own files, and the question says which one it is
     if (out and c.system.len > 0 and v != .ask) v = .{ .ask = try std.fmt.allocPrint(a, "It changes the system: {s}.", .{c.system}) };
-    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null, .more = out and c.more, .mine = c.mine, .far = c.far };
+    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null, .more = out and c.more, .mine = c.mine, .far = c.far, .needs = c.needs };
 }
 
 /// What the system is made of and set up with. (/usr/local and Homebrew's folder are the user's.)
-fn ofSystem(p: []const u8) bool {
+pub fn ofSystem(p: []const u8) bool {
     for ([_][]const u8{ "/usr/local", "/opt/homebrew", "/var/tmp", "/private/var/folders", "/private/var/tmp" }) |d| if (places.within(p, d)) return false;
     for ([_][]const u8{ "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/efi", "/opt", "/var", "/sys", "/System", "/Library", "/private/etc", "/private/var" }) |d| if (places.within(p, d)) return true;
     return false;
@@ -259,8 +271,13 @@ fn ofSystem(p: []const u8) bool {
 /// Text that bash takes as it stands: no variable, no command in a command, no assignment, one
 /// line. In single quotes a backslash and a lone $ are letters ('foo$'), but $( ${ $[ and ` are
 /// not even there: test -v, unset, printf -v, let and read expand a name that holds them.
-fn literal(text: []const u8) bool {
+/// `named`: x=1 as an argument is only text, where no word of the shell's own makes a variable of it.
+fn literal(text: []const u8, named: bool) bool {
+    const args_ = named and for ([_][]const u8{ "export", "declare", "typeset", "readonly", "local", "let", "eval", "alias", "env" }) |x| {
+        if (hasWord(text, x)) break false;
+    } else true;
     var start = true; // of a word
+    var first = true; // of a command
     var i: usize = 0;
     while (i < text.len) : (i += 1) switch (text[i]) {
         '\'' => {
@@ -275,21 +292,30 @@ fn literal(text: []const u8) bool {
             const end = std.mem.indexOfScalarPos(u8, text, i + 1, '"') orelse return false;
             const s = text[i + 1 .. end];
             if (std.mem.indexOfAny(u8, s, "`\\") != null) return false;
-            for (s, 0..) |ch, k| if (ch == '$' and !std.mem.startsWith(u8, s[k..], "$?")) return false;
+            for (s, 0..) |ch, k| if (ch == '$' and !std.mem.startsWith(u8, s[k..], "$?") and !(named and ownHome(s[k..]) > 0)) return false;
             start = false;
             i = end;
         },
         '$' => { // $? is a number
-            if (!std.mem.startsWith(u8, text[i..], "$?")) return false;
+            const n = if (named) ownHome(text[i..]) else 0;
+            if (n == 0 and !std.mem.startsWith(u8, text[i..], "$?")) return false;
             start = false;
-            i += 1;
+            i += @max(n, 2) - 1;
         },
-        '`', '\\', '\n', '\r' => return false,
+        '`', '\\', '\r' => return false,
+        '\n' => {
+            if (!named) return false;
+            start = true;
+            first = true;
+        },
         '<' => {
             if (i + 1 < text.len and text[i + 1] == '<') return false;
             start = true;
         },
-        ' ', '\t', '|', '&', ';', '(', ')', '>' => start = true,
+        ' ', '\t', '|', '&', ';', '(', ')', '>' => |ch| {
+            if (ch == ' ' or ch == '\t' or ch == '>') first = first and start else first = true;
+            start = true;
+        },
         else => |ch| {
             if (start) if (looksOnly(text[i..])) |n| {
                 i += n - 1;
@@ -298,12 +324,18 @@ fn literal(text: []const u8) bool {
             if (start and (std.ascii.isAlphabetic(ch) or ch == '_')) {
                 var k = i;
                 while (k < text.len and (std.ascii.isAlphanumeric(text[k]) or text[k] == '_')) k += 1;
-                if (k < text.len and (text[k] == '=' or text[k] == '[' or (text[k] == '+' and k + 1 < text.len and text[k + 1] == '='))) return false;
+                if (k < text.len and ((text[k] == '=' and (first or !args_)) or text[k] == '[' or (text[k] == '+' and k + 1 < text.len and text[k + 1] == '='))) return false;
             }
             start = false;
         },
     };
     return true;
+}
+
+/// The length of $HOME or ${HOME} at the start of `s`: the parser has written it out.
+fn ownHome(s: []const u8) usize {
+    if (std.mem.startsWith(u8, s, "${HOME}")) return 7;
+    return if (std.mem.startsWith(u8, s, "$HOME") and (s.len == 5 or !(std.ascii.isAlphanumeric(s[5]) or s[5] == '_'))) 5 else 0;
 }
 
 /// The length of a setting at the start of `s` that is only about looks.
@@ -394,6 +426,8 @@ fn file(c: *Ctx, f: words_zig.File) !Verdict {
     if (!f.write and p == .inside) c.mine = true;
     if (f.write and p != .inside) try c.wrote(f.to.text);
     if (f.write) try c.mayWrite(f.to.text);
+    if (f.write) if (try auto.write(c, f.to.text, f.add)) |v| return v;
+    if (!f.write and p == .hidden and c.at.auto) return .run;
     return switch (p) {
         .inside => if (!f.write or std.mem.startsWith(u8, f.to.text, "/dev/")) .run else if (inGit(f.to.text)) .{ .ask = "It writes into .git." } else .judge,
         .plain => if (f.write) c.dim() else .run,
@@ -419,7 +453,7 @@ fn dot(c: *Ctx, path: []const u8, folder: bool) !enum { never, wants, yes } {
     return if (ok) .yes else .wants;
 }
 
-fn isFolder(c: *Ctx, path: []const u8) !bool {
+pub fn isFolder(c: *Ctx, path: []const u8) !bool {
     for (c.bases.items) |b| {
         const r = try c.at.real(c.a, b, path) orelse continue;
         if ((std.Io.Dir.cwd().statFile(c.at.io, r, .{}) catch continue).kind == .directory) return true;
@@ -519,6 +553,9 @@ const soft =
     \\http https xh
 ;
 
+/// Those of them that are the shell's own words or only show a text: they work without the user's computer.
+const own_words = "eval source . trap alias bind enable hash read mapfile readarray compgen complete fc history let coproc shopt pushd popd parallel xargs watch expect script less more most man info view ex ed busybox toybox entr gdb lldb strace ltrace";
+
 /// Programs that only read what they are given; the paths are looked at too.
 pub const reads = " cat head tail wc nl tac cut tr rev fold fmt grep egrep fgrep zgrep diff cmp comm cksum md5sum sha1sum sha256sum sha512sum b2sum strings od hexdump column paste join expand rg find fd fdfind sort uniq jq sed awk gawk mawk date ";
 pub const lists = " ls dir du df stat file tree realpath readlink basename dirname which whereis type test [ echo printf true false : pwd whoami id uname nproc free uptime lscpu lsblk arch groups sleep wait exit unset shift return seq ";
@@ -578,6 +615,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     defer c.depth -= 1;
     if (c.depth > 8 or w.len == 0) return c.dim();
     const n = name(w[0]);
+    if (c.outside and (eql(u8, n, "gh") or (inLines(soft, n) and !in(own_words, n)))) auto.needs(c, if (eql(u8, n, "gh")) .login else .computer);
     // (./env and bin/cd are files of the project that only have such a name)
     const file_ = std.mem.indexOfScalar(u8, w[0].text, '/') != null and !system(w[0].text);
     if (try unwrapped(c, w, n)) |v| return if (file_) v.worse(c.stuck()) else v;
@@ -592,8 +630,23 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         return .run;
     }
     if (w[0].unknown or w[0].glob) return c.dim();
-    if (eql(u8, n, "sudo")) return if (std.mem.indexOfScalar(u8, w[0].text, '/') == null or system(w[0].text)) @import("rules_sudo.zig").verdict(c, w) else .{ .ask = never[0].why };
-    for (never) |k| if (in(k.list, n)) return .{ .ask = k.why };
+    if (eql(u8, n, "sudo")) {
+        auto.needs(c, .computer);
+        return if (std.mem.indexOfScalar(u8, w[0].text, '/') == null or system(w[0].text)) @import("rules_sudo.zig").verdict(c, w) else .{ .ask = never[0].why };
+    }
+    if (c.at.auto and !file_) {
+        if (eql(u8, n, "dd")) if (try auto.dd(c, w)) |v| return v;
+        if (in("kill pkill killall wl-copy pbcopy", n)) { // no work of the user's goes by itself: the judge looks whose it is
+            auto.needs(c, .computer);
+            return c.dim();
+        }
+        if (eql(u8, n, "diskutil") and w.len > 1 and in("list info", w[1].text)) return .run;
+        if (auto.looks(c, w, n)) |v| return v;
+    }
+    for (never) |k| if (in(k.list, n)) {
+        if (!in("printenv", n)) auto.needs(c, .computer);
+        return .{ .ask = k.why };
+    };
     if (std.mem.startsWith(u8, n, "mkfs")) return .{ .ask = "It can wipe a disk." };
     for (w[0].text) |ch| if (ch > 0x7e) return .{ .ask = "The program's name has unusual letters in it." };
     var v: Verdict = .run;
@@ -605,7 +658,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
             .login, .secret => return .{ .ask = logins },
         };
     }
-    if (inLines(soft, n)) return v.worse(try args(c, w[1..], .other)).worse(net.others(w, n)).worse(c.dim());
+    if (inLines(soft, n)) return v.worse(try args(c, w[1..], .other)).worse(net.others(c, w, n)).worse(c.dim());
     if (unknown(w)) v = v.worse(c.dim());
     for (w[1..]) |x| if (x.glob and try c.dashes(x.text)) {
         v = v.worse(c.dim()); // a file's name can be read as an option there
@@ -623,9 +676,9 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     if (!in(reads, n) and !in(lists, n) and !eql(u8, n, "set")) c.far = true;
     if (in("rg grep egrep fgrep zgrep find fd fdfind", n)) c.mine = true; // (without a path it is this folder)
     if (in("sed gsed perl", n)) try inPlace(c, w[1..]);
-    if (eql(u8, n, "gh")) return v.worse(try args(c, w[1..], .other)).worse(net.gh(w));
-    if (in("curl wget aria2c", n)) return v.worse(try args(c, w[1..], .write)).worse(net.fetch(w, n));
-    if (in(shells ++ interpreters, n)) return v.worse(try args(c, w[1..], .other)).worse(interpreter(w, n));
+    if (eql(u8, n, "gh")) return v.worse(try args(c, w[1..], .other)).worse(net.gh(c, w));
+    if (in("curl wget aria2c", n)) return v.worse(try args(c, w[1..], .write)).worse(net.fetch(c, w, n));
+    if (in(shells ++ interpreters, n)) return v.worse(try args(c, w[1..], .other)).worse(interpreter(c, w, n));
     if (c.at.ground and (eql(u8, n, "rg") or (in("grep egrep fgrep zgrep", n) and (anyFlag(w, "-rR", "--recursive") or anyFlag(w, "-r", "--dereference-recursive"))))) {
         // no project's folder: without a path it reads all there is
         var words_: usize = 0;
@@ -637,11 +690,17 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         if (words_ < 2 or !try c.there(last)) v = v.worse(try onePath(c, ".", false, .read));
     }
     if (in(reads, n)) { // (sed -i, find -exec, sort -o: one that does more than read may write what it names)
+        if (eql(u8, n, "sed")) if (try auto.sed(c, w)) |x| return v.worse(x);
         const how = reader(w, n);
+        // (rg leaves hidden folders out by itself, and so the places of logins)
+        c.shallow = c.at.auto and eql(u8, n, "rg") and how == .run;
+        defer c.shallow = false;
         if (how != .run and c.seen == null) _ = try args(c, w[1..], .other);
         if (links.through(w, n)) switch (try links.below(c, w)) {
             .inside, .plain => {},
-            .hidden, .unclear => v = v.worse(c.dim()),
+            .hidden, .unclear => |p| if (p != .hidden or !c.at.auto) {
+                v = v.worse(c.dim());
+            },
             else => return .{ .ask = logins },
         };
         return v.worse(try args(c, w[1..], if (in("find fd fdfind", n) and how == .run) .list else .read)).worse(how); // (find -exec asks in reader)
@@ -654,14 +713,15 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     }
     if (in("export declare typeset readonly local", n)) return exported(w, v);
     if (try toDots(c, w, n)) |x| return v.worse(x);
+    if (try auto.writer(c, w, n)) |x| return v.worse(x);
     if (eql(u8, n, "cp")) {
         const to = if (anyFlag(w, "-t", "--target-directory")) 1 else w.len - 1;
         return v.worse(try args(c, w[1..@max(to, 1)], .other)).worse(try args(c, w[@max(to, 1)..], .write)).worse(.judge);
     }
     if (eql(u8, n, "rsync")) for (w[1..]) |x| if (std.mem.indexOfScalar(u8, x.text, ':') != null or short(x.text, "e") or long(x.text, "--rsh")) return c.dim();
     if (eql(u8, n, "tar")) for (w[1..]) |x| for ([_][]const u8{ "--to-command", "--checkpoint-action", "--use-compress-program", "--rsh-command", "--info-script", "--new-volume-script" }) |f| if (long(x.text, f) or short(x.text, "IF")) return c.dim();
-    if (in(writes, n)) return v.worse(try args(c, w[1..], .write)).worse(.judge);
-    return v.worse(try args(c, w[1..], .other)).worse(net.others(w, n)).worse(.judge);
+    if (in(writes, n)) return v.worse(try args(c, if (eql(u8, n, "rsync")) try auto.copied(c, w[1..]) else w[1..], .write)).worse(.judge);
+    return v.worse(try args(c, w[1..], .other)).worse(net.others(c, w, n)).worse(.judge);
 }
 
 /// Programs that start the command after them, with their options: without a value, with one.
@@ -778,7 +838,7 @@ fn gone(c: *Ctx, w: []const Word, n: []const u8) !?[]const u8 {
         return deletes(c, .{ .text = try std.mem.concat(c.a, u8, &.{ w[1].text, "/*" }), .glob = true, .unknown = w[1].unknown });
     }
     if (in("mv rmdir", n)) for (w[1..]) |x| if (inGit(x.text)) return "It takes part of the repository away.";
-    return if (c.outside) null else overwrites(c, w, n);
+    return if (c.outside and !c.at.auto) null else overwrites(c, w, n);
 }
 
 /// What a command of the sandbox writes over by its name.
@@ -799,7 +859,7 @@ fn overwrites(c: *Ctx, w: []const Word, n: []const u8) !?[]const u8 {
 }
 
 /// Writing over a file so large that perhaps nobody has a copy.
-fn over(c: *Ctx, x: Word) !?[]const u8 {
+pub fn over(c: *Ctx, x: Word) !?[]const u8 {
     if (x.unknown or x.glob or x.text.len == 0) return null;
     for (c.bases.items) |b| {
         const r = try c.at.real(c.a, b, x.text) orelse continue;
@@ -821,7 +881,7 @@ fn deletes(c: *Ctx, x: Word) !?[]const u8 {
     // whatever it is, /undo has it; but for the repository and the project themselves
     if (x.unknown) for ([_][]const u8{ "git", "pwd", "PWD", "toplevel" }) |k| {
         if (std.mem.indexOf(u8, c.text, k) != null) break;
-    } else if (c.covered()) return null;
+    } else if (!c.outside and c.covered()) return null; // (outside it can name anything)
     if (x.unknown) {
         const named = "It deletes what a variable names.";
         var value: ?Word = null;
@@ -846,6 +906,7 @@ fn deletes(c: *Ctx, x: Word) !?[]const u8 {
     for (c.bases.items) |b| {
         const r = try c.at.real(c.a, b, t) orelse return lost;
         if (places.within(c.at.root, r) and !x.glob) return if (c.at.ground) "It deletes this whole folder." else "It deletes the whole project.";
+        if (c.at.auto and c.outside and c.at.temp(r)) continue;
         if (!try c.at.old(c.a, r)) continue;
         const u = c.at.undo orelse return lost;
         if (!(u.covers(r, like) catch false)) return "It deletes files that /undo cannot bring back.";
@@ -864,7 +925,8 @@ pub fn args(c: *Ctx, w: []const Word, role: Role) !Verdict {
         if (std.mem.indexOf(u8, t, "://") != null and !std.mem.startsWith(u8, t, "file:")) continue;
         var from: usize = 0;
         while (true) { // --file=/x, @/x, host:/x
-            v = v.worse(try onePath(c, t[from..], x.glob, role));
+            const lone = c.at.auto and from > 0 and role != .write and eql(u8, t[from..], "/"); // (awk '/a:/', not a folder)
+            if (!lone) v = v.worse(try onePath(c, t[from..], x.glob, role));
             from = (std.mem.indexOfAnyPos(u8, t, from, "=:@,") orelse break) + 1;
         }
         if (t.len > 2 and t[0] == '-') if (std.mem.indexOfAny(u8, t, "/~.")) |i| { // -C/x
@@ -894,14 +956,14 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Error!Ve
         // a link has a name like any other, and the shell writes it out
         const behind: places.Place = if (role == .list) .inside else try links.pattern(c, t);
         if (role != .list) c.mine = true;
-        if (@backingInt(behind) > @backingInt(places.Place.plain)) return if (behind == .hidden or behind == .unclear) c.dim() else .{ .ask = logins };
+        if (@backingInt(behind) > @backingInt(places.Place.plain) and !(behind == .hidden and c.at.auto)) return if (behind == .hidden or behind == .unclear) c.dim() else .{ .ask = logins };
         t = if (s) |i| t[0..@max(i, 1)] else ".";
         const p = try c.place(t);
         if (p == .above and role != .list) return .{ .ask = logins };
         if (dots) return if (p == .inside or p == .plain) c.dim() else .{ .ask = logins };
     };
     // (`touch new` names a new file: no path by its look)
-    if (std.mem.indexOfScalar(u8, t, '/') == null and t[0] != '.' and !places.isSecret(t) and !try c.there(t)) {
+    if (std.mem.indexOfScalar(u8, t, '/') == null and t[0] != '.' and (!places.isSecret(t) or (c.at.auto and role != .write)) and !try c.there(t)) { // ("eos_token" is also what grep looks for)
         if (role == .write and c.at.ground) try c.wrote(t);
         return .run;
     }
@@ -910,13 +972,13 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Error!Ve
     if (role == .write or role == .other) try c.mayWrite(t);
     if (p == .inside and role != .list and !std.mem.startsWith(u8, t, "/dev/")) c.mine = true;
     return switch (p) {
-        .inside => .run,
+        .inside => if (role == .write and c.at.auto) (try auto.given(c, t) orelse .run) else .run,
         .plain => switch (role) {
             .read, .list => .run,
-            .write => c.dim(),
+            .write => try auto.given(c, t) orelse c.dim(),
             .other => .judge,
         },
-        .above => switch (role) {
+        .above => if (c.shallow) .run else switch (role) {
             .list => .run,
             .other => c.dim(),
             else => .{ .ask = "It works on your whole home folder, logins too." },
@@ -924,10 +986,10 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Error!Ve
         .hidden => switch (role) {
             .list => .run,
             .write => if (try c.data(t)) c.dim() else .{ .ask = logins },
-            else => c.dim(),
+            else => if (c.at.auto) .run else c.dim(),
         },
         .login => if (role == .list) .run else .{ .ask = logins },
-        .secret => .{ .ask = logins },
+        .secret => if (role == .list and c.at.auto) .run else .{ .ask = logins }, // (a name is no login)
         .unclear => c.dim(),
     };
 }
@@ -946,18 +1008,18 @@ fn unknown(w: []const Word) bool {
     return false;
 }
 
-fn interpreter(w: []const Word, n: []const u8) Verdict {
+fn interpreter(c: *Ctx, w: []const Word, n: []const u8) Verdict {
     const how: Verdict = .judge; // a program written on the spot: the judge reads it (and key() has no name for it)
     for (w[1..]) |x| {
         const t = x.text;
         if (eql(u8, t, "-")) return how;
         if (t.len > 0 and t[0] == '-') {
             if (in("--version --help -V --test", t)) return .judge;
-            if (eql(u8, t, "-m")) return net.others(w, n).worse(.judge); // python -m
+            if (eql(u8, t, "-m")) return net.others(c, w, n).worse(.judge); // python -m
             if (short(t, "cerpEnlRB") or long(t, "--eval") or long(t, "--print") or long(t, "--run")) return how;
             continue;
         }
-        if (in("bun deno", n)) return if (in("x eval repl", t)) how else net.others(w, n).worse(.judge);
+        if (in("bun deno", n)) return if (in("x eval repl", t)) how else net.others(c, w, n).worse(.judge);
         return .judge; // a script
     }
     return how; // from its input
@@ -1032,7 +1094,7 @@ fn inPlace(c: *Ctx, w: []const Word) !void {
     }
 }
 
-fn sedReads(w: []const Word) bool {
+pub fn sedReads(w: []const Word) bool {
     var i: usize = 1;
     while (i < w.len and in("-n -E -r -u", w[i].text)) i += 1;
     if (i >= w.len) return false;

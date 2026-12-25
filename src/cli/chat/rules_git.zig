@@ -2,6 +2,7 @@
 const std = @import("std");
 const rules = @import("rules.zig");
 const words_zig = @import("words.zig");
+const places = @import("places.zig");
 const Word = words_zig.Word;
 const Ctx = rules.Ctx;
 const Verdict = rules.Verdict;
@@ -9,6 +10,7 @@ const in = rules.in;
 const long = rules.long;
 const short = rules.short;
 const gitbox = @import("../../tools/gitbox.zig");
+const auto = @import("rules_auto.zig");
 const eql = std.mem.eql;
 
 /// The command's own words: `git -C x log -3` is `log -3`.
@@ -28,11 +30,17 @@ pub fn undoes(c: *Ctx, all: []const Word) !?[]const u8 {
     const w = sub(all);
     if (w.len == 0) return null;
     const s = w[0].text;
+    const free = c.at.auto;
+    // (`git -C ../other reset`: it is another project's account that would have to have it)
+    const away = c.outside and for (all[1..]) |x| {
+        if (x.text.ptr == s.ptr) break false;
+        if (in("-C --git-dir --work-tree", x.text) or long(x.text, "--git-dir") or long(x.text, "--work-tree")) break true;
+    } else false;
     const act = if (w.len > 1) w[1].text else "";
     const drops = "It throws away changes that are not committed.";
-    const files: ?[]const u8 = if (in("reset clean checkout restore switch checkout-index read-tree rm", s) and c.covered()) null else drops; // /undo has them
+    const files: ?[]const u8 = if (in("reset clean checkout restore switch checkout-index read-tree rm", s) and !away and c.covered()) null else drops; // /undo has them
     const rewrites = "It rewrites commits.";
-    const again: ?[]const u8 = if (c.outside) rewrites else null; // git's log keeps the old ones
+    const again: ?[]const u8 = if (c.outside and !free) rewrites else null; // git's log keeps the old ones
     if (eql(u8, s, "reset")) for (w[1..]) |x| if (long(x.text, "--hard") or long(x.text, "--merge") or long(x.text, "--keep") or x.loose) return files;
     if (eql(u8, s, "clean")) {
         for (w[1..]) |x| if (short(x.text, "n") or long(x.text, "--dry-run")) return null;
@@ -56,6 +64,7 @@ pub fn undoes(c: *Ctx, all: []const Word) !?[]const u8 {
     }
     if (eql(u8, s, "switch") and (rules.anyFlag(w, "-fC", "--force") or rules.anyFlag(w, "-f", "--discard-changes") or rules.anyFlag(w, "-C", "--force-create"))) return files;
     if (eql(u8, s, "stash") and in("drop clear", act)) return drops;
+    if (free and eql(u8, s, "branch") and rules.anyFlag(w, "-d", "--delete") and !rules.anyFlag(w, "-DfMC", "--force")) return null; // (git keeps one that is merged nowhere)
     if (eql(u8, s, "branch") and (rules.anyFlag(w, "-dDfMC", "--delete") or rules.anyFlag(w, "-f", "--force"))) return "It deletes or overwrites a branch.";
     if (eql(u8, s, "tag") and (rules.anyFlag(w, "-df", "--delete") or rules.anyFlag(w, "-f", "--force"))) return "It deletes or moves a tag.";
     if (eql(u8, s, "rebase") and (c.outside or !in("--continue --skip --abort --quit --edit-todo --show-current-patch", act))) return again;
@@ -66,7 +75,7 @@ pub fn undoes(c: *Ctx, all: []const Word) !?[]const u8 {
         if (long(x.text, "--prune")) break;
     } else return null; // old commits stay for two weeks
     if (in("gc prune prune-packed", s) or (eql(u8, s, "reflog") and in("expire delete", act)) or (eql(u8, s, "maintenance") and !eql(u8, act, ""))) return "It clears out old commits for good.";
-    if (eql(u8, s, "worktree") and in("remove prune", act)) return "It takes a working folder away.";
+    if (eql(u8, s, "worktree") and in("remove prune", act) and !(free and !rules.anyFlag(w, "-f", "--force"))) return "It takes a working folder away.";
     if (eql(u8, s, "submodule") and (eql(u8, act, "deinit") or rules.anyFlag(w, "-f", "--force"))) return drops;
     if (eql(u8, s, "rm")) for (w[1..]) |x| if (short(x.text, "f") or long(x.text, "--force")) return files;
     if (eql(u8, s, "checkout-index") or eql(u8, s, "read-tree")) return files;
@@ -79,6 +88,7 @@ const known = "add commit push pull merge checkout switch branch tag stash cherr
 /// Outside the sandbox; what undoes() found is asked about already.
 pub fn outside(c: *Ctx, all: []const Word) !Verdict {
     const settings: Verdict = .{ .ask = "It changes git's settings, which decide what programs git runs." };
+    const free = c.at.auto;
     const was = c.bases;
     defer c.bases = was;
     var i: usize = 1;
@@ -95,7 +105,8 @@ pub fn outside(c: *Ctx, all: []const Word) !Verdict {
             for (c.bases.items) |b| try at.append(c.a, try c.at.real(c.a, b, v) orelse return c.dim());
             switch (try c.place(v)) {
                 .inside, .plain => {},
-                .hidden, .above, .unclear => return c.dim(),
+                .hidden => if (!free) return c.dim(),
+                .above, .unclear => return c.dim(),
                 .login, .secret => return .{ .ask = rules.logins },
             }
             c.bases = at;
@@ -126,14 +137,16 @@ pub fn outside(c: *Ctx, all: []const Word) !Verdict {
         strange = strange or try nested(c, b);
     };
     const quiet: Verdict = if (strange) .judge else .run;
+    if (in("fetch pull push clone ls-remote submodule send-email", s)) auto.needs(c, .login);
 
     if (in(reads, s)) {
         for (w[1..]) |x| if (long(x.text, "--output") or (eql(u8, s, "grep") and short(x.text, "O"))) return c.dim();
         return quiet.worse(try rules.args(c, w[1..], .read));
     }
-    if (eql(u8, s, "fetch")) return quiet.worse(fetch(w));
-    if (eql(u8, s, "branch")) return if (onlyLists(w, "-a -r -v -vv -l --list --all --remotes --show-current --verbose --merged --no-merged --contains")) quiet else changes(c, w);
-    if (eql(u8, s, "tag")) return if (w.len == 1 or (w.len > 1 and in("-l --list -n --points-at --contains --merged", w[1].text) and onlyLists(w, "-l --list -n --points-at --contains --merged"))) quiet else changes(c, w);
+    if (free and eql(u8, s, "ls-remote")) return quiet.worse(fetch(w, free));
+    if (eql(u8, s, "fetch")) return quiet.worse(fetch(w, free));
+    if (eql(u8, s, "branch")) return if (onlyLists(w, "-a -r -v -vv -l --list --all --remotes --show-current --verbose --merged --no-merged --contains")) quiet else changes(c, w, strange);
+    if (eql(u8, s, "tag")) return if (w.len == 1 or (w.len > 1 and in("-l --list -n --points-at --contains --merged", w[1].text) and onlyLists(w, "-l --list -n --points-at --contains --merged"))) quiet else changes(c, w, strange);
     if (eql(u8, s, "remote")) return if (w.len == 1 or (w.len == 2 and eql(u8, w[1].text, "-v")) or in("show get-url", w[1].text)) quiet else .{ .ask = "It changes where git sends to and gets from." };
     if (eql(u8, s, "stash") and w.len > 1 and in("list show", w[1].text)) return quiet;
     if (eql(u8, s, "worktree") and w.len > 1 and eql(u8, w[1].text, "list")) return quiet;
@@ -141,6 +154,9 @@ pub fn outside(c: *Ctx, all: []const Word) !Verdict {
     if (eql(u8, s, "config")) {
         const k = if (w.len == 2) w[1].text else if (w.len == 3 and in("--get get --get-all", w[1].text)) w[2].text else return settings;
         for ([_][]const u8{ "user.", "branch.", "init.", "remote.", "core." }) |x| if (std.mem.startsWith(u8, k, x)) return quiet;
+        if (free and w.len == 3) for ([_][]const u8{ "header", "token", "password", "credential", "secret" }) |x| {
+            if (std.ascii.findIgnoreCase(k, x) != null) break;
+        } else return quiet;
         return settings;
     }
     if (eql(u8, s, "push")) return push(c, w);
@@ -151,11 +167,45 @@ pub fn outside(c: *Ctx, all: []const Word) !Verdict {
     if (eql(u8, s, "apply")) for (w[1..]) |x| if (long(x.text, "--unsafe-paths")) return c.dim();
     if (eql(u8, s, "clone")) for (w[1..]) |x| if (short(x.text, "cu") or long(x.text, "--config") or long(x.text, "--template")) return settings;
     if (!in(known, s)) return c.dim();
-    return changes(c, w);
+    return changes(c, w, strange);
+}
+
+/// Auto mode: a git command that changes no more than git or /undo has: a commit, a branch, a merge,
+/// what a clone brings. Its hooks are the user's own, but for those that lie in the project.
+fn gets(c: *Ctx, w: []const Word, s: []const u8) !bool {
+    for (w[1..]) |x| if (x.unknown and x.loose) return false;
+    if (eql(u8, s, "clone")) {
+        var n: usize = 0;
+        for (w[1..], 0..) |x, i| {
+            if (x.text.len == 0) return false;
+            if (x.text[0] == '-') {
+                if (!in("--depth --branch -b --single-branch --recursive --recurse-submodules --quiet -q --filter --no-checkout -n --bare --mirror --no-tags --progress -v --shallow-submodules", std.mem.sliceTo(x.text, '='))) return false;
+                continue;
+            }
+            if (in("--depth --branch -b --filter", w[i].text)) continue;
+            n += 1;
+            if (n == 1 and !web(x.text)) return false;
+            if (n == 2) return n == 2 and try auto.harmless(c, x.text);
+        }
+        return n == 1 and try auto.reach(c);
+    }
+    for (c.bases.items) |b| {
+        if (try c.at.of(c.a, "/", b) != .inside) return false; // (another project's: the judge)
+        if (!places.within(b, c.at.root)) return false;
+    }
+    if ((gitbox.plan(c.a, c.at.io, c.at.root, &.{}) catch return false).hooks_inside) return false;
+    return (try rules.args(c, w[1..], .write)) == .run;
+}
+
+/// An address on the web, not a folder here, and no program (ext::).
+fn web(t: []const u8) bool {
+    for ([_][]const u8{ "https://", "git@", "ssh://git@" }) |x| if (std.mem.startsWith(u8, t, x)) return !@import("../../tools/url_out.zig").carries(if (x[0] == 'h') t else "https://x/");
+    return false;
 }
 
 /// A git command that writes: in this repository and to files in the project.
-fn changes(c: *Ctx, w: []const Word) !Verdict {
+fn changes(c: *Ctx, w: []const Word, strange: bool) !Verdict {
+    if (c.at.auto and !strange and !in("submodule archive bundle remote", w[0].text) and try gets(c, w, w[0].text)) return .run;
     for (c.bases.items) |b| if (try c.at.of(c.a, "/", b) != .inside) return c.dim();
     return (try rules.args(c, w[1..], .write)).worse(.judge);
 }
@@ -179,16 +229,24 @@ fn onlyLists(w: []const Word, flags: []const u8) bool {
     return true;
 }
 
-fn fetch(w: []const Word) Verdict {
+fn fetch(w: []const Word, free: bool) Verdict {
     for (w[1..], 0..) |x, i| {
         const t = x.text;
         if (t.len > 0 and t[0] == '-') {
-            if (!in("--all --prune -p --tags -t --quiet -q --verbose -v --dry-run --no-tags -n --unshallow", t) and !std.mem.startsWith(u8, t, "--depth=")) return .judge;
+            if (!in("--all --prune -p --tags -t --quiet -q --verbose -v --dry-run --no-tags -n --unshallow", t) and !std.mem.startsWith(u8, t, "--depth=") and !(free and in("--heads -h --refs --symref --exit-code --get-url --force -f", t))) return .judge;
+        } else if (free and (web(t) or (i > 0 and refs(t)))) {
+            continue;
         } else for (t) |ch| { // a remote's name, a branch: no address, no path, no a:b
             if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '_' and ch != '.' and (ch != '/' or i == 0)) return .judge;
         }
     }
     return .run;
+}
+
+/// "main:main", "pull/5/head:pr5", "refs/heads/*"
+fn refs(t: []const u8) bool {
+    for (t) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "-_./:*+", ch) == null) return false;
+    return t.len > 0 and t[0] != '/' and t[0] != '.' and std.mem.indexOf(u8, t, "::") == null;
 }
 
 fn push(c: *Ctx, w: []const Word) !Verdict {
@@ -208,7 +266,7 @@ fn push(c: *Ctx, w: []const Word) !Verdict {
         if (first and (std.mem.indexOfScalar(u8, t, ':') != null or try c.there(t))) return elsewhere;
         first = false;
     }
-    return changes(c, w);
+    return changes(c, w, true);
 }
 
 /// v1.2, 1.2.3-rc1: a release's name.
