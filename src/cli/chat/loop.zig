@@ -224,7 +224,8 @@ const Composer = struct {
     tidy: bool = false, // room is made in the conversation while the user reads
     held_at: i64 = 0, // a message waits since then, though nothing goes on
     tidy_at: i64 = 0,
-    heat: []const u8 = theme.cool, // of the step that shows
+    age: i64 = 0, // of the step that shows, in ms
+    shine: theme.Shine = .{},
     cond: std.Io.Condition = .init,
     busy: bool = false,
     pace: Pace = .{},
@@ -1450,6 +1451,12 @@ const Composer = struct {
         return if (b.c.coder) |k| k.jobs else null;
     }
 
+    /// The live line's colour, for a step that has been running for `ms`.
+    fn warm(b: *Composer, v: *Dock.View, now: i64, ms: i64) void {
+        v.heat = theme.heat(ms);
+        if (b.theme.full and b.theme.bg != null and !b.dock.mono) v.shine = b.shine.go(now, ms, text.width(v.now));
+    }
+
     fn turn(b: *const Composer, now: i64) []const u8 {
         return theme.spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 125 else 100)), theme.spin.len))];
     }
@@ -1471,7 +1478,7 @@ const Composer = struct {
             const waits = !x.key.job and x.from == 0;
             const what = if (x.key.job) try std.mem.concat(a, u8, &.{ "Running ", if (b.view.?.job) |j| j.name else "" }) else if (waits) "Waits for its turn" else sb.now();
             v.now = b.steady(what, now);
-            v.heat = theme.heat(if (x.key.job) x.ms.? else if (waits) 0 else now - sb.since);
+            b.warm(&v, now, if (x.key.job) x.ms.? else if (waits) 0 else now - sb.since);
             if (!waits) v.figures = figures(&nb, x.ms orelse now - x.from, if (x.key.job) 0 else sb.tokens);
             if (!x.key.job) v.thought = sb.thought();
             if (!x.key.job) v.tail = sb.tail();
@@ -1527,9 +1534,9 @@ const Composer = struct {
             v.now = b.steady(what, now);
             if (std.mem.eql(u8, v.now, what)) {
                 v.read = sb.read;
-                b.heat = theme.heat(now - sb.since);
+                b.age = now - sb.since;
             }
-            v.heat = b.heat;
+            b.warm(&v, now, b.age);
             var ca: [16]u8 = undefined;
             var cb: [16]u8 = undefined;
             var w: std.Io.Writer = .fixed(&rb);
@@ -1545,7 +1552,7 @@ const Composer = struct {
             b.was_busy = false;
             v.spin = b.turn(now);
             v.now = "Shortening the chat";
-            v.heat = theme.heat(now - b.tidy_at);
+            b.warm(&v, now, now - b.tidy_at);
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         } else {
             b.was_busy = false;
@@ -1553,7 +1560,7 @@ const Composer = struct {
             if (!b.waiting.any()) b.held_at = 0 else if (b.held_at == 0) b.held_at = now else if (now - b.held_at > 700) {
                 v.spin = b.turn(now);
                 v.now = "Getting ready";
-                v.heat = theme.heat(now - b.held_at);
+                b.warm(&v, now, now - b.held_at);
                 v.figures = figures(&nb, now - b.held_at, 0);
             }
             v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
@@ -1670,8 +1677,31 @@ test "chat composer: the live line heats up with the step that runs, its figures
         try std.testing.expect(std.mem.startsWith(u8, l, x[1]));
         try std.testing.expect(std.mem.indexOf(u8, l, "Running make" ++ theme.reset ++ theme.dim ++ text.sep ++ "5m 00s") != null);
     }
-    // what is sent for it: orange where there is one, else yellow, and never red
+    // in 24-bit colour it glides, and a light runs over the words: the words are the same, and the light
+    // goes on when they change
     const dark = theme.from(.{ 0, 0, 0 }, true);
+    b.theme = dark;
+    b.dock.th = &b.theme;
+    for ([_][]const u8{ "Running make", "Reading a.zi" }) |w| {
+        @memcpy(sb.nb[0..12], w);
+        for (0..3) |_| b.draw(&sb);
+        b.next_at = 0; // (these words have been true for a while)
+        b.draw(&sb);
+        const l = for (0..b.dock.was.n) |i| {
+            if (std.mem.indexOf(u8, b.dock.was.get(i), "esc stops it") != null) break b.dock.was.get(i);
+        } else return error.TestUnexpectedResult;
+        var plain: [400]u8 = undefined;
+        errdefer std.debug.print("{s}\n", .{l});
+        try std.testing.expect(std.mem.indexOf(u8, @import("live.zig").strip(&plain, l), w) != null and std.mem.indexOf(u8, l, "\x1b[0;1;38;2;") != null);
+        b.shine.at = 5;
+    }
+    b.draw(&sb);
+    try std.testing.expect(b.shine.at >= 5);
+    b.dock.mono = true; // NO_COLOR
+    b.draw(&sb);
+    for (0..b.dock.was.n) |i| try std.testing.expect(std.mem.indexOf(u8, b.dock.was.get(i), "38;2;") == null or std.mem.indexOf(u8, b.dock.was.get(i), "esc stops it") == null);
+    b.dock.mono = false;
+    // what is sent for it: orange where there is one, else yellow, and never red
     for ([_]struct { u32, u32, []const u8 }{ .{ dark.glow, 0, "38;2;255;128;24" }, .{ 0, 0, "93" }, .{ 2 << 24 | 208, 0, "38;5;208" } }) |x| {
         cells.hot = x[0];
         cells.live = x[1];

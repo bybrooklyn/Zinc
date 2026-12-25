@@ -27,7 +27,8 @@ const View_ = struct {
     spin: []const u8 = "",
     now: []const u8 = "",
     hint: []const u8 = "",
-    heat: []const u8 = theme.live, // the colour of the two before it (theme.heat)
+    heat: []const u8 = theme.live, // the colour of the two before it (theme.heat),
+    shine: ?theme.Shine = null, // or, where there is 24-bit colour, how that glides
     asks: bool = false, // `now` is a question
     /// behind it: figures that change
     figures: []const u8 = "",
@@ -712,7 +713,8 @@ pub const Dock = struct {
         const have = d.wide() - 4;
         var cut: [400]u8 = undefined;
         const now = wrap.truncate(&cut, v.now, have);
-        d.put(b, "{s}{s} {f}{s}", .{ live, if (v.spin.len > 0) v.spin else "?", text.safe(now), off });
+        const spin = if (v.spin.len > 0) v.spin else "?";
+        if (v.shine) |s| d.lit(s, spin, now) else d.put(b, "{s}{s} {f}{s}", .{ live, spin, text.safe(now), off });
         var w = text.width(now);
         const bar = 20;
         if (v.read[1] > 0 and w + 2 + bar < have) {
@@ -735,6 +737,30 @@ pub const Dock = struct {
             }
         }
         b.appendSlice(d.gpa, off) catch {};
+    }
+
+    /// `s`, and the light that runs over it from left to right.
+    fn lit(d: *Dock, shine: theme.Shine, spin: []const u8, s: []const u8) void {
+        const b = &d.new.b;
+        var one: [32]u8 = undefined;
+        var two: [32]u8 = undefined;
+        var was = shine.seq(d.th, &one, null);
+        d.put(b, "{s}{s} ", .{ was, spin });
+        var i: usize = 0;
+        var col: f32 = 0;
+        while (i < s.len) {
+            const j = text.next(s, i);
+            const w: f32 = @floatFromInt(text.seqWidth(s[i..j]));
+            const c = shine.seq(d.th, if (was.ptr == &one) &two else &one, col + w / 2);
+            if (!std.mem.eql(u8, was, c)) {
+                b.appendSlice(d.gpa, c) catch {};
+                was = c;
+            }
+            d.put(b, "{f}", .{text.safe(s[i..j])});
+            col += w;
+            i = j;
+        }
+        b.appendSlice(d.gpa, theme.reset) catch {};
     }
 
     /// Figures to the row's end, `w` columns being taken; the first ones go where they do not fit.

@@ -31,14 +31,118 @@ pub const dot = "●"; // before the model's words, and a change
 pub const pick = "›"; // before yours, and what is chosen
 pub const spin = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
 
-/// The live line heats up: how long the step that runs has been running shows in its colour. Three
-/// fixed steps, nothing in between, and never red: that is for errors.
+/// The live line heats up: how long the step that runs has been running shows in its colour, never red:
+/// that is for errors. In 24-bit colour it glides (`Shine`); elsewhere these three fixed steps.
 pub fn heat(ms: i64) []const u8 {
     return if (ms < 10_000) cool else if (ms < 60_000) live else hot;
 }
 
 test "theme: a step is grey, yellow after 10 seconds, orange after a minute" {
     for ([_]struct { i64, []const u8 }{ .{ 0, cool }, .{ 9_000, cool }, .{ 11_000, live }, .{ 59_000, live }, .{ 61_000, hot }, .{ 3_600_000, hot } }) |x| try std.testing.expectEqualStrings(x[1], heat(x[0]));
+}
+
+/// The live line in 24-bit colour: a warmth that glides from grey (0) over yellow (1, at 10 seconds) to
+/// orange (2, at a minute), and a light that runs over the words.
+pub const Shine = struct {
+    warm: f32 = 0,
+    at: f32 = off, // the column it stands on
+    when: i64 = 0, // the last picture
+
+    const off = -7; // it is not there yet
+    const away = 22; // columns behind the words before it comes again
+    const reach = 5.5; // how far it falls to both sides
+
+    /// The next picture, of words `width` columns wide and a step that has been running for `ms`. Other
+    /// words or another step change nothing at once: the light goes on where it is, and what was warm
+    /// cools down within a second.
+    pub fn go(s: *Shine, now: i64, ms: i64, width: usize) Shine {
+        const t: f32 = @floatFromInt(std.math.clamp(ms, 0, 60_000));
+        const to = if (t < 10_000) t / 10_000 else 1 + (t - 10_000) / 50_000;
+        const past = now - s.when;
+        s.when = now;
+        if (past < 0 or past > 1000) { // the line has just come
+            s.warm = to;
+            s.at = off;
+            return s.*;
+        }
+        const dt: f32 = @floatFromInt(past);
+        s.warm = std.math.clamp(to, s.warm - dt / 600, s.warm + dt / 600);
+        s.at += dt / 45;
+        if (s.at > @as(f32, @floatFromInt(width)) + away) s.at = off;
+        return s.*;
+    }
+
+    /// The colour of the column `col` (null: of what the light does not touch).
+    pub fn seq(s: Shine, t: *const Theme, b: *[32]u8, col: ?f32) []const u8 {
+        const far = if (col) |c| @abs(c - s.at) else reach;
+        const near = if (far >= reach) 0 else (@cos(std.math.pi * far / reach) + 1) / 2;
+        const light = t.warm != 0;
+        const yellow: u32 = if (light) t.warm else 0xfdc23a;
+        // (in 64 steps from one to the next: none of them can be seen, and the line is not sent anew for less)
+        const w = @round(s.warm * 64) / 64;
+        const base = if (w <= 1) between(t.grey, yellow, w) else between(yellow, t.glow, w - 1);
+        const c = blend(base, if (light) .{ 0, 0, 0 } else .{ 255, 255, 255 }, 0.75 * @round(near * 16) / 16);
+        return std.fmt.bufPrint(b, "\x1b[0;1;38;2;{d};{d};{d}m", .{ @as(u8, @round(c[0])), @as(u8, @round(c[1])), @as(u8, @round(c[2])) }) catch unreachable;
+    }
+
+    fn between(a: u32, b: u32, x: f32) [3]f32 {
+        return blend(rgb(a), rgb(b), x);
+    }
+
+    fn blend(a: [3]f32, b: [3]f32, x: f32) [3]f32 {
+        var c: [3]f32 = undefined;
+        for (a, b, &c) |v, w, *o| o.* = v + (w - v) * x;
+        return c;
+    }
+
+    fn rgb(c: u32) [3]f32 {
+        return .{ @floatFromInt(c >> 16 & 255), @floatFromInt(c >> 8 & 255), @floatFromInt(c & 255) };
+    }
+};
+
+test "theme: the live line glides from grey over yellow to orange, and no step of it can be seen" {
+    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 255, 255, 255 } }) |bg| {
+        const t = from(bg, true);
+        const T = struct {
+            fn at(s: Shine, th: *const Theme, col: ?f32) ![3]i32 {
+                var b: [32]u8 = undefined;
+                var it = std.mem.splitScalar(u8, s.seq(th, &b, col)["\x1b[0;1;38;2;".len..], ';');
+                var c: [3]i32 = undefined;
+                for (&c) |*o| o.* = try std.fmt.parseInt(i32, std.mem.trimEnd(u8, it.next().?, "m"), 10);
+                return c;
+            }
+            fn apart(a: [3]i32, b: [3]i32) u32 {
+                var m: u32 = 0;
+                for (a, b) |x, y| m = @max(m, @abs(x - y));
+                return m;
+            }
+        };
+        var s: Shine = .{};
+        _ = s.go(0, 0, 30);
+        var was = try T.at(s, &t, null);
+        try std.testing.expectEqual(t.grey & 0xffffff, @as(u32, @intCast(was[0] << 16 | was[1] << 8 | was[2])));
+        var now: i64 = 0;
+        var at = s.at;
+        // 70 seconds of one step, then others, with words of another width
+        while (now < 80_000) : (now += 80) {
+            const ms = if (now < 70_000) now else @mod(now, 700);
+            _ = s.go(now, ms, if (now < 30_000) 30 else 12);
+            const c = try T.at(s, &t, null);
+            errdefer std.debug.print("{d} ms: {any} {any}\n", .{ now, was, c });
+            try std.testing.expect(T.apart(was, c) <= if (now < 70_000) @as(u32, 4) else 20); // (it cools down fast, but not at once)
+            if (now == 10_000 - 80) try std.testing.expect(T.apart(c, .{ if (t.warm != 0) 0x88 else 0xfd, if (t.warm != 0) 0x49 else 0xc2, if (t.warm != 0) 0 else 0x3a }) <= 4);
+            if (now == 64_000) try std.testing.expectEqual(t.glow & 0xffffff, @as(u32, @intCast(c[0] << 16 | c[1] << 8 | c[2])));
+            was = c;
+            // the light goes on, whatever the words are, or begins again from the left when it is away
+            try std.testing.expect((s.at > at and s.at - at < 2) or (s.at < 0 and at > 12 + 20) or now == 0);
+            at = s.at;
+        }
+        try std.testing.expect(s.warm < 0.1); // and it is grey again
+        s.at = 10;
+        try std.testing.expect(T.apart(try T.at(s, &t, 10), try T.at(s, &t, 9)) < 14 and T.apart(try T.at(s, &t, 10), try T.at(s, &t, null)) > 60);
+        _ = s.go(now + 5000, 40_000, 12); // it was not there for a while: at once as warm as it is
+        try std.testing.expect(s.warm == 1.6 and s.at < 0);
+    }
 }
 
 pub const Theme = struct {

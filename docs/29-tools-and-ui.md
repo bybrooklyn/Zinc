@@ -421,9 +421,12 @@ terminal's process, not in the server.
   go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
   failed and its reason; all others "exit 1" and the first error. The model gets the output as before.
 - While a command runs, its last three lines stand under the live line.
-- **The live line heats up** (`heat` in theme.zig): grey when a step begins, the terminal's yellow after 10
-  seconds, orange after a minute, never red. The time is that of the step that runs, not of the exchange.
-  Only its mark and words have the colour. With 16 colours it stays yellow.
+- **The live line heats up** (`Shine` in theme.zig): it glides from grey over yellow, 10 seconds into a step,
+  to orange after a minute, never red, and a light runs over its words. The time is that of the step that
+  runs, not of the exchange. A new step cools it down within a second; the light goes on where it is, also
+  over other words. Only its mark and words have the colour. All that needs 24-bit colour and a known
+  background; elsewhere there are the three fixed steps (`heat`), with 16 colours no orange, with NO_COLOR
+  nothing.
 - **Subagents and jobs** stand in a list right under the line you type in (under.zig), where you are in
   the last row below it. A row says what that one does now or did last ("reads src/build.ts", does.zig),
   never "Thinking"; nothing in the list moves. One that is over has a green dot and its time, one without
