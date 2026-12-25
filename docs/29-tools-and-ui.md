@@ -252,10 +252,13 @@ terminal's process, not in the server.
   would take has "recommended" at its end. Several questions have tabs; the last page has a row for each
   with its answer, Up and Enter change one, Enter on "Send" sends them.
 - The command that a question is about stands in it, right above the answers (asks.zig, block.zig): whole
-  in up to six rows, else its beginning and the row that counts, and `Ctrl+O` has all of it. The words that
-  made Zinc ask are bold, and the title names them: "Run this with sudo?", "Let this change /etc/passwd?"
-  (hot.zig asks the rules again without one word at a time). What a tool is called with is only shown there:
-  nothing that the model writes becomes part of the question itself.
+  in up to six rows, else the rows that count and then its beginning, and `Ctrl+O` has all of it. The words
+  that made Zinc ask are bold (hot.zig asks the rules again without one word at a time, for a tenth of a
+  second at most, and says so when that was too short). The title names them only when the rest of the command
+  would run without a question: "Run this with sudo?", "Let this change /etc/passwd?" (ask_title.zig). That
+  nothing has checked the rest is never cut off, "always" is offered only where all that it covers can be
+  read, and letters that do not show are written out. What a tool is called with is only shown there: nothing
+  that the model writes becomes part of the question itself.
 - `-p` has nobody to ask: it refuses `outside`, and what would ask.
 - The sandbox: the project and `/tmp` are writable, the programs on PATH and in `/opt` are there, HOME
   is one of its own that keeps the caches. Of the user's HOME nothing else shows, but for a file or
