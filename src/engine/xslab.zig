@@ -42,7 +42,7 @@ pub const Region = struct {
         @memset(r.handles, 0);
         r.base = try B.vaReserve(r.reserved);
         errdefer B.vaFree(r.base, r.reserved);
-        errdefer r.resize(0) catch unreachable; // a refused map keeps the slabs before it
+        errdefer r.shrink(0); // a refused map keeps the slabs before it
         try r.resize(@min(n, std.math.divCeil(usize, start, sb) catch unreachable));
         return r;
     }
@@ -51,7 +51,7 @@ pub const Region = struct {
         if (r.fixed) {
             if (r.base != 0) B.free(r.base);
         } else {
-            r.resize(0) catch unreachable;
+            r.shrink(0);
             if (r.base != 0) B.vaFree(r.base, r.reserved);
             r.gpa.free(r.handles);
         }
@@ -72,14 +72,19 @@ pub const Region = struct {
     pub fn resize(r: *Region, n: usize) !void {
         if (r.fixed) return if (n == r.mapped) {} else error.Fixed;
         const want = @min(n, r.handles.len);
-        while (r.mapped > want) {
-            r.mapped -= 1;
-            B.vmmUnmap(r.base + r.mapped * r.slab, r.slab, r.handles[r.mapped]);
-            r.handles[r.mapped] = 0;
-        }
+        r.shrink(want);
         while (r.mapped < want) {
             r.handles[r.mapped] = try B.vmmMapFor(r.acct, r.base + r.mapped * r.slab, r.slab);
             r.mapped += 1;
+        }
+    }
+
+    /// Unmap the top slabs past `n`. Never fails, so an error path can end with it.
+    fn shrink(r: *Region, n: usize) void {
+        while (r.mapped > n) {
+            r.mapped -= 1;
+            B.vmmUnmap(r.base + r.mapped * r.slab, r.slab, r.handles[r.mapped]);
+            r.handles[r.mapped] = 0;
         }
     }
 };
