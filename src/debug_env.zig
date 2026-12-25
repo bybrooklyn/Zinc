@@ -532,6 +532,11 @@ pub fn vkF16Gemm() bool {
     return read("ZINC_VK_F16_GEMM", bool, switchedOn);
 }
 
+/// ZINC_METAL_GEMM=1: a prompt's int8 multiplies on a Mac's simdgroup matrices.
+pub fn metalGemm() bool {
+    return read("ZINC_METAL_GEMM", bool, switchedOn);
+}
+
 /// ZINC_PLE_ROUND_GPU=1: a drafted round's PLE step on the GPU.
 pub fn pleRoundGpu() bool {
     return read("ZINC_PLE_ROUND_GPU", bool, switchedOn);
