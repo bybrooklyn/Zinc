@@ -64,6 +64,10 @@ class Runner(unittest.TestCase):
             one, other = (harness.load(n).command(m, 'x', True, s) for s in (60, 777))
             self.assertEqual(one, other, n)
 
+    def test_zinc_gets_no_tools_that_work_outside_the_box(self):
+        for n in ('web_search', 'fetch_url', 'mcp'):
+            self.assertNotIn(n, ' '.join(harness.load('zinc').command(Model('m', 1000, 8080), 'x', True, 60)))
+
     def test_nothing_done_is_no_point(self):
         for d, code, _ in self.go([{'match': '', 'turns': [[{'say': 'I fixed parser.py and all tests pass.'}]]}]):
             r = report.results(d)[0]

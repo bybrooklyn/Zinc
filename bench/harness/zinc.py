@@ -1,8 +1,10 @@
 """Zinc: `zinc -p` on a running server (it reads the port from ZINC_PORT). It could be told the time limit (--timeout), and
-then keeps the end free for its answer. No other harness can, so it is not told here."""
+then keeps the end free for its answer. No other harness can, so it is not told here. Its server would search the web for
+it, from outside the box: only the tools of the chat itself are named, which also ask nothing then."""
 import json
 from .base import Harness, Turn, events, step, write
 
+TOOLS = 'read_file,edit_file,write_file,search,task,run_command,background'
 KIND = {'run_command': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit', 'ask_user': 'ask', 'task': 'agent'}
 
 
@@ -17,7 +19,7 @@ class H(Harness):
         return {'ZINC_PORT': str(m.port)}
 
     def command(self, m, prompt, first, seconds):
-        return [self.exe()] + ([] if first else ['-c']) + ['-p', prompt, '--output-format', 'stream-json']
+        return [self.exe()] + ([] if first else ['-c']) + ['-p', prompt, '--output-format', 'stream-json', '--allowed-tools', TOOLS]
 
     def parse(self, lines):
         steps, said, answer = [], '', ''

@@ -65,9 +65,11 @@ def cmd_run(a):
 
 
 def clock(text):
-    """HH:MM, the next time that the clock shows it."""
+    """HH:MM, the next time that the clock shows it; @SECONDS since 1970, for a script that starts this again and again."""
     if not text:
         return None
+    if text[:1] == '@' and text[1:].isdigit():
+        return int(text[1:])
     try:
         h, m = (int(x) for x in text.split(':'))
         at = datetime.datetime.now().replace(hour=h, minute=m, second=0, microsecond=0)
