@@ -1499,6 +1499,32 @@ test "serial step events interleave: each .step right after its call, before the
     try testing.expectEqualStrings("SEPSEP", ord.seq.items);
 }
 
+test "what a search cost is told before its end, alone or beside others, and nothing where it cost nothing" {
+    const Paid = struct {
+        fn call(_: *const tool.Tool, c: *tool.Ctx, _: std.json.ObjectMap) anyerror!tool.Result {
+            return .{ .text = try c.arena.dupe(u8, "hits"), .summary = "Found", .dollars = 0.001, .by = "serper" };
+        }
+    };
+    for ([_]bool{ false, true }) |par| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tok = try fixture.tokenizer(testing.allocator);
+        defer tok.deinit();
+        var reg: tool.Registry = .{ .gpa = testing.allocator };
+        defer reg.deinit();
+        try reg.add(.{ .name = "slow", .description = "s", .schema = "{}", .call = Paid.call });
+        try reg.add(.{ .name = "other", .description = "o", .schema = "{}", .call = StreamSlow.callSlow });
+        const tenv: tool.Env = .{ .max_result = 1 << 20 };
+        var script: Script = .{ .tok = &tok, .replies = &.{ slow_call ++ "<tool_call>\n<function=other>\n</function>\n</tool_call>", "done" } };
+        var ev: Events = .{ .a = a };
+        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &script, .step = Script.step }, .reg = &reg, .tenv = &tenv, .parallel = par }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false }, .{ .ctx = &ev, .f = Events.f });
+        defer o.deinit();
+        const paid = std.mem.indexOf(u8, ev.log.items, "{\"type\":\"paid\",\"by\":\"serper\",\"dollars\":0.001,\"trouble\":\"\"}\n{\"type\":\"tool_end\"");
+        try testing.expect(paid != null and std.mem.count(u8, ev.log.items, "\"paid\"") == 1);
+    }
+}
+
 test "a sink failure on .step after streaming rolls back and joins the worker" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

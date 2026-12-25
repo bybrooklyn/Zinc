@@ -1,11 +1,10 @@
-//! The engine chain against loopback fakes: refusals, bot pages, resting hosts, public
-//! instances that refuse or answer, the list's refresh, Wikipedia last, the owner's backend first.
+//! The engine chain against loopback fakes: refusals, bot pages, resting hosts, Wikipedia last,
+//! the owner's backends first, and a paid one only when a free one has nothing.
 const std = @import("std");
 const testing = std.testing;
 const chain = @import("chain.zig");
 const engines = @import("engines.zig");
 const pacer = @import("pacer.zig");
-const pub_sx = @import("searx_public.zig");
 const web = @import("web.zig");
 const fake = @import("fake_server.zig");
 
@@ -14,23 +13,27 @@ const wiki_json = "[\"q\",[\"Zig (programming language)\"],[\"\"],[\"https://en.
 const ddg_page = "<div class=\"result\"><a rel=\"nofollow\" class=\"result__a\" href=\"https://d.example/\">From DDG</a><a class=\"result__snippet\" href=\"x\">s</a></div>";
 
 const empty_json = "{\"results\":[]}";
+const blocked_json = "{\"results\":[],\"unresponsive_engines\":[[\"google cse\",\"Suspended: CAPTCHA\"],[\"duckduckgo\",\"access denied\"]]}";
+// as serper.dev and serpex.dev/docs/api/search show them
+const serper_json = "{\"searchParameters\":{\"q\":\"zig\",\"type\":\"search\"},\"organic\":[{\"title\":\"From Serper\",\"link\":\"https://ziglang.org/\",\"snippet\":\"text\",\"position\":1}],\"credits\":1}";
+const serpex_json = "{\"id\":\"3f6c\",\"query\":\"zig\",\"engines\":[\"auto\"],\"results\":[{\"title\":\"From Serpex\",\"url\":\"https://ziglang.org/\",\"snippet\":\"text\",\"position\":1,\"engine\":\"auto\"}],\"metadata\":{\"number_of_results\":1,\"credits_used\":5,\"status\":\"success\"}}";
 const replies = [_]fake.Reply{
     .{ .path = "/ddg/", .status = "202 Accepted", .body = "<div class=\"anomaly-modal\">bots</div>" },
     .{ .path = "/ddg-ok/", .body = ddg_page },
     .{ .path = "/lite/", .body = "<!doctype html><html><head><title>Making sure you&#39;re not a bot!</title></head></html>" },
-    .{ .path = "/sx-ok/search", .ctype = "application/json", .body = hits_json },
-    .{ .path = "/sx-429/search", .status = "429 Too Many Requests", .body = "Too Many Requests" },
     .{ .path = "/sx-empty/search", .ctype = "application/json", .body = empty_json },
-    .{ .path = "/sx-anomaly/search", .ctype = "application/json", .body = "{\"results\":[{\"url\":\"https://a.example/anomaly.js\",\"title\":\"challenge-form docs\",\"content\":\"text\"}]}" },
     .{ .path = "/sx-junk/search", .ctype = "application/json", .body = "<!doctype html><p>oops" },
     .{ .path = "/own/search", .ctype = "application/json", .body = hits_json },
+    .{ .path = "/blocked/search", .ctype = "application/json", .body = blocked_json },
+    .{ .path = "/serper", .ctype = "application/json", .body = serper_json },
+    .{ .path = "/serpex", .ctype = "application/json", .body = serpex_json },
+    .{ .path = "/no-credit", .status = "400 Bad Request", .ctype = "application/json", .body = "{\"message\":\"Not enough credits\",\"statusCode\":400}" },
     .{ .path = "/w/", .ctype = "application/json", .body = wiki_json },
 };
 
 const Fx = struct {
     s: fake.Server = .{ .sock = -1, .port = 0, .replies = &replies },
     p: pacer.Pacer = .{},
-    dir: []const u8 = "",
 
     fn url(f: *Fx, a: std.mem.Allocator, path: []const u8) ![]const u8 {
         var b: [128]u8 = undefined;
@@ -38,13 +41,7 @@ const Fx = struct {
     }
 
     fn opts(f: *Fx, a: std.mem.Allocator, ddg_path: []const u8) !web.Options {
-        return .{ .allow_private = true, .timeout_ms = 3000, .pacer = &f.p, .pace_ms = 0, .search_url = try f.url(a, ddg_path), .lite_url = try f.url(a, "/lite/?q="), .wiki_url = try f.url(a, "/w/?search="), .public_list_url = try f.url(a, "/instances.json") };
-    }
-
-    fn cache(f: *Fx, a: std.mem.Allocator, insts: []const pub_sx.Inst, fetched: i64) ![]const u8 {
-        const path = try std.fmt.allocPrint(a, "{s}/searx-public.json", .{f.dir});
-        pub_sx.save(a, testing.io, path, .{ .fetched = fetched, .instances = try a.dupe(pub_sx.Inst, insts) });
-        return path;
+        return .{ .allow_private = true, .timeout_ms = 3000, .pacer = &f.p, .pace_ms = 0, .search_url = try f.url(a, ddg_path), .lite_url = try f.url(a, "/lite/?q="), .wiki_url = try f.url(a, "/w/?search=") };
     }
 };
 
@@ -52,46 +49,20 @@ fn has(s: []const u8, x: []const u8) bool {
     return std.mem.indexOf(u8, s, x) != null;
 }
 
-test "chain: DuckDuckGo refuses, lite serves a bot page, a public instance answers" {
+test "chain: DuckDuckGo refuses, lite serves a bot page: Wikipedia, and both rest" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
     var f: Fx = .{};
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    f.dir = buf[0..try tmp.dir.realPath(testing.io, &buf)];
     try f.s.start();
     defer f.s.stop();
-    const c: engines.Config = .{ .cache = try f.cache(a, &.{.{ .url = try f.url(a, "/sx-ok") }}, pub_sx.now()) };
-    const r = try chain.search(a, testing.io, c, try f.opts(a, "/ddg/?q="), "zig", null);
-    try testing.expectEqual(@as(u16, 200), r.status);
-    try testing.expectEqualStrings("From an instance", r.hits[0].title);
-    try testing.expect(has(r.note, "DuckDuckGo refused (rests 30 s)") and has(r.note, "these are from 127.0.0.1:"));
-}
-
-test "chain: a refusing instance rests a day; resting hosts are skipped; Wikipedia last" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var f: Fx = .{};
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    f.dir = buf[0..try tmp.dir.realPath(testing.io, &buf)];
-    try f.s.start();
-    defer f.s.stop();
-    const bad = try f.url(a, "/sx-429");
-    const c: engines.Config = .{ .cache = try f.cache(a, &.{.{ .url = bad }}, pub_sx.now()) };
     const o = try f.opts(a, "/ddg/?q=");
-    const r = try chain.search(a, testing.io, c, o, "zig", null);
-    try testing.expectEqualStrings("Wikipedia", r.engine);
+    const r = try chain.search(a, testing.io, .{}, o, "zig", null);
+    try testing.expectEqual(@as(u16, 200), r.status);
     try testing.expectEqualStrings("https://en.wikipedia.org/wiki/Zig_(programming_language)", r.hits[0].url);
-    try testing.expect(has(r.note, "SearXNG refused") and has(r.note, "these are from Wikipedia"));
-    const back = pub_sx.load(a, testing.io, c.cache);
-    try testing.expect(back.instances[0].bad_until > pub_sx.now() + pub_sx.day_s - 60);
-    // again: DuckDuckGo rests, so it is skipped without a request; the instance is off
-    const r2 = try chain.search(a, testing.io, c, o, "zig", null);
+    try testing.expect(has(r.note, "DuckDuckGo refused (rests 30 s)") and has(r.note, "these are from Wikipedia"));
+    // again: DuckDuckGo rests, so it is skipped without a request
+    const r2 = try chain.search(a, testing.io, .{}, o, "zig", null);
     try testing.expectEqualStrings("Wikipedia", r2.engine);
     try testing.expect(has(r2.note, "DuckDuckGo resting; DuckDuckGo lite resting; these are from Wikipedia"));
     // everything refusing: no hits, 503, the reasons
@@ -102,36 +73,79 @@ test "chain: a refusing instance rests a day; resting hosts are skipped; Wikiped
     try testing.expect(has(r3.note, "Wikipedia refused"));
 }
 
-test "chain: the instance list is fetched when stale, filtered, cached" {
+const Ring = struct {
+    fn get(_: *const anyopaque, a: std.mem.Allocator, id: []const u8) ?[]const u8 {
+        for ([_][2][]const u8{ .{ "search.serper", "serper-key" }, .{ "search.serpex", "sk_serpex" } }) |x| if (std.mem.eql(u8, x[0], id)) return a.dupe(u8, x[1]) catch null;
+        return null;
+    }
+    const keys: engines.Keys = .{ .ctx = "", .f = get };
+};
+
+test "chain: a paid engine is asked only when the free one has nothing, with its key and nobody else's, and says what it cost" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
     var f: Fx = .{};
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    f.dir = buf[0..try tmp.dir.realPath(testing.io, &buf)];
-    // a healthy https instance on a closed port (refused at once), and an unhealthy one
-    const list = "{\"instances\":{\"https://127.0.0.1:1/\":{\"network_type\":\"normal\",\"error\":null,\"timing\":{\"search\":{\"success_percentage\":100}},\"uptime\":{\"uptimeWeek\":100}}," ++
-        "\"https://127.0.0.1:2/\":{\"network_type\":\"normal\",\"error\":null,\"timing\":{\"search\":{\"success_percentage\":10}},\"uptime\":{\"uptimeWeek\":100}}}}";
-    const rs = [_]fake.Reply{
-        .{ .path = "/ddg/", .status = "429 Too Many Requests", .body = "" },
-        .{ .path = "/lite/", .status = "403 Forbidden", .body = "" },
-        .{ .path = "/instances.json", .ctype = "application/json", .body = list },
-        .{ .path = "/w/", .ctype = "application/json", .body = wiki_json },
-    };
-    f.s.replies = &rs;
     try f.s.start();
     defer f.s.stop();
-    const c: engines.Config = .{ .cache = try std.fmt.allocPrint(a, "{s}/cache/searx-public.json", .{f.dir}) };
-    const r = try chain.search(a, testing.io, c, try f.opts(a, "/ddg/?q="), "zig", null);
-    try testing.expectEqualStrings("Wikipedia", r.engine);
-    try testing.expect(has(r.note, "SearXNG failed (ConnectionRefused)"));
-    const back = pub_sx.load(a, testing.io, c.cache);
-    try testing.expect(!pub_sx.stale(back, pub_sx.now()));
-    try testing.expectEqual(@as(usize, 1), back.instances.len);
-    try testing.expectEqualStrings("https://127.0.0.1:1", back.instances[0].url);
-    try testing.expect(back.instances[0].bad_until > pub_sx.now());
+    defer f.s.freeReqs();
+    const o = try f.opts(a, "/ddg/?q=");
+    const serper: engines.Backend = .{ .backend = .serper, .url = try f.url(a, "/serper") };
+    const serpex: engines.Backend = .{ .backend = .serpex, .url = try f.url(a, "/serpex") };
+
+    const own = try chain.search(a, testing.io, .{ .list = &.{ .{ .backend = .searxng, .url = try f.url(a, "/own") }, serper }, .keys = Ring.keys }, o, "zig", null);
+    try testing.expectEqualStrings("SearXNG", own.engine);
+    try testing.expect(own.dollars == 0 and f.s.reqCount() == 1);
+
+    // her SearXNG answers, and the engines behind it are blocked
+    const blocked: engines.Backend = .{ .backend = .searxng, .url = try f.url(a, "/blocked") };
+    const paid = try chain.search(a, testing.io, .{ .list = &.{ blocked, serper, serpex }, .keys = Ring.keys }, o, "zig news", .week);
+    try testing.expectEqualStrings("From Serper", paid.hits[0].title);
+    try testing.expect(has(paid.note, "SearXNG failed (EnginesBlocked); these are from Serper"));
+    try testing.expectApproxEqAbs(@as(f64, 0.001), paid.dollars, 1e-9);
+    try testing.expect(std.mem.eql(u8, paid.by, "serper") and f.s.reqCount() == 3);
+    const sent = f.s.reqAt(2);
+    try testing.expect(std.mem.startsWith(u8, sent, "POST /serper ") and std.ascii.findIgnoreCase(sent, "x-api-key: serper-key\r\n") != null);
+    try testing.expect(std.mem.endsWith(u8, sent, "{\"q\":\"zig news\",\"tbs\":\"qdr:w\"}"));
+    try testing.expect(!has(f.s.reqAt(1), "serper-key"));
+
+    // no credit there: the next one, and what the user has to know of it
+    const out: engines.Backend = .{ .backend = .serper, .url = try f.url(a, "/no-credit") };
+    const next = try chain.search(a, testing.io, .{ .list = &.{ out, serpex }, .keys = Ring.keys }, o, "zig news", .week);
+    try testing.expectEqualStrings("From Serpex", next.hits[0].title);
+    try testing.expectApproxEqAbs(@as(f64, 0.0008), next.dollars, 1e-9);
+    try testing.expectEqualStrings("Serper has no credit left", next.trouble);
+    const last = f.s.reqAt(f.s.reqCount() - 1);
+    var day: [10]u8 = undefined;
+    try testing.expect(std.ascii.findIgnoreCase(last, "authorization: Bearer sk_serpex\r\n") != null);
+    try testing.expect(std.mem.endsWith(u8, last, try std.fmt.allocPrint(a, "{{\"q\":\"zig news after:{s}\"}}", .{@import("dates.zig").ago(&day, 7)})));
+
+    // before the model has asked for it nothing is paid, and no worse engine takes its place
+    const n = f.s.reqCount();
+    const early = try chain.search(a, testing.io, .{ .list = &.{ blocked, serper }, .keys = Ring.keys, .free = true }, o, "zig", null);
+    try testing.expect(early.status == 503 and f.s.reqCount() == n + 1);
+
+    // without a key it goes on, and that is said
+    const none = try chain.search(a, testing.io, .{ .list = &.{serper} }, try f.opts(a, "/ddg-ok/?q="), "zig", null);
+    try testing.expectEqualStrings("DuckDuckGo", none.engine);
+    try testing.expectEqualStrings("Serper has no key", none.trouble);
+}
+
+test "chain: an engine of the user's own that has nothing is an answer, once nobody else has something" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f: Fx = .{};
+    try f.s.start();
+    defer f.s.stop();
+    const c: engines.Config = .{ .list = &.{.{ .backend = .searxng, .url = try f.url(a, "/sx-empty") }} };
+    var o = try f.opts(a, "/ddg/?q=");
+    o.wiki_url = try f.url(a, "/ddg/?q=");
+    const r = try chain.search(a, testing.io, c, o, "zig", null);
+    try testing.expect(r.status == 200 and r.hits.len == 0 and has(r.note, "SearXNG: no hits"));
+    f.p = .{}; // (nobody rests)
+    const w = try chain.search(a, testing.io, c, try f.opts(a, "/ddg-ok/?q="), "zig", null);
+    try testing.expectEqualStrings("DuckDuckGo", w.engine);
 }
 
 test "chain: the owner's backend first; when it is down, the keyless engines" {
@@ -142,37 +156,14 @@ test "chain: the owner's backend first; when it is down, the keyless engines" {
     try f.s.start();
     defer f.s.stop();
     const o = try f.opts(a, "/ddg-ok/?q=");
-    const own = try chain.search(a, testing.io, .{ .backend = .searxng, .url = try f.url(a, "/own") }, o, "zig", null);
+    const own = try chain.search(a, testing.io, .{ .list = &.{.{ .backend = .searxng, .url = try f.url(a, "/own") }} }, o, "zig", null);
     try testing.expectEqualStrings("SearXNG", own.engine);
     try testing.expectEqualStrings("", own.note);
-    const down = try chain.search(a, testing.io, .{ .backend = .searxng, .url = "http://127.0.0.1:1" }, o, "zig", null);
+    const down = try chain.search(a, testing.io, .{ .list = &.{.{ .backend = .searxng, .url = "http://127.0.0.1:1" }} }, o, "zig", null);
     try testing.expectEqualStrings("DuckDuckGo", down.engine);
     try testing.expectEqualStrings("From DDG", down.hits[0].title);
     // DuckDuckGo and DuckDuckGo lite race concurrently, so a fast lite refusal may appear between the two notes
     try testing.expect(has(down.note, "SearXNG failed (ConnectionRefused)") and has(down.note, "these are from DuckDuckGo"));
-}
-
-test "chain: an instance that answered (empty) is not marked dead; a refusing one is" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var f: Fx = .{};
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    f.dir = buf[0..try tmp.dir.realPath(testing.io, &buf)];
-    try f.s.start();
-    defer f.s.stop();
-    // DDG and lite refuse here, so the public race decides. Instances are picked
-    // at random (2 of them), so pin the roster by running the race twice: an
-    // empty-answer instance must never be marked, whatever else happens.
-    const empty_inst = try f.url(a, "/sx-empty");
-    const c: engines.Config = .{ .cache = try f.cache(a, &.{.{ .url = empty_inst }}, pub_sx.now()) };
-    const o = try f.opts(a, "/ddg/?q=");
-    const r = try chain.search(a, testing.io, c, o, "zig", null);
-    try testing.expectEqualStrings("Wikipedia", r.engine); // empty sx, then Wikipedia answers
-    const back = pub_sx.load(a, testing.io, c.cache);
-    try testing.expect(back.instances[0].bad_until <= pub_sx.now() + 60); // answered: not dead
 }
 
 const slow_ddg = "<div class=\"result\"><a rel=\"nofollow\" class=\"result__a\" href=\"https://slow.example/\">Slow DDG</a><a class=\"result__snippet\" href=\"x\">s</a></div>";
@@ -290,31 +281,17 @@ test "race: a cancelled loser is not marked failed" {
     try testing.expect(tasks[0].note_buf == null or std.mem.indexOf(u8, tasks[0].note_buf.?, "Canceled") == null);
 }
 
-test "chain: a JSON hit list that mentions anomaly.js is not a bot page; an unreadable one is one engine failing (tools1 #11 #12 #13 #2)" {
+test "chain: an unreadable reply is one engine failing" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
     var f: Fx = .{};
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    f.dir = buf[0..try tmp.dir.realPath(testing.io, &buf)];
     try f.s.start();
     defer f.s.stop();
     const o = try f.opts(a, "/ddg/?q=");
-    const ok: engines.Config = .{ .cache = try f.cache(a, &.{.{ .url = try f.url(a, "/sx-anomaly") }}, pub_sx.now()) };
-    const r = try chain.search(a, testing.io, ok, o, "zig", null);
-    try testing.expectEqualStrings("https://a.example/anomaly.js", r.hits[0].url);
-    // one racer, unparseable 200: Wikipedia still answers
-    const junk: engines.Config = .{ .cache = try f.cache(a, &.{.{ .url = try f.url(a, "/sx-junk") }}, pub_sx.now()) };
-    const r2 = try chain.search(a, testing.io, junk, o, "zig", null);
-    try testing.expectEqualStrings("Wikipedia", r2.engine);
-    try testing.expect(has(r2.note, "unreadable reply"));
-    // two racers (both instances), one unparseable, one fine
-    const both: engines.Config = .{ .cache = try f.cache(a, &.{ .{ .url = try f.url(a, "/sx-junk") }, .{ .url = try f.url(a, "/sx-ok") } }, pub_sx.now()) };
-    const r3 = try chain.search(a, testing.io, both, o, "zig", null);
-    try testing.expectEqual(@as(u16, 200), r3.status);
-    try testing.expect(r3.hits.len > 0);
+    const r = try chain.search(a, testing.io, .{ .list = &.{.{ .backend = .searxng, .url = try f.url(a, "/sx-junk") }} }, o, "zig", null);
+    try testing.expectEqualStrings("Wikipedia", r.engine);
+    try testing.expect(has(r.note, "SearXNG failed (SyntaxError)"));
     // Wikipedia answering with junk is a failed search, not an empty success
     var o4 = o;
     o4.wiki_url = try f.url(a, "/sx-junk/search?q=");

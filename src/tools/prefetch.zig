@@ -187,8 +187,10 @@ pub const Prefetch = struct {
             ar.deinit();
             return;
         };
+        var free = cfg; // the model may never ask for it
+        free.free = true;
         const q = if (p.domains.empty()) q0 else (p.domains.query(a, q0) catch q0);
-        const f = if (p.search_fn) |s| s(a, io, cfg, o, q, null) catch engines.Found{ .hits = &.{}, .engine = "", .status = 503 } else chain.search(a, io, cfg, o, q, null) catch engines.Found{ .hits = &.{}, .engine = "", .status = 503 };
+        const f = if (p.search_fn) |s| s(a, io, free, o, q, null) catch engines.Found{ .hits = &.{}, .engine = "", .status = 503 } else chain.search(a, io, free, o, q, null) catch engines.Found{ .hits = &.{}, .engine = "", .status = 503 };
         p.mu.lockUncancelable(io);
         defer p.mu.unlock(io);
         if (!p.started or p.query_len == 0) {

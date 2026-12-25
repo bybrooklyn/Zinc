@@ -1,5 +1,5 @@
-//! web_search's engines in turn: the owner's backend (search.json) first, then DuckDuckGo's
-//! html and lite pages, public SearXNG instances, Wikipedia. Each host is paced and rests
+//! web_search's engines in turn: the owner's backends (search.json) first, then DuckDuckGo's
+//! html and lite pages, Wikipedia. Each host is paced and rests
 //! after a refusal (pacer.zig); a refusal moves on at once instead of retrying the same host.
 //! The idea is ddgs's (many engines, the next when one fails), as Unsloth Studio uses it.
 const std = @import("std");
@@ -8,7 +8,6 @@ const web = @import("web.zig");
 const ddg = @import("ddg.zig");
 const engines = @import("engines.zig");
 const pacer = @import("pacer.zig");
-const pub_sx = @import("searx_public.zig");
 const Found = engines.Found;
 const Recency = engines.Recency;
 const Hit = ddg.Hit;
@@ -16,11 +15,8 @@ const Hit = ddg.Hit;
 /// Gaps between two requests to one host, in ms (Options.pace_ms overrides all).
 const gap = struct {
     const duck = 2000;
-    const public = 10_000;
     const wiki = 1000;
 };
-/// An honest name for hosts we borrow from.
-const public_agent = "Zinc/1.0 (local assistant; at most one search per instance every 10 s)";
 
 const Run = struct {
     a: std.mem.Allocator,
@@ -117,8 +113,6 @@ const Task = struct {
     /// Group.cancel cannot promptly interrupt a blocking fetch on another
     /// thread — a real flag polled beside the wait can).
     abandoned: std.atomic.Value(bool) = .init(false),
-    /// What `Found.engine` says (public instances: their host, as before).
-    engine_name: ?[]const u8 = null,
     /// The refused slot to hand back when this task loses unsent (see pacer.release).
     slot_ms: i64 = 0,
     /// Test observability: called when this engine's ask begins (after its pacer
@@ -131,8 +125,7 @@ const Task = struct {
     /// The ask began (past the pacer sleep): the request went out even if no page
     /// ever came back, so its slot is kept like a sent one's.
     began: bool = false,
-    /// The engine actually failed or was refused (vs. answered with hits/empty):
-    /// public instances are marked dead (a day) on this alone, never for answering.
+    /// The engine actually failed or was refused (vs. answered with hits/empty).
     failed: bool = false,
     key: []const u8 = "",
     page: ?web.Page = null,
@@ -173,7 +166,7 @@ fn race(r: *Run, tasks_in: []Task) !?Found {
         const tk = racers[0];
         if (r.fetchWithKey(tk.what, tk.key, tk.url, tk.o, tk)) |p| {
             if (try hitsFrom(r, tk, p.body)) |h| {
-                if (h.len > 0) return try done(r, h, tk.engine_name orelse tk.what);
+                if (h.len > 0) return try done(r, h, tk.what);
                 if (tk.note_buf) |nb| r.note("{s}", .{nb});
                 r.note("{s}: no hits", .{tk.what});
                 return null;
@@ -242,7 +235,7 @@ fn race(r: *Run, tasks_in: []Task) !?Found {
     }
     // Only an engine that never sent hands its slot back; one that sent keeps its gap.
     for (racers) |tk| if (!tk.began) r.p.release(r.io, tk.key, tk.slot_ms, r.gapOf(tk.gap_ms));
-    if (winner) |w| return try done(r, winner_hits, w.engine_name orelse w.what);
+    if (winner) |w| return try done(r, winner_hits, w.what);
     return null;
 }
 
@@ -273,7 +266,7 @@ fn pacerNow() i64 {
     return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
 }
 
-const TaskKind = enum { ddg, lite, wiki, sx };
+const TaskKind = enum { ddg, lite, wiki };
 
 /// `hitsOf`, but a reply that does not parse is this engine failing, not the whole search.
 fn hitsFrom(r: *Run, tk: *Task, body: []const u8) !?[]Hit {
@@ -290,106 +283,67 @@ fn hitsOf(a: std.mem.Allocator, kind: TaskKind, body: []const u8) !?[]Hit {
         .ddg => try ddg.parse(a, body, 30),
         .lite => try ddg.parseLite(a, body, 30),
         .wiki => try parseWiki(a, body),
-        .sx => try engines.parseSearxng(a, body),
     };
 }
 
 /// The first engine that answers. Nothing answering: no hits, status 503, the notes say why.
 /// The keyless engines run together (parallel tools already overlap their hosts when the
 /// loop allows it): a resting or pacing host never makes the search wait while a free
-/// engine could answer. The owner's backend still goes first, alone.
+/// engine could answer. The owner's backends go first, one after the other: a paid one is
+/// asked only when those before it have nothing.
 pub fn search(a: std.mem.Allocator, io: std.Io, cfg: engines.Config, o: web.Options, query: []const u8, recency: ?Recency) !Found {
     var r: Run = .{ .a = a, .io = io, .o = o, .p = o.pacer orelse &pacer.global };
-    if (cfg.backend != .ddg) {
-        if (engines.other(a, io, cfg, o, query, recency)) |hs| return .{ .hits = hs, .engine = engines.name(cfg.backend) } else |e| r.note("{s} failed ({s})", .{ engines.name(cfg.backend), @errorName(e) });
+    var own: Found = .{ .hits = &.{}, .engine = "" }; // what the backends cost, and what is wrong with one
+    for (cfg.now(a, io)) |*b| {
+        const who = engines.name(b.backend);
+        // (it was not asked for yet: the search itself comes by here again)
+        if (cfg.free and engines.price(b.backend) > 0) return .{ .hits = &.{}, .engine = "", .status = 503, .note = r.notes.items };
+        if (engines.ask(a, io, b, cfg.key(a, b), o, query, recency)) |g| {
+            own.dollars += g.dollars;
+            if (g.dollars > 0) own.by = @tagName(b.backend);
+            if (g.hits.len > 0) return with(try done(&r, g.hits, who), own);
+            r.note("{s}: no hits", .{who});
+            own.engine = who;
+        } else |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            r.note("{s} failed ({s})", .{ who, @errorName(e) });
+            if (engines.trouble(b.backend, e).len > 0) own.trouble = engines.trouble(b.backend, e);
+        }
+        if (@import("listing.zig").Halt.now(o.halt)) break;
     }
     const df: ?u8 = if (recency) |x| @tagName(x)[0] else null; // d w m y
-    // DDG html and lite raced (their own hosts, their own 2 s gaps kept); public SearXNG
-    // instances join the same race when configured. Two racers at most are threads; a third
-    // (lite) always runs whenever it is asked.
-    const start_notes = r.notes.items.len;
-    _ = start_notes;
+    // DDG html and lite raced (their own hosts, their own 2 s gaps kept)
     var tasks: std.ArrayList(Task) = .empty;
     try tasks.append(a, .{ .what = "DuckDuckGo", .url = try ddg.searchUrl(a, o.search_url, query, df), .o = o, .gap_ms = gap.duck, .kind = .ddg });
     try tasks.append(a, .{ .what = "DuckDuckGo lite", .url = try ddg.searchUrl(a, o.lite_url, query, df), .o = o, .gap_ms = gap.duck, .kind = .lite });
-    if (try race(&r, tasks.items)) |f| return f;
-    if (cfg.public and cfg.cache.len > 0) if (try public(&r, cfg.cache, query, recency)) |f| return f;
+    if (try race(&r, tasks.items)) |f| return with(f, own);
     var wo = o;
     wo.accept = "application/json";
     if (r.ask("Wikipedia", try ddg.searchUrl(a, o.wiki_url, query, null), wo, gap.wiki)) |p| {
         // no hits is no answer here: it would hide why the engines before it failed
         if (parseWiki(a, p.body)) |hs| {
-            if (hs.len > 0) return done(&r, hs, "Wikipedia");
+            if (hs.len > 0) return with(try done(&r, hs, "Wikipedia"), own);
             r.note("Wikipedia: no hits", .{});
         } else |_| r.note("Wikipedia: unreadable reply", .{});
     }
     // Wikipedia resting/too far: also allow a raced last try when nothing answered and
     // the pacer would have waited; the serial ask above already noted it, so only the
     // 503 remains.
-    return .{ .hits = &.{}, .engine = "", .status = 503, .note = r.notes.items };
+    // (one of the user's own that answered and had nothing: that is the answer)
+    return with(.{ .hits = &.{}, .engine = own.engine, .status = if (own.engine.len > 0) 200 else 503, .note = r.notes.items }, own);
+}
+
+fn with(f: Found, x: Found) Found {
+    var y = f;
+    y.dollars = x.dollars;
+    y.by = x.by;
+    y.trouble = x.trouble;
+    return y;
 }
 
 fn done(r: *Run, hits: []Hit, engine: []const u8) !Found {
     const note = if (r.notes.items.len > 0) try std.fmt.allocPrint(r.a, "{s}; these are from {s}", .{ r.notes.items, engine }) else "";
     return .{ .hits = hits, .engine = engine, .note = note };
-}
-
-/// Two public instances at most, each on its own 10 s turn; one that refuses rests a day.
-fn public(r: *Run, cache_path: []const u8, query: []const u8, recency: ?Recency) !?Found {
-    const a = r.a;
-    const t = pub_sx.now();
-    var c = pub_sx.load(a, r.io, cache_path);
-    if (pub_sx.stale(c, t)) c = try refresh(r, cache_path, c, t);
-    var seed: [8]u8 = undefined;
-    r.io.random(&seed);
-    var so = r.o;
-    so.user_agent = public_agent;
-    so.accept = "application/json";
-    so.max_redirects = 0;
-    so.timeout_ms = @min(so.timeout_ms, 8000);
-    const insts = try pub_sx.pick(a, c, t, std.mem.readInt(u64, &seed, .little), 2);
-    // The two instances race: each keeps its own 10 s turn; a refusal rests it a day.
-    if (insts.len == 0) return null;
-    var tasks: std.ArrayList(Task) = .empty;
-    for (insts) |inst| {
-        var u: std.ArrayList(u8) = .empty;
-        try u.print(a, "{s}/search?format=json&q=", .{inst});
-        try ddg.encode(a, &u, query);
-        if (recency) |x| try u.print(a, "&time_range={s}", .{@tagName(x)});
-        try tasks.append(a, .{ .what = "SearXNG", .url = u.items, .o = so, .gap_ms = gap.public, .kind = .sx, .engine_name = host(inst) });
-    }
-    if (try race(r, tasks.items)) |f| {
-        // Only an instance that actually failed is marked dead for a day; one that
-        // answered (with hits, or empty) is not — the winner never is.
-        for (tasks.items, insts) |tk, inst| if (tk.failed and !std.mem.eql(u8, f.engine, host(inst))) {
-            pub_sx.mark(&c, inst, t);
-            pub_sx.save(a, r.io, cache_path, c);
-        };
-        return f;
-    }
-    // No hits anywhere: mark only the instances that failed (an empty answer is not
-    // a failure); instances the race never asked are untouched.
-    for (tasks.items, insts) |tk, inst| if (tk.failed) {
-        pub_sx.mark(&c, inst, t);
-        pub_sx.save(a, r.io, cache_path, c);
-    };
-    return null;
-}
-
-/// searx.space's list, at most once a day (a failed fetch is retried in an hour).
-fn refresh(r: *Run, path: []const u8, old: pub_sx.Cache, t: i64) !pub_sx.Cache {
-    var c = old;
-    c.fetched = t - pub_sx.day_s + 3600;
-    var lo = r.o;
-    lo.accept = "application/json";
-    if (r.ask("searx.space", r.o.public_list_url, lo, 60_000)) |p| if (pub_sx.filter(r.a, p.body)) |list| {
-        for (list) |*i| for (old.instances) |b| if (std.mem.eql(u8, b.url, i.url)) {
-            i.bad_until = b.bad_until;
-        };
-        c = .{ .fetched = t, .instances = list };
-    } else |_| {};
-    pub_sx.save(r.a, r.io, path, c);
-    return c;
 }
 
 /// Wikipedia's opensearch: ["q", [titles], [descriptions], [urls]].

@@ -10,6 +10,7 @@ const list = @import("../providers/models.zig");
 const store = @import("../providers/store.zig");
 const lists = @import("lists.zig");
 const models = @import("models.zig");
+const search_set = @import("search_set.zig");
 const panel = @import("panel.zig");
 const pick = @import("prefs.zig").pick;
 
@@ -103,23 +104,26 @@ pub fn scout(c: *Chat, a: Allocator, w: *Who, show: anytype) !void {
     try c.note("Subagents that only search go to {s} {s}.", .{ l[i].label(), if (later) "from the next chat on" else "now" });
 }
 
-const searchers_ = [_]struct { @FieldType(store.Data, "search"), []const u8, []const u8 }{
-    .{ .anthropic, "Anthropic's", "1 cent a search, on your Anthropic credit." },
-    .{ .zinc, "Zinc's own", "Free. Search engines block it at times, if you have not set up one of your own." },
-};
-
 /// Null: nobody here has a key of Anthropic's.
-pub fn webRow(w: *const Who) ?[]const u8 {
+pub fn webRow(a: Allocator, w: *const Who) !?[]const u8 {
     if (w.s.d.provider("anthropic") == null) return null;
     return switch (w.s.d.search) {
         .anthropic => "Anthropic's, 1 cent each",
-        .zinc => "Zinc's own, free",
+        .zinc => try std.mem.concat(a, u8, &.{ "Zinc's own, ", try ownCost(a, w) }),
     };
 }
 
-pub fn web(c: *Chat, w: *Who, show: anytype) !void {
-    var cs: [searchers_.len]panel.Choice = undefined;
-    for (searchers_, &cs) |x, *y| y.* = .{ .label = x[1], .note = x[2] };
+/// "free", "at most 0.1 cent each".
+fn ownCost(a: Allocator, w: *const Who) ![]const u8 {
+    const d = try search_set.most(a, w);
+    return if (d == 0) "free" else std.fmt.allocPrint(a, "at most {d} cents each", .{@round(d * 10_000) / 100});
+}
+
+pub fn web(c: *Chat, a: Allocator, w: *Who, show: anytype) !void {
+    const cs = [_]panel.Choice{
+        .{ .label = "Anthropic's", .note = "1 cent a search, on your Anthropic credit." },
+        .{ .label = "Zinc's own", .note = try std.fmt.allocPrint(a, "{s}: {s}. The row Web search sets them.", .{ try search_set.short(a, w), try ownCost(a, w) }) },
+    };
     const was = w.s.d.search;
     const i = try pick(c, show, .{
         .text = "Which web search should Claude use?",
@@ -127,7 +131,7 @@ pub fn web(c: *Chat, w: *Who, show: anytype) !void {
         .other = "",
         .at = @backingInt(was),
     }) orelse return;
-    w.s.d.search = searchers_[i][0];
+    w.s.d.search = if (i == 0) .anthropic else .zinc;
     try w.s.save();
     if (w.s.d.search == was) return;
     // (a chat's cache begins with its tools: Claude keeps those it has)
@@ -157,11 +161,13 @@ test "chat /config: whose web search Claude uses is asked where it is connected,
     defer out.deinit();
     var c = Chat.init(std.testing.allocator, io, .{ .remote = &r }, &out.writer, false);
     defer c.deinit();
-    try std.testing.expect(webRow(&w) == null);
+    try std.testing.expect(try webRow(ar.allocator(), &w) == null);
     try w.s.connect(.{ .id = "anthropic", .key = .env });
-    try std.testing.expectEqualStrings("Anthropic's, 1 cent each", webRow(&w).?);
-    try web(&c, &w, .{ .ctx = @as(*anyopaque, @ptrCast(&w)), .f = &T.second });
-    try std.testing.expectEqualStrings("Zinc's own, free", webRow(&w).?);
+    try std.testing.expectEqualStrings("Anthropic's, 1 cent each", (try webRow(ar.allocator(), &w)).?);
+    try web(&c, ar.allocator(), &w, .{ .ctx = @as(*anyopaque, @ptrCast(&w)), .f = &T.second });
+    try std.testing.expectEqualStrings("Zinc's own, free", (try webRow(ar.allocator(), &w)).?);
+    try tmp.dir.writeFile(io, .{ .sub_path = "search.json", .data = "{\"backends\":[{\"backend\":\"serper\"},{\"backend\":\"serpex\"}]}" });
+    try std.testing.expectEqualStrings("Zinc's own, at most 0.1 cents each", (try webRow(ar.allocator(), &w)).?);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "Claude searches the web with Zinc's own search now.") != null);
     const again: store.Store = .load(ar.allocator(), io, w.s.file);
     try std.testing.expect(again.d.search == .zinc);

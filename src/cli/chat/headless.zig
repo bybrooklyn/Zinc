@@ -288,8 +288,8 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
     // the built-ins (and the user's MCP servers), as serve registers them
     const data = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.home, config.dataDirName(io, x.home) });
     var store: tools_mod.files.Store = .{ .root = data, .io = io };
-    var search = tools_mod.engines.load(a, io, try std.fmt.allocPrint(a, "{s}/search.json", .{data}));
-    search.cache = try std.fmt.allocPrint(a, "{s}/cache/searx-public.json", .{data});
+    const search_keys: @import("../providers/keys.zig").Keys = try .of(a, io, data);
+    const search: tools_mod.engines.Config = .{ .file = try std.fmt.allocPrint(a, "{s}/search.json", .{data}), .keys = search_keys.forSearch() };
     var reg: tools_mod.tool.Registry = .{ .gpa = gpa };
     defer reg.deinit();
     if (tools_on) try tools_mod.builtins.addAll(&reg);

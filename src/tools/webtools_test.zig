@@ -202,12 +202,12 @@ test "backends: SearXNG on a private address, a failing one falls back to DuckDu
     try f.s.start();
     defer f.s.stop();
     // no allow_private: only the configured SearXNG URL may be private
-    f.env = .{ .io = testing.io, .web = .{ .timeout_ms = 3000, .pace_ms = 0, .pacer = &f.p }, .search = .{ .backend = .searxng, .url = try a.dupe(u8, f.s.url(&f.buf, "")) } };
+    f.env = .{ .io = testing.io, .web = .{ .timeout_ms = 3000, .pace_ms = 0, .pacer = &f.p }, .search = .{ .list = try a.dupe(@import("engines.zig").Backend, &.{.{ .backend = .searxng, .url = try a.dupe(u8, f.s.url(&f.buf, "")) }}) } };
     const r = try f.call(a, "web_search", "{\"query\":\"x\"}");
     try testing.expect(has(r.text, "[1] From SearXNG\nhttps://searx.example/a"));
     try testing.expectError(error.PrivateAddress, f.fetch(a, "/news", "")); // fetches still refuse it
     var b2: [128]u8 = undefined;
-    f.env = .{ .io = testing.io, .web = .{ .allow_private = true, .timeout_ms = 3000, .pace_ms = 0, .pacer = &f.p, .search_url = try a.dupe(u8, f.s.url(&b2, "/html/?q=")), .lite_url = try a.dupe(u8, f.s.url(&b2, "/lite/?q=")), .wiki_url = try a.dupe(u8, f.s.url(&b2, "/lite/?q=")) }, .search = .{ .backend = .brave, .key = "secret-key", .url = try a.dupe(u8, f.s.url(&f.buf, "/brave")) } };
+    f.env = .{ .io = testing.io, .web = .{ .allow_private = true, .timeout_ms = 3000, .pace_ms = 0, .pacer = &f.p, .search_url = try a.dupe(u8, f.s.url(&b2, "/html/?q=")), .lite_url = try a.dupe(u8, f.s.url(&b2, "/lite/?q=")), .wiki_url = try a.dupe(u8, f.s.url(&b2, "/lite/?q=")) }, .search = .{ .list = try a.dupe(@import("engines.zig").Backend, &.{.{ .backend = .brave, .key = "secret-key", .url = try a.dupe(u8, f.s.url(&f.buf, "/brave")) }}) } };
     const fb = try f.call(a, "web_search", "{\"query\":\"llm research\"}");
     // first-answer race: lite may win, so the engine named may be either DDG host
     try testing.expect(has(fb.text, "(Brave failed (Unauthorized); these are from DuckDuckGo"));

@@ -179,7 +179,7 @@ pub fn others(a: Allocator, w: *const Who, some: usize) ![]const u8 {
 }
 
 /// A word that is typed in the panel; null: the user left, or typed nothing.
-fn typed(c: *Chat, a: Allocator, show: anytype, ask: []const u8, note: []const u8, other: []const u8, secret: bool) !?[]u8 {
+pub fn typed(c: *Chat, a: Allocator, show: anytype, ask: []const u8, note: []const u8, other: []const u8, secret: bool) !?[]u8 {
     const q = [_]panel.Question{.{ .text = ask, .note = note, .choices = &.{}, .other = other, .secret = secret }};
     var p: panel.Panel = .init(c.gpa, "", &q);
     p.own = true;
@@ -190,7 +190,7 @@ fn typed(c: *Chat, a: Allocator, show: anytype, ask: []const u8, note: []const u
 }
 
 /// A key that is pasted; what was wrong with the last one stands over the line.
-fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, page: []const u8, wrong: *[]const u8) !?[]const u8 {
+pub fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, page: []const u8, wrong: *[]const u8) !?[]const u8 {
     while (true) {
         const s = try typed(c, a, show, ask, if (wrong.len > 0) wrong.* else page, "the key; it does not show", true) orelse return null;
         if (keys.tidy(s)) |k| return k;

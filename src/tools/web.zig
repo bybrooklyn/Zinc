@@ -17,7 +17,6 @@ pub const Options = struct {
     // web_search's keyless engines, in the order chain.zig asks them
     search_url: []const u8 = "https://html.duckduckgo.com/html/?q=",
     lite_url: []const u8 = "https://lite.duckduckgo.com/lite/?q=",
-    public_list_url: []const u8 = "https://searx.space/data/instances.json",
     wiki_url: []const u8 = "https://en.wikipedia.org/w/api.php?action=opensearch&limit=5&namespace=0&format=json&search=",
     /// Tests: their own pacer, and no gaps.
     pacer: ?*@import("pacer.zig").Pacer = null,

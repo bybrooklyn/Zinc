@@ -52,7 +52,6 @@ pub fn json(a: Allocator) ![]const u8 {
 }
 
 pub const Web = struct {
-    cfg: ?tools.engines.Config = null, // read when it is first needed
     sources: usize = 0, // the numbers given out so far
 
     pub fn tool(w: *Web, who: *Who, k: *Coder, a: Allocator, name: []const u8, o: std.json.ObjectMap, sink: turn.Sink) !?Result {
@@ -74,9 +73,11 @@ pub const Web = struct {
                 else => hosts.note(here, what, .allowed),
             },
         };
-        if (w.cfg == null) w.cfg = tools.engines.load(who.ar.allocator(), who.io, try std.fmt.allocPrint(a, "{s}/search.json", .{who.data}));
+        var ks = who.keys;
+        ks.stop = .{ .ctx = sink.ctx, .f = sink.stop };
+        const cfg: tools.engines.Config = .{ .file = try std.fmt.allocPrint(a, "{s}/search.json", .{who.data}), .keys = ks.forSearch() };
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (search) "Searching the web for " else "Reading ", short }));
-        const env: tools.tool.Env = .{ .io = who.io, .search = w.cfg.?, .web = .{ .halt = .{ .ctx = sink.ctx, .f = sink.stop } } };
+        const env: tools.tool.Env = .{ .io = who.io, .search = cfg, .web = @import("search_set.zig").options(.{ .ctx = sink.ctx, .f = sink.stop }) };
         var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = @atomicLoad(usize, &w.sources, .monotonic) + 1 };
         const none: tools.tool.Tool = .{ .name = name, .description = "", .schema = "", .call = undefined };
         var r = (if (search) webtools.webSearch(&none, &ctx, args) else webtools.fetchUrl(&none, &ctx, args)) catch |e| Result{ .ok = false, .text = if (sink.stop(sink.ctx)) "Not finished: the user broke in." else try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
@@ -88,6 +89,7 @@ pub const Web = struct {
             hosts.visited(here, what);
             hosts.offer(here, r.links);
         }
+        if (search) who.searched(r.by, r.dollars, r.trouble);
         k.web = true;
         r.summary = if (search) try std.fmt.allocPrint(a, "Searched the web for {s}", .{short}) else try std.fmt.allocPrint(a, "{s} {s}", .{ if (r.ok) "Read" else "Could not read", short });
         r.preview = "";

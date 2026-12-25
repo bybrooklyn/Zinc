@@ -1484,6 +1484,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         step.files = files;
         o.next_source = o.cites.next();
         try been(o, conversation, e.t, e.obj, srcs, res.links);
+        try sendPaid(a, sink, res);
         try sendEnd(a, sink, step);
         c.* = .{ .step = step, .text = text };
         e.release();
@@ -1660,6 +1661,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     step.files = res.files;
     o.next_source = o.cites.next();
     try been(o, conversation, t, obj, res.sources, res.links);
+    try sendPaid(a, sink, res);
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = text };
 }
@@ -1683,6 +1685,12 @@ pub fn sendRound(a: std.mem.Allocator, sink: Sink, calls: []const tool_call.Pars
     const list = try a.alloc(One, calls.len);
     for (calls, places, called, list) |c, at, r, *x| x.* = .{ .id = r.step.id, .name = c.name, .arguments = c.arguments, .at = at, .text = try @import("../cli/chat/text.zig").utf8Clean(a, r.text) };
     try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "round", .beside = beside, .calls = list }, .{}) });
+}
+
+/// What a search cost, and what is wrong with the key for it (zn chat counts and says it).
+fn sendPaid(a: std.mem.Allocator, sink: Sink, r: tool.Result) !void {
+    if (r.dollars <= 0 and r.trouble.len == 0) return;
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "paid", .by = r.by, .dollars = r.dollars, .trouble = r.trouble }, .{}) });
 }
 
 fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {

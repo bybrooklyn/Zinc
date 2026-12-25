@@ -56,6 +56,16 @@ pub const Keys = struct {
         return if (k.tool.len > 0) k.ringGet(a, id) else null;
     }
 
+    /// For the search engines that want one (tools/engines.zig). It holds as long as `k` does.
+    pub fn forSearch(k: *const Keys) @import("../../tools/engines.zig").Keys {
+        const F = struct {
+            fn f(ctx: *const anyopaque, a: Allocator, id: []const u8) ?[]const u8 {
+                return @as(*const Keys, @ptrCast(@alignCast(ctx))).get(a, id);
+            }
+        };
+        return .{ .ctx = k, .f = F.f };
+    }
+
     pub fn drop(k: *const Keys, a: Allocator, id: []const u8) void {
         k.fileSet(a, id, null) catch {};
         if (k.tool.len == 0) return;

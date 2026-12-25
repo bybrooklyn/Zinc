@@ -34,7 +34,6 @@ pub const url_out = @import("url_out.zig");
 pub const hosts = @import("hosts.zig");
 pub const links = @import("links.zig");
 pub const prefetch = @import("prefetch.zig");
-pub const searx_public = @import("searx_public.zig");
 pub const warm = @import("warm.zig");
 pub const chain = @import("chain.zig");
 pub const favicons = @import("favicons.zig");

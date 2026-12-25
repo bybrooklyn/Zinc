@@ -68,7 +68,8 @@ fn jsonOne(_: void, gpa: std.mem.Allocator, in: []const u8) !void {
     if (engines.parseSearxng(a, in)) |l| try hits(l) else |_| {}
     if (engines.parseBrave(a, in)) |l| try hits(l) else |_| {}
     if (engines.parseTavily(a, in)) |l| try hits(l) else |_| {}
-    for (@import("searx_public.zig").filter(a, in) catch return) |x| if (!std.mem.startsWith(u8, x.url, "https://")) return error.Invariant;
+    if (engines.parseSerper(a, in)) |g| try hits(g.hits) else |_| {}
+    if (engines.parseSerpex(a, in)) |g| try hits(g.hits) else |_| {}
 }
 
 test "fuzz: the JSON of the search engines, and the list of public ones" {
