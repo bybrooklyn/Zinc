@@ -4,7 +4,7 @@ Ideas aimed at this box (9700X, one CCD; RTX 3070 Ti on PCIe 4.0 x16; 30 GB DDR5
 checked against `21`, `24`, `30` and `docs/research` first. Each section gives the design, the
 measurement and a verdict. The machine was at load 18-26 the whole time (other agents and a
 real-model run), so speed figures are medians of noisy runs. No real-model run was made.
-Scratch sources: `/home/brook/data/zinc-scratch/inv36/` and `inv36b/`.
+The scratch programs are not in the repo.
 
 Measured figures come from benches on this box; modelled ones are arithmetic on measured
 inputs. The two are kept in separate columns.

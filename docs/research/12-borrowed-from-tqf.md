@@ -1,6 +1,6 @@
 # 12 — What TurboQwenFare already proved
 
-Source: `/home/brook/data/TurboQwenFare` (read 2026-12-04). A Rust engine for Qwen3.6-35B-A3B under a hard 4 GiB wall, with a Qwen4 port plan already written. It is the closest prior art to this project, and it has **measured** things we were estimating — including two things it measured as losses that we had assumed were wins.
+Source: its source tree (read 2026-12-04). A Rust engine for Qwen3.6-35B-A3B under a hard 4 GiB wall, with a Qwen4 port plan already written. It is the closest prior art to this project, and it has **measured** things we were estimating — including two things it measured as losses that we had assumed were wins.
 
 Every number below is quoted from its own qualification records, not from a paper.
 

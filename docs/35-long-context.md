@@ -169,9 +169,9 @@ the GPU (4G tokens), row offsets size_t.
     ZINC_IDX_FP8=1 zn serve ... ; zn eval --long --only recall --compare   # FP8 keys
     ZINC_KV=nvfp4 zn serve ... ; zn eval --long --only recall --compare    # NVFP4 KV
     # NVFP4 KL at 128K (a 128K+ text; the reference is 256 MB in the scratch dir):
-    zn kld --model M --text LONG.txt --tokens 131328 --skip 131072 --save /home/brook/data/zinc-scratch/ref128k
-    ZINC_KV=nvfp4 zn kld --model M --experts E --ref /home/brook/data/zinc-scratch/ref128k --skip 131072
-    ZINC_IDX_FP8=1 zn kld --model M --experts E --ref /home/brook/data/zinc-scratch/ref128k --skip 131072
+    zn kld --model M --text LONG.txt --tokens 131328 --skip 131072 --save SCRATCH/ref128k
+    ZINC_KV=nvfp4 zn kld --model M --experts E --ref SCRATCH/ref128k --skip 131072
+    ZINC_IDX_FP8=1 zn kld --model M --experts E --ref SCRATCH/ref128k --skip 131072
     just perf --long 131072                                # 128K prefill + decode tok/s
     ZINC_TTFT_PROF=1 zn gen --model M --prompt-file P512K --max-tokens 64  # 512K split
     ZINC_PF_GATHER=0 / ZINC_PF_GSEL=0 / ZINC_IDX_KEYS=0 ... # A/B each change
