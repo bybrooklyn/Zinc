@@ -36,7 +36,7 @@ pub const Panel = struct {
     gpa: std.mem.Allocator,
     title: []const u8 = "Ask",
     qs: []const Question,
-    tab: usize = 0, // qs.len: the last one, "Submit"
+    tab: usize = 0, // qs.len: the last one, "Send"
     cur: [max_questions]usize = @splat(0),
     picked: [max_questions]u32 = @splat(0),
     typed: [max_questions]std.ArrayList(u8) = @splat(.empty),
@@ -74,7 +74,7 @@ pub const Panel = struct {
         return false;
     }
 
-    /// One question with one answer needs no "Submit": the choice is it.
+    /// One question with one answer needs no "Send": the choice is it.
     fn alone(p: *const Panel) bool {
         return p.qs.len == 1 and !p.qs[0].many;
     }
@@ -468,7 +468,7 @@ pub const Panel = struct {
     }
 
     fn tabName(p: *const Panel, i: usize) []const u8 {
-        if (i == p.qs.len) return "Submit";
+        if (i == p.qs.len) return "Send";
         const h = p.qs[i].head;
         return if (h.len > 0 and h.len <= 24) h else ([_][]const u8{ "First", "Second", "Third", "Fourth" })[i];
     }
@@ -528,8 +528,8 @@ test "a panel: a click marks, a click on the marked one takes, tabs open, and th
         try std.testing.expectEqual(x[1], p.cur[0]);
     }
     var row = std.mem.splitScalar(u8, out.written(), '\n');
-    const names = row.first(); // "  Ask [ Start mode ]   Extras    Submit   "
-    for ([_][]const u8{ "Start", "Extras", "Submit" }, 0..) |n, i| {
+    const names = row.first(); // "  Ask [ Start mode ]   Extras    Send   "
+    for ([_][]const u8{ "Start", "Extras", "Send" }, 0..) |n, i| {
         try std.testing.expect(!p.click(&d, 0, std.mem.indexOf(u8, names, n).? + 1));
         try std.testing.expectEqual(i, p.tab);
     }
@@ -556,7 +556,7 @@ test "a panel: a paste is an answer in words, never a choice" {
     try std.testing.expect(o.state == .open);
 }
 
-test "a panel: several questions go tab by tab, some with several answers, and end at Submit" {
+test "a panel: several questions go tab by tab, some with several answers, and end at Send" {
     const a = std.testing.allocator;
     var p: Panel = .init(a, "Ask", &two);
     defer p.deinit();
@@ -584,7 +584,7 @@ test "a panel: what it draws, and that it keeps to the window" {
     defer out.deinit();
     _ = try p.draw(&out.writer, 70, 30, false);
     try std.testing.expectEqualStrings(
-        \\  Ask [ Start mode ]   Extras    Submit   
+        \\  Ask [ Start mode ]   Extras    Send   
         \\
         \\  Which mode should it start in?
         \\
@@ -698,7 +698,7 @@ test "a panel: the last page has a row for each question, Up and Enter change on
     defer p.deinit();
     try press(&p, "\r\x1b[C2"); // the second one stays open
     const d = try shows(&p, 80, 30,
-        \\  Ask  Git ✓  Zshrc    Shell ✓ [ Submit ]  
+        \\  Ask  Git ✓  Zshrc    Shell ✓ [ Send ]  
         \\
         \\  Keep your name in ~/.gitconfig?    Keep it, add the rest
         \\  Keep your two lines in ~/.zshrc?   no answer
@@ -711,7 +711,7 @@ test "a panel: the last page has a row for each question, Up and Enter change on
     );
     try press(&p, "\x1b[A\x1b[A");
     _ = try shows(&p, 40, 30,
-        \\  Ask  Zshrc    Shell ✓ [ Submit ]  
+        \\  Ask  Zshrc    Shell ✓ [ Send ]  
         \\
         \\  Keep your name in ~/.gitconfig?
         \\    Keep it, add the rest
