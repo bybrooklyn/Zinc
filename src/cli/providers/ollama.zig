@@ -62,6 +62,24 @@ pub fn trouble(f: *const Fault) ?struct { Kind, []const u8 } {
     return null;
 }
 
+/// Below this a model reads one file and has no room left.
+pub const enough = 16 * 1024;
+
+/// What the user reads of so little (its documents "Context length" and "FAQ").
+pub fn little(buf: []u8, label: []const u8, n: usize) []const u8 {
+    var b: [16]u8 = undefined;
+    return std.fmt.bufPrint(buf, "Ollama gives {s} {s} tokens, too few for work on files. OLLAMA_CONTEXT_LENGTH=65536 ollama serve gives it more, or the settings of the Ollama app.", .{ label, @import("../chat/stats.zig").count(&b, n) }) catch "";
+}
+
+/// The context that `id` really has here. Ollama gives it what its settings and the memory allow,
+/// says how much only of a model that is loaded, and cuts a longer chat without a word.
+/// `load`: it is loaded for that, which can take a minute. 0: nobody knows.
+pub fn room(a: Allocator, w: *wire.Wire, e: *const table.Entry, id: []const u8, load: bool, stop: ?wire.Stop) usize {
+    if (load) _ = ask(a, w, e, "/api/generate", std.json.Stringify.valueAlloc(a, .{ .model = id }, .{}) catch return 0, stop, 600_000);
+    const o = ask(a, w, e, "/api/ps", "", stop, 2000) orelse return 0;
+    return got.int(find(got.list(o, "models"), id) orelse return 0, "context_length") orelse 0;
+}
+
 /// The list again, with what Ollama's own API says of each: where it runs, how long its context
 /// is, how large it is on this computer. What is no model to talk to is left out.
 pub fn mark(a: Allocator, w: *wire.Wire, e: *const table.Entry, l: []const Model, stop: ?wire.Stop, ms: i64) ![]const Model {

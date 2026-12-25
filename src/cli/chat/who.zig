@@ -206,7 +206,7 @@ pub const Who = struct {
     /// The sizes of `c` in `r`; null: those of Zinc's server.
     pub fn fit(w: *const Who, r: *Remote, c: ?*const Conn) void {
         r.bare = 0;
-        r.n_ctx = if (c) |x| x.model.ctx else w.home.n_ctx;
+        r.n_ctx = if (c) |x| x.room() else w.home.n_ctx;
         r.card_ctx = if (c == null) w.home.card_ctx else 0;
         r.vision = if (c) |x| x.model.eyes else w.home.vision;
         r.slots = if (c == null) w.home.slots else 5; // (as many at once as anyone allows)

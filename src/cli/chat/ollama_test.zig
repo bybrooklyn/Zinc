@@ -84,6 +84,34 @@ test "ollama: how long a context is and how large a model is on this computer co
     try t.expectEqual(@as(usize, 131072), s.g.r.n_ctx);
 }
 
+test "ollama: a model that gets little context says so once, and nothing is sent that Ollama would cut" {
+    if (win) return error.SkipZigTest;
+    const J = "application/json";
+    for ([_]bool{ false, true }) |tiny| {
+        var s: Two = undefined;
+        try s.init(&.{}, &(lists ++ .{
+            fake.Answer{ .path = "/api/ps", .kind = J, .body = "{\"models\":[]}" }, // for the list,
+            fake.Answer{ .path = "/api/ps", .kind = J, .body = "{\"models\":[]}" }, // and as it is picked: it is loaded then
+            fake.Answer{ .path = "/api/generate", .kind = J, .body = "{\"done\":true}", .stays = true },
+            fake.Answer{ .path = "/api/ps", .kind = J, .stays = true, .body = if (tiny) "{\"models\":[{\"name\":\"gemma4:31b\",\"context_length\":1024}]}" else "{\"models\":[{\"name\":\"gemma4:31b\",\"context_length\":12288}]}" },
+            fake.Answer{ .path = "/chat/completions", .body = comptime rig.says("Hi."), .stays = true },
+        }));
+        defer s.deinit();
+        try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1") });
+        try t.expect(try s.g.c.line("/model gemma4:31b"));
+        const say = if (tiny) "Ollama gives gemma4:31b 1K tokens, too few for work on files. OLLAMA_CONTEXT_LENGTH=65536 ollama serve gives it more" else "Ollama gives gemma4:31b 12K tokens, too few for work on files.";
+        try has(s.g.out.written(), say);
+        try t.expectEqual(@as(usize, if (tiny) 1024 else 12288), s.g.r.n_ctx);
+        s.g.c.send("hello") catch {};
+        try t.expectEqual(@as(usize, if (tiny) 0 else 1), sent(&s));
+        try t.expectEqual(@as(usize, if (tiny) 2 else 1), std.mem.count(u8, s.g.out.written(), "too few for work on files"));
+        if (tiny) continue;
+        s.g.c.send("a long one " ++ &@as([60_000]u8, @splat('y'))) catch {};
+        try t.expectEqual(@as(usize, 1), sent(&s));
+        try has(s.g.out.written(), "This chat is longer than what Ollama gives gemma4:31b here. /compact makes room, /clear starts a new one.");
+    }
+}
+
 test "ollama: one that only makes vectors is not in the list" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;

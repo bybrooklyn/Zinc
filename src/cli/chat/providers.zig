@@ -167,7 +167,6 @@ fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !?[]c
                 return at(c, w, a, show, s);
             };
             if (l.len == 0) return nothing(c, e.name);
-            if (std.mem.eql(u8, e.id, "ollama")) try c.note("Ollama cuts a chat at its own context size. For work in a project start it with OLLAMA_CONTEXT_LENGTH=65536 or more.", .{});
             try w.s.connect(.{ .id = e.id, .passes = if (w.s.d.provider(e.id)) |p| p.passes else false });
             return e.id;
         },

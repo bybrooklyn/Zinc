@@ -845,7 +845,9 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   Ollama it is asked again, for a name can become another model's (`ollama cp`). The list shows
   the longest context a model can have (`/api/show`) and its size on this computer. The chat counts
   with the context that Ollama really gives it, where it says that (`serving_context_length`, or
-  `/api/ps` for one that is loaded).
+  `/api/ps` for one that is loaded). Ollama cuts a longer chat without a word, so the model is loaded
+  and asked for that before the first message. Zinc makes room in time, sends nothing that would be
+  cut, and says it once when the context is under 16K tokens.
 - **The table** is `src/cli/providers/list.zon`: a provider is one line (name, address, format,
   how to sign in, where a key comes from). Any other address works, too: `/providers
   http://box:8000/v1`. Three formats: OpenAI's chat completions, Anthropic's Messages, OpenAI's

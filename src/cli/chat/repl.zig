@@ -1002,6 +1002,11 @@ pub const Chat = struct {
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
         try @import("worse.zig").tell(c, r.stats.worse);
+        if (c.eng == .remote) if (c.eng.remote.far()) |x| {
+            var lb: [320]u8 = undefined;
+            const s = x.little(&lb);
+            if (s.len > 0) try c.note("{s}", .{s});
+        };
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.fresh = 0;
         if (c.eng == .remote) c.beyond = r.stats.prompt -| c.guess();

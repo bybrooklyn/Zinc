@@ -111,6 +111,9 @@ pub const Conn = struct {
     away: ?bool = null, // (tests have every provider on this computer)
     allowed: bool = false, // the user knows that the server passes this model on (store.Provider.passes)
     looked: std.atomic.Value(u8) = .init(0), // 1: Ollama says it runs here, 2: elsewhere
+    given: std.atomic.Value(usize) = .init(0), // the context that Ollama really gives it here (0: not known)
+    measured: std.atomic.Value(bool) = .init(false), // it was asked
+    told: std.atomic.Value(bool) = .init(false), // the user knows that this is little
 
     /// Whether what is asked leaves this computer.
     pub fn far(c: *const Conn) bool {
@@ -131,6 +134,52 @@ pub const Conn = struct {
             @constCast(&c.looked).store(if (out) 2 else 1, .release);
         }
         if (c.far()) return said.set(.model, "{s} runs at {s}, not on this computer. Pick it in /model to let it have this chat.", .{ c.model.label(), c.runner() });
+    }
+
+    /// How long a chat with it can be (0: not known).
+    pub fn room(c: *const Conn) usize {
+        const n = c.given.load(.acquire);
+        return if (n > 0) n else c.model.ctx;
+    }
+
+    /// Find out what Ollama gives it; the model is loaded for that, and the user sees so.
+    pub fn measure(c: *const Conn, a: Allocator, sink: turn.Sink, stop: ?wire.Stop) !void {
+        if (c.distant() or c.far() or !std.mem.eql(u8, c.entry.id, "ollama")) return;
+        @constCast(&c.measured).store(true, .release);
+        var n = ollama.room(a, c.wire, &c.entry, c.model.id, false, stop);
+        if (n == 0) {
+            if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Loading ", c.model.label() }));
+            n = ollama.room(a, c.wire, &c.entry, c.model.id, true, stop);
+            if (sink.waits) |f| f(sink.ctx, c.speaker());
+        }
+        if (n > 0) @constCast(&c.given).store(n, .release);
+    }
+
+    /// What to say of a context that is too short for work, once; "" when it is long enough.
+    pub fn little(c: *const Conn, buf: []u8) []const u8 {
+        const n = c.given.load(.acquire);
+        if (n == 0 or n >= ollama.enough or @constCast(&c.told).swap(true, .acq_rel)) return "";
+        return ollama.little(buf, c.model.label(), n);
+    }
+
+    /// Nothing is sent that Ollama would cut: it says nothing of it, and the model answers to what
+    /// is left. `.long`: older output goes first (trim.zig).
+    fn fits(c: *const Conn, a: Allocator, convo: *const Convo, tools: usize, sink: turn.Sink, stop: ?wire.Stop, said: *Said) !void {
+        if (!c.measured.load(.acquire)) try c.measure(a, sink, stop);
+        const own_ = (convo.system.len + tools) * 10 / 36;
+        const all = own_ + weight(convo) * 10 / 36;
+        for (0..2) |i| {
+            const n = c.given.load(.acquire);
+            if (n == 0 or all + @min(2048, n / 8) <= n) return;
+            if (i == 0) { // it may have more by now
+                try c.measure(a, sink, stop);
+                continue;
+            }
+            if (own_ + 1024 <= n) return said.set(.long, "This chat is longer than what Ollama gives {s} here. /compact makes room, /clear starts a new one.", .{c.model.label()});
+            var b: [300]u8 = undefined;
+            @constCast(&c.told).store(true, .release);
+            return said.set(.model, "{s}", .{ollama.little(&b, c.model.label(), n)});
+        }
     }
 
     /// A program on this computer passes it on.
@@ -187,6 +236,7 @@ pub const Conn = struct {
         const a = ar.allocator();
         said.* = .{};
         try c.passes(a, .{ .ctx = sink.ctx, .f = sink.stop }, said);
+        try c.fits(a, convo, o.tools.len, sink, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         const hold: Hold = if (!c.far()) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a);
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
         var stale = false;
@@ -299,7 +349,7 @@ pub const Conn = struct {
             .prefill_ns = @intCast(@max(0, first - t0)),
             .ttft_ns = @intCast(@max(0, first - t0)),
             .decode_ns = @intCast(@max(0, now - first)),
-            .limit = c.model.ctx,
+            .limit = c.room(),
             .max = c.model.out,
             .interrupted = broken,
             .truncated = !broken and cut,

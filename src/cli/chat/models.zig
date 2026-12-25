@@ -476,11 +476,23 @@ pub fn choose(c: *Chat, w: *Who, x: Found) !void {
     c.disp.rate = 0; // nor its speed
     c.weigh();
     const e = w.s.d.provider(x.provider).?.entry();
-    try c.note("{s} from {s} answers now.{s}{s}", .{
+    var b: [320]u8 = undefined;
+    const little = if (w.now.load(.acquire)) |n| short: {
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        const s = c.sink();
+        defer c.disp.stopLive();
+        try n.measure(ar.allocator(), s, .{ .ctx = s.ctx, .f = s.stop });
+        w.fit(c.eng.remote, n);
+        break :short n.little(&b);
+    } else "";
+    try c.note("{s} from {s} answers now.{s}{s}{s}{s}", .{
         w.label(),
         e.name,
         if (!ollama.away(&e, &x.model)) "" else " This chat goes to it, and what it reads of the project. Logins that Zinc recognizes are taken out.",
         if (e.plan) " It uses your ChatGPT plan: https://chatgpt.com/settings/usage shows and limits that." else "",
+        if (little.len > 0) " " else "",
+        little,
     });
 }
 
