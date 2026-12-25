@@ -147,19 +147,31 @@ pub const Ctx = struct {
 
 pub const logins = "It reads or changes a place where programs keep logins or settings.";
 
+const on_win = @import("builtin").os.tag == .windows;
+const ps_rules = @import("ps_rules.zig"); // the commands there are PowerShell's
+
+/// Only what plainly reads in the project runs without a question.
+fn powershell(a: Allocator, text: []const u8) !Checked {
+    const r = try ps_rules.check(a, text);
+    return .{ .v = if (r.why) |w| .{ .ask = w } else if (r.reads) .run else .judge, .whole = false };
+}
+
 /// A command outside the sandbox.
 pub fn outside(a: Allocator, at: *const places.Places, text: []const u8) !Checked {
+    if (on_win) return powershell(a, text);
     return check(a, at, text, true);
 }
 
 /// A command inside it: `run`, or `ask`.
 pub fn inside(a: Allocator, at: *const places.Places, text: []const u8) !Checked {
+    if (on_win) return powershell(a, text);
     return check(a, at, text, false);
 }
 
 /// The ordinary files and folders outside the project that a command names: the sandbox shows
 /// them to it, to read.
 pub fn elsewhere(a: Allocator, at: *const places.Places, text: []const u8) ![]const []const u8 {
+    if (on_win) return &.{};
     var l: std.ArrayList([]const u8) = .empty;
     var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .seen = &l };
     try c.bases.append(a, at.root);
@@ -179,6 +191,7 @@ pub fn veiled(a: Allocator, at: *const places.Places, text: []const u8) ![]const
 
 /// Every command in it, also those behind env, timeout or bash -c, as far as it can be followed.
 pub fn commands(a: Allocator, at: *const places.Places, text: []const u8) ![]const []const Word {
+    if (on_win) return &.{};
     var l: std.ArrayList([]const Word) = .empty;
     var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .each = &l };
     try c.bases.append(a, at.root);
@@ -190,6 +203,7 @@ pub fn commands(a: Allocator, at: *const places.Places, text: []const u8) ![]con
 /// inside, from whatever it reached, unless only package managers and builds ran. A clone's files
 /// are somebody's too, and are read after it.
 pub fn foreign(a: Allocator, text: []const u8, out: bool) !bool {
+    if (on_win) return (try ps_rules.check(a, text)).foreign;
     const own = "npm pnpm yarn bun cargo rustup go pip pip3 uv zig gem bundle composer mvn gradle dotnet swift mix make just cmake ninja meson git cd mkdir";
     const s = try words_zig.parse(a, text, "");
     for (s.cmds) |x| {
@@ -1078,4 +1092,5 @@ test {
     _ = @import("plainly.zig");
     _ = @import("own_path.zig");
     _ = @import("rules_npm.zig");
+    _ = ps_rules;
 }

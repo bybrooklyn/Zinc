@@ -288,6 +288,7 @@ test "rules: what always would cover, by the parsed command" {
 }
 
 test "rules: whose text a command prints" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (PowerShell there: ps_rules.zig)
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
@@ -395,6 +396,7 @@ test "rules: counted over a list" {
 }
 
 test "rules: outside the sandbox, what bash expands once more never runs unasked (audit of 2026-12-24)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // (PowerShell there: ps_rules.zig)
     var t = std.testing.tmpDir(.{});
     defer t.cleanup();
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
