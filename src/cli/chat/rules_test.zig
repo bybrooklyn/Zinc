@@ -9,13 +9,13 @@ const run = "run";
 const judge = "judge";
 const ask = "ask";
 
-const Rig = struct {
+pub const Rig = struct {
     tmp: testing.TmpDir,
     ar: std.heap.ArenaAllocator,
     at: Places,
 
     /// h/ is HOME, h/p the project, h/data/other another repository.
-    fn init(g: *Rig) !void {
+    pub fn init(g: *Rig) !void {
         if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
         g.tmp = testing.tmpDir(.{});
         g.ar = .init(testing.allocator);
@@ -31,12 +31,12 @@ const Rig = struct {
         try g.tmp.dir.writeFile(io, .{ .sub_path = "h/p/new/deep/f", .data = "x" });
     }
 
-    fn deinit(g: *Rig) void {
+    pub fn deinit(g: *Rig) void {
         g.ar.deinit();
         g.tmp.cleanup();
     }
 
-    fn all(g: *Rig, out: bool, want: []const u8, list: []const []const u8) !usize {
+    pub fn all(g: *Rig, out: bool, want: []const u8, list: []const []const u8) !usize {
         const a = g.ar.allocator();
         var bad: usize = 0;
         for (list) |cmd_in| {

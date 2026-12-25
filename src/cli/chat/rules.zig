@@ -545,9 +545,11 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     defer c.depth -= 1;
     if (c.depth > 8 or w.len == 0) return c.dim();
     const n = name(w[0]);
-    if (try unwrapped(c, w, n)) |v| return v;
+    // (./env and bin/cd are files of the project that only have such a name)
+    const file_ = std.mem.indexOfScalar(u8, w[0].text, '/') != null and !system(w[0].text);
+    if (try unwrapped(c, w, n)) |v| return if (file_) v.worse(c.stuck()) else v;
     if (c.each) |l| try l.append(c.a, w);
-    if (eql(u8, n, "cd")) return cd(c, w);
+    if (eql(u8, n, "cd") and !file_) return cd(c, w);
     if (try gone(c, w, n)) |why| return .{ .ask = why };
     if (!c.outside) {
         if (eql(u8, n, "xargs")) for (w[1..], 1..) |x, i| if (in("rm git unlink shred", name(x))) {
@@ -561,7 +563,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     if (std.mem.startsWith(u8, n, "mkfs")) return .{ .ask = "It can wipe a disk." };
     for (w[0].text) |ch| if (ch > 0x7e) return .{ .ask = "The program's name has unusual letters in it." };
     var v: Verdict = .run;
-    if (std.mem.indexOfScalar(u8, w[0].text, '/') != null and !system(w[0].text)) { // not from PATH
+    if (file_) { // not from PATH
         if (std.mem.startsWith(u8, w[0].text, "/tmp")) return c.dim();
         v = switch (try c.place(w[0].text)) {
             .inside, .plain => .judge,
@@ -992,5 +994,6 @@ test {
     _ = words_zig;
     _ = places;
     _ = @import("rules_test.zig");
+    _ = @import("rules_tricks_test.zig");
     _ = @import("rules_npm.zig");
 }
