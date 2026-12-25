@@ -356,6 +356,7 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
         // an output set: their rows are not p)
         if (want > 0) if (o.drafter.dice) |dc| {
             dc.ask = if (t.params.temperature > 0 and t.constraint == null and s.slots.settings.output == null) .{ .params = t.params, .rnd = t.prng.random() } else null;
+            dc.made = 0; // (nothing drawn yet: propose may not run)
             r.dice = dc;
         };
         defer if (o.drafter.dice) |dc| {

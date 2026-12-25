@@ -1174,6 +1174,7 @@ pub const Session = struct {
                 const t0 = Gpu.now();
                 if (d.dice) |dc| { // (not under a grammar or an output set: their rows are not p)
                     dc.ask = if (params.temperature > 0 and self.constraint == null and self.output == null) .{ .params = params, .rnd = self.prng.random() } else null;
+                    dc.made = 0;
                     dice = dc;
                 }
                 defer if (d.dice) |dc| {
