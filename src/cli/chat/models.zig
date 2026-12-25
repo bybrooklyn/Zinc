@@ -64,6 +64,8 @@ const Act = union(enum) {
     model: Found,
     more,
     connect,
+    subs, // leads to the choice for subagents
+    chats, // there: the chat's own
 
     fn same(x: Act, y: Act) bool {
         if (std.meta.activeTag(x) != std.meta.activeTag(y)) return false;
@@ -92,6 +94,7 @@ const Live = struct {
     a: Allocator,
     new: []const u8 = "", // was just connected: its models stand first
     helps: bool = false, // who helps Zinc's own model is asked, not who answers
+    subs: bool = false, // or who does the subagents' work
     gs: []const Group = &.{},
     rows: std.ArrayList(board.Row) = .empty,
     acts: std.ArrayList(Act) = .empty,
@@ -100,7 +103,7 @@ const Live = struct {
 
     fn on(l: *Live, b: *board.Board) void {
         b.live = .{ .ctx = l, .f = look };
-        b.more = .{ .ctx = l, .below = below, .side = side, .tab = tab, .page = if (l.helps) null else page };
+        b.more = .{ .ctx = l, .below = below, .side = side, .tab = tab, .page = if (l.helps or l.subs) null else page };
     }
 
     fn look(ctx: *anyopaque, b: *board.Board) anyerror!void {
@@ -121,9 +124,9 @@ const Live = struct {
         l.acts = .empty;
         l.at = 0;
         if (b.short) try l.few() else try l.all();
-        b.numbers = if (b.short) l.acts.items.len - 1 else 0;
         var n: usize = 0;
         for (l.acts.items) |x| n += @intFromBool(x == .model or x == .own);
+        b.numbers = if (b.short) n else 0;
         b.hint = try std.fmt.allocPrint(l.a, "Type to search all {d}.", .{n});
         try b.renew(l.rows.items, if (was) |x| x.in(l.acts.items) orelse l.at else l.at);
     }
@@ -165,6 +168,7 @@ const Live = struct {
         // (nobody can answer yet, but one that is a download away)
         l.at = if (now) |x| x.in(out.items).? else if (out.items[0] == .own) out.items.len else 0;
         try l.put(if (l.whole(out.items)) .connect else .more);
+        try l.put(.subs);
     }
 
     /// All there is has a number: "More models" would show nothing new.
@@ -177,12 +181,29 @@ const Live = struct {
     }
 
     fn all(l: *Live) !void {
+        if (l.subs) try l.put(.chats);
         for (l.gs) |*g| if (!l.helps or !g.local) for (try list.latest(l.a, g.models)) |i| try l.put(.{ .model = .{ .provider = g.id, .model = g.models[i] } });
+        if (l.subs) {
+            if ((l.w.zinc or l.w.installed) and l.w.now.load(.acquire) != null) try l.put(.own);
+            l.at = (try l.subagents()).in(l.acts.items) orelse 0;
+            return;
+        }
         if (!l.helps) {
             try l.put(.own);
             return l.put(.connect);
         }
         if (l.w.helps()) |p| l.at = (Act{ .model = .{ .provider = p.provider, .model = p.model } }).in(l.acts.items) orelse 0;
+    }
+
+    /// Who does the subagents' work now.
+    fn subagents(l: *const Live) !Act {
+        const w = l.w;
+        return switch (try w.subagents()) {
+            .other => |x| .{ .model = .{ .provider = x.entry.id, .model = x.model } },
+            .own => .own,
+            // (set, and it does not run just now)
+            .same => if (w.now.load(.acquire) != null and std.mem.eql(u8, w.s.d.subs orelse "", who_zig.zinc)) .own else .chats,
+        };
     }
 
     /// What was picked once, as its provider has it now; null: it is not there any more.
@@ -204,6 +225,12 @@ const Live = struct {
             .model => |*m| .{ .name = l.called(m), .note = try l.where(m), .words = m.model.id },
             .more => .{ .name = "More models", .next = true },
             .connect => .{ .name = "Another provider", .note = try providers.others(l.a, w, 3), .words = try providers.others(l.a, w, 99) },
+            .subs => .{ .name = "Subagents", .note = switch (try l.subagents()) {
+                .model => |*m| m.model.label(),
+                .own => w.ownName(),
+                else => "the same as the chat",
+            } },
+            .chats => .{ .name = "The same as the chat", .note = w.label() },
         });
     }
 
@@ -245,6 +272,7 @@ const Live = struct {
         const x = &l.acts.items[i];
         const end = if (b.short) "esc closes" else "esc back";
         b.leave = end;
+        if (x.* == .subs) return a.dupe([]const board.Word, &.{&.{.{ .s = "Which model does their work. For one time say it in a message: \"use haiku for that\"." }}});
         const m = try l.mind(a, x) orelse return &.{};
         var out: std.ArrayList([]const board.Word) = .empty;
         const s = try thinks.steps(a, m.of);
@@ -366,7 +394,8 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
                 first = x;
                 few = false;
             },
-            .more => {},
+            .subs => try subagents(c, w, show),
+            .more, .chats => {},
         }
         c.notes_to = null;
     }
@@ -385,6 +414,34 @@ pub fn helper(c: *Chat, w: *Who, show: anytype) !?[]const u8 {
     try l.fill(&b, false);
     const x = l.acts.items[board.show(&b, show) orelse return null].model;
     return if (try allowed(c, w, x)) try w.s.use(x.provider, x.model) else null;
+}
+
+/// Which model does the work of subagents, from now on. One is set for the chats with a provider's
+/// model, whichever that is, and one for those with Zinc's own: these cost nothing, and nothing of them
+/// leaves this computer over a choice that was made for the others.
+fn subagents(c: *Chat, w: *Who, show: anytype) !void {
+    var arena = std.heap.ArenaAllocator.init(c.gpa);
+    defer arena.deinit();
+    var l: Live = .{ .c = c, .w = w, .a = arena.allocator(), .subs = true, .tmp = .init(c.gpa) };
+    defer l.tmp.deinit();
+    const far = w.now.load(.acquire) != null;
+    var b: board.Board = .{ .gpa = c.gpa, .title = "Which model for subagents?", .say = try std.fmt.allocPrint(l.a, "Each starts with nothing and reads anew: a smaller model costs less, and may find less. This holds while {s} has the chat.", .{if (far) "a provider's model" else w.ownName()}) };
+    defer b.deinit();
+    l.on(&b);
+    try l.fill(&b, false);
+    const x = l.acts.items[board.show(&b, show) orelse return];
+    const set: ?[]const u8 = switch (x) {
+        .model => |m| if (try allowed(c, w, m)) named: {
+            try met(w, m.provider);
+            try w.s.know(m.provider, m.model);
+            break :named try std.fmt.allocPrint(w.s.a, "{s}/{s}", .{ m.provider, m.model.id });
+        } else return,
+        .own => if (far) who_zig.zinc else null,
+        else => null,
+    };
+    if (far) w.s.d.subs = set else w.s.d.subs_own = set;
+    try w.s.save();
+    try c.note("Subagents use {s} from now on.", .{if (set == null) "the same as the chat" else if (x == .own) w.ownName() else x.model.model.label()});
 }
 
 /// The screen closes, and who answers thinks harder or less hard than before.

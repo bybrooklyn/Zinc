@@ -44,7 +44,8 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         const from = std.mem.indexOf(u8, sum, ": ") orelse return d; // "Subagent: Audit codecs, 3 steps"
         d.kind = .sent;
         d.ran = true;
-        d.name = sum[from + 2 .. std.mem.lastIndexOf(u8, sum, ", ") orelse sum.len];
+        const cost = std.mem.lastIndexOf(u8, sum, ", $") orelse sum.len; // (where it cost something)
+        d.name = sum[from + 2 .. std.mem.lastIndexOf(u8, sum[0..cost], ", ") orelse sum.len];
         if (!ok) d.how = "no answer";
         return d;
     }

@@ -66,6 +66,8 @@ pub const Remote = struct {
     /// step by step, as ordinary calls and results ("zinc_rounds"). Null: that is not wanted.
     keep: ?*Convo = null,
     sources: usize = 0, // the highest number a page has in this chat
+    pages: ?*@import("pages.zig").Pages = null, // which pages those are (a subagent's)
+    paid: f64 = 0, // dollars, by what this one asked for
     /// How long a server that was there a moment ago is waited for (a restart loads the model).
     patience_ms: usize = 0,
     /// and what went wrong at a provider (its `kind` is null: nothing did)
@@ -263,6 +265,7 @@ pub const Remote = struct {
         const search = if (convo.first(c.by)) |f| f.search else convo.search;
         const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = if (r.no_calls) 0 else r.max_tokens, .whole = r.whole, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .search = search, .sources = if (r.who) |w| &w.web.sources else null, .bare = &r.bare }, sink, said) catch |e| {
             if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], said.cost);
+            r.paid += said.cost;
             r.n_ctx = c.room();
             r.lost = if (said.kind) |k| k.passes() else false;
             r.full = said.kind == .long; // (trim.zig makes room and asks again)
@@ -278,6 +281,7 @@ pub const Remote = struct {
         r.moved = false;
         if (r.as == null) if (r.who) |w| if (got.stats.reached()) w.cached.filled(c, Who.wall(w.io) - @as(i64, @intCast((got.stats.prefill_ns + got.stats.decode_ns) / std.time.ns_per_ms)), got.stats.hour or r.hour);
         if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], got.stats.cost + said.cost);
+        r.paid += got.stats.cost + said.cost;
         return got;
     }
 
@@ -791,7 +795,9 @@ const Stream = struct {
             const show = str(o.get("preview")) orelse "";
             if (s.sink.tool) |f| try f(s.sink.ctx, json, sum, show, ok, ms);
             if (o.get("sources")) |l| if (l == .array) for (l.array.items) |x| if (x == .object) {
-                s.r.sources = @max(s.r.sources, @min(int(x.object.get("n")) orelse 0, 1 << 20));
+                const n = @min(int(x.object.get("n")) orelse 0, 1 << 20);
+                s.r.sources = @max(s.r.sources, n);
+                if (s.r.pages) |p| if (n > 0) try p.put(n, str(x.object.get("title")) orelse "", str(x.object.get("url")) orelse "");
             };
             if (s.r.keep != null) try s.ends.append(s.a, .{ .id = try s.a.dupe(u8, str(o.get("id")) orelse ""), .step = .{ .sum = try s.a.dupe(u8, sum), .show = try s.a.dupe(u8, show), .ok = ok, .ms = ms } });
             return;

@@ -277,7 +277,7 @@ test "coder: two subagents of one reply work side by side, and each call has its
     try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
     try g.c.send("check both");
     const last = g.s.seen.items[3];
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "\"Nothing wrong there.\""));
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "\"Nothing wrong there.\\n[Subagent "));
     for ([_][]const u8{ "\"tool_call_id\": \"c0\"", "a.txt, 1 line:", "\"tool_call_id\": \"c2\"" }) |p| try has(last, p);
     for ([_][]const u8{ "Ran 2 subagents, read 1 file", "Both are fine." }) |p| try has(g.out.written(), p);
     var b: [64]u8 = undefined;
@@ -297,7 +297,7 @@ test "coder: subagents that begin with the same call are not one that is stuck" 
     try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
     try g.c.send("five reviews of a.txt");
     for ([_]usize{ 2, 4, 6, 8, 10 }) |i| try has(g.s.seen.items[i], "a.txt, 1 line:");
-    try testing.expectEqual(@as(usize, 5), std.mem.count(u8, g.s.seen.items[11], "\"Nothing wrong there.\""));
+    try testing.expectEqual(@as(usize, 5), std.mem.count(u8, g.s.seen.items[11], "\"Nothing wrong there.\\n[Subagent "));
 }
 
 test "coder: pictures that are read go to the model and stand side by side; without vision it is told" {
@@ -592,7 +592,7 @@ test "coder: which model reads which text; the user's own instructions stand beh
     try testing.expectEqualStrings(far, try g.c.systemFor(a, true, "")); // the same bytes for all of the chat
     // the tools: a subagent of Zinc's own saves no time, and a provider's do run side by side
     const own_, const other = .{ coder.toolsJson(.{ .run = true }), coder.toolsJson(.{ .run = true, .far = true }) };
-    try has(own_, "It saves room in this chat, not time.");
+    try has(own_, "That saves room in this chat, not time");
     // -p --allowed-tools without run_command
     g.k.only = &.{ "read_file", "edit_file" };
     try testing.expect(!g.k.runs());
@@ -847,7 +847,6 @@ test "coder: a subagent works in a conversation of its own, and only its answer 
     const s = g.s.seen.items;
     try testing.expectEqual(@as(usize, 4), s.len);
     try has(s[1], "Which number is in a.txt?");
-    try testing.expect(std.mem.indexOf(u8, s[1][std.mem.indexOf(u8, s[1], "\"messages\"").?..], "which number?") == null); // (zinc_said has it, for the server alone)
     const from = std.mem.indexOf(u8, s[0], "\"messages\"").?; // the same system text and tools
     const to = std.mem.indexOf(u8, s[0], "\"user\"").?;
     try has(s[1], s[0][from..to]);
@@ -899,7 +898,7 @@ test "coder: a command that ends while a subagent works is told to the chat, not
     try g.c.send("go");
     const s = g.s.seen.items;
     try testing.expect(std.mem.indexOf(u8, s[3], "Job 1 ended") == null); // the subagent's
-    try has(s[4], "waited\\n[Job 1 ended, exit 5");
+    try has(s[4], "waited\\n[Subagent 1.]\\n[Job 1 ended, exit 5");
 }
 
 test "coder: a subagent whose command goes to the background is told to wait for it, not to end its turn" {

@@ -34,7 +34,8 @@ pub const Data = struct {
     used: []const Pick = &.{}, // the newest first
     main: ?[]const u8 = null, // "provider/model"; null: Zinc's own
     helper: ?[]const u8 = null,
-    scout: ?[]const u8 = null, // a smaller one, for subagents that only search
+    subs: ?[]const u8 = null, // for the subagents of a chat with a provider's model ("zinc": Zinc's own); null: the chat's
+    subs_own: ?[]const u8 = null, // and of one with Zinc's own: that is free, and stays on this computer
     advice: enum { unasked, yes, no } = .unasked,
     search: enum { anthropic, zinc } = .anthropic, // whose web search Anthropic's models use
     favorites: []const Pick = &.{}, // in the order they were made
@@ -57,6 +58,12 @@ pub const Data = struct {
     pub fn level(d: *const Data, name: []const u8) ?[]const u8 {
         for (d.levels) |x| if (eql(u8, x.by, name)) return x.think;
         return null;
+    }
+
+    /// One in use, which never falls off the end of `used`.
+    fn keeps(d: *const Data, p: *const Pick) bool {
+        for ([_]?[]const u8{ d.main, d.helper, d.subs, d.subs_own }) |n| if (n != null and named(p, n.?)) return true;
+        return false;
     }
 
     /// The model "provider/model" names.
@@ -133,7 +140,8 @@ pub const Store = struct {
         s.d.used = u.items;
         if (s.d.pick(s.d.main) == null) s.d.main = null;
         if (s.d.pick(s.d.helper) == null) s.d.helper = null;
-        if (s.d.pick(s.d.scout) == null) s.d.scout = null;
+        if (s.d.pick(s.d.subs) == null and !eql(u8, s.d.subs orelse "", "zinc")) s.d.subs = null;
+        if (s.d.pick(s.d.subs_own) == null) s.d.subs_own = null;
         var f: std.ArrayList(Pick) = .empty;
         for (s.d.favorites) |x| if (!eql(u8, x.provider, id)) try f.append(s.a, x);
         s.d.favorites = f.items;
@@ -173,14 +181,20 @@ pub const Store = struct {
         try l.append(s.a, .{ .provider = try s.a.dupe(u8, provider), .model = try s.copy(m) });
         for (s.d.used) |*x| {
             if (named(x, name)) continue;
-            // those in use never fall off the end
-            const kept = for ([_]?[]const u8{ s.d.main, s.d.helper, s.d.scout }) |n| {
-                if (n != null and named(x, n.?)) break true;
-            } else false;
-            if (l.items.len < most or kept) try l.append(s.a, x.*);
+            if (l.items.len < most or s.d.keeps(x)) try l.append(s.a, x.*);
         }
         s.d.used = l.items;
         return name;
+    }
+
+    /// The same for one that is needed once: it stands last, and is not the one that was used last.
+    pub fn know(s: *Store, provider: []const u8, m: Model) !void {
+        const name = try std.fmt.allocPrint(s.a, "{s}/{s}", .{ provider, m.id });
+        if (s.d.pick(name) != null) return;
+        var l: std.ArrayList(Pick) = .empty;
+        for (s.d.used) |*x| if (l.items.len < most - 1 or s.d.keeps(x)) try l.append(s.a, x.*);
+        try l.append(s.a, .{ .provider = try s.a.dupe(u8, provider), .model = try s.copy(m) });
+        s.d.used = l.items;
     }
 };
 
@@ -215,6 +229,9 @@ test "the store: connected, chosen, remembered, removed; no key in the file" {
     try std.testing.expect(eql(u8, m.model.label(), "B 1") and m.model.efforts.len == 2 and m.model.price.?.in == 1.5 and r.d.advice == .yes and r.d.used.len <= most + 2);
     const e = r.d.provider("at-box-8000").?.entry();
     try std.testing.expect(eql(u8, e.url, "http://box:8000/v1") and e.format == .messages and eql(u8, e.name, "box:8000"));
+    // one for a single task is known, and is not the last one used
+    try r.know("openrouter", .{ .id = "once" });
+    try std.testing.expect(eql(u8, r.d.used[0].model.id, "m19") and eql(u8, r.d.used[r.d.used.len - 1].model.id, "once") and r.d.pick("openrouter/once") != null and r.d.pick(r.d.main) != null);
     try std.testing.expectEqualStrings("https://openrouter.ai/api/v1", r.d.provider("openrouter").?.entry().url);
     try r.remove("openrouter");
     try std.testing.expect(r.d.main == null and r.d.helper != null and r.d.provider("openrouter") == null);

@@ -17,33 +17,30 @@ const Chat = @import("repl.zig").Chat;
 const who = @import("who.zig");
 const trim = @import("trim.zig");
 const self_zig = @import("self.zig");
+const mates = @import("mates.zig");
+const Mate = mates.Mate;
+const pages = @import("pages.zig");
+const searches = @import("../providers/searches.zig");
+const sub_model = @import("sub_model.zig");
 const Allocator = std.mem.Allocator;
 const Answer = coder.Coder.Answer;
 
 pub const name = "task";
 
-/// For Zinc's own model: its subagents share one card, and are slower than doing it itself.
+/// For Zinc's own model: its subagents share one card with it, and are slower than doing it itself.
+/// (No list of the models there are: it would be another one with each that is used, and all that was
+/// read behind it would be read again.)
 pub const json =
-    \\{"type":"function","function":{"name":"task","description":"Give a long read or a wide search to a subagent. It starts fresh with the same tools, thinks for itself, and only its answer comes back. It saves room in this chat, not time. It cannot see this conversation: put all it needs into prompt, and say what the answer must contain.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string"}},"required":["title","prompt"]}}}
+    \\{"type":"function","function":{"name":"task","description":"Give a long read or a wide search to a subagent: it starts with nothing but your prompt, has the same tools, and only its report comes back. That saves room in this chat, not time, for it shares one card with you. So only for what would fill this chat; what a few calls settle you do yourself.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string","description":"four parts. Goal: the question. Known: what you found out so far. Look: which files, folders or pages. Report: what it must say"},"model":{"type":"string","description":"only when the user asks for a certain model: its name, like haiku"},"go_on":{"type":"integer","description":"the number of an earlier subagent, to ask it more or to let it finish: it still knows what it read"}},"required":["title","prompt"]}}}
 ;
 
 /// For a provider's model.
 pub const json_far =
-    \\{"type":"function","function":{"name":"task","description":"Give a self-contained piece of work to a subagent. It starts fresh with the same tools, thinks for itself, and only its answer comes back. Good for a review of a file, a wide search, a long read. Several task calls in one reply work side by side: one for each file or question. It cannot see this conversation: put all it needs into prompt, and say what the answer must contain.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string"}},"required":["title","prompt"]}}}
+    \\{"type":"function","function":{"name":"task","description":"Give a separate piece of work to a subagent: it starts with nothing but your prompt, has the same tools, and only its report comes back. Good for a review, a wide search, a long read. Several task calls in one reply work side by side. Each reads everything anew and costs what the reading would cost you: use as many as the work has separate, large parts, and none for what a few calls settle. Check what your answer rests on, look yourself where two reports disagree, and keep their file:line and links in it.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"three to six words"},"prompt":{"type":"string","description":"four parts. Goal: the question. Known: what you found out so far. Look: which files, folders or pages. Report: what it must say"},"model":{"type":"string","description":"only when the user asks for a certain model: its name, like haiku"},"go_on":{"type":"integer","description":"the number of an earlier subagent, to ask it more or to let it finish: it still knows what it read"}},"required":["title","prompt"]}}}
 ;
 
-/// The same with `model`: the names of the models it can be given to. `scout`: the one the user
-/// picked for those that only search ("": none).
-pub fn withModels(a: Allocator, tools: []const u8, names: []const []const u8, scout: []const u8) ![]const u8 {
-    const end = "\"prompt\":{\"type\":\"string\"}}";
-    const list = try std.json.Stringify.valueAlloc(a, names, .{});
-    const small = if (scout.len > 0) try std.fmt.allocPrint(a, "A task that only searches or reads goes to {s}: the user wants that. ", .{scout}) else "";
-    const about = try std.json.Stringify.valueAlloc(a, try std.mem.concat(a, u8, &.{ "another model for it; leave it out to do it with your own. ", small, "Others than zinc cost the user money: only for a hard piece, or when the user asks" }), .{});
-    const more = try std.fmt.allocPrint(a, "\"prompt\":{{\"type\":\"string\"}},\"model\":{{\"type\":\"string\",\"enum\":{s},\"description\":{s}}}}}", .{ list, about });
-    return std.mem.replaceOwned(u8, a, tools, end, more);
-}
-
-const rules = "\n\nYou are a subagent for this one task: nobody sees your steps, only your last message. Look at everything the task names before you answer, and think as long as it needs. Your last message is the answer itself: every finding with file:line, or with the address of the page it is from, the most important first, each in as few words as are still clear. Say what you did not look at or could not find.";
+const rules = "\n\nYou are a subagent for this one task. Nobody sees your steps: your last message is all that is read, by the one who gave you the task. Look at everything the task names before you answer, and think as long as it needs. Then report, in at most 300 words unless the task wants more: the answer first, then each finding in a line with its place, as file:line, or for the web as a link with the page's title and address, never as a number like [3] or the section it came in: only you see those. Say what is only inferred. End with what you did not check. When something is in the way, report what you have.";
+const last_call = "[This is your last reply here: no more tools. Report now what you have found, and what is still open.]";
 const max_replies = 80;
 const max_answer = 24 << 10;
 // where the chat's own level is auto: tokens a reply, and of all its replies; then short looks
@@ -51,6 +48,8 @@ const think = 16 << 10;
 const think_all = 32 << 10; // about 7 minutes of an 8 GB card
 const think_after = 512;
 const side = 2; // at work together; the chat's own slot stays its own
+/// After a line that stayed broken for all of a request's own tries (conn.zig); tests shorten it.
+pub var pause_ms: i64 = 15_000;
 
 /// A call from its start to its answer.
 const Job = struct {
@@ -58,16 +57,24 @@ const Job = struct {
     x: convo.Call,
     title: []const u8 = "a task",
     prompt: ?[]const u8 = null,
-    model: []const u8 = "", // who does it; "": the chat's own
+    model: sub_model.Choice = .{}, // who does it
+    mate: ?*Mate = null, // an earlier one that goes on; else what this one came to know, once it is over
     why: []const u8 = "prompt is missing", // where there is no prompt
     row: ?*One = null,
     steps: usize = 0,
     ms: i64 = 0,
+    dollars: f64 = 0,
+    changed: std.ArrayList([]const u8) = .empty, // files
     got: Got = .{ .ok = false, .text = "It did not run." },
 
     /// Where its work is drawn for who wants to look.
     fn pane(j: *const Job) ?*Pane {
         return if (j.row) |x| x.pane else null;
+    }
+
+    fn no(j: *Job, why: []const u8) void {
+        j.prompt = null;
+        j.why = why;
     }
 };
 
@@ -78,7 +85,10 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
     const out = try a.alloc(?Answer, calls.len);
     @memset(out, null);
     var jobs: std.ArrayList(*Job) = .empty;
-    defer for (jobs.items) |j| j.arena.deinit();
+    defer for (jobs.items) |j| {
+        if (j.mate) |m| c.mates.keep(m);
+        j.arena.deinit();
+    };
     for (calls) |x| if (std.mem.eql(u8, x.name, name)) {
         const j = try a.create(Job);
         j.* = .{ .arena = .init(c.gpa), .x = x };
@@ -87,7 +97,20 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
         if (v != .object) continue;
         j.prompt = tool.str(v.object, "prompt");
         if (tool.str(v.object, "title")) |t| j.title = t;
-        if (tool.str(v.object, "model")) |m| j.model = m;
+        // which model, and which of the earlier ones, is settled before any of them starts
+        if (tool.int(v.object, "go_on")) |n| if (n > 0) {
+            j.mate = c.mates.take(std.math.cast(u32, n) orelse 0) orelse {
+                j.no(try std.fmt.allocPrint(a, "Subagent {d} cannot go on: it is of another chat, or too long ago. Start a new one, and tell it what you know.", .{n}));
+                continue;
+            };
+            j.model.as = j.mate.?.as;
+            if (j.prompt == null) j.prompt = "Go on where you were stopped.";
+            continue;
+        };
+        if (j.prompt != null) j.model = try sub_model.choose(c, a, tool.str(v.object, "model") orelse "", &j.why) orelse {
+            j.no(j.why);
+            continue;
+        };
     };
     if (jobs.items.len == 0) return out;
     c.disp.crew.start();
@@ -100,18 +123,14 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
         x.pane = p;
     }
     if (sink.tool_start) |f| try f(sink.ctx, if (jobs.items.len == 1) "1 subagent at work" else try std.fmt.allocPrint(a, "{d} subagents at work", .{jobs.items.len}));
-    // whether others may be asked is settled before they start
-    for (jobs.items) |j| if (j.model.len > 0 and !std.mem.eql(u8, j.model, who.zinc)) {
-        const w = if (c.eng == .remote) c.eng.remote.who else null;
-        if (w == null or !try w.?.may(a, j.model, sink)) {
-            j.prompt = null;
-            j.why = who.not_allowed ++ "Give it out without model, or do it yourself.";
-        }
-    };
     var team: Team = .{ .c = c, .jobs = jobs.items, .to = sink };
     const slots = if (c.eng == .remote) c.eng.remote.slots -| 1 else 1;
     var away: usize = 0; // those that other computers work on do not wait for this one's slots
-    for (jobs.items) |j| away += @intFromBool(if (j.model.len > 0) !std.mem.eql(u8, j.model, who.zinc) else c.eng == .remote and c.eng.remote.far() != null);
+    for (jobs.items) |j| away += @intFromBool(switch (j.model.as) {
+        .same => c.eng == .remote and c.eng.remote.far() != null,
+        .own => false,
+        .other => true,
+    });
     const n = @min(jobs.items.len, @max(1, @min(slots, @import("debug_env").subagents() orelse side)) + @min(away, 4));
     var threads: [8]std.Thread = undefined;
     var up: usize = 0;
@@ -120,7 +139,7 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
     for (threads[0..up]) |t| t.join();
     var i: usize = 0;
     for (calls, out) |x, *o| if (std.mem.eql(u8, x.name, name)) {
-        o.* = try tell(a, jobs.items[i], sink);
+        o.* = try tell(c, a, jobs.items, i, sink);
         i += 1;
         if (i < jobs.items.len) continue;
         const more = if (c.coder) |k| try k.news(a) else ""; // what ended meanwhile in the background
@@ -130,13 +149,33 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
 }
 
 /// Its line in the chat, and its answer for the model.
-fn tell(a: Allocator, j: *Job, sink: turn.Sink) !Answer {
-    const say = try a.dupe(u8, j.got.text);
+fn tell(c: *Chat, a: Allocator, jobs: []const *Job, at: usize, sink: turn.Sink) !Answer {
+    const j = jobs[at];
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, j.got.text);
+    if (j.model.note.len > 0) try out.print(a, "\n[{s}]", .{j.model.note});
+    if (j.changed.items.len > 0) try out.print(a, "\n[It changed {s}]", .{try std.mem.join(a, ", ", j.changed.items)});
+    for (jobs) |o| if (o != j) for (j.changed.items) |x| for (o.changed.items) |y| if (std.mem.eql(u8, x, y))
+        try out.print(a, "\n[The subagent \"{s}\" changed {s}, too: look at the file as it is now, not at what either says of it]", .{ o.title, x });
+    var b: [32]u8 = undefined;
+    const cost = if (j.dollars > 0) who.money(&b, j.dollars) else "";
+    if (j.mate) |m| try out.print(a, "\n[Subagent {d}{s}{s}.]", .{ m.id, if (cost.len > 0) ", " else "", cost });
+    const on = if (j.mate != null and same(c, j.model.as)) "" else sub_model.label(c, j.model.as);
     const call = try std.json.Stringify.valueAlloc(a, .{ .name = j.x.name, .arguments = j.x.args }, .{});
-    const sum = try std.fmt.allocPrint(a, "Subagent{s}{s}: {s}, {d} step{s}", .{ if (j.model.len > 0) " on " else "", j.model, j.title, j.steps, if (j.steps == 1) "" else "s" });
-    if (sink.tool) |f| try f(sink.ctx, call, sum, say, j.got.ok, j.ms); // (its first lines; Ctrl+O shows all)
-    if (sink.tool_all) |f| try f(sink.ctx, say);
-    return .{ .text = say, .stop = j.got.stop, .step = .{ .sum = sum, .show = say, .ok = j.got.ok, .ms = j.ms } };
+    const sum = try std.fmt.allocPrint(a, "Subagent{s}{s}: {s}, {d} step{s}{s}{s}", .{ if (on.len > 0) " on " else "", on, j.title, j.steps, if (j.steps == 1) "" else "s", if (cost.len > 0) ", " else "", cost });
+    if (sink.tool) |f| try f(sink.ctx, call, sum, out.items, j.got.ok, j.ms); // (its first lines; Ctrl+O shows all)
+    if (sink.tool_all) |f| try f(sink.ctx, out.items);
+    return .{ .text = out.items, .stop = j.got.stop, .step = .{ .sum = sum, .show = out.items, .ok = j.got.ok, .ms = j.ms } };
+}
+
+/// It is the model that has the chat now.
+fn same(c: *const Chat, as: sub_model.As) bool {
+    const now = if (c.eng == .remote) c.eng.remote.far() else null;
+    return switch (as) {
+        .same => true,
+        .own => now == null,
+        .other => |x| now == x,
+    };
 }
 
 const Team = struct {
@@ -155,7 +194,7 @@ const Team = struct {
             const io = t.c.io;
             const t0 = std.Io.Clock.awake.now(io).nanoseconds;
             t.c.disp.crew.begin(j.row);
-            j.got = if (j.prompt) |p| one(t, j, p) catch |e| Got{ .ok = false, .text = @errorName(e) } else .{ .ok = false, .text = j.why };
+            j.got = if (j.prompt) |p| begin(t, j, p) catch |e| Got{ .ok = false, .text = @errorName(e) } else .{ .ok = false, .text = j.why };
             j.ms = @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds - t0, std.time.ns_per_ms));
             if (j.pane()) |p| p.over(if (j.got.ok) "" else j.got.text, j.ms) catch {};
             t.c.disp.subOver(j.row, j.got.ok, j.got.text);
@@ -163,14 +202,12 @@ const Team = struct {
     }
 };
 
-fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
+/// What it was sent out with, and at the end its report as the chat gets it.
+fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     const c = t.c;
     const k = c.coder orelse return .{ .ok = false, .text = "there is no project to work in" };
     if (c.eng != .remote) return .{ .ok = false, .text = "subagents need a running server" };
     const a = j.arena.allocator();
-    const crew = &c.disp.crew;
-    var q: Quiet = .{ .t = t, .j = j, .own = if (j.pane()) |p| p.disp.sink() else null };
-    defer c.gpa.free(q.change);
     var r = c.eng.remote.*;
     r.ahead = null;
     r.hour = false;
@@ -178,42 +215,104 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
     r.conv_id = ""; // its own (these pointed into the other's buffers)
     r.resumed_conv_id = null;
     r.err_msg = "";
+    r.paid = 0;
     r.own = .{ .pasted = &c.pasted, .convo = &c.convo }; // its first message is the model's
     r.foreign = r.foreign or k.web or k.private;
-    var system = c.convo.system;
-    if (r.who) |w| if (j.model.len > 0) {
-        const own = std.mem.eql(u8, j.model, who.zinc);
-        const m: ?*const @import("../providers/conn.zig").Conn = if (own) null else try w.conn(j.model) orelse return .{ .ok = false, .text = "There is no model of that name here." };
-        if (own and !w.zinc) return .{ .ok = false, .text = "Zinc's own model does not run here." };
-        if (own) r.who = null else r.as = m;
-        w.fit(&r, m);
-        if ((r.far() != null) != (c.eng.remote.far() != null)) r.project = try w.tools(a, !own);
+    if (r.who) |w| if (!same(c, j.model.as)) {
+        if (j.model.as == .other) r.as = j.model.as.other else r.who = null;
+        w.fit(&r, r.as);
+        if ((r.far() != null) != (c.eng.remote.far() != null)) r.project = try w.tools(a, r.far() != null);
     };
-    const self = try self_zig.line(a, self_zig.ownName(c), self_zig.where(c), r.far(), c.convo.think);
-    if (j.model.len > 0) system = try c.systemFor(a, r.far() != null, self);
-    // (else behind its task: what the chat's own model has read already stays as it is)
-    const told = std.mem.eql(u8, self_zig.in(system), self);
-    var cv: convo.Convo = .init(c.gpa);
-    defer cv.deinit();
-    cv.system = system;
+    const new = j.mate == null;
+    if (new) {
+        const m = try Mate.create(c.gpa);
+        j.mate = m;
+        const self = try self_zig.line(a, self_zig.ownName(c), self_zig.where(c), r.far(), c.convo.think);
+        // (else it stands behind its task: what the chat's own model has read already stays as it is)
+        try m.cv.setSystem(if (same(c, j.model.as)) c.convo.system else try c.systemFor(a, r.far() != null, self));
+        const told = std.mem.eql(u8, self_zig.in(m.cv.system), self);
+        try m.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, try behind(c, a), rules, if (told) "" else "\n\n", if (told) "" else self }) });
+        m.think = think_all;
+        t.mu.lockUncancelable(c.io);
+        defer t.mu.unlock(c.io);
+        m.id = c.mates.number();
+    } else try j.mate.?.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, "\n\nThen report as before, what is new first." }) });
+    const m = j.mate.?;
+    m.as = if (r.far()) |x| .{ .other = x } else .own;
+    m.tried = false;
+    r.pages = &m.pages;
+    const from = m.cv.msgs.items.len;
+    var got = one(t, j, m, &r) catch |e| Got{ .ok = false, .text = @errorName(e) };
+    j.dollars = r.paid;
+    if (!got.ok) got.text = try mates.unfinished(a, m.cv.msgs.items[from..], m.id, got.text);
+    t.mu.lockUncancelable(c.io); // (the others' pages come into the second one)
+    defer t.mu.unlock(c.io);
+    for (m.cv.msgs.items[from..]) |*x| for (searches.read(a, x.searched)) |y| for (y.s) |z| try m.pages.put(z.n, z.t, z.u);
+    got.text = try pages.linked(a, got.text, if (c.eng.remote.who) |w| &.{ &m.pages, &w.web.pages } else &.{&m.pages});
+    return got;
+}
+
+/// What the user asked for, under a task: the brief says what the model made of it.
+fn behind(c: *Chat, a: Allocator) ![]const u8 {
+    const m = &c.convo.msgs.items[c.lastAsked() orelse return ""];
+    const s = std.mem.trim(u8, try c.pasted.without(a, m.request()), " \t\r\n");
+    if (s.len == 0) return "";
+    const n = text.completePrefix(s[0..@min(s.len, 600)]).len;
+    return std.fmt.allocPrint(a, "\n\n[For the background, what the user asked for in the chat; yours is only the task above: \"{s}{s}\"]", .{ s[0..n], if (n < s.len) "..." else "" });
+}
+
+/// Its work, reply after reply. Not ok: `text` is why there is no report.
+fn one(t: *Team, j: *Job, m: *Mate, r: *@import("remote.zig").Remote) !Got {
+    const c = t.c;
+    const k = c.coder.?;
+    const a = j.arena.allocator();
+    const crew = &c.disp.crew;
+    const cv = &m.cv;
+    var again: Same = .{};
+    var q: Quiet = .{ .t = t, .j = j, .m = m, .count = &again, .own = if (j.pane()) |p| p.disp.sink() else null };
+    defer c.gpa.free(q.change);
     cv.think = c.convo.think;
     cv.search = if (r.far()) |x| (if (c.convo.first(x.by)) |f| f.search else c.convo.search) else false;
-    var left: usize = think_all;
-    try cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, rules, if (told) "" else "\n\n", if (told) "" else self }) });
     var fresh: usize = 0;
-    const size: trim.Of = .{ .r = &r, .cv = &cv, .fresh = &fresh };
+    const size: trim.Of = .{ .r = r, .cv = cv, .fresh = &fresh };
     r.last.context = 0;
-    r.keep = &cv;
+    if (cv.msgs.items.len > 1) fresh = size.since(0); // (it goes on: all of it is still to be counted)
+    r.keep = cv;
     var asked = false; // for an answer it did not write
-    var same: Same = .{};
-    for (0..max_replies) |_| {
-        if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, left)) };
+    var n: usize = 0;
+    while (n < max_replies) : (n += 1) {
+        if (n + 1 == max_replies) {
+            try cv.add(.{ .role = .user, .content = last_call, .aside = true });
+            r.no_calls = true;
+        }
+        if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, m.think)) };
         if (j.pane()) |p| p.disp.begin();
         const got = size.reply(q.sink());
         if (j.pane()) |p| p.disp.end() catch {};
-        var rep = got catch |e| return if (e == error.Interrupted and k.time.closing(c.io)) too_late else .{ .ok = false, .stop = e == error.Interrupted, .text = try std.fmt.allocPrint(a, "The subagent stopped: {s}", .{if (e == error.Server) (if (r.wrong.kind != null) try r.wrong.told(a) else r.err_msg) else @errorName(e)}) };
+        crew.cost(j.row, r.paid);
+        var rep = got catch |e| {
+            if (k.time.closing(c.io)) return too_late;
+            if (e == error.Interrupted) return stopped;
+            if (e != error.Server) return .{ .ok = false, .text = try std.fmt.allocPrint(a, "it stopped ({s}).", .{@errorName(e)}) };
+            // a line that breaks for a minute costs a pause, not the work of ten
+            const passes = if (r.wrong.kind) |x| x.passes() else r.lost;
+            if (passes and !m.tried) {
+                m.tried = true;
+                crew.doing(j.row, "waits, the line broke");
+                if (!q.nap(pause_ms)) return if (k.time.closing(c.io)) too_late else stopped;
+                continue;
+            }
+            // (what passes is said without what the user could do about it: the model is to let it go on)
+            const why: []const u8 = switch (r.wrong.kind orelse .unknown) {
+                .busy => "the provider is overloaded.",
+                .often => "the provider wants a pause.",
+                .line, .unended => "the connection broke.",
+                else => if (r.wrong.kind != null) try r.wrong.told(a) else try a.dupe(u8, r.err_msg),
+            };
+            return .{ .ok = false, .text = why };
+        };
         defer rep.deinit(c.gpa);
-        left -|= rep.reasoning.len / 4;
+        m.think -|= rep.reasoning.len / 4;
         crew.wrote(j.row, 0);
         if (j.pane()) |p| p.disp.counted(rep.stats.tokens);
         q.lock();
@@ -223,11 +322,18 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         c.eng.remote.web = c.eng.remote.web or r.web;
         r.foreign = r.foreign or k.web or k.private;
         c.disp.counted(rep.stats.tokens);
-        if (rep.calls.len == 0) {
+        if (rep.stats.interrupted) { // (a provider's gives what it had until then)
+            if (rep.text.len > 0) try cv.add(.{ .role = .assistant, .content = rep.text, .by = rep.by });
+            return if (k.time.closing(c.io)) too_late else stopped;
+        }
+        if (rep.calls.len == 0 or r.no_calls) {
             const s = std.mem.trim(u8, rep.text, " \r\n\t");
-            if (s.len > 0) return .{ .text = try @import("cited.zig").under(a, try a.dupe(u8, text.completePrefix(s[0..@min(s.len, max_answer)])), cv.msgs.items) };
+            if (s.len > 0) {
+                try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .by = rep.by, .proof = rep.proof, .searched = rep.searched });
+                return .{ .text = try std.mem.concat(a, u8, &.{ text.completePrefix(s[0..@min(s.len, max_answer)]), if (rep.stats.truncated or s.len > max_answer) "\n[cut off here]" else "" }) };
+            }
             if (k.time.closing(c.io)) return too_late;
-            if (asked) return .{ .ok = false, .text = "The subagent ended without an answer." };
+            if (asked or r.no_calls) return .{ .ok = false, .text = "it ended without an answer." };
             asked = true; // it is all in its thinking, which ran to its limit
             if (r.far() == null) cv.think = .off; // (at a provider another level would cost its cache)
             try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning, false) });
@@ -235,32 +341,33 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
         }
         const counted = cv.msgs.items.len + 1;
         try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .searched = rep.searched, .brief = try convo.gist(cv.arena.allocator(), rep.text, rep.calls) });
-        for (rep.calls, 1..) |y, n| {
-            if (rep.doneFor(y.id)) |m| {
-                try cv.add(m);
+        for (rep.calls, 1..) |y, i| {
+            if (rep.doneFor(y.id)) |x| {
+                try cv.add(x);
                 continue;
             }
-            k.rest = rep.calls[n..];
+            k.rest = rep.calls[i..];
             var arena = std.heap.ArenaAllocator.init(c.gpa);
             defer arena.deinit();
-            j.steps += 1;
             const s = q.sink();
-            k.helper = true; // (under the team's lock)
-            defer k.helper = false;
-            same.swap(k);
-            defer same.swap(k);
-            const ans: Answer = if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else try k.call(arena.allocator(), y, s);
+            // (every call needs its answer, or it could not go on later)
+            const ans: Answer = if (s.stop(s.ctx)) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else ran: {
+                j.steps += 1;
+                try q.enter(k); // (under the team's lock)
+                defer q.leave(k);
+                break :ran try k.call(arena.allocator(), y, s);
+            };
             try cv.add(try c.resultOf(arena.allocator(), y.id, ans));
-            if (k.time.closing(c.io)) return too_late;
-            if (s.stop(s.ctx)) return .{ .ok = false, .stop = true, .text = "The user stopped the subagent." };
-            if (ans.stop) return .{ .ok = false, .text = "The subagent was stuck on the same call." };
+            if (ans.stop) return .{ .ok = false, .text = "it was stuck on the same call." };
         }
+        if (k.time.closing(c.io)) return too_late;
+        if (t.to.stop(t.to.ctx)) return stopped;
         // (its long reads would fill the context: old ones go as in the chat)
         fresh = size.since(counted);
         _ = try size.slim(trim.full(c));
         _ = try size.fit();
     }
-    return .{ .ok = false, .text = "The subagent used up its steps without an answer. Give it a smaller piece, or do it here." };
+    return .{ .ok = false, .text = "it used up its steps without an answer." };
 }
 
 /// How often its last call came in a row. Several that begin alike are not one that is stuck, and the
@@ -275,15 +382,49 @@ const Same = struct {
     }
 };
 
-const too_late: Got = .{ .ok = false, .text = "The time for this run is nearly over, so the subagent was ended before it had an answer." };
+const too_late: Got = .{ .ok = false, .text = "the time for this run is nearly over." };
+const stopped: Got = .{ .ok = false, .stop = true, .text = "the user stopped it." };
 
 /// A subagent's steps show in its row and its own view; a question of its is asked in the chat.
 const Quiet = struct {
     t: *Team,
     j: *Job,
+    m: *Mate,
+    count: *Same, // of its repeated calls
     own: ?turn.Sink, // its view
     change: []u8 = &.{}, // what it was asked about: the view gets it once it is made
     held: bool = false, // this thread has the team's lock
+    aside: struct { sink: ?turn.Sink = null, waited: i96 = 0, rest: []const convo.Call = &.{} } = .{}, // the Coder's, while others work
+
+    /// What is this one's own in the Coder while a call of its runs.
+    fn enter(q: *Quiet, k: *coder.Coder) !void {
+        try q.m.files.enter(k, q.j.arena.allocator());
+        k.helper = true;
+        q.count.swap(k);
+    }
+    fn leave(q: *Quiet, k: *coder.Coder) void {
+        q.count.swap(k);
+        k.helper = false;
+        const a = q.j.arena.allocator();
+        q.m.files.leave(k, a, &q.j.changed, a) catch {};
+    }
+
+    /// It waits for a page, up to 20 seconds: the others need not.
+    fn apart(ctx: *anyopaque, out: bool) void {
+        const q = of(ctx);
+        const k = q.t.c.coder.?;
+        if (out) {
+            q.leave(k);
+            q.aside = .{ .sink = k.sink, .waited = k.waited, .rest = k.rest };
+            q.unlock();
+        } else {
+            q.lock();
+            k.sink = q.aside.sink;
+            k.waited = q.aside.waited;
+            k.rest = q.aside.rest;
+            q.enter(k) catch {};
+        }
+    }
 
     fn lock(q: *Quiet) void {
         q.t.mu.lockUncancelable(q.t.c.io);
@@ -308,6 +449,7 @@ const Quiet = struct {
             .tool_all = if (q.own != null) all else null,
             .stop = stop,
             .tool_start = start,
+            .apart = apart,
             .tool = done,
             .diff = if (to.diff != null) diff else null,
             .approve = if (to.approve != null) approve else null,
@@ -358,6 +500,15 @@ const Quiet = struct {
         const q = of(ctx);
         if (q.t.c.coder) |k| if (k.time.closing(q.t.c.io)) return true; // (what is left is for the chat's answer)
         return q.t.to.stop(q.t.to.ctx);
+    }
+    /// False: it was broken off.
+    fn nap(q: *Quiet, ms: i64) bool {
+        var left = ms;
+        while (left > 0) : (left -= 50) {
+            if (stop(q)) return false;
+            q.t.c.io.sleep(.fromMilliseconds(@min(left, 50)), .awake) catch return false;
+        }
+        return true;
     }
     fn start(ctx: *anyopaque, line: []const u8) anyerror!void {
         const q = of(ctx);
@@ -410,3 +561,10 @@ const Quiet = struct {
         return q.t.to.questions.?(q.t.to.ctx, a, qs); // (only from a tool: the lock is held)
     }
 };
+
+test {
+    _ = mates;
+    _ = pages;
+    _ = sub_model;
+    _ = @import("subagent_test.zig");
+}

@@ -1027,6 +1027,30 @@ all of it off (also in `/config`).
   same project, where it stays after the file is gone.
 - The notes go to whichever model answers, a provider's too, like the rest of the prompt.
 
+### Subagents (src/cli/chat/subagent.zig, sub_model.zig, mates.zig, pages.zig)
+
+The model hands a long read or a wide search to a subagent with the `task` tool: a conversation of its own with
+the same tools, which starts with nothing but its task. Only its report comes back.
+
+- **The task** has four parts, as the tool's own text asks for: the goal, what is known already, where to look,
+  what to report. Zinc puts what you asked for in the chat under it, without what you pasted.
+- **How many** is up to the model. It is told that each one reads everything anew and what that costs, and that
+  Qwen4's share one card with it. A provider's work side by side, up to five; Qwen4's two at a time.
+- **The report** is short: the answer first, a line for each finding with file:line, what was not checked. Pages
+  of the web stand in it as links. A number like [32] of a list that only the subagent saw becomes the link, too.
+  Under it stand its number, its cost and the files it changed.
+- **One that is cut off** (the connection, a limit, Esc, no steps left) gives what it has: its steps, what it
+  wrote on the way, or else its last thoughts. After a line that stayed broken for all of a request's own tries it
+  waits 15 seconds and tries once more. With `go_on` and its number the model lets the same one finish, or
+  asks one that is done for more: it still knows what it read. The last eight of a chat can; `/clear` ends that.
+- **Which model**: the one that has the chat. `/model`, "Subagents", sets another one: one for all chats with a
+  provider's model, and one for those with Qwen4, which cost nothing and leave this computer only over a choice
+  that was made for them. "Use haiku for that" in a message goes first. A model that you did not name is not taken,
+  whatever the one in the chat would like, and the name has to be of one that is connected.
+- **Files**: each knows only what it has read itself. When another one, or the chat, changed a file since, an edit
+  fits only where its old text still stands, and writing the whole file is refused until it is read again. A file
+  that two of them changed is named to the chat's model.
+
 ### MCP servers (src/cli/mcp.zig, src/cli/chat/mcp.zig)
 
     zn mcp add files npx -y @modelcontextprotocol/server-filesystem ~/Documents
@@ -1154,10 +1178,9 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   the cost of this month. Those sums are Zinc's own count: a line in `~/.zinc/spent/2026-12.log` for each
   reply has the day, the provider, dollars, the model and the chat. A key is tried when it is given,
   and a wrong one is asked for again.
-- **Two rows of `/config`** (`helpers.zig`): "When Qwen gets stuck" says whether and whom Zinc's own
-  model may ask, and stands there only where that model can run. "Subagents that search" gives those that only
-  search to a smaller model of the same provider and maker, at a quarter of the price or less. That is
-  only an offer: without a choice they use the chat's own.
+- **A row of `/config`** (`helpers.zig`): "When Qwen gets stuck" says whether and whom Zinc's own model may
+  ask, and stands there only where that model can run.
+- **"Subagents" in `/model`** says which model does their work ("Subagents", above).
 - Picking Zinc's own model starts its server behind the chat when it does not run ("The start", above).
 - **Zinc's own model on another computer** (`src/cli/over_ssh/`, `chat/other_pc.zig`): `/providers`,
   "Your other PC", or at once `/providers you@computer`. The chat, its files and its
