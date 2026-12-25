@@ -143,9 +143,7 @@ fn exchange(h: *Http, req: *std.http.Client.Request, msg: []const u8, want: ?u64
     if (!sse) {
         const all = try r.allocRemaining(h.a, .limited(max_body));
         errdefer h.a.free(all);
-        if (try h.take(all, want.?)) return all;
-        h.a.free(all);
-        return error.NoResponse;
+        return if (try h.take(all, want.?)) all else error.NoResponse;
     }
     // SSE: "data:" lines up to a blank line make one message; other messages may come first.
     var line: std.ArrayList(u8) = .empty;
