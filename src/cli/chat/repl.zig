@@ -812,7 +812,7 @@ pub const Chat = struct {
                 cuts = c.shortened;
                 from = c.begins();
             }
-            try c.steered();
+            if (try c.steered() and c.coder != null) journal.step(c, from); // (it is seen, so it is kept, also if this is killed)
         }
         end = .done;
         try c.startPlan();
@@ -906,9 +906,10 @@ pub const Chat = struct {
     }
 
     /// What the user typed meanwhile, for the next reply to see.
-    fn steered(c: *Chat) !void {
+    fn steered(c: *Chat) !bool {
         c.tell();
-        const s = c.steer orelse return;
+        const s = c.steer orelse return false;
+        const n = c.convo.msgs.items.len;
         while (s.f(s.ctx)) |l| {
             defer l.deinit(c.gpa);
             const t = try l.full(c.gpa);
@@ -920,6 +921,7 @@ pub const Chat = struct {
             const said = try c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t });
             if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(if (said.context.len > 0) try std.mem.concat(ar.allocator(), u8, &.{ t, convo_zig.hook_mark, said.context }) else t, true);
         }
+        return c.convo.msgs.items.len > n;
     }
 
     /// Run the calls the last reply made; their results are the next messages.
