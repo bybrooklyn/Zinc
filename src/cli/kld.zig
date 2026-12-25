@@ -668,6 +668,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     if (o.model == null or (saving == comparing and !paired_mode) or tokens < 2 +| skip or batch == 0 or batch > 256 or skipPrefillClash() or (topk_save and skip > 0)) return bad(out); // a saved window must cover the whole text
 
     var ckpt: engine.Checkpoint = undefined;
+    defer load.ple_exact = false;
     load.ple_exact = saving; // a reference reads the exact PLE rows
     var model = load.model(io, gpa, arena, o.model.?, &ckpt, out) catch return fail(out);
     defer ckpt.deinit();
