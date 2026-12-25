@@ -252,6 +252,7 @@ pub const Reader = struct {
             } else if (std.mem.eql(u8, k, "server_tool_use") or std.mem.endsWith(u8, k, "_tool_result")) {
                 b.kind = .own;
                 b.start = try got.own(g.a, .{ .object = c });
+                if (std.mem.eql(u8, k, "server_tool_use")) try g.search.starts(g, got.str(c, "name"));
                 if (std.mem.endsWith(u8, k, "_tool_result")) try g.search.ends(g, got.str(c, "tool_use_id"), c.get("content") orelse .null);
             }
         } else if (std.mem.eql(u8, t, "content_block_stop")) {

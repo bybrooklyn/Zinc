@@ -73,7 +73,13 @@ pub const Searches = struct {
         return if (s.io) |io| @import("wire.zig").ms(io) else 0;
     }
 
-    /// Claude has written a call: `in` are its arguments.
+    /// Claude writes a call: some lines of code take seconds.
+    pub fn starts(_: *const Searches, g: *Got, name: []const u8) !void {
+        const f = g.sink.tool_start orelse return;
+        try f(g.sink.ctx, if (eql(u8, name, "web_search") or eql(u8, name, "code_execution")) "Searching the web" else "Working on Anthropic's computer");
+    }
+
+    /// It is written: `in` are its arguments.
     pub fn begins(s: *Searches, g: *Got, name: []const u8, id: []const u8, in: []const u8) !void {
         const o = got.parse(g.a, in) orelse got.Obj.empty;
         const start = g.sink.tool_start;
@@ -88,7 +94,7 @@ pub const Searches = struct {
         x.q = try flat(g.a, q, 300);
         try s.list.append(g.a, x);
         try s.began.append(g.a, s.now());
-        if (start) |f| try f(g.sink.ctx, if (x.ran) "Working on Anthropic's computer" else try std.mem.concat(g.a, u8, &.{ "Searching the web for ", x.q }));
+        if (start) |f| try f(g.sink.ctx, if (x.ran) return else try std.mem.concat(g.a, u8, &.{ "Searching the web for ", x.q }));
     }
 
     /// What came of the call `id`.
@@ -139,7 +145,7 @@ pub const Searches = struct {
         return s.old.?;
     }
 
-    /// A page has one number in the whole chat.
+    /// A page has one number in its conversation.
     fn page(s: *Searches, a: Allocator, o: got.Obj) !Page {
         const url = try flat(a, got.str(o, "url"), 2000);
         for ([_][]const One{ s.list.items, s.earlier(a) }) |l| for (l) |x| for (x.s) |p| if (eql(u8, p.u, url)) return p;
