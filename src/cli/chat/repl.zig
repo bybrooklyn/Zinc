@@ -502,6 +502,7 @@ pub const Chat = struct {
         var b: [600]u8 = undefined;
         if (c.coder) |k| try w.print(text_mod.sep ++ "{f}", .{text_mod.safe(info.short(&b, k.project.root))});
         try w.writeAll("\n");
+        try w.flush(); // (nothing may follow it for a while)
         c.disp.last = .note;
         if (c.eng == .remote) try info.banner(c) else try c.note("experts {s}, trunk {s}, context {d}, images {s}{s}", .{
             c.info.experts,                         c.info.trunk, c.eng.limit(), if (c.eng.vision()) "on" else "off",
