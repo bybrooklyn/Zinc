@@ -135,7 +135,7 @@ test "ground: in the home folder ordinary files are read, and names listed, but 
     try testing.expect(h.k.private);
 }
 
-test "ground: the first screen names the folder and no more; what the model is told of the place" {
+test "ground: the first screen says nothing of the home folder; what the model is told of the place" {
     var h: House = undefined;
     try h.init();
     defer h.deinit();
@@ -146,9 +146,7 @@ test "ground: the first screen names the folder and no more; what the model is t
     defer c.deinit();
     c.coder = &h.k;
     try @import("remote_info.zig").banner(&c);
-    try hasNot(out.written(), "project");
-    try hasNot(out.written(), "home folder");
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.written(), "\n"));
+    try testing.expectEqualStrings("", out.written());
     for ([_]bool{ false, true }) |far| {
         const a = h.ar.allocator();
         const s = try @import("prompt.zig").system(a, .{ .run = true, .user = true, .far = far, .place = try h.g.about(a, h.home, true) });
