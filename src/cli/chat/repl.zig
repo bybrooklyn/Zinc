@@ -830,6 +830,22 @@ pub const Chat = struct {
         c.disp.began();
     }
 
+    /// The answer that just ended, with what is known of it. (One with calls: only its own time.)
+    fn kept(c: *Chat, r: *const turn.Reply) void {
+        const who = if (c.eng == .remote) c.eng.remote.who else null;
+        const far = c.eng == .remote and c.eng.remote.far() != null;
+        var cost: [24]u8 = undefined;
+        const alone: i64 = @intCast((r.stats.prefill_ns + r.stats.decode_ns) / std.time.ns_per_ms);
+        c.disp.keep(.{
+            .text = c.convo.last().?.content,
+            .name = if (who) |w| w.label() else c.info.model,
+            .ms = if (r.calls.len > 0) alone else c.since(),
+            .tokens = r.stats.tokens,
+            .rate = if (far) 0 else r.stats.tokPerS(),
+            .cost = if (far) who.?.price(&cost, if (r.calls.len > 0) r.stats.cost else who.?.spent() - c.spent0) else "",
+        });
+    }
+
     /// ms since the exchange began.
     fn since(c: *const Chat) i64 {
         return @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms));
@@ -1128,6 +1144,7 @@ pub const Chat = struct {
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
         } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
+        c.kept(&r);
         if (r.calls.len > 0) {
             if (c.still) |s| s.take(c); // (the calls can take long)
             if (try c.runCalls(&r)) return true;

@@ -41,6 +41,7 @@ const Glide = @import("loading.zig").Glide;
 const progress = @import("progress.zig");
 const hand_zig = @import("hand.zig");
 const far_clip = @import("far_clip.zig");
+const at_mouse = @import("at_mouse.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -210,6 +211,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             defer c.gpa.free(full);
             try c.pasted.note(c.gpa, line.pastes);
             try c.disp.sent(line.shown);
+            c.disp.keep(.{ .text = full, .mine = true, .when = std.Io.Clock.real.now(c.io).toMilliseconds() });
             b.title.heard(line.shown);
             c.broke = false;
             if (!try oneLine(c, full)) break :work;
@@ -287,6 +289,7 @@ const Composer = struct {
     title: title_zig.Title = .{},
     bar: progress.Bar = .{}, // the terminal's own
     hand: hand_zig.Hand = .{},
+    row: at_mouse.Row = .{}, // Copy, Info, Open
     clips: far_clip.Clips = .{ .gpa = undefined }, // the terminal's clipboard
     turn_at: i64 = 0, // since when it works; 0: it does not
     eof: bool = false,
@@ -373,6 +376,7 @@ const Composer = struct {
         if (b.kept) |l| l.deinit(b.c.gpa);
         b.early.deinit(b.c.gpa);
         if (b.clips.on) b.clips.deinit();
+        if (b.row.ar) |*x| x.deinit();
         b.ed.deinit();
     }
 
@@ -672,6 +676,7 @@ const Composer = struct {
             }
             if (b.hand.to) |m| {
                 b.hand.to = null;
+                if (at_mouse.hover(b, m.y, m.x)) typed = true;
                 if (b.hand.news(b.takes(m.y, m.x))) |s| b.dock.raw(s);
             }
             const end = leaving.seen(eof);
@@ -698,6 +703,7 @@ const Composer = struct {
                 b.cond.signal(b.c.io);
             };
             if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null or s.stray() != null) b.push(.job) catch {};
+            if (resized or b.asking() or b.pane() != shows) at_mouse.shut(b);
             if (b.pane() != shows) { // what goes on is another's now
                 fresh = true;
                 b.dock.marked();
@@ -753,7 +759,7 @@ const Composer = struct {
     }
 
     /// A question, or a list that the user opened, stands instead of the line.
-    fn asking(b: *const Composer) bool {
+    pub fn asking(b: *const Composer) bool {
         return b.panel != null and b.stood > 0;
     }
 
@@ -894,7 +900,7 @@ const Composer = struct {
         b.slideTo(@intCast(b.dock.below()), true);
     }
 
-    fn key(b: *Composer, k: keys.Key) !void {
+    pub fn key(b: *Composer, k: keys.Key) !void {
         if (k == .tone) return b.turned(k.tone);
         if (k == .clip) {
             b.clips.sees = b.c.eng.vision();
@@ -909,6 +915,7 @@ const Composer = struct {
             return;
         }
         if (k != .mouse) b.bar.trouble = false; // (the user is there)
+        if (k != .mouse and try at_mouse.key(b, k)) return;
         if (b.pasting()) switch (k) { // what is pasted is text, whatever bytes are in it
             .char, .enter, .newline, .newline_ctrl, .tab, .paste_end, .mouse => {},
             else => return,
@@ -1058,6 +1065,7 @@ const Composer = struct {
             },
             .think_view => b.c.disp.show_thinking = !b.c.disp.show_thinking,
             .paste => if (!b.ed.searching) try b.clip(),
+            .look => try at_mouse.byKey(b),
             .backspace => {
                 const n = if (b.ed.searching) null else b.c.attached.wordBefore(b.ed.line()[0..b.ed.cur]);
                 if (n) |len| try b.ed.put(b.ed.cur - len, "") else _ = try b.ed.apply(k);
@@ -1086,7 +1094,7 @@ const Composer = struct {
 
     /// The text of a subagent or job that shows in the chat's place. (A question of the chat's needs
     /// what stands over it: until it is answered the chat shows.)
-    fn pane(b: *const Composer) ?*Pane {
+    pub fn pane(b: *const Composer) ?*Pane {
         return if (b.asking()) null else if (b.view) |l| l.pane else null;
     }
 
@@ -1515,7 +1523,7 @@ const Composer = struct {
     /// (With Shift the terminal opens an address itself. Ghostty hands Cmd and Ctrl clicks on to us.)
     /// What the model writes can come from a page: an address that would carry a key out is not opened
     /// by a click.
-    fn link(b: *Composer, at: screen.Spot) !bool {
+    pub fn link(b: *Composer, at: screen.Spot) !bool {
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
         const url = (try b.dock.front().?.linkAt(ar.allocator(), at)) orelse return false;
@@ -1539,7 +1547,7 @@ const Composer = struct {
     }
 
     /// The name of a file: it opens in the user's own editor, at the line that stands behind it.
-    fn file(b: *Composer, at: screen.Spot) !bool {
+    pub fn file(b: *Composer, at: screen.Spot) !bool {
         const k = b.c.coder orelse return false;
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
@@ -1573,7 +1581,7 @@ const Composer = struct {
     }
 
     /// A step that was clicked opens where it stands with all that it said, or folds again.
-    fn unfold(b: *Composer, id: u32) !void {
+    pub fn unfold(b: *Composer, id: u32) !void {
         const s = b.dock.front() orelse return;
         const from = if (b.pane()) |p| &p.disp else &b.c.disp;
         b.dock.marked();
@@ -1593,10 +1601,11 @@ const Composer = struct {
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
     /// answer, and the marked answer is taken.
     /// Whether it shows that a click there takes something: for the hand.
-    fn takes(b: *Composer, y: usize, x: usize) bool {
+    pub fn takes(b: *Composer, y: usize, x: usize) bool {
         const d = &b.dock;
         const s = d.front() orelse return false;
         const h = d.rows - d.h;
+        if (b.row.at(y, x) != null) return true;
         if (d.inJump(y, x) or (y == 0 and h > 0 and s.asked() != null)) return true;
         if (y >= h) {
             if (b.asking()) return if (d.inPanel(y - h)) |row| b.panel.?.takes(&b.drawn, row, x) else false;
@@ -1658,8 +1667,9 @@ const Composer = struct {
 
     /// The wheel scrolls; the button marks, and what is marked is copied when it comes up. Two
     /// presses take the word, three the line.
-    fn mouse(b: *Composer, m: keys.Mouse) !void {
+    pub fn mouse(b: *Composer, m: keys.Mouse) !void {
         const d = &b.dock;
+        if (try at_mouse.mouse(b, m)) return;
         var s = d.front() orelse return;
         const h = d.rows - d.h;
         if (m.what == .press) {
@@ -1730,7 +1740,7 @@ const Composer = struct {
                 d.raw(w.written());
                 b.say("Copied");
             },
-            .move => {}, // (`heard`)
+            .move, .menu => {}, // (`heard`, at_mouse.zig)
         }
     }
 
@@ -1744,7 +1754,7 @@ const Composer = struct {
     }
 
     /// A word to the user, under the line until the next key.
-    fn say(b: *Composer, s: []const u8) void {
+    pub fn say(b: *Composer, s: []const u8) void {
         b.said_n = @min(s.len, b.said.len);
         @memcpy(b.said[0..b.said_n], s[0..b.said_n]);
     }
@@ -3158,14 +3168,14 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
 }
 
 /// A box as it is drawn, without a terminal, for what is typed into it.
-const Typed = struct {
+pub const Typed = struct { // (for tests)
     c: Chat,
     r: @import("remote.zig").Remote,
     none: std.Io.Writer.Discarding,
     hist: History,
     b: Composer,
 
-    fn init(x: *Typed) void {
+    pub fn init(x: *Typed) void {
         const a = std.testing.allocator;
         x.none = .init(&.{});
         x.r = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
@@ -3176,26 +3186,26 @@ const Typed = struct {
         x.b.menu.uses = &x.b.uses;
     }
 
-    fn deinit(x: *Typed) void {
+    pub fn deinit(x: *Typed) void {
         x.b.dock.free();
         x.b.deinit();
         x.hist.deinit();
         x.c.deinit();
     }
 
-    fn keys_(x: *Typed, s: []const u8) !void {
+    pub fn keys_(x: *Typed, s: []const u8) !void {
         for (s) |ch| if (x.b.ed.parser.feed(ch)) |k| try x.b.key(k);
     }
 
     /// Whether a row down here has `s` in it, with its looks.
-    fn shows(x: *Typed, s: []const u8) bool {
+    pub fn shows(x: *Typed, s: []const u8) bool {
         var sb: info.Bar = .{};
         x.b.draw(&sb);
         for (0..x.b.dock.was.n) |i| if (std.mem.indexOf(u8, x.b.dock.was.get(i), s) != null) return true;
         return false;
     }
 
-    fn line(x: *const Typed) []const u8 {
+    pub fn line(x: *const Typed) []const u8 {
         return x.b.ed.line();
     }
 };

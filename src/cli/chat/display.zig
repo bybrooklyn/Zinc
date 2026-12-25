@@ -78,6 +78,8 @@ pub const Display = struct {
     steps_bytes: usize = 0,
     steps_most: usize = 4 << 20, // of those bytes
     step_id: u32 = 0,
+    step_ms: i64 = 0, // how long the one took that is kept next
+    texts: @import("texts.zig").Texts = .{}, // what was said, for the row at the mouse
     gpa: std.mem.Allocator = std.heap.page_allocator,
 
     md: Renderer = undefined,
@@ -114,7 +116,7 @@ pub const Display = struct {
 
     /// `group`: the line it stands in; `change`: its hunk, all of it.
     /// `red`: it is broken still, and the reply is over.
-    const Step = struct { id: u32, group: u32 = 0, ok: bool, red: bool = false, call: []u8, what: []u8, out: []u8, how: []u8 = &.{}, change: []u8 = &.{} };
+    const Step = struct { id: u32, group: u32 = 0, ok: bool, red: bool = false, ms: i64 = 0, call: []u8, what: []u8, out: []u8, how: []u8 = &.{}, change: []u8 = &.{} };
     /// `step`: the one that is kept of it (0: none), `group`: its line on the screen (0: it has none there).
     const Done = struct { deed: deeds_zig.Deed, step: u32 = 0, group: u32 = 0, alone: bool = false };
     const max_steps = 400; // (Ctrl+O in the terminal's own history lists the last of them)
@@ -126,6 +128,7 @@ pub const Display = struct {
             .id = if (x.id > 0) x.id else d.step_id,
             .group = x.group,
             .ok = x.ok,
+            .ms = d.step_ms,
             .call = g.dupe(u8, x.call) catch &.{},
             .what = g.dupe(u8, x.what) catch &.{},
             .out = g.dupe(u8, x.out) catch &.{},
@@ -832,6 +835,7 @@ pub const Display = struct {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.step_ms = ms;
         d.st.tool_len = 0; // the tool is done: the live line takes the next phase
         var arena_state = std.heap.ArenaAllocator.init(d.gpa);
         defer arena_state.deinit();
@@ -1173,6 +1177,15 @@ pub const Display = struct {
         d.md = d.renderer();
         try d.md.feed(s);
         try d.md.finish();
+        d.keep(.{ .text = s });
+    }
+
+    /// What was said, for whoever wants to copy it from the screen.
+    pub fn keep(d: *Display, x: @import("texts.zig").Text) void {
+        if (!d.flows) return;
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        d.texts.add(d.gpa, x);
     }
 
     /// Before the request: the spinner shows at once.
@@ -1245,6 +1258,8 @@ pub const Display = struct {
         while (d.steps.items.len > 0) d.dropStep();
         d.steps.deinit(d.gpa);
         d.steps = .empty;
+        d.texts.deinit(d.gpa);
+        d.texts = .{};
         d.deeds.deinit(d.gpa);
         d.deeds = .empty;
         d.deeds_ar.deinit();
