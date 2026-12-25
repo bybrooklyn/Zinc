@@ -284,11 +284,11 @@ test "ground: one question for the dot files of a task, with the list, and /undo
     try testing.expectEqualStrings("Change 2 dot files", h.diffs.items[0]);
     try testing.expectEqualStrings("SECRETISH\n", try t.readFileAlloc(io, "h/.zshrc", a, .limited(100)));
     h.answers = &.{"allow"};
-    try has(try h.do("run_command", .{ .command = link }), "[exit 0]");
+    try has(try h.do("run_command", .{ .command = link }), "[exit 0, and it printed nothing]");
     try testing.expectEqualStrings("alias a=b\n", try t.readFileAlloc(io, "h/.zshrc", a, .limited(100)));
     try testing.expectEqualStrings("alias a=b\n", try t.readFileAlloc(io, "h/.gitconfig", a, .limited(100)));
     // more of the task: no other question, whichever way it is done
-    try has(try h.do("run_command", .{ .command = try std.fmt.allocPrint(a, "mkdir -p {0s}/.config/new && cp -r {0s}/utils/nvim {0s}/.config/new", .{h.home}), .outside = true }), "[exit 0]");
+    try has(try h.do("run_command", .{ .command = try std.fmt.allocPrint(a, "mkdir -p {0s}/.config/new && cp -r {0s}/utils/nvim {0s}/.config/new", .{h.home}), .outside = true }), "[exit 0, and it printed nothing]");
     try has(try h.do("write_file", .{ .path = "~/.tmux.conf", .content = "set\n" }), "Created .tmux.conf");
     try has(try h.do("read_file", .{ .path = "~/.gitconfig" }), "alias a=b");
     try has(try h.do("edit_file", .{ .path = "~/.gitconfig", .old = "a=b", .new = "a=c" }), "Changed .gitconfig");
