@@ -130,6 +130,7 @@ pub const qch_train_cmd = @import("cli/qch_train.zig");
 pub const gpu_bench = @import("cli/gpu_bench.zig");
 pub const rows_bench = @import("cli/rows_bench.zig");
 pub const prompt_bench = @import("cli/prompt_bench.zig");
+pub const host_round_bench = @import("cli/host_round_bench.zig");
 pub const mix_bench = @import("cli/mix_bench.zig");
 pub const step_bench = @import("cli/step_bench.zig");
 pub const round_bench = @import("cli/round_bench.zig");
