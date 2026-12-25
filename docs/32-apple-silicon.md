@@ -24,7 +24,7 @@ published numbers), **guess**.
 | Metal HAL through the Objective-C runtime | `src/gpu/metal_hal.c`, `metal.zig` | runs on the M4 |
 | MSL kernels (34) | `src/gpu/metal/*.metal` | compile at run time on the M4 (no Xcode Metal toolchain needed) |
 | `zn metal-check` (every MSL kernel against a CPU reference) | `src/cli/metal_check.zig` | 36 of 36 PASS on the M4; `--bench` times the experts |
-| Unified-memory plan | `src/engine/placement_mac.zig` | `zn plan` and doctor on the M4 |
+| Unified-memory plan, used when a model starts and while it runs (§4) | `src/engine/placement_mac.zig`, `xpaged.zig`, `src/cli/mac_start.zig` | tested with made-up memory sizes and, as `ZINC_XTIER=paged`, on Linux; not yet run on a Mac |
 | `zn doctor` on macOS | `src/cli/doctor_mac.zig` | runs on the M4 |
 
 ## 2. CPU kernels
@@ -124,38 +124,59 @@ Stage 2, in order:
 3. `MTLSharedEvent` instead of CPU waits between queues, and indirect command buffers
    instead of graphs.
 
-## 4. Memory on a 16 GB Mac
+## 4. Memory on a Mac (`placement_mac.zig`, `xpaged.zig`)
 
-From `placement_mac.zig`. RAM is shared, so there is one budget; buffers the GPU uses also
-count against Metal's `recommendedMaxWorkingSetSize`.
+RAM is shared, and macOS compresses and swaps other programs' memory before it refuses anyone. So the
+plan counts two kinds of memory. A **clean page of the model file** is dropped when memory is short and
+read again later: it never goes to swap. **Zinc's own memory** (K/V, caches, buffers) can only be
+swapped. Everything the file holds stays the first kind, and the whole leaves macOS and the user's
+programs 5 GB, whatever `--ram` asks for.
 
-| Item | GiB | Label |
-|---|---|---|
-| macOS and apps (max(3, RAM/5)) | 3.2 | guess |
-| int8 trunk (Metal buffer, or CPU) | 2.21 | measured (`26` §1) |
-| KV + recurrent state, 8K context | 0.27 | derived |
-| PLE row cache (rows read from the SSD) | 0.50 | guess |
-| scratch | 0.25 | guess |
-| **left for experts** | **~9.6** | derived |
-| smallest `zn compile` file (gate_up BP2, down BP3) | 9.22 | derived from the layout |
-| all-BP2 file (down BP2 too) | 7.97 | derived |
-| default file (gate_up BP3, down Q4) | 12.97 | measured |
-| Metal working set on 16 GB (2/3 of RAM) | ~10.7 | guess: `zn doctor` prints the real one |
+| Mac | Zinc at most | trunk (file) | experts kept (file) | this chat | other chats | n-gram rows | program | own memory in all |
+|---|---|---|---|---|---|---|---|---|
+| 8 GB | does not start | | | | | | | |
+| 16 GB | 11 GB | 2.21 | 6.76 of 12.97 | 0.69 | 0.34 | 0.50 | 0.50 | 2.0 |
+| 24 GB | 19 GB | 2.21 | all 12.97 | 0.74 | 2.08 | 0.50 | 0.50 | 3.8 |
+| 48 GB | 43 GB | 2.21 | all 12.97 | 0.74 | 26 at most | 0.50 | 0.50 | 28 at most |
 
-What follows:
-- The 9.22 GiB file fits beside the trunk when the experts run **on the CPU**. The GPU would
-  need trunk + KV + experts ≈ 11.7 GiB inside a ~10.7 GiB working set. `sudo sysctl
-  iogpu.wired_limit_mb=12288` (macOS 14+) raises the limit until reboot, and then the experts
-  fit on the GPU too.
-- **Quality caveat:** `27` measured 2/3-bit experts at KL 0.31, against 0.08-0.10 for the
-  default file. `zn compile` puts the bits where its sensitivity says they matter, and reports
-  KL for the plan it built. Read that number before choosing. The alternative on 16 GB is the
-  12.97 GiB default file, mmapped and not locked: macOS keeps the hot experts resident and
-  pages the rest from the SSD (see §5).
-- The PLE table stays on the SSD and goes through the row cache. With `--ple-codec q4g32` it
-  is ~11 GiB on disk (q8: 19.4).
-- No `mlock` on macOS: wiring 9 GiB on a 16 GB machine invites trouble. Clean file pages can be
-  evicted and paged back.
+(Computed; GiB. The program's 0.5 is an assumption. Other chats take their share only as they come.)
+
+- **Start** (`mac_start.zig`): `serve`, `chat`, `gen`, `perf` and `bench model` start only with 5 GB free
+  (the smallest shares, 3.5, and 1.5 that stay free), else one sentence says why and names the largest
+  programs. Free means what macOS can hand out without swapping: free pages, file pages, purgeable ones.
+  Inactive pages do not count, other programs' memory is among them. `ZINC_NO_LITE=1` turns all of this off.
+- **While it runs**: the hot experts are not copied, their file pages stay. Every other expert's pages pass
+  through a window of 0.5 GB and are given back (`msync(MS_INVALIDATE)` on a shared mapping). Every 2 s
+  the experts' share follows what is free, less 1.5 GB; under macOS's memory warning it is halved, at its
+  critical level it is zero, and the governor's ladder gives back the caches.
+- `ZINC_XTIER=paged` runs the same tier on Linux, for tests.
+- **Threads**: the pool (one thread a fast core) and serve's step thread ask macOS for the class
+  `USER_INITIATED` (`gov/prio.zig`): the fast cores, one step below what the user touches. Its helpers run
+  in the default class, what can wait in `UTILITY`. A thread that sleeps costs nothing in any class.
+- **Prompts** go through the model 1,024 tokens at a time (512 elsewhere): every chunk uses nearly every expert, so
+  those that are not kept are read once a chunk. The web page's own instructions are not read ahead at the
+  start on the processor (`warm_prompt.zig`): the first message would wait behind them.
+- No copy into RAM and no `mlock` on a Mac: both make memory that macOS cannot drop.
+- **GPU**: buffers in use are wired. The trunk, the K/V and scratch are 3.2 GB of wired memory at 16 GB,
+  well inside Metal's working set (11.8 GiB, §7). The experts stay on the processor there: a buffer
+  wrapped around a mapped file is wired whole when a kernel reads any of it (reported for macOS 26: 8 GiB
+  mapped, 2 GiB read, 8 to 10 GiB wired, github.com/antirez/ds4/issues/638), so a layer on the GPU keeps
+  its rare experts in memory too. From 24 GB on, where all of them stay anyway, `Plan.gpuExperts`
+  says how many bytes of them the GPU may read. No cache of experts in Metal buffers on any Mac.
+
+**Why it swapped on 9 December.** Both tries (`--lite`, then `--ram 4`) ran the build of commit
+8a728867. Its `mount.experts` read the whole 12.97 GiB experts file into anonymous memory wherever pages
+are not 4 KiB, which is always so on Apple silicon, before any budget was looked at: 3.5 GB in the first 2 s,
+free memory from 84% to 15% in 6 s, nothing printed yet. 0f3609a1 maps the parts instead, a few hours
+later, and was never run on the Mac. Three things were still wrong after it: the pages over the budget
+were "given back" with a call macOS refuses for file mappings, nothing limited the experts after the
+load (the tier was Linux only), and free memory was counted with other programs' inactive pages.
+
+**Which package.** The default experts (12.97 GiB), also at 16 GB. An all 2-bit or a mixed 2/3-bit file would fit
+whole, but measured KL 0.394 and 0.312 where the first 3/4-bit file had 0.108 (`docs/reports/21`; 2 bits
+with GPTQ are not measured), and the file in use now is at 0.127 prose, 0.037 code, 0.019 math (`04`). The rest of the
+package: int8 trunk, n-gram table in 4 bits (+0.003 prose, +0.002 code, +0.001 math against q8g32,
+`docs/reports/22`), no vision, no MTP head. 27.12 GiB, 29.1 GB on the disk. `--variant lite` of `zn pull` is the same with the head.
 
 ## 5. Expected speed (derived and guessed)
 
@@ -164,10 +185,15 @@ the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 
 
 | Path | Arithmetic | tok/s | Label |
 |---|---|---|---|
-| Ceiling at 120 GB/s, 9.22 GiB experts | 120 / 2.7 GB | 44 | derived |
-| Everything on the GPU (stage 2), ~70% of peak | | ~30 | guess |
-| CPU only, NEON (today's path), 4 P-cores | trunk + experts compute-bound | 8-15 | guess |
-| 12.97 GiB default file, ~30% of expert bytes from a 2-3 GB/s SSD | +130 MB/token from SSD | ~8-12 | guess |
+| All in memory, 24 GB and up, on the processor | trunk 24 ms or more (2.4 GB at 100 GB/s) + experts 8 to 9 ms (measured, §7) | 30 at most | derived |
+| 16 GB, 6.76 GiB of the experts kept | the same + 8 to 46 experts of 1.36 MB from the SSD a token (5 to 31 ms at 2 GB/s) | 15 to 27 at most | derived |
+
+How often the SSD is read: 8 to 15 experts a token by the use counts of real chats on the PC with the best
+possible choice, 21 to 46 in a replay of two synthetic traces with this tier's policy (their tail is fatter than the
+model's). The trunk's own speed on the M4's processor is not measured and may be the slowest part. A long prompt
+is slower than the table says: each chunk of it uses nearly every expert, so the 6 GB that are not kept are read again for every
+chunk. For 3,000 new tokens on 16 GB that makes about a minute (derived: experts 11 s, trunk 26 to 44 s, SSD
+10 s). It is paid once for an agent's instructions: serve keeps the state after them on the disk (`28`).
 
 For scale: 46-49 tok/s measured on the Linux box (8 GB 3070 Ti + DDR5) with the default file.
 
@@ -186,15 +212,12 @@ For scale: 46-49 tok/s measured on the Linux box (8 GB 3070 Ti + DDR5) with the 
 3. **Get the model:** `zn pull` (42 GB), or `zn pull --variant lite` (31 GB). For a smaller one of your own,
    make the files on a Linux box; the 112 GB checkpoint has no place on a 256 GB disk:
    ```
-   zn compile --budget-gib 9.2 --no-switch     # resumable, hours; leaves experts.q4x alone
-   # -> ~/.zinc/models/experts-<hash>.q4x and its .json report (KL against BF16)
-   zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts-<hash>.q4x \
+   zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts.q4x \
        --out ~/mac/pkg --no-vision --ple-codec q4g32           # trunk int8 + experts + PLE
-   zn zir verify ~/mac/pkg
+   zn zir verify --allow-unsigned ~/mac/pkg                    # and once more on the Mac after the copy
    ```
-   This gives ~23 GiB (trunk 2.3, experts 9.2, PLE ~11; `--ple-q8` instead: ~31). Copy it over,
-   for example `rsync -a --progress ~/mac/pkg mac.local:zinc/`. To try the default file
-   instead, build the package from `experts.q4x` (12.97 GiB).
+   This gives 27.12 GiB (trunk and embeddings 3.2, experts 12.97, PLE 10.9; measured). Copy it over,
+   for example `rsync -a --progress ~/mac/pkg mac.local:zinc/`.
 4. **Run:**
    ```
    zn doctor                                  # chip, kernel table, memory, Metal, budget
@@ -244,7 +267,7 @@ again, or in another order, moves 20-30%, so the tables give the best of several
   plan` counted the working set as VRAM; doctor said 0 GiB free and sent you to `zn setup`;
   three test harnesses hung (8 KiB socket pairs, `accept` not woken by `shutdown`, warm's hook).
 - **Not yet:** the runtime plan under `ZINC_METAL=1` still counts the working set as VRAM
-  beside RAM (only `zn plan` uses `placement_mac`).
+  beside RAM, and copies the trunk into Metal buffers beside its file pages (§4 has the rule).
 
 | One P-core, 2048x512, GMAC/s (gemv / gemm of 8) | BP2 | BP3 | Q4 | Q8 |
 |---|---|---|---|---|
