@@ -928,6 +928,7 @@ fn reader(w: []const Word, n: []const u8) Verdict {
         if (eql(u8, n, "rg")) if (short(t, "u.") or long(t, "--hidden") or long(t, "--no-ignore")) return .judge;
         if (eql(u8, n, "find")) if (in("-exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls -files0-from", t)) return starts;
         if (in("fd fdfind", n)) if (short(t, "xX") or long(t, "--exec") or long(t, "--exec-batch")) return starts;
+        if ((eql(u8, n, "sort") and long(t, "--files0-from")) or (eql(u8, n, "strings") and t[0] == '@')) return .{ .ask = "It reads the files that another file names." };
         if (eql(u8, n, "sort")) if (long(t, "--compress-program") or long(t, "--output") or short(t, "o")) return starts;
         if (eql(u8, n, "date")) if (t[0] != '+' and !in("-u -R -I --utc", t)) return .judge;
         if (eql(u8, n, "jq") and std.ascii.findIgnoreCase(t, "env") != null) return .{ .ask = "It prints variables, logins too." };
