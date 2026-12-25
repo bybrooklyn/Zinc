@@ -42,7 +42,7 @@ pub const Dims = struct {
     pub fn ok(m: Dims) bool {
         return m.hd % 32 == 0 and m.hd <= 256 and m.nkv > 0 and m.nh % m.nkv == 0 and m.D <= 1024 and
             m.ih > 0 and m.ih <= 16 and m.scoreSmem() <= 48 << 10 and m.rot % 2 == 0 and
-            m.rot <= @min(m.hd, m.D) and m.kb > 0 and m.gsz > 0;
+            m.rot <= @min(m.hd, m.D) and m.kb > 0 and m.gsz > 0 and (!hal.vulkan() or (m.ih <= 8 and m.D % 4 == 0));
     }
 
     /// Shared bytes of k_attn_score: 64 keys, the queries, the heads' dots.
@@ -50,9 +50,9 @@ pub const Dims = struct {
         return 4 * (64 * (m.D + 1) + m.ih * (m.D + 64));
     }
 
-    /// The Vulkan k_attn_score reads keys from memory: only the queries and the heads' dots.
-    fn scoreSmemVk(m: Dims) usize {
-        return 4 * m.ih * (m.D + 64);
+    /// k_attn_score's block and dynamic shared bytes: a thread a query and group; Vulkan's a thread a group.
+    pub fn scoreBlock(m: Dims) struct { threads: u32, smem: u32 } {
+        return if (hal.vulkan()) .{ .threads = 64, .smem = 0 } else .{ .threads = @intCast(64 * m.ih), .smem = @intCast(m.scoreSmem()) };
     }
 
     fn kvd(m: Dims) usize {
@@ -1011,7 +1011,7 @@ pub const AttnDev = struct {
         const s2 = if (m.ih <= 4 and m.D <= 512 and m.D % 4 == 0 and ng >= score2_from) a.g2[@intFromBool(a.f8)] else null;
         if (s2) |f| {
             try a.gpu.launch(f, .{ @intCast(@max(1, (ng + 255) / 256)), 1, 1 }, .{ 128, 1, 1 }, 0, &p1);
-        } else try a.gpu.launch(a.f[if (a.f8) 6 else 1], .{ @intCast(@max(1, (ng + 63) / 64)), 1, 1 }, .{ @intCast(64 * m.ih), 1, 1 }, @intCast(if (hal.vulkan()) m.scoreSmemVk() else m.scoreSmem()), &p1);
+        } else try a.gpu.launch(a.f[if (a.f8) 6 else 1], .{ @intCast(@max(1, (ng + 63) / 64)), 1, 1 }, .{ m.scoreBlock().threads, 1, 1 }, m.scoreBlock().smem, &p1);
         if (a.twoLevel()) {
             var cs = a.cs;
             var ci = a.cs + topBlocks(ng) * m.kb * 4;
@@ -1396,7 +1396,7 @@ pub const AttnDev = struct {
         var sc_stride: u32 = @intCast(ng);
         var f8u: u32 = @intFromBool(a.f8);
         var p_score = [_]?*anyopaque{ &g, &pr, &me, &sc, &u[4], &u[5], &u[6], &kb, &inv, &pwu, &iq_off, &mwu, &sc_stride, &f8u };
-        try a.gpu.launch(a.batch_k[1], .{ @intCast(@max(1, (ng + 63) / 64)), nu, 1 }, .{ @intCast(64 * m.ih), 1, 1 }, @intCast(if (hal.vulkan()) m.scoreSmemVk() else m.scoreSmem()), &p_score);
+        try a.gpu.launch(a.batch_k[1], .{ @intCast(@max(1, (ng + 63) / 64)), nu, 1 }, .{ m.scoreBlock().threads, 1, 1 }, m.scoreBlock().smem, &p_score);
 
         var se = a.r_sel;
         var p_topk = [_]?*anyopaque{ &sc, &me, &se, &u[6], &kb, &mwu, &sc_stride };
