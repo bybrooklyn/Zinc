@@ -239,6 +239,7 @@ test "shared card: the keep is a standing margin: a program that takes it makes 
 }
 
 test "shared card: the cache built at start leaves the keep free" {
+    if (hal.metal) return @import("../testkit.zig").skip("a Mac has no expert cache: one memory", .{});
     if (!clean()) return error.SkipZigTest;
     const gpa = t.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
@@ -268,6 +269,7 @@ test "shared card: the cache built at start leaves the keep free" {
 }
 
 test "shared card: the cache built at start stays under the cap, pinned layers too" {
+    if (hal.metal) return @import("../testkit.zig").skip("a Mac has no expert cache: one memory", .{});
     if (!clean()) return error.SkipZigTest;
     const gpa = t.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
