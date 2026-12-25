@@ -10,6 +10,7 @@ const sent = @import("sent.zig");
 const near = @import("near.zig");
 const last = @import("last.zig");
 const js = @import("../../sys/json_fast.zig");
+const searches = @import("../providers/searches.zig");
 const Value = std.json.Value;
 const tl = @import("../../tok/think_level.zig");
 
@@ -70,7 +71,9 @@ pub fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
                     if (m.reasoning.len > 0) try thought(a, &out.items[out.items.len - 1], 0);
                     break :blk &out.items[out.items.len - 1];
                 };
-                if (m.calls.len > 0 and r.tools == null) r.tools = .init(a);
+                const own = searches.read(a, m.searched); // Anthropic's own steps (they stand in its text)
+                if (m.calls.len + own.len > 0 and r.tools == null) r.tools = .init(a);
+                for (own) |*x| if (x.id.len == 0) try r.tools.?.append(.{ .object = try stepOf(a, x, r.m.content.len - m.content.len) });
                 for (m.calls) |x| {
                     var s: std.json.ObjectMap = .empty;
                     try s.put(a, "at", .{ .integer = @intCast(r.m.content.len) }); // where in the text it came
@@ -98,6 +101,20 @@ pub fn rows(a: std.mem.Allocator, msgs: []const convo_zig.Msg) ![]Row {
     return out.items;
 }
 
+fn stepOf(a: std.mem.Allocator, x: *const searches.One, from: usize) !std.json.ObjectMap {
+    var s: std.json.ObjectMap = .empty;
+    try s.put(a, "at", .{ .integer = @intCast(from + x.at) });
+    try s.put(a, "id", .{ .string = "" });
+    try s.put(a, "name", .{ .string = x.name() });
+    try s.put(a, "args", try x.args(a));
+    try s.put(a, "ok", .{ .bool = x.no.len == 0 });
+    try s.put(a, "ms", .{ .integer = x.ms });
+    try s.put(a, "summary", .{ .string = try x.line(a) });
+    try s.put(a, "show", .{ .string = x.no });
+    try s.put(a, "preview", .{ .string = try x.whole(a) });
+    return s;
+}
+
 fn thought(a: std.mem.Allocator, r: *Row, at: usize) !void {
     if (r.thoughts == null) r.thoughts = .init(a);
     var x: std.json.Array = .init(a);
@@ -119,7 +136,7 @@ pub fn hashAll(msgs: []const convo_zig.Msg) u64 {
     var h = std.hash.Wyhash.init(3);
     for (msgs) |m| {
         h.update(@tagName(m.role));
-        for ([_][]const u8{ m.content, m.reasoning, m.call_id }) |s| part(&h, s);
+        for ([_][]const u8{ m.content, m.reasoning, m.call_id, m.searched }) |s| part(&h, s);
         for (m.calls) |x| for ([_][]const u8{ x.id, x.name, x.args }) |s| part(&h, s);
         if (m.step) |x| {
             part(&h, x.sum);
@@ -629,6 +646,24 @@ test "saved: the rows of a chat one by one are the rows of all of it" {
         n += 1;
     }
     try std.testing.expectEqual(all.len, n);
+}
+
+test "saved: Anthropic's searches are steps where they stood in the text, and one that never ran is none" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const msgs = [_]convo_zig.Msg{
+        .{ .role = .user, .content = "look" },
+        .{ .role = .assistant, .content = "First.", .calls = &.{.{ .id = "c1", .name = "read_file", .args = "{}" }}, .searched = "[{\"id\":\"srvtoolu_1\",\"q\":\"waits\"}]" },
+        .{ .role = .tool, .content = "x", .call_id = "c1" },
+        .{ .role = .assistant, .content = "Then more.", .searched = "[{\"q\":\"zig\",\"at\":4,\"ms\":9,\"s\":[{\"n\":3,\"t\":\"Zig\",\"u\":\"https://ziglang.org\"}]},{\"q\":\"go\",\"at\":10,\"no\":\"it is busy\"}]" },
+    };
+    const r = (try rows(ar.allocator(), &msgs))[1];
+    const l = r.tools.?.items;
+    try std.testing.expect(l.len == 3 and std.mem.eql(u8, l[0].object.get("name").?.string, "read_file"));
+    try std.testing.expectEqualStrings("Searched the web for zig", l[1].object.get("summary").?.string);
+    try std.testing.expectEqualStrings("[3] Zig\nhttps://ziglang.org", l[1].object.get("preview").?.string);
+    try std.testing.expectEqualStrings("First.\n\nThen", r.m.content[0..@intCast(l[1].object.get("at").?.integer)]);
+    try std.testing.expect(!l[2].object.get("ok").?.bool and std.mem.eql(u8, l[2].object.get("summary").?.string, "Could not search the web: it is busy"));
 }
 
 test {
