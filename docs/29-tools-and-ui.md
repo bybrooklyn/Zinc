@@ -313,8 +313,10 @@ terminal's process, not in the server.
   that it said, and folds it again. A click on a web address opens it in the browser; over ssh it is
   copied, and one that seems to carry a key is not opened. A click on a file's name, also with a line
   ("shelf/store.py:25"), opens it there in `$VISUAL` or `$EDITOR` when that is a program with a window
-  (code, cursor, zed, subl and others, opens.zig), else in what the system has for it; an editor of the
-  terminal is not started over the chat. The file has to be there, in the project or where Zinc may read
+  (code, cursor, zed, subl and others, opens.zig), else in an editor that is installed (VS Code, Cursor,
+  Zed, Sublime Text, in this order; on a Mac in the application folders, elsewhere on PATH), else in what
+  the system has for it. "Files open in" in `/config` names one of them. An editor of the terminal is not
+  started over the chat. The file has to be there, in the project or where Zinc may read
   without a question. One that the system would run shows only its folder. Over ssh the path is copied. `/config`, "Leaving the chat", puts the chat into the terminal's own
   history instead. Windows always does that.
 - The screen wraps the text itself: each line says how it goes on (`Flow` in screen.zig), and a table or
@@ -365,7 +367,7 @@ terminal's process, not in the server.
 - `Ctrl+S` puts away what is typed, with its pastes and pictures; the row below says "draft kept". It comes
   back after whatever is sent next, or with `Ctrl+S` in an empty line. A chat that is left keeps it.
 - `!command` runs in your own shell, and Zinc sees what it said.
-- `/config` changes the start mode, the thinking, the notifications and what stays in the terminal
+- `/config` changes the start mode, the thinking, the notifications, where files open and what stays in the terminal
   (prefs.zig), in the server's settings.json. Its page "This project" (brings.zig) has the instructions,
   MCP servers, hooks and plugins that come with the files, and turns on what waits for a yes.
 - On a Mac a turn keeps the computer awake, as `caffeinate -i` does (awake.zig; `pmset -g assertions`

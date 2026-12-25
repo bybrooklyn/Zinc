@@ -26,7 +26,7 @@ pub const Settings = struct {
         api: bool = false,
     } = .{},
     /// `zn chat`'s own (cli/chat/prefs.zig): thinking on screen: lines, line or all.
-    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own" } = .{},
+    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own", editor: []const u8 = "auto" } = .{},
 };
 
 const thinking_values = [_][]const u8{ "auto", "off", "low", "medium", "high", "xhigh" };
@@ -150,6 +150,7 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                 if (t.object.get("screen")) |x| s.chat.screen = if (x == .string and (std.mem.eql(u8, x.string, "own") or std.mem.eql(u8, x.string, "terminal"))) x.string else return try bad(a, "chat.screen: own|terminal");
                 if (t.object.get("notify")) |x| s.chat.notify = if (x == .bool) x.bool else return try bad(a, "chat.notify: a boolean");
                 if (t.object.get("awake")) |x| s.chat.awake = if (x == .bool) x.bool else return try bad(a, "chat.awake: a boolean");
+                if (t.object.get("editor")) |x| s.chat.editor = if (x == .string and x.string.len < 32) x.string else return try bad(a, "chat.editor: auto, code, cursor, zed, sublime or system");
             };
             if (o.get("prompt")) |p| if (p != .object) return try bad(a, "prompt: an object") else {
                 inline for (.{ "enabled", "api" }) |k| if (p.object.get(k)) |x| {

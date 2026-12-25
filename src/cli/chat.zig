@@ -637,6 +637,7 @@ pub const Ctx = struct {
         const s = @import("../server/settings_api.zig").load(x.arena, x.io, x.home);
         c.notify = s.chat.notify;
         c.awake.wanted = s.chat.awake;
+        c.opens_in = .of(s.chat.editor);
         c.own_screen = !std.mem.eql(u8, s.chat.screen, "terminal");
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;

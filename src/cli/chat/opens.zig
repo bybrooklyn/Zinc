@@ -1,5 +1,6 @@
 //! A click on a file that the chat names ("shelf/store.py:25") opens it where the user edits, at that
-//! line: $VISUAL or $EDITOR when that is a program with a window, else what the system opens for it.
+//! line: $VISUAL or $EDITOR when that is a program with a window, else an editor that is installed (VS
+//! Code before the others; /config can name one), else what the system opens for it.
 //! An editor of the terminal would come over the chat, so it is not started. What names the file can
 //! be a page's words: only a file that is there counts, in the project or where Zinc may read, and
 //! none is opened by a program that would run it. Of such a one only the folder is shown.
@@ -79,7 +80,7 @@ fn exists(a: Allocator, at: *const places.Places, word: []const u8) !?Found {
     return null;
 }
 
-const Way = enum { goto, colon, l, plus, line, bare };
+pub const Way = enum { goto, colon, l, plus, line, bare };
 const editors = [_]struct { Way, []const u8 }{
     .{ .goto, "code code-insiders codium vscodium cursor windsurf positron" }, // -g file:line:col
     .{ .colon, "zed zeditor subl sublime_text" }, // file:line:col
@@ -87,6 +88,95 @@ const editors = [_]struct { Way, []const u8 }{
     .{ .plus, "bbedit gvim mvim gedit" }, // +line file
     .{ .line, "idea pycharm webstorm clion goland phpstorm rubymine rider rustrover charm" }, // --line line file
 };
+
+/// What /config has under "Files open in".
+pub const Choice = enum {
+    auto,
+    code,
+    cursor,
+    zed,
+    sublime,
+    system,
+
+    pub fn of(s: []const u8) Choice {
+        return std.meta.stringToEnum(Choice, s) orelse .auto;
+    }
+
+    pub fn label(x: Choice) []const u8 {
+        return switch (x) {
+            .auto => "Automatic",
+            .code => "VS Code",
+            .cursor => "Cursor",
+            .zed => "Zed",
+            .sublime => "Sublime Text",
+            .system => if (builtin.os.tag == .macos) "macOS' text editor" else "The system's own program",
+        };
+    }
+};
+
+/// The editors that are looked for, the first that is there first. A Mac has them as bundles, with a
+/// command line inside; elsewhere they are on PATH.
+const known = [_]struct { is: Choice, way: Way, app: []const u8, inside: []const u8, names: []const u8, windows: []const u8 }{
+    .{ .is = .code, .way = .goto, .app = "Visual Studio Code.app", .inside = "Contents/Resources/app/bin/code", .names = "code codium code-insiders", .windows = "code.cmd codium.cmd" },
+    .{ .is = .cursor, .way = .goto, .app = "Cursor.app", .inside = "Contents/Resources/app/bin/cursor", .names = "cursor", .windows = "cursor.cmd" },
+    .{ .is = .zed, .way = .colon, .app = "Zed.app", .inside = "Contents/MacOS/cli", .names = "zeditor zed", .windows = "zed.exe" },
+    .{ .is = .sublime, .way = .colon, .app = "Sublime Text.app", .inside = "Contents/SharedSupport/bin/subl", .names = "subl", .windows = "subl.exe" },
+};
+
+pub const Program = struct { is: Choice, way: Way, path: []const u8 };
+
+/// Those that are installed. Nothing is opened or read: only whether the program is there.
+pub fn installed(a: Allocator, io: std.Io) ![]const Program {
+    if (builtin.os.tag != .macos) return onPath(a, io, env("PATH"), builtin.os.tag == .windows);
+    const home = env("HOME");
+    return bundles(a, io, if (home.len > 1) &.{ "/Applications", try std.fs.path.join(a, &.{ home, "Applications" }) } else &.{"/Applications"});
+}
+
+fn bundles(a: Allocator, io: std.Io, dirs: []const []const u8) ![]const Program {
+    var l: std.ArrayList(Program) = .empty;
+    for (known) |k| for (dirs) |d| {
+        const p = try std.fs.path.join(a, &.{ d, k.app, k.inside });
+        std.Io.Dir.cwd().access(io, p, .{ .execute = true }) catch continue;
+        try l.append(a, .{ .is = k.is, .way = k.way, .path = p });
+        break;
+    };
+    return l.items;
+}
+
+fn onPath(a: Allocator, io: std.Io, path: []const u8, windows: bool) ![]const Program {
+    var l: std.ArrayList(Program) = .empty;
+    next: for (known) |k| {
+        var names = std.mem.tokenizeScalar(u8, if (windows) k.windows else k.names, ' ');
+        while (names.next()) |n| {
+            var it = std.mem.tokenizeScalar(u8, path, std.fs.path.delimiter);
+            while (it.next()) |d| {
+                if (!std.fs.path.isAbsolute(d)) continue; // (never one that lies in the project)
+                // ZFS has a daemon of that name among the system's programs
+                if (eql(u8, n, "zed") and (std.mem.startsWith(u8, d, "/usr/") or std.mem.endsWith(u8, d, "/sbin") or eql(u8, d, "/bin")) and !std.mem.startsWith(u8, d, "/usr/local/bin")) continue;
+                const p = try std.fs.path.join(a, &.{ d, n });
+                std.Io.Dir.cwd().access(io, p, .{ .execute = true }) catch continue;
+                try l.append(a, .{ .is = k.is, .way = k.way, .path = p });
+                continue :next;
+            }
+        }
+    }
+    return l.items;
+}
+
+/// The command to open `f`, and what it is called; null: only the system is left.
+fn chosen(a: Allocator, want: Choice, vars: [2][]const u8, there: []const Program, f: Found) !?struct { argv: []const []const u8, name: []const u8 } {
+    if (want == .system) return null;
+    if (want != .auto) for (there) |p| if (p.is == want) return .{ .argv = try command(a, p.way, &.{p.path}, f), .name = want.label() };
+    if (try edit(a, vars, f)) |argv| return .{ .argv = argv, .name = std.fs.path.basename(argv[0]) };
+    if (there.len == 0) return null;
+    return .{ .argv = try command(a, there[0].way, &.{there[0].path}, f), .name = there[0].is.label() };
+}
+
+/// What "Automatic" is at the moment, for /config.
+pub fn automatic(a: Allocator, there: []const Program) ![]const u8 {
+    const x = try chosen(a, .auto, .{ env("VISUAL"), env("EDITOR") }, there, .{ .path = "/x", .shown = "" }) orelse return Choice.system.label();
+    return x.name;
+}
 
 /// The command for $VISUAL or $EDITOR; null: neither has a window that is known.
 fn edit(a: Allocator, vars: [2][]const u8, f: Found) !?[]const []const u8 {
@@ -97,26 +187,31 @@ fn edit(a: Allocator, vars: [2][]const u8, f: Found) !?[]const []const u8 {
         const way: Way = for (editors) |e| {
             if (has(e[1], name)) break e[0];
         } else if (eql(u8, name, "open") and words.len > 1 and eql(u8, words[1], "-a")) .bare else continue;
-        var l: std.ArrayList([]const u8) = .empty;
-        for (words) |w| if (!eql(u8, w, "--wait") and !eql(u8, w, "-w") and !eql(u8, w, "-W")) try l.append(a, w); // (nobody waits for it)
-        const at = if (f.line == 0) f.path else if (f.col > 0) try std.fmt.allocPrint(a, "{s}:{d}:{d}", .{ f.path, f.line, f.col }) else try std.fmt.allocPrint(a, "{s}:{d}", .{ f.path, f.line });
-        const n = try std.fmt.allocPrint(a, "{d}", .{f.line});
-        switch (way) {
-            .goto => try l.appendSlice(a, &.{ "-g", at }),
-            .colon => try l.append(a, at),
-            else => {
-                if (f.line > 0) switch (way) {
-                    .l => try l.appendSlice(a, &.{ "-l", n }),
-                    .line => try l.appendSlice(a, &.{ "--line", n }),
-                    .plus => try l.append(a, try std.mem.concat(a, u8, &.{ "+", n })),
-                    else => {},
-                };
-                try l.append(a, f.path);
-            },
-        }
-        return l.items;
+        return try command(a, way, words, f);
     }
     return null;
+}
+
+fn command(a: Allocator, way: Way, words: []const []const u8, f: Found) ![]const []const u8 {
+    if (!std.fs.path.isAbsolute(f.path)) return error.NotAbsolute; // (or it could be read as an option)
+    var l: std.ArrayList([]const u8) = .empty;
+    for (words) |w| if (!eql(u8, w, "--wait") and !eql(u8, w, "-w") and !eql(u8, w, "-W")) try l.append(a, w); // (nobody waits for it)
+    const at = if (f.line == 0) f.path else if (f.col > 0) try std.fmt.allocPrint(a, "{s}:{d}:{d}", .{ f.path, f.line, f.col }) else try std.fmt.allocPrint(a, "{s}:{d}", .{ f.path, f.line });
+    const n = try std.fmt.allocPrint(a, "{d}", .{f.line});
+    switch (way) {
+        .goto => try l.appendSlice(a, &.{ "-g", at }),
+        .colon => try l.append(a, at),
+        else => {
+            if (f.line > 0) switch (way) {
+                .l => try l.appendSlice(a, &.{ "-l", n }),
+                .line => try l.appendSlice(a, &.{ "--line", n }),
+                .plus => try l.append(a, try std.mem.concat(a, u8, &.{ "+", n })),
+                else => {},
+            };
+            try l.append(a, f.path);
+        },
+    }
+    return l.items;
 }
 
 fn has(all: []const u8, name: []const u8) bool {
@@ -125,50 +220,53 @@ fn has(all: []const u8, name: []const u8) bool {
     return false;
 }
 
-const Kind = enum { text, picture, runs };
+/// script: text that a system may run, by its rights or its first line. runs: of it only the folder is
+/// shown, whatever the editor is.
+const Kind = enum { text, script, picture, runs };
 
-/// What the system would do with it. Whatever is not known to be only looked at counts as run.
+/// Whatever is not known to be only looked at counts as run.
 fn kind(io: std.Io, path: []const u8) Kind {
     const ext = std.fs.path.extension(path);
     for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".pdf" }) |x| if (std.ascii.eqlIgnoreCase(ext, x)) return .picture;
     const run = ".command .tool .terminal .workflow .action .scpt .scptd .applescript .inetloc .webloc .fileloc .mobileconfig " ++
-        ".desktop .appimage .run .jar .exe .com .bat .cmd .ps1 .vbs .vbe .jse .wsf .hta .msi .lnk .url .reg .scr .pif";
-    var low: [16]u8 = undefined;
+        ".desktop .appimage .run .jar .exe .com .bat .cmd .ps1 .vbs .vbe .jse .wsf .hta .msi .lnk .url .reg .scr .pif " ++
+        ".code-workspace .sublime-project .sublime-workspace"; // (an editor opens a whole project by these, with its settings and tasks)
+    var low: [20]u8 = undefined;
     if (ext.len > 0 and ext.len <= low.len and has(run ++ if (builtin.os.tag == .windows) " .js" else "", std.ascii.lowerString(&low, ext))) return .runs;
     var b: [4096]u8 = undefined;
     const s = std.Io.Dir.cwd().readFile(io, path, &b) catch |e| if (e == error.StreamTooLong) b[0..] else return .runs;
     if (std.mem.indexOfScalar(u8, s, 0) != null) return .runs;
-    if (builtin.os.tag == .macos) return .text; // (`open -t` starts the text editor, whatever the file is)
     const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .runs;
-    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o111 != 0) return .runs;
-    return if (std.mem.startsWith(u8, s, "#!")) .runs else .text;
+    if (builtin.os.tag != .windows and st.permissions.toMode() & 0o111 != 0) return .script;
+    return if (std.mem.startsWith(u8, s, "#!")) .script else .text;
 }
 
 fn system(a: Allocator, os: std.Target.Os.Tag, k: Kind, path: []const u8) ![]const []const u8 {
     const dir = std.fs.path.dirname(path) orelse path;
     return a.dupe([]const u8, switch (os) {
         .macos => switch (k) {
-            .text => &.{ "open", "-t", path },
+            .text, .script => &.{ "open", "-t", path }, // (it starts the text editor, whatever the file is)
             .picture => &.{ "open", path },
             .runs => &.{ "open", "-R", path }, // in the Finder, marked
         },
         .windows => switch (k) {
-            .text => &.{ "notepad.exe", path },
+            .text, .script => &.{ "notepad.exe", path },
             .picture => &.{ "rundll32", "url.dll,FileProtocolHandler", path },
             .runs => &.{ "explorer.exe", try std.mem.concat(a, u8, &.{ "/select,", path }) },
         },
-        else => &.{ "xdg-open", if (k == .runs) dir else path },
+        else => &.{ "xdg-open", if (k == .runs or k == .script) dir else path },
     });
 }
 
 pub const How = enum { opened, folder, none };
 
 /// Open it. The program has a life of its own then. `a`: an arena.
-pub fn open(a: Allocator, io: std.Io, f: Found) !How {
+pub fn open(a: Allocator, io: std.Io, f: Found, want: Choice) !How {
     if (builtin.os.tag == .linux and !builtin.is_test and env("DISPLAY").len == 0 and env("WAYLAND_DISPLAY").len == 0) return .none;
-    if (try edit(a, .{ env("VISUAL"), env("EDITOR") }, f)) |argv| if (start(io, argv)) return .opened;
     const k = kind(io, f.path);
-    return if (!start(io, try system(a, builtin.os.tag, k, f.path))) .none else if (k == .runs) .folder else .opened;
+    if (k == .text or k == .script) if (try chosen(a, want, .{ env("VISUAL"), env("EDITOR") }, if (want == .system) &.{} else try installed(a, io), f)) |x| if (start(io, x.argv)) return .opened;
+    const folder = k == .runs or (k == .script and builtin.os.tag != .macos and builtin.os.tag != .windows);
+    return if (!start(io, try system(a, builtin.os.tag, k, f.path))) .none else if (folder) .folder else .opened;
 }
 
 fn env(name: [*:0]const u8) []const u8 {
@@ -264,6 +362,54 @@ test "opens: each editor with a window has its own way to name a line, one of th
     try testing.expectEqualStrings("zed|/p/x:3:4", try std.mem.join(a, "|", (try edit(a, .{ "zed", "" }, .{ .path = "/p/x", .shown = "", .line = 3, .col = 4 })).?));
 }
 
+test "opens: an installed editor is found by its bundle or on PATH, VS Code first; $EDITOR goes before, a choice before both" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const f: Found = .{ .path = "/p/a.py", .shown = "a.py", .line = 3 };
+    for ([_]struct { []const u8, u32 }{
+        .{ "mine/Zed.app/Contents/MacOS/cli", 0o755 },
+        .{ "all/Sublime Text.app/Contents/SharedSupport/bin/subl", 0o755 },
+        .{ "all/Visual Studio Code.app/Contents/Resources/app/bin/code", 0o755 },
+        .{ "all/Cursor.app/Contents/Resources/app/bin/cursor", 0o644 }, // no program
+        .{ "bin/zeditor", 0o755 },
+        .{ "bin/subl", 0o755 },
+        .{ "usr/zed", 0o755 },
+    }) |x| {
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(x[0]).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = x[0], .data = "", .flags = .{ .permissions = .fromMode(@intCast(x[1])) } });
+    }
+    const all = try std.fs.path.join(a, &.{ top, "all" });
+    const mine = try std.fs.path.join(a, &.{ top, "mine" });
+    const mac = try bundles(a, io, &.{ all, mine });
+    for ([_]Choice{ .code, .zed, .sublime }, mac) |w, p| try testing.expectEqual(w, p.is);
+    try testing.expectEqual(0, (try bundles(a, io, &.{"/nonexistent"})).len);
+    const other = try onPath(a, io, try std.fmt.allocPrint(a, "relative:.:{s}/bin:{s}/usr", .{ top, top }), false);
+    try testing.expect(other.len == 2 and other[0].is == .zed and std.mem.endsWith(u8, other[0].path, "/bin/zeditor") and other[1].is == .sublime);
+    // the ways to say it, and which goes first
+    const code = try std.fmt.allocPrint(a, "{s}/Visual Studio Code.app/Contents/Resources/app/bin/code|-g|/p/a.py:3", .{all});
+    const zed = try std.fmt.allocPrint(a, "{s}/Zed.app/Contents/MacOS/cli|/p/a.py:3", .{mine});
+    for ([_]struct { Choice, []const u8, []const Program, []const u8 }{
+        .{ .auto, "", mac, code },
+        .{ .auto, "vim", mac, code },
+        .{ .auto, "cursor --wait", mac, "cursor|-g|/p/a.py:3" },
+        .{ .zed, "cursor", mac, zed },
+        .{ .cursor, "", mac, code }, // it is not there any more
+        .{ .auto, "", mac[1..], zed },
+        .{ .auto, "", &.{}, "" },
+        .{ .system, "cursor", mac, "" },
+    }) |x| {
+        const got = try chosen(a, x[0], .{ "", x[1] }, x[2], f);
+        try testing.expectEqualStrings(x[3], if (got) |g| try std.mem.join(a, "|", g.argv) else "");
+    }
+    for ([_][]const u8{ "-x", "a.py", "" }) |p| try testing.expectError(error.NotAbsolute, chosen(a, .auto, .{ "", "" }, mac, .{ .path = p, .shown = "" }));
+}
+
 test "opens: what would run is not opened by the system, only its folder" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
@@ -273,13 +419,13 @@ test "opens: what would run is not opened by the system, only its folder" {
     defer ar.deinit();
     const a = ar.allocator();
     const top = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const mac = builtin.os.tag == .macos;
     for ([_]struct { []const u8, []const u8, u32, Kind }{
         .{ "a.py", "print(1)\n", 0o644, .text },
         .{ "x.command", "echo hi\n", 0o644, .runs },
         .{ "X.DESKTOP", "[Desktop Entry]\n", 0o644, .runs },
-        .{ "go.sh", "#!/bin/sh\n", 0o644, if (mac) .text else .runs },
-        .{ "tool", "echo hi\n", 0o755, if (mac) .text else .runs },
+        .{ "go.sh", "#!/bin/sh\n", 0o644, .script },
+        .{ "tool", "echo hi\n", 0o755, .script },
+        .{ "x.code-workspace", "{}\n", 0o644, .runs },
         .{ "bin", "\x7fELF\x00\x01", 0o644, .runs },
         .{ "p.PNG", "\x89PNG\x00", 0o644, .picture },
     }) |x| {
@@ -287,6 +433,6 @@ test "opens: what would run is not opened by the system, only its folder" {
         try tmp.dir.writeFile(io, .{ .sub_path = x[0], .data = x[1], .flags = .{ .permissions = .fromMode(@intCast(x[2])) } });
         try testing.expectEqual(x[3], kind(io, try std.fs.path.join(a, &.{ top, x[0] })));
     }
-    for ([_]struct { std.Target.Os.Tag, Kind, []const u8 }{ .{ .macos, .text, "open|-t|/p/x" }, .{ .macos, .runs, "open|-R|/p/x" }, .{ .linux, .runs, "xdg-open|/p" }, .{ .linux, .text, "xdg-open|/p/x" }, .{ .windows, .runs, "explorer.exe|/select,/p/x" } }) |x|
+    for ([_]struct { std.Target.Os.Tag, Kind, []const u8 }{ .{ .macos, .text, "open|-t|/p/x" }, .{ .macos, .runs, "open|-R|/p/x" }, .{ .linux, .runs, "xdg-open|/p" }, .{ .linux, .text, "xdg-open|/p/x" }, .{ .linux, .script, "xdg-open|/p" }, .{ .macos, .script, "open|-t|/p/x" }, .{ .windows, .runs, "explorer.exe|/select,/p/x" } }) |x|
         try testing.expectEqualStrings(x[2], try std.mem.join(a, "|", try system(a, x[0], x[1], "/p/x")));
 }

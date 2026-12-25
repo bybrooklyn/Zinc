@@ -7,6 +7,7 @@ const hc = @import("../hclient.zig");
 const panel = @import("panel.zig");
 const allowed = @import("allowed.zig");
 const brings = @import("brings.zig");
+const opens = @import("opens.zig");
 const Chat = @import("repl.zig").Chat;
 const eql = std.mem.eql;
 
@@ -40,6 +41,13 @@ const prefs = [_]Pref{
         .{ .is = "true", .label = "Yes" },
         .{ .is = "false", .label = "No" },
     } },
+    .{ .name = "Files open in", .text = "Where should a file open that you click in the chat?", .get = editor, .put = "{\"chat\":{\"editor\":\"$\"}}", .values = blk: {
+        const all = std.enums.values(opens.Choice);
+        var l: [all.len]Value = undefined;
+        for (all, &l) |x, *v| v.* = .{ .is = @tagName(x), .label = x.label() };
+        const l_ = l;
+        break :blk &l_;
+    } },
 } ++ if (@import("builtin").os.tag == .macos) [_]Pref{stay} else [_]Pref{};
 
 const stay: Pref = .{ .name = "Stays awake", .text = "Keep this Mac awake while Zinc works?", .get = awake, .put = "{\"chat\":{\"awake\":$}}", .values = &.{
@@ -62,6 +70,28 @@ fn screen(s: settings.Settings) []const u8 {
 fn notify(s: settings.Settings) []const u8 {
     return if (s.chat.notify) "true" else "false";
 }
+fn editor(s: settings.Settings) []const u8 {
+    return @tagName(opens.Choice.of(s.chat.editor));
+}
+
+/// The editors that are here, what "Automatic" is now, and the one that is set though it is gone.
+fn editors(a: std.mem.Allocator, there: []const opens.Program, set: opens.Choice) ![]const Value {
+    var l: std.ArrayList(Value) = .empty;
+    for (std.enums.values(opens.Choice)) |x| {
+        const here_ = x == .auto or x == .system or for (there) |p| {
+            if (p.is == x) break true;
+        } else false;
+        if (!here_ and x != set) continue;
+        const note: []const u8 = if (!here_) "It is not on this computer now." else switch (x) {
+            .auto => try std.fmt.allocPrint(a, "Now that is {s}. VISUAL or EDITOR goes first, if it is a program with a window.", .{try opens.automatic(a, there)}),
+            .system => "It cannot go to the line.",
+            else => "",
+        };
+        try l.append(a, .{ .is = @tagName(x), .label = x.label(), .note = note });
+    }
+    return l.items;
+}
+
 fn awake(s: settings.Settings) []const u8 {
     return if (s.chat.awake) "true" else "false";
 }
@@ -74,6 +104,7 @@ pub fn apply(c: *Chat, s: settings.Settings) void {
     c.disp.rows_shown = if (eql(u8, s.chat.thinking, "line")) 0 else std.math.maxInt(usize);
     c.notify = s.chat.notify;
     c.awake.wanted = s.chat.awake;
+    c.opens_in = .of(s.chat.editor);
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
 }
 
@@ -90,8 +121,9 @@ pub fn run(c: *Chat) !void {
     while (true) {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
+        const there = try opens.installed(a, c.io);
         var list: [prefs.len + 2]panel.Choice = undefined;
-        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else label(p, p.get(s)) }) };
+        for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <22}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else if (p.get == editor and opens.Choice.of(s.chat.editor) == .auto) try std.fmt.allocPrint(a, "Automatic: {s}", .{try opens.automatic(a, there)}) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
         const project = c.coder != null;
         const last = prefs.len + @intFromBool(project);
@@ -111,7 +143,8 @@ pub fn run(c: *Chat) !void {
             try c.note("It asks about {s} again", .{rules[j].text});
             continue;
         }
-        const p = prefs[i];
+        var p = prefs[i];
+        if (p.get == editor) p.values = try editors(a, there, .of(s.chat.editor));
         var vs: [8]panel.Choice = undefined;
         var now: usize = 0;
         for (p.values, vs[0..p.values.len], 0..) |v, *x, j| {
@@ -195,6 +228,22 @@ test "chat /config: every value saves as the settings route takes it, and reads 
         try std.testing.expectEqualStrings(v.is, p.get(settings.load(a, std.testing.io, home)));
         try std.testing.expectEqualStrings(v.label, label(p, v.is));
     };
+}
+
+test "chat /config: Files open in shows the editors that are here, and the chosen one also when it is gone" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const there = [_]opens.Program{ .{ .is = .code, .way = .goto, .path = "/x/code" }, .{ .is = .zed, .way = .colon, .path = "/x/zed" } };
+    for ([_]struct { opens.Choice, []const u8 }{ .{ .auto, "auto code zed system" }, .{ .zed, "auto code zed system" }, .{ .cursor, "auto code cursor zed system" } }) |x| {
+        var o: std.ArrayList(u8) = .empty;
+        for (try editors(a, &there, x[0])) |v| {
+            try o.print(a, "{s}{s}", .{ if (o.items.len > 0) " " else "", v.is });
+            try std.testing.expectEqual(eql(u8, v.is, "cursor"), std.mem.indexOf(u8, v.note, "not on this computer") != null);
+        }
+        try std.testing.expectEqualStrings(x[1], o.items);
+    }
+    try std.testing.expectEqual(opens.Choice.auto, opens.Choice.of("vim")); // (a word from elsewhere)
 }
 
 test "chat /config: Thinking is what this chat does, also after /think" {

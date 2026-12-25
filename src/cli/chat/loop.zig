@@ -1203,7 +1203,7 @@ const Composer = struct {
             b.dock.unlock();
             defer b.dock.lock();
             const f = try opens.named(a, &where, u.line, u.at) orelse return false;
-            if (!b.far) break :blk .{ f, try opens.open(a, b.c.io, f) };
+            if (!b.far) break :blk .{ f, try opens.open(a, b.c.io, f, b.c.opens_in) };
             // (over ssh the editor is on the other computer)
             try clip_zig.copy(a, b.c.io, &copy.writer, if (f.line > 0) try std.fmt.allocPrint(a, "{s}:{d}", .{ f.path, f.line }) else f.path);
             break :blk .{ f, .none };
@@ -1219,7 +1219,7 @@ const Composer = struct {
         b.say(switch (how) {
             .opened => std.fmt.bufPrint(&s, "Opened {s}", .{name}) catch "Opened",
             .folder => "Its folder is open: the file itself would run",
-            .none => "Nothing here opens files. Set EDITOR to a program with a window",
+            .none => "Nothing here opens files. /config, Files open in, names an editor",
         });
         return true;
     }

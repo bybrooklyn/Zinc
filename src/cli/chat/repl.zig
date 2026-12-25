@@ -149,6 +149,7 @@ pub const Chat = struct {
     own_screen: bool = true, // the conversation on a screen that is gone when it ends (screen.zig)
     /// a word on the desktop after a long turn, and when a question waits (notify.zig)
     notify: bool = false,
+    opens_in: @import("opens.zig").Choice = .auto, // a file that is clicked
     awake: @import("awake.zig").Awake = .{}, // the computer does not go to sleep in a turn
     /// The conversation store (saved.zig); null: nothing is saved.
     store: ?*Store = null,
