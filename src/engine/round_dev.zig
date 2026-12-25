@@ -276,6 +276,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     }
     try gpu.mmDev(m.lm_head, n, b.x, v.logits);
     if (d.greedy_rounds) try argmax(d, v.logits, V, n, v.am_part, v.ids); // the rows stay (verify_dev.rowTo)
+    if (d.top_rounds) try @import("verify_dev.zig").launchTops(d, v, V, n);
     if (xr) |r| try r.drain();
     const was = rprof.to(.last);
     defer _ = rprof.to(was);
@@ -291,6 +292,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     try v.pleLand(d, st, n);
     if (d.greedy_rounds) {
         try hal.Backend.download(std.mem.sliceAsBytes(v.host_ids[0..n]), v.ids, gpu.stream);
+    } else if (d.top_rounds) {
+        try hal.Backend.download(std.mem.sliceAsBytes(@import("verify_dev.zig").hostTops(v, n)), v.tops, gpu.stream);
     } else try hal.Backend.download(std.mem.sliceAsBytes(logits[0 .. n * V]), v.logits, gpu.stream);
     if (xr) |r| try r.finish();
     if (d.xc) |x| try x.flushFills();

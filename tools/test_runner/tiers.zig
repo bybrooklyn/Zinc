@@ -41,6 +41,7 @@ const gpu = [_][]const u8{
     "engine.xslab_test.",
     "gpu.kernels.",
     "server.defer_sched_test.",
+    "server.round_top_test.",
     "server.vram_own_test.",
     "engine.vram_share_test.",
     "engine.gpu_test.",

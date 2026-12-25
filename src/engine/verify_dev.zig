@@ -22,6 +22,11 @@ const off = Dev.off;
 
 /// Rows of logits at a time in a long round (head).
 pub const head_rows = 16;
+/// Dev.top_rounds: each row's best top_k tokens, found in top_blocks parts of the row that the
+/// host merges.
+pub const top_k = 32;
+const top_blocks = 16;
+const top_words = 2 * top_blocks * top_k; // a row's logits and ids
 /// A long round's buffers hold this many rows, then four times as many, and so on.
 const long_rows = 64;
 /// VRAM left free when they are made.
@@ -47,6 +52,8 @@ pub const Verify = struct {
     ids: Ptr = 0, // [cap] each row's argmax (Dev.greedy_rounds)
     am_part: Ptr = 0, // [cap][argmax_split][2] its first stage
     host_ids: []u32 = &.{},
+    tops: Ptr = 0, // [cap][top_words] (Dev.top_rounds): all rows' logits, then their ids
+    host_tops: []f32 = &.{},
     proj: Ptr = 0, // [cap][2 q | k | v | idx] attention projections
     ch: prefill.Chunk = undefined, // host rows: x, experts, PLE, the CPU attention core
     hproj: []f32 = &.{}, // [cap][pw] the projections, for the CPU core
@@ -103,6 +110,10 @@ pub const Verify = struct {
         v.ids = try v.alloc(d, lrows);
         v.am_part = try v.alloc(d, lrows * round_dev.argmax_split * 2);
         v.host_ids = try a.alloc(u32, cap);
+        if (!long) {
+            v.tops = try v.alloc(d, cap * top_words);
+            v.host_tops = try a.alloc(f32, cap * top_words);
+        }
         const pw = 2 * c.num_heads * c.head_dim + 2 * c.num_kv_heads * c.head_dim + (c.idx_heads + 1) * c.idx_head_dim;
         v.proj = try v.alloc(d, cap * pw);
         v.hproj = try a.alloc(f32, cap * pw);
@@ -531,6 +542,32 @@ pub const Rows = struct {
 pub fn ids(d: *const Dev) []const u32 {
     const v = cur(d);
     return v.host_ids[0..v.n];
+}
+
+/// The best tokens of each row of v.logits into v.tops, for the download the round ends with.
+pub fn launchTops(d: *Dev, v: *Verify, V: usize, n: usize) !void {
+    if (d.k_topk == null) d.k_topk = try d.gpu.func("k_df_topk");
+    var x = v.logits;
+    var Vu: u32 = @intCast(V);
+    var k: u32 = top_k;
+    var vals = v.tops;
+    var out = off(v.tops, n * top_blocks * top_k);
+    var p = [_]?*anyopaque{ &x, &Vu, &k, &vals, &out };
+    try d.gpu.launch(d.k_topk, .{ top_blocks, @intCast(n), 1 }, .{ 256, 1, 1 }, 0, &p);
+}
+
+pub fn hostTops(v: *Verify, n: usize) []f32 {
+    return v.host_tops[0 .. n * top_words];
+}
+
+/// A row's best top_k tokens, in no order (padded with -inf).
+pub const Top = struct { vals: []const f32, ids: []const u32 };
+
+/// After a run with Dev.top_rounds, before keep: position i's.
+pub fn top(d: *const Dev, i: usize) Top {
+    const v = d.vf.?;
+    const w = top_blocks * top_k;
+    return .{ .vals = v.host_tops[i * w ..][0..w], .ids = @ptrCast(v.host_tops[(v.n + i) * w ..][0..w]) };
 }
 
 /// After a greedy run: position i's full row (the rows stay in VRAM).

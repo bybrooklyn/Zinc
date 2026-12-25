@@ -11,6 +11,7 @@ const batch_dev = @import("../engine/batch_dev.zig");
 const Snapshot = @import("../engine/snapshot.zig").Snapshot;
 const verify_dev = @import("../engine/verify_dev.zig");
 const rprof = @import("../engine/round_prof.zig");
+const round_top = @import("round_top.zig");
 const gdn_round = @import("../engine/gdn_round.zig");
 const sampler = @import("../tok/sampler.zig");
 const lane = @import("lane.zig");
@@ -55,6 +56,7 @@ pub const Round = struct {
     o: usize = 0, // rows in a batched round
     batched: bool = false,
     dev: bool = false, // this round ran on the device trunk (finish keeps on it)
+    tops: bool = false, // its rows stayed in VRAM (round_top.zig)
     wide: bool = false, // a long round (spec_copy): its tokens in long, its logits by walkLong
     grew: bool = false, // and it made buffers first
     long: std.ArrayList(u32) = .empty, // [pending | drafts]
@@ -290,6 +292,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     r.snap_live = false;
     r.dev = false; // set again by a device round (a stale flag misroutes a host round)
     r.wide = false;
+    r.tops = false;
     r.len = 1;
     r.k = 0;
     r.proposed = 0;
@@ -648,8 +651,11 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
     r.alt_n = 0;
     if (r.len > 1 and !b.soloReady(m, st, r.len, r.len)) undraft(s, r); // no VRAM for a round
     if (r.len > 1) {
+        r.tops = round_top.fits(s, t);
+        b.d.top_rounds = r.tops;
+        defer b.d.top_rounds = false;
         try b.soloRound(m, st, r.toks[0..r.len], &.{r.len}, r.logits[0 .. r.len * V], if (fed) r.rows[0 .. r.len * W] else null);
-        r.lg = r.logits[0 .. r.len * V];
+        r.lg = if (r.tops) &.{} else r.logits[0 .. r.len * V];
         r.rw = if (fed) r.rows[0 .. r.len * W] else &.{};
         return;
     }
@@ -716,7 +722,7 @@ fn walk(s: *Scheduler, t: *Ticket, path: []const u32, lg: []f32) !Walk {
     var w: Walk = .{ .pos = 0, .accepted = 0, .next = 0 };
     w.next = while (true) : (w.pos += 1) {
         const draft = if (w.pos + 1 < path.len) path[w.pos + 1] else null;
-        const chosen = try s.verify(t, lg[w.pos * V ..][0..V], draft);
+        const chosen = if (t.rd.?.tops) try round_top.verify(s, t, w.pos, draft) else try s.verify(t, lg[w.pos * V ..][0..V], draft);
         if (chosen != draft) break chosen;
         w.accepted += 1;
         if (chosen == s.model.cfg.eos_token_id or chosen == t.stop_id) break chosen;

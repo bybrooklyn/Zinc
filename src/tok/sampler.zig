@@ -32,12 +32,12 @@ pub const SampleParams = struct {
     }
 
     /// The tokens that cannot come now, sorted.
-    fn barred(p: SampleParams, c: *const Counts) []const u32 {
+    pub fn barred(p: SampleParams, c: *const Counts) []const u32 {
         return if (p.no_dash) c.dash.banned() else &.{};
     }
 
     /// Penalties by how often a token came.
-    fn weighs(p: SampleParams) bool {
+    pub fn weighs(p: SampleParams) bool {
         return p.presence_penalty != 0 or p.frequency_penalty != 0 or p.repetition_penalty != 1.0;
     }
 };
@@ -329,12 +329,7 @@ fn drawSorted(alloc: std.mem.Allocator, logits: []const f32, params: SampleParam
     const mass = try weights(alloc, logits, params, cands);
     if (cands.items.len == 0) return argmax(logits);
 
-    var r = (u orelse rnd.float(f32)) * mass;
-    for (cands.items) |c| {
-        r -= c.p;
-        if (r <= 0.0) return c.id;
-    }
-    return cands.items[0].id;
+    return draw(cands.items, mass, u orelse rnd.float(f32));
 }
 
 /// top_p at 1 with no top_k (or one past the vocabulary) keeps every token, which the full
@@ -381,7 +376,87 @@ fn wholeVocabHead(alloc: std.mem.Allocator, logits: []const f32, params: SampleP
     return cum;
 }
 
-const Candidate = struct { id: u32, p: f32 };
+pub const Candidate = struct { id: u32, p: f32 };
+
+/// The best out.len of the lists (vals[i] at token ids[i], in any order, the ids distinct) into
+/// out: best first, ties by id, -inf and NaN left out (selectTop's order). How many there are.
+pub fn mergeTop(vals: []const f32, ids: []const u32, out: []Candidate) usize {
+    var n: usize = 0;
+    for (vals, ids) |v, id| {
+        if (v == -std.math.inf(f32) or std.math.isNan(v)) continue;
+        const better = struct {
+            fn f(x: f32, i: u32, c: Candidate) bool {
+                return x > c.p or (x == c.p and i < c.id);
+            }
+        }.f;
+        if (n == out.len and !better(v, id, out[n - 1])) continue;
+        if (n < out.len) n += 1;
+        var j = n - 1;
+        while (j > 0 and better(v, id, out[j - 1])) : (j -= 1) out[j] = out[j - 1];
+        out[j] = .{ .id = id, .p = v };
+    }
+    return n;
+}
+
+/// verify on a row of which only `top` is known: at least its params.top_k best tokens (all it
+/// has, when fewer; one at temperature 0), best first, ties by id, their logits in .p, finite.
+/// The same token as verify on the whole row, from the same draws.
+pub fn verifyTop(alloc: std.mem.Allocator, top: []const Candidate, params: SampleParams, proposal: ?u32, rnd: std.Random) !u32 {
+    if (params.temperature <= 0.0) return top[0].id;
+    std.debug.assert(params.top_k > 0 and params.top_k <= 1024);
+    const u: f64 = if (proposal != null) rnd.float(f64) else 0;
+    var cands: std.ArrayList(Candidate) = .empty;
+    defer cands.deinit(alloc);
+    var mass: f32 = 0;
+    const max_v = top[0].p;
+    const inv_t = 1.0 / params.temperature;
+    if (std.math.isFinite(inv_t)) {
+        const min_logit = if (params.min_p > 0.0) max_v + @log(params.min_p) / inv_t else -std.math.inf(f32);
+        try cands.ensureTotalCapacity(alloc, params.top_k);
+        for (top[0..@min(top.len, params.top_k)]) |c| {
+            if (!(c.p >= min_logit)) break;
+            cands.appendAssumeCapacity(c);
+        }
+        mass = cut(&cands, params.top_p, expTop(cands.items, max_v, inv_t));
+    }
+    if (proposal) |p| return pick(cands.items, p, top[0].id, u);
+    if (cands.items.len == 0) return top[0].id;
+    return draw(cands.items, mass, rnd.float(f32));
+}
+
+/// The candidates' weights exp((logit - max_v) / t) in place; their sum, in order.
+fn expTop(cands: []Candidate, max_v: f32, inv_t: f32) f32 {
+    var sum: f32 = 0.0;
+    for (cands) |*c| {
+        c.p = @exp((c.p - max_v) * inv_t);
+        sum += c.p;
+    }
+    return sum;
+}
+
+/// The shortest prefix reaching top_p of sum (cands best first); its mass.
+fn cut(cands: *std.ArrayList(Candidate), top_p: f32, sum: f32) f32 {
+    const thresh = top_p * sum;
+    var cum: f32 = 0.0;
+    var keep: usize = 0;
+    for (cands.items, 0..) |c, i| {
+        cum += c.p;
+        keep = i + 1;
+        if (cum >= thresh) break;
+    }
+    cands.shrinkRetainingCapacity(keep);
+    return cum;
+}
+
+/// One draw from cands (their weights in .p, summing to mass) at r01 in [0, 1).
+fn draw(cands: []const Candidate, mass: f32, r01: f32) u32 {
+    var r = r01 * mass;
+    for (cands) |c| {
+        r -= c.p;
+        if (r <= 0.0) return c.id;
+    }
+    return cands[0].id;
+}
 
 /// Retain the same unnormalized weights and order used by sample. NaN counts as masked.
 /// No candidates (callers then take argmax) when all are masked, a logit is +inf, or
@@ -400,10 +475,7 @@ fn weights(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, 
         // which cost several ms a token at 248K entries
         try selectTop(alloc, logits, k, min_logit, cands);
         if (cands.items.len == 0) return 0;
-        for (cands.items) |*c| {
-            c.p = @exp((c.p - max_v) * inv_t);
-            sum += c.p;
-        }
+        sum = expTop(cands.items, max_v, inv_t);
     } else nucleus: {
         // top_k off: the nucleus almost always lies in the best 1024, so find those without
         // sorting the vocabulary and stop where their mass reaches top_p of the total
@@ -455,17 +527,7 @@ fn weights(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, 
         }
         break :nucleus;
     }
-    const thresh = params.top_p * sum;
-    var cum: f32 = 0.0;
-    var keep: usize = 0;
-    for (cands.items, 0..) |c, i| {
-        cum += c.p;
-        keep = i + 1;
-        if (cum >= thresh) break;
-    }
-
-    cands.shrinkRetainingCapacity(keep);
-    return cum;
+    return cut(cands, params.top_p, sum);
 }
 
 /// The k largest logits at or above min_logit into cands, in descending order (raw logits in .p).
@@ -558,11 +620,17 @@ fn verifyAt(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams,
         cands.clearRetainingCapacity();
     }
     _ = try weights(alloc, logits, params, &cands);
+    return pick(cands.items, proposal.?, argmax(logits), u);
+}
+
+/// The proposal with its share of the candidates' mass, else one of the others by theirs (`best`
+/// when there is none).
+fn pick(cands: []const Candidate, proposal: u32, best: u32, u: f64) u32 {
     var proposed_mass: f64 = 0;
     var residual_mass: f64 = 0;
-    var fallback = argmax(logits);
-    for (cands.items) |c| {
-        if (c.id == proposal.?) {
+    var fallback = best;
+    for (cands) |c| {
+        if (c.id == proposal) {
             proposed_mass = c.p;
         } else if (c.p > 0) {
             residual_mass += c.p;
@@ -570,10 +638,10 @@ fn verifyAt(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams,
         }
     }
     var r = u * (proposed_mass + residual_mass);
-    if (r < proposed_mass or (proposed_mass > 0 and residual_mass == 0)) return proposal.?;
+    if (r < proposed_mass or (proposed_mass > 0 and residual_mass == 0)) return proposal;
     r -= proposed_mass;
-    for (cands.items) |c| {
-        if (c.id == proposal.?) continue;
+    for (cands) |c| {
+        if (c.id == proposal) continue;
         r -= c.p;
         if (r < 0) return c.id;
     }
@@ -1090,4 +1158,57 @@ test "no_dash: a banned token is never picked, the row is whole again after, and
     try std.testing.expectEqual(@as(u32, 1), argmax(&few));
     try c.add(gpa, 6); // a tool call begins
     try std.testing.expectEqual(@as(u32, 1), argmaxPenalised(&row, .{ .no_dash = true }, &c));
+}
+
+test "verifyTop on a row's chunked best is verify on the whole row, draw for draw" {
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x70c6a9);
+    const r = prng.random();
+    const inf = std.math.inf(f32);
+    var row: [1000]f32 = undefined;
+    const nb = 10;
+    var vals: [nb * 32]f32 = undefined;
+    var ids: [nb * 32]u32 = undefined;
+    var out: [32]Candidate = undefined;
+    for (0..300) |round| {
+        const n = 1 + r.uintLessThan(usize, row.len);
+        for (row[0..n]) |*v| v.* = switch (r.uintLessThan(u8, 10)) {
+            0 => std.math.nan(f32),
+            1 => -inf,
+            2 => @floatFromInt(r.uintLessThan(u8, 3)), // ties
+            else => if (round % 9 == 0) -inf else r.floatNorm(f32) * 3,
+        };
+        // as k_df_topk makes them: each chunk's best 32, ties by id, padded with -inf
+        const chunk = (n + nb - 1) / nb;
+        for (0..nb) |b| {
+            var best: [32]Candidate = undefined;
+            const lo = @min(n, b * chunk);
+            const hi = @min(n, lo + chunk);
+            var all: [1000]u32 = undefined;
+            for (lo..hi, all[0 .. hi - lo]) |id, *x| x.* = @intCast(id);
+            const had = mergeTop(row[lo..hi], all[0 .. hi - lo], &best);
+            for (0..32) |k| {
+                vals[b * 32 + k] = if (k < had) best[k].p else -inf;
+                ids[b * 32 + k] = if (k < had) best[k].id else 0xffffffff;
+            }
+        }
+        const had = mergeTop(&vals, &ids, &out);
+        if (had == 0) continue; // (the caller takes the row)
+        for ([_]SampleParams{
+            .{ .temperature = 1.0, .top_p = 0.95, .top_k = 20 },
+            .{ .temperature = 0.7, .top_p = 0.8, .top_k = 20, .min_p = 0.05 },
+            .{ .temperature = 2.0, .top_p = 1.0, .top_k = 1 },
+            .{ .temperature = 1.3, .top_p = 0.5, .top_k = 32, .min_p = 2.0 }, // min_p > 1: none pass
+            .{ .temperature = 1e-45, .top_p = 0.9, .top_k = 8 }, // 1/t infinite: the best
+            .{ .temperature = 0 },
+        }) |p| {
+            var ra = std.Random.DefaultPrng.init(round);
+            var rb = std.Random.DefaultPrng.init(round);
+            for ([_]?u32{ null, out[0].id, out[had / 2].id, 7, null }) |draft| {
+                if (wholeVocab(row[0..n], p)) continue; // (top_k past a short row: the caller takes the row)
+                try std.testing.expectEqual(try verify(a, row[0..n], p, draft, ra.random()), try verifyTop(a, out[0..had], p, draft, rb.random()));
+            }
+            try std.testing.expectEqual(ra.random().int(u64), rb.random().int(u64)); // as many draws
+        }
+    }
 }
