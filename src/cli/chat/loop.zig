@@ -169,7 +169,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (c.convo.msgs.items.len > 0 or c.returns.len > 0) try @import("replay.zig").all(c);
     try saidBefore(c);
     b.dock.hold(false);
-    if (c.first.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.first) } });
+    for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, s) } });
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
     b.ahead();
     jobs_zig.on_end = term.ring; // a command that ends in the background is told at once
@@ -1863,7 +1863,7 @@ fn cooked(c: *Chat, hist: *History) !void {
     if (std.Io.File.stdin().isTty(c.io) catch false) c.disp.ask = .{ .ctx = &asker, .f = Asker.f }; // (a pipe is nobody to ask)
     defer c.disp.ask = null;
     try saidBefore(c);
-    if (c.first.len > 0 and !try oneLine(c, c.first)) return;
+    for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0 and !try oneLine(c, s)) return;
     while (true) {
         try out.writeAll(if (msg.items.len == 0) "> " else ". ");
         try out.flush();
