@@ -178,6 +178,15 @@ test {
     _ = @import("engine/skinny_test.zig");
     _ = @import("cli/chat/begin_test.zig"); // named here so that a filter finds its tests
     _ = @import("engine/pf_cut.zig");
+    _ = @import("engine/pf_side.zig");
+    _ = @import("engine/likely.zig");
+    _ = @import("engine/gpu.zig");
+    _ = @import("engine/xwrap.zig");
+    _ = @import("engine/trunk_wrap.zig");
+    _ = @import("gpu/metal_tape.zig");
+    _ = @import("cli/metal_check_attn.zig");
+    _ = @import("cli/metal_check_route.zig");
+    _ = @import("cli/metal_model.zig");
     _ = @import("engine/attn.zig"); // its tests were not reached from root
     _ = @import("server/think_req.zig");
     _ = @import("eval/tests.zig");
