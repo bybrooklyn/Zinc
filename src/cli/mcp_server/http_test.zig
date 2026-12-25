@@ -193,8 +193,8 @@ test "mcp server over http: who hangs up has cancelled; a key taken back stops i
         const fd = try g.connect();
         const text = try g.task("task", try std.fmt.allocPrint(a, "{{\"folder\":\"{s}\",\"prompt\":\"two things\"}}", .{g.h.p}));
         _ = libc.write(fd, text.ptr, text.len);
-        for (0..3000) |_| {
-            if (g.h.there("home/p/half")) break;
+        for (0..3000) |_| { // (and the model was asked again: else the next one asked gets the reply that hangs)
+            if (g.h.there("home/p/half") and g.h.s.seen.items.len >= 2) break;
             try std.Io.sleep(io, .fromMilliseconds(10), .awake);
         }
         if (hang_up) _ = libc.close(fd) else {
