@@ -93,8 +93,8 @@ test "/clear empties the screen; /undo after it brings the old chat back as it s
     const sub = c.disp.crew.add("a subagent of it").?;
     c.disp.crew.over();
     var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = a, .io = io, .last = 3 }; // and three commands that have ended
-    s.g.k.jobs = &jobs;
-    defer s.g.k.jobs = null;
+    s.r.g.k.jobs = &jobs;
+    defer s.r.g.k.jobs = null;
 
     try s.types("/clear");
     try testing.expect(c.disp.crew.left(sub) and c.disp.crew.jobs == 3);
