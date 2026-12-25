@@ -525,7 +525,7 @@ fn attach(io: std.Io, ckpt: *engine.Checkpoint, m: *engine.Model, mapped: []cons
     engine.warm.fully_resident = !std.mem.eql(u8, experts_mode, "mapped");
     experts_bytes = bytes;
     @import("../mem/mem.zig").probe.set(.experts, expertsHeld);
-    try out.print("zn: experts residency: {s}\n", .{experts_mode});
+    try out.print("zn: experts residency: {s}\n", .{if (shares) "chip" else experts_mode});
     // (on a Mac file pages are the plan, not a fallback: load_tier says what stays)
     if (shares) try out.writeAll("zn: the graphics chip uses the PC's memory: it holds the experts, and there is no copy beside it\n");
     if (std.mem.eql(u8, experts_mode, "mapped") and !onMac() and !shares) try out.print("\n{s}\n\n", .{engine.placement.not_resident});

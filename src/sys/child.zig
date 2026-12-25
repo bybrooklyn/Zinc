@@ -44,7 +44,8 @@ pub fn arm(parent: libc.pid_t) void {
 
 /// This process's environment with ZINC_PARENT_PID set to us, for spawning a `zn` child.
 pub fn environ(a: std.mem.Allocator) !std.process.Environ.Map {
-    var m = std.process.Environ.Map.init(a);
+    // (Windows: c.environ is empty there, and a child without SystemRoot and PATH finds no driver)
+    var m = if (@import("builtin").os.tag == .windows) try (std.process.Environ{ .block = .global }).createMap(a) else std.process.Environ.Map.init(a);
     var i: usize = 0;
     while (@import("pc.zig").c.environ[i]) |e| : (i += 1) {
         const kv = std.mem.span(e);
@@ -53,6 +54,12 @@ pub fn environ(a: std.mem.Allocator) !std.process.Environ.Map {
     }
     try mark(&m);
     return m;
+}
+
+test "a child gets this process's environment, on Windows too" {
+    var m = try environ(std.testing.allocator);
+    defer m.deinit();
+    try std.testing.expect(m.get("PATH") != null and m.get(key) != null);
 }
 
 /// Set ZINC_PARENT_PID in a child's environment.

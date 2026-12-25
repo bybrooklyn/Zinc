@@ -176,7 +176,7 @@ pub const Filter = struct {
             const size = trailingGib(body) orelse return;
             var row: Row = .{ .name = "experts", .size_gib = size, .secs = f.since(f.t_prev) };
             const res = f.residency[0..f.res_len];
-            const where: []const u8 = if (std.mem.eql(u8, res, "ram")) "RAM" else if (std.mem.eql(u8, res, "mapped")) "file-mapped" else if (std.mem.eql(u8, res, "locked")) "RAM, locked" else if (std.mem.eql(u8, res, "cgroup")) "RAM, cgroup floor" else "file";
+            const where: []const u8 = if (std.mem.eql(u8, res, "ram")) "RAM" else if (std.mem.eql(u8, res, "mapped")) "file-mapped" else if (std.mem.eql(u8, res, "locked")) "RAM, locked" else if (std.mem.eql(u8, res, "cgroup")) "RAM, cgroup floor" else if (std.mem.eql(u8, res, "chip")) "the graphics chip" else "file";
             setWhere(&row, where);
             f.addRow(row);
         } else if (std.mem.indexOf(u8, body, " matrices, ") != null and std.mem.indexOf(u8, body, " in VRAM") != null) {
@@ -336,6 +336,16 @@ const sample =
     "zn: NVIDIA GeForce RTX 3070 Ti: 645 matrices, 3.46 GiB in VRAM as int8 (1 GiB int8 per 64, 2 GiB float)\n" ++
     "zn: decode runs the trunk on the GPU\n" ++
     "zn serve: listening on http://127.0.0.1:8080 (OpenAI /v1 + Anthropic /v1/messages)\n";
+
+test "quiet startup: experts held by a chip that shares the RAM, and a driver that fails, are shown" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    const bad = @import("gpu_trial.zig").text(.bad).?;
+    run("zn: experts residency: chip\nzn: experts from /m/experts: bitplane (gate_up 3-bit), 12.97 GiB\nzn: " ++ "this graphics driver fails on zn's kernels, so everything runs on the processor, much slower.\nzn: plan: VRAM 5.7 GiB free\n", &aw.writer, false);
+    try std.testing.expect(std.mem.startsWith(u8, bad, "this graphics driver fails on zn's kernels, so everything runs on the processor, much slower."));
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "the graphics chip") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "runs on the processor") != null);
+}
 
 test "quiet startup: header, rows, warning, ready; plain ASCII on a pipe" {
     var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
