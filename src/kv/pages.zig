@@ -186,6 +186,8 @@ pub const Rows = struct {
         const off = r.len & (r.pageRows() - 1);
         if (off != 0) {
             const h = hdr(r.pages.items[n - 1]);
+            // Two are r and src, and both are the caller's: a third could only come from one of them, here.
+            // Another thread can only let go of the page meanwhile, and then the next write copies it.
             if (h.rc.load(.acquire) == 2) h.hw.store(@intCast(off), .release);
         }
     }
