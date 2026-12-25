@@ -13,8 +13,9 @@ const MiB = 1 << 20;
 pub const keep: u64 = 5 * GiB;
 /// Of what is free now, this much stays free: the experts' share gives way first.
 pub const reserve: u64 = 3 * GiB / 2;
-/// Experts read for one use and given back soon after (xpaged.zig), a part of the experts' share.
-pub const window: u64 = 512 * MiB;
+/// Experts read for one use and given back soon after (xpaged.zig). As large as this it catches what
+/// comes again within a few words (recorded chats, 4 GiB in all: 37 for 46 reads a token at first).
+pub const window: u64 = 1 * GiB;
 const gpu_scratch: u64 = 256 * MiB;
 /// ram_budget's shares on a Mac: the trunk and the runtime (stacks, tokenizer, prompt buffers).
 pub const params: rb.Params = .{ .fixed = rb.mac_fixed };
@@ -48,12 +49,19 @@ pub fn start(total: u64, free: u64, wish: ?u64) Start {
 /// (macOS can take them), so what the trunk needs and the reserve come off it. Half of it under
 /// the kernel's memory warning (level 2), none at its critical level (4).
 pub fn tierNow(share: u64, free: u64, trunk: u64, pressure: c_int) u64 {
-    const b = @min(share, free -| trunk -| reserve);
+    const b = @min(share, free -| trunk -| reserve -| window / 2); // (its other half is in the reserve)
     return switch (pressure) {
         2 => b / 2,
         4 => 0,
         else => b,
     };
+}
+
+/// tierNow for memory of our own: `held` of it is not in `free`. A chunk goes only when more than one
+/// is missing, or it would come and go with every page another program takes.
+pub fn ownNow(share: u64, held: u64, chunk: u64, free: u64, trunk: u64, pressure: c_int) u64 {
+    const b = tierNow(share, free +| held, trunk, pressure);
+    return if (pressure < 2 and b < held and held - b < chunk) held else b;
 }
 
 pub const Plan = struct {
@@ -167,13 +175,25 @@ test "a Mac whose memory others hold: no start, in one plain sentence" {
     try t.expectEqualStrings("zn: Qwen4 does not fit on this Mac: it has 8 GB of memory, the model needs 3.9 and macOS and your programs keep 5. Zinc works here with a provider's model: zinc, then /providers\n", w.buffered());
 }
 
+test "slots of our own count as free for themselves, and do not come and go over a little" {
+    const trunk = rb.mac_trunk;
+    const share = 6 * GiB;
+    const chunk = GiB / 4;
+    const at = 8 * GiB - trunk - reserve - window / 2;
+    try t.expectEqual(at, ownNow(share, 0, chunk, 8 * GiB, trunk, 1));
+    try t.expectEqual(at, ownNow(share, 3 * GiB, chunk, 5 * GiB, trunk, 1)); // taken: the same
+    try t.expectEqual(@as(u64, 3 * GiB), ownNow(share, 3 * GiB, chunk, 8 * GiB - 3 * GiB - (at - 3 * GiB) - chunk / 2, trunk, 1));
+    try t.expect(ownNow(share, 3 * GiB, chunk, 4 * GiB, trunk, 1) < 3 * GiB - chunk);
+    try t.expectEqual(@as(u64, 0), ownNow(share, 3 * GiB, chunk, 5 * GiB, trunk, 4));
+}
+
 test "the experts' share follows what other programs leave" {
     const trunk = rb.mac_trunk;
     const share = plan(placement.qwen4, .{ .ram = 16 * GiB, .working_set = 0 }, 1 << 20, null).b.experts;
     try t.expectEqual(share, tierNow(share, 12 * GiB, trunk, 1));
     const some = tierNow(share, 8 * GiB, trunk, 1);
-    try t.expect(some > 7 * GiB / 2 and some < share); // others took 4 GB more: the tier gives them up
-    try t.expectEqual(8 * GiB - trunk - reserve, some);
+    try t.expect(some > 3 * GiB and some < share); // others took 4 GB more: the tier gives them up
+    try t.expectEqual(8 * GiB - trunk - reserve - window / 2, some);
     try t.expectEqual(some / 2, tierNow(share, 8 * GiB, trunk, 2));
     try t.expectEqual(@as(u64, 0), tierNow(share, 8 * GiB, trunk, 4));
     try t.expectEqual(@as(u64, 0), tierNow(share, 2 * GiB, trunk, 1)); // no underflow

@@ -86,11 +86,11 @@ test "paged tier: the kernel is asked for an expert when it comes from the file,
     defer t.advise_hook = null;
     Asked.n = 0;
     for (0..3) |_| t.note(t.layers[0], &.{ 1, 2 });
-    t.notePrefill(t.layers[0], 2);
+    t.notePrefill(t.layers[0], 2, 1);
     try testing.expectEqual(@as(usize, 2 * 4), Asked.n); // (four pieces an expert)
     p.cap = 0;
     xpaged.sweep(t, p, 0); // given back: the next use reads it again
-    t.notePrefill(t.layers[0], 2);
+    t.notePrefill(t.layers[0], 2, 1);
     try testing.expectEqual(@as(usize, 3 * 4), Asked.n);
     // into the tier: from its use nothing is to be read; without one (last session's), once
     _ = xpaged.apply(t, p, 2, true);
@@ -133,6 +133,70 @@ test "paged tier: what is about to be used is read by other threads, once, and i
     for (0..2) |_| t.soon(t.layers[1]);
     t.note(t.layers[0], &.{1});
     try done(t.ahead.?, (t.layers[0].gu.len + 1) * size);
+    // the tier's own at a start: those that nothing has read yet
+    _ = xpaged.apply(t, p, 7, true);
+    t.ahead.?.fillFrom(try testing.allocator.dupe(u32, &.{ 7, @intCast(t.layers[0].gu.len + 5), 6 }));
+    try done(t.ahead.?, (t.layers[0].gu.len + 2) * size);
+    t.note(t.layers[0], &.{7});
+    try testing.expectEqual((t.layers[0].gu.len + 2) * size, t.ahead.?.read.load(.monotonic));
+}
+
+test "paged tier: a prompt's experts are taken in memory first, and the result is the same" {
+    if (windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    const pool = try @import("pool.zig").Pool.create(testing.allocator, testing.io, 3);
+    defer pool.destroy();
+    const prompt = [_]u32{ 3, 9, 4, 1, 7, 2, 8, 5, 6, 11, 3, 12, 9, 4 };
+    var out: [2][]f32 = undefined;
+    for (&out) |*o| o.* = try testing.allocator.alloc(f32, prompt.len * f.model.cfg.vocab_size);
+    defer for (out) |o| testing.allocator.free(o);
+    for (&out, 0..) |o, round| {
+        xtier.current = if (round == 0) null else t;
+        defer xtier.current = null;
+        if (round == 1) {
+            t.ahead = @import("xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
+            _ = xpaged.apply(t, p, 5, true);
+            // as the layers' work lists: those with work, 5 first
+            const start = [_]u32{ 0, 0, 2, 2, 3, 3, 4 } ++ @as([58]u32, @splat(4));
+            var buf: [1024]u16 = undefined;
+            const got = xtier.inOrder(t.layers[0], start[0 .. t.layers[0].gu.len + 1], &buf).?;
+            try testing.expectEqualSlices(u16, &.{ 5, 1, 3 }, got);
+        }
+        var st = try mz.State.init(testing.allocator, &f.model);
+        defer st.deinit();
+        st.pool = pool;
+        try @import("prefill.zig").run(&f.model, &st, &prompt, 9, o, null, null);
+    }
+    try testing.expectEqualSlices(f32, out[0], out[1]);
+}
+
+test "paged tier: a window that is always over its size does not keep the tier from changing" {
+    if (windows) return error.SkipZigTest;
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    p.give = struct {
+        fn give(_: []const u8) void {}
+    }.give;
+    t.hyst = 0;
+    p.cap = 1;
+    const ne = t.layers[0].gu.len;
+    for (0..2) |i| _ = xpaged.apply(t, p, i, true); // full, with what nobody asks for
+    p.share.store(2 * t.expert_bytes[0], .release);
+    xtier.current = t;
+    defer xtier.current = null;
+    xtier.startDriver(100);
+    defer xtier.stopDriver();
+    var i: usize = 0;
+    while (i < 4000 and !(@atomicLoad(bool, &t.hot[ne - 1], .monotonic) and @atomicLoad(bool, &t.hot[ne - 2], .monotonic))) : (i += 1) {
+        t.note(t.layers[0], &.{ @intCast(ne - 1), @intCast(ne - 2), @intCast(2 + i % (ne - 4)) });
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try testing.expect(i < 4000);
 }
 
 test "paged tier: its budget follows what other programs leave, and idle stays idle" {
@@ -190,6 +254,7 @@ test "paged tier: tokens as without it, and what it gave back is out of memory" 
     try greedy(&f.model, &want, null);
     xtier.current = t;
     defer xtier.current = null;
+    t.ahead = @import("xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
     p.cap = 2 * t.expert_bytes[0];
     t.setBudget(t.total / 3);
     var got: [12]u32 = undefined;

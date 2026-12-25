@@ -6,6 +6,7 @@ const checkpoint = @import("checkpoint.zig");
 const hyper = @import("hyper.zig");
 const ple = @import("ple.zig");
 const gdn = @import("gdn.zig");
+const xown = @import("xown.zig");
 const attn = @import("attn.zig");
 
 const moe = @import("moe.zig");
@@ -424,6 +425,8 @@ pub const Model = struct {
         const H = c.hidden_size;
         if (st.decode_profile) |profile| profile.host_calls += 1;
         st.ropeAt(st.pos3(st.pos), st.cos, st.sin);
+        xown.passed();
+        defer xown.done();
 
         // the n-gram rows depend only on the tokens: start reading them before layer 0
         for (self.layers, st.layers) |*layer, *ls| {

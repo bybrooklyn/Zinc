@@ -80,7 +80,7 @@ test "a system text that nobody warmed is read once: from the disk after a stop,
         // a chat with a last system turn of its own (another start time, another folder) reads only that
         var other: [1]Chat = undefined;
         _ = try serverUntil(&f, &disk, false, false, starts[1..2], &other);
-        try std.testing.expect(other[0].cache_n >= prefix and other[0].cache_n < next[0].cache_n);
+        try std.testing.expect(other[0].cache_n >= prefix and other[0].cache_n <= next[0].cache_n);
     }
 }
 

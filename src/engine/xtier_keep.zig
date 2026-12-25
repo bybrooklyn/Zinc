@@ -5,12 +5,13 @@
 const std = @import("std");
 const xtier = @import("xtier.zig");
 const xfreq = @import("xfreq.zig");
+const xpaged = @import("xpaged.zig");
 const os = @import("../sys/os.zig");
 const Tiers = xtier.Tiers;
 
 const magic = "ZXT1";
 /// Uses over which these counts halve, in half-lives of the tier's own.
-pub const slow = 16;
+pub const slow = 32;
 /// Not worth a write before so many uses an expert, on average.
 const least = 1;
 const every_ns: u64 = 120 * std.time.ns_per_s;
@@ -33,10 +34,34 @@ pub fn start(t: *Tiers) void {
         } else |_| {}
     }
     adopt(t, long);
+    if (t.own != null) return; // (its slots are filled by now, or soon)
+    // in the tier at once, and in memory while the user is still typing
+    const p = t.paged.?;
+    xpaged.tick(t, p, true);
+    const a = t.ahead orelse return;
+    a.fillFrom(a.gpa.dupe(u32, hottest(t, long) orelse return) catch return);
 }
 
-/// t.long = long (t's from now on), and the tier's scores from it: as much as 64 tokens' uses, so
-/// that a chat of another kind soon has its own way.
+/// The tier's experts, the most used first (the caller frees nothing: valid until the next call).
+fn hottest(t: *const Tiers, long: []const f32) ?[]const u32 {
+    const S = struct {
+        var buf: [16384]u32 = undefined;
+        fn more(l: []const f32, x: u32, y: u32) bool {
+            return l[x] > l[y];
+        }
+    };
+    if (long.len > S.buf.len) return null;
+    var n: usize = 0;
+    for (t.hot, 0..) |*h, i| if (@atomicLoad(bool, h, .monotonic)) {
+        S.buf[n] = @intCast(i);
+        n += 1;
+    };
+    std.mem.sort(u32, S.buf[0..n], long, S.more);
+    return S.buf[0..n];
+}
+
+/// t.long = long (t's from now on), and the tier's scores from it: as much as 32 tokens' uses, so
+/// that a text of another kind, which has other experts, soon has its own way.
 fn adopt(t: *Tiers, long: []f32) void {
     var sum: f64 = 0;
     for (long) |v| sum += v;
@@ -47,9 +72,9 @@ fn adopt(t: *Tiers, long: []f32) void {
     const gpa = std.heap.page_allocator;
     const prior = gpa.alloc(f32, long.len) catch return;
     defer gpa.free(prior);
-    const f: f32 = @floatCast(2 * @as(f64, @floatFromInt(long.len)) / sum);
+    const f: f32 = @floatCast(@as(f64, @floatFromInt(long.len)) / sum);
     for (prior, long) |*p, v| p.* = v * f;
-    t.seed(prior);
+    if (t.own) |o| o.start(prior) else t.seed(prior);
 }
 
 /// The driver's, now and then: a server that is killed keeps most of it too.
@@ -67,7 +92,7 @@ pub fn save(t: *Tiers) void {
     const b = blk: {
         while (!t.mu.tryLock()) std.Thread.yield() catch {};
         defer t.mu.unlock();
-        t.fold();
+        if (t.own) |o| o.fadeLong(slow * t.half_uses) else t.fold();
         break :blk (encode(std.heap.page_allocator, t) catch return) orelse return;
     };
     defer std.heap.page_allocator.free(b);
@@ -103,7 +128,6 @@ test "kept counts: what written tokens used fills the tier of the next start, a 
     const testing = std.testing;
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const Fix = @import("xtier_round_test.zig").Fix;
-    const xpaged = @import("xpaged.zig");
     var saved: []u8 = undefined;
     defer testing.allocator.free(saved);
     for (0..2) |round| {
@@ -119,7 +143,7 @@ test "kept counts: what written tokens used fills the tier of the next start, a 
             adopt(t, long);
             try testing.expect(try encode(testing.allocator, t) == null); // nothing yet
             for (0..40) |_| t.note(t.layers[1], &.{ 2, 5 });
-            for (0..200) |_| t.notePrefill(t.layers[0], 1);
+            for (0..200) |_| t.notePrefill(t.layers[0], 1, 1);
             for (0..t.score.len) |i| t.note(t.layers[i / ne], &.{@intCast(i % ne)});
             t.fold();
             saved = (try encode(testing.allocator, t)).?;

@@ -22,6 +22,16 @@ pub fn count(hot: bool, first: bool) void {
     if (prof.on) _ = uses[if (first) 2 else if (hot) 0 else 1].fetchAdd(1, .monotonic);
 }
 
+var faults_before: u64 = 0;
+
+/// Page faults that had to wait for the drive: a helper came too late, or nobody asked (macOS counts
+/// the n-gram table's and all others of the process too).
+fn faults() u64 {
+    if (comptime @import("builtin").os.tag == .windows) return 0;
+    var ru: std.c.rusage = undefined;
+    return if (std.c.getrusage(0, &ru) == 0) @intCast(ru.majflt) else 0;
+}
+
 const Pages = struct {
     in: usize = 0,
     all: usize = 0,
@@ -90,6 +100,7 @@ pub fn report(t: *const Tiers) void {
     const ne = t.layers[0].gu.len;
     for (t.hot, 0..) |*h, i| {
         const in = @atomicLoad(bool, h, .monotonic);
+        if (in and t.own != null) continue; // (ours: all there)
         if (!in and paged.win[i].load(.monotonic) == 0) continue;
         var rs: [4][]const u8 = undefined;
         _ = prefetch.ranges(t.layers[i / ne], &.{@intCast(i % ne)}, &rs);
@@ -97,11 +108,14 @@ pub fn report(t: *const Tiers) void {
     }
     var tr: Pages = .{};
     if (trunk) |m| eachTrunk(m, &tr, Pages.add);
-    std.debug.print("experts of written tokens: {d} uses, {d:.0}% in the tier, {d:.0}% read just before, {d:.0}% from the file; {d} MB read ahead since the start\n" ++
+    const f = faults();
+    const new = f -| faults_before;
+    faults_before = f;
+    std.debug.print("experts of written tokens: {d} uses, {d:.0}% in the tier, {d:.0}% read just before, {d:.0}% from the file; {d} MB read ahead since the start; {d} page faults waited for the drive since the last line like this\n" ++
         "in memory: {d}% of the tier's {d} MB (it may hold {d} of the {d} asked; {d} in, {d} out so far), {d}% of the window's {d} MB, {d}% of the trunk's {d} MB\n", .{
-        u[0] + u[1] + u[2],                                    pc(u[0], all), pc(u[1], all), pc(u[2], all),
-        if (t.ahead) |a| a.read.load(.monotonic) >> 20 else 0, hot.pct(),     hot.mb(),      t.budget.load(.acquire) >> 20,
-        paged.share.load(.acquire) >> 20,                      t.moves,       t.drops,       win.pct(),
-        win.mb(),                                              tr.pct(),      tr.mb(),
+        u[0] + u[1] + u[2],                                    pc(u[0], all),                    pc(u[1], all), pc(u[2], all),
+        if (t.ahead) |a| a.read.load(.monotonic) >> 20 else 0, new,                              hot.pct(),     hot.mb(),
+        t.budget.load(.acquire) >> 20,                         paged.share.load(.acquire) >> 20, t.moves,       t.drops,
+        win.pct(),                                             win.mb(),                         tr.pct(),      tr.mb(),
     });
 }
