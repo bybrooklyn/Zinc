@@ -191,6 +191,8 @@ test "Dims.ok: each kernel shape limit rejects, the boundaries accept" {
     b.ih = 16;
     b.D = 32;
     b.rot = 32; // rot == D; scoreSmem 14592 fits
+    try std.testing.expectEqual(!hal.vulkan(), b.ok()); // (Vulkan's k_attn_score takes 8 index queries)
+    b.ih = 8;
     try std.testing.expect(b.ok());
     b = base;
     b.D = 160; // scoreSmem 44800, just under the limit
