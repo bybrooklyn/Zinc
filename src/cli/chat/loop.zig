@@ -708,11 +708,13 @@ const Composer = struct {
             },
         }
         const now = term.nowMs();
-        if (b.under.on != null and !b.asking() and try b.listKey(k)) {
-            b.last_key = now;
+        if (b.under.on != null and !b.asking()) {
             b.said_n = 0;
-            b.handed = true; // (nothing is being typed)
-            return;
+            if (try b.listKey(k)) {
+                b.last_key = now;
+                b.handed = true; // (nothing is being typed)
+                return;
+            }
         }
         // the server may have put its memory to other use meanwhile: it is back by the end of the line
         if (!b.busy and b.last_key != 0 and now - b.last_key > 60_000) try b.push(.wake);
@@ -854,7 +856,7 @@ const Composer = struct {
     }
 
     fn openView(b: *Composer, key_: under_zig.Key) !void {
-        if (b.dock.scr == null) return b.say("the terminal keeps this chat's text: only on a screen of its own (/config, Stays after leaving)");
+        if (b.dock.scr == null) return b.say("to look inside, set Stays after leaving to Nothing in /config");
         var l: Look = undefined;
         if (key_.job) {
             const j = (b.jobs() orelse return).get(key_.id) orelse return;
@@ -955,6 +957,10 @@ const Composer = struct {
             },
             .enter => {
                 try b.openView(b.under.on.?);
+                return true;
+            },
+            .clear_screen => {
+                b.dock.clear();
                 return true;
             },
             else => {
@@ -1570,7 +1576,7 @@ const Composer = struct {
         if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color) catch {};
         v.under = uw.written();
         v.listed = b.under.on != null;
-        if (v.listed and v.left.len == 0) v.left = "enter looks inside" ++ text.sep ++ "esc goes back";
+        if (v.listed and v.left.len == 0) v.left = if (b.dock.scr != null) "enter looks inside" ++ text.sep ++ "esc goes back" else "esc goes back"; // (the terminal's own history has no place for it)
         if (v.left.len == 0 and b.kept != null) v.left = "draft kept, ctrl+s";
         b.dock.show(v);
     }
@@ -2441,6 +2447,12 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     try eq("", try T.mark(&b, &.{}));
     try std.testing.expect(b.dock.hit.under_n == 0);
     try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site     done") != null and b.dock.hit.under_n == 2);
+    try std.testing.expect((try T.mark(&b, &.{.clear_screen})).len > 0); // the same picture anew, and still in the list
+    const own = b.dock.scr; // in the terminal's own history there is no place to look inside: that is said
+    b.dock.scr = null;
+    try b.key(.enter);
+    b.dock.scr = own;
+    try std.testing.expect(b.view == null and std.mem.startsWith(u8, b.said[0..b.said_n], "to look inside, set Stays after leaving"));
     // Enter: that one in the chat's place, with nothing to type in; Esc goes back to its row
     try b.dock.scr.?.add("the chat", &b.dock.past);
     c.disp.crew.dock = &b.dock;
