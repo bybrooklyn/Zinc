@@ -345,12 +345,12 @@ test "install.sh helpers: zig_new_enough refuses pre-releases and too-old zigs" 
     }
 }
 
-test "install.sh: the whole of it against a made-up release (tools/install_test.sh)" {
+test "install.sh against a made-up release, and signing one (tools/install_test.sh, sign_release_test.sh)" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = t.io;
     var ar = arena();
     defer ar.deinit();
-    const r = try runv(io, ar.allocator(), "bash tools/install_test.sh 2>&1", null);
+    const r = try runv(io, ar.allocator(), "{ bash tools/install_test.sh && bash tools/sign_release_test.sh; } 2>&1", null);
     if (r.code != 0) std.debug.print("{s}\n", .{r.out});
     try t.expectEqual(@as(u8, 0), r.code);
 }

@@ -22,6 +22,9 @@ $ZigVer = "0.17.1"
 # what ziglang.org/download/index.json says for the x86_64-windows zip of $ZigVer (not read at install time)
 $ZigSha = "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
 $Zn = Join-Path $BinDir "zn.exe"
+# Who signs a release: SSH public keys, one a line (two while a key is being replaced), the
+# same as in install.sh. Empty: releases are not signed yet and only checked against SHA256SUMS.
+$ReleaseKeys = ""
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 
@@ -99,8 +102,34 @@ function Get-Asset($name, $dir) {
     }
 }
 
-# Download zn-x86_64-windows-$variant.exe, check it against SHA256SUMS, install it as zn.exe.
-# $false: no release to use (fall back to source); a wrong or missing checksum stops the install.
+# Whether $file.sig is a signature of $file by one of $ReleaseKeys; $null: this computer cannot tell.
+function Test-Signature($file) {
+    $ErrorActionPreference = "Continue" # PowerShell 5.1 turns redirected stderr into errors
+    $ssh = Get-Command ssh-keygen -ErrorAction SilentlyContinue
+    if (-not $ssh) { return $null }
+    # OpenSSH before 8.1 has no -Y and complains about the option
+    if ((& $ssh.Source -Y verify 2>&1 | Out-String) -match "option") { return $null }
+    $lines = $ReleaseKeys -split "`r?`n" | Where-Object { $_ -match "^ssh-" } | ForEach-Object { 'zinc namespaces="zinc-release" ' + $_ + "`n" }
+    [IO.File]::WriteAllText("$file.keys", (-join $lines))
+    # as a file, not through a pipe: a PowerShell pipe changes line ends
+    $p = Start-Process -FilePath $ssh.Source -NoNewWindow -Wait -PassThru -RedirectStandardInput $file -RedirectStandardOutput "$file.out" -RedirectStandardError "$file.err" -ArgumentList "-Y verify -f `"$file.keys`" -I zinc -n zinc-release -s `"$file.sig`""
+    return ($p.ExitCode -eq 0)
+}
+
+function Confirm-Signature($dir) {
+    if (-not $ReleaseKeys) { return }
+    if (-not (Get-Asset "SHA256SUMS.sig" $dir)) {
+        throw "zn: this release has no signature: not installing it. Releases from before Zinc signed them can be built from source: `$env:ZINC_FROM_SOURCE=1 and `$env:ZINC_RELEASE_TAG=`"v...`""
+    }
+    $good = Test-Signature (Join-Path $dir "SHA256SUMS")
+    if ($null -eq $good) { Write-Host "Signature: not checked (that needs ssh-keygen from OpenSSH 8.1 or newer); the checksums fit" }
+    elseif ($good) { Write-Host "Signature: made with Zinc's release key" }
+    else { throw "zn: the signature of this release is wrong: somebody may have changed the files. Nothing was installed. Please report it: https://github.com/bybrooklyn/Zinc/security" }
+}
+
+# Download zn-x86_64-windows-$variant.exe, check it against SHA256SUMS and that file against its
+# signature, install it as zn.exe. $false: no release to use (fall back to source); a wrong or
+# missing checksum or signature stops the install.
 function Install-Release($variant) {
     $name = "zn-x86_64-windows-$variant.exe"
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("zinc-" + [Guid]::NewGuid())
@@ -110,6 +139,7 @@ function Install-Release($variant) {
             Write-Host "no release binary at ${ReleaseUrl}: building from source"
             return $false
         }
+        Confirm-Signature $tmp
         $line = Get-Content (Join-Path $tmp "SHA256SUMS") | Where-Object { $_ -match "^([0-9a-f]{64})  $([regex]::Escape($name))$" } | Select-Object -First 1
         if (-not $line) { throw "zn: no checksum for $name in SHA256SUMS: not installing it" }
         $want = $line.Substring(0, 64)

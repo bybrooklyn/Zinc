@@ -3,11 +3,12 @@
 #   release-verify.sh check-tag <tag> <build.zig.zon>   tag must be v<zon version>
 #   release-verify.sh check-assets <dist-dir>           every expected asset present
 #   release-verify.sh check-version <tag> <binary>      <binary> --version must report <tag>
+#   release-verify.sh wants-signature <install.sh>      prints yes when it names a release key, else no
 # Exits non-zero (fails the step) on the first problem; 2 on usage errors.
 set -euo pipefail
 
 fail() { echo "release-verify: $*" >&2; exit 1; }
-usage() { echo "usage: $0 check-tag <tag> <zon> | check-assets <dir> | check-version <tag> <binary>" >&2; exit 2; }
+usage() { echo "usage: $0 check-tag <tag> <zon> | check-assets <dir> | check-version <tag> <binary> | wants-signature <install.sh>" >&2; exit 2; }
 
 zon_version() {
   # first .version wins (a dependency could carry its own, later on the same line)
@@ -40,5 +41,9 @@ case "${1:-}" in
     [ -n "$got" ] || fail "cannot parse version from '$out'"
     [ "v$got" = "$2" ] || fail "'$3 --version' reports v$got, tag is $2"
     echo "ok: $3 --version reports $2" ;;
+  wants-signature)
+    [ $# -eq 2 ] || usage
+    grep -q '^RELEASE_KEYS="' "$2" || fail "no RELEASE_KEYS in $2"
+    if grep -q '^RELEASE_KEYS="ssh-' "$2"; then echo yes; else echo no; fi ;;
   *) usage ;;
 esac

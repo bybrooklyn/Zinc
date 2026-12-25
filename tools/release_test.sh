@@ -143,6 +143,8 @@ grep -A1 '^permissions:' .github/workflows/ci.yml | grep -q 'contents: read' && 
 
 # --- the whole installer against a made-up release
 bash tools/install_test.sh || failures=$((failures + 1))
+bash tools/sign_release_test.sh || failures=$((failures + 1))
+grep -q 'wants-signature install.sh' .github/workflows/release.yml && ok "release.yml leaves a signed release as a draft" || bad "release.yml publishes without asking for a signature"
 
 echo
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)" >&2; exit 1; fi

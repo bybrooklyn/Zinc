@@ -10,6 +10,13 @@ ok() { echo "ok: $1"; }
 bad() { echo "FAIL: $1" >&2; sed 's/^/    /' "$tmp/out" >&2; failures=$((failures + 1)); }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
+# The installer with these keys ("" or lines joined by \n) instead of its own.
+with_keys() {
+  awk -v k="$1" '/^RELEASE_KEYS="/ { print "RELEASE_KEYS=\"" k "\""; skip = !/".*"$/; next }
+    skip { if (/"$/) skip = 0; next } { print }' "$script"
+}
+with_keys "" > "$tmp/install.sh"
+
 # --- a release: one program under every Linux and macOS name, its sums; and the stubs
 mkdir -p "$tmp/rel" "$tmp/stub"
 printf '#!/bin/sh\n[ "$1" = setup ] && exit "${SETUP_RC:-0}"\necho "zn 1.0.0 ($1)"\n' > "$tmp/prog"
@@ -29,7 +36,7 @@ chmod +x "$tmp"/stub/*
 run() { # <home> [VAR=value...]: the installer without a terminal; its text in $tmp/out
   local h="$tmp/$1"; shift; mkdir -p "$h"
   env -i HOME="$h" REL="$tmp/rel" PATH="$tmp/stub:/usr/bin:/bin" SHELL=/bin/zsh \
-    ZINC_RELEASE_URL=http://release.test/v1.0.0 "$@" "$(command -v setsid || echo env)" bash "$script" > "$tmp/out" 2>&1 < /dev/null
+    ZINC_RELEASE_URL=http://release.test/v1.0.0 "$@" "$(command -v setsid || echo env)" bash "$tmp/${installer:-install.sh}" > "$tmp/out" 2>&1 < /dev/null
 }
 says() { grep -Fq -- "$1" "$tmp/out"; }
 
@@ -65,6 +72,27 @@ rm "$tmp/stub/zig"; ln -sf git "$tmp/stub/xz" # there, and never reached
 for a in x86_64-linux aarch64-linux aarch64-macos; do echo "not zig" > "$tmp/rel/zig-$a-0.17.1.tar.xz"; done
 run zig PATH="$tmp/stub:$tmp/tools"; refused zig "a Zig other than the one named in the installer is refused" "the Zig download's checksum is wrong"
 rm -r "$tmp/rel"; mv "$tmp/away" "$tmp/rel"
+
+# --- signatures, with a key made for this run
+if ssh-keygen -Y verify 2>&1 </dev/null | grep -q option || ! command -v ssh-keygen >/dev/null; then echo "skipped: signatures (no ssh-keygen with -Y)"; else
+  for k in ours new other; do ssh-keygen -q -t ed25519 -N '' -C test -f "$tmp/$k"; done
+  with_keys "$(cat "$tmp/ours.pub")" > "$tmp/install-one.sh"
+  with_keys "$(cat "$tmp/ours.pub")\n$(cat "$tmp/new.pub")" > "$tmp/install-two.sh"
+  sign() { rm -f "$tmp/rel/SHA256SUMS.sig"; ssh-keygen -q -Y sign -f "$tmp/$1" -n "${2:-zinc-release}" "$tmp/rel/SHA256SUMS" 2>/dev/null; }
+  installer=install-one.sh
+  sign ours; run signed; [ -x "$tmp/signed/.local/bin/zn" ] && says "Signature: made with" && ok "a signed release installs" || bad "a signed release does not install"
+  rm "$tmp/rel/SHA256SUMS.sig"; run unsigned; refused unsigned "an unsigned release is refused once there is a key" "has no signature"
+  sign other; run other-key; refused other-key "another key is refused" "signature of this release is wrong"
+  sign ours git; run namespace; refused namespace "a signature made for something else is refused" "signature of this release is wrong"
+  sign ours; echo >> "$tmp/rel/SHA256SUMS"; run changed; refused changed "sums changed after signing are refused" "signature of this release is wrong"
+  sums; sign new; run early; refused early "the next key is refused before it is in the installer" "signature of this release is wrong"
+  installer=install-two.sh
+  run both-new; [ -x "$tmp/both-new/.local/bin/zn" ] && ok "with two keys in it, the new one is good" || bad "the second key is refused"
+  sign ours; run both-old; [ -x "$tmp/both-old/.local/bin/zn" ] && ok "and the old one still is" || bad "the first of two keys is refused"
+  installer=install-one.sh
+  printf '#!/bin/sh\necho "unknown option -- Y" >&2; exit 1\n' > "$tmp/stub/ssh-keygen"; chmod +x "$tmp/stub/ssh-keygen"
+  run old-ssh; [ -x "$tmp/old-ssh/.local/bin/zn" ] && says "Signature: not checked" && ok "an old ssh-keygen: installed by its checksum, and said" || bad "an old ssh-keygen"
+fi
 
 [ "$failures" -eq 0 ] || { echo "$failures failure(s)" >&2; exit 1; }
 echo "all install_test checks passed"
