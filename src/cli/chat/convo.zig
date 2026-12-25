@@ -830,14 +830,37 @@ test "a message whole, and as it is sent once its old parts are out" {
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"long\",\"reasoning_content\":\"why\",\"aside\":true,\"zinc_brief\":\"short\",\"zinc_mute\":true}", aw.written());
 }
 
-/// For a reply that ended with nothing but thinking (its limit came, and the model stopped):
-/// its own notes back, and the wish for an answer.
-pub fn answerNow(a: std.mem.Allocator, notes: []const u8) ![]const u8 {
+/// For a reply that ended with nothing but thinking (its limit came, and the model stopped): its
+/// own notes back, and to go on. `last`: no call can follow, only the answer. Asked for the answer
+/// where work was left, Qwen4 said that all it had planned was done (2026-12-25).
+pub fn answerNow(a: std.mem.Allocator, notes: []const u8, last: bool) ![]const u8 {
     const most = 32 << 10; // the end holds what it came to
-    var from = notes.len -| most;
-    while (from < notes.len and notes[from] & 0xC0 == 0x80) from += 1;
-    if (std.mem.trim(u8, notes, " \n").len == 0) return a.dupe(u8, notes_mark ++ "None. Write your answer now.");
-    return std.mem.concat(a, u8, &.{ notes_mark, std.mem.trim(u8, notes[from..], " \n"), "\n\nWrite the answer now, from these notes. Do not repeat the notes." });
+    const own = try once(a, notes);
+    defer a.free(own);
+    var from = own.len -| most;
+    while (from < own.len and own[from] & 0xC0 == 0x80) from += 1;
+    const s = std.mem.trim(u8, own[from..], " \n");
+    return std.mem.concat(a, u8, &.{ notes_mark, if (s.len == 0) "None." else s, "\n\n", if (last)
+        "Write the answer now, from these notes. What they only plan has not been done: say so. Do not repeat the notes."
+    else
+        "Your thinking ended here. What these notes only plan has not been done. Go on: make the next call, or write the answer when nothing is left to do. Do not repeat the notes." });
+}
+
+/// The paragraphs of `notes`, each only the first time: a thought that went in circles is not
+/// handed back as one.
+fn once(a: std.mem.Allocator, notes: []const u8) ![]u8 {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(a);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var it = std.mem.splitSequence(u8, notes, "\n\n");
+    while (it.next()) |p| {
+        const t = std.mem.trim(u8, p, " \t\n");
+        if (t.len == 0 or (try seen.getOrPut(a, t)).found_existing) continue;
+        if (out.items.len > 0) try out.appendSlice(a, "\n\n");
+        try out.appendSlice(a, std.mem.trim(u8, p, "\n"));
+    }
+    return out.toOwnedSlice(a);
 }
 
 test "an answer asked for again has the end of the notes, whole characters only" {
@@ -845,12 +868,15 @@ test "an answer asked for again has the end of the notes, whole characters only"
     const many: [20000][2]u8 = @splat("\u{e9}".*);
     const long = try std.mem.concat(a, u8, &.{ @ptrCast(&many), "the end" });
     defer a.free(long);
-    const s = try answerNow(a, long);
+    const s = try answerNow(a, long, true);
     defer a.free(s);
     try std.testing.expect(std.unicode.utf8ValidateSlice(s) and s.len < 33 << 10 and std.mem.indexOf(u8, s, "the end\n\nWrite the answer now") != null);
-    const none = try answerNow(a, " ");
+    const none = try answerNow(a, " ", false);
     defer a.free(none);
-    try std.testing.expect(std.mem.endsWith(u8, none, "Write your answer now."));
+    try std.testing.expect(std.mem.startsWith(u8, none, notes_mark ++ "None.\n\nYour thinking ended here. What these notes only plan has not been done."));
+    const round = try answerNow(a, "Copy the files.\n\nOK, writing now.\n\n  Copy the files.\n\n1. cp a b\n2. cp c d\n\nOK, writing now.\n\nFor real.", false);
+    defer a.free(round);
+    try std.testing.expect(std.mem.startsWith(u8, round, notes_mark ++ "Copy the files.\n\nOK, writing now.\n\n1. cp a b\n2. cp c d\n\nFor real.\n\nYour thinking"));
     try std.testing.expectEqualStrings("", (Msg{ .role = .user, .content = s }).said()); // never shown as the user's words
 }
 

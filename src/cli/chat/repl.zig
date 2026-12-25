@@ -785,7 +785,7 @@ pub const Chat = struct {
             if (c.coder != null) journal.step(c, from);
             if (c.leave.now()) return c.leaves();
             if (c.owed) {
-                c.step_level = .off; // the thinking is done; only the answer is missing
+                c.step_level = .off; // the thinking is done: a call now, or the answer
                 continue;
             }
             if (c.convo.think == .auto) c.step_level = .{ .tokens = stepThink(c.convo.changedSince(from), c.troubled()) };
@@ -1039,7 +1039,7 @@ pub const Chat = struct {
         const cut_off = if (c.coder) |k| r.stats.interrupted and !k.time.last and k.time.closing(c.io) else false; // it still thought when the time for its answer came
         if (cut_off or (c.coder != null and !asked and !r.stats.interrupted and !r.stats.context_full and r.reasoning.len > 0 and std.mem.trim(u8, r.text, " \n").len == 0)) {
             _ = c.convo.pop();
-            const ask = try convo_zig.answerNow(c.gpa, r.reasoning);
+            const ask = try convo_zig.answerNow(c.gpa, r.reasoning, cut_off);
             defer c.gpa.free(ask);
             try c.convo.add(.{ .role = .user, .aside = true, .content = ask });
             c.owed = true;

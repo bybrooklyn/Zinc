@@ -228,7 +228,7 @@ fn one(t: *Team, j: *Job, prompt: []const u8) !Got {
             if (asked) return .{ .ok = false, .text = "The subagent ended without an answer." };
             asked = true; // it is all in its thinking, which ran to its limit
             if (r.far() == null) cv.think = .off; // (at a provider another level would cost its cache)
-            try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning) });
+            try cv.add(.{ .role = .user, .content = try convo.answerNow(a, rep.reasoning, false) });
             continue;
         }
         const counted = cv.msgs.items.len + 1;
