@@ -67,6 +67,10 @@ pub var bf_tc_off = false;
 /// Off by default: each operand rounds once to f16, so they are not mm_q8q8's floats.
 pub var tcf_off = true;
 pub var tcf_calls: usize = 0;
+/// A Mac's int8 multiplies of 32 tokens or more on simdgroup matrices (gemm.metal): ZINC_METAL_GEMM=1. Off by
+/// default: both sides round to half, so they are not mm_q8's floats, and what that costs is not measured.
+pub var mtl_gemm = false;
+pub var mtl_gemm_calls: usize = 0;
 /// ZINC_MM_Q6TC=0: disable direct q6g x q8 TC GEMM (A/B).
 pub var q6tc_off = false;
 /// ZINC_MM_Q6TC=1: the direct q6 GEMM of sm_80..sm_90 too. Off there: 2.4x the time of k_q6_unpack
@@ -345,6 +349,7 @@ pub const Gpu = struct {
         tc_off = debug_env.noTc();
         bf_tc_off = !debug_env.bf16Tc();
         tcf_off = !debug_env.vkF16Gemm();
+        mtl_gemm = hal.metal and debug_env.metalGemm();
         q6tc_off = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
         q6tc_80 = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         hcpf_off = if (libc.getenv("ZINC_HC_PF")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
@@ -2456,6 +2461,10 @@ pub const Gpu = struct {
             }
             if (self.k_gemm == null) self.k_gemm = try self.func("mm_q8q8");
             return self.launch(self.k_gemm.?, .{ (rows + 63) / 64, (nn + 31) / 32, 1 }, .{ 256, 1, 1 }, 0, &pg);
+        }
+        if (hal.metal and mtl_gemm and w.q8 and !w.fact and w.gl == 6 and n >= 32 and m.rows >= 64 and m.cols % 64 == 0) {
+            mtl_gemm_calls += 1;
+            return self.launch(try self.func("mm_q8h"), .{ (nn + 63) / 64, (rows + 63) / 64, 1 }, .{ 128, 1, 1 }, 0, params[0..6]);
         }
         const np: usize = if (w.q8 and w.gl != 6) 7 else 6;
         try self.launch(self.funcs(w, enc)[2], .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, params[0..np]);
