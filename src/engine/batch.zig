@@ -57,6 +57,8 @@ pub fn round(m: *const Model, sc: *Scratch, items: []const Item, logits: []f32, 
         n += it.tokens.len;
     }
     std.debug.assert(n <= sc.cap);
+    @import("xown.zig").passed();
+    defer @import("xown.zig").done();
     const ch = &sc.ch;
     const st0 = items[0].st;
     for (items, 0..) |it, i| for (it.tokens, 0..) |tok, j| {

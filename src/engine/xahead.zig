@@ -10,7 +10,7 @@ const std = @import("std");
 const prefetch = @import("prefetch.zig");
 const filemap = @import("filemap.zig");
 const xtier = @import("xtier.zig");
-const bpx = @import("bpx.zig");
+const Own = @import("xown.zig").Own;
 const os = @import("../sys/os.zig");
 
 pub const n_threads = 4;
@@ -21,7 +21,10 @@ pub const Ahead = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     ring: []u32, // experts to read (layer * experts + e), one place more than there are experts
-    mu: std.atomic.Mutex = .unlocked, // head and tail
+    /// Slots to fill (xown.zig), after what a use waits for.
+    slots: []u32 = &.{},
+    n_slots: usize = 0,
+    mu: std.atomic.Mutex = .unlocked, // head and tail, the slots
     head: usize = 0,
     tail: usize = 0,
     seq: std.atomic.Value(u32) = .init(0),
@@ -46,6 +49,7 @@ pub const Ahead = struct {
             return null;
         };
         a.* = .{ .t = t, .io = io, .gpa = gpa, .ring = ring };
+        a.slots = gpa.alloc(u32, t.hot.len) catch &.{};
         for (&a.threads) |*th| {
             th.* = std.Thread.spawn(.{}, worker, .{a}) catch break;
             a.n += 1;
@@ -60,6 +64,7 @@ pub const Ahead = struct {
         a.wake();
         for (a.threads[0..a.n]) |th| th.join();
         a.gpa.free(a.ring);
+        a.gpa.free(a.slots);
         a.gpa.free(a.fill);
         a.gpa.destroy(a);
     }
@@ -104,6 +109,37 @@ pub const Ahead = struct {
         a.tail = next;
     }
 
+    /// Slot s of the tier is to be filled (its owner says with what).
+    pub fn askSlot(a: *Ahead, s: usize) void {
+        while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+        defer a.mu.unlock();
+        std.debug.assert(a.n_slots < a.slots.len); // (a slot is sent for once)
+        a.slots[a.n_slots] = @intCast(s);
+        a.n_slots += 1;
+    }
+
+    /// The slots from `lo` on that no thread has begun are off.
+    pub fn cancelSlots(a: *Ahead, o: *Own, lo: usize) void {
+        while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+        defer a.mu.unlock();
+        var k: usize = 0;
+        for (a.slots[0..a.n_slots]) |s| if (s >= lo) o.cancelled(s) else {
+            a.slots[k] = s;
+            k += 1;
+        };
+        a.n_slots = k;
+    }
+
+    fn takeSlot(a: *Ahead) ?usize {
+        while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+        defer a.mu.unlock();
+        if (a.n_slots == 0) return null;
+        a.n_slots -= 1;
+        const s = a.slots[0]; // (the most wanted was sent for first)
+        std.mem.copyForwards(u32, a.slots[0..a.n_slots], a.slots[1..][0..a.n_slots]);
+        return s;
+    }
+
     pub fn wake(a: *Ahead) void {
         _ = a.seq.fetchAdd(1, .seq_cst);
         if (a.asleep.load(.seq_cst) > 0) a.io.futexWake(u32, &a.seq.raw, std.math.maxInt(u32));
@@ -136,6 +172,10 @@ pub const Ahead = struct {
             const s = a.seq.load(.seq_cst);
             if (a.take()) |i| {
                 a.expert(i, buf);
+                continue;
+            }
+            if (a.takeSlot()) |x| {
+                a.t.own.?.fill(x, readFile);
                 continue;
             }
             _ = a.asleep.fetchAdd(1, .seq_cst);
@@ -175,6 +215,20 @@ pub const Ahead = struct {
         }
     }
 };
+
+/// `from`, bytes of a mapped file, read into `to`; false: not all of it.
+fn readFile(from: []const u8, to: []u8) bool {
+    var p = @intFromPtr(from.ptr);
+    var at: usize = 0;
+    while (at < to.len) {
+        const f = filemap.piece(p) orelse return false;
+        const got = std.c.pread(f.fd, to.ptr + at, @min(to.len - at, f.hi - p), @intCast(f.off));
+        if (got <= 0) return false;
+        p += @intCast(got);
+        at += @intCast(got);
+    }
+    return true;
+}
 
 /// macOS: read what of r is not in the file cache; returns once that is under way.
 pub fn advise(r: []const u8) void {
