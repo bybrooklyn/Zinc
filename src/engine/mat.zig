@@ -105,18 +105,23 @@ pub fn decode(enc: Mat.Enc, raw: []const u8, out: []f32) void {
 const VL = 16;
 const VF = @Vector(VL, f32);
 
+/// VL values at p, whatever its alignment. (A @bitCast of the bytes compiled to loads of one byte
+/// at a time: 7 GB/s on four threads where memory gave 35.)
+inline fn load(comptime T: type, p: [*]const u8) @Vector(VL, T) {
+    return @as(*align(1) const [VL]T, @ptrCast(p)).*;
+}
+
 inline fn loadVec(comptime enc: Mat.Enc, p: [*]const u8) VF {
     switch (enc) {
         .bf16 => {
-            const v: @Vector(VL, u16) = @bitCast(p[0 .. VL * 2].*);
+            const v = load(u16, p);
             const w: @Vector(VL, u32) = v;
             return @bitCast(w << @as(@Vector(VL, u5), @splat(16)));
         },
         .f16 => {
-            const v: @Vector(VL, f16) = @bitCast(p[0 .. VL * 2].*);
-            return @floatCast(v);
+            return @floatCast(load(f16, p));
         },
-        .f32 => return @bitCast(p[0 .. VL * 4].*),
+        .f32 => return load(f32, p),
         .q8r64 => unreachable,
     }
 }
@@ -162,13 +167,13 @@ fn dotRow(comptime enc: Mat.Enc, w: [*]const u8, x: []const f32) f32 {
     var acc3: VF = @splat(0.0);
     var i: usize = 0;
     while (i + 4 * VL <= n) : (i += 4 * VL) {
-        acc0 += loadVec(enc, w + i * es) * @as(VF, x[i..][0..VL].*);
-        acc1 += loadVec(enc, w + (i + VL) * es) * @as(VF, x[i + VL ..][0..VL].*);
-        acc2 += loadVec(enc, w + (i + 2 * VL) * es) * @as(VF, x[i + 2 * VL ..][0..VL].*);
-        acc3 += loadVec(enc, w + (i + 3 * VL) * es) * @as(VF, x[i + 3 * VL ..][0..VL].*);
+        acc0 = addMul(VF, acc0, loadVec(enc, w + i * es), x[i..][0..VL].*);
+        acc1 = addMul(VF, acc1, loadVec(enc, w + (i + VL) * es), x[i + VL ..][0..VL].*);
+        acc2 = addMul(VF, acc2, loadVec(enc, w + (i + 2 * VL) * es), x[i + 2 * VL ..][0..VL].*);
+        acc3 = addMul(VF, acc3, loadVec(enc, w + (i + 3 * VL) * es), x[i + 3 * VL ..][0..VL].*);
     }
     while (i + VL <= n) : (i += VL) {
-        acc0 += loadVec(enc, w + i * es) * @as(VF, x[i..][0..VL].*);
+        acc0 = addMul(VF, acc0, loadVec(enc, w + i * es), x[i..][0..VL].*);
     }
     var sum: f32 = @reduce(.Add, (acc0 + acc1) + (acc2 + acc3));
     while (i < n) : (i += 1) sum += loadScalar(enc, w + i * es) * x[i];
