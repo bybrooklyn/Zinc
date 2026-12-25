@@ -70,6 +70,7 @@ pub const Screen = struct {
     style: std.ArrayList(u8) = .empty, // the colours that are on at the end of `b`
     owed: bool = false, // ... which the new line has not got yet
     top: ?usize = null, // the first row shown; null: the newest rows
+    low: bool = false, // few rows stand right above the box, not at the top of the window
     mark: ?[2]Spot = null, // from where the button went down to where it is
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
@@ -539,7 +540,8 @@ pub const Screen = struct {
         if (s.top) |t| if (t >= end) {
             s.top = null; // (the box took fewer rows: the newest shows, and what comes is followed)
         };
-        const at: isize = @intCast(@min(s.top orelse end, end)); // (few rows stand at the top of the window)
+        // (few rows stand at the top of the window, or, `low`, right above the box)
+        const at = @as(isize, @intCast(@min(s.top orelse end, end))) - @as(isize, @intCast(if (s.low) h -| n else 0));
         const all = @max(s.high, h);
         while (s.drawn.items.len < all) try s.drawn.append(s.gpa, .{});
         const d = s.drawn.items;

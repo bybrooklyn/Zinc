@@ -7,6 +7,7 @@ const crew_zig = @import("crew.zig");
 const tasks = @import("tasks.zig");
 const Pane = @import("pane.zig").Pane;
 const under_zig = @import("under.zig");
+const start_zig = @import("start.zig");
 const title_zig = @import("title.zig");
 const opens = @import("opens.zig");
 const btw_zig = @import("btw.zig");
@@ -83,6 +84,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         b.menu.uses = &b.uses;
     } else |_| {};
     if (c.store) |s| b.menu.chats = .{ .from = .of(c), .dir = s.dir };
+    b.start.on = c.convo.msgs.items.len == 0 and c.returns.len == 0 and c.first.len == 0;
+    if (b.start.on) if (c.store) |s| if (c.coder) |k| b.start.ask(c.io, c.gpa, .of(c), s.dir, if (k.ground) |g| &g.stand else null); // (while the terminal answers)
     b.theme = theme.ask(c.gpa, out, &b.early);
     // NO_COLOR: the same chat, with bold and dim and without the colours
     const mono = !c.disp.color;
@@ -249,6 +252,7 @@ const Composer = struct {
     quit_by: i64 = 0, // a second Ctrl+C until then quits
     menu: Menu,
     under: under_zig.List = .{}, // the subagents and jobs under the line
+    start: start_zig.Start = .{}, // a chat that has not begun: what is over the line
     view: ?Look = null, // the one that shows in the chat's place
     kept: ?ed_zig.Line = null, // a draft that is put away (stash)
     uses: @import("uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
@@ -303,6 +307,7 @@ const Composer = struct {
 
     fn deinit(b: *Composer) void {
         if (b.view) |l| if (l.one == null) l.pane.destroy();
+        b.start.deinit(b.c.io);
         b.waiting.deinit();
         if (b.btw) |*x| x.deinit();
         b.menu.deinit();
@@ -564,7 +569,7 @@ const Composer = struct {
                 return;
             }
             const resized = b.dock.resize();
-            const filled = b.menu.fill();
+            const filled = b.menu.fill() or b.start.take(b.c.io);
             if (b.panel) |p| if (p.gone) |g| if (g.load(.acquire) and p.state == .open) {
                 p.state = .closed;
                 b.cond.signal(b.c.io);
@@ -716,6 +721,18 @@ const Composer = struct {
                 b.handed = true; // (nothing is being typed)
                 return;
             }
+        }
+        if (b.start.at != null and !b.asking()) {
+            b.said_n = 0;
+            if (try b.startKey(k)) {
+                b.last_key = now;
+                b.handed = true;
+                return;
+            }
+        } else if (k == .tab and b.ed.line().len == 0 and !b.ed.pasting and !b.ed.searching and !b.asking() and !b.menu.open() and b.start.enter()) {
+            b.last_key = now;
+            b.handed = true;
+            return;
         }
         // the server may have put its memory to other use meanwhile: it is back by the end of the line
         if (!b.busy and b.last_key != 0 and now - b.last_key > 60_000) try b.push(.wake);
@@ -969,6 +986,35 @@ const Composer = struct {
                 return false;
             },
         }
+    }
+
+    /// A key while the user is in the start's list. False: it is for the line.
+    fn startKey(b: *Composer, k: keys.Key) !bool {
+        switch (k) {
+            .up, .down => b.start.move(k == .up),
+            .tab, .escape => b.start.at = null,
+            .enter => try b.goOn(b.start.at.?),
+            .mouse, .clear_screen => return false,
+            else => {
+                b.start.at = null;
+                return false;
+            },
+        }
+        return true;
+    }
+
+    /// The chat in that row goes on: here, or where it is from.
+    fn goOn(b: *Composer, i: usize) !void {
+        const r = &b.start.rows[i];
+        const gpa = b.c.gpa;
+        if (r.folder.len > 0 and b.c.eng == .remote) if (start_zig.Then.of(r)) |t| {
+            if (b.ed.line().len > 0) return b.say("first send or empty the line");
+            start_zig.then = t;
+            b.eof = true;
+            return b.cond.signal(b.c.io);
+        };
+        if (r.id.len == 0) return b.say("start zinc in that folder");
+        try b.push(.{ .line = .{ .shown = try std.mem.concat(gpa, u8, &.{ "/resume ", if (r.folder.len > 0) r.id else r.put }) } });
     }
 
     /// Enter: the line goes to the chat. False: it held nothing, or was a message that waits already.
@@ -1259,6 +1305,13 @@ const Composer = struct {
             return;
         }
         if (b.ed.pasting or b.ed.searching) return;
+        if (b.dock.inRecent(y)) |row| {
+            const i = b.start.first + row;
+            if (i >= b.start.rows.len) return;
+            // (not with the click that only brought the window here)
+            if (term.nowMs() - b.came < 400 and b.start.at != i) b.start.at = i else try b.goOn(i);
+            return;
+        }
         if (b.dock.inUnder(y)) |row| {
             var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
             defer ar.deinit();
@@ -1271,6 +1324,7 @@ const Composer = struct {
         }
         if (b.dock.inLine(b.ed.line(), y, x)) |i| {
             b.under.on = null;
+            b.start.at = null;
             b.ed.place(i);
         } else if (b.dock.inMenu(y)) |row| {
             if (!b.menu.choose(row)) return;
@@ -1411,6 +1465,7 @@ const Composer = struct {
     }
 
     fn push(b: *Composer, x: Waiting.What) !void {
+        if (x == .line) b.start.over();
         try b.waiting.push(x);
         b.cond.signal(b.c.io);
     }
@@ -1585,6 +1640,17 @@ const Composer = struct {
         v.listed = b.under.on != null;
         if (v.listed and v.left.len == 0) v.left = if (b.dock.scr != null) "enter looks inside" ++ text.sep ++ "esc goes back" else "esc goes back"; // (the terminal's own history has no place for it)
         if (v.left.len == 0 and b.kept != null) v.left = "draft kept, ctrl+s";
+        var tw: std.Io.Writer.Allocating = .init(ar.allocator());
+        if (b.start.on) {
+            v.start = true;
+            const used = 8 + @min(b.dock.starts.items.len, 10) + v.menu.len + b.dock.scrTotal();
+            b.start.draw(&tw.writer, b.dock.rows -| used, b.dock.wide() - 2, b.dock.color) catch {};
+            v.recent = tw.written();
+            if (b.start.at != null) {
+                v.listed = true;
+                v.left = "enter opens it" ++ text.sep ++ "esc goes back";
+            }
+        }
         b.dock.show(v);
     }
 };
@@ -2582,6 +2648,68 @@ const Typed = struct {
         return x.b.ed.line();
     }
 };
+
+test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const b = &x.b;
+    const all = [_]start_zig.Row{ .{ .title = "an old one", .put = "an old one", .id = "c1" }, .{ .title = "make it dark", .put = "c2", .id = "c2" } };
+    try x.keys_("\t"); // nothing is known yet
+    try std.testing.expect(b.start.at == null and x.line().len == 0);
+    b.start = .{ .on = true, .rows = &all };
+    try std.testing.expect(x.shows("make it dark"));
+    const row = b.dock.rows - b.dock.h + b.dock.at_row;
+    try x.keys_("\t");
+    try std.testing.expect(x.shows(theme.pick ++ " " ++ theme.picked ++ "make it dark") and b.dock.hidden and x.shows("enter opens it"));
+    try std.testing.expectEqual(row, b.dock.rows - b.dock.h + b.dock.at_row);
+    // a letter is for the line, also "j" or "k", and the list lets go; with something typed Tab is no way in
+    try x.keys_("k");
+    try eq("k", x.line());
+    try x.keys_("\t");
+    try std.testing.expect(b.start.at == null and x.shows("make it dark"));
+    try x.keys_("\x7f\t\x1b[A\x1b[A");
+    try std.testing.expect(b.start.at.? == 0);
+    try x.keys_("\x1b[B\x1b[B"); // down, and out of it
+    try std.testing.expect(b.start.at == null and x.line().len == 0);
+    // Enter: the chat goes on, and the start is over
+    try x.keys_("\t\r");
+    try std.testing.expect(!b.start.on and !x.shows("make it dark"));
+    const got = b.waiting.pop().?.line;
+    defer got.deinit(b.c.gpa);
+    try eq("/resume c2", got.shown);
+    // a click opens the row under it; one that only brought the window here marks it
+    b.start = .{ .on = true, .rows = &all };
+    try std.testing.expect(x.shows("an old one"));
+    const y: u16 = @intCast(b.dock.rows - b.dock.h + b.dock.hit.recent);
+    b.came = term.nowMs();
+    try b.mouse(.{ .what = .press, .y = y, .x = 5 });
+    try std.testing.expect(b.start.on and b.start.at.? == 0);
+    b.came = 0;
+    try b.mouse(.{ .what = .press, .y = y, .x = 5 });
+    const old = b.waiting.pop().?.line;
+    defer old.deinit(b.c.gpa);
+    try eq("/resume an old one", old.shown);
+    // one of another folder ends this chat, and says where to go; not over something typed
+    if (!start_zig.Then.can) return;
+    const far = [_]start_zig.Row{ .{ .name = "bare", .folder = "/a/bare" }, .{ .name = "site", .title = "make it dark", .id = "c9", .folder = "/a/site" } };
+    b.start = .{ .on = true, .rows = &far };
+    defer start_zig.then = null;
+    try x.keys_("hm");
+    try b.goOn(1);
+    try std.testing.expect(!b.eof and start_zig.then == null and x.shows("first send or empty the line"));
+    try x.keys_("\x7f\x7f\t\r");
+    try std.testing.expect(b.eof and start_zig.then.?.chat);
+    try eq("/a/site", std.mem.sliceTo(&start_zig.then.?.folder, 0));
+    try eq("c9", std.mem.sliceTo(&start_zig.then.?.id, 0));
+    // sending anything ends the start
+    b.eof = false;
+    b.start = .{ .on = true, .rows = &far };
+    try x.keys_("hello\r");
+    try std.testing.expect(!b.start.on);
+    b.waiting.pop().?.line.deinit(b.c.gpa);
+}
 
 test "chat composer: the rest of a command stands grey behind the cursor; Tab and Right take it, Enter runs it as before" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;

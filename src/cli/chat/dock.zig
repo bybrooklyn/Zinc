@@ -49,7 +49,11 @@ const View_ = struct {
     left: []const u8 = "",
     menu: []const Row = &.{},
     under: []const u8 = "", // over that, the subagents and jobs (under.zig): rows, a '\n' after each
-    listed: bool = false, // the user is in that list, not in the line
+    listed: bool = false, // the user is in a list, not in the line
+    /// a chat that has not begun: what is known of others right above the line (start.zig), rows, a
+    /// '\n' after each, and the text over that
+    start: bool = false,
+    recent: []const u8 = "",
     /// a question instead of the line and what stands over it: rows, a '\n' after each
     panel: []const u8 = "",
     panel_cur: ?[2]usize = null, // where in it is typed; null: no cursor
@@ -109,13 +113,15 @@ const Hit = struct {
     menu: usize = 0,
     menu_first: usize = 0,
     menu_n: usize = 0,
+    recent: usize = 0,
+    recent_n: usize = 0,
     under: usize = 0,
     under_n: usize = 0,
     panel: usize = 0,
     place: usize = 0,
 
     fn move(h: *Hit, by: isize) void {
-        for ([_]*usize{ &h.line, &h.menu, &h.under, &h.panel, &h.place }) |x| if (x.* > 0) {
+        for ([_]*usize{ &h.line, &h.menu, &h.recent, &h.under, &h.panel, &h.place }) |x| if (x.* > 0) {
             x.* = @intCast(@as(isize, @intCast(x.*)) + by);
         };
     }
@@ -596,6 +602,12 @@ pub const Dock = struct {
             r.end();
         }
         if (v.now.len + v.waiting.len > 0) r.end();
+        const recent = r.n;
+        if (v.recent.len > 0 and !up) {
+            if (r.n == 0 and !d.fresh) r.end();
+            d.lines(v.recent);
+            r.end();
+        }
         const top = r.n;
         d.rule();
         if (v.alone) {
@@ -604,6 +616,7 @@ pub const Dock = struct {
             r.end();
             return d.put_rows(d.fill(low) + top, 0, false);
         }
+        if (d.scr) |*x| x.low = v.start;
 
         const inner = d.cols - 3; // "› ", and the cursor after the last column
         d.wrapped(v.line, inner);
@@ -627,7 +640,7 @@ pub const Dock = struct {
             r.end();
         }
         d.rule();
-        d.hit = .{ .line = top + 1, .first = first, .seen = seen };
+        d.hit = .{ .line = top + 1, .first = first, .seen = seen, .recent = recent, .recent_n = if (top > recent) top - recent - 1 else 0 };
         if (v.menu.len > 0) {
             d.hit.menu = r.n;
             const low_ = d.rows < 14; // no room for an empty row
@@ -643,7 +656,7 @@ pub const Dock = struct {
         d.place(v);
         r.end();
 
-        d.put_rows(d.fill(low) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
+        d.put_rows((if (v.start) 0 else d.fill(low)) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
     }
 
     /// Rows that are drawn already, a '\n' after each.
@@ -693,6 +706,11 @@ pub const Dock = struct {
         r.free_at = at;
         d.hit.move(@intCast(n));
         return n;
+    }
+
+    /// Rows of the text that shows; not known in the terminal's own history.
+    pub fn scrTotal(d: *Dock) usize {
+        return if (d.front()) |x| x.total() else 0;
     }
 
     /// Columns for all that has an end at the right.
@@ -875,6 +893,12 @@ pub const Dock = struct {
             }
             d.new.end();
         }
+    }
+
+    /// The row of the start's list under a click.
+    pub fn inRecent(d: *const Dock, y: usize) ?usize {
+        const at = (y + d.cut) -% d.hit.recent;
+        return if (at < d.hit.recent_n) at else null;
     }
 
     /// The byte of the line under a click, `y` from the first of the rows down here; null: not in the line.
@@ -1198,6 +1222,26 @@ test "chat dock: the mark, the mode and who answers are blue, the cursor stands 
     try std.testing.expectEqualStrings(theme.live ++ theme.bold ++ "#" ++ theme.reset ++ " make", d.was.get(d.was.n - 3));
     d.show(.{ .line = "make", .cur = 4, .mode = "auto", .under = "  one\n", .listed = true });
     try std.testing.expect(std.mem.startsWith(u8, d.was.get(d.was.n - 5), theme.dim ++ theme.pick)); // the mark is in the list
+}
+
+test "chat dock: at the start the text and what is known of other chats stand right over the line, and move nothing in it" {
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 60, .rows = 20, .scr = .{ .gpa = a, .width = 60 } };
+    defer d.free();
+    var past: std.ArrayList(u8) = .empty;
+    try d.scr.?.add("\n  Zinc 1.1.3   ~/a\n", &past);
+    d.stale = true;
+    d.show(.{ .line = "typed", .cur = 5, .mode = "auto", .start = true });
+    try std.testing.expectEqual(@as(usize, 4), d.h); // the two lines, what is typed, the last row
+    try std.testing.expectEqual(@as(isize, -13), d.scr.?.at); // 16 rows for the text's three
+    const row_ = d.rows - d.h + d.at_row;
+    d.show(.{ .line = "typed", .cur = 5, .mode = "auto", .start = true, .recent = "  one\n  two\n" });
+    try std.testing.expect(d.h == 7 and d.rows - d.h + d.at_row == row_ and d.at_col == 7);
+    try std.testing.expect(d.inRecent(0) == @as(?usize, 0) and d.inRecent(1) == @as(?usize, 1) and d.inRecent(2) == null);
+    try std.testing.expectEqualStrings("  two", d.was.get(1));
+    // the chat has begun: its text stands at the top
+    d.show(.{ .line = "typed", .cur = 5, .mode = "auto" });
+    try std.testing.expect(d.scr.?.at == 0 and d.h == 17 and d.rows - d.h + d.at_row == row_ and d.inRecent(0) == null);
 }
 
 test "chat dock: a chunk is written up to its last whole character and sequence" {

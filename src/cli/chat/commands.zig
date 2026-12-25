@@ -294,6 +294,7 @@ pub const keys = [_]Named{
     .{ .name = "Ctrl+C", .desc = "stop, or empty the line; twice at rest: leave" },
     .{ .name = "Ctrl+O", .desc = "open the last line of work with all that it said, or fold it" },
     .{ .name = "Mouse", .desc = "a click opens a line of work or takes a choice; dragging copies; the wheel scrolls" },
+    .{ .name = "Tab", .desc = "at the start: into the chats over the line; Enter opens one, Esc goes back" },
     .{ .name = "Down", .desc = "into the subagents and jobs under the line; Enter shows what one does, Esc goes back" },
     .{ .name = "Ctrl+B", .desc = "send a running command to the background" },
     .{ .name = "Ctrl+R", .desc = "search what you typed before; Up and Down go through it" },
