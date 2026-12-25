@@ -1,11 +1,17 @@
 //! One request to a provider, and its answer in pieces as they come. std's client has no
 //! deadline and cannot be broken off: here a timer races the connection, and a second thread
 //! shuts the socket when the user stops it or nothing came for too long. Redirects are not
-//! followed: a key would go along to the other address.
+//! followed: a key would go along to the other address. Connections are kept for the next request
+//! (pool.zig).
 const std = @import("std");
 const pc = @import("../../sys/pc.zig");
 const libc = pc.c;
 const http = std.http;
+const pool_zig = @import("pool.zig");
+const Pool = pool_zig.Pool;
+const Place = pool_zig.Place;
+const Connection = http.Client.Connection;
+const max_name = std.Io.net.HostName.max_len;
 
 pub const Stop = struct {
     ctx: *anyopaque,
@@ -42,38 +48,68 @@ pub const Error = error{ Interrupted, Timeout, Unreachable, NotSafe, BrokenOff, 
 
 pub const Wire = struct {
     http: http.Client,
+    pool: Pool = .{},
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Wire {
         return .{ .http = .{ .allocator = gpa, .io = io } };
     }
 
     pub fn deinit(w: *Wire) void {
+        w.pool.forget(&w.http, null);
         w.http.deinit();
     }
 
     /// `to.head(Head)` once, then `to.data(bytes)` until it says true (it has all it wants) or
     /// the answer ends.
     pub fn go(w: *Wire, a: std.mem.Allocator, q: Ask, to: anytype) !void {
-        const io = w.http.io;
         const uri = std.Uri.parse(q.url) catch return error.BadAddress;
         if (uri.host == null) return error.BadAddress;
-        var req = try w.open(uri, q);
-        defer req.deinit();
-        var dog: Dog = .{ .io = io, .fd = pc.fdOf(req.connection.?.stream_reader.stream.socket.handle), .quiet_ms = q.quiet_ms, .far = q.far, .stop = q.stop, .last = .init(ms(io)) };
-        const th = std.Thread.spawn(.{}, Dog.run, .{&dog}) catch return error.OutOfMemory;
-        defer {
-            dog.done.set(io);
-            th.join();
+        var name: [max_name]u8 = undefined;
+        const place: Place = try .of(uri, &name);
+        var heard = false;
+        if (w.pool.take(&w.http, place.key)) |c| {
+            if (w.once(a, uri, &place, c, q, &heard, to)) |_| return else |e| if (e != error.BrokenOff or heard) return e;
+            // the other side had let it go: no failure, and nothing of an answer is lost
+            w.pool.forget(&w.http, place.key);
         }
-        w.talk(a, &req, q, &dog, to) catch |e| return switch (dog.why.load(.acquire)) {
+        return w.once(a, uri, &place, try w.link(&place, q), q, &heard, to);
+    }
+
+    /// Over the connection `c`, which is this request's now. `heard`: an answer had begun.
+    fn once(w: *Wire, a: std.mem.Allocator, uri: std.Uri, place: *const Place, c: *Connection, q: Ask, heard: *bool, to: anytype) !void {
+        const io = w.http.io;
+        var req = w.http.request(q.method, uri, .{
+            .connection = c,
+            .redirect_behavior = .unhandled,
+            .headers = .{ .accept_encoding = if (q.zip) .{ .override = "gzip" } else .omit, .content_type = if (q.body.len > 0 or q.fill != null) .{ .override = q.kind } else .omit, .user_agent = .{ .override = "zinc" } },
+            .extra_headers = q.headers,
+        }) catch |e| {
+            pool_zig.drop(&w.http, c);
+            return if (e == error.OutOfMemory) error.OutOfMemory else error.Unreachable;
+        };
+        defer req.deinit(); // (closes it, but for one that is given back)
+        var dog: Dog = .{ .io = io, .fd = pc.fdOf(c.stream_reader.stream.socket.handle), .quiet_ms = q.quiet_ms, .far = q.far, .stop = q.stop, .last = .init(ms(io)), .heard = heard };
+        const res = blk: {
+            const th = std.Thread.spawn(.{}, Dog.run, .{&dog}) catch return error.OutOfMemory;
+            defer {
+                dog.done.set(io);
+                th.join();
+            }
+            break :blk w.talk(a, &req, q, &dog, place.key, to);
+        };
+        const why = dog.why.load(.acquire);
+        res catch |e| return switch (why) {
             .stopped => error.Interrupted,
             .quiet => error.Timeout,
             .dead => error.BrokenOff, // (it can be asked again)
             .none => e,
         };
+        if (why != .none or c.closing or req.reader.state != .ready) return;
+        req.connection = null;
+        w.pool.give(&w.http, place.key, c, true);
     }
 
-    fn talk(_: *Wire, a: std.mem.Allocator, req: *http.Client.Request, q: Ask, dog: *Dog, to: anytype) !void {
+    fn talk(w: *Wire, a: std.mem.Allocator, req: *http.Client.Request, q: Ask, dog: *Dog, key: u64, to: anytype) !void {
         if (q.method.requestHasBody()) {
             var b: [16384]u8 = undefined;
             req.transfer_encoding = .{ .content_length = q.body.len };
@@ -89,6 +125,7 @@ pub const Wire = struct {
         } else req.sendBodiless() catch return error.BrokenOff;
         var none: [1024]u8 = undefined;
         var resp = req.receiveHead(&none) catch return error.BrokenOff;
+        dog.heard.* = true;
         dog.bump();
         dog.beat_ms.store(q.beat_ms, .release);
         var h: Head = .{ .status = @backingInt(resp.head.status) };
@@ -118,9 +155,26 @@ pub const Wire = struct {
                 else => return error.BrokenOff,
             };
             dog.bump();
-            if (try to.data(piece[0..n])) return;
+            if (try to.data(piece[0..n])) return w.tail(r, dog, key);
         }
     }
+
+    /// The end of the transfer follows the last word at once, and only behind it the connection can
+    /// be used again. Where it does not it is waited for once, and never again.
+    fn tail(w: *Wire, r: *std.Io.Reader, dog: *Dog, key: u64) void {
+        if (w.pool.isSlow(dog.io, key)) return;
+        dog.bump();
+        dog.beat_ms.store(tail_ms, .release);
+        var piece: [4096]u8 = undefined;
+        while (true) {
+            var v = [1][]u8{&piece};
+            _ = r.readVec(&v) catch |e| {
+                if (e != error.EndOfStream or dog.why.load(.acquire) == .dead) w.pool.setSlow(dog.io, key);
+                return;
+            };
+        }
+    }
+    const tail_ms = 60;
 
     /// A small answer, whole.
     pub fn fetch(w: *Wire, a: std.mem.Allocator, q: Ask) !Whole {
@@ -144,10 +198,32 @@ pub const Wire = struct {
         }
     };
 
-    const Opened = union(enum) { req: http.Client.RequestError!http.Client.Request, tick: anyerror!void };
+    const Opened = union(enum) { line: anyerror!*Connection, tick: anyerror!void };
 
-    fn openOnce(c: *http.Client, method: http.Method, uri: std.Uri, o: http.Client.RequestOptions) http.Client.RequestError!http.Client.Request {
-        return c.request(method, uri, o);
+    fn openOnce(w: *Wire, p: *const Place) anyerror!*Connection {
+        if (p.protocol == .tls) try w.certificates();
+        const c = try w.http.connect(p.host, p.port, p.protocol);
+        _ = w.pool.made.fetchAdd(1, .monotonic);
+        return c;
+    }
+
+    /// This computer's list of them, read once (as std's `request` does it for its own connections).
+    fn certificates(w: *Wire) !void {
+        const c = &w.http;
+        {
+            try c.ca_bundle_lock.lockShared(c.io);
+            defer c.ca_bundle_lock.unlockShared(c.io);
+            if (c.now != null) return;
+        }
+        var bundle: std.crypto.Certificate.Bundle = .empty;
+        defer bundle.deinit(c.allocator);
+        const now = std.Io.Clock.real.now(c.io);
+        bundle.rescan(c.allocator, c.io, now) catch |e| return if (e == error.Canceled) e else error.CertificateBundleLoadFailure;
+        try c.ca_bundle_lock.lock(c.io);
+        defer c.ca_bundle_lock.unlock(c.io);
+        if (c.now != null) return; // (another one was faster, and connections use its list by now)
+        c.now = now;
+        std.mem.swap(std.crypto.Certificate.Bundle, &c.ca_bundle, &bundle);
     }
 
     fn tick(io: std.Io, q: Ask) anyerror!void {
@@ -158,28 +234,23 @@ pub const Wire = struct {
         }
     }
 
-    /// Name, connection and TLS, against the clock and the user.
-    fn open(w: *Wire, uri: std.Uri, q: Ask) !http.Client.Request {
+    /// A new connection: name, TCP and TLS, against the clock and the user.
+    pub fn link(w: *Wire, p: *const Place, q: Ask) !*Connection {
         const io = w.http.io;
         var buf: [2]Opened = undefined;
         var sel = std.Io.Select(Opened).init(io, &buf);
-        sel.concurrent(.req, openOnce, .{ &w.http, q.method, uri, .{
-            .keep_alive = false,
-            .redirect_behavior = .unhandled,
-            .headers = .{ .accept_encoding = if (q.zip) .{ .override = "gzip" } else .omit, .content_type = if (q.body.len > 0 or q.fill != null) .{ .override = q.kind } else .omit, .user_agent = .{ .override = "zinc" } },
-            .extra_headers = q.headers,
-        } }) catch return error.Unreachable;
+        sel.concurrent(.line, openOnce, .{ w, p }) catch return error.Unreachable;
         sel.concurrent(.tick, tick, .{ io, q }) catch {
-            drain(&sel);
+            w.drain(&sel);
             return error.Unreachable;
         };
         const first = sel.await() catch {
-            drain(&sel);
+            w.drain(&sel);
             return error.Interrupted;
         };
-        drain(&sel);
+        w.drain(&sel);
         switch (first) {
-            .req => |r| return r catch |e| switch (e) {
+            .line => |r| return r catch |e| switch (e) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.TlsInitializationFailed, error.CertificateBundleLoadFailure => error.NotSafe,
                 error.UnsupportedUriScheme, error.UriMissingHost, error.InvalidHostName => error.BadAddress,
@@ -189,12 +260,9 @@ pub const Wire = struct {
         }
     }
 
-    fn drain(sel: *std.Io.Select(Opened)) void {
+    fn drain(w: *Wire, sel: *std.Io.Select(Opened)) void {
         while (sel.cancel()) |o| switch (o) {
-            .req => |r| if (r) |q| {
-                var req = q;
-                req.deinit();
-            } else |_| {},
+            .line => |r| if (r) |c| pool_zig.drop(&w.http, c) else |_| {},
             .tick => {},
         };
     }
@@ -214,6 +282,7 @@ fn asleep(io: std.Io) i64 {
 
 /// Shuts the socket when it is over; what waits on it then ends with an error.
 const Dog = struct {
+    var nobody: bool = false;
     io: std.Io,
     fd: libc.fd_t,
     quiet_ms: i64,
@@ -221,6 +290,7 @@ const Dog = struct {
     far: bool = false,
     stop: ?Stop,
     last: std.atomic.Value(i64),
+    heard: *bool = &nobody, // an answer has begun
     done: std.Io.Event = .unset, // the reply is over: it wakes at once, nobody waits for its next look
     why: std.atomic.Value(enum(u8) { none, stopped, quiet, dead }) = .init(.none),
 

@@ -599,6 +599,8 @@ const Run = struct {
 
 test {
     _ = @import("conn_test.zig");
+    _ = @import("wire_test.zig");
+    _ = @import("pool.zig");
     _ = @import("models.zig");
     _ = @import("ollama.zig");
     _ = @import("../../sys/json_deep.zig");
