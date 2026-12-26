@@ -52,7 +52,7 @@ pub fn kindOf(home: []const u8, path: []const u8) Kind {
 pub const Own = enum {
     no, // it is somewhere else
     words, // a skill, a command, an agent's text: like any other named place of the user's
-    rights, // it says what an agent may do, or starts programs outside the sandbox: who writes it asks each time, by its name
+    rights, // it says what an agent may do, or starts programs by itself: who writes it asks each time, by its name
     shut, // keys, chats, copies
 };
 
@@ -86,7 +86,7 @@ pub fn why(a: Allocator, home: []const u8, path: []const u8) ![]const u8 {
     else if (std.ascii.startsWithIgnoreCase(x, "settings") or std.ascii.startsWithIgnoreCase(x, "allowed") or std.ascii.startsWithIgnoreCase(x, "config"))
         "It changes what may run without asking"
     else
-        "It changes what programs start outside the sandbox";
+        "It changes which programs start by themselves";
     return std.fmt.allocPrint(a, "{s}: ~{s}.", .{ what, path[home.len..] });
 }
 
@@ -126,10 +126,23 @@ pub const Seen = struct {
     web: bool,
     writes: std.ArrayList([]const u8) = .empty, // the user's yes covers them
     wants: std.ArrayList([]const u8) = .empty, // and these need one
+    others: std.ArrayList([]const u8) = .empty, // ordinary files of the home that it writes: they get a copy too
 
     /// Whether a yes could cover it.
     pub fn could(s: *const Seen, path: []const u8) bool {
         return kindOf(s.home, path) != .no;
+    }
+
+    /// An ordinary file of the home, in full, that gets written, or is made. False: a copy of it is too much.
+    pub fn keep(s: *Seen, io: std.Io, path: []const u8) !bool {
+        if (!places.within(path, s.home) or path.len == s.home.len) return false;
+        if (std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false })) |st| {
+            if (st.kind != .file or st.size > undo_zig.max_file) return false;
+        } else |_| {}
+        for (s.others.items) |x| {
+            if (std.mem.eql(u8, x, path)) break;
+        } else try s.others.append(s.a, try s.a.dupe(u8, path));
+        return true;
     }
 
     /// Whether the yes covers a write to `path`; if a yes could, it is remembered for the question.
@@ -260,7 +273,7 @@ test "dots: what lies in the folders of Zinc and Claude Code themselves" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     try std.testing.expectEqualStrings("It changes what may run without asking: ~/.claude/settings.json.", try why(ar.allocator(), "/h", "/h/.claude/settings.json"));
-    try std.testing.expectEqualStrings("It changes what programs start outside the sandbox: ~/.claude/hooks/a.sh.", try why(ar.allocator(), "/h", "/h/.claude/hooks/a.sh"));
+    try std.testing.expectEqualStrings("It changes which programs start by themselves: ~/.claude/hooks/a.sh.", try why(ar.allocator(), "/h", "/h/.claude/hooks/a.sh"));
 }
 
 test "dots: the question names a few and counts the rest" {

@@ -16,6 +16,13 @@ pub const Usage = struct {
     out: usize = 0,
     thought: ?usize = null, // so many of those were thinking, when the provider says it
     cost: ?f64 = null, // dollars, when the provider says so itself
+    again: usize = 0, // of `read`: only since its own search ran inside of the reply, and it read all of it once more
+    searches: usize = 0, // of its own, each paid for by itself
+
+    /// How long the chat was that it read.
+    pub fn once(u: Usage) usize {
+        return u.all() - @min(u.again, u.all());
+    }
 
     pub fn all(u: Usage) usize {
         return u.fresh + u.read + u.write;
@@ -32,6 +39,8 @@ pub const Model = struct {
     can_off: bool = false, // its thinking can be turned off
     adaptive: bool = false, // Claude that decides itself how much to think
     budget: bool = false, // older Claude: a number of tokens to think
+    search: ?bool = null, // Anthropic searches the web for it; null: its list does not say
+    sorts: ?bool = null, // and its code can search (own_search.zig)
     price: ?Price = null,
     over: ?struct { at: usize, price: Price } = null, // a longer request costs this instead
     family: []const u8 = "", // "claude-opus": what its maker goes on with under new numbers
@@ -48,13 +57,14 @@ pub const Model = struct {
     /// models, and models.dev has no number for it.)
     pub fn cost(m: *const Model, u: Usage) f64 {
         if (u.cost) |c| return c;
-        const p = if (m.over != null and u.all() > m.over.?.at) m.over.?.price else m.price orelse return 0;
+        const s = @as(f64, @floatFromInt(@min(u.searches, 1000))) * @import("own_search.zig").dollars;
+        const p = if (m.over != null and u.once() > m.over.?.at) m.over.?.price else m.price orelse return s;
         const n = struct {
             fn f(x: usize) f64 {
                 return @floatFromInt(x);
             }
         }.f;
-        return (n(u.fresh) * p.in + n(u.read) * (if (p.read > 0) p.read else p.in) + n(u.write - @min(u.hour, u.write)) * (if (p.write > 0) p.write else p.in) + n(@min(u.hour, u.write)) * 2 * p.in + n(u.out) * p.out) / 1e6;
+        return s + (n(u.fresh) * p.in + n(u.read) * (if (p.read > 0) p.read else p.in) + n(u.write - @min(u.hour, u.write)) * (if (p.write > 0) p.write else p.in) + n(@min(u.hour, u.write)) * 2 * p.in + n(u.out) * p.out) / 1e6;
     }
 
     /// What it costs to read `tokens` of a chat anew, once its cache is gone; `hour`: to be kept that long.

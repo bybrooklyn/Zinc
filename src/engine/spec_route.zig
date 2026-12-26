@@ -4,6 +4,7 @@
 //! Read only: nothing here changes what runs.
 const std = @import("std");
 const XCache = @import("xcache.zig").XCache;
+const xtier = @import("xtier.zig");
 
 pub const none: u16 = 0xffff;
 pub const cached_bit: u16 = 0x8000;
@@ -17,6 +18,7 @@ pub const Log = struct {
     ex: []u16,
     on: bool = false, // set by Session around a step or round
     xc: ?*const XCache = null,
+    tier: ?*const xtier.Tiers = null, // the processor on file pages: an expert there costs nothing extra
     rows: usize = 0, // the most rows a layer put since begin
 
     pub fn init(gpa: std.mem.Allocator, L: usize, E: usize, k: usize, cap: usize) !Log {
@@ -36,8 +38,10 @@ pub const Log = struct {
         g.on = true;
     }
 
-    /// Whether (li, e) runs from VRAM now (a resident layer, a landed cache slot).
+    /// Whether (li, e) runs from VRAM now (a resident layer, a landed cache slot), or is in memory
+    /// where the rest comes from the drive.
     pub fn free(g: *const Log, li: usize, e: usize) bool {
+        if (g.tier) |t| return t.here(li, e);
         const x = g.xc orelse return false;
         if (x.resident(li)) return true;
         const so = x.s.slot_of;

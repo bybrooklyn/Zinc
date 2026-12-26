@@ -234,8 +234,8 @@ test "takeback: what stays is named: a commit, a push, a command outside, what g
     try testing.expect(try g.c.line("/undo"));
     errdefer std.debug.print("{s}\n", .{r.said()});
     try testing.expectEqualStrings("1\n", try g.file("a"));
-    for ([_][]const u8{ "Put back: a\n", "Removed: .env\n", "git ignores it and no copy is kept: hid/\n", "a build makes it again: zig-out/\n", "It also committed ", " \"Say two\"; that stays.\n", "It also pushed to origin; that stays.\n", "It also ran outside the sandbox: touch ../made-by-test && rm ../made-by-test. What" }) |w| try has(r.said(), w);
-    try testing.expect(std.mem.indexOf(u8, r.said(), "It also ran outside the sandbox: git") == null);
+    for ([_][]const u8{ "Put back: a\n", "Removed: .env\n", "git ignores it and no copy is kept: hid/\n", "a build makes it again: zig-out/\n", "It also committed ", " \"Say two\"; that stays.\n", "It also pushed to origin; that stays.\n", "What touch ../made-by-test && rm ../made-by-test did outside the project stays." }) |w| try has(r.said(), w);
+    try testing.expect(std.mem.indexOf(u8, r.said(), "What git") == null);
 }
 
 test "takeback: /retry starts from the files as they were" {

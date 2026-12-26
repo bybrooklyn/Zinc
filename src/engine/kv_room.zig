@@ -330,13 +330,17 @@ pub fn startCost(model: *const Model) usize {
     return tokenCost(model, start_codec orelse @import("state.zig").kvCodecEnv());
 }
 
-/// Int8 where nothing else was asked for and CUDA serves: half of BF16's room in RAM and VRAM, KL
-/// against BF16 K/V under 0.001 after 33K tokens (docs/35). Vulkan, Metal and a CPU run have no
-/// int8 attention of their own and stay on BF16.
+/// Whether the GPU's attention reads int8 rows (CUDA and Vulkan; Metal, HIP and a CPU run stay on BF16).
+pub fn int8Here() bool {
+    const hal = @import("../gpu/hal.zig");
+    return !hal.metal and !hal.hip;
+}
+
+/// Int8 where nothing else was asked for and such a GPU serves: half of BF16's room in RAM and VRAM,
+/// KL against BF16 K/V under 0.001 after 33K tokens (docs/35).
 pub fn pickStart(gpu: bool) void {
     if (start_codec != null or @import("../sys/pc.zig").c.getenv("ZINC_KV") != null) return;
-    const hal = @import("../gpu/hal.zig");
-    if (gpu and @import("placement.zig").lendsHere() and hal.Backend.deviceCount() > 0 and !hal.vulkan()) start_codec = .int8;
+    if (gpu and int8Here() and @import("../gpu/hal.zig").Backend.deviceCount() > 0) start_codec = .int8;
 }
 
 /// MemAvailable from /proc/meminfo.

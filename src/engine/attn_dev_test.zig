@@ -64,7 +64,7 @@ test "GPU int8 encoder writes the CPU's bytes" {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.vulkan() or hal.metal) return error.SkipZigTest; // CUDA-only kernels
+    if (hal.metal) return error.SkipZigTest;
     var prng = std.Random.DefaultPrng.init(0x18);
     const r = prng.random();
     inline for (.{ 256, 32 }) |n| {
@@ -176,7 +176,7 @@ const Tiny = struct {
 };
 
 test "decode with int8 KV on the GPU matches the CPU int8 step on the tiny model" {
-    if (hal.vulkan() or hal.metal) return error.SkipZigTest; // CUDA-only mirror
+    if (hal.metal) return error.SkipZigTest;
     const gpa = testing.allocator;
     var t: Tiny = undefined;
     try t.init();
@@ -296,7 +296,7 @@ test "decode with NVFP4 KV on the GPU matches the CPU NVFP4 step on the tiny mod
 }
 
 test "the mirror is counted in the rows' codec: int8 and NVFP4 fit whole where BF16 does not, and ask for no more" {
-    if (hal.vulkan() or hal.metal) return error.SkipZigTest;
+    if (hal.metal) return error.SkipZigTest;
     const gpa = testing.allocator;
     var t: Tiny = undefined;
     try t.init();
@@ -636,11 +636,11 @@ test "NVFP4 attend at the real shapes is the CPU's within rounding" {
     try testing.expect(!gpu.failed);
 }
 
-test "int8 attend at the real shapes is the CPU's within rounding (CUDA)" {
+test "int8 attend at the real shapes is the CPU's within rounding" {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.vulkan() or hal.metal) return error.SkipZigTest;
+    if (hal.metal) return error.SkipZigTest;
     const m: attn_dev.Dims = .{ .nh = 16, .nkv = 2, .hd = 256, .rot = 64, .ih = 4, .D = 128, .gsz = 4, .kb = 512, .eps = 1e-6 };
     var c: Config = undefined;
     c.num_heads = m.nh;
@@ -888,7 +888,7 @@ test "batched round rows (layerRows) are bit-identical to per-row layerAt, short
     try testing.expect(!gpu.failed);
 }
 
-test "ZINC_ATTN_BENCH=1: GPU attention a layer at 100K tokens, BF16 vs NVFP4 KV, f32 vs FP8 keys" {
+test "ZINC_ATTN_BENCH=1: GPU attention a layer at 100K tokens, BF16, NVFP4 and int8 KV, f32 vs FP8 keys" {
     if (!debug_env.attnBench()) return error.SkipZigTest;
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
@@ -914,20 +914,25 @@ test "ZINC_ATTN_BENCH=1: GPU attention a layer at 100K tokens, BF16 vs NVFP4 KV,
     for (std.mem.bytesAsSlice(u16, bb)) |*v| v.* = @import("../pack/safetensors.zig").f32ToBf16(r.floatNorm(f32));
     const nb = try gpa.alloc(u8, n * m.nkv * m.rb());
     defer gpa.free(nb);
+    const ib = try gpa.alloc(u8, n * m.nkv * m.rbI8());
+    defer gpa.free(ib);
     var x: [256]f32 = undefined;
     for (0..n * m.nkv) |i| {
         for (&x) |*v| v.* = r.floatNorm(f32);
         nvfp4.encodeRow(&x, nb[i * m.rb() ..][0..m.rb()]);
+        int8kv.encodeRow(&x, ib[i * m.rbI8() ..][0..m.rbI8()]);
     }
     const dkv = B.alloc(bb.len) catch return error.SkipZigTest;
     defer B.free(dkv);
     const dnv = try B.alloc(nb.len);
     defer B.free(dnv);
+    const div = try B.alloc(ib.len);
+    defer B.free(div);
     const dg = try B.alloc(keys.len * 4);
     defer B.free(dg);
     const dg8 = try B.alloc(codes.len);
     defer B.free(dg8);
-    for ([_]hal.DevPtr{ dkv, dnv, dg, dg8 }, [_][]const u8{ bb, nb, std.mem.sliceAsBytes(keys), codes }) |d, h| try B.upload(d, h, gpu.stream);
+    for ([_]hal.DevPtr{ dkv, dnv, div, dg, dg8 }, [_][]const u8{ bb, nb, ib, std.mem.sliceAsBytes(keys), codes }) |d, h| try B.upload(d, h, gpu.stream);
     const dp = try gpu.allocF32(proj.len);
     defer gpu.freeDev(dp);
     try gpu.put(dp, proj);
@@ -935,7 +940,7 @@ test "ZINC_ATTN_BENCH=1: GPU attention a layer at 100K tokens, BF16 vs NVFP4 KV,
     defer gpu.freeDev(out);
     const iq = dp + 4 * (2 * m.nh * m.hd + 2 * kvd);
     var sel: [2]f64 = @splat(1e9); // f32, fp8 keys (f32 twice: the clocks ramp up)
-    var att: [2]f64 = @splat(1e9); // BF16, NVFP4 KV
+    var att: [3]f64 = @splat(1e9); // BF16, NVFP4, int8 KV
     for ([_]usize{ 0, 1, 0 }) |f8| {
         attn_dev.idx_fp8 = f8 == 1;
         const a = try attn_dev.AttnDev.init(gpa, gpu, m, 1);
@@ -946,13 +951,15 @@ test "ZINC_ATTN_BENCH=1: GPU attention a layer at 100K tokens, BF16 vs NVFP4 KV,
         try gpu.put(a.meta, a.host_meta);
         const reps = 200;
         var one: [1]f32 = undefined;
-        for (0..3) |part| {
+        for (0..4) |part| {
+            const dv = ([_]hal.DevPtr{ 0, dkv, dnv, div })[part];
             var best: f64 = 1e9;
             for (0..3) |_| {
                 a.nv4 = part == 2;
+                a.i8 = part == 3;
                 const t0 = Gpu.now();
                 for (0..reps) |_| {
-                    if (part == 0) try a.select(if (f8 == 1) dg8 else dg, iq) else try a.attend(if (part == 2) dnv else dkv, if (part == 2) dnv else dkv, dp, out);
+                    if (part == 0) try a.select(if (f8 == 1) dg8 else dg, iq) else try a.attend(dv, dv, dp, out);
                 }
                 try gpu.get(&one, out);
                 best = @min(best, @as(f64, @floatFromInt(Gpu.now() - t0)) / 1e6 / reps);
@@ -960,7 +967,7 @@ test "ZINC_ATTN_BENCH=1: GPU attention a layer at 100K tokens, BF16 vs NVFP4 KV,
             if (part == 0) sel[f8] = @min(sel[f8], best) else att[part - 1] = @min(att[part - 1], best);
         }
     }
-    std.debug.print("attention a layer, {d}K tokens: select {d:.3} ms (f32 keys, {d:.1} MB) / {d:.3} ms (fp8 keys, {d:.1} MB); attend {d:.3} ms (BF16 KV, {d} MB) / {d:.3} ms (NVFP4 KV, {d} MB)\n", .{ n / 1000, sel[0], @as(f64, @floatFromInt(keys.len * 4)) / 1e6, sel[1], @as(f64, @floatFromInt(codes.len)) / 1e6, att[0], 2 * bb.len / 1000000, att[1], 2 * nb.len / 1000000 });
+    std.debug.print("attention a layer, {d}K tokens: select {d:.3} ms (f32 keys, {d:.1} MB) / {d:.3} ms (fp8 keys, {d:.1} MB); attend {d:.3} ms (BF16 KV, {d} MB) / {d:.3} ms (NVFP4 KV, {d} MB) / {d:.3} ms (int8 KV, {d} MB)\n", .{ n / 1000, sel[0], @as(f64, @floatFromInt(keys.len * 4)) / 1e6, sel[1], @as(f64, @floatFromInt(codes.len)) / 1e6, att[0], 2 * bb.len / 1000000, att[1], 2 * nb.len / 1000000, att[2], 2 * ib.len / 1000000 });
 }
 
 test "the long grant is asked per mirror: not by one without keys-only layers, nor past its limit" {
@@ -1032,17 +1039,23 @@ test "an MTP head's mirror takes no second long grant (keys_ok off, nothing rele
 // outputs bit for bit. The batched prep fans blocks over tokens on the shared tail;
 // a round crossing a group boundary races the tail accumulation unless the tail
 // block (b == nh+nkv+ih) is the only one that touches it and returns early otherwise.
-test "layerRange equals layerAt token by token across a group boundary" {
+test "layerRange equals layerAt token by token across a group boundary (bf16, nvfp4, int8)" {
+    for ([_]@import("state.zig").KvCodec{ .bf16, .nvfp4, .int8 }) |codec| try rangeIsRows(codec);
+}
+
+fn rangeIsRows(codec: @import("state.zig").KvCodec) !void {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.vulkan() or hal.metal) return error.SkipZigTest; // CUDA-only kernels
+    if (hal.metal) return error.SkipZigTest;
     const m: attn_dev.Dims = .{ .nh = 16, .nkv = 2, .hd = 256, .rot = 64, .ih = 4, .D = 128, .gsz = 4, .kb = 512, .eps = 1e-6 };
     var prng = std.Random.DefaultPrng.init(0x1a7e);
     const r = prng.random();
     const a = try attn_dev.AttnDev.init(gpa, gpu, m, 1);
     defer a.deinit();
     try testing.expect(a.batch_k[0] != null);
+    a.nv4 = codec == .nvfp4;
+    a.i8 = codec == .int8;
     // one layer mirror by hand (norms = 1, empty KV rows, zero tail)
     const cap: usize = 4096; // >= pos+n below: the mirror invariant (cap >= n_tok)
     a.cap = cap;
@@ -1064,6 +1077,10 @@ test "layerRange equals layerAt token by token across a group boundary" {
         B.free(x.tail);
         B.free(x.norms);
     }
+    const none = try gpa.alloc(f32, cap * m.nkv * m.hd / 2);
+    defer gpa.free(none);
+    @memset(none, 0);
+    for ([_]hal.DevPtr{ x.k, x.v, x.g }, [_]usize{ none.len, none.len, (cap / m.gsz) * m.D }) |d, len| try gpu.put(d, none[0..len]);
     const ones = try gpa.alloc(f32, 2 * m.hd + 2 * m.D);
     defer gpa.free(ones);
     @memset(ones, 1);
@@ -1121,7 +1138,7 @@ test "GQA attend equals the per-head attend bit for bit (bf16, nvfp4, int8)" {
     const gpa = testing.allocator;
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
-    if (hal.vulkan() or hal.metal) return error.SkipZigTest;
+    if (hal.metal) return error.SkipZigTest;
     // real-model shape: rep 8, hd 256 (nv4/i8 take QH=4, bf16 QH=2)
     const m: attn_dev.Dims = .{ .nh = 16, .nkv = 2, .hd = 256, .rot = 64, .ih = 4, .D = 128, .gsz = 4, .kb = 512, .eps = 1e-6 };
     var prng = std.Random.DefaultPrng.init(0x6a7a);

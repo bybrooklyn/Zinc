@@ -183,15 +183,22 @@ answers and Vulkan otherwise (a Mac: Metal with `ZINC_GPU=metal` or `ZINC_METAL=
     kernels' order, so the floats are the same (two tests say so). `gpu.hasTc()` picks them
     on either backend, on by default where the device has them; `ZINC_VK_NO_COOP` turns them
     off.
-- **Ported:** 99 kernels: float and int8 matvecs, batches and skinny multiplies, `k_quant_x`,
-  `q8q8`, the trunk glue and its fused int8 variants, GDN (decode, one-pass dk 128,
-  conv+head, the prefill token loop, the chunkwise WY kernels, speculative rounds), routing,
-  the VRAM expert cache, the decode attention core (bf16 and NVFP4 K/V, f32 and FP8 index
-  keys, the fused combine+quantize), prefill attention (`k_pf_*`), the prefill GEMM (dp4a and
-  cooperative), the streamed experts' tiles (both), DFlash2's drafter (`k_df_*`), handoff
-  and argmax.
-- **Not ported:** `*_tc80` and `k_pf_attend_tc` (sm_80 PTX), `mv_spec.cuh` (`ZINC_SPEC` is off
-  on Vulkan), and vision (`vision.cu`: on Vulkan the tower runs on the CPU).
+- **Ported** (`src/gpu/vk/kernels.zig` lists them, ~200): float and int8 matvecs, batches and skinny
+  multiplies, `k_quant_x`, `q8q8`, the trunk glue and its fused int8 variants, GDN (decode, one-pass
+  dk 128, conv+head, the prefill token loop, the chunkwise WY kernels, speculative rounds), routing,
+  the VRAM expert cache (BP2, BP3, Q4 and the two trellises, `mix.comp`), the decode attention core
+  (BF16, int8 and NVFP4 K/V, f32 and FP8 index keys, the fused combine+quantize), prefill attention
+  (`k_pf_*`), the prefill GEMM and the experts' tiles (dot products and cooperative matrices),
+  DFlash2's drafter (`k_df_*`), handoff and argmax.
+- **Not ported:** routing a round or a cached layer on the GPU (`k_xroute*`), a cache that grows and
+  shrinks (CUDA virtual memory; AMD's guide advises against sparse buffers for busy data), Q6 and Q8
+  experts, the DSpine2 drafter, `mv_spec.cuh`, and vision (on Vulkan the tower runs on the CPU).
+- **On AMD** (25 December, the Radeon with 2 compute units in a Ryzen 9700X, RADV, Mesa 26.3): the GPU
+  tests pass. What made a difference there: read what a whole subgroup shares with the scalar unit
+  (a `readonly` buffer at an address made from `gl_WorkGroupID` or `subgroupBroadcastFirst`), bring rows
+  into shared memory side by side instead of a row an invocation, spread neighbours over its 32 banks,
+  and unroll loops over local arrays, or they go to scratch memory. RADV offers cooperative matrices
+  from RDNA3 on, 16x16x16 only, with FP8 and BF16 from RDNA4 on (`radv_physical_device.c`).
 - **Testing** (3070 Ti, NVIDIA 620.85; Radeon iGPU, RADV Mesa 26.3): `ZINC_GPU=vulkan zig build
   test-all` runs the whole suite on Vulkan, every GPU test against the CPU oracles at the CUDA
   tests' tolerances (bit for bit where they are), the tiny model's device decode included.

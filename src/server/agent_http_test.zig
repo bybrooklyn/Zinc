@@ -291,15 +291,17 @@ const Between = struct {
     a: std.mem.Allocator, // for them
 
     fn serve(b: *Between) void {
-        for (0..b.n) |i| {
+        var i: usize = 0;
+        while (i < b.n) {
             const c = libc.accept(b.fd, null, null);
             if (c < 0) return;
             defer _ = libc.close(c);
-            b.one(c, i) catch return;
+            i += @intFromBool(b.one(c, i) catch return);
         }
     }
 
-    fn one(b: *Between, c: libc.fd_t, i: usize) !void {
+    /// False: it was no message. (One that waits long looks at /health in between, over a connection of its own.)
+    fn one(b: *Between, c: libc.fd_t, i: usize) !bool {
         const a = testing.allocator;
         var got: std.ArrayList(u8) = .empty;
         defer got.deinit(a);
@@ -309,6 +311,10 @@ const Between = struct {
             if (n <= 0) return error.Gone;
             try got.appendSlice(a, buf[0..@intCast(n)]);
             const e = (std.mem.indexOf(u8, got.items, "\r\n\r\n") orelse continue) + 4;
+            if (std.mem.startsWith(u8, got.items, "GET ")) {
+                http.writeAll(c, "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}") catch {};
+                return false;
+            }
             const l = (std.ascii.findIgnoreCase(got.items[0..e], "content-length: ") orelse return error.NoLength) + 16;
             if (got.items.len - e >= try std.fmt.parseInt(usize, std.mem.sliceTo(got.items[l..e], '\r'), 10)) break e;
         };
@@ -322,9 +328,10 @@ const Between = struct {
         var sent: usize = 0;
         while (sent < back.len) {
             const n = libc.write(c, back[sent..].ptr, back.len - sent);
-            if (n <= 0) return;
+            if (n <= 0) return true;
             sent += @intCast(n);
         }
+        return true;
     }
 };
 

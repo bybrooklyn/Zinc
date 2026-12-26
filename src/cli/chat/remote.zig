@@ -15,6 +15,8 @@ const coder = @import("coder.zig");
 const think_level = @import("../../tok/think_level.zig");
 const Who = @import("who.zig").Who;
 const conn = @import("../providers/conn.zig");
+const fault = @import("../providers/fault.zig");
+const pulse = @import("pulse.zig");
 const other_pc = @import("other_pc.zig");
 
 pub const Remote = struct {
@@ -43,6 +45,7 @@ pub const Remote = struct {
     /// That, or a private file: from then on pages of hosts nobody named are asked about
     /// (tools/hosts.zig; web_here.zig, `foreign`).
     foreign: bool = false,
+    calm: bool = false, // auto mode: a page is asked about only when its address looks like it carries a login
     /// Whose words are the user's, where the messages do not show it: `convo` is the chat that a
     /// subagent works for. The server opens what the user named without a question.
     own: ?struct { pasted: *const @import("convo.zig").Pasted, convo: ?*const Convo = null } = null,
@@ -56,6 +59,8 @@ pub const Remote = struct {
     full: bool = false, // the server refused it: the conversation is longer than its context
     refused: bool = false, // `lost`: nobody took the request
     begun: bool = false, // words of the reply were shown
+    bad: bool = false, // what was sent is refused for what is in it: the same again would be, too
+    busy_s: ?u64 = null, // it was too busy for it, and asks to be asked again after so long
     ran: bool = false, // the server ran a tool of its own for it: that is not done twice
     /// The conversation a reply belongs to: what the server's own tools read for it goes in there
     /// step by step, as ordinary calls and results ("zinc_rounds"). Null: that is not wanted.
@@ -203,9 +208,16 @@ pub const Remote = struct {
     pub fn settle(r: *Remote, ms: usize, sink: ?turn.Sink) void {
         const x = r.ahead orelse return;
         var t: usize = 0;
+        var hush: ?pulse.Hush = if (sink != null and other_pc.through(r) == null) .{ .port = r.port, .name = r.name(), .sink = sink.? } else null;
+        defer if (hush) |*h| h.over();
+        var was: usize = 0;
         while (t < ms and !x.done.load(.acquire)) : (t += 5) {
             if (sink) |s| {
                 if (s.stop(s.ctx)) break;
+                if (hush) |*h| {
+                    if (x.at.load(.monotonic) != was) h.heard() else if (h.tick(false) catch false) break; // (it hangs: the message will say so)
+                    was = x.at.load(.monotonic);
+                }
                 if (s.progress) |f| if (x.of.load(.monotonic) > 0) f(s.ctx, x.at.load(.monotonic), x.of.load(.monotonic));
             }
             const ts: libc.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
@@ -235,6 +247,7 @@ pub const Remote = struct {
         r.err_msg = "";
         r.lost = false;
         r.full = false;
+        r.bad = false;
         r.ensureConvId();
         const said = &r.wrong;
         var cv = convo.*;
@@ -247,14 +260,20 @@ pub const Remote = struct {
             tools = f.tools;
             began = f.effort;
         }
-        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = if (r.no_calls) 0 else r.max_tokens, .whole = r.whole, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .bare = &r.bare }, sink, said) catch |e| {
+        const search = if (convo.first(c.by)) |f| f.search else convo.search;
+        const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = if (r.no_calls) 0 else r.max_tokens, .whole = r.whole, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .search = search, .sources = if (r.who) |w| &w.web.sources else null, .bare = &r.bare }, sink, said) catch |e| {
             if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], said.cost);
             r.n_ctx = c.room();
             r.lost = if (said.kind) |k| k.passes() else false;
             r.full = said.kind == .long; // (trim.zig makes room and asks again)
+            r.bad = if (said.kind) |k| k == .long or k == .refused or k == .input else false;
             return if (e == error.Server) r.fail("{s}", .{said.text()}) else e;
         };
         r.last = got.stats;
+        if (got.searched.len > 0) {
+            r.web = true;
+            @import("web_here.zig").took(r.gpa, got.searched);
+        }
         r.n_ctx = c.room();
         r.moved = false;
         if (r.as == null) if (r.who) |w| if (got.stats.reached()) w.cached.filled(c, Who.wall(w.io) - @as(i64, @intCast((got.stats.prefill_ns + got.stats.decode_ns) / std.time.ns_per_ms)), got.stats.hour or r.hour);
@@ -364,6 +383,7 @@ pub const Remote = struct {
         // (a project file read here is as untrusted as AGENTS.md: the server cannot see it come in)
         if (r.project_instructions or r.project.len > 0) try w.writeAll("\"zinc_project_instructions\":true,");
         if (r.foreign or r.web) try w.writeAll("\"zinc_foreign_text\":true,");
+        if (r.calm) try w.writeAll("\"zinc_pages_free\":true,");
         if (r.own) |o| if (o.convo != null or o.pasted.list.items.len > 0) {
             try w.writeAll("\"zinc_said\":[");
             var n: usize = 0;
@@ -406,7 +426,9 @@ pub const Remote = struct {
         if (r.port == 0) if (r.who) |w| if (other_pc.on(w) and !try other_pc.join(w, r, sink)) return r.fail("{s} /model zinc tries again.", .{w.why});
         const pc = other_pc.through(r);
         if (pc) |t| t.wake(.{ .ctx = sink.ctx, .f = sink.stop });
+        if (r.port == 0) if (r.who) |w| if (w.installed and w.why.len > 0) return r.fail("{s} /model tries again, or connects another model.", .{w.why});
         if (r.port == 0) return r.fail("nobody answers here yet: /providers connects a model, zn serve starts Zinc's own", .{});
+        if (sink.waits) |f| f(sink.ctx, r.name());
         // (one that is still on its way would hold up the message, and takes the same line)
         r.settle(if (pc != null and r.ahead != null and r.ahead.?.of.load(.monotonic) == 0) 0 else 180_000, sink);
         return r.insist(convo, sink) catch |e| {
@@ -429,7 +451,13 @@ pub const Remote = struct {
         var told = false;
         var drops: usize = 0;
         var left = r.patience_ms;
+        var busy: usize = 0;
         while (true) return r.replyOnce(convo, sink) catch |e| {
+            if (e == error.Server and !r.begun and !r.ran and r.patience_ms > 0 and busy < 5) if (r.busy_s) |s| {
+                busy += 1;
+                try pulse.pause(sink, r.name(), "is busy with other chats", s);
+                continue;
+            };
             if (e != error.Server or !r.lost or r.patience_ms == 0) return e;
             if (r.refused) {
                 if (!there or left == 0) return e;
@@ -443,7 +471,7 @@ pub const Remote = struct {
                 left -|= nap;
                 const ts: libc.timespec = .{ .sec = 0, .nsec = nap * std.time.ns_per_ms };
                 _ = libc.nanosleep(&ts, null);
-                if (sink.stop(sink.ctx)) return e;
+                if (sink.stop(sink.ctx)) return error.Interrupted;
                 continue;
             }
             there = true;
@@ -465,21 +493,25 @@ pub const Remote = struct {
         r.begun = false;
         r.ran = false;
         r.refused = false;
+        r.bad = false;
+        r.busy_s = null;
         const fd = hc.connect(r.port, 600) orelse {
             r.refused = true;
             var b: [300]u8 = undefined;
             return r.drop("{s}", .{other_pc.gone(r, &b) orelse "Zinc's server does not answer. !zn status shows its state, /retry asks again."});
         };
         defer _ = libc.close(fd);
-        wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo) catch |e| {
-            if (e != error.WriteFailed) return e;
-            _ = libc.shutdown(fd, libc.SHUT.WR); // it stopped reading: it may have said why
-        };
+        if (sink.waits) |f| f(sink.ctx, r.name());
         var s: Stream = .{ .r = r, .sink = sink, .a = a, .ev = .init(r.gpa) };
+        wire.send(a, fd, r.port, r.key, try r.fields(a, convo), convo, .{ .ctx = sink.ctx, .f = sink.stop }) catch |e| switch (e) {
+            error.Stopped => s.stats.interrupted = true,
+            error.WriteFailed => _ = libc.shutdown(fd, libc.SHUT.WR), // it stopped reading: it may have said why
+            else => return e,
+        };
         defer s.ev.deinit();
         errdefer s.out.deinit(r.gpa);
         errdefer s.think.deinit(r.gpa);
-        try s.run(fd);
+        if (!s.stats.interrupted) try s.run(fd);
         const calls = try s.ownCalls();
         errdefer {
             var none: turn.Reply = .{ .text = &.{}, .reasoning = &.{}, .stats = .{}, .calls = calls };
@@ -493,6 +525,12 @@ pub const Remote = struct {
         errdefer r.gpa.free(owned_text);
         const done: []const convo_zig.Msg = if (r.keep != null and calls.len > 0) try r.keep.?.arena.allocator().dupe(convo_zig.Msg, s.beside.items) else &.{};
         return .{ .text = owned_text, .reasoning = try s.think.toOwnedSlice(r.gpa), .stats = r.last, .calls = calls, .done = done };
+    }
+
+    /// Who is waited for, in the live line.
+    fn name(r: *const Remote) []const u8 {
+        const w = r.who orelse return "the model";
+        return if (other_pc.through(r) != null) other_pc.which(w) else w.ownName();
     }
 
     fn fail(r: *Remote, comptime fmt: []const u8, args: anytype) error{Server} {
@@ -597,24 +635,26 @@ const Stream = struct {
 
     fn run(s: *Stream, fd: libc.fd_t) !void {
         var pending: std.ArrayList(u8) = .empty;
+        var first_head: std.ArrayList(u8) = .empty;
         var buf: [8192]u8 = undefined;
-        var quiet: usize = 0; // tenths of a second without a word, at the beginning
+        const far_ = other_pc.through(s.r) != null; // (over_ssh/ looks after its line itself)
+        var hush: pulse.Hush = .{ .port = s.r.port, .name = s.r.name(), .sink = s.sink };
+        defer hush.over();
         while (true) {
             if (s.sink.stop(s.sink.ctx)) { // hanging up cancels the request
                 s.stats.interrupted = true;
                 return;
             }
             var pfd = [1]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
-            switch (libc.poll(&pfd, 1, 100)) {
+            switch (libc.poll(&pfd, 1, 50)) {
                 0 => {
-                    quiet += 1;
-                    if (quiet == 30 and !s.head) if (s.sink.waits) |f| if (other_pc.through(s.r) != null) f(s.sink.ctx, other_pc.which(s.r.who.?));
+                    if (!far_ and try hush.tick(s.r.begun or s.r.ran)) return s.r.fail("Zinc's server hangs: nothing has come from it for {d} seconds, and it does not say how it is. End it with !zn stop, start it with /model zinc, then /retry.", .{@divTrunc(pulse.hang_ms, 1000)});
                     continue;
                 },
                 1 => {},
                 else => continue, // a signal ended it, and there is nothing to read
             }
-            if (quiet >= 30 and !s.head) if (s.sink.waits) |f| f(s.sink.ctx, "");
+            hush.heard();
             const n = hc.read(fd, &buf);
             if (n < 0 and (s.head or other_pc.through(s.r) == null)) return s.r.drop("the connection to the server broke; /retry asks again", .{});
             if (n <= 0) break;
@@ -623,9 +663,13 @@ const Stream = struct {
                 const at = std.mem.indexOf(u8, pending.items, "\r\n\r\n") orelse continue;
                 s.status = hc.status(pending.items);
                 s.head = true;
+                try first_head.appendSlice(s.a, pending.items[0..at]);
                 pending.replaceRangeAssumeCapacity(0, at + 4, &.{});
             }
-            if (s.status != 200) continue; // a JSON error body: read it whole
+            if (s.status != 200 or fault.page(pending.items) != null) { // an error's body, or somebody's page: whole
+                if (pending.items.len > 1 << 20) break;
+                continue;
+            }
             var from: usize = 0;
             while (blank(pending.items, from)) |end| {
                 const done = try s.event(pending.items[from..end]);
@@ -645,10 +689,15 @@ const Stream = struct {
             s.r.refused = true;
             return s.r.drop("the server is shutting down; /retry asks again, `zn status` says how it is", .{});
         }
+        const why = errorText(s.a, pending.items);
+        if (why == null) if (fault.page(pending.items)) |t| return s.r.fail("What answers at port {d} is not Zinc's server: it sent a web page{s}{s}{s}. /model zinc looks for the server, /retry asks again.", .{ s.r.port, if (t.len > 0) " (\"" else "", @import("text.zig").completePrefix(t[0..@min(t.len, 100)]), if (t.len > 0) "\")" else "" });
+        if (s.status == 429 or s.status == 503 or s.status == 529) s.r.busy_s = retryAfter(s.a, first_head.items);
         if (s.status != 200) {
-            const why = errorText(s.a, pending.items) orelse "the server refused the request";
             s.r.full = std.mem.indexOf(u8, pending.items, too_long) != null;
-            return s.r.fail("{s}", .{why});
+            s.r.bad = s.r.full or s.status == 400 or s.status == 413 or s.status == 422;
+            if (s.status == 401 or s.status == 403) return s.r.fail("Zinc's server does not let this chat in{s}{s}. Its key goes into \"api_key\" in ~/.zinc/config.json, or into ZINC_API_KEY.", .{ if (why != null) ": " else "", std.mem.trimEnd(u8, why orelse "", ".") });
+            const again = if (why) |x| s.status >= 500 and std.mem.indexOf(u8, x, "retry") == null else false;
+            return if (why) |x| s.r.fail("{s}{s}", .{ if (again) std.mem.trimEnd(u8, x, ".") else x, if (again) ". /retry asks again." else "" }) else s.r.fail("Zinc's server refused this and does not say why ({d}). /retry asks again, !zn status shows how it is.", .{s.status});
         }
         return s.r.drop("the reply was cut off in the middle; /retry asks again", .{});
     }
@@ -681,7 +730,12 @@ const Stream = struct {
             if (std.mem.eql(u8, d, "[DONE]")) return true;
             const v = js.view(s.ev.allocator(), d) catch continue;
             if (v != .object) continue;
-            if (errorIn(v)) |m| return if (std.mem.indexOf(u8, d, halting) != null) s.r.drop("the server stopped in the middle of the reply; /retry asks again", .{}) else s.r.fail("{s}", .{m});
+            if (errorIn(v)) |m| {
+                if (std.mem.indexOf(u8, d, halting) != null) return s.r.drop("the server stopped in the middle of the reply; /retry asks again", .{});
+                s.r.full = std.mem.indexOf(u8, d, too_long) != null;
+                s.r.bad = s.r.full;
+                return s.r.fail("{s}", .{m});
+            }
             if (v.object.get("timings")) |t| if (t == .object) s.timings(t.object);
             const ch = v.object.get("choices") orelse continue;
             if (ch != .array or ch.array.items.len == 0 or ch.array.items[0] != .object) continue;
@@ -743,6 +797,10 @@ const Stream = struct {
             return;
         }
         if (std.mem.eql(u8, typ, "round")) return s.round(o);
+        if (std.mem.eql(u8, typ, "looped")) {
+            s.stats.looped = true;
+            return;
+        }
         if (std.mem.eql(u8, typ, "context_full")) { // the stats line says why the turn was cut
             s.stats.context_full = true;
             s.stats.truncated = true;
@@ -819,6 +877,15 @@ const Stream = struct {
 
 fn mcpOf(a: std.mem.Allocator, o: std.json.ObjectMap) ?[]const u8 {
     return steps.mcpName(a, str(o.get("name")) orelse return null);
+}
+
+/// Seconds the server asks to wait, when it says so and they are few.
+fn retryAfter(a: std.mem.Allocator, head: []const u8) ?u64 {
+    const all = std.ascii.allocLowerString(a, head) catch return null;
+    const key = "\nretry-after:";
+    const at = (std.mem.indexOf(u8, all, key) orelse return null) + key.len;
+    const n = fault.seconds(std.mem.sliceTo(all[at..], '\r')) orelse return null;
+    return if (n <= 60) @max(1, n) else null;
 }
 
 /// {"error":{"message":...}} -> the message.
@@ -1104,7 +1171,9 @@ test "stream refusals surface the server message (error event and HTTP status)" 
     const cases = [_]struct { payload: []const u8, msg: []const u8 }{
         .{ .payload = "HTTP/1.1 200 OK\r\n\r\ndata: {\"error\":{\"message\":\"boom\"}}\n\n", .msg = "boom" },
         .{ .payload = "HTTP/1.1 500 Nope\r\n\r\n{\"error\":{\"message\":\"kaput\"}}", .msg = "kaput" },
-        .{ .payload = "HTTP/1.1 403 Nope\r\n\r\nnot json", .msg = "the server refused the request" },
+        .{ .payload = "HTTP/1.1 403 Nope\r\n\r\nnot json", .msg = "does not let this chat in. Its key goes into" },
+        .{ .payload = "HTTP/1.1 500 Nope\r\n\r\nnot json", .msg = "refused this and does not say why (500). /retry" },
+        .{ .payload = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!DOCTYPE html><title>Router</title>", .msg = "is not Zinc's server: it sent a web page (\"Router\")." },
     };
     for (cases) |cs| {
         var fds: [2]libc.fd_t = undefined;

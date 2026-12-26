@@ -50,8 +50,10 @@ pub fn draw(gpa: std.mem.Allocator, w: *std.Io.Writer, s_: []const u8, hot: []co
         if (hot.len > 0 and in(r, hot[0..1])) break i;
     } else 0;
     if (most < 3) { // no room for what stands between
-        try row(w, s, rows[first], hot, k.color);
-        if (most == 2) try more(w, n - 1, 0, all_of_it, k);
+        if (most == 1) try part(w, s, rows[first], hot, k) else {
+            try row(w, s, rows[first], hot, k.color);
+            try more(w, n - 1, 0, all_of_it, k);
+        }
         out.rows = most;
         return out;
     }
@@ -73,6 +75,24 @@ pub fn draw(gpa: std.mem.Allocator, w: *std.Io.Writer, s_: []const u8, hot: []co
 }
 
 const all_of_it = "ctrl+o shows all of it";
+
+/// The only row there is room for: it must not look like all of the command.
+fn part(w: *std.Io.Writer, s: []const u8, r: Row, hot: []const [2]u32, k: Look) !void {
+    const end = if (k.width < 30) " …" else " … ctrl+o";
+    const wide = k.width -| (indent + 1 + text.width(end));
+    var to: usize = r[0];
+    var n: usize = 0;
+    while (to < r[1]) {
+        const next = text.next(s, to);
+        n += if (s[to] == '\t') 4 else text.width(s[to..next]);
+        if (n > wide) break;
+        to = next;
+    }
+    var o: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
+    defer o.deinit();
+    try row(&o.writer, s, .{ r[0], @intCast(to) }, hot, k.color);
+    try w.print("{s}{s}{s}{s}\n", .{ std.mem.trimEnd(u8, o.written(), " \n"), if (k.color) theme.dim else "", end, if (k.color) theme.reset else "" });
+}
 
 /// Whether one of the words is in the row.
 fn in(r: Row, hot: []const [2]u32) bool {
@@ -205,11 +225,13 @@ test "a command in a question: whole, or its beginning, the word that counts, an
         var o: std.Io.Writer.Allocating = .init(std.testing.allocator);
         defer o.deinit();
         const d = try draw(std.testing.allocator, &o.writer, long, &at, .{ .width = wide, .most = m });
-        try std.testing.expect(d.rows <= m and std.mem.indexOf(u8, o.written(), "    sudo\n") != null);
+        try std.testing.expect(d.rows <= m and std.mem.indexOf(u8, o.written(), if (m == 1) "    sudo …" else "    sudo\n") != null);
         var it = std.mem.splitScalar(u8, o.written(), '\n');
         while (it.next()) |l| try std.testing.expect(text.width(l) <= wide);
     };
     _ = try T.eq("    ab\n", "a\x1b[2Jb", &.{}, k); // its bytes do nothing here
+    // one row for a command of two: it does not look like all of it
+    _ = try T.eq("    rm -rf build && git push … ctrl+o\n", "rm -rf build && git push --force origin main", &.{}, .{ .width = 39, .most = 1 });
 }
 
 fn drawn(a: std.mem.Allocator, s: []const u8, words: []const [2]u32, most: usize) ![]const u8 {
@@ -241,6 +263,6 @@ test "each row with a word that counts stands in the question before any other" 
     try many.append(a, two[1]);
     try std.testing.expectEqualStrings("    kill 1\n    … 37 more lines, 9 bold\n    echo 37\n    … 22 more lines\n    sudo cp x /etc/y\n    … 1 more line   ctrl+o shows all of it\n", try drawn(a, s.items, many.items, 6));
     // hardly any room
-    try std.testing.expectEqualStrings("    sudo cp x /etc/y\n", try drawn(a, s.items, two[1..], 1));
+    try std.testing.expectEqualStrings("    sudo cp x /etc/y … ctrl+o\n", try drawn(a, s.items, two[1..], 1));
     try std.testing.expectEqualStrings("    sudo cp x /etc/y\n    … 62 more lines   ctrl+o shows all of it\n", try drawn(a, s.items, two[1..], 2));
 }

@@ -17,8 +17,6 @@ const said = [_][2][]const u8{
 /// A line about a step that begins, or that was made.
 pub fn line(a: Allocator, s_: []const u8) ![]const u8 {
     const s = std.mem.trim(u8, s_[0 .. std.mem.indexOfScalar(u8, s_, '\n') orelse s_.len], " .");
-    const out = "Run outside the sandbox: ";
-    if (std.mem.startsWith(u8, s, out)) return std.mem.concat(a, u8, &.{ "runs ", command(s[out.len..]), " outside the sandbox" });
     if (std.mem.startsWith(u8, s, "Run ")) return std.mem.concat(a, u8, &.{ "runs ", command(s["Run ".len..]) });
     const n = std.mem.indexOfScalar(u8, s, ' ') orelse s.len;
     for (said) |x| if (std.mem.eql(u8, s[0..n], x[0])) return std.mem.concat(a, u8, &.{ x[1], s[n..] });
@@ -38,11 +36,7 @@ pub fn step(a: Allocator, call: []const u8, sum: []const u8, show: []const u8, o
         .searched => std.mem.concat(a, u8, &.{ "searches for ", d.name }),
         .web => std.mem.concat(a, u8, &.{ "searches the web for ", d.name }),
         .opened => std.mem.concat(a, u8, &.{ "opens ", d.name }),
-        .ran => blk: {
-            const out = " outside the sandbox";
-            const outside = std.mem.endsWith(u8, d.name, out);
-            break :blk std.mem.concat(a, u8, &.{ "runs ", command(if (outside) d.name[0 .. d.name.len - out.len] else d.name), if (outside) out else "" });
-        },
+        .ran => std.mem.concat(a, u8, &.{ "runs ", command(d.name) }),
         .started => std.mem.concat(a, u8, &.{ "starts ", command(d.name), " in the background" }),
         else => line(a, d.line),
     };
@@ -139,7 +133,7 @@ test "does: a step in the words of a row" {
     const a = ar.allocator();
     for ([_][2][]const u8{
         .{ "Run cd sand; cargo test\nmore", "runs cargo test" },
-        .{ "Run outside the sandbox: git push", "runs git push outside the sandbox" },
+        .{ "Run git push", "runs git push" },
         .{ "Searching the web for zig io", "searches the web for zig io" },
         .{ "Reading docs.example", "reads docs.example" },
         .{ "Changed a.zig at line 3", "changes a.zig at line 3" },

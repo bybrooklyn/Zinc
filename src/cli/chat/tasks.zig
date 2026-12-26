@@ -17,10 +17,11 @@ pub fn list(s: *Jobs, a: std.mem.Allocator, out: *std.ArrayList(Item), after: ?u
         const j = if (old) all[all.len - 1 - i] else all[i];
         if (j.done.load(.acquire) != old or j.id <= after orelse 0) continue;
         const how = if (old) ended(j) else "";
+        const name = @import("does.zig").command(j.name);
         try out.append(a, .{
             .key = .{ .job = true, .id = j.id },
-            .name = try std.fmt.allocPrint(a, "job {d}", .{j.id}),
-            .what = if (old) how else try std.mem.concat(a, u8, &.{ "runs ", @import("does.zig").command(j.name) }),
+            .name = try std.fmt.allocPrint(a, "Job {d}: {s}", .{ j.id, name[0 .. std.mem.indexOfScalar(u8, name, '\n') orelse name.len] }),
+            .what = how,
             .ms = j.ms(),
             .is = if (!old) .works else if (std.mem.eql(u8, how, "done")) .done else .failed,
         });
@@ -110,12 +111,11 @@ test "tasks: those that run are in the list, with their time so far" {
     var all: std.ArrayList(Item) = .empty;
     try list(&s, ar.allocator(), &all, null);
     try std.testing.expectEqual(@as(usize, 1), all.items.len);
-    try std.testing.expectEqualStrings("job 7", all.items[0].name);
-    try std.testing.expectEqualStrings("runs cargo build --release", all.items[0].what);
+    try std.testing.expectEqualStrings("Job 7: cargo build --release", all.items[0].name);
     try std.testing.expect(all.items[0].key.job and all.items[0].ms.? < 60_000);
     out[1].got = error.Unfinished; // the one that has ended, for who asks
     try list(&s, ar.allocator(), &all, 14); // (it was an earlier chat's)
     try std.testing.expectEqual(@as(usize, 1), all.items.len);
     try list(&s, ar.allocator(), &all, 0);
-    try std.testing.expect(all.items.len == 2 and all.items[1].key.id == 14 and all.items[1].is == .failed);
+    try std.testing.expect(all.items.len == 2 and all.items[1].key.id == 14 and all.items[1].is == .failed and std.mem.eql(u8, all.items[1].what, "failed"));
 }

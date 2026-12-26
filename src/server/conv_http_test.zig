@@ -70,10 +70,15 @@ pub fn stats(msg: std.json.Value) std.json.ObjectMap {
     return msg.object.get("stats").?.object;
 }
 
+fn sameSeed(_: ?std.Io) u64 {
+    return 0;
+}
+
 test "conversations over HTTP: turns reuse the prefix, title, search, rename, export, import" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
+    f.cfg.fresh_seed = sameSeed; // (one reply in a hundred holds a <think> of its own: the next prompt then differs before it)
     const id = (try f.json("POST", "/zinc/conversations", "{}")).object.get("id").?.string;
     const s1 = try f.call(f.cfg, "POST", try f.path("/zinc/conversations/{s}/messages", .{id}), "{\"content\":\"hello zebra\",\"settings\":{\"thinking\":\"off\"}}");
     try std.testing.expect(std.mem.indexOf(u8, s1, "text/event-stream") != null);
@@ -375,6 +380,9 @@ test "conversations over HTTP: a server stop ends a turn at its next token, part
     const a = f.arena.allocator();
     var fds: [2]libc.fd_t = undefined;
     try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
+    // (a little room only, so that the reply waits for its reader: on a busy machine it was over before the stop)
+    const room: c_int = 4096;
+    _ = libc.setsockopt(fds[0], libc.SOL.SOCKET, libc.SO.SNDBUF, &room, @sizeOf(c_int));
     const body = "{\"content\":\"tell me everything\",\"settings\":{\"thinking\":\"off\",\"seed\":1}}";
     try http.writeAll(fds[1], try std.fmt.allocPrint(a, "POST /zinc/conversations/{s}/messages HTTP/1.1\r\nHost: localhost\r\nContent-Length: {d}\r\n\r\n{s}", .{ id, body.len, body }));
     const Reader = struct {

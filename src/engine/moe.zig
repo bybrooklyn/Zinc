@@ -14,6 +14,7 @@ const State = @import("state.zig").State;
 const Pool = @import("pool.zig").Pool;
 const route_trace = @import("route_trace.zig");
 const predict_trace = @import("predict_trace.zig");
+const expv = @import("expv.zig");
 const math = @import("math.zig");
 const sigmoid = math.sigmoid;
 const silu = math.silu;
@@ -310,7 +311,8 @@ pub fn expertRows(c: *const Config, st: *State, m: *const Moe, x: []const f32, s
 fn sharedOut(c: *const Config, st: *State, m: *const Moe, scale: f32, y: []f32, out: []f32) void {
     const S = c.shared_inter;
     const sg = st.moe_sg[0..S];
-    for (sg, st.moe_su[0..S]) |*g, u| g.* = silu(g.*) * u;
+    expv.siluAll(sg);
+    for (sg, st.moe_su[0..S]) |*g, u| g.* *= u;
     st.matvec(m.sh_down, sg, y);
     axpy(sigmoid(scale), y, out);
 }
@@ -387,7 +389,8 @@ pub fn batch(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const B
     const S = c.shared_inter;
     st.matmat(m.sh_gate, n, x[0 .. n * H], b.sg[0 .. n * S]);
     st.matmat(m.sh_up, n, x[0 .. n * H], b.su[0 .. n * S]);
-    for (b.sg[0 .. n * S], b.su[0 .. n * S]) |*g, u| g.* = silu(g.*) * u;
+    expv.siluAll(b.sg[0 .. n * S]);
+    for (b.sg[0 .. n * S], b.su[0 .. n * S]) |*g, u| g.* *= u;
     st.matmat(m.sh_down, n, b.sg[0 .. n * S], b.ys[0 .. n * H]);
     st.matmat(m.sh_scale, n, x[0 .. n * H], b.scale[0..n]);
     for (0..n) |t| axpy(sigmoid(b.scale[t]), b.ys[t * H ..][0..H], out[t * H ..][0..H]);
@@ -424,7 +427,7 @@ pub fn sortSlots(b: *const Batch, ns: usize, E: usize) void {
 /// out = the routed experts' weighted sums for n tokens, the router's logits already in b.logits.
 pub fn batchRouted(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const Batch, n: usize, x: []const f32, out: []f32) void {
     const router_start = st.decodeNow();
-    routeBatch(c, li, b, n);
+    routeOn(c, if (n >= 64) st.pool else null, li, b, n);
     if (st.ptrace) predict_trace.batchLayer(st.allocator, li, x, b.sel, b.wts, n);
     if (st.routes) |g| g.put(li, n, b.sel, c.top_k);
     st.timeDecode(.shared_router, router_start);
@@ -433,9 +436,26 @@ pub fn batchRouted(c: *const Config, st: *State, m: *const Moe, li: usize, b: *c
 
 /// The n tokens' experts and weights (b.sel, b.wts) from their router logits in b.logits.
 pub fn routeBatch(c: *const Config, li: usize, b: *const Batch, n: usize) void {
+    routeOn(c, null, li, b, n);
+}
+
+fn routeOn(c: *const Config, pool: ?*Pool, li: usize, b: *const Batch, n: usize) void {
     const E = c.num_experts;
     const k = c.top_k;
-    for (0..n) |t| route(c, b.logits[t * E ..][0..E], b.sel[t * k ..][0..k], b.wts[t * k ..][0..k]);
+    const Job = struct {
+        c: *const Config,
+        b: *const Batch,
+        n: usize,
+        fn work(p: *anyopaque, i: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            const e_ = j.c.num_experts;
+            const k_ = j.c.top_k;
+            for (i * token_block..@min(j.n, (i + 1) * token_block)) |t| route(j.c, j.b.logits[t * e_ ..][0..e_], j.b.sel[t * k_ ..][0..k_], j.b.wts[t * k_ ..][0..k_]);
+        }
+    };
+    var job: Job = .{ .c = c, .b = b, .n = n };
+    const tasks = (n + token_block - 1) / token_block;
+    if (pool) |pl| pl.run(tasks, &job, Job.work) else for (0..tasks) |i| Job.work(&job, i);
     if (route_trace.on()) route_trace.add(c.layer_kinds.len, E, k, li, n, k, k, b.sel, b.wts);
 }
 
@@ -668,6 +688,17 @@ const PerToken = struct {
 };
 
 fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: usize, x: []const f32, out_: ?[]f32, e_lo: usize, e_hi: usize, ids: ?[]const u16) void {
+    if (!b.prefill) { // a round: all its experts of this layer are named before the first runs, so the file is asked for them at once
+        var sel: [1024]u32 = undefined;
+        var ns: usize = 0;
+        for (0..e_hi - e_lo) |i| {
+            const e = if (ids) |d| d[i] else e_lo + i;
+            if (b.start[e + 1] == b.start[e]) continue;
+            sel[ns] = @intCast(e);
+            ns += 1;
+        }
+        @import("xtier.zig").note(bp, sel[0..ns]);
+    }
     var per: PerToken = .{ .c = c, .bp = bp, .b = b, .n = n, .x = x, .e_lo = e_lo, .e_hi = e_hi };
     per.run(st, PerToken.quant);
     const Job = struct {
@@ -675,7 +706,7 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
         bp: bpx.Layer,
         b: *const Batch,
         e_lo: usize,
-        ids: ?[]const u16,
+        ids: ?[]const u16, // in place of e_lo..: these experts, in this order
         pf: bool,
         fn work(p: *anyopaque, i: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
@@ -689,7 +720,6 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
             var sc: [N][*]const f32 = undefined;
             var yp: [N][*]f32 = undefined;
             var slots = j.b.order[j.b.start[e]..j.b.start[e + 1]];
-            if (slots.len > 0 and !j.pf) @import("xtier.zig").noteDecode(j.bp, @intCast(e));
             while (slots.len > 0) {
                 const nt = @min(slots.len, N);
                 for (slots[0..nt], 0..) |slot, s| {
@@ -699,14 +729,18 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
                     sc[s] = j.b.scx[t * g ..].ptr;
                     yp[s] = j.b.slot_y[slot * HH ..].ptr;
                 }
-                bpx.expertTokens(j.bp, e, ap[0..nt], sp[0..nt], sc[0..nt], j.c.moe_inter, yp[0..nt], if (j.pf) .prefill else .decode);
+                bpx.expertTokens(j.bp, e, ap[0..nt], sp[0..nt], sc[0..nt], j.c.moe_inter, yp[0..nt], if (j.pf) .prefill else .noted);
                 slots = slots[nt..];
             }
         }
     };
-    var job: Job = .{ .c = c, .bp = bp, .b = b, .e_lo = e_lo, .ids = ids, .pf = b.prefill };
-    const split = ids == null and (if (st.pool) |pl| bpSplit(c, pl, bp, b, n, e_lo, e_hi) else false);
-    if (!split) if (st.pool) |pl| pl.run(e_hi - e_lo, &job, Job.work) else for (0..e_hi - e_lo) |i| Job.work(&job, i);
+    var buf: [1024]u16 = undefined;
+    const order = ids orelse if (b.prefill and e_lo == 0 and e_hi == bp.gu.len) @import("xtier.zig").inOrder(bp, b.start, &buf) else null;
+    const n_jobs = if (order) |o| o.len else e_hi - e_lo;
+    var job: Job = .{ .c = c, .bp = bp, .b = b, .e_lo = e_lo, .ids = order, .pf = b.prefill };
+    const whole = ids == null and e_lo == 0 and e_hi == c.num_experts;
+    const split = ids == null and (if (st.pool) |pl| (whole and !b.prefill and @import("moe_round.zig").run(c, pl, bp, b, n)) or bpSplit(c, pl, bp, b, n, e_lo, e_hi) else false);
+    if (!split) if (st.pool) |pl| pl.run(n_jobs, &job, Job.work) else for (0..n_jobs) |i| Job.work(&job, i);
     per.out = out_ orelse return; // the caller sums slot_y
     var mine: [1024]bool = undefined;
     if (ids) |d| {
@@ -757,9 +791,7 @@ fn bpSplit(c: *const Config, pl: *Pool, bp: bpx.Layer, b: *const Batch, n: usize
             const t0 = m.n_row_tiles * part / j.per;
             const t1 = m.n_row_tiles * (part + 1) / j.per;
             if (t0 == t1) return;
-            if (!j.down and part == 0) {
-                if (j.pf) @import("xtier.zig").notePrefill(j.bp, @as(u32, e)) else @import("xtier.zig").noteDecode(j.bp, @as(u32, e));
-            }
+            if (!j.down and part == 0 and j.pf) @import("xtier.zig").notePrefill(j.bp, @as(u32, e), j.b.start[e + 1] - j.b.start[e]);
             const sub = m.tiles(t0, t1);
             const g = bpx.actGroups(HH);
             const g2 = bpx.actGroups(II);

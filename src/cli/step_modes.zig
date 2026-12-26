@@ -59,7 +59,7 @@ pub fn deferSweep(gpa: std.mem.Allocator, model: *const engine.Model, st: *engin
 
 test "modes ms divides by the token count, median is the upper middle" {
     const testing = std.testing;
-    try testing.expectEqual(@as(f64, 2), ms(2_000_000, 1000));
+    try testing.expectEqual(@as(f64, 2), ms(2_000_000_000, 1000));
     try testing.expectEqual(@as(f64, 0), ms(0, 5));
     var x = [_]f64{ 30, 10, 20 };
     try testing.expectEqual(@as(f64, 20), median(&x));

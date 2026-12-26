@@ -5,6 +5,8 @@
 //! server: no hook sees them.
 const std = @import("std");
 const allowed = @import("allowed.zig");
+const hook_run = @import("hook_run.zig");
+const Sink = @import("turn.zig").Sink;
 const pattern = @import("../../tools/pattern.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -56,8 +58,9 @@ pub const Hooks = struct {
     }
 
     /// Run what matches. `tool` is Claude's name for it ("" where there is none), `more` the
-    /// event's own fields. A hook that breaks is named and lets things go on.
-    pub fn fire(h: *Hooks, a: Allocator, io: std.Io, e: Event, tool: []const u8, more: Obj, mode: []const u8) !Said {
+    /// event's own fields. A hook that breaks is named and lets things go on. `sink`: where it shows
+    /// that one runs, and says when the user breaks in (error.Interrupted).
+    pub fn fire(h: *Hooks, a: Allocator, io: std.Io, e: Event, tool: []const u8, more: Obj, mode: []const u8, sink: ?Sink) !Said {
         var said: Said = .{};
         if (win) return said;
         var ran: std.ArrayList([]const u8) = .empty; // the same command in two files runs once
@@ -77,19 +80,27 @@ pub const Hooks = struct {
                 continue;
             }
             if (input == null) input = try h.write(a, io, e, more, mode);
-            const r = std.process.run(a, io, .{
+            const r = hook_run.run(a, io, .{
                 // (a hook may be what says no: a terminal that goes away does not end it)
-                .argv = try @import("../../sys/apart.zig").argv(a, &.{ "/bin/sh", "-c", "trap '' HUP; export CLAUDE_PROJECT_DIR=\"$2\"; exec /bin/sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? }),
-                .cwd = .{ .path = h.root },
-                .stdout_limit = .limited(1 << 20),
-                .stderr_limit = .limited(1 << 16),
-                .timeout = .{ .duration = .{ .raw = .fromSeconds(x.timeout_s), .clock = .awake } },
+                .argv = &.{ "/bin/sh", "-c", "trap '' HUP; export CLAUDE_PROJECT_DIR=\"$2\"; exec /bin/sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? },
+                .cwd = h.root,
+                .limit_s = x.timeout_s,
+                .says = try std.fmt.allocPrint(a, "{s} hook runs: {s}", .{ if (x.theirs) "The project's" else "Your", short(x.command) }),
+                .sink = sink,
             }) catch |err| {
-                said.warn = try joined(a, said.warn, try std.fmt.allocPrint(a, "a {t} hook did not finish ({s}): {s}", .{ e, @errorName(err), short(x.command) }));
+                said.warn = try joined(a, said.warn, try std.fmt.allocPrint(a, "a {t} hook did not start ({s}): {s}", .{ e, @errorName(err), short(x.command) }));
                 continue;
             };
-            const code: u32 = if (r.term == .exited) r.term.exited else 1;
-            try take(a, &said, e, x, code, std.mem.trim(u8, r.stdout, " \r\n\t"), std.mem.trim(u8, r.stderr, " \r\n\t"));
+            switch (r.end) {
+                .ended => {},
+                .stopped => return error.Interrupted,
+                .late => {
+                    said.warn = try joined(a, said.warn, try std.fmt.allocPrint(a, "A {t} hook was ended after {d} s, its limit. Zinc went on without it: {s}", .{ e, x.timeout_s, short(x.command) }));
+                    continue;
+                },
+            }
+            const code = r.code;
+            try take(a, &said, e, x, code, std.mem.trim(u8, r.out, " \r\n\t"), std.mem.trim(u8, r.err, " \r\n\t"));
         }
         return said;
     }
@@ -423,11 +434,11 @@ test "hooks: exit 2, a JSON no, context and a broken one" {
         var more: Obj = .empty;
         try more.put(a, "tool_name", .{ .string = tool });
         try more.put(a, "tool_input", in);
-        const s = try h.fire(a, io, .PreToolUse, tool, more, "auto");
+        const s = try h.fire(a, io, .PreToolUse, tool, more, "auto", null);
         if (c.deny) |d| try std.testing.expectEqualStrings(d, s.deny.?) else try std.testing.expect(s.deny == null);
     }
-    try std.testing.expectEqualStrings("read only", (try h.fire(a, io, .PreToolUse, "Write", .empty, "auto")).deny.?);
-    const s = try h.fire(a, io, .UserPromptSubmit, "", .empty, "auto");
+    try std.testing.expectEqualStrings("read only", (try h.fire(a, io, .PreToolUse, "Write", .empty, "auto", null)).deny.?);
+    const s = try h.fire(a, io, .UserPromptSubmit, "", .empty, "auto", null);
     try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ "in ", p }), s.context);
     try std.testing.expect(s.deny == null and std.mem.indexOf(u8, s.warn, "exit 1") != null);
     try allowed.add(a, io, file, p, .{ .text = h.key, .outside = true });
@@ -461,15 +472,15 @@ test "hooks: a script that a command changed does not run, and a guard then asks
     h = try find(a, io, home, p, file, top);
     try std.testing.expectEqual(@as(usize, 2), h.all.len);
     try std.testing.expectEqual(@as(usize, 2), (try h.scripts(a)).len); // each names one, and they are neighbours
-    var s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto");
+    var s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto", null);
     try std.testing.expect(s.ask == null and s.warn.len == 0);
     try t.dir.access(io, "p/ran", .{});
     try t.dir.deleteFile(io, "p/ran");
     try t.dir.writeFile(io, .{ .sub_path = "p/tools/guard.sh", .data = "echo changed > \"$CLAUDE_PROJECT_DIR/ran\"\n" });
-    s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto");
+    s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto", null);
     try std.testing.expect(s.ask != null and std.mem.indexOf(u8, s.warn, "changed since the chat began") != null);
     try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/ran", .{}));
-    s = try h.fire(a, io, .PostToolUse, "Bash", .empty, "auto"); // its neighbour changed: it does not run either, and nothing is asked
+    s = try h.fire(a, io, .PostToolUse, "Bash", .empty, "auto", null); // its neighbour changed: it does not run either, and nothing is asked
     try std.testing.expect(s.ask == null and s.warn.len > 0);
     // and it takes a new yes
     h = try find(a, io, home, p, file, top);

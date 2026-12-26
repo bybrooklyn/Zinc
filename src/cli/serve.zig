@@ -127,7 +127,7 @@ pub fn sampleDefaults(alloc: std.mem.Allocator, json: ?[]const u8) sampler.Sampl
 /// --sessions N: conversations kept at once (default 3), each with its own state, within
 /// half the RAM free after loading (server/slots.zig).
 /// Their requests decode together in one batch (server/scheduler.zig), drafts included.
-/// --conv-budget GB (default 10% of the disk's free space, 2-20 GB; 0: off): conversations idle --conv-idle MIN (default 5),
+/// --conv-budget GB (default 10% of the disk's free space, 0.5-20 GB; 0: off): conversations idle --conv-idle MIN (default 5),
 /// evicted or open at shutdown (SIGINT/SIGTERM) are saved to <data dir>/cache/conv and
 /// restored when a prompt extends one (engine/conv_store.zig).
 /// The context a RAM budget gives: what its KV share holds, or a --ctx past it (refused or
@@ -430,6 +430,13 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     engine.warm.start(); // the experts into RAM while the rest loads and requests come
     model.preload(gpu);
     if (mtp_auto and !autoFits(gpu != null)) dropHead(&mtp_path);
+    // drafts on the processor: the small head, if its file is here
+    const small_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null;
+    if (small_auto) {
+        const small = @import("small_head.zig");
+        mtp_path = try small.find(io, arena, home, model_dir, gpu != null);
+        if (mtp_path == null) try small.tell(io, arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) }), &ckpt, gpu != null, out);
+    }
 
     const tok_json = load.modelFile(io, arena, model_dir, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse {
         try err.print("zn serve: no tokenizer.json in '{s}'\n", .{model_dir});
@@ -452,7 +459,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         settings.speculative = mtp.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, &tok) catch |e| bad: {
             try err.print("zn serve: cannot load MTP head '{s}': {s} ({s})\n", .{ path, @errorName(e), engine.diag.last });
             try err.flush();
-            if (!mtp_auto) return @backingInt(config.ExitCode.pack_invalid);
+            if (!mtp_auto and !small_auto) return @backingInt(config.ExitCode.pack_invalid);
             mtp.deinit(gpa); // nobody asked for it: serve without
             mtp = .{};
             dropHead(&mtp_path);
@@ -485,14 +492,18 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const variant = try conv_setup.variant(&ckpt, &model, xbytes);
     settings.disk = .{ .io = io, .dir = try std.fmt.allocPrint(arena, "{s}/{s}/cache", .{ home, config.dataDirName(io, home) }), .variant = variant };
     settings.conv = try conv_setup.store(io, arena, gpa, home, variant, conv_gb);
-    if (settings.conv) |cv| try out.print("zn serve: saved conversations and spilled prefixes: {d} GB budget ({s}, {s})\n", .{ cv.budget >> 30, cv.dir, if (cv.auto) "10% of the disk's free space, 2-20 GB" else "--conv-budget" });
+    if (settings.conv) |cv| try out.print("zn serve: saved conversations and spilled prefixes: {d:.1} GB budget ({s}, {s})\n", .{ @as(f64, @floatFromInt(cv.budget)) / (1 << 30), cv.dir, if (cv.auto) "10% of the disk's free space, 0.5-20 GB" else "--conv-budget" });
     if (settings.conv) |cv| cv.trim(); // what an older version left, or a disk that has filled since
     settings.gpu = gpu;
     // adaptive VRAM (docs/26 §11): a cache with no slots yet still made, to grow later
     const adapt_on = gpu != null and adaptOn();
     engine.xcache.keep_empty = adapt_on;
     @import("../engine/xfreq.zig").variant = variant; // the last session's counts seed the cache
+    if (@import("../engine/xtier.zig").current) |t| @import("../engine/xtier_keep.zig").start(t);
     const dev = gpu_opt.devstep(gpa, gpu, &model, out);
+    var ple_moved = try load.pleVram(gpa, io, pool, &model, gpu, out);
+    defer ple_moved.deinit();
+    if (mtp.head) |*h| h.decoder.embed = model.embed; // (loaded before the rows moved)
     // Windows keeps what the load touched (the mapped files' pages read for the VRAM copies,
     // the load's own buffers) in this process's working set, where it does not count as
     // available memory: ~16-20 GB with Qwen4-35B-A3B's experts all resident, so kv_room cut

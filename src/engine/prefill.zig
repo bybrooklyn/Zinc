@@ -3,6 +3,7 @@
 //! chunk (batched on the GPU when resident). Only the small sequential parts run token by
 //! token: the GDN recurrence, attention over the cache and the PLE conv ring.
 const debug_env = @import("debug_env");
+const host_keep = @import("host_keep.zig");
 const std = @import("std");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
@@ -109,7 +110,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     defer ttft.addProf(.{ bstart, pstart.attn, pstart.gdn, pstart.ple, pstart.hyper, pstart.moe }, st.prof, if (st.gpu) |g| g.busy_ns else 0);
     const rt = @import("route_trace.zig");
     const was = rt.prefill;
-    rt.prefill = true;
+    rt.prefill = st.gdn_round == null;
     defer rt.prefill = was;
     // the trunk resident on the GPU when there is one (calibration, per-token logits and
     // a streams buffer use the host path)
@@ -139,7 +140,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     var arena = std.heap.ArenaAllocator.init(st.allocator);
     defer arena.deinit();
     var ch = try Chunk.init(arena.allocator(), m, @min(tokens.len, per));
-    ch.mb.prefill = true; // xtier: a real prefill chunk, off the decode decay clock
+    ch.mb.prefill = st.gdn_round == null; // xtier: a real prefill chunk is off the decode decay clock, a round is not
 
     const own = st.streams;
     defer st.streams = own;
@@ -163,6 +164,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
         }
         if (st.taps) |tp| try tp.ensure(n);
         try layers(m, st, &ch, chunk, p0);
+        if (st.gdn_round) |r| @memcpy(r.final[0 .. n * H4], ch.streams[0 .. n * H4]);
         if (streams) |out| @memcpy(out[done * H4 ..][0 .. n * H4], ch.streams[0 .. n * H4]);
         if (st.taps) |tp| if (tp.slot(m.layers.len) != null) { // the final mix, of the last token alone
             st.streams = row(ch.streams, n - 1, H4);
@@ -211,6 +213,7 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
     const n = chunk.len;
     const layer = &m.layers[li];
     const ls = &st.layers[li];
+    if (layer.moe.bp) |bp| if (!st.bf16_experts) @import("xtier.zig").soon(bp, n, c.top_k);
     if (layer.ple) |*p| plePart(c, st, p, &ls.ple.?, ch, chunk);
     pre(c, st, &layer.attn_hc, ch, n, true);
     if (st.taps) |tp| for (0..n) |t| tp.put(li, t, row(ch.xs, t, H), row(ch.streams, t, H * c.hc_count));
@@ -280,10 +283,19 @@ fn perToken(st: *State, n: usize, ctx: anytype, comptime f: anytype) void {
     if (st.pool) |pl| pl.run(n, &job, Job.work) else for (0..n) |t| Job.work(&job, t);
 }
 
-pub fn inject(st: *const State, H: usize, hc: usize, ch: *Chunk, n: usize) void {
+pub fn inject(st: *State, H: usize, hc: usize, ch: *Chunk, n: usize) void {
     const start = st.decodeNow();
     defer st.timeDecode(.hyper, start);
-    for (0..n) |t| hyper.inject(row(ch.streams, t, H * hc), row(ch.ys, t, H), row(ch.injs, t, hc));
+    if (n < 16) { // (a decode round: less work than waking the pool)
+        for (0..n) |t| hyper.inject(row(ch.streams, t, H * hc), row(ch.ys, t, H), row(ch.injs, t, hc));
+        return;
+    }
+    const X = struct { H: usize, hc: usize, ch: *Chunk };
+    perToken(st, n, X{ .H = H, .hc = hc, .ch = ch }, struct {
+        fn f(x: X, t: usize) void {
+            hyper.inject(row(x.ch.streams, t, x.H * x.hc), row(x.ch.ys, t, x.H), row(x.ch.injs, t, x.hc));
+        }
+    }.f);
 }
 
 pub fn plePart(cfg: *const Config, st: *State, p: *const ple.Ple, ps: *ple.PleState, ch: *Chunk, chunk: []const u32) void {
@@ -327,7 +339,7 @@ fn gdnPart(cfg: *const Config, st: *State, li: usize, g: *const gdn.Gdn, gs: *gd
         d.gdnChunk(cfg, li, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o) catch break :blk false;
         break :blk true;
     } else false;
-    if (!on_gpu) for (0..n) |t| gdn.core(cfg, st.pool, g, gs, row(ch.raw, t, cd), row(ch.z, t, vd), row(ch.ga, t, nv), row(ch.gb, t, nv), st.gdn_qkv[0..cd], row(ch.o, t, vd));
+    if (!on_gpu and !@import("gdn_chunk.zig").core(cfg, st.pool, g, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o)) for (0..n) |t| gdn.core(cfg, st.pool, g, gs, row(ch.raw, t, cd), row(ch.z, t, vd), row(ch.ga, t, nv), row(ch.gb, t, nv), st.gdn_qkv[0..cd], row(ch.o, t, vd));
     st.matmat(g.out, n, ch.o[0 .. n * vd], ch.ys[0 .. n * H]);
 }
 
@@ -344,6 +356,7 @@ fn attnPart(cfg: *const Config, st: *State, a: *const attn.Attn, as: *attn.AttnS
     st.matmat(a.v, n, xs, ch.vv[0 .. n * kv_dim]);
     st.matmat(a.idx, n, xs, ch.iq[0 .. n * id]);
     const t0 = now();
+    if (st.gdn_round) |r| host_keep.keepKeys(cfg, r, li, ch.iq, n);
     try attn.chunk(cfg, st, a, as, li, p0, n, ch.qg[0 .. n * 2 * q_dim], ch.kk[0 .. n * kv_dim], ch.vv[0 .. n * kv_dim], ch.iq[0 .. n * id], ch.o[0 .. n * q_dim]);
     st.prof.attn += now() - t0;
     st.matmat(a.o, n, ch.o[0 .. n * q_dim], ch.ys[0 .. n * H]);

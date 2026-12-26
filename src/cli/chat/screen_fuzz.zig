@@ -14,13 +14,14 @@ const History = @import("history.zig").History;
 const Allocator = std.mem.Allocator;
 
 const words = [_][]const u8{
-    "# ",                     "## ",                                                                  "- ",               "1. ",                 "> ",                                          "```",                "```zig\n", "~~~",      "`",        "``",       "*",              "**",            "***",                "_",                      "__",      "~~",    "|",
-    "| a | b |\n|---|:-:|\n", "| c ",                                                                 "[a](",             "https://a.example/x", ")",                                           "](",                 "![",       "<b>",      "\n",       "\n\n",     "\r\n",           "\t",            " ",                  "    ",                   "\\",      "---\n", "- [ ] ",
-    "word",                   "aVeryLongWordThatHasNoSpaceInItAndGoesOnForLongerThanAnyWindowIsWide", "\u{65e5}\u{672c}", "\u{1f600}",           "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "\u{1f1e9}\u{1f1ea}", "e\u{301}", "\u{202e}", "\u{200b}", "\u{fe0f}", "\x1b" ++ "[31m", "\x1b" ++ "[0m", "\x1b]52;c;QQ==\x07", "\x1b]8;;http://x\x1b\\", "\x1b[2J", "\x1bP", "\x1b\\",
-    "\x9b",                   "\xc2\x9b2J",                                                           "\xc2\x9d",         "\x07",                "\x00",                                        "\x7f",               "\xff",     "\xf0\x9f", "\xe2\x80", "\x1b]z",   "\x1b[1;2;3;1z",  "\x1b[",
+    "# ",                     "## ",       "- ",                                          "1. ",                 "> ",       "```",      "```zig\n",      "```mermaid\ngraph LR\nA-->B{b}\n", "```mermaid\npie\n\"a\":1\n```\n", "~~~",           "`",                  "``",                     "*",       "**",    "***",    "_",     "__",         "~~",       "|",
+    "| a | b |\n|---|:-:|\n", "| c ",      "[a](",                                        "https://a.example/x", ")",        "](",       "![",            "<b>",                              "\n",                              "\n\n",          "\r\n",               "\t",                     " ",       "    ",  "\\",     "---\n", "- [ ] ",     "word",     "aVeryLongWordThatHasNoSpaceInItAndGoesOnForLongerThanAnyWindowIsWide",
+    "\u{65e5}\u{672c}",       "\u{1f600}", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "\u{1f1e9}\u{1f1ea}",  "e\u{301}", "\u{202e}", "\u{200b}",      "\u{fe0f}",                         "\x1b" ++ "[31m",                  "\x1b" ++ "[0m", "\x1b]52;c;QQ==\x07", "\x1b]8;;http://x\x1b\\", "\x1b[2J", "\x1bP", "\x1b\\", "\x9b",  "\xc2\x9b2J", "\xc2\x9d", "\x07",
+    "\x00",                   "\x7f",      "\xff",                                        "\xf0\x9f",            "\xe2\x80", "\x1b]z",   "\x1b[1;2;3;1z", "\x1b[",
 };
 
 const seeds = [_][]const u8{
+    "So:\n\n```mermaid\nflowchart TD\n  A[One] -->|yes| B{Two?}\n  B -.-> A\n```\n\n| a | b |\n|---|---|\n| 1 | a longer cell than the others |\n\nlast\n",
     "# Title\n\nSome **bold** and *it* and `code` with a [link](https://a.example/x_(y)).\n\n- one\n- two that is long enough to be wrapped at a small width\n  - in it\n\n```zig\nconst x = \"a // b\"; // note\n```\n\n> quoted\n\n| a | b |\n|---|--:|\n| 1 | \u{65e5}\u{672c} |\n\nlast",
     "1. a\n2. b\n\n~~~diff\n-old\n+new\n~~~\ntext \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} and \\*no\\* ***x*** ~~y~~ `` a`b ``\n",
     "\x1b" ++ "[31mred\x1b" ++ "[0m \x1b]0;title\x07plain\r\nline\tx\n",

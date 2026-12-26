@@ -9,6 +9,7 @@ const allowed = @import("allowed.zig");
 const brings = @import("brings.zig");
 const opens = @import("opens.zig");
 const helpers = @import("helpers.zig");
+const servers = @import("servers.zig");
 const Chat = @import("repl.zig").Chat;
 const eql = std.mem.eql;
 
@@ -49,6 +50,11 @@ const prefs = [_]Pref{
         const l_ = l;
         break :blk &l_;
     } },
+    memory,
+    .{ .name = "Language servers", .text = "Should your language servers look at each change?", .get = lsp, .put = "{\"chat\":{\"lsp\":$}}", .values = &.{
+        .{ .is = "false", .label = "No" },
+        .{ .is = "true", .label = "Yes", .note = "The model hears at once what it broke, in other files too." },
+    } },
     .{ .name = "Qwen4 with zn chat", .text = "What should zn chat do when Qwen4 does not run yet?", .get = ownStart, .put = "{\"chat\":{\"own\":\"$\"}}", .values = &.{
         .{ .is = "ask", .label = "Ask first", .note = "When another model could answer, too." },
         .{ .is = "always", .label = "Start it", .note = "It loads behind the chat, and goes on when you leave." },
@@ -60,6 +66,14 @@ const stay: Pref = .{ .name = "Stays awake", .text = "Keep this Mac awake while 
     .{ .is = "false", .label = "No", .note = "It may fall asleep in the middle of a task." },
 } };
 
+pub const memory: Pref = .{ .name = "Memory", .text = "Should Zinc note for later chats what it learns of you and your projects?", .get = remembers, .put = "{\"chat\":{\"memory\":$}}", .values = &.{
+    .{ .is = "true", .label = "Yes", .note = "The notes stay on this computer, and whichever model answers reads them. /memory shows them." },
+    .{ .is = "false", .label = "No", .note = "From now on nothing is noted, and no new chat reads what is there." },
+} };
+
+fn remembers(s: settings.Settings) []const u8 {
+    return if (s.chat.memory) "true" else "false";
+}
 fn ownStart(s: settings.Settings) []const u8 {
     return s.chat.own;
 }
@@ -80,6 +94,10 @@ fn notify(s: settings.Settings) []const u8 {
 }
 fn editor(s: settings.Settings) []const u8 {
     return @tagName(opens.Choice.of(s.chat.editor));
+}
+
+fn lsp(s: settings.Settings) []const u8 {
+    return if (s.chat.lsp) "true" else "false";
 }
 
 /// The editors that are here, what "Automatic" is now, and the one that is set though it is gone.
@@ -117,11 +135,16 @@ pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
         c.disp.show_thinking = eql(u8, s.chat.thinking, "all");
         c.disp.rows_shown = if (eql(u8, s.chat.thinking, "line")) 0 else std.math.maxInt(usize);
     }
+    if (c.coder) |k| {
+        k.lsp = s.chat.lsp;
+        if (!k.lsp and k.servers.live.items.len > 0) k.servers.deinit(k.project.gpa);
+    }
     c.notify = s.chat.notify;
     c.awake.wanted = s.chat.awake;
     c.opens_in = .of(s.chat.editor);
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
     c.own_always = eql(u8, s.chat.own, "always");
+    c.memory.on = s.chat.memory;
 }
 
 const gone = "Zinc's server does not answer, and it keeps the settings. zn serve starts it.";
@@ -138,15 +161,16 @@ pub fn run(c: *Chat) !void {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         const there = try opens.installed(a, c.io);
-        var list: [prefs.len + 4]panel.Choice = undefined;
+        var list: [prefs.len + 5]panel.Choice = undefined;
         for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else if (p.get == editor and opens.Choice.of(s.chat.editor) == .auto) try std.fmt.allocPrint(a, "Automatic: {s}", .{try opens.automatic(a, there)}) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
         const project = c.coder != null;
         const w = r.who;
         const stuck = if (w) |x| try helpers.stuckRow(a, x) else null;
         const scout = if (w) |x| try helpers.scoutRow(a, x) else null;
+        const web = if (w) |x| helpers.webRow(x) else null;
         var last = prefs.len;
-        for ([_][]const u8{ "When Qwen gets stuck", "Subagents that search" }, [_]?[]const u8{ stuck, scout }) |name, x| if (x) |is| {
+        for ([_][]const u8{ "When Qwen gets stuck", "Subagents that search", "Claude's web search" }, [_]?[]const u8{ stuck, scout, web }) |name, x| if (x) |is| {
             list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ name, is }) };
             last += 1;
         };
@@ -159,7 +183,7 @@ pub fn run(c: *Chat) !void {
         const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. last + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
         at = i;
         if (i >= prefs.len and i < mine) {
-            if (stuck != null and i == prefs.len) try helpers.stuck(c, w.?, show) else try helpers.scout(c, a, w.?, show);
+            if (stuck != null and i == prefs.len) try helpers.stuck(c, w.?, show) else if (web != null and i + 1 == mine) try helpers.web(c, w.?, show) else try helpers.scout(c, a, w.?, show);
             continue;
         }
         if (project and i == mine) {
@@ -168,7 +192,7 @@ pub fn run(c: *Chat) !void {
         }
         if (i == last) {
             const all = try a.alloc(panel.Choice, @min(rules.len, panel.max_choices));
-            for (all, rules[0..all.len]) |*x, y| x.* = .{ .label = y.text, .note = if (y.outside) "With your logins." else "In the sandbox, when it asks first." };
+            for (all, rules[0..all.len]) |*x, y| x.* = .{ .label = y.text, .note = if (y.outside) "With your logins." else "When it asks first." };
             const j = try pick(c, show, .{ .text = "Which one should it ask about again?", .choices = all, .other = "" }) orelse continue;
             try allowed.remove(a, c.io, c.coder.?.allow_file, c.coder.?.project.root, rules[j]);
             try c.note("It asks about {s} again", .{rules[j].text});
@@ -182,10 +206,11 @@ pub fn run(c: *Chat) !void {
             x.* = .{ .label = v.label, .note = v.note };
             if (if (p.get == thinking) std.meta.eql(think_level.parse(v.is), @as(?think_level.Level, c.convo.think)) else eql(u8, v.is, p.get(s))) now = j;
         }
-        const j = try pick(c, show, .{ .text = p.text, .choices = vs[0..p.values.len], .other = "", .at = now }) orelse continue;
+        const j = try pick(c, show, .{ .text = p.text, .block = if (p.get == lsp) try servers.listed(a, c.io, c.coder) else "", .choices = vs[0..p.values.len], .other = "", .at = now }) orelse continue;
         const resp = ask(c, a, r, "PUT", try body(a, p, p.values[j].is)) catch return c.fail("{s}", .{gone});
         if (resp.status != 200) return c.fail("Not saved: {s}", .{why(a, resp.body)});
         apply(c, &p, parse(a, resp.body));
+        if (p.get == remembers and c.convo.msgs.items.len == 0) try c.remember();
         try c.note("{s}: {s}", .{ p.name, p.values[j].label });
     }
 }

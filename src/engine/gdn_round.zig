@@ -32,6 +32,9 @@ pub const Round = struct {
     cap: usize,
     layers: []?Rows,
     qkv: []f32, // [cap][cd] each node's conv output
+    /// For host_keep.zig: the other layers' index keys as they came ([cap][D]), the rows' final streams ([cap][hc*H]).
+    keys: []?[]f32 = &.{},
+    final: []f32 = &.{},
     seg_len: [max_segs]usize = @splat(0),
     n_segs: usize = 0,
     n: usize = 0,
@@ -52,6 +55,9 @@ pub const Round = struct {
             .s = try a.alloc(f32, nv * c.k_head_dim * c.v_head_dim),
         } else null;
         r.qkv = try a.alloc(f32, cap * cd);
+        r.keys = try a.alloc(?[]f32, nlayers.len);
+        for (r.keys, nlayers) |*k, is_gdn| k.* = if (is_gdn) null else try a.alloc(f32, cap * c.idx_head_dim);
+        r.final = try a.alloc(f32, cap * c.hidden_size * c.hc_count);
         return r;
     }
 

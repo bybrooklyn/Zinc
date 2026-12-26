@@ -38,8 +38,8 @@ pub const help_text =
     \\
     \\for work on Zinc itself
     \\  compile  pack  quant  zir  inspect  ple-extract  tune  mtp-tune  qch-train  alloc  sensitivity
-    \\  kld  gate  eval  calib  calib-gen  expert-ladder  mtp-accept  draft-dump  vision-check
-    \\  tokenize  preflight  perf  metal-check  bench  wizard (setup)
+    \\  kld  gate  eval  calib  calib-gen  expert-ladder  mtp-accept  mtp-small  draft-dump
+    \\  vision-check  tokenize  preflight  perf  metal-check  bench  wizard (setup)
     \\
 ;
 

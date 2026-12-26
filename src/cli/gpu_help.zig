@@ -197,6 +197,7 @@ test "an AMD card that is not found: the first thing missing, with its fix" {
 }
 
 test "advice for a card that works: the driver, and nothing for a good one" {
+    if (comptime @import("../gpu/hal.zig").metal) return error.SkipZigTest; // (no Vulkan in that program)
     var b: [1024]u8 = undefined;
     var ls: [3]Line = undefined;
     const pc: Host = .{ .linux = true, .family = .arch, .amd = true, .nodes = .ok, .ram = 32 * GiB };
@@ -212,6 +213,7 @@ test "advice for a card that works: the driver, and nothing for a good one" {
 }
 
 test "a chip that shares the RAM: more of it where the whole model would fit, a big carve-out is told" {
+    if (comptime @import("../gpu/hal.zig").metal) return error.SkipZigTest; // (no Vulkan in that program)
     var b: [1024]u8 = undefined;
     var ls: [3]Line = undefined;
     const need = wholeModel();

@@ -167,9 +167,18 @@ pub fn mixedKernels(l: Layer) bool {
     return false;
 }
 
+/// Whether the layer runs on those kernels here: Vulkan has them (mix.comp) for every trellis layer, tcq4 alone too.
+pub fn onMix(l: Layer) bool {
+    return l.mix_ or (hal.vulkan() and trellis(l));
+}
+
+fn trellis(l: Layer) bool {
+    return l.gu.len > 0 and l.gu[0].kind.rowTrellis() and l.dn[0].kind.rowTrellis();
+}
+
 /// Which of a mixed layer's two formats expert e has: 1 tcq4 beside tcq3r experts, else 0 (a uniform layer).
 pub fn slotClass(l: Layer, e: usize) u1 {
-    return @intFromBool(l.mix_ and l.gu[e].kind == .tcq4);
+    return @intFromBool(onMix(l) and l.gu[e].kind == .tcq4);
 }
 
 /// Layer li's matrices in `bytes` (a whole file of layout l; tcq3 reads its table from the header).
@@ -188,11 +197,11 @@ pub fn layerMats(a: std.mem.Allocator, l: Layout, li: usize, bytes: []const u8) 
 /// Whether the VRAM cache can serve the layer exactly as stored. The GPU slots hold the
 /// layer's widest codes and the cache's kernels run one layer's formats for every expert,
 /// so a layer mixing formats between experts (or carrying q8/tcq3) stays on the CPU, but for
-/// tcq3r and tcq4 experts side by side; q6, q8s and the row trellises are cached on CUDA only.
+/// tcq3r and tcq4 experts side by side; q6 and q8s are cached on CUDA only, the row trellises on Vulkan too.
 pub fn cacheable(l: Layer) bool {
     if (!(l.cacheable_ orelse computeCacheable(l))) return false;
     // q6, q8s and the row trellises only where the backend decodes them (experts of two formats are both row trellises)
-    return wideBackend() or !(cudaOnly(l.gu[0].kind) or cudaOnly(l.dn[0].kind));
+    return wideBackend() or !(cudaOnly(l.gu[0].kind) or cudaOnly(l.dn[0].kind)) or (hal.vulkan() and trellis(l));
 }
 
 /// The widest gate_up and down formats (bits) of the model's cacheable layers: the VRAM
@@ -426,19 +435,23 @@ pub fn gemmDown(m: *const q4.Q4Matrix, aq: []const [*]const i8, sum: []const [*]
 
 /// Tokens per expertTokens call, and the count from which it uses the batched kernels.
 pub const max_tokens = 64;
-const max_inter = xl.max_inter; // bounds expertTokens' stack buffers (~600 KB)
+pub const max_inter = xl.max_inter; // bounds expertTokens' stack buffers (~600 KB)
 const ng2 = max_inter / ag;
 pub var gemm_min: usize = 2; // zn bench experts: batched wins from 2 tokens
 
 /// Expert e over up to max_tokens tokens (int8 inputs aq/sum/scale, outputs y[t][H]):
 /// y = down(silu(gate) * up)(x), one gemv a token below gemm_min tokens, batched from it.
-pub const TokUse = enum { prefill, decode };
+pub const TokUse = enum { prefill, decode, noted }; // noted: the caller told xtier already
 
 pub fn expertTokens(l: Layer, e: usize, aq: []const [*]const i8, sum: []const [*]const i32, scale: []const [*]const f32, inter: usize, y: []const [*]f32, kind: TokUse) void {
     const nt = aq.len;
     std.debug.assert(nt <= max_tokens and inter <= max_inter);
     const xt = @import("xtier.zig");
-    if (kind == .prefill) xt.notePrefill(l, @intCast(e)) else xt.noteDecode(l, @intCast(e)); // caller classifies (moe.Batch.prefill)
+    switch (kind) { // caller classifies (moe.Batch.prefill)
+        .prefill => xt.notePrefill(l, @intCast(e), nt),
+        .decode => xt.noteDecode(l, @intCast(e)),
+        .noted => {},
+    }
     const silu = @import("math.zig").siluX;
     var gu: [max_tokens * 2 * max_inter]f32 align(64) = undefined;
     var aq2: [max_tokens * max_inter]i8 align(64) = undefined;

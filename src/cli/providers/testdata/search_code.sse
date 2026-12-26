@@ -1,0 +1,135 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_03","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":4,"cache_creation_input_tokens":128,"cache_read_input_tokens":6128,"cache_creation":{"ephemeral_5m_input_tokens":128,"ephemeral_1h_input_tokens":0},"output_tokens":4}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Planning a script to run three web searches.\nChecking the search results and the copyright limits on quotes.\n","estimated_tokens":50}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"CAQSxggKEAgkGAI4AUIIdGhp"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"srvtoolu_04","name":"code_execution","input":{},"caller":{"type":"direct"}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"code\": \"import asyncio, re, json\\n\\nqueries = {\\n    \\\"Zig\\\": \\\"Zig latest stable release version date\\\",\\n    \\\"Rust\\\": \\\"Rust latest stable release version date\\\",\\n    \\\"Go\\\": \\\"Go latest stable release version date\\\",\\n}\\n\\nver_re = re.compile(r'\\\\b(v?\\\\d+\\\\.\\\\d+(?:\\\\.\\\\d+)?)\\\\b')\\ndate_re = re.compile(r'(\\\\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\\\.?\\\\s+\\\\d{1,2},?\\\\s+\\\\d{4}\\\\b|\\\\b\\\\d{4}-\\\\d{2}-\\\\d{2}\\\\b|\\\\b\\\\d{1,2}\\\\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\\\.?,?\\\\s+\\\\d{4}\\\\b)', re.I)\\n\\nasync def main():\\n    results = await asyncio.gather(*(web_search({\\\"query\\\": q}) for q in queries.values()))\\n    for name, res in zip(queries, results):\\n        print(f\\\"== {name} ==\\\")\\n        if not res or res[0].get(\\\"type\\\") == \\\"error\\\":\\n            print(\\\"error:\\\", res[0].get(\\\"error_code\\\") if res else \\\"no results\\\")\\n            continue\\n        for r in res:\\n            text = r.get(\\\"content\\\", \\\"\\\")\\n            for line in re.split(r'(?<=[.!?])\\\\s+|\\\\n', text):\\n                if ver_re.search(line) and date_re.search(line):\\n                    print(f\\\"[{r.get('url','')}] {line.strip()[:200]}\\\")\\n\\nasyncio.run(main())\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"srvtoolu_05","name":"web_search","input":{"query":"Rust latest stable release version date"},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_04"}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2}
+
+event: content_block_start
+data: {"type":"content_block_start","index":3,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_05","content":[{"type":"web_search_result","title":"Rust Versions, Release History & EOL Dates","url":"https://tecadmin.net/software/rust/","encrypted_content":"EpwNCioIFxgCIiRhYmQzMzc3","page_age":"38 days ago"},{"type":"web_search_result","title":"Rust end-of-life (EOL) dates and versions","url":"https://www.ereznet.co.il/en/reference/eol/rust","encrypted_content":"Ev0MCioIFxgCIiRhYmQzMzc3","page_age":"24 days ago"}],"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_04"}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":3}
+
+event: content_block_start
+data: {"type":"content_block_start","index":4,"content_block":{"type":"server_tool_use","id":"srvtoolu_06","name":"web_search","input":{"query":"Go latest stable release version date"},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_04"}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":4}
+
+event: content_block_start
+data: {"type":"content_block_start","index":5,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_06","content":[{"type":"web_search_result","title":"Go Latest Version (1.27): Releases & EOL Dates","url":"https://tecadmin.net/software/go/","encrypted_content":"EqkNCioIFxgCIiRhYmQzMzc3","page_age":"16 days ago"},{"type":"web_search_result","title":"Go versions: latest 1.27.5 & EOL dates (Dec 2026)","url":"https://www.versio.io/en/product-release-end-of-life-eol-google-go.html","encrypted_content":"ErwNCioIFxgCIiRhYmQzMzc3","page_age":"17 days ago"}],"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_04"}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":5}
+
+event: content_block_start
+data: {"type":"content_block_start","index":6,"content_block":{"type":"server_tool_use","id":"srvtoolu_07","name":"web_search","input":{"query":"Zig latest stable release version date"},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_04"}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":6}
+
+event: content_block_start
+data: {"type":"content_block_start","index":7,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_07","content":[{"type":"web_search_result","title":"Zig (programming language)","url":"https://en.wikipedia.org/wiki/Zig_(programming_language)","encrypted_content":"EpwGCioIFxgCIiRhYmQzMzc3","page_age":"8 days ago"},{"type":"web_search_result","title":"ZXID","url":"https://en.wikipedia.org/wiki/ZXID","encrypted_content":"EskNCioIFxgCIiRhYmQzMzc3","page_age":null}],"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_04"}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":7}
+
+event: content_block_start
+data: {"type":"content_block_start","index":8,"content_block":{"type":"code_execution_tool_result","tool_use_id":"srvtoolu_04","content":{"type":"encrypted_code_execution_result","encrypted_stdout":"EpgBCioIFxgCIiRhYmQzMzc3","stderr":"Traceback (most recent call last):\n  File \"/tmp/srvtoolu_04/cell.py\", line 32, in <module>\n    asyncio.run(main())\n  File \"/usr/local/lib/python3.11/asyncio/runners.py\", line 190, in run\n    return runner.run(main)\n           ^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.11/asyncio/runners.py\", line 118, in run\n    return self._loop.run_until_complete(task)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.11/asyncio/base_events.py\", line 654, in run_until_complete\n    return future.result()\n           ^^^^^^^^^^^^^^^\n  File \"/tmp/srvtoolu_04/cell.py\", line 23, in main\n    if not res or res[0].get(\"type\") == \"error\":\n                  ^^^^^^^^^^\nAttributeError: 'str' object has no attribute 'get'\n","return_code":1,"content":[]}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":8}
+
+event: content_block_start
+data: {"type":"content_block_start","index":9,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":9,"delta":{"type":"thinking_delta","thinking":"Checking how the search results are parsed.\n","estimated_tokens":null}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":9,"delta":{"type":"signature_delta","signature":"CAQSrwYKEAgkGAI4AUIIdGhp"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":9}
+
+event: content_block_start
+data: {"type":"content_block_start","index":10,"content_block":{"type":"server_tool_use","id":"srvtoolu_08","name":"code_execution","input":{},"caller":{"type":"direct"}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":10,"delta":{"type":"input_json_delta","partial_json":"{\"code\": \"import asyncio, re, json\\n\\nqueries = {\\n    \\\"Zig\\\": \\\"Zig latest stable release version date\\\",\\n    \\\"Rust\\\": \\\"Rust latest stable release version date\\\",\\n    \\\"Go\\\": \\\"Go latest stable release version date\\\",\\n}\\n\\nver_re = re.compile(r'\\\\b(v?\\\\d+\\\\.\\\\d+(?:\\\\.\\\\d+)?)\\\\b')\\ndate_re = re.compile(r'(\\\\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\\\.?\\\\s+\\\\d{1,2},?\\\\s+\\\\d{4}\\\\b|\\\\b\\\\d{4}-\\\\d{2}-\\\\d{2}\\\\b|\\\\b\\\\d{1,2}\\\\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\\\.?,?\\\\s+\\\\d{4}\\\\b)', re.I)\\n\\ndef parse(x):\\n    if isinstance(x, str):\\n        try:\\n            x = json.loads(x)\\n        except Exception:\\n            return []\\n    if isinstance(x, dict):\\n        x = x.get(\\\"results\\\", [x])\\n    return x if isinstance(x, list) else []\\n\\nasync def main():\\n    raw = await asyncio.gather(*(web_search({\\\"query\\\": q}) for q in queries.values()))\\n    for name, rr in zip(queries, raw):\\n        print(f\\\"== {name} ==\\\")\\n        res = parse(rr)\\n        if not res or (isinstance(res[0], dict) and res[0].get(\\\"type\\\") == \\\"error\\\"):\\n            print(\\\"error or no results:\\\", str(rr)[:200])\\n            continue\\n        for r in res:\\n            if not isinstance(r, dict):\\n                continue\\n            text = r.get(\\\"content\\\", \\\"\\\")\\n            for line in re.split(r'(?<=[.!?])\\\\s+|\\\\n', text):\\n                if ver_re.search(line) and date_re.search(line):\\n                    print(f\\\"[{r.get('url','')}] {line.strip()[:200]}\\\")\\n\\nasyncio.run(main())\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":10}
+
+event: content_block_start
+data: {"type":"content_block_start","index":11,"content_block":{"type":"code_execution_tool_result","tool_use_id":"srvtoolu_08","content":{"type":"encrypted_code_execution_result","encrypted_stdout":"Eo4BCioIFxgCIiRhYmQzMzc3","stderr":"Server tool use limit exceeded during code execution.","return_code":1,"content":[]}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":11}
+
+event: content_block_start
+data: {"type":"content_block_start","index":12,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":12,"delta":{"type":"thinking_delta","thinking":"Deciding how to proceed after a search limit.\nDeciding to write a script for the user's search request.\nDeciding to write the script to a file.\n","estimated_tokens":250}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":12,"delta":{"type":"signature_delta","signature":"CAQSwA0KEAgkGAI4AUIIdGhp"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":12}
+
+event: content_block_start
+data: {"type":"content_block_start","index":13,"content_block":{"type":"server_tool_use","id":"srvtoolu_09","name":"bash_code_execution","input":{},"caller":{"type":"direct"}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":13,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"cat > /tmp/compare_releases.py <<'EOF'\\nimport asyncio, json, re\\n\\nQUERIES = {\\n    \\\"Zig\\\": \\\"Zig latest stable release version date\\\",\\n    \\\"Rust\\\": \\\"Rust latest stable release version date\\\",\\n    \\\"Go\\\": \\\"Go latest stable release version date\\\",\\n}\\nVER = re.compile(r'\\\\b\\\\d+\\\\.\\\\d+(?:\\\\.\\\\d+)?\\\\b')\\nDATE = re.compile(\\n    r'\\\\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\\\.?\\\\s+\\\\d{1,2},?\\\\s+\\\\d{4}\\\\b'\\n    r'|\\\\b\\\\d{4}-\\\\d{2}-\\\\d{2}\\\\b'\\n    r'|\\\\b\\\\d{1,2}\\\\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\\\.?,?\\\\s+\\\\d{4}\\\\b', re.I)\\n\\ndef as_list(x):\\n    if isinstance(x, str):\\n        try: x = json.loads(x)\\n        except ValueError: return []\\n    if isinstance(x, dict): x = x.get(\\\"results\\\", [x])\\n    return x if isinstance(x, list) else []\\n\\nasync def main():\\n    raw = await asyncio.gather(*(web_search({\\\"query\\\": q}) for q in QUERIES.values()))\\n    for name, rr in zip(QUERIES, raw):\\n        print(f\\\"== {name} ==\\\")\\n        for r in as_list(rr):\\n            if not isinstance(r, dict) or r.get(\\\"type\\\") == \\\"error\\\":\\n                continue\\n            for line in re.split(r'(?<=[.!?])\\\\s+|\\\\n', r.get(\\\"content\\\", \\\"\\\")):\\n                if VER.search(line) and DATE.search(line):\\n                    print(f\\\"[{r.get('url', '')}] {line.strip()[:200]}\\\")\\n\\nasyncio.run(main())\\nEOF\\ncp /tmp/compare_releases.py \\\"$OUTPUT_DIR/\\\" 2>/dev/null; echo saved; wc -l /tmp/compare_releases.py\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":13}
+
+event: content_block_start
+data: {"type":"content_block_start","index":14,"content_block":{"type":"bash_code_execution_tool_result","tool_use_id":"srvtoolu_09","content":{"type":"bash_code_execution_result","stdout":"saved\n32 /tmp/compare_releases.py\n","stderr":"","return_code":0,"content":[{"type":"bash_code_execution_output","file_id":"file_10"}]}}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":14}
+
+event: content_block_start
+data: {"type":"content_block_start","index":15,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":15,"delta":{"type":"text_delta","text":"I couldn't get the release versions and dates. The web search tool hit its usage limit during the run, so I have no verified results for Zig, Rust, or Go.\n\nThe script is saved at `/tmp/compare_releases.py`. It runs the three searches in parallel and prints only lines that contain both a version number and a date, grouped by language with the source URL. It is untested because the search tool was unavailable when I wrote it, so it may need small fixes to parse the actual result format.\n\nTo run it, the script needs the `web_search` function, which is only available inside the code execution environment. A plain shell or a standalone Python run won't work. Once the search quota resets, I can run it again and give you the comparison."}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":15}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"container":{"id":"container_11","expires_at":"2026-12-25T19:19:11.849163Z"}},"usage":{"input_tokens":10,"cache_creation_input_tokens":3162,"cache_read_input_tokens":27993,"output_tokens":2744,"output_tokens_details":{"thinking_tokens":444},"server_tool_use":{"web_search_requests":3,"web_fetch_requests":0}}}
+
+event: message_stop
+data: {"type":"message_stop"}
+

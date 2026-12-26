@@ -20,16 +20,35 @@ void main() {
 // out = x * w / rms(x) for the whole of x (mtp.zig chained draft norm): exact rounding to match math.rmsNorm bit for bit.
 #ifdef K_k_rms_w
 PC { ptr x, w, out_; uint n; float eps; } p;
-shared float s_inv;
+// The squares are made side by side; one invocation adds them, in the host's order.
+shared float s_inv, s_sum;
+shared float s_sq[2048];
 void main() {
     F32 xx = F32(p.x), ww = F32(p.w), oo = F32(p.out_);
-    if (TID.x == 0u) {
-        precise float ss = 0.f;
-        for (uint i = 0u; i < p.n; i++) {
-            precise float v = xx.v[i];
+    if (TID.x == 0u) s_sum = 0.f;
+    for (uint c = 0u; c < p.n; c += 2048u) {
+        uint m = min(2048u, p.n - c);
+        for (uint i = TID.x; i < m; i += BDIM.x) {
+            precise float v = xx.v[c + i];
             precise float sq = v * v;
-            ss = ss + sq;
+            s_sq[i] = sq;
         }
+        barrier();
+        if (TID.x == 0u) {
+            precise float ss = s_sum;
+            uint i = 0u;
+            for (; i + 16u <= m; i += 16u) { // sixteen loads in flight, then the adds
+                float t[16];
+                [[unroll]] for (uint j = 0u; j < 16u; j++) t[j] = s_sq[i + j];
+                [[unroll]] for (uint j = 0u; j < 16u; j++) ss = ss + t[j];
+            }
+            for (; i < m; i++) ss = ss + s_sq[i];
+            s_sum = ss;
+        }
+        barrier();
+    }
+    if (TID.x == 0u) {
+        float ss = s_sum;
         precise float mean = divRn(ss, float(p.n)) + p.eps;
         s_inv = divRn(1.f, sqrtRn(mean));
     }
@@ -384,7 +403,7 @@ void main() {
     F32 streams = F32(p.streams + base * 4), key = F32(p.key + base * 4), value = F32(p.value);
     F32 key1p = F32(p.key1p + base * 4), query1p = F32(p.query1p + base * 4), conv1p = F32(p.conv1p + base * 4);
     F32 convw = F32(p.convw + base * 4 * uint64_t(p.K)), scratch = F32(p.scratch + base * 4), ring = F32(p.ring);
-    float ss = 0.f;
+    precise float ss = 0.f;
     for (uint i = TID.x; i < H; i += BDIM.x) ss += key.v[i] * key.v[i];
     float inv = inversesqrt(blockSum(ss) / H + p.eps);
     for (uint i = TID.x; i < H; i += BDIM.x) key.v[i] *= inv * key1p.v[i];
@@ -392,7 +411,7 @@ void main() {
     for (uint i = TID.x; i < H; i += BDIM.x) ss += streams.v[i] * streams.v[i];
     inv = inversesqrt(blockSum(ss) / H + p.eps);
     for (uint i = TID.x; i < H; i += BDIM.x) scratch.v[i] = streams.v[i] * inv * query1p.v[i];
-    float d = 0.f;
+    precise float d = 0.f;
     for (uint i = TID.x; i < H; i += BDIM.x) d += key.v[i] * scratch.v[i];
     float gate = blockSum(d) * inversesqrt(float(H));
     float mag = sqrt(max(abs(gate), 1e-6f));
@@ -405,7 +424,7 @@ void main() {
     for (uint i = TID.x; i < H; i += BDIM.x) scratch.v[i] = key.v[i] * inv * conv1p.v[i];
     for (uint i = TID.x; i < H; i += BDIM.x) {
         uint ch = s * H + i;
-        float acc = convw.v[i * p.K + p.K - 1] * scratch.v[i];
+        precise float acc = convw.v[i * p.K + p.K - 1] * scratch.v[i];
         for (uint k = 0; k + 1 < p.K; k++) {
             uint age = (p.K - 1 - k) * p.dil;
             uint slot = (pos + p.frames - age) % p.frames;
@@ -817,5 +836,39 @@ void main() {
         if (row0 < p.rows) F32(p.y).v[row0] = acc0;
         if (row0 + 1u < p.rows) F32(p.y).v[row0 + 1u] = acc1;
     }
+}
+#endif
+
+// After k_argmax_fin on one row: its id, then a softmax's sum over the row with that
+// token's term 1, in GDIM.x parts (the host adds them: 1 / sum is its probability).
+#ifdef K_k_topconf
+PC { ptr x, ids, out_; uint V; } p;
+shared float part[32];
+void main() {
+    F32 r = F32(p.x);
+    uint id = U32(p.ids).v[0];
+    float top = r.v[id], s = 0.f;
+    for (uint j = GIDX; j < p.V; j += GDIM.x * BDIM.x) s += exp(r.v[j] - top);
+    s = warpSum(s);
+    if ((TID.x & 31u) == 0u) part[TID.x / 32u] = s;
+    barrier();
+    if (TID.x == 0u) {
+        float t = 0.f;
+        for (uint k = 0u; k < BDIM.x / 32u; k++) t += part[k];
+        F32(p.out_).v[1u + BID.x] = t;
+        if (BID.x == 0u) U32(p.out_).v[0] = id;
+    }
+}
+#endif
+
+// mm_q8q8_tck's parts ([parts][count]) added up, in their order.
+#ifdef K_k_ksum
+PC { ptr part, y; uint count, parts; } p;
+void main() {
+    uint i = GIDX;
+    if (i >= p.count) return;
+    float s = F32(p.part).v[i];
+    for (uint k = 1u; k < p.parts; k++) s += F32(p.part + uint64_t(k) * p.count * 4ul).v[i];
+    F32(p.y).v[i] = s;
 }
 #endif

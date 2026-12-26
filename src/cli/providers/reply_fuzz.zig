@@ -69,7 +69,8 @@ fn reply(comptime F: type, gpa: Allocator, in: []const u8) !void {
     _ = g.wrote();
     try t.r.finish(g);
     const proof = g.proof.written();
-    if (proof.len > 0) try fuzz.expectJson(a, proof);
+    if (proof.len > 0) try fuzz.expectJson(a, @import("sent_back.zig").Proof.of(proof).blocks);
+    if (g.search.list.items.len > 0) try fuzz.expectJson(a, try g.search.json(a));
     // into the chat, and back: to whom it came from, and to another
     var calls: std.ArrayList(Call) = .empty;
     for (g.parts.items) |p| if (p.name.len > 0) try calls.append(a, .{ .id = p.id, .name = p.name, .args = if (p.args.items.len > 0) deep.arguments(p.args.items) else "{}" });
@@ -138,6 +139,12 @@ const message_words = some ++ [_][]const u8{
     "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"f\",\"input\":{\"a\":[1]}}}\n\n",
     "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"zz\"}}\n\n",
     "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}\n\n",
+    "data: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}}\n\n",
+    "data: {\"type\":\"content_block_stop\",\"index\":3}\n\n",
+    "data: {\"type\":\"content_block_start\",\"index\":4,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":[{\"url\":\"https://a\",\"title\":\"b\"}]}}\n\n",
+    "data: {\"type\":\"content_block_start\",\"index\":4,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":{\"error_code\":\"unavailable\"}}}\n\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"url\":\"https://a\"}}}\n\n",
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\",\"container\":{\"id\":\"c\"}}}\n\n",
     "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"t\",\"estimated_tokens\":9223372036854775807}}\n\n",
     "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"s\"}}\n\n",
     "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"b\\\":\"}}\n\n",
@@ -155,6 +162,9 @@ test "fuzz: a reply as Messages" {
             "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}\n\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" ++
             "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"I look\"}}\n\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read_file\",\"input\":{}}}\n\n" ++
             "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a\\\"}\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":9}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+        @embedFile("testdata/search.sse"),
+        @embedFile("testdata/search_code.sse"),
+        @embedFile("testdata/search_beside.sse"),
     };
     try fuzz.run("reply_messages", &seeds, .{ .iters = 600, .words = &message_words }, {}, One(as_messages).f);
 }

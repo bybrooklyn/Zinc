@@ -132,6 +132,19 @@ test "web: getFlag abandoned returns Canceled at once, not the deadline" {
     try testing.expectError(error.Canceled, web.getFlag(a, testing.io, s.url(&b, "/slow"), o, &abandoned));
     try testing.expect(nowMs() - t0 < 2000); // not 30 s
     _ = &abandoned;
+    // the same when the user breaks in, asked for on the way
+    const Esc = struct {
+        at: i64,
+        fn now(ctx: *anyopaque) bool {
+            const e: *@This() = @ptrCast(@alignCast(ctx));
+            return nowMs() >= e.at;
+        }
+    };
+    var esc: Esc = .{ .at = nowMs() + 100 };
+    var h = o;
+    h.halt = .{ .ctx = &esc, .f = Esc.now };
+    try testing.expectError(error.Canceled, web.get(a, testing.io, s.url(&b, "/slow"), h));
+    try testing.expect(nowMs() - esc.at < 1000);
 }
 
 fn nowMs() i64 {

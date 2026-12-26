@@ -85,6 +85,7 @@ pub const Display = struct {
     think: enum { none, live, shown, done } = .none,
     think_start: std.Io.Timestamp = undefined,
     started: bool = false,
+    fresh: bool = false, // nothing was answered in this chat yet (repl.zig)
 
     // the live area: drawn by the ticker thread; `lock` guards it and `out` while it runs
     st: live.State = .{},
@@ -118,11 +119,11 @@ pub const Display = struct {
     const Done = struct { deed: deeds_zig.Deed, step: u32 = 0, group: u32 = 0, alone: bool = false };
     const max_steps = 400; // (Ctrl+O in the terminal's own history lists the last of them)
 
-    fn keepStep(d: *Display, x: struct { group: u32 = 0, ok: bool, call: []const u8, what: []const u8, out: []const u8, how: []const u8 = "", change: []const u8 = "" }) void {
+    fn keepStep(d: *Display, x: struct { id: u32 = 0, group: u32 = 0, ok: bool, call: []const u8, what: []const u8, out: []const u8, how: []const u8 = "", change: []const u8 = "" }) void {
         const g = d.gpa;
-        d.step_id += 1;
+        if (x.id == 0) d.step_id += 1;
         d.steps.append(g, .{
-            .id = d.step_id,
+            .id = if (x.id > 0) x.id else d.step_id,
             .group = x.group,
             .ok = x.ok,
             .call = g.dupe(u8, x.call) catch &.{},
@@ -228,9 +229,10 @@ pub const Display = struct {
     }
 
     fn commandOf(a: std.mem.Allocator, call: []const u8) ![]const u8 {
-        const v = (try Called.of(a, call)).arguments;
+        const c = try Called.of(a, call);
+        const v = c.arguments;
         if (v != .object) return "";
-        const x = v.object.get("command") orelse return "";
+        const x = v.object.get(if (std.mem.eql(u8, c.name, "memory")) "more" else "command") orelse return ""; // (a note's fact stands in its line)
         return if (x == .string) x.string else "";
     }
 
@@ -349,6 +351,64 @@ pub const Display = struct {
         try d.deeds.append(d.gpa, .{ .deed = x, .group = d.group, .alone = alone });
         try d.deedLine(d.deeds.items[d.since..], alone);
         try d.out.writeAll(Screen.block ++ "\x07");
+    }
+
+    /// A subagent is over, from its own thread: its line stands under the words that sent it. A click
+    /// opens its answer, once the model has it (onTool).
+    pub fn subOver(d: *Display, x_: ?*@import("crew.zig").One, ok: bool, said_: []const u8) void {
+        const x = x_ orelse return;
+        d.lock.lockUncancelable(d.io);
+        defer d.lock.unlock(d.io);
+        if (!ok) x.why_n = put(&x.why, whyShort(said_));
+        d.crew.end(x, ok);
+        if (!d.docked) return;
+        d.helped(x.title[0..x.title_n], ok, said_, x.ms) catch return;
+        x.line = d.step_id;
+        d.out.flush() catch {};
+    }
+
+    fn put(b: []u8, s: []const u8) usize {
+        const t = text.completePrefix(s[0..@min(s.len, b.len)]);
+        @memcpy(b[0..t.len], t);
+        return t.len;
+    }
+
+    /// "Finished "Audit codecs"   31s", "Failed "Audit minis"   no connection   40s".
+    fn helped(d: *Display, title: []const u8, ok: bool, said_: []const u8, ms: i64) !void {
+        try d.settle();
+        try d.gap(.deeds);
+        d.step_id += 1;
+        if (d.flows) try d.out.print(Screen.block ++ "s;{d}\x07", .{d.step_id});
+        try d.flow(0, false);
+        const dim, const off = if (d.color) .{ theme.dim, theme.reset } else .{ "", "" };
+        try d.out.print("{s}{s}{s}{s}{s} \"{f}\"", .{ d.dotted(d.alone), if (ok or !d.color) dim else theme.bad, if (ok) "Finished" else "Failed", off, dim, text.safe(title) });
+        var b: [24]u8 = undefined;
+        const time = if (ms > 0) @import("under.zig").List.whole(&b, ms) else "";
+        if (!ok) { // all of it in one row
+            var cut: [400]u8 = undefined;
+            const why = wrap.truncate(&cut, whyShort(said_), d.textWidth() -| (d.margin() + "Failed \"\"".len + text.width(title) + 2 * text.sep.len + time.len));
+            if (why.len > 3) try d.out.print(text.sep ++ "{f}", .{text.safe(why)});
+        }
+        if (time.len > 0) try d.out.print(text.sep ++ "{s}", .{time});
+        try d.out.print("{s}\n", .{off});
+        if (d.flows) try d.out.writeAll(Screen.block ++ "\x07");
+    }
+
+    /// Of "The subagent stopped: No connection to a.org could be made (its certificate). It was asked
+    /// twice." what fits into a line: "No connection to a.org could be made".
+    fn whyShort(s_: []const u8) []const u8 {
+        var s = std.mem.trim(u8, s_[0 .. std.mem.indexOfScalar(u8, s_, '\n') orelse s_.len], " ");
+        for ([_][]const u8{ "The subagent stopped: ", "The subagent was ", "The subagent " }) |lead| if (std.mem.startsWith(u8, s, lead)) {
+            s = s[lead.len..];
+        };
+        for ([_][]const u8{ ". ", " (" }) |x| s = s[0 .. std.mem.indexOf(u8, s, x) orelse s.len];
+        return std.mem.trimEnd(u8, s, ". ");
+    }
+
+    fn titleOf(args: std.json.Value, sum: []const u8) []const u8 {
+        if (args == .object) if (args.object.get("title")) |t| if (t == .string and t.string.len > 0) return t.string;
+        const from = std.mem.indexOf(u8, sum, ": ") orelse return "a subagent"; // "Subagent: Audit codecs, 3 steps"
+        return sum[from + 2 .. std.mem.lastIndexOf(u8, sum, ", ") orelse sum.len];
     }
 
     /// What nothing may fold away stands right under the line.
@@ -592,6 +652,7 @@ pub const Display = struct {
         try d.flow(0, false);
         try d.out.print("{s}{s}{f}{s}\n", .{ d.dotted(true), if (d.color) theme.dim else "", text.safe(s), if (d.color) theme.reset else "" });
         try d.out.flush();
+        d.crew.settle();
     }
 
     /// A message was sent: its tokens count from zero.
@@ -653,10 +714,14 @@ pub const Display = struct {
         const off = !d.on;
         const step = d.st.step;
         const since = d.st.since;
+        const who = d.st.who;
+        const who_n = d.st.who_n;
         d.lock.unlock(d.io);
         if (off) try d.startLive(); // the terminal's own tool, after the reply that called it
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.st.who = who;
+        d.st.who_n = who_n;
         d.st.step = step; // (a command that asked for something and goes on is the same step)
         d.st.since = since;
         const does = "Run ";
@@ -757,7 +822,6 @@ pub const Display = struct {
     };
 
     fn onTool(ctx: *anyopaque, call_json: []const u8, sum: []const u8, output: []const u8, ok: bool, ms: i64) !void {
-        _ = ms;
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
@@ -767,6 +831,7 @@ pub const Display = struct {
         const a = arena_state.allocator();
         d.stopLiveLocked();
         try d.closeThinkingLocked();
+        if (d.think == .done) d.think = .none; // (a step in the middle of a reply: it can think again behind it)
         d.started = true;
         const call = try Called.of(a, call_json);
         const edits = std.mem.eql(u8, call.name, "edit_file") or std.mem.eql(u8, call.name, "write_file");
@@ -804,6 +869,25 @@ pub const Display = struct {
             d.keepStep(.{ .ok = ok, .call = call_json, .what = what, .out = output });
             try d.gap(.answer);
             try d.answered(call.arguments, output);
+        } else if (d.docked and std.mem.eql(u8, call.name, @import("subagent.zig").name)) {
+            const title = titleOf(call.arguments, sum);
+            var id = d.crew.lineOf(title); // (it stands there since that one was over)
+            if (id == 0) {
+                try d.helped(title, ok, output, ms);
+                id = d.step_id;
+            }
+            if (std.mem.indexOf(u8, output, @import("missing.zig").lost)) |i| try d.warned(output[i .. std.mem.indexOfScalarPos(u8, output, i, '\n') orelse output.len]);
+            d.keepStep(.{ .id = id, .ok = ok, .call = call_json, .what = what, .out = output });
+        } else if (ok and @import("memory_tool.zig").stands(call.name, sum)) {
+            d.keepStep(.{ .ok = ok, .call = call_json, .what = sum, .out = output });
+            try d.settle(); // (counted with other steps nobody would see it)
+            try d.gap(.deeds);
+            if (d.flows) try d.out.print(Screen.block ++ "s;{d}\x07", .{d.step_id});
+            try d.flow(0, false);
+            try d.out.print("{s}{s}", .{ d.dotted(d.alone), if (d.color) theme.dim else "" });
+            try d.wrapped(sum, 0, 0);
+            try d.out.print("{s}\n", .{if (d.color) theme.reset else ""});
+            if (d.flows) try d.out.writeAll(Screen.block ++ "\x07");
         } else {
             const x = try deeds_zig.of(d.deeds_ar.allocator(), call.name, call.arguments, if (sum.len > 0) sum else what, output, ok);
             try d.did(x);
@@ -1002,6 +1086,12 @@ pub const Display = struct {
             d.stopLiveLocked();
             d.once = std.mem.eql(u8, name, @import("turn.zig").once);
             var buf: [256]u8 = undefined;
+            var ar: std.heap.ArenaAllocator = .init(d.gpa);
+            defer ar.deinit();
+            const Own = struct { why: []const u8 = "", always: []const u8 = "" };
+            const own: Own = if (std.mem.eql(u8, conv, @import("turn.zig").ours)) std.json.parseFromSliceLeaky(Own, ar.allocator(), args, .{ .ignore_unknown_fields = true }) catch .{} else .{};
+            if (own.why.len > 0) try d.out.print("  {f}\n", .{text.safe(own.why)});
+            if (own.always.len > 0) try d.out.print("  always is for: {f}\n", .{text.safe(own.always)});
             try d.out.print("{f}", .{text.safe(if (d.once) "  Allow? [y/n] " else if (d.asked) "  Allow? [y/n/always] " else tools.approvalLine(&buf, name, args, d.width))});
             try d.out.flush();
         }
@@ -1083,11 +1173,15 @@ pub const Display = struct {
         if (d.tty) d.width = term.width(1);
         // a column short of the edge: a full line leaves the cursor in no pending wrap
         d.md = d.renderer();
-        d.dim = .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = theme.note };
+        d.dim = d.thoughts();
         d.think = .none;
         d.think_n = 0;
         d.started = false;
         d.startLive() catch {};
+    }
+
+    fn thoughts(d: *Display) Renderer {
+        return .{ .out = d.out, .color = d.color, .width = d.textWidth(), .margin = d.margin(), .flows = d.flows, .markdown = false, .base = theme.note };
     }
 
     /// For the model's words: the first line has the mark in its margin.
@@ -1100,14 +1194,15 @@ pub const Display = struct {
         if (d.docked) {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
-            d.st = .{};
+            d.st = .{ .first = d.fresh };
             d.st.enter(1);
+            d.st.hear();
             d.t0 = std.Io.Timestamp.now(d.io, .awake);
             return;
         }
         if (!d.color) return;
         d.stopLive(); // one that nobody ended (a command of the user's, /compact) would never end by itself
-        d.st = .{};
+        d.st = .{ .first = d.fresh };
         d.st.ctx_used = d.ctx_used;
         d.st.ctx_limit = d.ctx_limit;
         d.t0 = std.Io.Timestamp.now(d.io, .awake);
@@ -1121,11 +1216,15 @@ pub const Display = struct {
 
     /// After the reply (or a failed one): close what is open.
     pub fn end(d: *Display) !void {
+        d.lock.lockUncancelable(d.io);
+        d.st.heard = 0; // (nobody is waited for any more)
+        d.lock.unlock(d.io);
         d.stopLive();
         try d.closeThinking();
         try d.md.finish();
         if (!d.docked) try d.settle();
         try d.out.flush();
+        d.crew.settle();
     }
 
     /// Free the kept last tool call (Ctrl+O copy).
@@ -1218,6 +1317,7 @@ pub const Display = struct {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.st.hear();
         d.st.done = done;
         d.st.total = total;
     }
@@ -1252,6 +1352,8 @@ pub const Display = struct {
         else
             std.fmt.bufPrint(&b, "{s}", .{if (cmd) "Writing a command" else "Choosing the next step"});
         d.st.setTool(s catch "Writing");
+        d.st.theirs = true;
+        d.st.hear();
     }
 
     /// Counted by who reads the reply, instead of an event a token.
@@ -1259,6 +1361,7 @@ pub const Display = struct {
         const d = cast(ctx);
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
+        d.st.hear();
         d.chunks = tokens;
     }
 
@@ -1269,6 +1372,7 @@ pub const Display = struct {
             d.think = if (d.show_thinking) .shown else .live;
             if (d.think == .shown) {
                 d.stopLive();
+                d.dim = d.thoughts();
                 try d.gap(.thought);
                 if (d.docked) d.dim.mark = theme.dot ++ " ";
                 d.dim.mark_look = theme.dim;
@@ -1285,6 +1389,7 @@ pub const Display = struct {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.st.enter(3);
+        d.st.hear();
         d.st.phase = .thinking;
         d.chunks += @intFromBool(bytes.len > 0);
         d.st.gen_tokens = d.think_n;
@@ -1304,6 +1409,7 @@ pub const Display = struct {
         {
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
+            d.st.hear();
             d.chunks += 1;
         }
         if (!d.open) {
@@ -1418,10 +1524,13 @@ test "a remote tool_start shows in the live line and tool_end clears it" {
     var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .width = 80, .gpa = std.testing.allocator };
     d.begin();
     const s = d.sink();
+    try s.thinking(s.ctx, "I look it up.");
     try s.tool_start.?(s.ctx, "Bash zig build test");
     try std.testing.expectEqual(@as(usize, 19), d.st.tool_len);
     try s.tool.?(s.ctx, "{}", "Bash zig build test", "ok output", true, 12);
     try std.testing.expectEqual(@as(usize, 0), d.st.tool_len);
+    try s.thinking(s.ctx, "So that is it."); // it goes on in the same reply
+    try std.testing.expect(d.st.phase == .thinking);
     try d.end();
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "Used 1 tool") != null);
     d.deinit();
@@ -1566,7 +1675,7 @@ test "the question speaks of logins only for a command that has them" {
     _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
     try std.testing.expectEqualStrings("Run this?", seen.text);
     _ = try s.approve.?(s.ctx, "run_command", "{\"why\":\"x\",\"always\":\"git push\",\"logins\":true}", ours);
-    try std.testing.expectEqualStrings("Run this outside the sandbox?", seen.text);
+    try std.testing.expectEqualStrings("Run this?", seen.text);
     // what it is about stands in the question and not above it, once
     try s.diff.?(s.ctx, "make\nclean", "");
     _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
@@ -1735,6 +1844,43 @@ test "a line opens with all that its step said, one for several into those, a ch
         const flat = bare;
         try std.testing.expectEqualStrings(x[2], std.mem.trim(u8, flat, " "));
     }
+}
+
+test "a subagent leaves one line, at once when it is over, and a click opens its answer; a chat from before has the same" {
+    const a = std.testing.allocator;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .gpa = a, .flows = true, .width = 74 };
+    defer d.deinit();
+    d.docked = true;
+    d.crew.gpa = a;
+    try std.testing.expectEqualStrings("stuck on the same call", Display.whyShort("The subagent was stuck on the same call.\nmore"));
+    d.crew.start();
+    var two: [2]?*@import("crew.zig").One = undefined;
+    for (&two, [_][]const u8{ "Audit codecs", "Audit minis" }) |*x, n| {
+        x.* = d.crew.add(n);
+        d.crew.begin(x.*);
+    }
+    d.subOver(two[0], true, "All good.");
+    d.subOver(two[1], false, "The subagent stopped: No connection to a.org could be made (its certificate). It was asked twice.");
+    d.crew.over();
+    const seen = try a.dupe(u8, out.written());
+    defer a.free(seen);
+    for ([_][]const u8{ "Finished \"Audit codecs\"", "Failed \"Audit minis\"   No connection to a.org could be made\n" }) |s| {
+        errdefer std.debug.print("{s}\n", .{seen});
+        try std.testing.expect(std.mem.indexOf(u8, seen, s) != null);
+    }
+    const s = d.sink();
+    const call = "{\"name\":\"task\",\"arguments\":{\"title\":\"Audit codecs\",\"prompt\":\"p\"}}";
+    try s.tool.?(s.ctx, call, "Subagent: Audit codecs, 3 steps", "All good.", true, 5);
+    try std.testing.expectEqualStrings(seen, out.written()); // nothing is said twice
+    var o: std.ArrayList(u8) = .empty;
+    defer o.deinit(a);
+    try std.testing.expect(try d.whole(a, d.step_id - 1, &o) == .under and std.mem.indexOf(u8, o.items, "All good.") != null);
+    // as it is shown again later there is no row of it
+    out.clearRetainingCapacity();
+    try s.tool.?(s.ctx, call, "Subagent: Audit codecs, 3 steps", "All good.", true, 31_000);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Finished \"Audit codecs\"   31s\n") != null and std.mem.indexOf(u8, out.written(), "Ran") == null);
 }
 
 test "what stood over a question goes once it is answered, and what came of it has its usual place" {

@@ -1,7 +1,8 @@
 //! What was typed while Zinc works waits here for its turn, in sight over the line, and can
 //! still be changed. Up goes from the line into the last one, and on to those before it; Down
 //! comes back. Enter keeps the change, an emptied one is gone, Esc leaves it as it was. The
-//! one being changed is not sent meanwhile; the others are.
+//! one being changed is not sent meanwhile; the others are. When the message before them failed
+//! nothing goes out by itself (`giveBack`).
 const std = @import("std");
 const cmds = @import("commands.zig");
 const ed_zig = @import("editor.zig");
@@ -16,6 +17,8 @@ pub const Waiting = struct {
     open: ?u32 = null,
     draft: ?Line = null,
     last_id: u32 = 0,
+    /// The message before them failed: they wait for the user's next one, and go behind it.
+    held: bool = false,
 
     pub const What = union(enum) { line: Line, expand, wake, job, stands }; // job: one in the background ended; stands: Zinc's own model does (or will not)
     const Item = struct { id: u32, what: What };
@@ -28,7 +31,53 @@ pub const Waiting = struct {
 
     pub fn push(w: *Waiting, x: What) !void {
         w.last_id += 1;
-        try w.items.append(w.gpa, .{ .id = w.last_id, .what = x });
+        const it: Item = .{ .id = w.last_id, .what = x };
+        if (x != .line or !w.held) return w.items.append(w.gpa, it);
+        try w.items.insert(w.gpa, 0, it);
+        w.held = false;
+    }
+
+    /// The message before them failed, and they were written for its answer. The first ones stand in
+    /// the line, as one message, if nothing is being typed there; a command only alone. Those that are
+    /// left are held. True: the line has them.
+    pub fn giveBack(w: *Waiting, ed: *Editor) !bool {
+        _ = try w.keep(ed);
+        if (w.lines() == 0) return false;
+        w.held = true;
+        if (ed.line().len > 0) return false;
+        var all: std.ArrayList(u8) = .empty;
+        errdefer all.deinit(w.gpa);
+        var pastes: std.ArrayList([]u8) = .empty;
+        errdefer {
+            for (pastes.items) |p| w.gpa.free(p);
+            pastes.deinit(w.gpa);
+        }
+        var i: usize = 0;
+        while (i < w.items.items.len) {
+            const x = w.items.items[i].what;
+            if (x != .line) {
+                i += 1;
+                continue;
+            }
+            const l = x.line;
+            const cmd = cmds.parse(l.shown) != null or cmds.own(l.shown) != null;
+            if (cmd and all.items.len > 0) break;
+            const own = try l.renumbered(w.gpa, pastes.items.len);
+            defer w.gpa.free(own);
+            if (all.items.len > 0) try all.append(w.gpa, '\n');
+            try all.appendSlice(w.gpa, own);
+            try pastes.ensureUnusedCapacity(w.gpa, l.pastes.len);
+            pastes.appendSliceAssumeCapacity(l.pastes);
+            w.gpa.free(l.shown);
+            w.gpa.free(l.pastes);
+            _ = w.items.orderedRemove(i);
+            if (cmd) break;
+        }
+        const line = try all.toOwnedSlice(w.gpa);
+        errdefer w.gpa.free(line);
+        ed.lay(.{ .shown = line, .pastes = try pastes.toOwnedSlice(w.gpa) });
+        w.held = w.lines() > 0;
+        return true;
     }
 
     /// Messages and commands, not the keys' own work.
@@ -39,7 +88,7 @@ pub const Waiting = struct {
     }
 
     fn free(w: *const Waiting, x: Item) bool {
-        return w.open == null or x.id != w.open.?;
+        return (w.open == null or x.id != w.open.?) and !(w.held and x.what == .line);
     }
 
     pub fn any(w: *const Waiting) bool {
@@ -182,7 +231,7 @@ pub const Waiting = struct {
                 skip -= 1;
                 continue;
             }
-            buf[n] = .{ .name = x.what.line.shown, .on = !w.free(x) };
+            buf[n] = .{ .name = x.what.line.shown, .on = w.open != null and x.id == w.open.? };
             n += 1;
         };
         return buf[0..n];
@@ -315,4 +364,52 @@ test "waiting: a long paste comes back into the line as its mark" {
     const full = try x.full(a);
     defer a.free(full);
     try std.testing.expect(std.mem.startsWith(u8, full, "see row\nrow\n") and std.mem.endsWith(u8, full, "row\n please"));
+}
+
+test "waiting: what was written for an answer that failed stands in the line, and goes only when the user sends it" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    try std.testing.expect(!try t.w.giveBack(&t.ed)); // nothing waits
+    try t.add("and the tests");
+    for ([_][]const u8{ "log one ", "log two " }) |s| { // with long pastes in them
+        try t.ed.setLine(s);
+        const p = try a.alloc([]u8, 1);
+        p[0] = try a.dupe(u8, comptime blk: {
+            var x: []const u8 = "";
+            for (0..20) |_| x = x ++ "x\n";
+            break :blk x;
+        });
+        var b: [64]u8 = undefined;
+        try t.ed.insert(Editor.mark(&b, 1, p[0]));
+        try t.w.push(.{ .line = .{ .shown = try a.dupe(u8, t.ed.line()), .pastes = p } });
+    }
+    try t.ed.setLine("");
+    try t.add("/compact");
+    try t.add("then this");
+    try std.testing.expect(try t.w.giveBack(&t.ed));
+    try eq("and the tests\nlog one [pasted 1: 20 lines]\nlog two [pasted 2: 20 lines]", t.ed.line());
+    const whole = try t.ed.full(a);
+    defer a.free(whole);
+    try std.testing.expect(std.mem.indexOf(u8, whole, "[pasted") == null and whole.len > 80);
+    var b: [256]u8 = undefined;
+    try eq("/compact|then this|", t.all(&b)); // in sight, and held
+    try std.testing.expect(!t.w.any() and t.w.pop() == null and t.w.take() == null);
+    // the user sends it: the rest follows, in its order
+    try t.w.push(.{ .line = try t.ed.lift() });
+    for ([_][]const u8{ "and the tests", "/compact", "then this" }) |s| {
+        const l = t.w.pop().?.line;
+        defer l.deinit(a);
+        try std.testing.expect(std.mem.startsWith(u8, l.shown, s));
+    }
+    // a command alone; and a draft stays as it is
+    try t.add("/compact");
+    try std.testing.expect(try t.w.giveBack(&t.ed));
+    try eq("/compact", t.ed.line());
+    try t.add("more");
+    try t.ed.setLine("half a dr");
+    try std.testing.expect(!try t.w.giveBack(&t.ed) and !t.w.any());
+    try eq("half a dr", t.ed.line());
 }

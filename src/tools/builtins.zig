@@ -188,7 +188,7 @@ fn runCode(_: *const Tool, c: *Ctx, args: Obj) anyerror!tool.Result {
     var r = (if (use_warm) blk: {
         break :blk c.env.warm.?.runEmit(a, c.conversation, work, lang, try need(args, "code"), .{}, c.emit, emit_cap);
     } else sandbox.run(a, io, .{ .workspace = work, .language = lang, .code = try need(args, "code"), .emit = tool.capEmit(a, c.emit, emit_cap) })) catch |e| switch (e) {
-        error.BwrapMissing => return .{ .ok = false, .text = sandbox.missing_hint, .summary = "No sandbox" },
+        error.BwrapMissing => return .{ .ok = false, .text = sandbox.missing_hint, .summary = "It needs bubblewrap" },
         else => return e,
     };
     if (temp) r.files = r.files[0..0];

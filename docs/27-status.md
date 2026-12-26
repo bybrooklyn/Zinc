@@ -26,7 +26,7 @@ From our own records (these pages, the git log, [benchmarks](benchmarks.md)) up 
 | | The real model ran | Tests or parts ran | No record of a run |
 |---|---|---|---|
 | CUDA | RTX 3070 Ti 8 GB, from 6 December. RTX 4070 Ti Super 16 GB, from 8 December. GTX 1080 8 GB on Linux, 11 December, 15 to 18.5 tok/s | The kernels for the GTX 10-series also run their tests on the 3070 Ti | Any other card. The kernels for the RTX 50 series (14 December) are only compiled |
-| Vulkan | Radeon 8060S (Ryzen AI Max+ 395), Windows 11, 12 to 15 December, by a contributor | RTX 3070 Ti: the whole suite on 8 December, and the GPU tests again before a merge. The Radeon in a Ryzen 9700X, Linux, 8 December, and on 25 December the parts changed then. Lost and full cards on a made-up driver, 25 December | Intel. An AMD graphics card |
+| Vulkan | Radeon 8060S (Ryzen AI Max+ 395), Windows 11, 12 to 15 December, by a contributor | RTX 3070 Ti: the whole suite on 8 December, and the GPU tests again before a merge. The Radeon in a Ryzen 9700X, Linux, 8 December, and the GPU tests again on 25 December: 310 passed, 84 skipped. Lost and full cards on a made-up driver, 25 December | Intel. An AMD graphics card |
 | HIP | | RTX 3070 Ti through a stand-in for AMD's libraries, 8 December: 111 tests passed, 13 skipped. For three kinds of AMD chips the kernels were compiled | Any AMD chip. What was added on 14 December, on anything |
 | Metal | | M4 MacBook Air, 8 December: 36 of 36 kernels right. Attention, routing and the cache of experts have no Metal kernels yet, so the tiny model ran in single steps, slower than on the CPU | The real model. A Mac runs it on its processor |
 | AVX-512 | Ryzen 9700X, Ryzen 7800X3D | | Intel |
@@ -48,7 +48,7 @@ Checked means that a test or a measurement stands behind it.
 | The coding agent (`zinc`) | Its parts are tested with a scripted model, and it is used on real work. [docs/29](29-tools-and-ui.md) |
 | Decode | The trunk and attention run on the GPU, the experts on the CPU, the most used ones in VRAM. |
 | Prompts | Read on the GPU, with the experts streamed to it. Where VRAM is short, the CPU takes them. |
-| Long context | The longest prompt that ran on the real model is 325,000 tokens; the fact hidden in it was found. 650,000 did not fit in 30 GB of RAM. Past that only tests without the model. A conversation is kept in int8 on NVIDIA cards and BF16 elsewhere, and goes over to 4 bits past 131,072 tokens when RAM would not hold it. What each costs: [docs/35](35-long-context.md). |
+| Long context | The longest prompt that ran on the real model is 325,000 tokens; the fact hidden in it was found. 650,000 did not fit in 30 GB of RAM. Past that only tests without the model. A conversation is kept in int8 on a graphics card (not on a Mac's) and BF16 elsewhere, and goes over to 4 bits past 131,072 tokens when RAM would not hold it. What each costs: [docs/35](35-long-context.md). |
 | Drafting | Prompt lookup, the MTP head, or a DSpine2 drafter; `serve` takes what is there. The main model checks every draft. |
 | Experts | 3-bit gate and up, 4-bit down, made with GPTQ and a rotation: 13 GB. `zn compile` makes such a file and mixes formats by layer. A 4-bit trellis format can be read; no such file is published. |
 | Quality gate (`zn gate`) | KL, top-1 and top-5 against the original weights. On 1.1.1 code and math passed, prose did not. |

@@ -610,12 +610,12 @@ test "a panel: what it draws, and that it keeps to the window" {
         \\  enter takes it   ←→ switch   esc cancels
         \\
     , out.written());
-    const long = [_]Question{.{ .text = "Which?", .choices = &.{.{ .label = "Auto", .note = "Edits and sandboxed commands just run, risky ones ask you." }}, .other = "" }};
+    const long = [_]Question{.{ .text = "Which?", .choices = &.{.{ .label = "Auto", .note = "Edits and commands just run, and what cannot come back asks." }}, .other = "" }};
     var lp: Panel = .init(a, "", &long);
     defer lp.deinit();
     out.clearRetainingCapacity();
     _ = try lp.draw(&out.writer, 44, 30, false);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\n     Edits and sandboxed commands just run,\n     risky ones ask you.\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\n     Edits and commands just run, and what\n     cannot come back asks.\n") != null);
     try press(&p, "\x1b[Ahello wörld");
     for ([_]usize{ 70, 30, 20 }) |w| for ([_]usize{ 30, 8, 5 }) |h| {
         out.clearRetainingCapacity();
@@ -793,7 +793,7 @@ test "a panel: a command stands over its answers, Ctrl+O has all of a long one, 
         var out: std.Io.Writer.Allocating = .init(a);
         defer out.deinit();
         const x = try p.draw(&out.writer, 60, high, false);
-        try std.testing.expect(std.mem.indexOf(u8, out.written(), if (all) "    a\n" else "    sudo h\n") != null and std.mem.indexOf(u8, out.written(), "1. Run it") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), if (all) "    a\n" else "    sudo h") != null and std.mem.indexOf(u8, out.written(), "1. Run it") != null);
         try std.testing.expect(x.at[0] < x.end);
         var it = std.mem.splitScalar(u8, out.written(), '\n');
         for (0..x.at[0]) |_| _ = it.next();

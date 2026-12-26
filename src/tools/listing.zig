@@ -100,10 +100,21 @@ pub const Repo = struct {
     }
 };
 
+/// Asked while a project is looked through, some hundred times a second: true ends it.
+pub const Halt = struct {
+    ctx: *anyopaque,
+    f: *const fn (*anyopaque) bool,
+
+    pub fn now(h: ?Halt) bool {
+        return if (h) |x| x.f(x.ctx) else false;
+    }
+};
+
 pub const Limits = struct {
     files: usize = 100_000,
     ms: i64 = 2000,
     stop: ?*std.atomic.Value(bool) = null,
+    halt: ?Halt = null,
     ignored: u64 = 64 << 10, // a file git ignores counts like any other up to this size (.env: git cannot bring it back)
 };
 
@@ -165,15 +176,18 @@ const Walk = struct {
             if (cwd.readFileAlloc(io, try std.fs.path.join(w.a, &.{ r.top, r.prefix[0..i], ".gitignore" }), w.a, .limited(1 << 20))) |t| try w.rules.add(t, i) else |_| {};
     }
 
+    /// The time is over, or it is wanted no more.
+    fn late(w: *Walk) bool {
+        const stop = if (w.lim.stop) |s| s.load(.acquire) else false;
+        if (stop or clock(.MONOTONIC) - w.t0 > w.lim.ms * std.time.ns_per_ms or Halt.now(w.lim.halt)) w.list.over = true;
+        return w.list.over;
+    }
+
     /// Everything in the folder `fd` (closed here), whose path is the first `len` bytes.
     /// `aside`: it is left out but for the files git holds.
     fn folder(w: *Walk, fd: i32, len: usize, aside: bool) !void {
         defer _ = linux.close(fd);
-        if (clock(.MONOTONIC) - w.t0 > w.lim.ms * std.time.ns_per_ms) w.list.over = true;
-        if (w.lim.stop) |s| if (s.load(.acquire)) {
-            w.list.over = true;
-        };
-        if (w.list.over) return;
+        if (w.late()) return;
         const rules = w.rules.list.items.len;
         defer w.rules.list.shrinkRetainingCapacity(rules);
         if (!aside) if (try small(w.a, fd, ".gitignore")) |t| try w.rules.add(t, len);
@@ -200,6 +214,7 @@ const Walk = struct {
                     w.list.over = true;
                     return;
                 }
+                if (w.list.all.items.len % 512 == 511 and w.late()) return; // (a folder can hold all of them)
                 const git: ?*const Index.Entry = if (w.known.get(full)) |k| &w.held.items[k] else null;
                 const dir = e.kind == .dir;
                 if (git == null) {

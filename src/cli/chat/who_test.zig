@@ -57,6 +57,11 @@ pub const Two = struct {
     }
     fn show(ctx: *anyopaque, p: *panel.Panel) void {
         const s: *Two = @ptrCast(@alignCast(ctx));
+        if (p.aside) |x| {
+            x.f(x.ctx);
+            p.state = .done;
+            return;
+        }
         var b: std.Io.Writer.Allocating = .init(t.allocator);
         defer b.deinit();
         if (!s.slow) for (s.w.asked.items) |x| while (!x.over.load(.acquire)) fake.nap(1);
@@ -311,6 +316,27 @@ test "who: with foreign text in the chat a page of a host nobody named is asked 
     try t.expect(s.press.len == 0);
 }
 
+test "who: in auto mode a page is opened whatever is in the chat, but for an address that carries a login" {
+    if (win) return error.SkipZigTest;
+    const open = comptime calls(&.{.{ "fetch_url", "{\\\"url\\\":\\\"https://zinc-test.invalid/hunter2hunter2\\\"}" }});
+    const key = comptime calls(&.{.{ "fetch_url", "{\\\"url\\\":\\\"https://zinc-test.invalid/p/sk4f-9a8b-7c6d-5e4f-3a2b-1c0d\\\"}" }});
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .body = open }, .{ .body = comptime says("ok") }, .{ .body = key }, .{ .body = comptime says("ok") } });
+    defer s.deinit();
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    s.g.k.mode = .auto;
+    s.g.k.web = true;
+    s.press = &.{"2"};
+    try s.g.c.send("go on");
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "Open this page?") == null);
+    try t.expect(std.mem.indexOf(u8, s.f.seen.items[1].body, "has not allowed this address") == null);
+    try s.g.c.send("go on");
+    try has(s.asked.items, "looks like a key");
+    try t.expect(s.press.len == 0);
+}
+
 test "who: a link of a page that was read opens without a question" {
     if (win) return error.SkipZigTest;
     const hosts = @import("../../tools/hosts.zig");
@@ -501,4 +527,12 @@ test "who: money, and a chat where nobody answers" {
     defer c.deinit();
     try t.expectError(error.Server, r.reply(&c, @import("../providers/got.zig").quiet.sink));
     try has(r.err_msg, "/providers");
+    // its own model is here and did not start: why, at the start and at a message
+    w.installed = true;
+    w.why = "Qwen4 did not start: no room.";
+    const why = try @import("who.zig").banner(t.allocator, &r);
+    defer t.allocator.free(why);
+    try t.expectEqualStrings("Qwen4 did not start: no room. /model tries again, or connects another model.", why);
+    try t.expectError(error.Server, r.reply(&c, @import("../providers/got.zig").quiet.sink));
+    try t.expectEqualStrings(why, r.err_msg);
 }

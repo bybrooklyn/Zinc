@@ -9,6 +9,7 @@ const math = @import("math.zig");
 const sigmoid = math.sigmoid;
 const silu = math.silu;
 const softplus = math.softplus;
+const expv = @import("expv.zig");
 const l2Normalize = math.l2Normalize;
 
 pub const Gdn = struct {
@@ -49,17 +50,14 @@ pub fn core(c: *const Config, pool: ?*Pool, g: *const Gdn, gs: *GdnState, raw: [
     const conv_dim = raw.len;
     const K = c.conv_kernel;
 
-    for (0..conv_dim) |ch| {
-        var acc = g.conv[ch * K + K - 1] * raw[ch];
-        for (0..K - 1) |k| acc += g.conv[ch * K + k] * gs.hist[k * conv_dim + ch];
-        qkv[ch] = silu(acc);
-    }
+    var past: [max_kernel][]const f32 = undefined;
+    for (past[0 .. K - 1], 0..) |*x, k| x.* = gs.hist[k * conv_dim ..][0..conv_dim];
+    convOut(c, g, past[0 .. K - 1], raw, qkv);
     if (K > 1) {
         std.mem.copyForwards(f32, gs.hist[0 .. (K - 2) * conv_dim], gs.hist[conv_dim..]);
         @memcpy(gs.hist[(K - 2) * conv_dim ..], raw);
     }
 
-    normQK(c, qkv);
     const q = qkv[0..key_dim];
     const k = qkv[key_dim .. 2 * key_dim];
     const v = qkv[2 * key_dim ..];
@@ -86,7 +84,29 @@ pub fn core(c: *const Config, pool: ?*Pool, g: *const Gdn, gs: *GdnState, raw: [
     if (pool) |pl| pl.run(nv, &ctx, Ctx.work) else for (0..nv) |h| Ctx.work(&ctx, h);
 }
 
+/// One token's conv, from the projections of the tokens before it (oldest first) and its own; q and k
+/// normalized.
+pub fn convOut(c: *const Config, g: *const Gdn, past: []const []const f32, raw: []const f32, qkv: []f32) void {
+    const K = past.len + 1;
+    var at: usize = 0;
+    if (K == 4) while (at + 8 <= raw.len) : (at += 8) { // the model's: eight channels at a time
+        const V = @Vector(8, f32);
+        const w = std.simd.deinterlace(4, @as(@Vector(32, f32), g.conv[at * 4 ..][0..32].*));
+        var acc = w[3] * @as(V, raw[at..][0..8].*);
+        inline for (0..3) |k| acc += w[k] * @as(V, past[k][at..][0..8].*);
+        qkv[at..][0..8].* = acc;
+    };
+    for (qkv[at..], raw[at..], at..) |*y, x, ch| {
+        var acc = g.conv[ch * K + K - 1] * x;
+        for (past, 0..) |p, k| acc += g.conv[ch * K + k] * p[ch];
+        y.* = acc;
+    }
+    expv.siluAll(qkv);
+    normQK(c, qkv);
+}
+
 pub const max_dv = 512;
+pub const max_kernel = 16;
 
 /// The q and k heads of one token's conv output (qkv) l2-normalized, q also scaled.
 pub fn normQK(c: *const Config, qkv: []f32) void {
@@ -101,7 +121,7 @@ pub fn normQK(c: *const Config, qkv: []f32) void {
 
 const tt = std.testing;
 
-fn toyConfig(gate: @import("config.zig").GateAct) Config {
+pub fn toyConfig(gate: @import("config.zig").GateAct) Config {
     return .{
         .vocab_size = 8,
         .hidden_size = 16,
@@ -243,6 +263,25 @@ test "gdn core: conv history shifts oldest-first; second token sees the first as
     try tt.expectEqualSlices(f32, raw2, gs.hist[cd..]);
 }
 
+/// W columns of a head's memory [dk][dv] from column j on: decayed, moved towards v along k, read
+/// along q. A column's sums stay in registers all the way down, in the order of the rows, so any W
+/// gives the same bits; and the memory is read in pieces that stay in the first cache.
+inline fn cells(comptime W: usize, S: []f32, dv: usize, j: usize, kk: []const f32, qq: []const f32, vh: []const f32, decay: f32, beta: f32, o: []f32) void {
+    const V = @Vector(W, f32);
+    const dec: V = @splat(decay);
+    var d: V = @splat(0);
+    for (kk, 0..) |ki, i| d += @as(V, S[i * dv + j ..][0..W].*) * dec * @as(V, @splat(ki));
+    d = (@as(V, vh[j..][0..W].*) - d) * @as(V, @splat(beta));
+    var out: V = @splat(0);
+    for (kk, qq, 0..) |ki, qi, i| {
+        const cell = S[i * dv + j ..][0..W];
+        const now = @as(V, cell.*) * dec + @as(V, @splat(ki)) * d;
+        cell.* = now;
+        out += now * @as(V, @splat(qi));
+    }
+    o[j..][0..W].* = out;
+}
+
 /// One value head's recurrence on state S (all heads') and gated norm.
 pub fn head(c: *const Config, g: *const Gdn, s: []f32, h: usize, q: []const f32, k: []const f32, v: []const f32, z: []const f32, a: []const f32, b: []const f32, o_all: []f32, delta: []f32) void {
     const dk = c.k_head_dim;
@@ -254,37 +293,22 @@ pub fn head(c: *const Config, g: *const Gdn, s: []f32, h: usize, q: []const f32,
         const vh = v[h * dv ..][0..dv];
         const o = o_all[h * dv ..][0..dv];
         const S = s[h * dk * dv ..][0 .. dk * dv];
-        const decay = @exp(-g.a_exp[h] * softplus(a[h] + g.dt_bias[h]));
+        const decay = expv.one(-g.a_exp[h] * softplus(a[h] + g.dt_bias[h]));
         const beta = sigmoid(b[h]);
 
-        @memset(delta, 0.0);
-        for (0..dk) |i| {
-            const ki = kk[i];
-            for (S[i * dv ..][0..dv], delta) |*cell, *d| {
-                cell.* *= decay;
-                d.* += cell.* * ki;
-            }
-        }
-        for (delta, vh) |*d, vv| d.* = (vv - d.*) * beta;
-        @memset(o, 0.0);
-        for (0..dk) |i| {
-            const ki = kk[i];
-            const qi = qq[i];
-            for (S[i * dv ..][0..dv], delta, o) |*cell, d, *oo| {
-                cell.* += ki * d;
-                oo.* += cell.* * qi;
-            }
-        }
+        var j: usize = 0;
+        while (j + 32 <= dv) : (j += 32) cells(32, S, dv, j, kk, qq, vh, decay, beta, o);
+        while (j < dv) : (j += 1) cells(1, S, dv, j, kk, qq, vh, decay, beta, o);
 
         var ss: f32 = 0.0;
         for (o) |vv| ss += vv * vv;
         const inv = 1.0 / @sqrt(ss / @as(f32, @floatFromInt(dv)) + c.rms_norm_eps);
-        for (o, g.norm, z[h * dv ..][0..dv]) |*oo, w, zz| {
-            const gate = switch (c.gate_act) {
-                .sigmoid => sigmoid(zz),
-                .silu => silu(zz),
-            };
-            oo.* = w * (oo.* * inv) * gate;
+        const zh = z[h * dv ..][0..dv];
+        @memcpy(delta, zh); // (scratch)
+        switch (c.gate_act) {
+            .sigmoid => expv.sigmoidAll(delta),
+            .silu => expv.siluAll(delta),
         }
+        for (o, g.norm, delta) |*oo, w, gate| oo.* = w * (oo.* * inv) * gate;
     }
 }

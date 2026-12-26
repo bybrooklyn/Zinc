@@ -189,6 +189,26 @@ test "coder: read, edit after a yes, answer; /undo puts the file back" {
     try testing.expectEqual(@as(usize, 0), g.c.convo.msgs.items.len);
 }
 
+test "coder: a remark is no research: after four looks the model is asked to answer, but not where it changes files" {
+    const look = struct {
+        fn f(comptime w: []const u8) []const u8 {
+            return comptime calls(&.{.{ "search", "{\\\"pattern\\\":\\\"" ++ w ++ "\\\"}" }});
+        }
+    }.f;
+    const write = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b.txt\\\",\\\"content\\\":\\\"x\\\"}" }});
+    for ([_][]const u8{ look("on"), write }, [_]bool{ true, false }) |first, told| {
+        var g: Rig = undefined;
+        try g.init(&.{ first, look("one"), look("ne"), look("n"), look("e"), says("so it is") });
+        defer g.deinit();
+        try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+        g.answers = &.{"y"};
+        try g.c.send("my Mac is slow");
+        const hint = "Was the message a question or a remark?";
+        try testing.expect(std.mem.indexOf(u8, g.s.seen.items[3], hint) == null);
+        try testing.expectEqual(told, std.mem.indexOf(u8, g.s.seen.items[4], hint) != null);
+    }
+}
+
 test "coder: several files in one read, each with its lines; search shows the lines around a hit" {
     var g: Rig = undefined;
     try g.init(&.{
@@ -789,7 +809,7 @@ test "coder: plan mode looks and changes nothing; the plan is started from the p
     try has(s[1], "no file is changed");
     try has(s[1], "one\\n");
     try has(s[1], "[Plan mode is on: the project is read-only.]");
-    try has(s[1], "outside the sandbox only commands that just read");
+    try has(s[1], "with outside only commands that just read");
     try has(s[2], "b!\\n\\n[Plan mode is on.");
     try has(s[3], "Go ahead with the plan.\\n\\n[Plan mode is off");
     try testing.expectEqual(@as(usize, 2), seen.n);
@@ -917,7 +937,7 @@ test "coder: outside the sandbox a command has the user's own environment, and i
     try has(g.s.seen.items[1], try std.fmt.allocPrint(g.ar.allocator(), "at={s}\\ndumb\\n", .{path}));
     try has(g.s.seen.items[1], "[exit 3]");
     try has(g.s.seen.items[1], "The user said no to this command.");
-    try has(g.out.written(), "Outside the sandbox, with your network and logins:\n  echo at=");
+    try has(g.out.written(), "With your logins:\n  echo at=");
     try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s); // not for the sleep
 }
 
@@ -926,13 +946,13 @@ test "coder: a sandboxed command that writes to ~ is told that this is not the u
     var g: Rig = undefined; // (in the sandbox, whose home is a folder of this test)
     try g.init(&.{ comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"echo x > ~/made.txt && echo ok\\\"}" }, .{ "run_command", "{\\\"command\\\":\\\"echo y > here.txt\\\"}" } }), says("done") });
     defer g.deinit();
-    g.k.mode = .auto;
+    g.answers = &.{ "y", "y" }; // (in Manual: in auto mode it would run in the user's own home by itself)
     g.k.home = "/nonexistent/home-of-a-test";
     g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
     try g.c.send("go");
     const last = g.s.seen.items[1];
-    try has(last, "Written to the sandbox's own home, not to the user's: ~/made.txt.");
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "sandbox's own home"));
+    try has(last, "That went to a home of its own, not to the user's: ~/made.txt. Run it again with outside.");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "a home of its own"));
 }
 
 test "coder: read_file opens the chat's /tmp and ordinary files elsewhere, no login and no way round" {
@@ -1111,6 +1131,20 @@ test "coder: auto changes files without a question, after web text too; manual w
     g.k.mode = .manual;
     g.c.send("again") catch {};
     try testing.expectError(error.FileNotFound, g.file("d"));
+}
+
+test "coder: the question in a plain terminal gives its reason, and what always is for" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"npm test\\\"}" }}), comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"git push --force\\\",\\\"outside\\\":true}" }}), says("ok") });
+    defer g.deinit();
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    g.k.mode = .manual;
+    g.answers = &.{ "n", "n" };
+    try g.c.send("go");
+    try has(g.out.written(), "  always is for: npm test\n  Allow? [y/n/always] ");
+    try has(g.out.written(), "overwrites or deletes what is on the server"); // why it asks about the second one
+    try has(g.out.written(), "  Allow? [y/n] ");
 }
 
 test "coder: -p's stream-json has the tool steps; --max-turns ends the exchange" {
@@ -1348,7 +1382,7 @@ test "coder: while a job works in the project, what only reads there runs beside
     try g.init(&.{
         comptime calls(&.{.{ "run_command", cat }}),
         comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 60\\\",\\\"background\\\":true}" }}),
-        comptime calls(&.{ .{ "run_command", cat }, .{ "run_command", "{\\\"command\\\":\\\"git tag; cat a.txt\\\",\\\"outside\\\":true}" } }),
+        comptime calls(&.{ .{ "run_command", cat }, .{ "run_command", "{\\\"command\\\":\\\"gh pr list; cat a.txt\\\",\\\"outside\\\":true}" } }),
         says("ok"),
     });
     defer g.deinit();
@@ -1360,9 +1394,6 @@ test "coder: while a job works in the project, what only reads there runs beside
     var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
     g.k.jobs = &jobs;
     try g.c.send("go");
-    var out: usize = 0;
-    for (g.c.disp.steps.items) |x| out += @intFromBool(std.mem.indexOf(u8, x.what, "outside the sandbox") != null);
-    try testing.expectEqual(@as(usize, 1), out);
     const last = g.s.seen.items[3];
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "AAA\\n[exit 0]"));
     try has(last, "A job is still running in the project");

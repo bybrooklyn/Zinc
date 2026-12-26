@@ -72,7 +72,7 @@ pub const missing_hint = if (win) win_hint else "run_code needs bubblewrap (bwra
 fn noSandbox() anyerror {
     return error.BwrapMissing;
 }
-const win_hint = "run_code is off on Windows: there is no sandbox for it yet (see docs/34-windows.md)";
+const win_hint = "run_code is off on Windows: it cannot be kept from your files there yet (see docs/34-windows.md)";
 
 /// The absolute path of `name` on PATH, or null.
 pub fn which(a: std.mem.Allocator, _: std.Io, name: []const u8) ?[]u8 {
@@ -81,7 +81,7 @@ pub fn which(a: std.mem.Allocator, _: std.Io, name: []const u8) ?[]u8 {
 
 /// Null when sandboxing works here, else why not (for `zn doctor` and test skips).
 pub fn check(a: std.mem.Allocator, io: std.Io) ?[]const u8 {
-    if (win) return "no sandbox on Windows";
+    if (win) return "not on Windows yet";
     var tmp_buf: [64]u8 = undefined;
     var rnd: [8]u8 = undefined;
     io.random(&rnd);

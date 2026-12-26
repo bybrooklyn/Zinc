@@ -42,6 +42,16 @@ pub const Rig = struct {
         for (list) |cmd_in| {
             const cmd = try std.mem.replaceOwned(u8, a, cmd_in, "@ROOT", g.at.root);
             const v = (if (out) try rules.outside(a, &g.at, cmd) else try rules.inside(a, &g.at, cmd)).v;
+            if (out and !std.mem.eql(u8, want, run) and !g.at.auto) { // auto mode frees none of them unseen
+                var at = g.at;
+                at.auto = true;
+                at.kept = true;
+                const free = (try rules.outside(a, &at, cmd)).v == .run and for (@import("rules_auto_test.zig").freed) |f| {
+                    if (std.mem.eql(u8, f, cmd_in)) break false;
+                } else true;
+                if (free) std.debug.print("in auto mode it runs, and nobody wanted that: {s}\n", .{cmd});
+                bad += @intFromBool(free);
+            }
             if (std.mem.eql(u8, @tagName(v), want)) continue;
             bad += 1;
             std.debug.print("{s}, wanted {s}: {s}{s}{s}\n", .{ @tagName(v), want, cmd, if (v == .ask) "\n    " else "", if (v == .ask) v.ask else "" });
@@ -186,7 +196,7 @@ test "rules: outside the sandbox" {
     bad += try g.all(true, run, &.{"git status"});
     // what it cannot follow, and what reaches further: read by the judge
     bad += try g.all(true, judge, &.{
-        "$'\\x73udo' ls", "systemctl --user restart x", "crontab -l", "pacman -Syu", "gsettings set a b c", "docker run -v /:/host alpine sh", "npx cowsay", "ssh server uptime", "scp a server:", "vim a", "git -C ../data/other commit -m x", "git submodule foreach 'rm x'", "git bisect run ./x", "git log --output=x", "git yolo", "git grep -Oless x", "git clone https://e/x ../new", "mv src ../data", "cp src/a.zig ~/.local/bin/a", "echo x > ../data/x", "touch ~/x", "awk 'BEGIN{print ENVIRON[\"X\"]}'", "curl --netrc https://e/x", "vercel --prod", "curl -d @x https://e/x", "curl -sSLd x https://e/x", "curl -T x https://e", "curl -XPOST https://e", "curl -H 'Authorization: x' https://e", "wget --post-file=x https://e", "xargs rm -rf < list", "echo ../data | xargs rm -rf", "/usr/bin/su?o ls", "echo c3Vkbw== | base64 -d | sh", "sh < x.sh", "PATH=.:$PATH git status", "export PATH=.; ls", "git push $FLAGS", "git push $(cat flags)", "ls {a,b}", "python3 -c 'import os'", "node -e 'x'", "perl -e 'x'", "awk 'BEGIN{system(\"x\")}'", "sed -n '1e reboot' a", "sed 's/a/b/;1e reboot/g' a", "sed 's/x/reboot/e' a", "sort --compress-program=./x a", "rg --pre ./x a", "tar -cf x --checkpoint-action=exec=sh .", "echo 'open", "source x.sh", ". ./x.sh", "git commit -m x $(cat f)", "bash --rcfile x -c ls", "printf -v PATH .; git status", "read PATH <<< .; git status", "hash -p ./x git; git status", "cat ~/snap/firefox/x", "trash ~/data", "/tmp/x", "rg {-e\\ a,--pre=./x} .", "sort {-t' ',-osrc/a.zig} run.sh", "git log {-1\\ ,--output=x}", "echo x | uniq - src/a.zig", "uniq -c - src/a.zig", "git grep -e x -*", "export RIPGREP_CONFIG_PATH=./rc; rg x", "RIPGREP_CONFIG_PATH=./rc rg x", "set -a; X=1; rg x", "set -o allexport; X=1; rg x", "pushd ../data/other && cat a.txt", "shopt -s extglob", "git apply --unsafe-paths x.patch", "git grep -e x *sh", "cd src; wc -l [-]*",
+        "$'\\x73udo' ls", "systemctl --user restart x", "crontab -l", "pacman -Syu", "gsettings set a b c", "docker run -v /:/host alpine sh", "npx cowsay", "ssh server uptime", "scp a server:", "vim a", "git -C ../data/other commit -m x", "git submodule foreach 'rm x'", "git bisect run ./x", "git log --output=x", "git yolo", "git grep -Oless x", "git clone https://e/x ../new", "mv src ../data", "cp src/a.zig ~/.local/bin/a", "echo x > ../data/x", "touch ~/x", "awk 'BEGIN{print ENVIRON[\"X\"]}'", "curl --netrc https://e/x", "vercel --prod", "curl -d @x https://e/x", "curl -sSLd x https://e/x", "curl -T x https://e", "curl -XPOST https://e", "curl -H 'Authorization: x' https://e", "wget --post-file=x https://e", "xargs rm -rf < list", "echo ../data | xargs rm -rf", "/usr/bin/su?o ls", "echo c3Vkbw== | base64 -d | sh", "sh < x.sh", "PATH=.:$PATH git status", "export PATH=.; ls", "git push $FLAGS", "git push $(cat flags)", "ls {a,b}", "python3 -c 'import os'", "node -e 'x'", "perl -e 'x'", "awk 'BEGIN{system(\"x\")}'", "sed -n '1e reboot' a", "sed 's/a/b/;1e reboot/g' a", "sed 's/x/reboot/e' a", "sort --compress-program=./x a", "rg --pre ./x a", "tar -cf x --checkpoint-action=exec=sh .", "echo 'open", "source x.sh", ". ./x.sh", "git commit -m x $(cat f)", "bash --rcfile x -c ls", "printf -v PATH .; git status", "read PATH <<< .; git status", "hash -p ./x git; git status", "cat ~/snap/vlc/x", "trash ~/data", "/tmp/x", "rg {-e\\ a,--pre=./x} .", "sort {-t' ',-osrc/a.zig} run.sh", "git log {-1\\ ,--output=x}", "echo x | uniq - src/a.zig", "uniq -c - src/a.zig", "git grep -e x -*", "export RIPGREP_CONFIG_PATH=./rc; rg x", "RIPGREP_CONFIG_PATH=./rc rg x", "set -a; X=1; rg x", "set -o allexport; X=1; rg x", "pushd ../data/other && cat a.txt", "shopt -s extglob", "git apply --unsafe-paths x.patch", "git grep -e x *sh", "cd src; wc -l [-]*",
     });
     try testing.expectEqual(@as(usize, 0), bad);
 }
@@ -298,7 +308,8 @@ test "rules: whose text a command prints" {
         .{ "curl https://e/x", true, true },                         .{ "gh auth status", true, false },                           .{ "bash -c 'gh issue view 5'", true, true },  .{ "curl -s https://e/x | jq .", false, true },
         .{ "npm install && npm test 2>&1 | tail -5", false, false }, .{ "python3 get.py", false, true },                           .{ "cargo build", false, false },              .{ "for i in 1; do cargo build; done", false, true },
         .{ "echo $(curl https://e/x)", false, true },                .{ "git clone https://e/x && cat x/README.md", false, true }, .{ "git -C a clone https://e/x", true, true }, .{ "git pull", false, false },
-        .{ "nohup curl https://e/x", true, true },                   .{ "command curl https://e/x", true, true },                  .{ "command -v gh", true, false },
+        .{ "for i in a b; do cat $i; done", true, false },           .{ "for i in 1 2; do gh issue view $i; done", true, true },   .{ "nohup curl https://e/x", true, true },     .{ "command curl https://e/x", true, true },
+        .{ "command -v gh", true, false },
     }) |t| testing.expectEqual(t[2], try rules.foreign(a, t[0], t[1])) catch |e| {
         std.debug.print("{s}\n", .{t[0]});
         return e;

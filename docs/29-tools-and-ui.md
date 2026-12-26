@@ -250,23 +250,32 @@ terminal's process, not in the server.
   the answer: ext4 writes the new text before the rename counts. btrfs and APFS do not promise that.
   A drive that breaks while it writes shows there only after the answer, and Zinc does not hear of it;
   /undo has the old text.
-- **Auto**, the default (settings.json `tools.mode`), changes files and runs commands in the sandbox
-  without a question. A command outside it goes through three steps:
-  1. Rules in code (chat/rules*.zig over a parser, chat/words.zig). A few things always ask:
-     root, wiping disks, force push, deleting a branch or tag, throwing work away, publishing,
-     comments to people, reading a login or using one from a variable, killing programs, changing
-     `.git` or start-up files, and a download that is run in the same line.
-     Plainly reading ones run at once: `git status/log/diff/fetch`, `gh pr view`, `ls`, `rg`.
-     Everything else goes on to the judge, also what the parser cannot follow (variables, loops,
-     `python -c`, `sed -i`) and what reaches further (another folder, ssh, services, packages).
-  2. The judge (chat/judge.zig) for the rest: one request of its own to the same server, thinking
-     off, with only "allow" or one of four "ask" reasons possible. It sees what the user wrote, the
-     folder, the command, and whether text from the web is in the chat; no file, page, output or
-     reply. It is told to allow what can be taken back. No answer in 8 s, or a strange one: ask.
-     `evals/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
-  3. The question, with the reason. "Always" keeps the parsed command (`git push`, `npm run build`)
-     for this project in `~/.zinc/allowed.json` (chat/allowed.zig, 0600). It never covers what the
-     rules always ask about, and "don't push" in the chat still holds.
+- **Auto**, the default (settings.json `tools.mode`), asks before real damage and before nothing else:
+  deleting or writing over what `/undo` cannot bring back, sending or publishing, root, files with logins.
+  Where a command runs is Zinc's business and never the user's: no text of the chat speaks of it.
+  1. Rules in code (chat/rules*.zig over a parser, chat/words.zig; rules_auto.zig has what auto mode adds).
+     Free: reading, wherever it is, but for logins; writing where `/undo` has a copy, where nothing was
+     before, in scratch folders (`/tmp`, Zinc's own, macOS' `/var/folders/*/*/T`); fetching from the web and
+     GitHub; looking at this computer (`ps`, `systemctl status`, `brew list`). Asked: `git stash drop`,
+     `branch -D`, force push, `gh issue create`, `npm publish`, `sudo`, `~/.ssh/config`, a login in a request
+     or an address, what starts programs later (`~/.zshrc`, `~/.local/bin`, `.git/hooks`, an agent's settings).
+  2. The judge (chat/judge.zig) for what the rules cannot follow (`python -c`, a script, loops with
+     variables) and for `git push` and the like: one request of its own to the same server, thinking off, with
+     only "allow" or one of four "ask" reasons possible. It sees what the user wrote, the folder, the command,
+     and whether text from the web is in the chat; no file, page, output or reply. No answer in 8 s, or a
+     strange one: ask. `evals/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
+  3. The question, with the reason. A yes holds for its kind for the rest of the chat (chat/quiet.zig), and one
+     question is for all that ask the same in a reply: "Push 3 branches?". It does not hold for text from the
+     web that comes later, for a program's name alone ("Run this with pass?"), or for what decides over rights.
+     "Always" keeps the parsed command (`git push`, `npm run build`) for this project in
+     `~/.zinc/allowed.json` (chat/allowed.zig, 0600), and "don't push" in the chat still holds.
+- A command first runs shut off from the user's logins and home (below), also when the model wanted `outside`
+  for it and nothing in it needs that. What needs a login of git's or gh's, or the home, runs as the user at
+  once, by the rules above. One that failed for want of it and changed nothing gets a second go as the user by
+  itself. The model hears of it only when it did not work, in one short sentence.
+- `/tmp` is one folder with one name (chat/scratch.zig): for a command, whether it runs as the user or not, for
+  `read_file`, `write_file` and subagents, on Linux and macOS. It is the chat's own; a file that only the
+  system's `/tmp` has is found there too.
 - **Manual** shows each change or command in full and asks. Shift+Tab switches for this chat.
 - A question stands in place of the line (panel.zig): arrows or a number choose, Enter takes it,
   `y`, `n` and `a` work too, and the last answer is yours to type. Keys of a word being typed are
@@ -303,6 +312,9 @@ terminal's process, not in the server.
   sandboxed command waits for the judge when it first connects to a host; outside, the judge is told of
   it, and a saved "always" no longer outweighs its doubt; and git asks when the project has hooks of
   its own, which the agent could have changed. Files and sandboxed commands go on without a question.
+  In auto mode a command that by its words only fetches does not wait, nor does one for a known site or, from a
+  package manager, for the place its packages come from. `fetch_url` asks there only for an address that looks
+  like it carries a login.
 - With one slot (`--sessions 1`) there is no judge: it would push the chat out.
 - A pipe fails when any part of it fails, so `test | tail` still says that the test failed.
 - The model likes to end a test in `| tail -20`, and then sees one failure of many. All that goes into a
@@ -321,7 +333,8 @@ terminal's process, not in the server.
   (tools/seatbelt.zig writes the profile, shell_mac.zig runs it). All is refused but what the profile
   names, and the folders in it come from the same code as on Linux. What is different there:
   - `/tmp` belongs to all programs, so it is shut (but for the one file that `diff <(a) <(b)` keeps
-    there). The chat's own is `$TMPDIR`; `read_file` knows it as `/tmp`.
+    there). A command that says `/tmp` gets the chat's own folder's path instead, and what it prints says
+    `/tmp` again. `$TMPDIR` is the same folder.
   - The network is the computer's own. A command reaches zn's proxy, and of the local ports those a
     development server likes (3000, 5173, 8000, 8080 and the like) and any that stands in the command,
     as long as nothing else listens there when it starts. Tests that take any free port (port 0) do
@@ -371,6 +384,25 @@ terminal's process, not in the server.
   a rule comes with its source. So a chat in a window of another size looks as if it had been written
   there. `Ctrl+F` opens all of it in `$PAGER` (or less) to search it, which the terminal's own search
   cannot do on another screen, and `Ctrl+G` opens the message in `$VISUAL` or `$EDITOR` (outside.zig).
+- **A table** (table.zig) has one line under its head, and an empty row only beside one that wraps. Its
+  columns are as wide as the fewest rows ask for, a column of numbers stands to the right unless the
+  source says otherwise. Where columns would get narrower than their words it is a list: the first
+  column, and under it name and value. What models get wrong is put right: no line under the head or one
+  of long dashes, an empty line between the rows, a row without its end, a cell too many or too few.
+- **A ```mermaid block is a picture** (`charts/`): Zinc draws it itself, in line and block characters, for
+  every model writes Mermaid already. Known are flowchart and graph with their groups, stateDiagram,
+  sequenceDiagram, xychart, pie, gantt, timeline and mindmap; any other stays the code that it is.
+  graph.zig reads a flowchart forgivingly (a bracket or quote without its end, arrows that Mermaid does
+  not know), layout.zig puts it in layers (places.zig, ways.zig: every line has its own way), frames.zig
+  draws the groups.
+  What is too wide is turned (from left to right becomes down), then its words wrap more, then it is a list
+  ("A → B   yes"). So nothing is ever shown in half: mermaid_test.zig reads pictures of made-up graphs back
+  and compares the edges. Limits: 32 KB of source, 120 boxes, 240 arrows; the slowest found took 0.14 s.
+  - Until the block ends one grey line says what is coming; then the picture is there at once.
+    One without an end, since the reply was stopped or the model forgot it, says so under the picture.
+  - A window of another size has it drawn again. Marked and copied, over more than one row, it gives its
+    source with the fence: that can be pasted into GitHub or an editor, and it is a picture there too.
+  - Grey lines, the terminal's own colour for words, and the blue of the message line for bars and curves.
 - A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
   scripts/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
   wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws
@@ -411,6 +443,11 @@ terminal's process, not in the server.
   Page Down and the way back to the end. A key, a click or the other direction stops it. A terminal moves
   text by whole rows, so nothing smoother than a row at a time is possible. A terminal that gives one report
   for a tick gets three rows for it, until its reports come as thick as only a trackpad's do.
+- **Scrolled up**, the first row of the window has the message that one reads the answer to, once that has gone
+  out of it; a click there goes to it. "Jump to the end" is a button in the empty row over the live line, or
+  over the last row of the text while nothing goes on; it says "New text below" when some has come. Both lie
+  over the text: no row moves for them, and scrolling leaves them where they are. A click or Esc goes to the
+  end; while a question is asked Esc is for that.
 - Only what changed on the screen is written (cells.zig): a typed letter costs about 15 bytes, not its
   row. Nothing is erased before it is written over, and a picture is one write in a synchronized
   update (mode 2026) where the terminal says it knows that.
@@ -504,12 +541,14 @@ terminal's process, not in the server.
   over other words. Only its mark and words have the colour. All that needs 24-bit colour and a known
   background; elsewhere there are the three fixed steps (`heat`), with 16 colours no orange, with NO_COLOR
   nothing.
-- **Subagents and jobs** stand in a list right under the line you type in (under.zig), where you are in
-  the last row below it. A row says what that one does now or did last ("reads src/build.ts", does.zig),
-  never "Thinking"; nothing in the list moves. One that is over has a green dot and its time, one without
-  an answer a red one. Down from the last row of the line goes into the list, Up from its first row, Esc
-  or a letter back; a click marks a row. When all are done the list goes away, and Down brings it back:
-  the subagents of a chat stay for as long as it is open, and /undo after /clear brings them back too.
+- **Subagents and jobs** stand in a list right under the line you type in (under.zig): a name, and at the
+  right how long it is at it ("waits" before its turn). A word stands only where one asks something, with a
+  yellow dot, or has failed, with a red one and why. One that is done leaves the list at once and one line in
+  the chat, `Finished "Audit codecs"   31s`, that a click opens with its answer; one that failed stays until
+  the model has gone on. The line does not move while rows go, only when the list is empty. Down from the
+  last row of the line goes into the list, and from its last row on to those of this chat that are over;
+  `/subagents` shows all of them at once. Up from its first row, Esc or a letter goes back; a click marks a
+  row. The subagents of a chat stay for as long as it is open, and /undo after /clear brings them back too.
 - Enter on a row, or a second click, shows that one in the chat's place (pane.zig): a subagent's whole task,
   then its words, steps and changes as the chat draws them, live and also when it is over; of a job its
   command and what it prints. The last row says whose it is. Left and Right go to the others, Esc back to
@@ -532,7 +571,9 @@ terminal's process, not in the server.
   a still of the chat, taken at each step), and `/exit` ends the chat after the step. The other commands
   wait for the end. What waits stands over the line (waiting.zig). Up takes the last one back into the line,
   and those before it; Enter keeps the change, an emptied one is dropped, Esc leaves it as it was.
-  The one being changed is not sent. Esc on an empty line stops the work and sends what waits.
+  The one being changed is not sent. Esc on an empty line stops the work and sends what waits. When a
+  message gets no answer, what waited behind it is not sent into that: it stands in the line, as one
+  message, until you send it, and a command among it, with what comes after, waits for your next one.
 - `/clear` leaves a job in the background running. Its end is a dim line in the new chat, whose model hears
   nothing of it; the model of the old one does when `/undo` brings that back.
 - `/btw question` asks something beside the work, also while it goes on (btw.zig): a request of its
@@ -569,8 +610,8 @@ terminal's process, not in the server.
   once: a chat that ends after that comes back with every step, and the old one stays as it was.
 - **When the connection is lost** or the window is closed (leaving.zig), the step that runs is finished
   and saved, and nothing is begun after it. Then the chat ends: over ssh after two minutes, on this
-  computer at once. Ctrl+D in the middle of a task ends it after the step as well, and Ctrl+C then at
-  once. `zinc -c` says in a line what happened, with the commands in the background that ended with it,
+  computer at once. Ctrl+D in the middle of a task stops the step and ends the chat at
+  once; /exit lets the step finish first. `zinc -c` says in a line what happened, with the commands in the background that ended with it,
   and has the half typed line again, with its pictures, and what waited behind the work; a command among
   that is named and not run. "go on" carries on with the task. A question nobody could answer
   is no "no": the model hears that, and asks again.
@@ -579,6 +620,13 @@ terminal's process, not in the server.
 - While the server it started loads the model, `zn chat` shows how far that is, and keeps what is typed.
 - The model cannot write an em or en dash in its answers: their tokens are left out while it samples
   (tok/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
+- Whatever a turn waits for has its words in the live line, and Esc ends the wait: who is asked
+  ("Waiting for Anthropic"), a hook of yours, the look at the project for `/undo`, a page, the seconds
+  until a busy provider is asked again. When nothing more comes of an answer that had begun it says for
+  how long. While nothing comes from Zinc's own server it is asked beside it how it is (pulse.zig): it
+  works for another chat first, the model is still coming into memory, or it does not answer, and after 90
+  seconds of that the turn ends with what to do. A web page where an answer belongs, from a proxy, a
+  firewall or the sign-in of a Wi-Fi, is told as that.
 - `/copy` puts the last answer or one of its code blocks on the clipboard, without margin or line
   breaks of ours (clip.zig). Over ssh it is the clipboard of the computer you sit at: the terminal sets it
   (OSC 52). In tmux, `tmux load-buffer -w` and the wrapped sequence go along: one of `set-clipboard`
@@ -600,8 +648,8 @@ terminal's process, not in the server.
 - A request that breaks (the server went away, the reply was cut off) is asked again by itself, twice
   at most and never after the server ran a tool for it. A server that restarts is waited for, 90
   seconds; Esc ends that. In stream-json a line of the type `again` says that the reply begins anew.
-- When that does not help, what was done stays, and `/retry` asks again from there. A message that was refused leaves the chat, so that it is not in the
-  way of the next one; `/retry` sends it once more, `/undo` drops it. Both stay so after `/compact`, and when `/undo` takes a
+- When that does not help, what was done stays, and `/retry` asks again from there; without it the next message goes out with the one that got no answer. A
+  message that was refused for what is in it leaves the chat, so that it is not in the way of the next one; `/retry` sends it once more, `/undo` drops it. Both stay so after `/compact`, and when `/undo` takes a
   `/clear` back.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.
@@ -653,7 +701,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 | The work | `/plan [WHAT]`, `/diff [NAME]`, `/find TEXT`, `/jobs`, `/image FILE` |
 | Tasks written for you | `/review` looks over the uncommitted changes, `/commit` commits them in the project's style, `/init` writes an AGENTS.md |
 | The model | `/model`, `/providers`, `/think HOW LONG`, `/max TOKENS`, `/system TEXT`, `/temp`, `/top_p`, `/top_k`, `/presence`, `/frequency`, `/repetition`, `/seed` |
-| What is loaded | `/config`, `/skills`, `/mcp`, `/hooks`, `/plugins`, `/instructions` |
+| What is loaded | `/config`, `/skills`, `/memory`, `/mcp`, `/hooks`, `/plugins`, `/instructions` |
 | Stop and steer | Esc stops the work, Shift+Tab goes through Auto, Plan and Manual, Ctrl+B sends a running command to the background, Down goes into the subagents and jobs |
 | Look | Ctrl+O opens the last line of work, Ctrl+T the thinking, Ctrl+F the chat in your pager |
 | The line | Shift+Enter or Ctrl+J a new line, Ctrl+R search what you typed, Ctrl+G your editor, Ctrl+S put a draft away, Ctrl+V a picture, Ctrl+Z take an edit back, `@` a file, `!` a command of yours, `//` for a message that begins with `/` |
@@ -686,6 +734,64 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   a hook. The checks of one file see the project read-only and have no network; they run in Manual too,
   without a question, but for Godot, which opens the whole project. In Manual `cargo`, `go` and `tsc` run
   only when that command is allowed for good. One that was slow twice is left alone.
+
+### Commands that went well (off; `ZINC_TERSE=1` turns it on, to compare)
+
+- Of an output over 1,500 bytes the lines that only say what is being built, fetched, unpacked or passed are
+  counted, five or more in a row: "[73 compiled, 182 checked]" (tools/terse.zig: cargo, go, pip, apt, docker, xcodebuild and
+  swift, ninja and CMake, tests that passed). Everything else stays as it came, warnings too.
+- What `gh api` answers comes an entry a line, without empty fields, node ids and the addresses that stand in
+  every entry; a person is a name. `html_url` stays. What was asked for with `--json` or `--jq` stays as it is.
+- `gh run view --log` comes with a head for each step instead of its name and the time before each line, without
+  what sets the runner up. Of a long step what failed, read as in "Errors", or its last lines.
+- The first line says what went and where all of it is saved. It happens only when it takes off a third.
+- Qwen4's tokens, today and with it: 30 issues from `gh api` 9,640 and 5,073; a workflow's log 15,289 and 1,614
+  (today only its start and end reach the model); `cargo check` from nothing with 250 crates 3,651 and 488; `cargo test`
+  with 120 tests 1,901 and 245; `docker pull` 1,121 and 117; `xcodebuild` with 20 files 5,641 and 114. The last two and the
+  issues were made up after their documentation.
+- In the archive of 266,761 tool results it changes three. The models there ask with `--jq` or cut with `tail`
+  themselves. git's outputs, the largest part of what went well (9%), are text that was asked for: trailers, dates and
+  index lines are 1 to 3% of them, so nothing is done there.
+
+### Language servers (off; `/config` or `ZINC_LSP=1` turns them on)
+
+- With the first change to a file of its language the user's own server starts (tools/lsp.zig, chat/servers.zig):
+  rust-analyzer, clangd, zls, gopls, tsgo or typescript-language-server, basedpyright, pyright or ty,
+  sourcekit-lsp (tools/lsp_servers.zig). None is fetched, and one that lies in a project is not taken. Tried
+  with real projects are rust-analyzer and clangd, the others are written from their documentation.
+- What it finds new goes into the change's own result, in other files too: "[clangd finds 1 error that was
+  not there before]", with the place and the code. A server only looks at files that it was shown. So the
+  names of what the file declares are compared before and after (lsp_others.zig), and up to six files that use
+  one that went or changed are shown to it as well. In a file that it sees for the first time only errors
+  that have to do with the change count as new.
+- A change waits 1.5 s for it, half a second while it still reads the project, and not at all after it took
+  longer than that. rust-analyzer's own look takes some 140 ms; what the compiler that it runs finds beyond
+  that (who borrows what) may take longer. What comes later stands under the next result. Of several changes in one reply only the
+  state after the last one counts.
+- It runs in `run_command`'s sandbox (shell.zig), started like a command, with two named pipes to talk over:
+  no network, no logins, and the project read-only. rust-analyzer builds into the sandbox's own cache, and
+  clangd keeps its index in memory. A change that the server wants to make itself is refused. In Manual one
+  that runs the project's code (Rust's build scripts) starts only when it is allowed for good; while planning
+  none does, nor for a subagent.
+- Memory: none starts when less than it needs is free beside the model and 2 GB for other programs, and each
+  has a limit, twice what it should need. The model's file pages count as taken: Linux calls them free, but the
+  model would read them from the drive again (reading 256 KB pieces of a mapped file fell from 130,000 to 18,600
+  a second at the moment when rust-analyzer had taken the last free memory). Measured: clangd 320 to 380 MB on a
+  small C++ project; rust-analyzer 600 MB on a crate alone, 880 MB with 40 others below it, 2.7 GB with 300,
+  and its first `cargo check` some 900 MB more. So for Rust it reckons with 600 MB and 8 for each crate in
+  Cargo.lock, and starts without the compiler when that does not fit too: then it finds no borrowing errors.
+  The step says once why one did not start. (On a Mac nothing enforces the limit.)
+- `symbol` is a tool of the model's: where a name is declared, every use of it, its type and comment, what a
+  file declares, and a rename (tools/lsp_ask.zig). It takes names, as a model has no column numbers. It is offered from
+  a chat's start when the user has a server for a language of the project, and costs 150 tokens. clangd and zls know
+  the uses of a name only in files that they were shown, so up to 40 files that have it in their text are shown to them
+  first. A rename goes the way of `edit_file`: `/undo` takes it back, Manual asks once with all the changes, and
+  the answer names the files where the word still stands.
+- `/config` has them under "Language servers": which are found, and for each other language how to get one.
+  `ZINC_LSP=0` and `1` weigh more than that. The tool comes with the next chat, the look at changes at once.
+- One per language and root (the outermost folder with a `Cargo.toml`, `compile_commands.json`, ...), three at
+  the most. It ends after ten minutes without a change and with the chat. One that falls over is started once
+  more, one that ran out of memory is not.
 
 ### Outlines (off; `ZINC_OUTLINE=1` turns them on for files over 24 KB, `ZINC_OUTLINE=32` over 32 KB)
 
@@ -721,9 +827,8 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   names and 50 ms, nothing hidden, no links, and on macOS none of the folders it asks about first
   (Desktop, Documents, Downloads, Pictures, Movies, Music, Library, Public, Applications). The system
   text names at most 20, the last used first; the first screen has the folder alone.
-- `read_file` opens ordinary files anywhere and lists a folder's names. A dot file (`~/.zshrc`)
-  opens by the rule for `cat` outside the sandbox, so mostly the judge says yes. Logins and keys
-  stay shut as in a project. `search` wants a path; without one it says which projects
+- `read_file` opens files anywhere, dot files too, and lists a folder's names. Logins and keys
+  stay shut as in a project. (In Manual a dot file asks.) `search` wants a path; without one it says which projects
   there are.
 - In the sandbox a command sees only what it names, to read. One that only reads runs outside at
   once, as in a project. What reads all of the home asks. One that writes to a place in the home
@@ -743,20 +848,20 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   leave it at all): "It changes what may run without asking: ~/.claude/settings.json." No judge and no "Always"
   passes it, and `-p` refuses it. Skills and commands there go like any named folder. Keys and
   chats stay shut.
-- Another file in no project (`~/notes/list.txt`) is changed when the user named it or its folder,
-  else it asks once for that folder.
+- Another file in no project (`~/notes/list.txt`) is changed without a question, by a tool or a command:
+  `/undo` has a copy. Not so where programs are found (`~/.local/bin`, a folder on PATH): that asks once.
 - A command that begins with `cd ~/x` makes the project x the one that is worked in: relative
   paths are from there, its sandbox, `/undo` and folder are its own, and its AGENTS.md or
   CLAUDE.md goes under that step's result (not into the system text: the prefix stays). `cd ~`
   leads back. edit_file and write_file work in any project below without that. Its own hooks,
   plugins and skills do not run: for those start zinc in it.
-- The first change in a project that the user has not named asks once, for this chat. In `-p`,
-  where nobody can say yes, it is refused.
+- A change in a project that the user has not named asks nothing: `/undo` works there as here. In `-p`,
+  where nobody could stop it, it is refused.
 - Files of two projects in one chat, or some that are in none, count as private: from then on each
   host that a command wants to reach is checked.
 - `/undo` and `/redo` reach every project the chat worked in, each with an account of its own
   (`~/.zinc/undo/<conversation>@<hash of the folder>`). In the home itself they have what the file
-  tools changed and the dot files that a command wrote; what else a command did there is named.
+  tools changed and the files that a command wrote by name; what else a command did there is named.
 - `zinc mcp-server` still takes no home folder, nor one above it.
 
 ### Commands as root (src/cli/chat/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/tools/sudo_door.zig)
@@ -876,6 +981,37 @@ line of the text), `argument-hint`, `disable-model-invocation` and `user-invocab
   user does. A command's name stays the command's.
 - A repository's skill is as little trusted as its AGENTS.md: the chat starts marked
   (`zinc_project_instructions`), so MCP calls ask.
+
+### Memory (src/cli/chat/memory.zig, memory_tool.zig, memory_safe.zig, memory_screen.zig)
+
+What Zinc remembers from one chat to the next. The model saves a note by itself when it learns what will still
+matter later (who you are, how you want the work done and why, a decision, where something is), and at once when
+you say "remember that ...". `/memory` lists the notes: open one, change it in your editor, delete it, or switch
+all of it off (also in `/config`).
+
+- One fact a file, Markdown with `name`, `description` and `type` (user, feedback, project, reference) in its head:
+  `~/.zinc/memory/everywhere/` for what holds in every project, `~/.zinc/memory/NAME-HASH/` for one project.
+  Folders 0700, files 0600, and nothing of it ever lies in a project. A project is its git root, and its
+  worktrees share one folder: a `.git` file counts as a worktree's only when that repository names it, too. In a
+  folder that is no project a note is for all, unless the chat went into a project with `cd`.
+- The model has one tool for it, `memory`: save, read, delete. The step has a line of its own ("Remembered: ..."),
+  which opens like others, and `/undo` takes it back. Nothing is asked. A subagent reads notes and changes none.
+  `-p` knows the notes and saves none: nobody would see it.
+- A chat begins with a line of each note, at the very end of its system text: a changed note costs no more than
+  that list to read again. What is saved meanwhile is for the next chat (`/clear`, `/compact`), and one that goes on
+  later has the list it began with. The rest of a note is read when the work touches it. Zinc's own model gets
+  4 KB of the list, a provider's 16 KB: what is about you first, then the newest, and the oldest only by name.
+- They are given as background that can be out of date, never as instructions. A note under a name that is there
+  replaces it, but only when the model has seen all of the old one: a second chat's note is shown to it first.
+- Never a login: the project's own (`.env` and the like), what looks like a key, and "the password is ...".
+- Whose words. A page or a file can ask an agent to remember something, and that would speak in every chat from
+  then on. While the model has read nothing but you, what it saves counts. After that a note goes to every project
+  only when most of its words are words that you typed (not pasted); else it stays with this project, whose files
+  could say the same. With text from the web, an MCP server or a file from elsewhere in the chat, a note that is not
+  in your words waits: no chat sees it until you say yes in `/memory`. Deleting goes by the same rule.
+  Left open: words of yours put together to mean something else, and a project's file that gets a note into that
+  same project, where it stays after the file is gone.
+- The notes go to whichever model answers, a provider's too, like the rest of the prompt.
 
 ### MCP servers (src/cli/mcp.zig, src/cli/chat/mcp.zig)
 
@@ -1122,6 +1258,26 @@ computer, `zinc` starts with a connected one and says so. `-p` does the same.
   server runs for its own model, run in the terminal for a provider's (`web_here.zig`, same code
   and `search.json`). MCP servers work with Zinc's own model only. Without a server the check of
   a command outside the sandbox (`judge.zig`) goes to the model that answers.
+- **Claude's web search** (`own_search.zig`, `searches.zig`) is Anthropic's own, `web_search_20260318`,
+  one cent a search: search engines block a program at home sooner or later. `/config` has Zinc's own
+  instead. It is settled for a model when it comes into a chat (`Convo.First.search`), as its cache
+  begins with the tools. Which model has it says the list of models (`server_tools`, `code_execution`).
+  - Newer Claudes search from code at Anthropic and read only what the code prints. Three searches put
+    3,500 tokens into a chat that way and 26,400 without (Haiku 5.5, the same question). It costs 3,300
+    tokens at the start of each chat, and the model has a second computer: `own_search.rule` tells it
+    that the project is not there. A command it runs there is a step that says where it ran.
+  - What Anthropic's tools did goes back block for block, also after `-c` (`Msg.proof`). A search beside a
+    call of Zinc's runs with the next request, if that holds nothing but results: when the user said
+    something meanwhile it is left out, or Anthropic answers 400 (`sent_back.zig`). `pause_turn`
+    goes on by itself (`pause.zig`). Another model gets the text with its sources.
+  - Each search is a step, its pages behind it have the numbers that Zinc's search would give
+    (`Msg.searched`). Claude's citations become such numbers, with title and address under the answer. From
+    code there are no citations: there it is told to write links, and elsewhere to write no numbers itself. A subagent's answer brings the
+    title and address of every number in it (`cited.zig`).
+  - `web_search_zinc` is Zinc's own search beside it, for when Anthropic's gives an error. Where the account
+    has it switched off, Zinc's takes its place. Both are said once.
+  - Pages are opened with Zinc's `fetch_url`: it asks before a chat with private text in it opens an
+    address that nobody gave it, reads pages on this computer, and brings 1,500 tokens of a page.
 - **When something goes wrong** (`fault.zig`; `conn.zig` acts on it). Every format's errors, in an
   answer's status, inside of a stream or as the word a reply ended with, become one type: a kind,
   the provider's own word and sentence, how long to wait. The user gets one line in plain words
@@ -1491,7 +1647,7 @@ file attachment in the UI, so it is documents-first too.
 
 ## Settings
 - `GET/PUT /zinc/settings` `{instructions, thinking:"auto"|"off"|"low"|"medium"|"high"|"xhigh", tools:{enabled,mode}, theme,
-  chat:{thinking, notify, awake, screen, editor, own} (the terminal's own, `/config`),
+  chat:{thinking, notify, awake, screen, editor, own, memory} (the terminal's own, `/config`),
   prompt:{enabled, text, personality:"neutral"|"friendly"|"technical"|"professional"|"custom", custom,
   verbosity:"concise"|"balanced"|"detailed", api}}` (`~/.zinc/settings.json`; tools.* feeds
   `tools.settings.source`). `GET /zinc/system-prompt` → `{default, system, runtime}`: the built-in
