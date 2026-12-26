@@ -16,6 +16,8 @@ const safetensors = @import("../pack/safetensors.zig");
 pub const Wide = struct {
     /// Experts a token (of 8); defer_test raises it to defer up to 4.
     pub var top_k: usize = 3;
+    /// Qwen4's GDN heads (128 by 128), and a rank and a shared expert of whole 64s: other kernels.
+    pub var real_heads = false;
     arena: std.heap.ArenaAllocator,
     ckpt: qwen4.Checkpoint,
     model: qwen4.Model,
@@ -28,6 +30,15 @@ pub const Wide = struct {
         var cfg = try std.mem.replaceOwned(u8, a, tiny.config, "\"hidden_size\": 48", "\"hidden_size\": 128");
         cfg = try std.mem.replaceOwned(u8, a, cfg, "\"moe_intermediate_size\": 20", "\"moe_intermediate_size\": 128");
         cfg = try std.mem.replaceOwned(u8, a, cfg, "\"num_experts_per_tok\": 3", try std.fmt.allocPrint(a, "\"num_experts_per_tok\": {d}", .{top_k}));
+        if (real_heads) for ([_][2][]const u8{
+            .{ "\"linear_key_head_dim\": 6", "\"linear_key_head_dim\": 128" },
+            .{ "\"linear_value_head_dim\": 10", "\"linear_value_head_dim\": 128" },
+            .{ "\"hc_lowrank\": 12", "\"hc_lowrank\": 64" },
+            .{ "\"shared_expert_intermediate_size\": 24", "\"shared_expert_intermediate_size\": 64" },
+        }) |r| {
+            std.debug.assert(std.mem.indexOf(u8, cfg, r[0]) != null);
+            cfg = try std.mem.replaceOwned(u8, a, cfg, r[0], r[1]);
+        };
         w.ckpt = qwen4.Checkpoint.init(gpa);
         errdefer w.ckpt.deinit();
         try w.ckpt.addSafetensors(try widen(a));
@@ -75,7 +86,9 @@ pub fn widen(a: std.mem.Allocator) ![]u8 {
         const t = ck.get(n).?;
         const ex = std.mem.indexOf(u8, n, ".mlp.experts.") != null;
         const shape = try a.dupe(usize, t.shape);
-        for (shape) |*d| d.* = if (t.dtype == .i64) d.* else switch (d.*) {
+        const gdn = std.mem.indexOf(u8, n, ".linear_attn.") != null;
+        const rank = std.mem.indexOf(u8, n, "hyper_connection") != null or std.mem.indexOf(u8, n, ".shared_expert.") != null;
+        for (shape) |*d| d.* = if (t.dtype == .i64) d.* else if (Wide.real_heads and gdn and d.* == 64) 1024 else if (Wide.real_heads and gdn and d.* == 40) 512 else if (Wide.real_heads and gdn and d.* == 10) 128 else if (Wide.real_heads and rank and (d.* == 12 or d.* == 24)) 64 else switch (d.*) {
             48 => 128,
             192 => 512,
             20, 40 => if (ex) d.* * 128 / 20 else d.*,
