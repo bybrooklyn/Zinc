@@ -15,6 +15,8 @@ pub const Room = struct {
     const grow = 128 << 20;
     /// A word's faults that are nobody's fault: n-grams that were not used before.
     const usual = 16;
+    /// What one word can count for: one that reads a lot by itself (a new subject) says nothing, four in a row do.
+    const most = 3 * usual;
 
     /// macOS says memory is short: what was wired then was too much.
     pub fn squeeze(r: *Room, held: u64) void {
@@ -36,7 +38,7 @@ pub const Room = struct {
     pub fn step(r: *Room, budget: u64, trunk: u64, faults: u32) u64 {
         const least = budget / 4;
         _ = r.now(budget, trunk);
-        r.recent = r.recent - r.recent / 8 + @min(faults, 1 << 16);
+        r.recent = r.recent - r.recent / 8 + @min(faults, most);
         r.calm += 1;
         if (r.recent > 8 * usual) {
             r.limit = @max(@min(r.limit, budget) / 8 * 7, least);
@@ -71,6 +73,11 @@ test "the wired experts grow while no word waits for the drive, and go back when
     }
     try t.expect(over < 200 and r.back > 3);
     try t.expect(last > 3 * GiB);
+    // a single word that reads a lot, now and then, takes nothing away
+    r = .{};
+    for (0..200) |i| _ = r.step(6 * GiB, 2 * GiB, if (i % 20 == 3) 2000 else 3);
+    try t.expectEqual(0, r.back);
+    try t.expectEqual(6 * GiB, r.now(6 * GiB, 2 * GiB));
     r.squeeze(4 * GiB);
     try t.expectEqual(3 * GiB, r.now(8 * GiB, 2 * GiB));
     for (0..500) |_| last = r.step(8 * GiB, 2 * GiB, 1000);

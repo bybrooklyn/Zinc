@@ -18,13 +18,18 @@ static struct {
     id q, pso, out;
 } fill = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
+static _Atomic uint64_t fill_done; /* pieces that ended */
+static _Atomic int fill_how;       /* to measure: 1 none, 2 one sent at a time, 3 pieces a quarter as long */
+uint64_t zinc_mtl_fill_done(void) { return fill_done; }
+void zinc_mtl_fill_how(int how) { fill_how = how; }
+
 static uint64_t fill_now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 static id fill_piece(void) { /* committed, retained */
-    static const uint32_t n = 200000;
+    const uint32_t n = fill_how == 3 ? 50000 : 200000;
     void *p = pool_push();
     id cb = M0(id, M0(id, fill.q, "commandBuffer"), "retain"), e = cb ? M0(id, cb, "computeCommandEncoder") : 0;
     if (e) {
@@ -61,12 +66,18 @@ static void *fill_main(void *x) {
             continue;
         }
         pthread_mutex_unlock(&fill.mu);
+        if (fill_how == 1 && !a) {
+            usleep(1000);
+            pthread_mutex_lock(&fill.mu);
+            continue;
+        }
         if (!a) a = fill_piece();
-        if (!b) b = fill_piece();
+        if (!b && (!fill_how || fill_how == 3)) b = fill_piece();
         if (a) {
             M0(void, a, "waitUntilCompleted");
             ok = M0(NSUInteger, a, "status") == 4; /* completed */
             M0(void, a, "release");
+            fill_done++;
         } else ok = false;
         a = b, b = 0;
         pthread_mutex_lock(&fill.mu);
