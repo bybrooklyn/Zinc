@@ -49,10 +49,16 @@ test "a symlink run_code left in the workspace does not lead out" {
     defer w.close(testing.io);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "secret", .data = "key" });
     try w.symLink(testing.io, "../../secret", "out", .{});
-    try w.symLink(testing.io, "../..", "up", .{});
-    try testing.expectError(error.AccessDenied, s.readWorkspace(a, "c1", "out", 100));
-    try testing.expectError(error.AccessDenied, s.writeWorkspace(a, "c1", "out", "x"));
-    try testing.expectError(error.AccessDenied, s.writeWorkspace(a, "c1", "up/made/f", "x"));
+    try w.symLink(testing.io, "../..", "up", .{ .is_directory = true });
+    if (@import("builtin").os.tag == .windows) { // refused, though not always by this name
+        try testing.expect(std.meta.isError(s.readWorkspace(a, "c1", "out", 100)));
+        try testing.expect(std.meta.isError(s.writeWorkspace(a, "c1", "out", "x")));
+        try testing.expect(std.meta.isError(s.writeWorkspace(a, "c1", "up/made/f", "x")));
+    } else {
+        try testing.expectError(error.AccessDenied, s.readWorkspace(a, "c1", "out", 100));
+        try testing.expectError(error.AccessDenied, s.writeWorkspace(a, "c1", "out", "x"));
+        try testing.expectError(error.AccessDenied, s.writeWorkspace(a, "c1", "up/made/f", "x"));
+    }
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "made", .{}));
     try testing.expectEqualStrings("key", try tmp.dir.readFileAlloc(testing.io, "secret", a, .limited(10)));
 }
