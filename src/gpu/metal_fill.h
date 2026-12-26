@@ -4,6 +4,9 @@
  * gaps, so while one is written or a prompt read a thread keeps a small piece of work under way on a queue of its
  * own: one group of 32 threads that counts and touches no memory (about 1 W, and 1 to 5 % of what runs beside it).
  * Each piece ends by itself after some 3 ms and at most two are sent, so nothing outlives the process by more.
+ * A step whose missing experts the CPU reads (xgpu.zig) tells more: while the GPU waits for the CPU one piece at a
+ * time is sent, while it has work of ours none. In some runs our queue is held up now and then; with a piece of the
+ * filler under way that took about 100 ms, without one some 25 (540 words of the real model by turns).
  * Without a beat for FILL_MS the thread sleeps. */
 #include <stdatomic.h>
 enum { FILL_MS = 50 };
@@ -19,11 +22,11 @@ static struct {
 } fill = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 static _Atomic uint64_t fill_done; /* pieces that ended */
-static _Atomic int fill_how;       /* to measure: 1 one sent at a time; 2 also none while `held`; 3 no queue of its own (fill_behind) */
-static _Atomic bool fill_held, fill_made;
+enum { FILL_TWO, FILL_ONE, FILL_NONE };
+static _Atomic int fill_most; /* pieces that may be sent at a time */
 uint64_t zinc_mtl_fill_done(void) { return fill_done; }
-void zinc_mtl_fill_how(int how) { fill_how = how; }
-void zinc_mtl_fill_hold(bool on) { fill_held = on; } /* our own queue has work */
+/* in a step: the GPU has work of ours from now on (true), or waits for the CPU */
+void zinc_mtl_fill_hold(bool on) { fill_most = on ? FILL_NONE : FILL_ONE; }
 
 static uint64_t fill_now(void) {
     struct timespec t;
@@ -49,15 +52,6 @@ static id fill_piece(void) { /* committed, retained */
     pool_pop(p);
     return cb;
 }
-/* a short piece as the last pass of a command buffer of ours: after its signals, so only the next buffer and the
- * end of the step wait for it, and no second queue has work (a buffer more each time could fill the queue, which
- * then waits for one that waits for the CPU) */
-static void fill_behind(id cb) {
-    if (fill_how != 3 || !fill_made) return;
-    void *p = pool_push();
-    fill_encode(cb, 8000); /* some 0.25 ms */
-    pool_pop(p);
-}
 static bool fill_make(void) {
     void *p = pool_push();
     id err = 0, lib = M3(id, dev, "newLibraryWithSource:options:error:", id, nsstr(fill_src), id, 0, id *, &err), f = lib ? M1(id, lib, "newFunctionWithName:", id, nsstr("k_fill")) : 0;
@@ -72,7 +66,6 @@ static bool fill_make(void) {
 static void *fill_main(void *x) {
     id a = 0, b = 0; /* the older one, the newer one */
     bool ok = fill_make();
-    fill_made = ok;
     pthread_mutex_lock(&fill.mu);
     while (ok && !fill.off) {
         uint64_t beat = fill.beat; /* (read before the clock: a beat in between would look like one long ago) */
@@ -81,14 +74,14 @@ static void *fill_main(void *x) {
             continue;
         }
         pthread_mutex_unlock(&fill.mu);
-        int how = fill_how;
-        if (!a && (how == 3 || (how == 2 && fill_held))) {
-            usleep(how == 3 ? 1000 : 100);
+        int most = fill_most;
+        if (!a && most == FILL_NONE) {
+            usleep(100);
             pthread_mutex_lock(&fill.mu);
             continue;
         }
         if (!a) a = fill_piece();
-        if (!b && !how) b = fill_piece();
+        if (!b && most == FILL_TWO) b = fill_piece();
         if (a) {
             M0(void, a, "waitUntilCompleted");
             ok = M0(NSUInteger, a, "status") == 4; /* completed */
@@ -131,6 +124,6 @@ static void fill_stop(void) {
 static _Atomic bool fill_on;
 /* a step or a prompt begins, or ends: between the two everything that is sent is a beat */
 void zinc_mtl_fill(bool on) {
-    fill_on = on, fill_held = false;
+    fill_on = on, fill_most = FILL_TWO;
     if (on) fill_beat();
 }

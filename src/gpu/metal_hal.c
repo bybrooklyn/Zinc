@@ -199,7 +199,6 @@ static void reap(Stream *s, int k) {
 static void flush(Stream *s) {
     end_enc(s);
     if (!s->cb) return;
-    if (fill_on) fill_behind(s->cb);
     double t = prof_on ? secs() : 0;
     M0(void, s->cb, "commit");
     if (fill_on) fill_beat();
