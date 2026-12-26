@@ -23,7 +23,7 @@ const bpx = @import("bpx.zig");
 const Defer = @import("defer.zig").Defer;
 const xroute = @import("xroute.zig");
 const XWrap = @import("xwrap.zig").XWrap;
-const xown_gpu = @import("xown_gpu.zig");
+const xgpu = @import("xgpu.zig");
 const xown = @import("xown.zig");
 const qch = @import("qch.zig");
 
@@ -112,7 +112,7 @@ pub const Dev = struct {
     xc: ?*xcache.XCache = null, // routed experts cached in VRAM
     xw: ?*XWrap = null, // on a Mac instead: read by the GPU where the file is mapped (xwrap.zig),
     xh: @import("xshared.zig").Host = .{}, // or by the CPU, on the GPU's own buffers
-    xs: if (hal.metal) ?*xown_gpu.XSlots else ?*anyopaque = null, // or in slots of our own (xown_gpu.zig)
+    xs: if (hal.metal) ?*xgpu.XGpu else ?*anyopaque = null, // or part of them on the GPU, wherever they lie (xgpu.zig)
     xs_off: bool = false,
     ahead: prefetch.Slot = .{}, // routed experts read ahead into L3 (prefetch.zig)
     xpf: ?*@import("xpf.zig").XPf = null, // prefill's routed experts streamed to the GPU
@@ -495,6 +495,7 @@ pub const Dev = struct {
         d.xpf = null;
         if (d.xc) |x| x.unregisterExperts();
         if (d.xw) |x| x.release();
+        if (hal.metal) if (d.xs) |x| x.release();
     }
 
     pub fn push(d: *Dev, st: *const State) !void {
@@ -1357,7 +1358,7 @@ pub const Dev = struct {
         if (d.xw) |w| w.wake();
         xown.passed();
         defer xown.done();
-        const slots = hal.metal and d.xw == null and xown_gpu.begin(d, model, st.pool);
+        const slots = hal.metal and d.xw == null and xgpu.begin(d, model, st.pool);
         defer if (hal.metal) if (slots) d.xs.?.end();
         const ahead = if (d.xw == null and !slots) d.ahead.get(d.gpa, model, st, d.xc) else null; // (a Mac's GPU reads them itself)
         const xr = if (ahead == null) try d.xrFor(model, st) else null;

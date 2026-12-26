@@ -13,7 +13,7 @@ const Func = hal.Func;
 /// Every MSL kernel, one library.
 pub const source: [:0]const u8 = @embedFile("metal/common.metal") ++ @embedFile("metal/matvec.metal") ++
     @embedFile("metal/trunk.metal") ++ @embedFile("metal/fused.metal") ++ @embedFile("metal/gdn.metal") ++
-    @embedFile("metal/experts.metal") ++ @embedFile("metal/slots.metal") ++ @embedFile("metal/gemm.metal") ++
+    @embedFile("metal/experts.metal") ++ @embedFile("metal/xlist.metal") ++ @embedFile("metal/gemm.metal") ++
     @embedFile("metal/attn_kv.metal") ++ @embedFile("metal/attn.metal") ++ @embedFile("metal/pf_attn.metal");
 
 extern "c" fn zinc_mtl_init(ordinal: c_int) bool;
@@ -47,8 +47,9 @@ extern "c" fn zinc_mtl_get_func(m: Module, name: [*:0]const u8) Func;
 extern "c" fn zinc_mtl_param_sizes(f: Func, sizes: *[24]u8) c_int;
 extern "c" fn zinc_mtl_launch(f: Func, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, smem: u32, s: Stream, params: [*]?*anyopaque) bool;
 
-extern "c" fn zinc_mtl_wire(p: *anyopaque, n: usize, s: Stream) u64;
-extern "c" fn zinc_mtl_unwire(p: *anyopaque) void;
+extern "c" fn zinc_mtl_wire(p: *const anyopaque, n: usize, s: Stream, at: *u64) ?*anyopaque;
+extern "c" fn zinc_mtl_unwire(b: *anyopaque) void;
+extern "c" fn zinc_mtl_wire_commit() void;
 extern "c" fn zinc_mtl_eager() bool;
 extern "c" fn zinc_mtl_gate_create() ?*anyopaque;
 extern "c" fn zinc_mtl_gate_destroy(g: ?*anyopaque) void;
@@ -58,6 +59,8 @@ extern "c" fn zinc_mtl_gate_value(g: *anyopaque) u64;
 extern "c" fn zinc_mtl_gate_set(g: *anyopaque, v: u64) void;
 extern "c" fn zinc_mtl_stream_flush(s: Stream) void;
 extern "c" fn zinc_mtl_stream_broken(s: Stream) bool;
+
+pub const Wired = struct { b: *anyopaque, at: u64 };
 
 /// A count that a stream and the CPU raise and wait for in the middle of the stream's work.
 pub const Gate = struct {
@@ -93,19 +96,24 @@ pub const Backend = struct {
     /// Metal has one device, so auto always means ordinal 0 there.
     pub var picked_ordinal: c_int = hal.auto_ordinal;
     pub var picked_why: []const u8 = "";
-    /// As the Dispatch Backend's (hal.zig): set while launches wait for the CPU (xown_gpu.zig), which has
+    /// As the Dispatch Backend's (hal.zig): set while launches wait for the CPU (xgpu.zig), which has
     /// to do its part before anything waits for the stream.
     pub threadlocal var before_wait: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null;
     pub inline fn settle() void {
         if (before_wait) |h| h.f(h.ctx);
     }
-    /// Page-aligned memory that kernels reach by the address this returns; null: refused.
-    pub fn wire(m: []u8, s: Stream) ?u64 {
-        const at = zinc_mtl_wire(m.ptr, m.len, s);
-        return if (at == 0) null else at;
+    /// Memory that kernels reach by the address `at`, from the next wireCommit on; null: refused.
+    pub fn wire(m: []const u8, s: Stream) ?Wired {
+        var at: u64 = 0;
+        const b = zinc_mtl_wire(m.ptr, m.len, s, &at) orelse return null;
+        return .{ .b = b, .at = at };
     }
-    pub fn unwire(m: []u8) void {
-        zinc_mtl_unwire(m.ptr);
+    /// No launch that reads it may run.
+    pub fn unwire(w: Wired) void {
+        zinc_mtl_unwire(w.b);
+    }
+    pub fn wireCommit() void {
+        zinc_mtl_wire_commit();
     }
     /// A launch has run when it returns (the simulator).
     pub fn eager() bool {
