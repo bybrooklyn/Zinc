@@ -40,7 +40,7 @@ pub const Glide = struct {
         if (!g.on) g.* = .{ .on = true, .when = now };
         g.of = @floatFromInt(x.total.load(.monotonic));
         const done: f64 = @floatFromInt(x.done.load(.monotonic));
-        g.stage = if (g.of > 0 and done < g.of) "" else if (x.kernels.load(.monotonic)) preparing else if (g.of > 0) "" else "Starting";
+        g.stage = if (g.of > 0 and done < g.of) "" else if (x.kernels.load(.monotonic)) prepares(@import("../../gpu/hal.zig").jitKept()) else if (g.of > 0) "" else "Starting";
         g.follow(now, done, 450);
     }
 
@@ -133,6 +133,11 @@ pub const Glide = struct {
 
 const G = 1 << 30;
 const preparing = "Preparing the graphics card, once after an update, about half a minute";
+const preparing_each = "Preparing the graphics card, half a minute at each start, as CUDA_CACHE_DISABLE or CUDA_CACHE_MAXSIZE is set";
+
+fn prepares(kept: bool) []const u8 {
+    return if (kept) preparing else preparing_each;
+}
 
 test "loading: the bar follows the server's numbers evenly, never jumps and never goes back" {
     const t = std.testing;
@@ -187,6 +192,8 @@ test "loading: what the row says, wide and narrow, and at each stage" {
     try T.row(.{ .stage = preparing }, 80, "Qwen4   Preparing the graphics card, once after an update, about half a minute");
     try T.row(.{ .stage = preparing }, 60, "Qwen4   Preparing the graphics card, once after an update");
     try T.row(.{ .stage = preparing }, 40, "Qwen4   Preparing the graphics card");
+    try T.row(.{ .stage = prepares(false) }, 80, "Qwen4   Preparing the graphics card, half a minute at each start");
+    try t.expectEqualStrings(preparing, prepares(true));
     var b: [96]u8 = undefined;
     try t.expectEqualStrings("Qwen4 is still loading, 6.5 of 13 GB", half.words(&b, "Qwen4"));
     try t.expectEqualStrings("Qwen4 is still loading", (Glide{ .stage = "Starting" }).words(&b, "Qwen4"));

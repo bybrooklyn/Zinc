@@ -13,6 +13,8 @@ pub const verb = "__card-ready";
 const busy_mib = 1024;
 /// A driver that hangs would keep the child, and its lock, for ever.
 const longest_s = 600;
+const wait_s = 60;
+const lock_name = "card-ready.lock";
 
 /// Begins it and does not wait. (A cache that is warm already costs the child a tenth of a second.)
 pub fn start(io: std.Io, a: std.mem.Allocator) void {
@@ -57,6 +59,27 @@ pub fn child(gpa: std.mem.Allocator, io: std.Io) u8 {
     return 0;
 }
 
+/// For a start while the child is still at it: waits for it rather than compile the same a second time.
+/// Not for ever: the child is idle work, and on a busy machine it may hardly get on.
+pub fn wait(io: std.Io, a: std.mem.Allocator) void {
+    if (hal.metal or @import("builtin").is_test or !atWork(io, a, config.homeDir())) return;
+    @import("../engine/loading.zig").kernels.store(true, .release);
+    std.debug.print(hal.jit_msg, .{});
+    for (0..wait_s * 10) |_| {
+        std.Io.sleep(io, .fromMilliseconds(100), .awake) catch return;
+        if (!atWork(io, a, config.homeDir())) return;
+    }
+}
+
+/// Whether a child has the lock now. (The system lets go of it however the child ends.)
+fn atWork(io: std.Io, a: std.mem.Allocator, home: []const u8) bool {
+    const at = std.fs.path.join(a, &.{ home, config.dataDirName(io, home), lock_name }) catch return false;
+    defer a.free(at);
+    const f = std.Io.Dir.cwd().openFile(io, at, .{ .lock = .shared, .lock_nonblocking = true }) catch |e| return e == error.WouldBlock;
+    f.close(io);
+    return false;
+}
+
 fn giveUp(io: std.Io) void {
     std.Io.sleep(io, .fromSeconds(longest_s), .awake) catch return;
     std.c._exit(0);
@@ -69,7 +92,7 @@ fn alone(io: std.Io, a: std.mem.Allocator, home: []const u8) ?std.Io.File {
     defer d.close(io);
     const data = config.dataDirName(io, home);
     d.createDirPath(io, data) catch return null;
-    const at = std.fs.path.join(a, &.{ data, "card-ready.lock" }) catch return null;
+    const at = std.fs.path.join(a, &.{ data, lock_name }) catch return null;
     defer a.free(at);
     return d.createFile(io, at, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch null;
 }
@@ -97,12 +120,15 @@ test "card ready: one at a time, and not without a home" {
     defer t.cleanup();
     const home = try t.dir.realPathFileAlloc(io, ".", a);
     defer a.free(home);
+    try std.testing.expect(!atWork(io, a, home));
     const one = alone(io, a, home) orelse return error.TestUnexpectedResult;
     try std.testing.expect(alone(io, a, home) == null);
+    try std.testing.expect(atWork(io, a, home));
     one.close(io);
+    try std.testing.expect(!atWork(io, a, home));
     (alone(io, a, home) orelse return error.TestUnexpectedResult).close(io);
     const none = try std.fs.path.join(a, &.{ home, "none" });
     defer a.free(none);
-    try std.testing.expect(alone(io, a, none) == null);
+    try std.testing.expect(alone(io, a, none) == null and !atWork(io, a, none));
     try std.testing.expectError(error.FileNotFound, t.dir.access(io, "none", .{}));
 }

@@ -72,6 +72,7 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
         return null;
     }
     const want = spec.wanted();
+    @import("card_ready.zig").wait(std.Io.Threaded.global_single_threaded.io(), gpa);
     if (spec.mode == .auto and !try @import("gpu_trial.zig").passes(gpa, std.Io.Threaded.global_single_threaded.io(), want, out)) {
         _ = try plan.startup(model, null, out);
         return null;
