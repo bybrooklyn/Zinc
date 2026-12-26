@@ -154,7 +154,7 @@ pub const Tiers = struct {
     /// Experts `sel` of layer `l` were routed (the step thread; a few atomics): decode
     /// uses, which advance the decay clock in fold().
     pub fn note(t: *Tiers, l: bpx.Layer, sel: []const u32) void {
-        const li = t.layerOf(l) orelse return;
+        const li = t.layerOf(l) orelse return if (t.ahead) |a| a.askOther(l, sel);
         const ne = t.layers[0].gu.len;
         for (sel) |e| if (e < ne) {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
@@ -191,6 +191,24 @@ pub const Tiers = struct {
             a.ask(li * ne + e, true);
             a.wake();
         } else if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
+    }
+
+    /// Whether expert `e` of layer `li` is in memory as far as the tier knows (file pages: a Mac).
+    pub fn here(t: *const Tiers, li: usize, e: usize) bool {
+        const p = t.paged orelse return true;
+        const i = li * t.layers[0].gu.len + e;
+        if (i >= t.hot.len) return true;
+        return if (@atomicLoad(bool, &t.hot[i], .monotonic)) !p.unread[i].load(.monotonic) else p.win[i].load(.monotonic) != 0;
+    }
+
+    /// Expert `e` of layer `li` is likely to be used soon (a draft's token routed to it before): read
+    /// from now on, not counted as a use. A wrong guess goes back with the window. wake() after the last.
+    pub fn likely(t: *Tiers, li: usize, e: usize) bool {
+        const a = t.ahead orelse return false;
+        const i = li * t.layers[0].gu.len + e;
+        if (t.paged == null or i >= t.hot.len or !t.passing(i)) return false;
+        a.ask(i, true);
+        return true;
     }
 
     /// Expert i is used now; whether its pages have to come from the file first. (xpaged: those of
@@ -642,6 +660,12 @@ fn drive(period_ms: u64) void {
 
 pub fn note(l: bpx.Layer, sel: []const u32) void {
     if (current) |t| t.note(l, sel);
+}
+
+/// The tier of file pages in use, if any: experts outside it come from the drive.
+pub fn filePages() ?*Tiers {
+    const t = current orelse return null;
+    return if (t.paged != null) t else null;
 }
 
 /// A prefill use (only batches whose caller set moe.Batch.prefill: prefill.run,

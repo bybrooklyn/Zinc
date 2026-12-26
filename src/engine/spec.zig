@@ -1,6 +1,7 @@
 //! Speculative decoding: drafts from a drafter, verification in batched rounds, rollback of
 //! rejected tokens, and the adaptive draft depth.
 const debug_env = @import("debug_env");
+const HostDepth = @import("host_depth.zig").HostDepth;
 pub const Drafter = struct {
     ctx: *anyopaque,
     /// History includes the pending last sample. Return the number of tokens
@@ -87,6 +88,8 @@ pub const Depth = struct {
     pb: [max]f64 = @splat(0.5),
     pn: [max]f64 = @splat(prior_weight), // observations behind p (the prior counts prior_weight)
     pbn: [max]f64 = @splat(prior_weight),
+    file: ?HostDepth = null, // rounds on the processor, experts as pages of the model's file: it decides
+    ran: [sizes]u32 = @splat(0), // [rows] rounds of the run
     from_table: bool = false, // costs from table_ms before any is timed (seed: the MTP head); else the shape's
     cur: usize = 2, // the last pick, kept unless another beats it by switch_gain
     ms: [sizes]f64 = @splat(0), // [rows], 0: not timed yet
@@ -119,6 +122,11 @@ pub const Depth = struct {
     /// 4 interpolated), ms: the cost before any round of the run is timed.
     pub const table_ms = [_]f64{ 20.2, 31.5, 37.1, 44.1, 51.1 };
 
+    /// Rounds run on the processor with experts as pages of the model's file.
+    pub fn onFilePages(d: *Depth) void {
+        if (d.file == null) d.file = .{};
+    }
+
     fn priorMs(d: *const Depth, n: usize) f64 {
         return if (d.from_table) tableMs(n) else shape.roundMs(n);
     }
@@ -132,6 +140,7 @@ pub const Depth = struct {
     const shape: cost.Costs = .{ .trunk_ms = 11.7, .row_ms = 1.5, .expert_ms = 0.028, .vram = 0.2 };
 
     pub fn observe(d: *Depth, accepted: usize, drafted: usize) void {
+        if (d.file) |*f| f.took(accepted);
         update(&d.p, &d.pn, accepted, drafted);
     }
 
@@ -148,7 +157,7 @@ pub const Depth = struct {
     /// drafter's trimmed positions are never seen: toward the confidence itself).
     pub fn confAccept(d: *const Depth, i: usize, c: f32) f64 {
         const b = bin(c);
-        const to = if (d.fixed_draft) c else d.p[@min(i, max - 1)];
+        const to = if (d.fixed_draft or d.file != null) c else d.p[@min(i, max - 1)];
         return (d.cal_n[b] * d.cal[b] + 4 * to) / (d.cal_n[b] + 4);
     }
 
@@ -174,6 +183,8 @@ pub const Depth = struct {
     pub fn timed(d: *Depth, rows: usize, ns: u64, draft_ns: u64, drafted: usize, distinct: ?usize) void {
         if (rows == 0 or rows >= d.ms.len) return;
         if (drafted > 0) ema(&d.draft_ms, @as(f64, @floatFromInt(draft_ns)) / 1e6 / @as(f64, @floatFromInt(if (d.fixed_draft) 1 else drafted)));
+        d.ran[rows] += 1;
+        if (d.file) |*f| f.timed(rows, @as(f64, @floatFromInt(ns)) / 1e6, @as(f64, @floatFromInt(draft_ns)) / 1e6, @floatFromInt(distinct orelse 0));
         d.seen[rows] +|= 1;
         if (d.seen[rows] <= 1) return;
         const ms = @as(f64, @floatFromInt(ns)) / 1e6;
@@ -202,6 +213,7 @@ pub const Depth = struct {
 
     /// ms of one CPU expert: the fit, pulled toward the shape's (2000 expert^2 of weight).
     pub fn expertMs(d: *const Depth) f64 {
+        if (d.file != null) return HostDepth.read_ms;
         const w0 = 2000;
         const e0 = shape.expert_ms;
         return std.math.clamp((d.fit_rd + w0 * e0) / (d.fit_dd + w0), e0 / 4, e0 * 4);
@@ -219,6 +231,7 @@ pub const Depth = struct {
 
     /// ms of a round of n rows less its routed experts (at least a quarter of it).
     pub fn baseMs(d: *const Depth, n: usize) f64 {
+        if (d.file) |*f| return f.base(n);
         const all = d.roundMs(n);
         return @max(all / 4, all - d.expertMs() * d.distAt(n));
     }
@@ -245,6 +258,14 @@ pub const Depth = struct {
         const top = @min(most, max);
         d.rounds += 1;
         d.probe = false;
+        if (fixedDepth()) |k| {
+            d.probe = true; // (no draft trimmed)
+            return @min(k, top);
+        }
+        if (d.file) |*f| {
+            const n = f.pick(top);
+            return if (n > 0 and d.fixed_draft) top else n;
+        }
         if ((d.ms[1] == 0 and !d.from_table) or d.rounds % 64 == 0) return 0; // a plain step's time first, then fresh
         var k: usize = 0;
         var best: f64 = 1 / d.roundMs(1);
@@ -267,6 +288,11 @@ pub const Depth = struct {
             return if (d.fixed_draft) top else k + 1;
         }
         return k;
+    }
+
+    /// ZINC_DRAFT_DEPTH=N: N drafts every round, to measure a depth against the choice.
+    fn fixedDepth() ?usize {
+        return std.fmt.parseInt(usize, std.mem.span(std.c.getenv("ZINC_DRAFT_DEPTH") orelse return null), 10) catch null;
     }
 
     /// Rounds between probes: 16 when drafting; when plain, from 4 (drafts nearly pay) to 64.
@@ -314,6 +340,10 @@ pub const Depth = struct {
             };
             try out.print("; {d:.3} ms a CPU expert (fit)\n", .{d.expertMs()});
         }
+        if (d.file) |f| try out.print("  rounds on the processor: {d:.1} ms a row, plain {d:.1} ms, drafting stopped {d} times\n", .{ f.row_ms, f.plain_ms, f.stops });
+        try out.writeAll("  rounds by rows:");
+        for (d.ran, 0..) |c, n| if (c > 0) try out.print(" {d}: {d}", .{ n, c });
+        try out.writeAll("\n");
     }
 
     /// The most common pick of n (tests).
@@ -550,6 +580,9 @@ pub const MtpDrafter = struct {
     late_t: std.ArrayList(u32) = .empty,
     window: usize = default_window, // 0: every entry, as it comes
     late_min: usize = 256, // fewer accepted tokens (a round's, a short turn's) go straight in
+    /// On the processor a round's accepted tokens wait too, and go through the head with the next draft's entry:
+    /// two rows read its weights once. This many at most; more go in by themselves.
+    pub const join_most = 32;
 
     /// 256 to 2,048 keep drafts about alike (zn serve), but the entries cost ~0.3 ms each
     /// before the first draft: at 1,024 a 140-token agent turn took ~11% longer than with the head off.
@@ -603,11 +636,7 @@ pub const MtpDrafter = struct {
         }
         const h = hidden.?;
         if (!want_conf) return m.draftNext(h, token, pos);
-        const lg = try m.draftLogits(h, token, pos);
-        const j = sampler.argmax(lg);
-        self.conf[i] = topProb(lg, j);
-        self.n_conf = i + 1;
-        return if (m.vocab) |v| v[j] else @intCast(j);
+        return self.pickOf(try m.draftLogits(h, token, pos), i);
     }
 
     /// Bring the cache to `prefix`: keep it, cut it back to the last mark, or start empty
@@ -649,12 +678,13 @@ pub const MtpDrafter = struct {
         const m = self.mtp;
         // history ends with the pending sample; anything else means the cache fell behind
         if (!self.ready or out.len == 0 or self.seen.items.len <= self.base or history.len != self.seen.items.len + 1) return 0;
-        if (!self.flush()) return 0;
+        const joined = self.joins() and self.late_t.items.len > 0 and self.late_t.items.len <= join_most;
+        if (!joined and !self.flush()) return 0;
         if (self.fed) {
             m.truncate(m.state.pos - 1) catch @panic("mtp truncate: invalid position"); // a proposal without accept
             self.fed = false;
         }
-        const pos = m.state.pos;
+        const pos = m.state.pos + if (joined) self.late_t.items.len else 0;
         var path: f32 = 1;
         self.n_conf = 0;
         self.sib_n = 0;
@@ -662,7 +692,7 @@ pub const MtpDrafter = struct {
         while (n < out.len) : (n += 1) {
             const chained = n > 0 and m.chainOn();
             const h: ?[]const f32 = if (n == 0) self.hidden else if (chained) null else m.hidden() catch break;
-            const tok = self.next(h, if (n == 0) history[history.len - 1] else out[n - 1], pos + n, n) catch break;
+            const tok = (if (n == 0 and joined) self.joinedDraft(history[history.len - 1]) else self.next(h, if (n == 0) history[history.len - 1] else out[n - 1], pos + n, n)) catch break;
             self.fed = true;
             if (n == 0 and self.sib_len > 0) if (self.runnerUp(tok)) |t| {
                 self.sib[0] = t;
@@ -687,6 +717,39 @@ pub const MtpDrafter = struct {
         }
         self.drafted = true;
         return n;
+    }
+
+    /// The head's entries, those that wait included.
+    pub fn entries(self: *const MtpDrafter) usize {
+        return self.mtp.state.pos + self.late_t.items.len;
+    }
+
+    /// Whether accepted tokens wait for the next draft (the window must hold them beside a prompt's).
+    fn joins(self: *const MtpDrafter) bool {
+        return self.mtp.dev == null and self.window >= 2 * join_most;
+    }
+
+    /// The first draft after pending `token`, the waiting entries put in by the same pass. (Failed: no
+    /// drafts until the next prompt, as flush.)
+    fn joinedDraft(self: *MtpDrafter, token: u32) !u32 {
+        errdefer self.stop();
+        defer {
+            self.late_h.clearRetainingCapacity();
+            self.late_t.clearRetainingCapacity();
+        }
+        try self.late_h.appendSlice(self.alloc, self.hidden);
+        try self.late_t.append(self.alloc, token);
+        return self.pickOf(try self.mtp.draftBatch(self.late_h.items, self.late_t.items), 0);
+    }
+
+    /// The token of a draft's logits, its probability kept as conf[i].
+    fn pickOf(self: *MtpDrafter, lg: []const f32, i: usize) u32 {
+        const j = sampler.argmax(lg);
+        if (i < self.conf.len) {
+            self.conf[i] = topProb(lg, j);
+            self.n_conf = i + 1;
+        }
+        return if (self.mtp.vocab) |v| v[j] else @intCast(j);
     }
 
     /// The best draft but `best` of the last draft's logits (as a token id).
@@ -723,7 +786,9 @@ pub const MtpDrafter = struct {
         const w = self.hidden.len;
         if (!self.ready or tokens.len == 0) return;
         self.seen.ensureUnusedCapacity(self.alloc, tokens.len) catch return self.stop();
-        if (self.window > 0 and tokens.len >= self.late_min) {
+        const join = self.joins() and tokens.len <= join_most;
+        if (join and self.late_t.items.len + tokens.len > join_most and !self.flush()) return;
+        if (join or (self.window > 0 and tokens.len >= self.late_min)) {
             self.wait(tokens, streams) catch return self.stop();
             @memcpy(self.hidden, streams[(tokens.len - 1) * w ..][0..w]);
             self.fed = false;
@@ -928,7 +993,8 @@ test "MTP drafter: after rounds that accept 0..k drafts, it drafts as a teacher-
         _ = try model.step(&ref, t, false);
         db.accept.?(db.ctx, &.{t}, ref.streams);
     }
-    try std.testing.expectEqual(prompt.len - 1, heads[0].state.pos);
+    // in the head, or waiting for its first draft
+    try std.testing.expectEqual(prompt.len - 1, drafters[0].entries());
     var last: u32 = 100;
     var accepted_counts: [5]usize = @splat(0);
     for (0..16) |r| {
