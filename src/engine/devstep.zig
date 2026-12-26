@@ -1310,6 +1310,8 @@ pub const Dev = struct {
         const E = c.num_experts;
         const gpu = d.gpu;
         defer @import("gpu.zig").noteVram(.decode);
+        if (hal.metal) hal.Backend.atWork(true);
+        defer if (hal.metal) hal.Backend.atWork(false);
         metal_prof.begin();
         const prof0 = .{ st.step_prof.moe, st.step_prof.ple };
         defer metal_prof.end(st.step_prof.moe - prof0[0], st.step_prof.ple - prof0[1], gpu);
