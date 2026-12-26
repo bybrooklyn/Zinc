@@ -624,6 +624,13 @@ pub const HeadPkg = struct {
         try f.tmp.dir.createDirPath(io, "home");
         return .{ .home = f.path("home"), .pkg = o.out_dir, .fx = f };
     }
+    /// As `zn pull --no-mtp` installs it.
+    pub fn leaveOut(h: *HeadPkg) !void {
+        var p = try zv.open(testing.io, testing.allocator, h.pkg);
+        defer p.deinit();
+        for (try compShards(&h.fx, p.manifest(), "mtp")) |s| try std.Io.Dir.cwd().deleteFile(testing.io, s);
+        _ = try zv.verifyWith(testing.io, testing.allocator, h.pkg, .{ .allow_missing = true }, null);
+    }
     pub fn deinit(h: *HeadPkg) void {
         h.fx.deinit();
     }
