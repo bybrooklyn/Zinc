@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn hidden(path: []const u8) bool {
-    var parts = std.mem.splitScalar(u8, path, std.fs.path.sep);
+    var parts = std.mem.splitAny(u8, path, if (std.fs.path.sep == '\\') "\\/" else "/");
     while (parts.next()) |p| if (p.len == 0 or p[0] == '.') return true;
     return false;
 }
