@@ -106,6 +106,17 @@ static inline void gd_put(device float *hist, uint cd, uint K, uint ch, thread c
     if (K > 1) hist[(K - 2) * cd + ch] = in;
 }
 
+// the same with the history in registers
+static inline float gd_conv_reg(device const float *conv, uint K, uint ch, thread const float *hv, float in) {
+    float acc = conv[ch * K + K - 1] * in;
+    for (uint k = 0; k + 1 < K; k++) acc += conv[ch * K + k] * hv[k];
+    return siluf(acc);
+}
+static inline void gd_shift(thread float *hv, uint K, float in) {
+    for (uint k = 0; k + 2 < K; k++) hv[k] = hv[k + 1];
+    if (K > 1) hv[K - 2] = in;
+}
+
 // k_gdn_conv, k_gdn_head1n and k_quant_x of the output in one launch (one token, dk = dv = 128, a
 // threadgroup of 256 a v head; z, a, b follow the cd conv inputs in raw). Each of a key head's rep
 // groups convolves its q/k channels; the last to have read their history (cnt[kh], zero again
@@ -196,9 +207,123 @@ kernel void k_gdn_conv_head1n(device float *S_all [[buffer(0)]], device const fl
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (t < 128) { // a scale a 64: two simdgroups each
         float m = fmax(dlt[w & 2], dlt[w | 1]), ivq = m > 0.f ? 127.f / m : 0.f;
-        xq[h * 128 + j] = char(rint(y * ivq));
+        xq[h * 128 + j] = act_round(y * ivq);
         if ((j & 63) == 0) xs[h * 2 + j / 64] = m / 127.f;
     }
+}
+
+// Whether a branch of a round begins at this row (gdn_tree.zig's word: a byte a branch)
+static inline bool gd_starts(uint row, ulong tree) {
+    if (row == 0) return true;
+    for (uint i = 0; i < 8; i++)
+        if (((tree >> (8 * i)) & 0xff) == row) return true;
+    return false;
+}
+
+// k_gdn_conv_head1n for n rows one after the other, the state in registers between them: each row's bits are a
+// step's. tree all ones: in place. Else the state and history are only read, again at each branch's first row (a
+// round's pass: a cut back has nothing to undo). snap is CUDA's and not used here
+kernel void k_gdn_conv_head_rowsn(device float *S_all [[buffer(0)]], device const float *raw_all [[buffer(1)]], device const float *conv [[buffer(2)]],
+                                  device float *hist [[buffer(3)]], device atomic_uint *cnt [[buffer(4)]], device const float *z_all [[buffer(5)]],
+                                  device const float *a_all [[buffer(6)]], device const float *b_all [[buffer(7)]], device const float *a_exp [[buffer(8)]],
+                                  device const float *dt_bias [[buffer(9)]], device const float *normw [[buffer(10)]], device float *o_all [[buffer(11)]],
+                                  device float *snap [[buffer(12)]], constant uint &K [[buffer(13)]], constant uint &rep [[buffer(14)]],
+                                  constant uint &n [[buffer(15)]], constant float &eps [[buffer(16)]], constant uint &gate_silu [[buffer(17)]],
+                                  constant float &qscale [[buffer(18)]], constant ulong &tree [[buffer(19)]], IDX) {
+    threadgroup float sq[128];
+    threadgroup float sk[128];
+    threadgroup float sv[128];
+    threadgroup float red[512];
+    threadgroup float dlt[128];
+    threadgroup float nrm[8];
+    threadgroup uint last[1];
+    const uint t = tid.x, lane = t & 31, w = t >> 5, j = t & 127, rg = w >> 2, h = bid.x, kh = h / rep, nv = gdim.x;
+    const uint key_dim = nv / rep * 128, vd = nv * 128, cd = 2 * key_dim + vd;
+    const uint cq = kh * 128 + j, ck = key_dim + cq, cv = 2 * key_dim + h * 128 + j;
+    const bool inplace = tree == ~0ul;
+    device float *S0 = S_all + size_t(h) * 128 * 128 + size_t(rg) * 32 * 128 + j, *S1 = S0 + 2 * 32 * 128;
+    float c0[32], c1[32], hq[7], hk[7], hv[7];
+    for (uint row = 0; row < n; row++) {
+        device const float *raw = raw_all + size_t(row) * cd;
+        if (row == 0 || (!inplace && gd_starts(row, tree))) {
+            for (uint r = 0; r < 32; r++) {
+                c0[r] = S0[r * 128];
+                c1[r] = S1[r * 128];
+            }
+            for (uint k = 0; k + 1 < K && t < 128; k++) {
+                hq[k] = hist[k * cd + cq];
+                hk[k] = hist[k * cd + ck];
+                hv[k] = hist[k * cd + cv];
+            }
+        }
+        if (t < 128) {
+            float qv = gd_conv_reg(conv, K, cq, hq, raw[cq]), kv = gd_conv_reg(conv, K, ck, hk, raw[ck]);
+            sv[j] = gd_conv_reg(conv, K, cv, hv, raw[cv]);
+            float a2 = simd_sum(qv * qv), b2 = simd_sum(kv * kv);
+            if (lane == 0) nrm[w] = a2, nrm[4 + w] = b2;
+            sq[j] = qv;
+            sk[j] = kv;
+        }
+        // device memory too: this group's reads of the q/k history are done before it counts itself
+        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+        if (row == 0 && inplace && t == 0) last[0] = atomic_fetch_add_explicit(cnt + kh, 1u, memory_order_relaxed) == rep - 1;
+        if (t < 128) {
+            sq[j] *= qscale * rsqrt(nrm[0] + nrm[1] + nrm[2] + nrm[3] + 1e-6f);
+            sk[j] *= rsqrt(nrm[4] + nrm[5] + nrm[6] + nrm[7] + 1e-6f);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+        const float2 dc = gd_gates(a_all[size_t(row) * nv + h], b_all[size_t(row) * nv + h], a_exp[h], dt_bias[h]);
+        float p0 = 0.f, p1 = 0.f;
+        for (uint r = 0; r < 32; r++) {
+            c0[r] *= dc.x;
+            c1[r] *= dc.x;
+            p0 += c0[r] * sk[rg * 32 + r];
+            p1 += c1[r] * sk[(rg + 2) * 32 + r];
+        }
+        red[rg * 128 + j] = p0;
+        red[(rg + 2) * 128 + j] = p1;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (t < 128) dlt[j] = (sv[j] - (red[j] + red[128 + j] + red[256 + j] + red[384 + j])) * dc.y;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float o0 = 0.f, o1 = 0.f;
+        for (uint r = 0; r < 32; r++) {
+            c0[r] += sk[rg * 32 + r] * dlt[j];
+            c1[r] += sk[(rg + 2) * 32 + r] * dlt[j];
+            o0 += c0[r] * sq[rg * 32 + r];
+            o1 += c1[r] * sq[(rg + 2) * 32 + r];
+        }
+        red[rg * 128 + j] = o0;
+        red[(rg + 2) * 128 + j] = o1;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float o = 0.f;
+        if (t < 128) {
+            o = red[j] + red[128 + j] + red[256 + j] + red[384 + j];
+            float s = simd_sum(o * o);
+            if (lane == 0) nrm[w] = s;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (t < 128) {
+            float inv = rsqrt((nrm[0] + nrm[1] + nrm[2] + nrm[3]) / 128.f + eps), zz = z_all[size_t(row) * vd + h * 128 + j];
+            o_all[size_t(row) * vd + h * 128 + j] = normw[j] * (o * inv) * (gate_silu ? siluf(zz) : sigm(zz));
+            gd_shift(hq, K, raw[cq]);
+            gd_shift(hk, K, raw[ck]);
+            gd_shift(hv, K, raw[cv]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (!inplace) return;
+    for (uint r = 0; r < 32; r++) {
+        S0[r * 128] = c0[r];
+        S1[r * 128] = c1[r];
+    }
+    if (t >= 128) return;
+    for (uint k = 0; k + 1 < K; k++) hist[k * cd + cv] = hv[k]; // the v channels are this group's alone
+    if (!last[0]) return;
+    for (uint k = 0; k + 1 < K; k++) { // every group of this key head has read its q/k history
+        hist[k * cd + cq] = hq[k];
+        hist[k * cd + ck] = hk[k];
+    }
+    if (t == 0) atomic_store_explicit(cnt + kh, 0u, memory_order_relaxed);
 }
 
 // ---- n tokens a launch (prefill) ----

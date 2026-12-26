@@ -178,6 +178,7 @@ test {
     _ = @import("engine/gpu.zig");
     _ = @import("engine/xwrap.zig");
     _ = @import("engine/row_bits_gpu_test.zig");
+    _ = @import("engine/trunk_both_test.zig");
     _ = @import("engine/xgpu.zig");
     _ = @import("engine/xgpu_stop_test.zig");
     _ = @import("engine/xgpu_test.zig");

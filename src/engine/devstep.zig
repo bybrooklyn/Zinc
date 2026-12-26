@@ -38,10 +38,12 @@ pub var gdn_seq = false;
 /// ZINC_NO_FUSE=1: decode's conv, head and int8 copy, and each streams update and the next
 /// norm, as separate launches (A/B).
 pub var no_fuse = false;
-/// The fused rows kernel's shapes here: dk = dv = 128, K <= 8, on CUDA (not HIP/Vulkan/Metal).
+/// The fused rows kernel's shapes here: dk = dv = 128, K <= 8, on CUDA and Metal (not HIP/Vulkan).
 pub fn gdnRowsShape(c: anytype) bool {
-    return hal.api == .cuda and !hal.hip and c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel >= 1 and c.conv_kernel <= 8;
+    return (hal.metal or (hal.api == .cuda and !hal.hip)) and c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel >= 1 and c.conv_kernel <= 8;
 }
+/// Its threads a head (Metal's holds two row groups a thread, as its step's).
+pub const gdn_rows_threads: u32 = if (hal.metal) 256 else 512;
 /// ZINC_RMS2048=1: the group-2048 fast paths in k_group_rms_q/k_add_rms_q/k_inject_rms_q
 /// (different reduction order than the loop; off by default so default numerics stay put).
 pub var rms2048 = false;
@@ -819,7 +821,7 @@ pub const Dev = struct {
             var qs: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(dk)));
             var inplace: u64 = std.math.maxInt(u64);
             var pr = [_]?*anyopaque{ &s, &rawp, &conv, &hist, &cntp, &zz, &aa, &bb, &aexp, &dtb, &nw, &oo, &snap, &Ku, &repu, &nn, &eps, &gsl, &qs, &inplace };
-            try d.gpu.launch(d.krows.?, .{ @intCast(nv), 1, 1 }, .{ 512, 1, 1 }, 0, &pr);
+            try d.gpu.launch(d.krows.?, .{ @intCast(nv), 1, 1 }, .{ gdn_rows_threads, 1, 1 }, 0, &pr);
             if (!d.gdn_on_dev) {
                 try d.gpu.get(gs.s, gd.s);
                 try d.gpu.get(gs.hist, gd.hist);
