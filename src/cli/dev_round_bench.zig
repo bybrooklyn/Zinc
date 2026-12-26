@@ -18,13 +18,7 @@ const Round = struct { n: usize, ms: f64, keep: f64 = 0, cut: bool = false, miss
 
 pub fn run(gpa: std.mem.Allocator, m: *const engine.Model, st: *engine.State, ids: []const u32, words: []const u32, bits: ?[:0]const u8, out: *std.Io.Writer) !void {
     const d = st.dev orelse return error.NoGpuTrunk;
-    st.dev = null; // (as the session: the prompt runs on the host's state)
-    _ = m.prefill(st, ids, true, null) catch |e| {
-        st.dev = d;
-        return e;
-    };
-    try d.push(st);
-    st.dev = d;
+    try begin(m, st, ids);
     const was = verify_dev.metal_rounds;
     verify_dev.metal_rounds = true;
     defer verify_dev.metal_rounds = was;
@@ -137,22 +131,31 @@ fn save(path: [:0]const u8, v: []const u64) !void {
     }
 }
 
+/// The prompt on the processor, and the state on the GPU, as a session does.
+pub fn begin(m: *const engine.Model, st: *engine.State, ids: []const u32) !void {
+    const d = st.dev orelse return error.NoGpuTrunk;
+    st.dev = null;
+    defer st.dev = d;
+    _ = try m.prefill(st, ids, true, null);
+    try d.push(st);
+}
+
 /// Missing experts read, ns of it, ns of wiring, since the start.
-fn counts(d: anytype) [3]u64 {
+pub fn counts(d: anytype) [3]u64 {
     if (comptime !hal.metal) return @splat(0);
     const x = d.xs orelse return @splat(0);
     return .{ x.missed, x.read_ns, x.wire_ns };
 }
 
-fn gb(bytes: u64) f64 {
+pub fn gb(bytes: u64) f64 {
     return @as(f64, @floatFromInt(bytes)) / (1 << 30);
 }
 
-fn ms(ns: u64) f64 {
+pub fn ms(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / 1e6;
 }
 
-fn median(v: []f64) f64 {
+pub fn median(v: []f64) f64 {
     if (v.len == 0) return 0;
     std.mem.sort(f64, v, {}, std.sort.asc(f64));
     return v[v.len / 2];
