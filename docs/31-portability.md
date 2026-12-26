@@ -61,8 +61,12 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
 - **To do on real hardware:** run the GPU tests and `zn bench model` on a Pascal card, and
   check JIT time. The `hal.zig` "M5 HAL" test will fail there, because it asserts
   `has_fp16_mma` and loads an sm_80 PTX. Clang's codegen speed against nvcc's is also
-  unmeasured. JIT-compiling the 2.4 MB PTX happens once per driver; the driver caches it in
-  `~/.nv/ComputeCache`.
+  unmeasured. The driver compiles a PTX file as a whole when it is loaded, one after the other however many
+  threads ask (20 MB: about half a minute on a Ryzen 9700X), and caches it in `~/.nv/ComputeCache`
+  (Windows: `%APPDATA%\NVIDIA\ComputeCache`) until the PTX or the driver changes. `zn setup` and `zn pull`
+  let it do so in a process of its own beside the download (`cli/card_ready.zig`), so the first start
+  finds it done; `install.sh` ends with `zn setup`, which covers updates. Where the cache is off
+  (`CUDA_CACHE_DISABLE=1`) or very small (`CUDA_CACHE_MAXSIZE`) each start compiles, and the loading line says so.
 
 ### GTX 16 cards (TU116, TU117)
 
