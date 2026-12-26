@@ -9,8 +9,8 @@ pub const HostDepth = struct {
     const sizes = [_]f64{ 1, 1.35, 1.71, 1.79 };
     const first_row_ms = 55.5;
     /// The same where the Mac's GPU runs the rounds (metal_drafts.zig), on that M4.
-    const gpu_sizes = [_]f64{ 1, 1.28, 1.45, 1.65 };
-    const gpu_first_row_ms = 46;
+    const gpu_sizes = [_]f64{ 1, 1.21, 1.38, 1.62 };
+    const gpu_first_row_ms = 47;
     /// There one round in seven is held up, by 30 ms and more, whatever its size: no price of its rows.
     const held_up_ms = 15;
     /// An expert from the drive (measured in short and in long chats: 0.58 and 0.9).
