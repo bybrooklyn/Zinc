@@ -215,10 +215,11 @@ kernel void mv_block_q8q8(device const uchar *w [[buffer(0)]], device const char
     float s = block_sum(row_part_q8q8(w, xq, xs, bid.x, cols, tid.x, bdim.x), part, tid.x, bdim.x);
     if (tid.x == 0) y[bid.x] = s;
 }
-// mv_warp_q8q8 for n tokens, a simdgroup a row and 8 tokens: the weights are read once for them
+// mv_warp_q8q8 for n tokens, a simdgroup a row and 8 tokens: the weights are read once for them. Token t's
+// outputs begin at t * wide (other matrices' lie between)
 kernel void mm_q8q8(device const uchar *w [[buffer(0)]], device const char *xq [[buffer(1)]], device const float *xs [[buffer(2)]],
                     device float *y [[buffer(3)]], constant uint &rows [[buffer(4)]], constant uint &cols [[buffer(5)]],
-                    constant uint &n [[buffer(6)]], IDX) {
+                    constant uint &n [[buffer(6)]], constant uint &wide [[buffer(7)]], IDX) {
     uint row = (bid.x * bdim.x + tid.x) / 32, lane = tid.x & 31, t0 = bid.y * NT;
     if (row >= rows || t0 >= n) return;
     uint nt = min(uint(NT), n - t0);
@@ -240,6 +241,6 @@ kernel void mm_q8q8(device const uchar *w [[buffer(0)]], device const char *xq [
     }
     for (uint k = 0; k < NT; k++) {
         float s = simd_sum(acc[k]);
-        if (lane == 0 && k < nt) y[size_t(t0 + k) * rows + row] = s;
+        if (lane == 0 && k < nt) y[size_t(t0 + k) * wide + row] = s;
     }
 }
