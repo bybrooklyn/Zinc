@@ -208,6 +208,7 @@ pub var lab_room: std.atomic.Value(u64) = .init(0);
 pub fn macRoom(share: u64, window: u64) u64 {
     const more = beside.load(.monotonic);
     const m = os.macMem() orelse return share -| more;
+    if (@import("xroom.zig").lab()) |l| return if (m.pressure >= 4) 0 else @max(l.tier(), share -| more);
     if (m.pressure == 1) {
         const v = lab_room.load(.monotonic);
         if (v > 0) return v;

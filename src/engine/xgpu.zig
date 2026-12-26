@@ -145,6 +145,10 @@ pub const XGpu = struct {
     soon: u64 = 0, // when a prompt was near its end (0: no)
     pressed: u64 = 0, // when macOS last said that memory is short
     warned: xroom.Warned = .{},
+    lab: xroom.Lab.Watch = .{},
+    slowest: u64 = 0, // a round's time, those after the first 20
+    rounds: u64 = 0,
+    used: u64 = 0, // experts that layers used, each once a layer and round (missed: of them, not wired)
     books: xroom.Books = .{},
 
     /// Null: something stands in the way.
@@ -269,11 +273,14 @@ pub const XGpu = struct {
             const asked_at = round_log.clock();
             defer round_log.event(.look, asked_at);
             const mem = os.macMem();
-            if (mem) |m| if (m.pressure >= 2 and now -| x.pressed >= std.time.ns_per_s) {
+            const lab = xroom.lab() != null;
+            if (lab) if (mem) |m| if (x.lab.look(.{ .total = m.total, .wired = m.wired, .free = m.avail, .pressure = m.pressure }, m.swapins * m.page_size, m.swapouts * m.page_size, x.slowest, now))
+                std.debug.print("zn: lab: {s}: every expert given back ({d:.1} GB wired, {d:.1} free, pressure {d}, slowest round {d} ms)\n", .{ @tagName(x.lab.why.?), gb(m.wired), gb(m.avail), m.pressure, x.slowest / std.time.ns_per_ms });
+            if (mem) |m| if (!lab and m.pressure >= 2 and now -| x.pressed >= std.time.ns_per_s) {
                 x.pressed = now;
                 x.room.squeeze(x.bytes);
             };
-            const tight = if (short_test) |s| s else if (mem) |m| m.pressure >= 4 or
+            const tight = x.lab.why != null or if (short_test) |s| s else if (mem) |m| m.pressure >= 4 or
                 (if (x.t.paged) |p| (if (p.room) |f| f(p.share.load(.acquire), @atomicLoad(u64, &p.cap, .monotonic)) == 0 else false) else false) else false;
             if (tight) x.short_at = now;
             x.short = tight or (x.short and now - x.short_at < calm_ns);
@@ -320,7 +327,7 @@ pub const XGpu = struct {
         const percent = if (std.c.getenv("ZINC_XGPU_WIRED")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch xroom.usual_wired else xroom.usual_wired;
         const now = os.monoNs();
         const most = if (new) x.books.grow(m, x.bytes, percent, now, settle_ns) else x.books.keep(m, x.bytes, percent, now, settle_ns);
-        return @min(most, x.warned.look(m.pressure, x.bytes, now));
+        return if (xroom.lab() != null) most else @min(most, x.warned.look(m.pressure, x.bytes, now));
     }
 
     /// Where every expert lies from now on: the one place that knows what they lie in. Before a step, or while
@@ -336,7 +343,7 @@ pub const XGpu = struct {
         // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
-        if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, if (noFaults()) 0 else x.waited) else x.room.now(budget, trunk);
+        if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0 or xroom.lab() != null) budget else if (step) x.room.step(budget, trunk, if (noFaults()) 0 else x.waited) else x.room.now(budget, trunk);
         const most = x.capNow(false);
         allowed = @min(allowed, most);
         calm = calm_asked;
@@ -481,6 +488,8 @@ pub const XGpu = struct {
         if (listed) round_log.waited(os.monoNs() - t0, null, prof.pieces() - f0);
         B.forget(x.gpu.stream);
         x.waited = std.math.lossyCast(u32, prof.majors() -| x.faults);
+        x.rounds += 1;
+        if (x.rounds > 20) x.slowest = @max(x.slowest, os.monoNs() -| x.last);
         if (listed) round_log.held(x.waited, x.bytes >> 20, x.room.back);
         x.last = os.monoNs();
         x.mu.unlock();
@@ -708,6 +717,7 @@ pub const XGpu = struct {
         prof.went();
         if (prof.on) prof.x.reads += os.monoNs() - t1;
         x.missed += r.n;
+        x.used += ns;
         for (r.here[0..r.n]) |h| x.computed += @intFromBool(h);
         x.read_ns += os.monoNs() - t2;
         x.t.noteAt(li, sel[0..ns]); // (counted; what is not in memory is read ahead from now on)
@@ -799,6 +809,10 @@ fn noFaults() bool {
     return no_faults.?;
 }
 var no_faults: ?bool = null;
+fn gb(n: u64) f64 {
+    return @as(f64, @floatFromInt(n)) / 1e9;
+}
+
 fn lookNs() u64 {
     if (look_dev == 0) look_dev = if (std.c.getenv("ZINC_DEV_LOOK")) |v| (std.fmt.parseInt(u64, std.mem.span(v), 10) catch 200) * std.time.ns_per_ms else look_ns;
     return look_dev;

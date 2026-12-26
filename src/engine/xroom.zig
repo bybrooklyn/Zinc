@@ -15,10 +15,68 @@ pub const usual_wired = 48;
 /// And this much stays free for the user's programs.
 pub const stays_free: u64 = 3_000_000_000;
 
+/// To measure how a Mac runs with more, nothing else open (ZINC_DEV_FULL=GB): the whole Mac may wire `wired` bytes.
+/// At the first sign of trouble everything goes back, and stays so (xgpu.look).
+pub const Lab = struct {
+    wired: u64,
+    /// More are wired only while this much stays free; under `least` everything goes back.
+    const free: u64 = 1_500_000_000;
+    const least: u64 = 1_200_000_000;
+    const most_swapped: u64 = 1_500_000_000;
+    const thrash_ns = 5 * std.time.ns_per_s;
+    const stall_ns = std.time.ns_per_s;
+    /// Wired by others, by the trunk and the chat, about: the rest is experts.
+    const beside: u64 = 5_000_000_000;
+
+    /// The experts that stay in memory: those that are wired, and a few that wait for it.
+    pub fn tier(l: Lab) u64 {
+        return l.wired -| beside + (256 << 20);
+    }
+
+    pub const Why = enum { critical, free, swapped, thrashing, stalled };
+    /// What was seen, since the start.
+    pub const Watch = struct {
+        out0: ?u64 = null,
+        in: u64 = 0,
+        out: u64 = 0,
+        at: u64 = 0, // the last second looked at
+        since: ?u64 = null, // both ways in every second since then
+        why: ?Why = null,
+
+        /// `in` and `out`: bytes swapped since the Mac started; `step_ns`: how long the last round took.
+        pub fn look(w: *Watch, m: Mac, in: u64, out: u64, step_ns: u64, now: u64) bool {
+            if (w.out0 == null) w.* = .{ .out0 = out, .in = in, .out = out, .at = now };
+            if (now -| w.at >= std.time.ns_per_s) {
+                if (in > w.in and out > w.out) {
+                    if (w.since == null) w.since = w.at;
+                } else w.since = null;
+                w.in = in;
+                w.out = out;
+                w.at = now;
+            }
+            if (w.why != null) return false;
+            w.why = if (m.pressure >= 4) .critical else if (m.free < least) .free else if (out -| w.out0.? > most_swapped) .swapped else if (w.since != null and w.at - w.since.? > thrash_ns) .thrashing else if (step_ns > stall_ns) .stalled else null;
+            return w.why != null;
+        }
+    };
+};
+pub var lab_test: ??Lab = null;
+var lab_env: ??Lab = null;
+pub fn lab() ?Lab {
+    if (lab_test) |l| return l;
+    if (lab_env == null) lab_env = @as(?Lab, asked: {
+        const v = std.c.getenv("ZINC_DEV_FULL") orelse break :asked null;
+        const g = std.fmt.parseFloat(f64, std.mem.span(v)) catch break :asked null;
+        break :asked if (g >= 6 and g <= 12.4) .{ .wired = @intFromFloat(g * 1e9) } else null;
+    });
+    return lab_env.?;
+}
+
 /// The most bytes of experts that may be wired, `held` of them being so already. Counted on the whole Mac, so the
 /// trunk, the buffers, the K/V and other programs all come off it. At macOS's critical level none.
 pub fn cap(m: Mac, held: u64, percent: u64) u64 {
     if (m.pressure >= 4) return 0;
+    if (lab()) |l| return @min((held + l.wired) -| m.wired, (held + m.free) -| Lab.free);
     return @min((held + m.total / 100 * @min(percent, most_wired)) -| m.wired, (held + m.free) -| stays_free);
 }
 
@@ -278,4 +336,33 @@ test "the wired experts grow while no word waits for the drive, and go back when
     try t.expectEqual(3 * GiB, r.now(8 * GiB, 2 * GiB));
     for (0..500) |_| last = r.step(8 * GiB, 2 * GiB, 1000);
     try t.expectEqual(2 * GiB, last); // never none
+}
+
+test "the lab's larger share: up to its own marks, and it ends once, for the first reason" {
+    const G: u64 = 1_000_000_000;
+    const S = std.time.ns_per_s;
+    defer lab_test = null;
+    lab_test = @as(?Lab, .{ .wired = 11 * G });
+    const m: Mac = .{ .total = 17 * G, .wired = 9 * G, .free = 4 * G };
+    try std.testing.expectEqual(5 * G, cap(m, 3 * G, usual_wired)); // 2 more wired leave 2 free
+    try std.testing.expectEqual(3 * G + G / 2, cap(.{ .total = 17 * G, .wired = 9 * G, .free = 2 * G }, 3 * G, usual_wired));
+    try std.testing.expectEqual(6 * G + (256 << 20), lab().?.tier());
+    const warned: Mac = .{ .total = 17 * G, .wired = 9 * G, .free = 4 * G, .pressure = 2 };
+    var w: Lab.Watch = .{};
+    try std.testing.expect(!w.look(warned, 0, 7 * G, 0, S)); // (a warning is no end, nor what was swapped before)
+    try std.testing.expect(!w.look(m, G, 8 * G, 0, 3 * S));
+    try std.testing.expect(!w.look(m, G, 8 * G, 0, 20 * S)); // (nothing came back since: no thrashing)
+    try std.testing.expect(w.look(m, G, 9 * G, 0, 21 * S) and w.why == .swapped);
+    try std.testing.expect(!w.look(m, G, 9 * G, 0, 22 * S)); // said once
+    w = .{};
+    for (0..7) |i| try std.testing.expect(w.look(m, i, i, 0, (i + 1) * S) == (i == 6));
+    try std.testing.expect(w.why == .thrashing);
+    w = .{};
+    try std.testing.expect(w.look(.{ .total = 17 * G, .wired = 9 * G, .free = G }, 0, 0, 0, S) and w.why == .free);
+    w = .{};
+    try std.testing.expect(w.look(.{ .total = 17 * G, .wired = 9 * G, .free = 4 * G, .pressure = 4 }, 0, 0, 0, S) and w.why == .critical);
+    w = .{};
+    try std.testing.expect(w.look(m, 0, 0, 2 * S, S) and w.why == .stalled);
+    lab_test = @as(?Lab, null);
+    try std.testing.expect(lab() == null);
 }
