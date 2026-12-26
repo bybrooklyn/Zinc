@@ -35,6 +35,13 @@ pub fn tier(st: *const State) ?*xtier.Tiers {
     return xtier.filePages();
 }
 
+/// Tells the depth rule where st's rounds run, when its experts are file pages.
+pub fn price(st: *const State, depth: *@import("spec.zig").Depth) void {
+    if (tier(st) == null) return;
+    depth.onFilePages();
+    if (st.dev != null) depth.file.?.onGpu();
+}
+
 test {
     if (hal.metal) _ = @import("metal_drafts_test.zig");
 }

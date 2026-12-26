@@ -8,12 +8,16 @@ pub const HostDepth = struct {
     /// at a time, a third alone costs as much as a pair, so rounds of three rows are poor.
     const sizes = [_]f64{ 1, 1.35, 1.71, 1.79 };
     const first_row_ms = 55.5;
+    /// The same where the Mac's GPU runs the rounds (metal_drafts.zig): 1 and 4 rows measured on that M4, 2 and 3 between.
+    const gpu_sizes = [_]f64{ 1, 1.1, 1.3, 1.62 };
+    const gpu_first_row_ms = 45;
     /// An expert from the drive (measured in short and in long chats: 0.58 and 0.9).
     pub const read_ms = 0.7;
     pub const drafts = 3;
     const window = 64; // tokens the guard looks at
     const longest = 1024;
 
+    on_gpu: bool = false,
     row_ms: f64 = first_row_ms, // one row on this machine now, by the rounds of all sizes
     plain_ms: f64 = 0, // by the rounds of one row alone, for the guard
     plain_n: u32 = 0,
@@ -26,10 +30,15 @@ pub const HostDepth = struct {
     pause: u32 = window, // the next stop's length: four times as long each time in a row
     stops: u32 = 0,
 
-    fn size(rows: usize) f64 {
-        const last = sizes[sizes.len - 1];
-        if (rows <= sizes.len) return sizes[rows - 1];
-        return last + 0.4 * @as(f64, @floatFromInt(rows - sizes.len));
+    fn size(h: *const HostDepth, rows: usize) f64 {
+        const s = if (h.on_gpu) &gpu_sizes else &sizes;
+        if (rows <= s.len) return s[rows - 1];
+        return s[s.len - 1] + 0.4 * @as(f64, @floatFromInt(rows - s.len));
+    }
+
+    /// Its rounds run on the GPU from now on.
+    pub fn onGpu(h: *HostDepth) void {
+        if (!h.on_gpu) h.* = .{ .on_gpu = true, .row_ms = gpu_first_row_ms };
     }
 
     /// Drafts to make for the next round.
@@ -55,7 +64,7 @@ pub const HostDepth = struct {
             h.plain_ms += @max(0.15, 1 / @as(f64, @floatFromInt(h.plain_n))) * (own - h.plain_ms);
         }
         // (a round that mostly waited for the drive says little about its rows)
-        if (own > ms / 2) h.row_ms += 0.1 * (std.math.clamp(own / size(rows), h.row_ms / 2, 2 * h.row_ms) - h.row_ms);
+        if (own > ms / 2) h.row_ms += 0.1 * (std.math.clamp(own / h.size(rows), h.row_ms / 2, 2 * h.row_ms) - h.row_ms);
         if (h.left > 0) return;
         h.tokens += 1;
         h.ms += ms + @min(draft_ms, 25); // (after a prompt or a stop the head reads what it missed: once, not a draft's price)
@@ -80,7 +89,7 @@ pub const HostDepth = struct {
 
     /// ms of a round of `rows` that reads nothing.
     pub fn base(h: *const HostDepth, rows: usize) f64 {
-        return h.row_ms * size(rows);
+        return h.row_ms * h.size(rows);
     }
 };
 
@@ -98,7 +107,7 @@ fn reply(h: *HostDepth, slow: f64, p: f64, n: usize, seed: u64) f64 {
         var ok: usize = 0;
         while (ok < k and r.float(f64) < p) ok += 1;
         const draft: f64 = 2.6 * @as(f64, @floatFromInt(k));
-        const ms = 55 * HostDepth.size(k + 1) * (if (k > 0) slow else 1) * (0.9 + 0.2 * r.float(f64)) + 0.7 * 8;
+        const ms = 55 * h.size(k + 1) * (if (k > 0) slow else 1) * (0.9 + 0.2 * r.float(f64)) + 0.7 * 8;
         h.timed(k + 1, ms, draft, 8);
         h.took(ok);
         tokens += ok + 1;
@@ -130,6 +139,17 @@ test "a slow machine's rounds are priced slower, all sizes alike; one read from 
     const was = h.row_ms;
     h.timed(1, 300, 0, 400);
     try t.expectEqual(was, h.row_ms);
+}
+
+test "rounds on the GPU have prices of their own, kept when the next turn says so again" {
+    var h: HostDepth = .{};
+    const host = h.base(2) / h.base(1);
+    h.onGpu();
+    try t.expect(h.base(1) < HostDepth.first_row_ms and h.base(2) / h.base(1) < host);
+    for (0..60) |_| h.timed(1, 90, 0, 0);
+    const now = h.row_ms;
+    h.onGpu();
+    try t.expectEqual(now, h.row_ms);
 }
 
 test "the first draft's reading of the prompt does not stop drafting" {
