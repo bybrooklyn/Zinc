@@ -9,6 +9,9 @@ pub const Mac = struct { total: u64, wired: u64, free: u64, pressure: c_int = 1 
 /// Percent of a Mac's memory that may be wired, by us and all others together (9.5 of 16 GB: under the 10 that are
 /// fine, since others wire memory between two looks).
 pub const most_wired = 55;
+/// What is taken unless ZINC_XGPU_WIRED asks for more: as fast as the most on a 16 GB Mac, and 1 GB more for the user's
+/// programs (docs/32, section 8).
+pub const usual_wired = 48;
 /// And this much stays free for the user's programs.
 pub const stays_free: u64 = 3_000_000_000;
 
@@ -162,8 +165,8 @@ test "the cap on what is wired counts everyone's, leaves memory free, and gives 
     try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, most_wired));
     // what we hold is in both counts, so the answer does not move while we grow
     try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 25 * G, .free = 70 * G }, 20 * G, most_wired));
-    // the switch can only lower it
-    try t.expectEqual(43 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 48));
+    // what is usual is less, and the switch cannot go past the most
+    try t.expectEqual(43 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, usual_wired));
     try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 100));
     // little free: less, though not much is wired; far over: none
     try t.expectEqual(1 * G, cap(.{ .total = total, .wired = 5 * G, .free = 2 * G }, 2 * G, most_wired));

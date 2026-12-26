@@ -314,7 +314,7 @@ pub const XGpu = struct {
             .{ .total = m.total, .wired = m.wired, .free = m.avail, .pressure = m.pressure }
         else
             return no_cap; // (the simulator)
-        const percent = if (std.c.getenv("ZINC_XGPU_WIRED")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch xroom.most_wired else xroom.most_wired;
+        const percent = if (std.c.getenv("ZINC_XGPU_WIRED")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch xroom.usual_wired else xroom.usual_wired;
         const now = os.monoNs();
         const most = if (new) x.books.grow(m, x.bytes, percent, now, settle_ns) else x.books.keep(m, x.bytes, percent, now, settle_ns);
         return @min(most, x.warned.look(m.pressure, x.bytes, now));
