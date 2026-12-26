@@ -23,6 +23,7 @@ const Pool = @import("pool.zig").Pool;
 const bpx = @import("bpx.zig");
 const prefetch = @import("prefetch.zig");
 const readFile = @import("xahead.zig").readFile;
+const round_log = @import("round_log.zig");
 const vmem = @import("../sys/vmem.zig");
 const xtier = @import("xtier.zig");
 const routes = @import("spec_route.zig");
@@ -463,7 +464,11 @@ pub const XGpu = struct {
         if (x.pool) |p| p.calm.store(false, .monotonic);
         if (x.served != x.sent) x.giveUp();
         x.flushed = x.sent;
+        const listed = round_log.wanted();
+        const t0 = if (listed) os.monoNs() else 0;
+        const f0 = if (listed) prof.pieces() else 0;
         B.syncStream(x.gpu.stream) catch {}; // (nothing is left of a step that went well)
+        if (listed) round_log.waited(os.monoNs() - t0, null, prof.pieces() - f0);
         B.forget(x.gpu.stream);
         x.waited = std.math.lossyCast(u32, prof.majors() -| x.faults);
         x.last = os.monoNs();
@@ -604,6 +609,9 @@ pub const XGpu = struct {
         if (x.flushed == x.sent) return;
         B.flushStream(x.gpu.stream);
         x.flushed = x.sent;
+        // (ZINC_DEV_HOLD=1, to compare: no filler from the first launches of a step on, not from its first layer's choice)
+        if (hold == null) hold = std.c.getenv("ZINC_DEV_HOLD") != null;
+        if (hold.?) B.busy(true);
     }
 
     fn beforeWait(ctx: *anyopaque) void {
@@ -622,7 +630,9 @@ pub const XGpu = struct {
     fn serve(x: *XGpu) void {
         const no = x.served + 1;
         if (x.flushed < no) x.flush();
-        const t0 = if (prof.on) os.monoNs() else 0;
+        const listed = round_log.wanted();
+        const t0 = if (prof.on or listed) os.monoNs() else 0;
+        const f0 = if (listed) prof.pieces() else 0;
         var spins: u32 = 0;
         while (x.chosen.value() < no) {
             spins +%= 1;
@@ -635,6 +645,7 @@ pub const XGpu = struct {
             std.atomic.spinLoopHint();
         }
         if (prof.on) prof.x.wait += os.monoNs() - t0;
+        if (listed) round_log.waited(os.monoNs() - t0, x.li[x.served % most_open], prof.pieces() - f0);
         B.busy(false);
         prof.chose(x.li[x.served % most_open]);
         const li = x.li[x.served % most_open];
@@ -786,6 +797,7 @@ pub var no_pages: bool = false;
 /// Tests: memory is short, or not.
 pub var short_test: ?bool = null;
 
+var hold: ?bool = null; // (ZINC_DEV_HOLD)
 /// So long macOS's count of wired memory may take to follow.
 pub var settle_ns: u64 = 500 * std.time.ns_per_ms;
 
