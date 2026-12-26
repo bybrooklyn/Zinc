@@ -4391,8 +4391,21 @@ extern "C" __global__ void __launch_bounds__(256) k_pf_qprep(const float *qg, co
     }
 }
 
+// An int8 head row for the host (ad_i8_row), and what its codes stand for in BF16 or F16 for the card
+// (int8kv.toBf16Row), read back from the row: ad_i8_row only ever writes to the card's memory. The whole block calls it.
+__device__ __forceinline__ void pf_i8_row(const float *src, unsigned hd, unsigned short *dst16, unsigned char *dsth, bool to_f16) {
+    ad_i8_row(src, hd, dsth);
+    for (unsigned i = threadIdx.x; i < hd; i += blockDim.x) {
+        const unsigned char *g = dsth + hd + i / 32 * 4;
+        float s = __uint_as_float((unsigned)g[0] | (unsigned)g[1] << 8 | (unsigned)g[2] << 16 | (unsigned)g[3] << 24);
+        unsigned short b = ad_bf16(__fmul_rn((float)(signed char)dsth[i], s));
+        dst16[i] = to_f16 ? __half_as_ushort(__float2half_rn(fminf(fmaxf(ad_f32(b), -65504.f), 65504.f))) : b;
+    }
+    __syncthreads();
+}
+
 // Block (token t, kv head h): K's norm+rope, write K/V directly to device cache (F16/BF16)
-// and compact host staging (BF16 or NVFP4), matching attn.chunkPrep + kvUp bit-for-bit.
+// and compact host staging (BF16, NVFP4 or int8), matching attn.chunkPrep + kvUp bit-for-bit.
 extern "C" __global__ void __launch_bounds__(256) k_pf_kvprep(const float *kk, const float *vv, const float *tab,
     const float *knorm, unsigned short *Kdev, unsigned short *Vdev, unsigned char *Khost, unsigned char *Vhost,
     unsigned nkv, unsigned hd, unsigned rot, float eps, unsigned flags) {
@@ -4405,6 +4418,12 @@ extern "C" __global__ void __launch_bounds__(256) k_pf_kvprep(const float *kk, c
     bool to_f16 = (flags & 1u) != 0;
     bool nv4 = (flags & 2u) != 0;
     unsigned short *kd = Kdev + row * hd, *vd = Vdev + row * hd;
+    if (flags & 4u) {
+        unsigned rb8 = hd + hd / 8;
+        pf_i8_row(y, hd, kd, Khost + row * rb8, to_f16);
+        pf_i8_row(vp, hd, vd, Vhost + row * rb8, to_f16);
+        return;
+    }
     if (!nv4) {
         unsigned short *kh = (unsigned short *)Khost + row * hd, *vh = (unsigned short *)Vhost + row * hd;
         for (unsigned i = threadIdx.x; i < hd; i += blockDim.x) {
