@@ -196,3 +196,15 @@ test "a waiting call gets its decision; always is remembered" {
     try std.testing.expectEqual(Decision.allow, try waitOn(p, "tw", 0, .{}));
     try std.testing.expect(!decide("tw", "c", .allow)); // gone after
 }
+
+test "decide belongs to its conversation; empty conversation decides any" {
+    const p = try register("tconv", "cA", "n");
+    try std.testing.expect(!decide("tconv", "cB", .allow)); // another conversation's call
+    try std.testing.expectEqual(Decision.pending, p.decision);
+    try std.testing.expect(decide("tconv", null, .allow)); // no conversation: any may answer
+    try std.testing.expectEqual(Decision.allow, try waitOn(p, "tconv", 0, .{}));
+    const q = try register("tconv2", "cA", "n");
+    try std.testing.expect(decide("tconv2", "", .deny)); // empty: any may answer
+    try std.testing.expectEqual(Decision.deny, try waitOn(q, "tconv2", 0, .{}));
+    try std.testing.expect(!decide("never-registered", null, .allow));
+}
