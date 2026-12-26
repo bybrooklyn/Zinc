@@ -378,7 +378,7 @@ bool zinc_mtl_stream_broken(void *p) {
 
 void zinc_mtl_fill(bool) {}
 uint64_t zinc_mtl_fill_done(void) { return 0; }
-void zinc_mtl_sync_time(double *o) { o[0] = o[1] = 0; }
+void zinc_mtl_sync_time(double *o) { memset(o, 0, 9 * sizeof *o); }
 void zinc_mtl_fill_hold(bool) {}
 void zinc_mtl_prof_set(int) {}
 int zinc_mtl_thermal(void) { return 0; }
