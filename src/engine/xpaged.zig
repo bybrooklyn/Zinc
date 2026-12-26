@@ -36,6 +36,11 @@ pub const Paged = struct {
         const unread = try gpa.alloc(std.atomic.Value(bool), t.hot.len);
         @memset(unread, .init(false));
         p.* = .{ .win = win, .unread = unread, .share = .init(share) };
+        // to measure: another size for the window, in MiB
+        if (std.c.getenv("ZINC_DEV_WINDOW")) |v| {
+            const mib: u64 = @min(4096, std.fmt.parseInt(u64, std.mem.span(v), 10) catch 1024);
+            p.cap = mib << 20;
+        }
         // whole ranges: a copy leaves the pages at their ends to the file, here they count too
         t.total = 0;
         const ne = t.layers[0].gu.len;
