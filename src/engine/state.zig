@@ -14,7 +14,7 @@ const mm = @import("matmat.zig");
 const Calib = @import("calib.zig").Calib;
 
 /// Matrices smaller than this many weights are not worth a dispatch.
-const par_threshold = 1 << 20;
+pub var par_threshold: usize = 1 << 20; // (tests lower it)
 
 pub const LayerState = struct {
     gdn: ?gdn.GdnState = null,
