@@ -305,6 +305,24 @@ fn q8s(c: *Ctx) !void {
     try c.report("mv_warp_q8q8", want, try c.down(f32, dy, R), 1e-4);
     try c.run("mv_block_q8q8", .{ R, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dq, ds, dy, @as(u32, R), @as(u32, C) });
     try c.report("mv_block_q8q8", want, try c.down(f32, dy, R), 1e-4);
+    // several tokens at once: the bits of one at a time (a prompt and single steps must agree)
+    const dqn = try B.alloc(N * C);
+    const dsn = try B.alloc(N * C / 64 * 4);
+    try c.run("k_quant_x", .{ (N * C / 64 + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dxn, dqn, dsn, @as(u32, N * C) });
+    try c.poison(dyn, N * R * 4);
+    try c.run("mm_q8q8", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn, dsn, dyn, @as(u32, R), @as(u32, C), @as(u32, N) });
+    const many = try c.down(f32, dyn, N * R);
+    const one = try c.a.alloc(f32, N * R);
+    const fone = try c.a.alloc(f32, N * R);
+    for (0..N) |t| {
+        try c.run("mv_warp_q8q8", .{ (R * 32 + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn + t * C, dsn + t * C / 64 * 4, dy, @as(u32, R), @as(u32, C) });
+        @memcpy(one[t * R ..][0..R], try c.down(f32, dy, R));
+        try c.run("mv_warp_q8", .{ (R * 32 + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dxn + t * C * 4, dy, @as(u32, R), @as(u32, C) });
+        @memcpy(fone[t * R ..][0..R], try c.down(f32, dy, R));
+    }
+    try c.report("mm_q8q8, row bits", one, many, 0);
+    try c.run("mm_q8", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dxn, dyn, @as(u32, R), @as(u32, C), @as(u32, N) });
+    try c.report("mm_q8, row bits", fone, try c.down(f32, dyn, N * R), 0);
 }
 
 fn glue(c: *Ctx) !void {
