@@ -170,12 +170,19 @@ pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
     if (p.over()) sweep(t, p, p.cap / 4 * 3);
 }
 
+/// Bytes of another file whose pages should stay too (a drafting head's): the experts' share makes room.
+pub var beside: std.atomic.Value(u64) = .init(0);
+
 /// pm.tierNow with this Mac's numbers.
 pub fn macRoom(share: u64) u64 {
-    const m = os.macMem() orelse return share;
-    return pm.tierNow(share, m.avail, @import("ram_budget.zig").mac_trunk, m.pressure);
+    const more = beside.load(.monotonic);
+    const m = os.macMem() orelse return share -| more;
+    return pm.tierNow(share -| more, m.avail, @import("ram_budget.zig").mac_trunk + more, m.pressure);
 }
 
 test {
     _ = @import("xpaged_test.zig");
+    _ = @import("draft_host_test.zig");
+    _ = @import("round_log.zig");
+    _ = @import("host_depth.zig");
 }

@@ -528,7 +528,10 @@ test "decode rounds advance the xtier decay clock; a prefill chunk does not" {
             b.wts[i] = 0.3;
         }
         reseed(t);
-        for (0..4) |_| for (layers, 0..) |_, li| moe.batchSlots(c, &st, &model.layers[li].moe, li, &b, n, x);
+        // (the round's one expert counts once, however many rows chose it: a quarter of a half-life takes this many)
+        const rounds: usize = @intFromFloat(@ceil(t.half_uses / 4 / @as(f64, @floatFromInt(layers.len))));
+        for (0..rounds) |_| for (layers, 0..) |_, li| moe.batchSlots(c, &st, &model.layers[li].moe, li, &b, n, x);
+        try testing.expectEqual(rounds, t.counts[0].load(.monotonic));
         t.fold();
         try testing.expect(t.score[0] < 900); // decayed: decode uses moved the clock
     }

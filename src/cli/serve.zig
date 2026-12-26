@@ -430,6 +430,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     engine.warm.start(); // the experts into RAM while the rest loads and requests come
     model.preload(gpu);
     if (mtp_auto and !autoFits(gpu != null)) dropHead(&mtp_path);
+    // drafts on the processor: the small head, if its file is here
+    const small_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null;
+    if (small_auto) mtp_path = try @import("small_head.zig").find(io, arena, home, model_dir, gpu != null);
 
     const tok_json = load.modelFile(io, arena, model_dir, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse {
         try err.print("zn serve: no tokenizer.json in '{s}'\n", .{model_dir});
@@ -452,7 +455,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         settings.speculative = mtp.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, &tok) catch |e| bad: {
             try err.print("zn serve: cannot load MTP head '{s}': {s} ({s})\n", .{ path, @errorName(e), engine.diag.last });
             try err.flush();
-            if (!mtp_auto) return @backingInt(config.ExitCode.pack_invalid);
+            if (!mtp_auto and !small_auto) return @backingInt(config.ExitCode.pack_invalid);
             mtp.deinit(gpa); // nobody asked for it: serve without
             mtp = .{};
             dropHead(&mtp_path);
