@@ -179,12 +179,15 @@ static void reap(Stream *s, int k) {
     memmove(s->what, s->what + k, (size_t)s->n_sent * sizeof *s->what);
 }
 
+#include "metal_fill.h"
+
 /* commit the open command buffer (no wait); it becomes s->last */
 static void flush(Stream *s) {
     end_enc(s);
     if (!s->cb) return;
     double t = prof_on ? secs() : 0;
     M0(void, s->cb, "commit");
+    if (fill_on) fill_beat();
     if (prof_on) prof[P_COMMIT] += secs() - t;
     if (s->n_sent == IN_FLIGHT) reap(s, IN_FLIGHT / 2);
     s->what[s->n_sent] = s->now, s->now = 0;

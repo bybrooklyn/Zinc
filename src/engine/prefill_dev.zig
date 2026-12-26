@@ -349,6 +349,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const was = rt.prefill;
     rt.prefill = true;
     defer rt.prefill = was;
+    if (hal.metal) hal.Backend.atWork(true);
+    defer if (hal.metal) hal.Backend.atWork(false);
     const slice_was = hc_slice;
     hc_slice = if (st.taps != null) 0 else hc_slice_pin orelse debug_env.hcSlice() / 64 * 64; // (taps read the chunk's norms and gate)
     defer hc_slice = slice_was;

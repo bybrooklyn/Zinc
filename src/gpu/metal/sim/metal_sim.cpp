@@ -374,6 +374,7 @@ bool zinc_mtl_stream_broken(void *p) {
     return bad;
 }
 
+void zinc_mtl_fill(bool) {}
 void zinc_mtl_prof_set(int) {}
 int zinc_mtl_thermal(void) { return 0; }
 void zinc_mtl_prof_get(double *out) { memset(out, 0, 9 * sizeof *out); }
