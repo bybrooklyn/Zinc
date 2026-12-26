@@ -213,7 +213,10 @@ pub fn resolve(io: std.Io, root: std.Io.Dir, relative: []const u8) !Asset {
 }
 
 pub fn mimeType(name: []const u8) []const u8 {
-    return mime_types.get(std.fs.path.extension(name)) orelse "application/octet-stream";
+    const ext = std.fs.path.extension(name);
+    var buf: [16]u8 = undefined;
+    if (ext.len > buf.len) return "application/octet-stream";
+    return mime_types.get(std.ascii.lowerString(&buf, ext)) orelse "application/octet-stream";
 }
 
 const mime_types = std.StaticStringMap([]const u8).initComptime(.{
@@ -227,3 +230,8 @@ const mime_types = std.StaticStringMap([]const u8).initComptime(.{
     .{ ".woff", "font/woff" },                        .{ ".woff2", "font/woff2" },
     .{ ".ttf", "font/ttf" },                          .{ ".txt", "text/plain; charset=utf-8" },
 });
+
+test "a file's type does not depend on the case of its extension" {
+    try std.testing.expectEqualStrings("text/javascript; charset=utf-8", mimeType("APP.JS"));
+    try std.testing.expectEqualStrings("application/octet-stream", mimeType("x.abcdefghijklmnopqrs"));
+}
