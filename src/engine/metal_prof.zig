@@ -128,6 +128,10 @@ pub fn chose(li: usize) void {
     n_legs += 1;
     at_chose = majors();
 }
+/// Pieces of the filler that ended so far (metal_fill.h).
+pub fn pieces() u64 {
+    return zinc_mtl_fill_done();
+}
 /// And the GPU may go on.
 pub fn went() void {
     if (!on or n_legs == 0) return;
