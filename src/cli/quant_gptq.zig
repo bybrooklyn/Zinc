@@ -27,8 +27,9 @@ pub const usage =
     \\  held-back quarter of each expert's tokens; kept where lower).
     \\  --balance M: walk M x --tokens, each expert capped at twice its mean share of
     \\  --tokens (at least hidden_size), so rare experts see more tokens (walk time x M).
-    \\  --alloc: each layer's formats, a `zn alloc` plan or "GU,DN" (bp2|bp3|q4|q8|tcq3|q6|q8s) for all
-    \\  (tcq3: the 3-bit trellis of docs/30, GPTQ only; --refine and --scale-tune skip it).
+    \\  --alloc: each layer's formats, a `zn alloc` plan or "GU,DN" (bp2|bp3|q4|q8|q6|q8s|tcq3r|tcq4|tcq3) for all
+    \\  (tcq3r, tcq4: 3 and 4-bit trellises along a row, tcq3: the older one, docs/30; GPTQ only, AVX-512 for the first
+    \\  two; --refine and --scale-tune skip them).
     \\  --layers A-B: only layers A..B (0-based, both included) of --out. The file is kept
     \\  between runs (a failed chunk does not delete it) and --out.progress records the plan
     \\  and the layers done, so rerunning a chunk or starting the next one resumes. Run them
@@ -244,6 +245,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const c = &model.cfg;
     var lay = engine.bpx.Layout.forModel(&model);
     if (alloc) |spec| lay.plan = load.plan(io, arena, spec, lay.layers, lay.experts, out) catch return fail(out);
+    if (alloc != null and !engine.gptq_row.ok and rowTrellis(&lay)) {
+        try out.writeAll("zn quant: tcq3r and tcq4 need a build for a CPU with AVX-512\n");
+        return fail(out);
+    }
     const target: gl.Target = if (bitplane) .{ .bpx = lay } else .{ .xfile = engine.xfile.Layout.forModel(&model, gu.?, dn.?) };
     const bytes = switch (target) {
         .bpx => |l| blk: {
@@ -624,4 +629,12 @@ test "quant gptq: --methods all after another --methods is a usage error, not an
     defer ar.deinit();
     const args = [_][]const u8{ "--gptq", "--model", "m", "--text", "t", "--probe", "0", "--methods", "all", "--methods", "gptq" };
     try std.testing.expectEqual(@as(u8, 1), try run(std.testing.io, std.testing.allocator, ar.allocator(), &args, &out.writer));
+}
+
+/// Some expert goes onto a row trellis.
+fn rowTrellis(l: *const engine.bpx.Layout) bool {
+    for (0..l.layers) |li| for (0..if (l.plan.perExpert()) l.experts else 1) |e| {
+        if (l.guKind(li, e).rowTrellis() or l.dnKind(li, e).rowTrellis()) return true;
+    };
+    return false;
 }

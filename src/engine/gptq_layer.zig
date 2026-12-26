@@ -11,6 +11,7 @@ const Mat = @import("mat.zig").Mat;
 const qmat = @import("qmat.zig");
 const Format = qmat.Format;
 const gptq = @import("gptq.zig");
+const gptq_row = @import("gptq_row.zig");
 const bpx = @import("bpx.zig");
 const rot = @import("rot.zig");
 const refine = @import("refine.zig");
@@ -22,7 +23,7 @@ pub const Options = struct {
     damp: f32 = 0.01,
     /// Pseudo-tokens of the layer-average Hessian mixed into each expert's.
     prior: f32 = 64,
-    /// Experts with fewer tokens get imatrix RTN (diag(H) importance).
+    /// Experts with fewer tokens get imatrix RTN (diag(H) importance); the trellises take GPTQ for any number.
     min_tokens: usize = 8,
     window: usize = 2048,
     chunk: usize = 1024,
@@ -35,6 +36,8 @@ pub const Options = struct {
     refine: u8 = 0,
     /// Then refit each row's scales jointly with the codes fixed (stune.zig).
     scale_tune: bool = false,
+    /// tcq3r: scales tried with the feedback, in steps of 4 % around the best without it (odd).
+    row_tries: u8 = 3,
     /// down from the quantized gate_up's activations with original targets (gptaq.zig).
     gptaq: bool = false,
     /// AWQ input scaling of down, folded into the up rows (awq.zig).
@@ -716,8 +719,13 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                 for (0..rows) |r| mat.row(r, w[r * d ..][0..d]);
                 if (j.rot) |r| rot.rotateRows(if (k == 0) r.gu else r.dn, w[0 .. rows * d]);
                 const hsum = hs[k];
-                const st = try quantWH(j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], j.avg[k], j.o, hsum, w[rows * d ..], codes, scales);
+                const row = kind != null and kind.?.rowTrellis();
+                const st = if (row) blk: {
+                    const at = bpxAt(j.target.bpx, j.li, e, k == 1, j.buf);
+                    break :blk try gptq_row.quant(j.gpa, kind.?, rows, d, w[0 .. rows * d], j.sh.counts[e], j.avg[k], j.o, hsum, w[rows * d ..], at.data, at.scales);
+                } else try quantWH(j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], j.avg[k], j.o, hsum, w[rows * d ..], codes, scales);
                 if (k == 0) j.res[e].gate_up = .{ .energy = st[0], .err = st[1] } else j.res[e].down = .{ .energy = st[0], .err = st[1] };
+                if (row) continue; // the tiles are written
                 if (j.sh.counts[e] < j.o.min_tokens) j.res[e].rtn = 1;
                 switch (j.target) {
                     .bpx => |l| putBpx(l, j.li, e, k == 1, codes, scales, j.buf),
@@ -749,11 +757,11 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
 
 /// /// Quantize layer li's experts into buf (the layer's bytes in the target's layout).
 pub fn quantLayer(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: usize, col: *const Collector, o: Options, target: Target, buf: []u8) !Totals {
-    // tcq3 is quantized by its own trellis GPTQ (quantTcq3), not AWQ or AutoRound
+    // the trellises have their own GPTQ (quantTcq3, gptq_row.zig), not AWQ or AutoRound
     if (whole(o) and target == .bpx) blk: {
         const l = target.bpx;
         for (0..m.cfg.num_experts) |e| {
-            if (l.guKind(li, e) == .tcq3 or l.dnKind(li, e) == .tcq3) return error.TcqNeedsGptq;
+            for ([_]bpx.Kind{ l.guKind(li, e), l.dnKind(li, e) }) |k| if (k == .tcq3 or k.rowTrellis()) return error.TcqNeedsGptq;
         }
         break :blk;
     }
@@ -818,6 +826,9 @@ pub fn quantLayer(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: usi
                 const s = if (kind == .tcq3) blk: {
                     const at = bpxAt(j.target.bpx, j.li, e, k == 1, j.buf);
                     break :blk try @import("gptq_grid.zig").quantTcq3(j.gpa, rows, d, w[0 .. rows * d], x, n, j.avg[k], j.o, w[rows * d ..], at.data, at.scales);
+                } else if (kind != null and kind.?.rowTrellis()) blk: {
+                    const at = bpxAt(j.target.bpx, j.li, e, k == 1, j.buf);
+                    break :blk try gptq_row.quantX(j.gpa, kind.?, rows, d, w[0 .. rows * d], x, n, j.avg[k], j.o, w[rows * d ..], at.data, at.scales);
                 } else if (k == 1 and xq != null)
                     try @import("gptaq.zig").quantDown(j.gpa, fmt, rows, d, w[0 .. rows * d], x, xq.?, n, j.avg[k], j.o, w[rows * d ..], codes, scales)
                 else
@@ -828,8 +839,8 @@ pub fn quantLayer(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: usi
                 }
                 const st: Stats = .{ .energy = s[0], .err = s[1] };
                 if (k == 0) j.res[e].gate_up = st else j.res[e].down = st;
-                if (k == 0 and n < j.o.min_tokens and kind != .tcq3) j.res[e].rtn = 1;
-                if (kind == .tcq3) continue; // quantTcq3 wrote the tiles
+                if (kind) |kd| if (kd == .tcq3 or kd.rowTrellis()) continue; // the tiles are written, by GPTQ for any n
+                if (k == 0 and n < j.o.min_tokens) j.res[e].rtn = 1;
                 j.put(e, k, rows, d, codes, scales);
             }
         }
@@ -1151,6 +1162,10 @@ fn ckptSeed(m: *const Model, ids: []const u32, o: Options, target: Target) u64 {
                 h.update(std.mem.asBytes(&l.plan.gu[i].code()));
                 h.update(std.mem.asBytes(&l.plan.dn[i].code()));
             }
+            for (l.plan.gu[0..l.layers]) |k| if (k == .tcq3r) {
+                h.update(&.{ 'r', o.row_tries });
+                break;
+            };
             // per-expert kinds too: expert 0's pair does not name them
             if (l.plan.perExpert()) {
                 h.update("bpx-e");

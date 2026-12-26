@@ -80,6 +80,7 @@ pub const ttft = @import("ttft.zig");
 const filemap = @import("filemap.zig");
 pub const calib = @import("calib.zig");
 pub const gptq_layer = @import("gptq_layer.zig");
+pub const gptq_row = @import("gptq_row.zig");
 pub const xerr = @import("xerr.zig");
 pub const xalloc = @import("xalloc.zig");
 pub const gptq_probe = @import("gptq_probe.zig");
@@ -686,6 +687,7 @@ test {
     _ = @import("gptaq.zig");
     _ = @import("walk.zig");
     _ = @import("gptq_layer_test.zig");
+    _ = @import("gptq_row_test.zig");
     _ = @import("spec.zig");
     _ = @import("prefill_test.zig");
     _ = @import("math.zig");
