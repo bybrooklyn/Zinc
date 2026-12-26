@@ -293,7 +293,7 @@ fn runOne(init: std.process.Init.Minimal, idx: u32) Status {
         error.SkipZigTest => {
             status = .skip;
             reason = cur_reason[0..cur_reason_len];
-            if (reason.len == 0 and tier == .unit and cur_gpu) reason = "gpu: hidden in the unit tier";
+            if (reason.len == 0 and tier == .unit and cur_gpu) reason = tiers.hidden;
             if (reason.len == 0 and cur_refused) reason = "gpu: no device, or VRAM short";
         },
         error.GpuOom => if (require_gpu) {

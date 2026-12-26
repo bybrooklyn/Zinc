@@ -379,7 +379,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "zinc", .module = lib }, .{ .name = "zn_exe", .module = exe_path.createModule() }, .{ .name = "debug_env", .module = debug_env } },
     }) });
     const parts = @max(1, b.option(usize, "test-parts", "Unit tests in so many processes beside each other, about 0.7 GB of memory each (default 1)") orelse 1);
-    const T = Tests{ .b = b, .parts = parts, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .report = b.addExecutable(.{
+    const T = Tests{ .b = b, .parts = parts, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .filters = filters, .report = b.addExecutable(.{
         .name = "test-report",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/test_runner/report.zig"),
@@ -509,11 +509,13 @@ const Tests = struct {
     e2e: *std.Build.Step.Compile,
     ui: *std.Build.Step,
     vram: *std.Build.Step,
+    filters: []const []const u8,
     report: *std.Build.Step.Compile,
 
     fn tier(t: Tests, name: []const u8, desc: []const u8, tiers: []const []const u8, with_e2e: bool) void {
         const b = t.b;
         const rep = b.addRunArtifact(t.report);
+        for (t.filters) |f| rep.addArg(b.fmt("--filter={s}", .{f}));
         var prev: *std.Build.Step = t.ui;
         for (tiers) |x| {
             const all = std.mem.eql(u8, x, "all");

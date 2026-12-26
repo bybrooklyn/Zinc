@@ -6,6 +6,9 @@ const std = @import("std");
 
 pub const Tier = enum { unit, gpu, e2e, all };
 
+/// Why a unit test that asked for the GPU was skipped: it belongs in the gpu list (report.zig fails on it).
+pub const hidden = "gpu: hidden in the unit tier";
+
 /// Unit tests all the same, though a word of the lists below is in their titles.
 const unit = [_][]const u8{
     "cli.wizard.", "cli.mcp_server.", "server.http_limits_test.", "tools.rag.", "tools.files_test.", "tools.loop_test.test.parallel round",

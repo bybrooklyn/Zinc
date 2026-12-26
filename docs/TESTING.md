@@ -11,7 +11,8 @@ Which tests to run, and when. The tiers are one test binary; the runner
 | `just test-all` | every test (the union of the three) | before reporting work done |
 | `just ci` | format, `test-all`, release build, cross builds for macOS, Windows and aarch64 Linux | before a push (the gate) |
 
-`-Dtest-filter=TEXT` (repeatable) narrows any of them. All use `--release=fast` and `nice`.
+`-Dtest-filter=TEXT` (repeatable) narrows any of them. A text that ran no test of the tier is an error: zig
+only finds a test through files the filters reach, so add a filter for a file that imports it. All use `--release=fast` and `nice`.
 `-Dtest-parts=6` runs the unit tests in six processes beside each other (0.7 GB of memory each); the gate
 does, and with it 3,300 tests take about four minutes instead of eighteen.
 
