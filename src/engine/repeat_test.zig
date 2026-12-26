@@ -45,6 +45,37 @@ test "repeat: the n-gram layer's two multiplies give a row the same floats alone
     try testing.expect(!gpu.failed);
 }
 
+test "repeat: a row of a small int8 matrix is the same bits among any number of rows" {
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(0x6a7e);
+    const rnd = prng.random();
+    const cols = 2048;
+    const most = 600;
+    const x = try a.alloc(f32, most * cols);
+    for (x) |*v| v.* = rnd.floatNorm(f32);
+    for ([_]usize{ 32, 192, 2048 }) |rows| { // the GDN's gates have 32
+        const raw = try a.alloc(u16, rows * cols);
+        for (raw) |*v| v.* = @import("../pack/safetensors.zig").f32ToBf16(rnd.floatNorm(f32));
+        const m: Mat = .{ .enc = .bf16, .rows = rows, .cols = cols, .data = std.mem.sliceAsBytes(raw) };
+        try gpu.uploadQ8(m);
+        const whole = try a.alloc(f32, most * rows);
+        const part = try a.alloc(f32, most * rows);
+        try testing.expect(gpu.matmats(&.{m}, most, x, &.{whole}));
+        for ([_]usize{ 2, 7, 16, 17, 40, 64, 100, 200, 256, 480, 512 }) |n| { // (not one alone: from the host it goes in as floats)
+            try testing.expect(gpu.matmats(&.{m}, n, x[0 .. n * cols], &.{part[0 .. n * rows]}));
+            var k: usize = 0;
+            for (whole[0 .. n * rows], part[0 .. n * rows]) |p, q| k += @intFromBool(@as(u32, @bitCast(p)) != @as(u32, @bitCast(q)));
+            if (k > 0) std.debug.print("{d} rows, {d} tokens: {d} of {d} floats differ\n", .{ rows, n, k, n * rows });
+            try testing.expectEqual(@as(usize, 0), k);
+        }
+    }
+    try testing.expect(!gpu.failed);
+}
+
 test "repeat: steps, rounds of any size, cut back or not, with a cache or none: the same bits" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
@@ -96,6 +127,40 @@ test "repeat: steps, rounds of any size, cut back or not, with a cache or none: 
         try parts[0].diff(&parts[1], &out);
         if (!std.mem.eql(u8, "the same bits; the same state", out.buffered())) {
             std.debug.print("{s}: {s}\n", .{ pair[0].name, out.buffered() });
+            bad += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
+test "repeat: a prompt is the same state whole and in whatever chunks the free VRAM allows" {
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var w: Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try offload.upload(gpu, &w.model, .{ .reserve = 0 });
+    const pool = try Pool.create(gpa, testing.io, 4);
+    defer pool.destroy();
+    var toks: [600]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(0xc477);
+    for (&toks) |*v| v.* = prng.random().uintLessThan(u32, 320);
+    var bad: usize = 0;
+    const x: @import("xpf.zig").Opts = .{ .min_tokens = 4, .piece = 2, .mb = 64, .cpu = 0 };
+    for ([_]usize{ 600, 517 }) |np| { // (517: 5 tokens past a block)
+        var want: repeat.Parts = .{ .a = gpa };
+        defer want.deinit();
+        try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .x = x, .chunk = 4096 }, null, &want);
+        for ([_]usize{ 512, 500, 300, 256, 150, 130 }) |chunk| {
+            var parts: repeat.Parts = .{ .a = gpa };
+            defer parts.deinit();
+            try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .x = x, .chunk = chunk }, null, &parts);
+            var buf: [4096]u8 = undefined;
+            var out: std.Io.Writer = .fixed(&buf);
+            try want.diff(&parts, &out);
+            if (std.mem.eql(u8, " the same state", out.buffered())) continue;
+            std.debug.print("{d} tokens in chunks of {d}:{s}\n", .{ np, chunk, out.buffered() });
             bad += 1;
         }
     }
