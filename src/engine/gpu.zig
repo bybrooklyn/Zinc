@@ -2392,8 +2392,11 @@ pub const Gpu = struct {
             self.bq_of = .{ x, m.cols, n, 1 };
             return self.launchTcf(k[2], w.dev, m.rows, m.cols, n, y);
         };
-        // (fewer rows from 64 tokens: int8 as decode's matvecs, not float activations)
-        if (w.q8 and !w.fact and w.gl == 6 and self.act8 and !hal.metal and m.cols % 64 == 0 and (dec_rows >= 256 or n >= 64) and blocks >= 16 and !gemm_off) { // (Metal: no mm_q8q8; mm_q8 below)
+        // few rows or few tokens too, on CUDA: int8 as decode's matvecs, not float activations.
+        // (which one ran went by n: a prompt's GDN gates, 32 rows, took other bits in chunks under
+        // 481 tokens, so its text changed with the chunk, and long rounds had other bits than steps)
+        const few = !hal.metal and !hal.vulkan() and n > skinny_max;
+        if (w.q8 and !w.fact and w.gl == 6 and self.act8 and !hal.metal and m.cols % 64 == 0 and (few or ((dec_rows >= 256 or n >= 64) and blocks >= 16)) and !gemm_off) { // (Metal: no mm_q8q8; mm_q8 below)
             // the tokens to int8 too, then the tiled GEMM (weights read once per 32 tokens)
             try self.quantRows(x, m.cols, n, keep);
             // its 16-byte reads: w a cuMemAlloc base + whole q8RowBytes rows, bq a base

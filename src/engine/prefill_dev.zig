@@ -6,6 +6,7 @@
 //! copies; the indexer's selection and attention on the GPU when its K/V fit (pf_attn.zig).
 const debug_env = @import("debug_env");
 const std = @import("std");
+const pf_cut = @import("pf_cut.zig");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const Model = @import("model.zig").Model;
@@ -459,8 +460,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         if (fit(d, b, c, @min(tokens.len, per))) |_| break else |e| {
             if (e != error.GpuOom) return e;
             if (per <= 64) return error.NoVramForPrefill; // (nothing ran: the host path may)
-            std.debug.print("zn: prefill: no VRAM for {d}-token chunks ({d} MB free); trying {d}\n", .{ per, gpu.freeVram() >> 20, per / 2 });
-            per /= 2;
+            std.debug.print("zn: prefill: no VRAM for {d}-token chunks ({d} MB free); trying {d}\n", .{ per, gpu.freeVram() >> 20, pf_cut.less(per) });
+            per = pf_cut.less(per);
         }
     }
     laps.mark("buffers");
@@ -574,7 +575,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         if (warming) warm.advance(done);
         const t_chunk = ttft.now();
         defer ttft.add(.chunks, t_chunk);
-        const chunk = tokens[done..@min(tokens.len, done + per)];
+        const chunk = tokens[done..][0..pf_cut.next(tokens.len - done, per)];
         const n = chunk.len;
         const p0 = st.pos;
         var mk = pf_marks.Chunk.begin(st.allocator, st, p0, n, p0 + tokens.len - done);
