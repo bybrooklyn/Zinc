@@ -1,6 +1,7 @@
 //! ZINC_DEV_ROUND_BENCH=FILE with `zn gen` on a Mac whose GPU writes, to measure: what a round of 1, 2 and 3 rows
 //! costs there. The words are given (a ZINC_TOP_OUT file), so every draft is right and no drafter is needed: after
-//! the prompt and 60 single words the sizes come by turns. ZINC_DEV_ROUND_BITS=FILE2: if it is not there, all words
+//! the prompt and 60 single words the sizes come by turns; ZINC_DEV_ROUND_SIZE=N: all have N rows (1 to 4), and with
+//! ZINC_METAL_PROF a round has a line, the table at the end and (=2) its kernels, as a written token has. ZINC_DEV_ROUND_BITS=FILE2: if it is not there, all words
 //! go one by one and what each row's logits hash to is written; if it is, every row of the rounds is compared.
 const std = @import("std");
 const engine = @import("../engine/model.zig");
@@ -8,10 +9,11 @@ const hal = @import("../gpu/hal.zig");
 const verify_dev = @import("../engine/verify_dev.zig");
 const xpaged = @import("../engine/xpaged.zig");
 const os = @import("../sys/os.zig");
+const prof = @import("../engine/metal_prof.zig");
 const now = engine.Gpu.now;
 
 const sizes = [_]usize{ 1, 2, 3, 1, 3, 2 };
-const most = 3;
+const most = 4;
 const ramp = 60; // words one by one before: the experts are wired by then
 /// ms and counts of a round.
 const Round = struct { n: usize, ms: f64, keep: f64 = 0, cut: bool = false, missing: f64 = 0, read: f64 = 0, wiring: f64 = 0, wired: f64 = 0, free: f64 = 0 };
@@ -30,17 +32,21 @@ pub fn run(gpa: std.mem.Allocator, m: *const engine.Model, st: *engine.State, id
     const want: ?[]const u64 = if (bits) |p| try load(a, p) else null;
     const hashes = try a.alloc(u64, words.len);
     const ones = bits != null and want == null;
+    const only: ?usize = if (std.c.getenv("ZINC_DEV_ROUND_SIZE")) |v| @max(1, @min(most, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 1)) else null;
+    var ramped = false;
     var rs: std.ArrayList(Round) = .empty;
     var at: usize = 0;
     var i: usize = 0;
     while (at + most <= words.len) {
-        const n = if (ones or at < ramp) 1 else sizes[i % sizes.len];
+        const n = if (ones or at < ramp) 1 else only orelse sizes[i % sizes.len];
+        if (at >= ramp and !ramped) prof.fresh();
+        ramped = at >= ramp;
         const toks = words[at..][0..n];
         const c0 = counts(d);
         const t0 = now();
-        if (n == 1) @memcpy(lg[0..V], (try m.step(st, toks[0], true)).?) else try verify_dev.run(m, st, d, toks, &.{n}, lg[0 .. n * V], null);
+        if (n == 1) @memcpy(lg[0..V], (try m.step(st, toks[0], true)).?) else try profiled(m, st, d, toks, lg[0 .. n * V]);
         const t1 = now();
-        const cut = n == most and i % 4 == 0;
+        const cut = n >= 3 and i % 4 == 0;
         const kept = if (cut) n - 1 else n;
         if (n > 1) try verify_dev.keep(m, st, d, 0, toks, kept);
         const t2 = now();
@@ -74,6 +80,7 @@ pub fn run(gpa: std.mem.Allocator, m: *const engine.Model, st: *engine.State, id
         const mid = median(all.items);
         try out.print("{d: >5} {d: >7} {d: >7.1} {d: >7.1} {d: >32.1} {d: >8.1} {d: >8.1} {d: >7.1} {d: >8.1} {d: >12.1} {d: >17.1}\n", .{ n, all.items.len, s.ms / c, mid, median(own.items), s.missing / c, s.read / c, s.wiring / c, median(k.items), median(cut.items), (mid + median(k.items)) / @as(f64, @floatFromInt(n)) });
     }
+    prof.report();
     var top: f64 = 0;
     var low: f64 = std.math.inf(f64);
     for (rs.items) |r| {
@@ -97,6 +104,15 @@ pub fn run(gpa: std.mem.Allocator, m: *const engine.Model, st: *engine.State, id
         try out.writeAll("\n");
     }
     try out.flush();
+}
+
+/// A round, in the profile as a step is.
+fn profiled(m: *const engine.Model, st: *engine.State, d: anytype, toks: []const u32, lg: []f32) !void {
+    prof.begin();
+    const e0 = st.step_prof.moe;
+    const p0 = st.step_prof.ple;
+    defer prof.end(st.step_prof.moe - e0, st.step_prof.ple - p0, d.gpu);
+    try verify_dev.run(m, st, d, toks, &.{toks.len}, lg, null);
 }
 
 /// The first number of each line.

@@ -278,6 +278,16 @@ fn mean(rs: []const Row) Row {
     return s;
 }
 
+/// Forget what came before: the lines and the kernels' times count from here on.
+pub fn fresh() void {
+    if (comptime !hal.metal) return;
+    if (!on) return;
+    rows.clearRetainingCapacity();
+    var name: [*:0]const u8 = undefined;
+    for (&before, 0..) |*b, i| if (!zinc_mtl_prof_kernel(@intCast(i), &name, &b.s, &b.runs)) break;
+}
+var before: [256]struct { s: f64 = 0, runs: u64 = 0 } = @splat(.{});
+
 /// The table, once, when the reply is written.
 pub fn report() void {
     if (comptime !hal.metal) return;
@@ -317,7 +327,11 @@ fn kernels() void {
     const K = struct { name: [*:0]const u8, s: f64, runs: u64 };
     var ks: [256]K = undefined;
     var n: usize = 0;
-    while (n < ks.len) : (n += 1) if (!zinc_mtl_prof_kernel(@intCast(n), &ks[n].name, &ks[n].s, &ks[n].runs)) break;
+    while (n < ks.len) : (n += 1) {
+        if (!zinc_mtl_prof_kernel(@intCast(n), &ks[n].name, &ks[n].s, &ks[n].runs)) break;
+        ks[n].s -= before[n].s;
+        ks[n].runs -= before[n].runs;
+    }
     std.mem.sort(K, ks[0..n], {}, struct {
         fn f(_: void, a: K, b: K) bool {
             return a.s > b.s;
