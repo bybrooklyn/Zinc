@@ -670,51 +670,59 @@ pub const measure = struct {
 /// over candidate ids.
 pub const Drawn = struct { x: u32, ids: []const u32, w: []const f32 };
 
-/// The drafter's draw from its short row of scores (ids[i] is row i's token, under 0: none):
-/// q is the softmax at the temperature, cut by top_k and top_p as weights() cuts p (no min_p,
-/// penalties or grammar: q may be anything, as long as verifySampled gets the one drawn from).
-/// The kept ids and weights go into qi and qv. Null: nothing to draw from.
-pub fn drawOwn(alloc: std.mem.Allocator, scores: []const f32, ids: []const i32, params: SampleParams, rnd: std.Random, qi: []u32, qv: []f32) !?Drawn {
-    std.debug.assert(params.temperature > 0.0 and ids.len == scores.len and qi.len >= scores.len and qv.len >= scores.len);
+/// The drafter's candidates a row.
+pub const own_top = 1024;
+
+/// The drafter's draw from its short row of scores (ids[i] is row i's token, under 0: none) with the random
+/// number r: q is the softmax at the temperature, cut to the top_k best and to the top_p of their mass, in whole
+/// numbers, w = exp * 2^24 cut to an integer (no min_p, penalties or grammar: q may be anything, as long as
+/// verifySampled gets the one drawn from). The kept ids and weights go into qi and qv, best first. Null:
+/// nothing to draw from. The kernel ds2_dice does this on the card; this one is its reference in tests.
+pub fn drawOwn(scores: []const f32, ids: []const i32, params: SampleParams, r: u64, qi: []u32, qv: []f32) ?Drawn {
+    std.debug.assert(params.temperature > 0.0 and ids.len == scores.len and scores.len <= own_top and qi.len >= scores.len and qv.len >= scores.len);
+    var order: [own_top]u32 = undefined;
+    var m: usize = 0;
+    for (scores, ids, 0..) |v, id, i| if (id >= 0 and std.math.isFinite(v)) {
+        order[m] = @intCast(i);
+        m += 1;
+    };
+    if (m == 0) return null;
+    std.mem.sort(u32, order[0..m], scores, struct {
+        fn best(v: []const f32, a: u32, b: u32) bool {
+            return v[a] > v[b] or (v[a] == v[b] and a < b);
+        }
+    }.best);
+    const inv_t = ownInvT(params);
+    const top = scores[order[0]];
+    const k = if (params.top_k == 0) m else @min(m, params.top_k);
+    var w: [own_top]u32 = undefined;
+    var total: u64 = 0;
+    for (order[0..k], w[0..k]) |i, *x| {
+        x.* = @intFromFloat(@exp((scores[i] - top) * inv_t) * 0x1p24);
+        total += x.*;
+    }
+    const lim: u64 = @intFromFloat(@ceil(@as(f64, std.math.clamp(params.top_p, 0, 1)) * @as(f64, @floatFromInt(total))));
+    var cum: u64 = 0;
     var n: usize = 0;
-    var sum: f64 = 0;
-    if (wholeVocab(scores, params)) { // nothing is cut: no sort
-        const inv_t = 1.0 / params.temperature;
-        const max_v = scan.max(scores);
-        if (!std.math.isFinite(max_v) or !std.math.isFinite(inv_t)) return null;
-        for (scores, ids) |v, id| {
-            const w = @exp((v - max_v) * inv_t);
-            if (id < 0 or !(w > 0)) continue;
-            qi[n] = @intCast(id);
-            qv[n] = w;
-            sum += w;
-            n += 1;
-        }
-    } else {
-        var p = params;
-        p.min_p = 0;
-        var cands: std.ArrayList(Candidate) = .empty;
-        defer cands.deinit(alloc);
-        _ = try weights(alloc, scores, p, &cands);
-        for (cands.items) |c| {
-            if (ids[c.id] < 0 or !(c.p > 0)) continue;
-            qi[n] = @intCast(ids[c.id]);
-            qv[n] = c.p;
-            sum += c.p;
-            n += 1;
-        }
+    while (n < k and w[n] > 0 and (n == 0 or cum < lim)) : (n += 1) cum += w[n];
+    var left: u64 = @intCast((@as(u128, r) * cum) >> 64);
+    var x: u32 = @intCast(ids[order[0]]);
+    var drawn = false;
+    for (order[0..n], w[0..n], qi[0..n], qv[0..n]) |i, wi, *id, *v| {
+        id.* = @intCast(ids[i]);
+        v.* = @floatFromInt(wi);
+        if (drawn) continue;
+        if (left < wi) {
+            x = id.*;
+            drawn = true;
+        } else left -= wi;
     }
-    if (n == 0) return null;
-    var r = rnd.float(f64) * sum;
-    var x = qi[n - 1];
-    for (qi[0..n], qv[0..n]) |id, w| {
-        r -= w;
-        if (r < 0) {
-            x = id;
-            break;
-        }
-    }
-    return .{ .x = x, .ids = qi[0..n], .w = qv[0..n] };
+    return if (n == 0) null else .{ .x = x, .ids = qi[0..n], .w = qv[0..n] };
+}
+
+/// 1 / temperature as drawOwn and ds2_dice take it (finite, so the best score's weight is 1).
+pub fn ownInvT(params: SampleParams) f32 {
+    return @min(1.0 / params.temperature, 1e30);
 }
 
 /// q's probability of one token, for verifySampled.
@@ -1010,7 +1018,7 @@ test "own dice: a token drafted from q and checked against p keeps p's chances" 
             }
             var di: [3]u32 = undefined;
             var dv: [3]f32 = undefined;
-            const d = (try drawOwn(a, &sc, &fi, .{ .temperature = 1, .top_p = 1, .top_k = 0 }, rnd, &di, &dv)).?;
+            const d = drawOwn(&sc, &fi, .{ .temperature = 1, .top_p = 1, .top_k = 0 }, rnd.int(u64), &di, &dv).?;
             few[try verifySampled(a, &logits, params, d.x, d.ids, d.w, rnd)] += 1;
         }
         for (p, 0..) |pi, i| {

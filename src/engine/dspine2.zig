@@ -134,14 +134,22 @@ const Kernels = struct {
     top16: hal.Func,
     hear: hal.Func,
     tail_e: hal.Func,
+    dice: hal.Func,
 };
-const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
+const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "dice", "ds2_dice" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
 
 /// What a pass reads of the target (all in VRAM but the token).
 const early = 3; // tokens before a look at their probabilities
-/// The graphs of a pass that draws its guesses (its launches are split by the draws), this far
-/// past the other's banks.
+/// The graphs of a pass that draws its guesses (ds2_dice in place of ds2_argmax), this far past the
+/// other's banks.
 const dice_bank = 200;
+/// A drawing pass's numbers in b.out (ds2_dice): the usual 2B + 2, a count of q's candidates a row,
+/// then the candidates.
+const dice_head = 2 * B + 2;
+const dice_rows = dice_head + B;
+const dice_out = dice_rows + 2 * B * cand;
+/// b.at: the pass's four numbers, then ds2_dice's (1 / temperature, top_k, top_p, two a row's random).
+const at_dice = 4 + 3 + 2 * B;
 // Ids past `common` are other scripts and the special tokens (`special` .. + 127): nearly none of
 // English text or code (0.1%). recent: tokens without one before they are left out.
 const common = 96000;
@@ -195,7 +203,7 @@ pub const DSpine2 = struct {
     conf: [B]f32 = undefined,
     n_conf: usize = 0,
     dice: spec.Dice = .{},
-    ids: [B * cand]i32 = undefined, // the rows' candidates, for a draw
+    got: [dice_out]f32 = undefined, // a drawing pass's download
     q_ids: [B][cand]u32 = undefined, // each draw's q (dice.drawn points here)
     q_w: [B][cand]f32 = undefined,
     min_p: f32 = 0.35, // the chance that all the `early` tokens hold, to go on
@@ -234,19 +242,19 @@ pub const DSpine2 = struct {
         d.lm_rb = @intCast(Gpu.q8gRowBytes(H, 6));
         try d.weights(embed);
         inline for (.{
-            .{ "taps", 6 * H },    .{ "bnd", 6 * H },    .{ "ea", H },                .{ "tmp", 5 * H },
-            .{ "cat", 3 * H },     .{ "md", H },         .{ "lat", 6 * 512 },         .{ "c5", 5 * H },
-            .{ "cx", 5 * H },      .{ "h", B * H },      .{ "hn", B * H },            .{ "hc", B * H },
-            .{ "hq", B * H },      .{ "dyn", B * 512 },  .{ "qi", B * 8192 },         .{ "q", B * 4096 },
-            .{ "ki", B * 512 },    .{ "k", B * 512 },    .{ "v", B * 512 },           .{ "ao", B * 4096 },
-            .{ "st", B * 32 },     .{ "o", B * H },      .{ "g", B * 6144 },          .{ "u", B * 6144 },
-            .{ "gq", B * H },      .{ "gk", B * 10304 }, .{ "go", B * 4096 },         .{ "steer", B * H },
-            .{ "r", B * H },       .{ "lc", S * core },  .{ "cl", S * 1024 },         .{ "ids", S * 512 },
-            .{ "ld", S * 512 },    .{ "ix", S * 8704 },  .{ "pr", S * 8704 },         .{ "cnt", 8 },
-            .{ "ep", B * H },      .{ "en", B * 2560 },  .{ "hs", B * 1536 },         .{ "sp", B * 512 },
-            .{ "um", B * 512 },    .{ "si", B * 1024 },  .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
-            .{ "tin", 2560 },      .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
-            .{ "out", 2 * B + 2 }, .{ "at", 4 },         .{ "lst", layers * list },   .{ "n_lst", layers },
+            .{ "taps", 6 * H },   .{ "bnd", 6 * H },    .{ "ea", H },                .{ "tmp", 5 * H },
+            .{ "cat", 3 * H },    .{ "md", H },         .{ "lat", 6 * 512 },         .{ "c5", 5 * H },
+            .{ "cx", 5 * H },     .{ "h", B * H },      .{ "hn", B * H },            .{ "hc", B * H },
+            .{ "hq", B * H },     .{ "dyn", B * 512 },  .{ "qi", B * 8192 },         .{ "q", B * 4096 },
+            .{ "ki", B * 512 },   .{ "k", B * 512 },    .{ "v", B * 512 },           .{ "ao", B * 4096 },
+            .{ "st", B * 32 },    .{ "o", B * H },      .{ "g", B * 6144 },          .{ "u", B * 6144 },
+            .{ "gq", B * H },     .{ "gk", B * 10304 }, .{ "go", B * 4096 },         .{ "steer", B * H },
+            .{ "r", B * H },      .{ "lc", S * core },  .{ "cl", S * 1024 },         .{ "ids", S * 512 },
+            .{ "ld", S * 512 },   .{ "ix", S * 8704 },  .{ "pr", S * 8704 },         .{ "cnt", 8 },
+            .{ "ep", B * H },     .{ "en", B * 2560 },  .{ "hs", B * 1536 },         .{ "sp", B * 512 },
+            .{ "um", B * 512 },   .{ "si", B * 1024 },  .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
+            .{ "tin", 2560 },     .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
+            .{ "out", dice_out }, .{ "at", at_dice },   .{ "lst", layers * list },   .{ "n_lst", layers },
             .{ "wk", list * 256 }, .{ "wv", list * 256 }, // K and V unpacked to bf16, a layer at a time
             .{ "zero", H },
         }) |x| @field(d.b, x[0]) = try d.alloc(x[1]);
@@ -654,7 +662,18 @@ pub const DSpine2 = struct {
         try gpu.put(b.ea, x);
         try gpu.put(b.ep, x);
         const pos: u32 = @intCast(in.pos);
-        try gpu.put(b.at, &.{ @bitCast(pos -| max_ctx), @bitCast(pos), @bitCast(in.row orelse 0), @bitCast(@as(u32, @intFromBool(in.row != null))) });
+        var nums: [at_dice]f32 = undefined;
+        nums[0..4].* = .{ @bitCast(pos -| max_ctx), @bitCast(pos), @bitCast(in.row orelse 0), @bitCast(@as(u32, @intFromBool(in.row != null))) };
+        var q_most: usize = 0; // candidates a row's q has at most
+        if (ask) |a| { // the draws' random numbers go up with the pass's own
+            q_most = if (a.params.top_k == 0) cand else @min(a.params.top_k, cand);
+            nums[4..7].* = .{ sampler.ownInvT(a.params), @bitCast(a.params.top_k), a.params.top_p };
+            for (0..B) |i| {
+                const r = a.rnd.int(u64);
+                nums[7 + 2 * i ..][0..2].* = .{ @bitCast(@as(u32, @truncate(r))), @bitCast(@as(u32, @intCast(r >> 32))) };
+            }
+        }
+        try gpu.put(b.at, nums[0..if (ask != null) at_dice else 4]);
         try gpu.put(b.out, &.{@bitCast(in.anchor)});
         try d.go(d.kn.pick, .{ layers, 1, 1 }, 512, .{ in.picks, b.at, @as(u32, max_ctx / 4), @as(u32, AttnDev.keep_rows), b.lst, b.n_lst });
         const hp = at(in.taps, 5 * H);
@@ -695,22 +714,33 @@ pub const DSpine2 = struct {
         const V: u32 = @intCast(head.rows);
         try gpu.mmDev(head, B, b.hn, b.lg);
         try d.go(d.kn.topk, .{ B, 1, 1 }, 1024, .{ b.lg, V, @as(u32, cand), @as(f32, 32), b.ci, @as(i32, if (wide) 0 else special) });
-        var got: [2 * B + 2]f32 = undefined;
-        if (ask != null) try gpu.get(@as([*]f32, @ptrCast(&d.ids))[0 .. B * cand], b.ci);
-        for (0..early) |s| try d.guess(s);
-        try gpu.get(&got, b.out);
+        // one download, as ever: a drawing pass's is longer by q's candidates
+        const got = d.got[0..if (ask != null) dice_rows + 2 * B * q_most else dice_head];
+        for (0..early) |s| try d.tail(s);
+        try gpu.get(got, b.out);
         var p: f32 = 1;
         for (got[1 + B ..][0..early]) |c| p *= c;
         const n: usize = if (p < d.min_p) early else B;
         if (n > early) {
-            for (early..B) |s| try d.guess(s);
-            try gpu.get(&got, b.out);
+            for (early..B) |s| try d.tail(s);
+            try gpu.get(got, b.out);
         }
         for (out, conf, 0..) |*o, *c, i| {
             o.* = @bitCast(got[1 + i]);
             c.* = got[1 + B + i];
         }
-        if (ask != null) d.dice.made = n;
+        if (ask != null) {
+            for (0..n) |i| {
+                const k = @min(@as(u32, @bitCast(got[dice_head + i])), q_most);
+                for (d.q_ids[i][0..k], d.q_w[i][0..k], 0..) |*id, *w, j| {
+                    const c = got[dice_rows + 2 * B * j + 2 * i ..];
+                    id.* = @bitCast(c[0]);
+                    w.* = c[1];
+                }
+                d.dice.drawn[i] = if (k == 0) null else .{ .x = out[i], .ids = d.q_ids[i][0..k], .w = d.q_w[i][0..k] };
+            }
+            d.dice.made = n;
+        }
         return n;
     }
 
@@ -834,18 +864,11 @@ pub const DSpine2 = struct {
         }
         const ids = at(b.ci, s * cand);
         try d.go(d.kn.gather, .{ cand / 8, 1, 1 }, 256, .{ if (t.x != null) b.o else row, b.r, ids, d.lm, d.lm_rb, b.sc, @as(u32, cand) });
-        try d.go(d.kn.argmax, .{ 1, 1, 1 }, 256, .{ b.sc, ids, @as(u32, cand), at(b.out, s + 1), at(b.out, 1 + B + s) });
-    }
-
-    /// Token s: the likeliest, or for a request that samples one drawn from the candidates'
-    /// scores, put where row s + 1 reads it. The confidence stays the likeliest's (tail).
-    fn guess(d: *DSpine2, s: usize) !void {
-        try d.tail(s);
-        const ask = d.dice.ask orelse return;
-        var sc: [cand]f32 = undefined;
-        try d.gpu.get(&sc, d.b.sc);
-        d.dice.drawn[s] = try sampler.drawOwn(d.gpa, &sc, d.ids[s * cand ..][0..cand], ask.params, ask.rnd, &d.q_ids[s], &d.q_w[s]);
-        if (d.dice.drawn[s]) |x| try d.gpu.put(at(d.b.out, s + 1), &.{@bitCast(x.x)});
+        // a request that samples: the token is drawn on the card, where row s + 1 reads it
+        if (d.dice.ask != null)
+            try d.go(d.kn.dice, .{ 1, 1, 1 }, cand, .{ b.sc, ids, at(b.at, 4), b.out, @as(u32, @intCast(s)) })
+        else
+            try d.go(d.kn.argmax, .{ 1, 1, 1 }, 256, .{ b.sc, ids, @as(u32, cand), at(b.out, s + 1), at(b.out, 1 + B + s) });
     }
 
     // ---- the drafter ----

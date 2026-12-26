@@ -9,6 +9,7 @@ const Checkpoint = @import("checkpoint.zig").Checkpoint;
 const Gpu = @import("gpu.zig").Gpu;
 const DSpine2 = @import("dspine2.zig").DSpine2;
 const mem = @import("../mem/mem.zig");
+const sampler = @import("../tok/sampler.zig");
 
 const H = 2048;
 
@@ -148,6 +149,76 @@ test "ds2_tail_e: the tail's input is the row's state and the last token's norme
     }
     try testing.expectEqualSlices(f32, h, cat[0..H]);
     for (e, w, cat[H..]) |x, y, got| try near(@floatCast(x / @sqrt(ss / H + 1e-6) * y), got, 1e-6);
+}
+
+test "ds2_dice: the draws and their q are sampler.drawOwn's for the same random numbers, on the GPU" {
+    const gpu = try cuda();
+    defer gpu.deinit();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var prng = std.Random.DefaultPrng.init(0x0d1ce);
+    const rnd = prng.random();
+    const n = sampler.own_top;
+    const rows = 7;
+    const list = 3 * rows + 2; // where ds2_dice's candidates start in out
+    const x = try a.alloc(f32, n);
+    const ids = try a.alloc(i32, n);
+    const cases = [_]sampler.SampleParams{
+        .{ .temperature = 1, .top_p = 0.95, .top_k = 20 },
+        .{ .temperature = 0.7, .top_p = 1, .top_k = 0 },
+        .{ .temperature = 1.3, .top_p = 0.8, .top_k = 0 },
+        .{ .temperature = 0.05, .top_p = 1, .top_k = 3 },
+    };
+    for (0..48) |round| {
+        const params = cases[round % cases.len];
+        const s: u32 = @intCast(round % rows);
+        // scores with ties, places without a token, and in one round no token at all
+        for (x, ids, 0..) |*v, *id, i| {
+            v.* = @round(rnd.floatNorm(f32) * 3 * 64) / 64;
+            id.* = if (round == 47 or rnd.uintLessThan(u8, 8) == 0) -1 else @intCast(1000 + 3 * i);
+            if (id.* < 0) v.* = -1e9;
+        }
+        const r = rnd.int(u64);
+        var par: [3 + 2 * rows]f32 = @splat(0);
+        par[0..3].* = .{ sampler.ownInvT(params), @bitCast(params.top_k), params.top_p };
+        par[3 + 2 * s ..][0..2].* = .{ @bitCast(@as(u32, @truncate(r))), @bitCast(@as(u32, @intCast(r >> 32))) };
+        var ptrs: [4]hal.DevPtr = @splat(0);
+        defer for (ptrs) |p| if (p != 0) gpu.freeDev(p);
+        ptrs[0] = try up(gpu, x);
+        ptrs[1] = try up(gpu, ids);
+        ptrs[2] = try up(gpu, par[0..]);
+        ptrs[3] = try gpu.allocF32(list + 2 * rows * n);
+        var row = s;
+        var args: [5]?*anyopaque = .{ &ptrs[0], &ptrs[1], &ptrs[2], &ptrs[3], &row };
+        try gpu.launch(try gpu.func("ds2_dice"), .{ 1, 1, 1 }, .{ n, 1, 1 }, 0, &args);
+        const out = try a.alloc(f32, list + 2 * rows * n);
+        try gpu.get(out, ptrs[3]);
+        var qi: [n]u32 = undefined;
+        var qv: [n]f32 = undefined;
+        const kept: u32 = @bitCast(out[2 * rows + 2 + s]);
+        const want = sampler.drawOwn(x, ids, params, r, &qi, &qv) orelse {
+            try testing.expectEqual(0, kept);
+            continue;
+        };
+        try testing.expectEqual(want.ids.len, kept);
+        for (want.ids, want.w, 0..) |id, w, j| {
+            const e = out[list + 2 * rows * j + 2 * s ..];
+            try testing.expectEqual(id, @as(u32, @bitCast(e[0])));
+            try testing.expect(@abs(w - e[1]) <= 8); // (the two exps, of 2^24)
+        }
+        try testing.expectEqual(want.x, @as(u32, @bitCast(out[1 + s])));
+        // the likeliest's confidence, as ds2_argmax gives it
+        var top = -std.math.inf(f32);
+        for (x, ids) |v, id| if (id >= 0) {
+            top = @max(top, v);
+        };
+        var sum: f64 = 0;
+        for (x, ids) |v, id| if (id >= 0) {
+            sum += @exp(v - top);
+        };
+        try near(@floatCast(1 / sum), out[1 + rows + s], 1e-5);
+    }
 }
 
 const Target = struct { drafter: []const u8, embed_file: []const u8, embed: []const u8, head_file: []const u8, head: []const u8 };
