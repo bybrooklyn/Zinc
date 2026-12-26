@@ -42,6 +42,11 @@ pub const Copy = struct {
     cy: f64 = 0,
     cxx: f64 = 0,
     cxy: f64 = 0,
+    // what the last long rounds were expected to copy and what they did (decayed sums): the chance
+    // above is a guess, and text that only looks copied lost whole rounds of 90 rows to it
+    hoped: f64 = 0,
+    came: f64 = 0,
+    hope: f64 = 0, // the round's just proposed
     use_tok: f64 = 5,
     use_ms: f64 = 20,
     // for the reports
@@ -91,6 +96,8 @@ pub const Copy = struct {
         var sum: f64 = 1;
         var best: f64 = c.use_tok / c.use_ms;
         var n: usize = 0;
+        const held = c.trust();
+        c.hope = 0;
         while (out.items.len < most) {
             const x = c.expect(p, out.items) orelse break;
             if (x.edit) |e| hold *= c.edits[e].chance();
@@ -99,9 +106,10 @@ pub const Copy = struct {
             if (hold < 0.02) break;
             try out.append(c.gpa, x.tok);
             sum += hold;
-            const rate = sum / c.roundMs(out.items.len + 1);
+            const rate = (1 + (sum - 1) * held) / c.roundMs(out.items.len + 1);
             if (rate > best) {
                 best = rate;
+                c.hope = sum - 1;
                 n = out.items.len;
             }
             p = x.next;
@@ -111,12 +119,20 @@ pub const Copy = struct {
         return n;
     }
 
+    /// Tokens copied for each one expected.
+    fn trust(c: *const Copy) f64 {
+        const w = 10;
+        return @min(1.5, (c.came + w) / (c.hoped + w));
+    }
+
     /// A long round of `rows` took ns and kept `accepted` drafts. grew: it also made buffers.
     pub fn observe(c: *Copy, rows: usize, accepted: usize, ns: u64, grew: bool) void {
         c.rounds += 1;
         c.drafted += rows - 1;
         c.accepted += accepted;
         c.ns += ns;
+        c.hoped = 0.7 * c.hoped + c.hope;
+        c.came = 0.7 * c.came + @as(f64, @floatFromInt(accepted));
         if (grew) return;
         const x: f64 = @floatFromInt(rows);
         const y = @as(f64, @floatFromInt(ns)) / 1e6;
@@ -125,6 +141,8 @@ pub const Copy = struct {
 
     /// Another round of the chat alone: the tokens it gave, its time with the drafts.
     pub fn usual(c: *Copy, tokens: usize, ns: u64) void {
+        c.hoped *= 0.98; // (what did not hold may hold later)
+        c.came *= 0.98;
         c.use_tok = 0.9 * c.use_tok + @as(f64, @floatFromInt(tokens));
         c.use_ms = 0.9 * c.use_ms + @as(f64, @floatFromInt(ns)) / 1e6;
     }
@@ -367,6 +385,30 @@ test "copied text: rounds grow with what held, an edit is learned, new text keep
     // starts that fail ask for longer matches
     for (want.items, 0..) |*x, i| x.* = if (i % 40 < 16) @intCast(i % 40) else 100 + rnd.uintLessThan(u32, 5000);
     try testing.expect((try play(&c, &src, want.items)).long <= 3);
+}
+
+test "long rounds that lose their rows get shorter and rare, and a real copy brings them back" {
+    var c = Copy.init(testing.allocator);
+    defer c.deinit();
+    var out: std.ArrayList(u32) = .empty;
+    defer out.deinit(testing.allocator);
+    var h: [900]u32 = undefined;
+    for (&h, 0..) |*x, i| x.* = 100 + @as(u32, @intCast(i % 600)); // 300 tokens written again so far
+    const first = try c.propose(&h, 200, &out);
+    try testing.expect(first > 100);
+    for (0..3) |_| {
+        _ = try c.propose(&h, 200, &out);
+        c.observe(first + 1, 4, 250 * std.time.ns_per_ms, false);
+    }
+    try testing.expect(try c.propose(&h, 200, &out) == 0); // five tokens in 250 ms: the usual drafter's
+    for (0..200) |_| c.usual(5, 40 * std.time.ns_per_ms);
+    const again = try c.propose(&h, 200, &out); // later it is tried again,
+    try testing.expect(again > 0);
+    for (0..6) |_| {
+        const n = try c.propose(&h, 200, &out);
+        c.observe(n + 1, n, 60 * std.time.ns_per_ms, false);
+    }
+    try testing.expect(try c.propose(&h, 200, &out) > 100); // and is as long as before when it holds
 }
 
 test "text that repeats itself is drafted past the history's end" {
