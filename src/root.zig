@@ -178,6 +178,7 @@ test {
     _ = @import("gpu/ptx_pin_test.zig");
     _ = @import("gpu/tensor_cores.zig");
     _ = @import("sys/win_topo.zig");
+    _ = @import("engine/xtier3.zig"); // its tests ran in no build
     _ = @import("engine/skinny_test.zig");
     _ = @import("cli/chat/begin_test.zig"); // named here so that a filter finds its tests
     _ = @import("engine/pf_cut.zig");

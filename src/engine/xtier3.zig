@@ -44,7 +44,7 @@ pub fn machine(free_vram: ?u64, free_ram: ?u64, budget: ?u64) Machine {
 
 /// One conversation of KV (placement's working context), for the free-RAM sizing.
 pub fn oneConv(z: placement.Sizes) u64 {
-    return @min(@as(u64, placement.working), 1 << 62) * z.conv_tok + z.conv_fixed;
+    return @min(@as(u64, placement.working), 1 << 62) *| z.conv_tok +| z.conv_fixed; // saturate: a wrapping size budgets a huge tier
 }
 
 pub const Cfg = struct {
@@ -262,4 +262,19 @@ test "replay: GPU then RAM then SSD, prefetch hides its recall share, tiers adap
     const cold = try replay(t.allocator, &tr, .{ .gpu_slots = 0, .ram_bytes = 0, .expert_bytes = 16384, .recall16 = 1, .warmup_steps = 1 << 30, .rebalance_every = 1 << 30 });
     try t.expectEqual(cold.uses, cold.ssd);
     try t.expectEqual(cold.ssd, cold.ssd_hidden);
+}
+
+test "oneConv saturates instead of wrapping; machine: unknown sizes, refused budget" {
+    const t = std.testing;
+    const z: placement.Sizes = .{ .trunk = @splat(0), .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = 0, .layers = 0, .experts = 0, .experts_file = 0, .conv_tok = std.math.maxInt(u64) / 2, .conv_fixed = std.math.maxInt(u64) / 2 };
+    try t.expectEqual(std.math.maxInt(u64), oneConv(z));
+    // nothing known: no GPU cache, no RAM tier, an empty file (division guards hold)
+    const m = machine(null, null, null);
+    try t.expectEqual(@as(usize, 0), m.gpu_slots);
+    try t.expectEqual(@as(u64, 0), m.ram_bytes);
+    try t.expectEqual(m.file_bytes, placement.qwen4.experts_file);
+    // a budget too small for ram_budget.split is refused, leaving the free-RAM plan
+    const refused = machine(null, 13 * GiB, 1);
+    try t.expectEqual(machine(null, 13 * GiB, null).ram_bytes, refused.ram_bytes);
+    try t.expect(refused.ram_bytes > 0);
 }
