@@ -842,7 +842,7 @@ pub const Scheduler = struct {
         }
         // alone: 4096-token chunks fit; a draft's are small, so a real request cuts in soon
         const per = if (alone and !t.spec) 8 * @max(1, ss.st.prefill_chunk) else @max(1, s.opts.chunk);
-        var end = @min(t.prompt.len, t.fed + per);
+        var end = t.fed + @import("../engine/pf_cut.zig").next(t.prompt.len - t.fed, per);
         const cut = ss.nextCut(t.prompt, t.fed, s.marks.get(t) orelse .{ 0, 0, 0 }, firstImage(t));
         if (cut > t.fed and cut < end) end = cut;
         // (the marks short of `end`; one at it is shared below)

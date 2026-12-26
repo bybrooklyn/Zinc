@@ -1,0 +1,44 @@
+//! Where a prompt is cut into chunks. The GDN state moves on in blocks of 64 tokens counted from a
+//! chunk's start, and token by token in a chunk of up to 16: the same tokens cut elsewhere sum in
+//! another order, and greedy text then depended on the VRAM that was free. Cut only between
+//! blocks, and with no last chunk that short, a prompt's state is the same whatever the chunk.
+const std = @import("std");
+
+pub const block = 64;
+const short = @import("devstep.zig").gdn_seq_max;
+
+/// The next chunk's tokens with `left` to go, `per` at most.
+pub fn next(left: usize, per: usize) usize {
+    if (left <= per) return left;
+    var n = per;
+    if (per >= block) {
+        n -= per % block;
+        if (left - n <= short and n > block) n -= block; // (the last one takes a block more)
+    }
+    return n;
+}
+
+/// The chunk to try when `per` had no VRAM.
+pub fn less(per: usize) usize {
+    const h = per / 2;
+    return if (h >= block) h - h % block else h;
+}
+
+test "a prompt's cuts are whole blocks from its start, and its last chunk is no short one" {
+    const t = std.testing;
+    try t.expectEqual(@as(usize, 1088), less(2212));
+    for ([_]usize{ 128, 768, 1088, 1106, 2048, 4096 }) |per| for ([_]usize{ 65, 129, 1106, 2049, 2064, 2065, 2212, 4097, 4112, 9000 }) |all| {
+        var at: usize = 0;
+        while (at < all) {
+            const n = next(all - at, per);
+            try t.expect(n > 0 and n <= per);
+            if (at > 0) try t.expect(n > short);
+            at += n;
+            if (at < all) try t.expectEqual(@as(usize, 0), at % block);
+        }
+        try t.expectEqual(all, at);
+    };
+    // chunks a test or a hand made smaller than a block stay as they are
+    try t.expectEqual(@as(usize, 5), next(12, 5));
+    try t.expectEqual(@as(usize, 32), less(64));
+}
