@@ -134,6 +134,7 @@ pub const mix_bench = @import("cli/mix_bench.zig");
 pub const step_bench = @import("cli/step_bench.zig");
 pub const round_bench = @import("cli/round_bench.zig");
 pub const dev_round_bench = @import("cli/dev_round_bench.zig");
+pub const dev_climb_bench = @import("cli/dev_climb_bench.zig");
 pub const expert_bench = @import("cli/expert_bench.zig");
 pub const defer_bench = @import("cli/defer_bench.zig");
 pub const prefetch_bench = @import("cli/prefetch_bench.zig");

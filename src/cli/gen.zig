@@ -262,6 +262,14 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     if (prompt.len <= 400) try out.writeAll(prompt);
     try out.flush();
 
+    if (@import("builtin").os.tag.isDarwin()) if (std.c.getenv("ZINC_DEV_CLIMB")) |v| { // (only to measure)
+        @import("dev_climb_bench.zig").run(gpa, &model, &session.st, ids, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 900, out) catch |e| {
+            try out.print("zn gen: climb: {s}\n", .{@errorName(e)});
+            try out.flush();
+            return 1;
+        };
+        return 0;
+    };
     if (@import("builtin").os.tag.isDarwin()) if (std.c.getenv("ZINC_DEV_ROUND_BENCH")) |v| { // (only to measure)
         const bench = @import("dev_round_bench.zig");
         const given = try bench.load(arena, std.mem.span(v)) orelse &.{};

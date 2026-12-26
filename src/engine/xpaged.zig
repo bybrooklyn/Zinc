@@ -176,9 +176,16 @@ pub var wired: std.atomic.Value(u64) = .init(0);
 /// Of them the trunk's. (Counted or not by whether macOS happened to have it wired, the tier was 2 GB apart.)
 pub var wired_trunk: std.atomic.Value(u64) = .init(0);
 
+/// To measure (cli/dev_climb_bench.zig): this many bytes for the experts while macOS says memory is fine. 0: off.
+pub var lab_room: std.atomic.Value(u64) = .init(0);
+
 /// pm.tierNow with this Mac's numbers.
 pub fn macRoom(share: u64) u64 {
     const m = os.macMem() orelse return share;
+    if (m.pressure == 1) {
+        const v = lab_room.load(.monotonic);
+        if (v > 0) return v;
+    }
     return pm.tierNow(share, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk, m.pressure);
 }
 

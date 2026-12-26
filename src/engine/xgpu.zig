@@ -125,6 +125,9 @@ pub const XGpu = struct {
     read_ns: u64 = 0,
     wire_ns: u64 = 0,
     missed: u64 = 0,
+    /// With look_where, the missing experts: all in memory; not, and the tier did not count on them; not, though it did.
+    where: [3]u64 = @splat(0),
+    look_where: bool = false,
     gone: u64 = 0, // experts the tier counts on whose pages macOS had taken
     room: Room = .{},
     order: []u32, // the experts, the most used first, as of `sorted`
@@ -304,7 +307,7 @@ pub const XGpu = struct {
         // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
-        if (x.t.paged.?.room != null) allowed = if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
+        if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
         if (step) prof.arm();
         calm = calm_asked;
         const let_go = if (x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
@@ -633,8 +636,8 @@ pub const XGpu = struct {
                 ng += 1;
             }
         }
+        const t1 = if (prof.on or x.look_where) x.lookMissing(li, r.e[0..nr]) else 0;
         const t2 = os.monoNs();
-        const t1 = if (prof.on) x.lookMissing(li, r.e[0..nr]) else 0;
         // two tasks an expert: its large half, its small one
         if (x.pool != null and nr > 0) {
             if (calm and 2 * nr > few) {
@@ -657,10 +660,12 @@ pub const XGpu = struct {
         x.t.noteAt(li, sel[0..ns]); // (counted; what is not in memory is read ahead from now on)
     }
 
-    /// The profile's: which of them the drive has to give. When the reads begin.
+    /// To measure: which of them the drive has to give. When the reads begin.
     fn lookMissing(x: *XGpu, li: usize, es: []const u32) u64 {
         prof.x.missing += es.len;
         for (es) |e| {
+            var in: usize = 0;
+            defer x.where[in] += 1;
             var rs: [4][]const u8 = undefined;
             _ = prefetch.ranges(x.t.layers[li], &.{e}, &rs);
             for (rs) |r| {
@@ -668,6 +673,7 @@ pub const XGpu = struct {
                 const hi = std.mem.alignForward(usize, @intFromPtr(r.ptr) + r.len, std.heap.pageSize());
                 if (filemap.inMemory(x.gpa, r)) |n| if (n * std.heap.pageSize() < hi - lo) {
                     prof.x.from_drive += 1;
+                    in = if (@atomicLoad(bool, &x.t.hot[li * x.experts + e], .monotonic)) 2 else 1;
                     break;
                 };
             }
