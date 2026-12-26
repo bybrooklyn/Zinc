@@ -843,14 +843,13 @@ test "k_pf_kvprep, k_pf_idxprep, and k_pf_grp match CPU bit for bit" {
     try B.upload(d_tab, std.mem.sliceAsBytes(tab), gpu.stream);
     try B.upload(d_kn, std.mem.sliceAsBytes(knorm), gpu.stream);
 
-    // k_pf_kvprep across all (BF16, NVFP4, int8) x to_f16 combinations; int8 is Vulkan's
+    // k_pf_kvprep across all (BF16, NVFP4, int8) x to_f16 combinations
     const int8kv = @import("../kv/int8kv.zig");
     const rb_nv4: usize = hd / 2 + hd / 16 + 4;
     for ([_]u32{ 0, 1, 2, 3, 4, 5 }) |flags| {
         const to_f16 = (flags & 1) != 0;
         const nv4 = (flags & 2) != 0;
         const i8_ = (flags & 4) != 0;
-        if (i8_ and !hal.vulkan()) continue;
         var p_kk = d_kk;
         var p_vv = d_vv;
         var p_tb = d_tab;

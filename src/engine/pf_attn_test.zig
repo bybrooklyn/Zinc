@@ -298,6 +298,7 @@ fn codedPrefill(codec: @import("state.zig").KvCodec) !void {
     defer gpa.free(want);
     const before_calls = PfAttn.calls;
     const before_gather = PfAttn.gathered;
+    const before_prep = PfAttn.prepped;
     var st = try mz.State.init(gpa, &model);
     defer st.deinit();
     st.kv_codec = codec;
@@ -307,6 +308,7 @@ fn codedPrefill(codec: @import("state.zig").KvCodec) !void {
     const got = (try model.prefill(&st, toks, true, null)).?;
     try testing.expect(PfAttn.calls > before_calls);
     try testing.expectEqual(before_gather, PfAttn.gathered);
+    if (!@import("../gpu/hal.zig").metal) try testing.expect(PfAttn.prepped > before_prep); // the card made the rows, in either codec
     var d: f64 = 0;
     var m: f64 = 0;
     for (want, got) |x, y| {
