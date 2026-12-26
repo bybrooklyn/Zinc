@@ -24,7 +24,7 @@ published numbers), **guess**.
 | Metal HAL through the Objective-C runtime | `src/gpu/metal_hal.c`, `metal.zig` | runs on the M4 |
 | MSL kernels (34) | `src/gpu/metal/*.metal` | compile at run time on the M4 (no Xcode Metal toolchain needed) |
 | `zn metal-check` (every MSL kernel against a CPU reference) | `src/cli/metal_check.zig` | 36 of 36 PASS on the M4; `--bench` times the experts |
-| Unified-memory plan, used when a model starts and while it runs (§4) | `src/engine/placement_mac.zig`, `xpaged.zig`, `src/cli/mac_start.zig` | tested with made-up memory sizes and, as `ZINC_XTIER=paged`, on Linux; not yet run on a Mac |
+| Unified-memory plan, used when a model starts and while it runs (§4) | `src/engine/placement_mac.zig`, `xpaged.zig`, `src/cli/mac_start.zig` | tested with made-up memory sizes and, as `ZINC_XTIER=paged`, on Linux; run with the real model on the M4 (§5) |
 | `zn doctor` on macOS | `src/cli/doctor_mac.zig` | runs on the M4 |
 
 ## 2. CPU kernels
@@ -209,7 +209,7 @@ find it there. While it is loaded the expert tier is 0.46 GB smaller.
 seen (`docs/reports/22`). SDOT for a token, SMMLA for two rows by two tokens of a prompt; both give the bits of a
 plain loop. `ZINC_TRUNK_ACT8=0`: the float path, which is x86's; `=1` there: the plain loop, slow, to measure a KL.
 
-## 5. Expected speed (derived and guessed)
+## 5. Speed
 
 Bytes a token: the int8 trunk ~2.4 GB (all of it is read each token, lm_head included) plus
 the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 12.97.
@@ -222,8 +222,9 @@ the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 
 | trunk, writing: int8 kernels / float path | 73 / 47 GMAC/s (31.7 / 48.8 ms a token) | 103 / 64 (22.4 / 35.8 ms) |
 | hyper-connections (BF16), writing | 131 us each, 10.6 ms a token | 98 us, 7.9 ms |
 
-No reply has been timed on a Mac yet. With these figures and §7's for the experts a token written costs at least 40 ms
-where all is in memory, and 45 to 70 ms at 16 GB with the SSD's part: 14 to 22 a second at the most.
+**Replies measured** on the M4 Air with 16 GB, the real model, on the processor, two runs each: code at 22.2 tok/s with
+the small draft head (§4) and 17.7 without drafts; a 2,000-word text at 16.8 and 16.3. The GPU against the processor
+is in §8: there a whole reply ran at 21.2 to 26.7 tok/s on the GPU and 18.6 to 22.5 on the processor, five prompts.
 
 How often the SSD is read: 8 to 15 experts a token by the use counts of real chats on the PC with the best
 possible choice, 21 to 46 in a replay of two synthetic traces with this tier's policy (their tail is fatter than the
@@ -231,8 +232,6 @@ model's). A long prompt costs more than its arithmetic: each chunk of it uses ne
 are read again for every chunk. For 3,000 new tokens on 16 GB that makes about half a minute (derived: experts 7 s, trunk 9 s, SSD
 10 s). It is paid once for an agent's instructions: serve keeps the state after them on the disk (`28`), on a Mac's
 processor as soon as they are read. In the run on Linux above, 4 threads and an SSD of 0.75 GB/s, 2,966 tokens took 101 to 140 s.
-
-For scale: 46-49 tok/s measured on the Linux box (8 GB 3070 Ti + DDR5) with the default file.
 
 ## 6. Building and testing on the Mac
 
