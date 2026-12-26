@@ -1119,43 +1119,66 @@ test "scheduler: drafts kept and cut per request in the batch, two branches alon
 }
 
 test "scheduler: adaptive rounds alone pick drafts by expert cost (spec_sel), as plain greedy" {
+    var rig: Rig = undefined;
+    try rig.init(testing.allocator, false);
+    defer rig.deinit();
+    try adaptiveAlone(&rig);
+}
+
+test "scheduler: adaptive rounds on the GPU price drafts with the shared expert cache" {
     const gpa = testing.allocator;
-    for ([_]bool{ false, true }) |on_gpu| {
-        var rig: Rig = undefined;
-        rig.init(gpa, on_gpu) catch |e| {
-            if (e == error.SkipZigTest) continue;
-            return e;
-        };
-        defer rig.deinit();
-        defer devstep.gpu_attn = false;
-        devstep.gpu_attn = on_gpu;
-        var c: Client = .{ .prompt = long[0..14], .max = 40 };
-        defer c.got.deinit(gpa);
-        const want = try alone(gpa, &rig, &c);
-        defer gpa.free(want);
-        var ps = [_][]const u32{c.prompt};
-        var rs = [_][]u32{want};
-        var first: Oracle = .{ .prompts = &ps, .replies = &rs, .wrong = 1 };
-        var second: Oracle = .{ .prompts = &ps, .replies = &rs, .wrong = 0 };
-        var set = rig.settings();
-        set.speculative = .{ .drafter = first.drafter(), .max_draft = 3, .alt = second.drafter(), .adapt = true };
-        var slots = try Slots.init(gpa, &rig.model, set, 2, std.math.maxInt(usize));
-        defer slots.deinit();
-        const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 5 });
-        defer s.destroy();
-        if (s.bd) |*b| b.margin = 0;
-        try s.start();
-        var one = [_]Client{c};
-        one[0].got = .empty;
-        defer one[0].got.deinit(gpa);
-        try runAll(s, &rig.model, &one);
-        try testing.expectEqualSlices(u32, want, one[0].got.items);
-        var logged: u64 = 0; // solo rounds logged their rows' routing
-        for (slots.sessions) |*o| if (o.*) |*ss| if (ss.spec_sel) |sl| {
-            logged += sl.recall.rows;
-        };
-        try testing.expect(logged > 0);
-    }
+    var w: @import("../engine/determinism_test.zig").Wide = undefined; // (packed experts)
+    try w.init();
+    defer w.deinit();
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    _ = try offload.upload(gpu, &w.model, .{ .reserve = 0 });
+    var rig: Rig = .{ .ckpt = undefined, .model = w.model, .gpu = gpu }; // w's and gpu's: not freed here
+    const d = try devstep.Dev.init(gpa, gpu, &rig.model);
+    defer d.deinit();
+    rig.dev = d;
+    const XCache = @import("../engine/xcache.zig").XCache;
+    const k = &w.model.cfg;
+    const L = w.model.layers.len;
+    if (d.xc) |x| x.deinit();
+    d.xc = null;
+    d.xc = (try XCache.init(gpa, gpu, L, k.num_experts, k.hidden_size, k.moe_inter, 2 * L * XCache.slotBytes(k.hidden_size, k.moe_inter), k.top_k, .{})).?;
+    try adaptiveAlone(&rig);
+}
+
+fn adaptiveAlone(rig: *Rig) !void {
+    const gpa = testing.allocator;
+    const on_gpu = rig.dev != null;
+    defer devstep.gpu_attn = false;
+    devstep.gpu_attn = on_gpu;
+    var c: Client = .{ .prompt = long[0..14], .max = 40 };
+    defer c.got.deinit(gpa);
+    const want = try alone(gpa, rig, &c);
+    defer gpa.free(want);
+    var ps = [_][]const u32{c.prompt};
+    var rs = [_][]u32{want};
+    var first: Oracle = .{ .prompts = &ps, .replies = &rs, .wrong = 1 };
+    var second: Oracle = .{ .prompts = &ps, .replies = &rs, .wrong = 0 };
+    var set = rig.settings();
+    set.speculative = .{ .drafter = first.drafter(), .max_draft = 3, .alt = second.drafter(), .adapt = true };
+    var slots = try Slots.init(gpa, &rig.model, set, 2, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 5 });
+    defer s.destroy();
+    if (s.bd) |*b| b.margin = 0;
+    try s.start();
+    var one = [_]Client{c};
+    one[0].got = .empty;
+    defer one[0].got.deinit(gpa);
+    try runAll(s, &rig.model, &one);
+    try testing.expectEqualSlices(u32, want, one[0].got.items);
+    var logged: u64 = 0; // solo rounds logged their rows' routing
+    for (slots.sessions) |*o| if (o.*) |*ss| if (ss.spec_sel) |sl| {
+        logged += sl.recall.rows;
+        // the drafts were priced with the cache the rounds run with: the stream's state names no device
+        if (on_gpu) if (s.bd) |*b| try testing.expect(b.d.xc != null and sl.xc == b.d.xc and sl.log.xc == b.d.xc);
+    };
+    try testing.expect(logged > 0);
 }
 
 test "scheduler: tokens a second for 1, 2, 4 streams (ZINC_BENCH_BATCH=1)" {

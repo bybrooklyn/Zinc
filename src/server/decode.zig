@@ -380,6 +380,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     // alone and adapting: drafts priced by the experts they add (spec_pick)
     if (r.adapted and t.constraint == null) if (ss.specSel()) |sl| {
         r.sel = sl;
+        sl.xc = if (s.bd) |*b| b.d.xc else null;
         const h = ss.history.items;
         r.prev = if (h.len >= 2) h[h.len - 2] else t.next;
         const own = r.own[0..@min(r.proposed, k)];

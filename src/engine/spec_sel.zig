@@ -32,6 +32,9 @@ pub const Sel = struct {
     la: usize = 0,
     n: usize = 0,
     guess: f64 = -1, // spec_pick's, for the rows laid out (-1: none)
+    /// The expert cache the rows run with, where the state has no device of its own (the server's
+    /// streams share one): without it every expert is priced as read by the CPU.
+    xc: ?*const @import("xcache.zig").XCache = null,
 
     /// The switch for rounds Depth.pick does not govern (fixed-depth and mix rounds):
     /// on by default, ZINC_SPEC_EVICT=0 turns expert pricing off there too.
@@ -59,6 +62,10 @@ pub const Sel = struct {
         return s;
     }
 
+    fn cacheOf(s: *const Sel, st: *const State) ?*const @import("xcache.zig").XCache {
+        return if (st.dev) |dv| dv.xc else s.xc;
+    }
+
     fn fail(s: *Sel) ?*Sel {
         s.gpa.destroy(s);
         return null;
@@ -74,7 +81,7 @@ pub const Sel = struct {
     /// The best prefixes of a and b (root after prev) by d's model; ka >= min_a.
     pub fn choose(s: *Sel, d: *const Depth, st: *const State, prev: u32, root: u32, a: []const u32, b: []const u32, min_a: usize, min_b: usize, pa: ?[]const f64) pick.Pick {
         if (pick.rows(a.len, b.len) >= Depth.sizes) return .{ .ka = a.len, .kb = b.len, .guess = -1 };
-        s.log.xc = if (st.dev) |dv| dv.xc else null;
+        s.log.xc = s.cacheOf(st);
         var base: [Depth.sizes]f64 = undefined;
         for (&base, 0..) |*x, n| x.* = if (n == 0) 0 else d.baseMs(n) + if (d.fixed_draft) d.draft_ms else 0; // (a block is already paid for)
         const m: pick.Model = .{ .L = s.log.L, .k = s.log.k, .log = &s.log, .table = &s.table, .pair = s.pair, .pa = pa orelse &d.p, .pb = &d.pb, .base = &base, .expert_ms = d.expertMs(), .ratio = d.ratio(), .miss = s.miss(), .recall = s.recall.estimate() };
@@ -135,7 +142,7 @@ pub const Sel = struct {
         }
         s.n = n;
         s.guess = guess;
-        s.log.begin(if (st.dev) |dv| dv.xc else null);
+        s.log.begin(s.cacheOf(st));
         st.routes = &s.log;
     }
 
@@ -193,4 +200,19 @@ fn uncut() bool {
 fn env(name: [*:0]const u8, want: []const u8) bool {
     const v = std.c.getenv(name) orelse return false;
     return std.mem.eql(u8, std.mem.span(v), want);
+}
+
+test "drafts are priced with the cache handed in when the state names none" {
+    const gpa = std.testing.allocator;
+    var log = try sr.Log.init(gpa, 1, 8, 2, 4);
+    defer log.deinit(gpa);
+    var table = try sr.Table.init(gpa, 1, 2, 4);
+    defer table.deinit(gpa);
+    var s: Sel = .{ .gpa = gpa, .log = log, .table = table, .pair = false, .stats = false };
+    var st: State = undefined;
+    st.dev = null;
+    var xc: @import("xcache.zig").XCache = undefined;
+    s.xc = &xc;
+    s.begin(&st, 1, 2, &.{3}, &.{}, 0);
+    try std.testing.expect(s.log.xc == &xc and st.routes == &s.log);
 }

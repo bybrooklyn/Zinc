@@ -44,6 +44,7 @@ server.scheduler_test.test.grow park: device kept sel long state is dropped on p
 server.scheduler_test.test.scheduler: 4/8/16 concurrent streams under VRAM pressure all complete (greedy)
 server.scheduler_test.test.scheduler: VRAM pressure at admission runs 4 streams on the host path, no NotAttached
 server.scheduler_test.test.scheduler: ZINC_KV_VRAM_ONLY refuses a mirror VRAM cannot hold, never the CPU core
+server.scheduler_test.test.scheduler: adaptive rounds on the GPU price drafts with the shared expert cache
 server.scheduler_test.test.scheduler: an injected GPU fault mid-decode recovers on the host, later requests still work
 server.scheduler_test.test.scheduler: drafts inside the batch on the GPU trunk keep greedy replies
 server.scheduler_test.test.scheduler: drafts kept and cut per request in the batch, two branches alone, as plain greedy
