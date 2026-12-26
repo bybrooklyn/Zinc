@@ -19,7 +19,7 @@ pub fn start(m: *const Model) void {
 }
 
 pub fn count(hot: bool, first: bool) void {
-    if (prof.on) _ = uses[if (first) 2 else if (hot) 0 else 1].fetchAdd(1, .monotonic);
+    if (prof.on or @import("round_log.zig").wanted()) _ = uses[if (first) 2 else if (hot) 0 else 1].fetchAdd(1, .monotonic);
 }
 
 var faults_before: u64 = 0;
