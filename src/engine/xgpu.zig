@@ -207,6 +207,7 @@ pub const XGpu = struct {
         @memset(x.table(), nowhere);
         B.wireCommit();
         if (os.macMem()) |m| x.books.others = m.wired;
+        if (round_log.wanted()) round_log.ask_facts = prof.facts;
         x.last = os.monoNs();
         lock(&live_mu);
         defer live_mu.unlock();
@@ -416,6 +417,7 @@ pub const XGpu = struct {
             };
             if (x.t.ahead) |a| a.mapped[i].store(0, .monotonic);
             if (!x.inMemory(rs)) { // (macOS has taken it since)
+                if (x.gone == 0) round_log.event(.gone, round_log.clock()); // (the first)
                 x.gone += 1;
                 if (x.t.ahead) |a| if (!p.unread[i].load(.monotonic)) a.ask(i, true); // (those are on their way)
                 if (Gpu.now() < until) continue;

@@ -127,5 +127,5 @@ static _Atomic bool fill_on;
 /* a step or a prompt begins, or ends: between the two everything that is sent is a beat */
 void zinc_mtl_fill(bool on) {
     fill_on = on, fill_most = FILL_TWO;
-    if (on) fill_beat();
+    if (on) fill_beat(), sets_ask();
 }
