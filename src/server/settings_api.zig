@@ -676,12 +676,14 @@ test "a settings file that cannot be read is not written over" {
     defer arena.deinit();
     const a = arena.allocator();
     const home = try tmp.dir.realPathFileAlloc(io, ".", a);
-    try tmp.dir.createDirPath(io, ".zinc");
+    const dir = config.dataDirName(io, home);
+    try tmp.dir.createDirPath(io, dir);
+    const file = try std.fmt.allocPrint(a, "{s}/settings.json", .{dir});
     try std.testing.expect(!damaged(a, io, home)); // none yet
     for ([_][]const u8{ "{\"tools\":{\"mode\":\"manual\"},}", "{\"tools\":{\"mode\":\"Manual\"}}" }) |s| {
-        try tmp.dir.writeFile(io, .{ .sub_path = ".zinc/settings.json", .data = s });
+        try tmp.dir.writeFile(io, .{ .sub_path = file, .data = s });
         const r = (try handle(a, io, home, "PUT", "/zinc/settings", "{\"theme\":\"dark\"}", null, .{ .peer = .loopback, .keyed = true })).?;
         try std.testing.expect(std.mem.startsWith(u8, r.status, "409") and std.mem.indexOf(u8, r.body, "cannot be read as settings") != null);
-        try std.testing.expectEqualStrings(s, try tmp.dir.readFileAlloc(io, ".zinc/settings.json", a, .limited(1 << 10)));
+        try std.testing.expectEqualStrings(s, try tmp.dir.readFileAlloc(io, file, a, .limited(1 << 10)));
     }
 }
