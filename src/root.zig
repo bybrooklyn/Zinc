@@ -177,8 +177,8 @@ test {
     _ = @import("engine/likely.zig");
     _ = @import("engine/gpu.zig");
     _ = @import("engine/xwrap.zig");
-    _ = @import("engine/xown_gpu.zig");
-    _ = @import("engine/xown_gpu_test.zig");
+    _ = @import("engine/xgpu.zig");
+    _ = @import("engine/xgpu_test.zig");
     _ = @import("engine/xown.zig");
     _ = @import("engine/trunk_wrap.zig");
     _ = @import("gpu/metal_tape.zig");

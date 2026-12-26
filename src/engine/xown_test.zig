@@ -10,7 +10,7 @@ const prefetch = @import("prefetch.zig");
 const Fix = @import("xtier_round_test.zig").Fix;
 const windows = @import("builtin").os.tag == .windows;
 
-pub const Slotted = struct { // (xown_gpu_test.zig too)
+pub const Slotted = struct { // (xgpu_test.zig too)
     f: Fix,
     o: *xown.Own,
 

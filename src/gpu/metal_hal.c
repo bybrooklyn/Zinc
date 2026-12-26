@@ -346,13 +346,12 @@ void zinc_mtl_host_unregister(void *ptr) {
     pthread_mutex_unlock(&mu);
 }
 
-/* Host memory whose GPU address a table holds (xown_gpu.zig): no launch names it, so a residency set of the
- * stream's queue keeps it mapped (macOS 15). Sets are not thread-safe: mu. Returns the address, 0: refused. */
+/* Host memory that kernels reach by address (xgpu.zig): no launch names it, so a residency set of the stream's
+ * queue keeps it mapped (macOS 15). Changes hold from the next wire_commit on. Returns what unwire takes. */
 static id rset;
-uint64_t zinc_mtl_wire(void *ptr, size_t bytes, void *sp) {
+void *zinc_mtl_wire(void *ptr, size_t bytes, void *sp, uint64_t *at) {
     if (!dev || !bytes) return 0;
     void *p = pool_push();
-    uint64_t at = 0;
     pthread_mutex_lock(&mu);
     if (!rset) {
         id c = cls_("MTLResidencySetDescriptor"), desc = c ? M0(id, M0(id, c, "alloc"), "init") : 0, err = 0;
@@ -363,26 +362,28 @@ uint64_t zinc_mtl_wire(void *ptr, size_t bytes, void *sp) {
             else say_err("residency set", err);
         }
     }
-    id b = rset ? M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, ptr, NSUInteger, bytes, NSUInteger, 0, void *, 0) : 0;
-    if (b && !add_buf((uintptr_t)ptr, bytes, b, (uintptr_t)ptr, false)) M0(void, b, "release"), b = 0;
+    size_t pg = (size_t)getpagesize();
+    uintptr_t lo = (uintptr_t)ptr & ~(pg - 1), hi = ((uintptr_t)ptr + bytes + pg - 1) & ~(pg - 1);
+    id b = rset ? M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, (void *)lo, NSUInteger, hi - lo, NSUInteger, 0, void *, 0) : 0;
     if (b) {
         M1(void, rset, "addAllocation:", id, b);
-        M0(void, rset, "commit");
-        M0(void, rset, "requestResidency");
-        at = M0(uint64_t, b, "gpuAddress");
+        *at = M0(uint64_t, b, "gpuAddress") + ((uintptr_t)ptr - lo);
     }
     pthread_mutex_unlock(&mu);
     pool_pop(p);
-    return at;
+    return b;
 }
 /* no launch that reads it may run */
-void zinc_mtl_unwire(void *ptr) {
+void zinc_mtl_unwire(void *b) {
     pthread_mutex_lock(&mu);
-    for (size_t i = 0; i < nbufs; i++)
-        if (bufs[i].tag == (uintptr_t)ptr && !bufs[i].owned) M1(void, rset, "removeAllocation:", id, bufs[i].buf);
-    if (rset) M0(void, rset, "commit");
+    M1(void, rset, "removeAllocation:", id, b);
+    M0(void, b, "release");
     pthread_mutex_unlock(&mu);
-    zinc_mtl_host_unregister(ptr);
+}
+void zinc_mtl_wire_commit(void) {
+    pthread_mutex_lock(&mu);
+    if (rset) M0(void, rset, "commit"), M0(void, rset, "requestResidency");
+    pthread_mutex_unlock(&mu);
 }
 
 typedef struct { void *host_ptr; DevPtr dev_ptr; size_t bytes; } Ring;
