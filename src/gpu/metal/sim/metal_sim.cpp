@@ -356,6 +356,13 @@ void zinc_mtl_gate_wait(void *g, uint64_t v, void *s) {
     Op *o = op(Op::WAIT);
     o->gate = (Gate *)g, o->v = v, put(st(s), o);
 }
+bool zinc_mtl_gate_sleep(void *g, uint64_t v, uint64_t ms) {
+    for (uint64_t t = 0; __atomic_load_n(&((Gate *)g)->v, __ATOMIC_ACQUIRE) < v; t++) {
+        if (t >= ms * 50) return false;
+        usleep(20);
+    }
+    return true;
+}
 uint64_t zinc_mtl_gate_value(void *g) { return __atomic_load_n(&((Gate *)g)->v, __ATOMIC_ACQUIRE); }
 void zinc_mtl_gate_set(void *g, uint64_t v) { __atomic_store_n(&((Gate *)g)->v, v, __ATOMIC_RELEASE); }
 void zinc_mtl_stream_flush(void *s) { send(st(s)); }
