@@ -494,19 +494,29 @@ pub const Mtp = struct {
     /// feed for n entries at once, from the current position: `hiddens` holds the main
     /// model's streams for each ([n][width]). One batched pass, as a prefill chunk.
     pub fn feedBatch(self: *Mtp, hiddens: []const f32, tokens: []const u32) !void {
+        _ = try self.entries(hiddens, tokens, false);
+    }
+
+    /// feedBatch on the processor whose last entry drafts: its logits, as draftLogits gives them.
+    pub fn draftBatch(self: *Mtp, hiddens: []const f32, tokens: []const u32) ![]const f32 {
+        if (tokens.len == 1) return self.draftLogits(hiddens, tokens[0], self.state.pos);
+        return (try self.entries(hiddens, tokens, true)).?;
+    }
+
+    fn entries(self: *Mtp, hiddens: []const f32, tokens: []const u32, draft: bool) !?[]const f32 {
         const st = &self.state;
         const c = &self.decoder.cfg;
         const n = tokens.len;
         const w = st.streams.len;
         if (n <= 1) {
             if (n == 1) try self.feed(hiddens, tokens[0], st.pos);
-            return;
+            return null;
         }
         if (hiddens.len != n * w) return error.InvalidHiddenSize;
         for (tokens) |t| if (t >= c.vocab_size) return error.TokenOutOfRange;
         if (self.dev != null and n <= 8) { // a round's few: device steps
             for (tokens, 0..) |t, i| try self.feed(hiddens[i * w ..][0..w], t, st.pos);
-            return;
+            return null;
         }
         const d = c.idx_head_dim;
         try self.tails.ensureUnusedCapacity(st.allocator, n * d);
@@ -532,6 +542,10 @@ pub const Mtp = struct {
             self.tails.appendSliceAssumeCapacity(tail0);
         }
         st.pos = p0 + n;
+        if (!draft) return null;
+        @memcpy(st.streams, ch.streams[(n - 1) * w ..][0..w]); // (hidden() for the draft after it)
+        @import("hyper.zig").pre(c, st, &self.decoder.mixer, st.x[0..c.hidden_size], null);
+        return try self.hostHead();
     }
 
     fn append(self: *Mtp, state_hidden: []const f32, token: u32, pos: usize, want_logits: bool) !?[]const f32 {

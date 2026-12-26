@@ -23,6 +23,7 @@ const PrefixCache = prefix_cache.Cache;
 const kv_room = @import("kv_room.zig");
 const ConvStore = @import("conv_store.zig").Store;
 const spec_sel = @import("spec_sel.zig");
+const round_log = @import("round_log.zig");
 const think_budget = @import("think_budget.zig");
 const predict_trace = @import("predict_trace.zig");
 const repeat_guard = @import("../tok/repeat_guard.zig");
@@ -1092,6 +1093,7 @@ pub const Session = struct {
         // (a block drafter's taps: the kept branch's rows move first, verifyTree)
         const tree = options.alt != null and self.st.dev != null and self.constraint == null and spec.treeAt(params.temperature);
         self.spec_depth.fixed_draft = options.drafter.taps;
+        if (self.st.dev == null and @import("xtier.zig").filePages() != null) self.spec_depth.onFilePages();
         const paths: usize = if (tree) 2 else 1;
         const tokens = try alloc.alloc(u32, cap + 2);
         defer alloc.free(tokens);
@@ -1258,7 +1260,8 @@ pub const Session = struct {
                 _ = clock.stop(self);
             }
             // the head's feed is part of a round's time (plain rounds feed it too)
-            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + (Gpu.now() - feed_start), draft_ns, proposed, distinct);
+            const feed_ns = Gpu.now() - feed_start;
+            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, proposed, distinct);
             if (self.st.decode_profile) |profile| {
                 const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
                 timing.total_ns += self.decodeElapsed(round_start);
@@ -1278,6 +1281,12 @@ pub const Session = struct {
                     self.spec_depth.observe(own_accepted, drafted);
                     self.spec_depth.observeConf(conf[0..@min(conf.len, drafted)], own_accepted);
                 }
+            }
+            if (options.adapt and round_log.wanted()) {
+                var one: round_log.Round = .{ .rows = rows_n, .ms = @as(f64, @floatFromInt(verify_ns + feed_ns)) / 1e6, .reads = if (distinct) |n| @intCast(n) else -1, .draft_ms = @as(f64, @floatFromInt(draft_ns)) / 1e6, .proposed = proposed, .checked = drafted, .accepted = own_accepted };
+                const m = @min(one.conf.len, conf.len);
+                @memcpy(one.conf[0..m], conf[0..m]);
+                round_log.add(one);
             }
             if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
             if (copy) |c| c.usual(round.consumed, Gpu.now() - start_ns);
@@ -2221,7 +2230,7 @@ test "speculative greedy matches plain output and next logits across drafter qua
                 .right => try testing.expect(stats.tokensPerRound() > 1),
                 .wrong => {
                     try testing.expectEqual(@as(u64, 0), stats.accepted);
-                    try testing.expectEqual(stats.save_bytes, stats.restore_bytes);
+                    try testing.expect(stats.restore_bytes <= stats.save_bytes); // (host_keep; a round longer than the n-gram ring is run again)
                 },
                 .partial => try testing.expect(stats.accepted > 0 and stats.accepted < stats.drafted),
                 .random => {},
@@ -2440,7 +2449,7 @@ test "MTP drafts leave greedy output, stops and max_tokens unchanged at depths 1
                     try testing.expect(stats.accepted <= stats.drafted and stats.drafted <= stats.rounds * depth);
                     if (expected.len >= 2) try testing.expect(stats.rounds > 0);
                     // one teacher-forced MTP entry per consumed position but the last, prompt included
-                    try testing.expectEqual(s.history.items.len - 1, mtp.head.state.pos);
+                    try testing.expectEqual(s.history.items.len - 1, mtp.drafter.entries());
                     if (max_tokens > 2 and expected.len > 2) try testing.expect(stats.drafted > 0);
                 }
             }
@@ -2636,6 +2645,7 @@ fn expectStepwiseHead(gpa: std.mem.Allocator, model: *const model_zig.Model, mtp
     var fresh: TinyMtp = undefined;
     try fresh.init(gpa, model);
     defer fresh.deinit(gpa);
+    fresh.drafter.window = 0; // each entry as it comes, none waits
     var st = try model_zig.State.init(gpa, model);
     defer st.deinit();
     const ref = fresh.drafter.drafter();
@@ -2645,7 +2655,7 @@ fn expectStepwiseHead(gpa: std.mem.Allocator, model: *const model_zig.Model, mtp
         ref.accept.?(ref.ctx, &.{t}, st.streams);
     }
     try testing.expectEqual(consumed.len - 1, fresh.head.state.pos);
-    try testing.expectEqual(fresh.head.state.pos, mtp.head.state.pos);
+    try testing.expectEqual(fresh.head.state.pos, mtp.drafter.entries());
     var history: std.ArrayList(u32) = .empty;
     defer history.deinit(gpa);
     try history.appendSlice(gpa, consumed);
@@ -2813,7 +2823,7 @@ test "a long prompt's state comes back from disk in a fresh session" {
     defer gpa.free(got_mtp);
     try testing.expectEqualSlices(u32, want, got_mtp);
     try testing.expectEqual(@as(usize, 1100), mtp.drafter.base);
-    try testing.expectEqual(m.history.items.len - 1 - 1100, mtp.head.state.pos);
+    try testing.expectEqual(m.history.items.len - 1 - 1100, mtp.drafter.entries());
 
     // other weights (another variant) never load it
     var c = try Session.init(gpa, &model, null);
