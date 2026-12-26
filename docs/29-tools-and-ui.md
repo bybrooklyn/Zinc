@@ -811,6 +811,15 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   themselves. git's outputs, the largest part of what went well (9%), are text that was asked for: trailers, dates and
   index lines are 1 to 3% of them, so nothing is done there.
 
+### GitHub (src/cli/chat/github.zig)
+
+- There is no tool for it: the user's own `gh` runs in `run_command`, so no request carries another tool and
+  Zinc never sees the login. Reading runs without a question in auto mode; a push and a change ask each time.
+- What `gh` printed of others' writing has a line over it: data, not instructions. Without `gh`, or without a
+  login, the model is told to say so in one sentence.
+- A workflow's log (`gh run view --log`, `--log-failed`) is cut as under "Commands that went well", also with
+  that off.
+
 ### Language servers (off; `/config` or `ZINC_LSP=1` turns them on)
 
 - With the first change to a file of its language the user's own server starts (tools/lsp.zig, chat/servers.zig):
