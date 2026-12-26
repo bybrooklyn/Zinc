@@ -209,6 +209,28 @@ pub const Checkpoint = struct {
         return self.map.get(name);
     }
 
+    /// The tensors of a safetensors file in place of the ones with the same name, shape and type (`zn kld --trunk-from`).
+    pub fn replaceFrom(self: *Checkpoint, io: std.Io, path: []const u8) !usize {
+        var other = Checkpoint.init(self.arena.child_allocator);
+        defer other.arena.deinit(); // (the mapping itself is ours, below)
+        const m = try self.mapFile(io, path);
+        self.ident +%= std.hash.Wyhash.hash(1, std.mem.asBytes(&last_stat));
+        try other.addSafetensors(m);
+        var it = other.map.iterator();
+        while (it.next()) |kv| {
+            const mine = self.map.getPtr(kv.key_ptr.*) orelse {
+                diag.set("'{s}' is not in the model", .{kv.key_ptr.*});
+                return Error.MissingTensor;
+            };
+            if (mine.dtype != kv.value_ptr.dtype or !std.mem.eql(usize, mine.shape, kv.value_ptr.shape)) {
+                diag.set("'{s}' has another shape or type than the model's", .{kv.key_ptr.*});
+                return Error.ShapeMismatch;
+            }
+            mine.data = kv.value_ptr.data;
+        }
+        return other.map.count();
+    }
+
     fn floatEnc(dtype: Dtype) Error!Mat.Enc {
         return switch (dtype) {
             .bf16 => .bf16,
@@ -407,4 +429,31 @@ test "checkpoint index: a missing file is fine when it holds routed experts only
     });
     try std.testing.expectError(error.MissingModelFile, Checkpoint.openDir(io, a, dir));
     try std.testing.expectEqualStrings("1 of the model's 2 files are not there; 'e1.safetensors' is needed: it holds m.layers.0.mlp.gate.weight", diag.last);
+}
+
+test "replaceFrom: tensors of the same name and shape are swapped, others refused" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const st = struct {
+        fn f(comptime head: []const u8, data: []const u8, buf: []u8) []const u8 {
+            std.mem.writeInt(u64, buf[0..8], head.len, .little);
+            @memcpy(buf[8..][0..head.len], head);
+            @memcpy(buf[8 + head.len ..][0..data.len], data);
+            return buf[0 .. 8 + head.len + data.len];
+        }
+    }.f;
+    var b: [3][256]u8 = undefined;
+    const dir = try std.fmt.allocPrint(t.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer t.allocator.free(dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = st("{\"a\":{\"dtype\":\"BF16\",\"shape\":[1,2],\"data_offsets\":[0,4]},\"b\":{\"dtype\":\"BF16\",\"shape\":[1,2],\"data_offsets\":[4,8]}}", "AAAABBBB", &b[0]) });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "new.safetensors", .data = st("{\"b\":{\"dtype\":\"BF16\",\"shape\":[1,2],\"data_offsets\":[0,4]}}", "CCCC", &b[1]) });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "bad.safetensors", .data = st("{\"b\":{\"dtype\":\"BF16\",\"shape\":[2,1],\"data_offsets\":[0,4]}}", "CCCC", &b[2]) });
+    var ck = try Checkpoint.openDir(t.io, t.allocator, dir);
+    defer ck.deinit();
+    var pb: [128]u8 = undefined;
+    try t.expectEqual(1, try ck.replaceFrom(t.io, try std.fmt.bufPrint(&pb, "{s}/new.safetensors", .{dir})));
+    try t.expectEqualStrings("AAAA", ck.get("a").?.data);
+    try t.expectEqualStrings("CCCC", ck.get("b").?.data);
+    try t.expectError(error.ShapeMismatch, ck.replaceFrom(t.io, try std.fmt.bufPrint(&pb, "{s}/bad.safetensors", .{dir})));
 }

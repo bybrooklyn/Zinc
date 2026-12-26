@@ -109,6 +109,9 @@ pub fn needRaw(ckpt: *const engine.Checkpoint, what: []const u8, out: *std.Io.Wr
     return error.NeedsRawCheckpoint;
 }
 
+/// `zn kld --trunk-from`: a safetensors file whose tensors replace the model's.
+pub var trunk_from: ?[]const u8 = null;
+
 /// Open the checkpoint in `dir` and build the model; on failure says why on `out`.
 /// A missing model points at `zn pull` (the ready-made package), not only at `zn setup`.
 pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: []const u8, ckpt: *engine.Checkpoint, out: *std.Io.Writer) !engine.Model {
@@ -118,6 +121,13 @@ pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: 
         return e;
     };
     errdefer ckpt.deinit();
+    if (trunk_from) |f| {
+        const n = ckpt.replaceFrom(io, f) catch |e| {
+            try out.print("zn: cannot take tensors from '{s}' ({s}) {s}\n", .{ f, @errorName(e), engine.diag.last });
+            return e;
+        };
+        try out.print("zn: {d} tensors from {s}\n", .{ n, f });
+    }
     const cfg = modelFile(io, arena, dir, ckpt, &.{"config.json"}) orelse {
         try out.print("zn: no config.json in '{s}'\n", .{dir});
         return error.FileNotFound;
