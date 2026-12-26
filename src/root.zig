@@ -179,6 +179,8 @@ test {
     _ = @import("engine/likely.zig");
     _ = @import("engine/gpu.zig");
     _ = @import("engine/xwrap.zig");
+    _ = @import("engine/metal_prof.zig");
+    _ = @import("engine/xgpu_check.zig");
     _ = @import("engine/row_bits_gpu_test.zig");
     _ = @import("engine/trunk_both_test.zig");
     _ = @import("engine/xgpu.zig");

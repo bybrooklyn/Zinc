@@ -11,6 +11,7 @@ const hal = @import("../gpu/hal.zig");
 const Gpu = @import("gpu.zig").Gpu;
 const Dev = @import("devstep.zig").Dev;
 const xgpu = @import("xgpu.zig");
+const check = @import("xgpu_check.zig");
 const Slotted = @import("xown_test.zig").Slotted;
 const stop = @import("xgpu_stop_test.zig");
 extern "c" fn zinc_sim_wired() i64;
@@ -135,11 +136,14 @@ test "Metal: part of the experts on the GPU, the missing ones read meanwhile: th
     for ([_]Way{ .slots, .few_slots, .comes_and_goes, .file, .rests, .few_slots, .rests }, &missed, 0..) |way, *n, i| {
         if (comptime stop.sim) stop.zinc_sim_async(i >= 5);
         xgpu.calm_ns = calm;
+        check.left = if (i == 1 or i == 3) ntok else 0; // (each layer's stages against the processor's)
         const got = try run(a, way);
         for (want.logits, got.logits) |w, g| try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(w), std.mem.sliceAsBytes(g));
         try testing.expect(got.layers > 0 and got.missed > 0);
         n.* = got.missed;
         if (way != .rests) try testing.expect(got.missed < got.layers * 3); // (some were there)
     }
+    try testing.expect(check.layers > ntok);
+    try testing.expectEqual(@as([check.stages]u64, @splat(0)), check.wrong);
     try testing.expect(missed[0] < missed[1]); // a third of the slots: more to read
 }
