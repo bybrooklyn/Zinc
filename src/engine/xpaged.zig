@@ -173,7 +173,11 @@ pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
     if (share > 0) t.budget.store(now, .release);
     // a full tier takes nobody in between periods: only the window needs its sweep
     if (period or t.resident.load(.acquire) + p.cap < now) t.rebalance(1 << 60); // (nothing is copied)
-    if (p.over()) sweep(t, p, p.cap / 4 * 3);
+    if (p.over()) {
+        const t0 = @import("round_log.zig").clock();
+        sweep(t, p, p.cap / 4 * 3);
+        @import("round_log.zig").event(.sweep, t0);
+    }
 }
 
 /// Bytes of the file that the GPU has wired (xgpu.zig): macOS counts them neither as free nor as file pages.

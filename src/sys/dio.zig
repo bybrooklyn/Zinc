@@ -174,6 +174,8 @@ pub fn probe(f: File, span: u64, n: usize, depth: usize) !Probe {
     };
 }
 
+pub var on_ping: ?*const fn (t0: u64) void = null; // told when each of these reads began (round_log.zig)
+
 /// Reads one random page every `period_ms` when nothing else was read for that long, so a
 /// drive that powers down after ~250 ms idle does not stall the next token 50-150 ms. Only
 /// while in use: `linger_ms` after the last real read it stops pinging (an idle server
@@ -189,6 +191,7 @@ pub const KeepAlive = struct {
     thread: ?std.Thread = null,
 
     pub fn start(k: *KeepAlive) void {
+        if (libc.getenv("ZINC_DEV_NO_PING") != null) return; // (to compare)
         k.thread = std.Thread.spawn(.{}, run, .{k}) catch null;
     }
 
@@ -215,7 +218,9 @@ pub const KeepAlive = struct {
             const now = os.monoNs();
             if (now -| k.last.load(.monotonic) < ns) continue;
             if (now -| k.real.load(.monotonic) > k.linger_ms * std.time.ns_per_ms) continue;
+            const t0 = if (on_ping != null) os.monoNs() else 0;
             _ = k.f.readPages(rng.random().uintLessThan(u64, np) * page, &buf) catch {};
+            if (on_ping) |f| f(t0);
             _ = k.pings.fetchAdd(1, .monotonic);
             k.last.store(os.monoNs(), .monotonic);
         }
