@@ -26,6 +26,8 @@ pub const Options = struct {
     variant: ?[]const u8 = null,
     no_vision: bool = false,
     no_mtp: bool = false,
+    /// The small head is there instead: the full one is left out, unless an earlier run began to fetch it.
+    small_mtp: bool = false,
     jobs: usize = 4,
     /// Network retries of a shard (each resumes); 0 in tests that stop mid-shard.
     retries: usize = 3,
@@ -266,6 +268,15 @@ fn get(a: std.mem.Allocator, io: std.Io, c: ?*fetch.Client, src: Source, rel: []
     };
 }
 
+/// Whether any of component `c` is at `dest`: half of it would be a damaged package, not one without it.
+fn begun(io: std.Io, a: std.mem.Allocator, dest: []const u8, m: *const mf.Manifest, c: mf.Component) bool {
+    for (c.entries) |e| for (e.parts) |p| for ([_][]const u8{ "", ".part" }) |end| {
+        const at = std.fmt.allocPrint(a, "{s}/shards/{s}{s}", .{ dest, m.shards[p.shard].sha256, end }) catch return true;
+        if (std.Io.Dir.cwd().access(io, at, .{})) return true else |_| {}
+    };
+    return false;
+}
+
 pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -319,7 +330,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
 
     var set: stamp.Set = 0;
     for (m.components, 0..) |c, ci| {
-        const off = c.optional and ((o.no_vision and std.mem.eql(u8, c.name, "vision")) or (o.no_mtp and std.mem.eql(u8, c.name, "mtp")));
+        const off = c.optional and ((o.no_vision and std.mem.eql(u8, c.name, "vision")) or ((o.no_mtp or (o.small_mtp and !begun(io, a, o.dest, m, c))) and std.mem.eql(u8, c.name, "mtp")));
         if (off) r.absent += 1 else set |= @as(stamp.Set, 1) << @intCast(ci);
     }
     const use = try stamp.used(a, m, set);

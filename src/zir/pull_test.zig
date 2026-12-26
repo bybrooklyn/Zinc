@@ -460,6 +460,31 @@ test "pull: --no-vision and --no-mtp leave their shards out; the rest verifies" 
     for (pkg.manifest().components, 0..) |c, ci| try testing.expectEqual(!c.optional, stamp.has(set, ci));
 }
 
+test "pull: with the small head the full one stays away, but one that was begun is finished" {
+    var e = try env();
+    defer e.f.deinit();
+    try setup(&e);
+    defer e.srv.stop();
+    const io = testing.io;
+    const a = e.f.arena.allocator();
+    const p = try mf.parse(testing.allocator, e.raw);
+    defer p.deinit();
+    const sha = p.value.shards[mf.component(&p.value, "mtp").?.entries[0].parts[0].shard].sha256;
+    for ([_]?[]const u8{ null, "", ".part" }, [_][]const u8{ "new", "whole", "half" }) |end, dest| {
+        var o = try e.opts(dest);
+        o.small_mtp = true;
+        const at = e.f.path(try std.fmt.allocPrint(a, "{s}/shards/{s}", .{ dest, sha }));
+        if (end) |x| {
+            const all = try std.Io.Dir.cwd().readFileAlloc(io, e.f.path(try std.fmt.allocPrint(a, "pkg/shards/{s}", .{sha})), a, .unlimited);
+            try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(at).?);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}{s}", .{ at, x }), .data = if (x.len > 0) all[0 .. all.len / 2] else all });
+        }
+        try testing.expectEqual(@as(usize, if (end == null) 1 else 0), (try pull.run(io, testing.allocator, &o)).absent);
+        try testing.expectEqual(end != null, if (std.Io.Dir.cwd().access(io, at, .{})) true else |_| false);
+        try loads(&e, dest);
+    }
+}
+
 test "pull: from a directory with variants; no room is refused before any shard" {
     var e = try env();
     defer e.f.deinit();

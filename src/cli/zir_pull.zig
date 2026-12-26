@@ -109,6 +109,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     try out.print("zn pull: {s} -> {s}\n", .{ if (from) |d| d else o.source.url, o.dest });
     try out.flush();
     @import("card_ready.zig").start(io, gpa);
+    // a Mac drafts with the small head: that alone, if it can be had (small_pull.zig)
+    if (comptime @import("../sys/os.zig").darwin) if (from == null and !o.no_mtp and o.variant == null and std.mem.eql(u8, repo, official_repo) and std.mem.eql(u8, rev, "main")) {
+        const data = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
+        o.small_mtp = try @import("small_pull.zig").instead(io, arena, .{}, home, data, o.dest, out);
+    };
     const r = zir.pull.run(io, gpa, &o) catch |e| {
         const gone = e == error.HttpStatus and (std.mem.endsWith(u8, diag.last, "HTTP 401") or std.mem.endsWith(u8, diag.last, "HTTP 404"));
         if (gone) try out.print("\nzn pull: there is no such package on Hugging Face, or it is private ({s}). `zn pull` alone takes the default one.\n", .{diag.last}) else if (e == error.BadSource) try out.print("\nzn pull: that is not a Zinc package: {s}\n", .{diag.last}) else try out.print("\nzn pull: {s}: {s}\n", .{ @errorName(e), diag.last });

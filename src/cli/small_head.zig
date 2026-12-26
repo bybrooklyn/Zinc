@@ -11,6 +11,7 @@ const metal_drafts = @import("../engine/metal_drafts.zig");
 const mount = @import("../zir/mount.zig");
 const stamp = @import("../zir/stamp.zig");
 const setup = @import("setup.zig");
+const small_pull = @import("small_pull.zig");
 
 pub const name = "mtp-small.safetensors";
 
@@ -21,7 +22,7 @@ pub fn find(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: [
     return there(io, arena, home, model_dir);
 }
 
-fn there(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []const u8) !?[]const u8 {
+pub fn there(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []const u8) !?[]const u8 {
     for ([_][]const u8{
         try std.fmt.allocPrint(arena, "{s}/" ++ name, .{model_dir}),
         try std.fmt.allocPrint(arena, "{s}/{s}/models/" ++ name, .{ home, config.dataDirName(io, home) }),
@@ -29,7 +30,7 @@ fn there(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []co
     return null;
 }
 
-pub const Where = struct { home: []const u8, data_dir: []const u8, pkg: []const u8, free_gib: f64, busy: bool, ram: u64 };
+pub const Where = struct { home: []const u8, data_dir: []const u8, pkg: []const u8, free_gib: f64, busy: bool, ram: u64, from: ?small_pull.From = null };
 /// Memory free that making it asks for: 1 GiB for the work, and 2 more (another window may have a model loaded).
 const ram_needed = 3 << 30;
 /// Makes the file `dst` from the package's full head; false: it did not work, and said so.
@@ -41,6 +42,7 @@ pub fn offer(io: std.Io, a: std.mem.Allocator, ask: setup.Ask, w: Where, make: M
     const part = try std.fmt.allocPrint(a, "{s}.tmp", .{dst});
     std.Io.Dir.cwd().deleteFile(io, part) catch {}; // (of a run that was broken off)
     if (try there(io, a, w.home, w.pkg)) |p| return out.print("  small draft head: {s}\n", .{p});
+    if (!hasHead(io, a, w.pkg)) if (w.from) |f| if (w.free_gib >= 1 and try small_pull.offer(io, a, f, ask, w.data_dir, out)) return;
     if (!hasHead(io, a, w.pkg)) return if (try headBytes(io, a, w.pkg)) |n|
         out.print("  no small draft head: this package was installed without the full one that it is made from. `zn pull` fetches that ({d:.2} GB), then `zn setup` again\n", .{@as(f64, @floatFromInt(n)) / 1e9})
     else
@@ -75,7 +77,7 @@ fn headBytes(io: std.Io, gpa: std.mem.Allocator, pkg: []const u8) !?u64 {
     return null;
 }
 
-fn hasHead(io: std.Io, gpa: std.mem.Allocator, pkg: []const u8) bool {
+pub fn hasHead(io: std.Io, gpa: std.mem.Allocator, pkg: []const u8) bool {
     var ck = mount.openOnly(io, gpa, pkg, "mtp") catch return false;
     defer ck.deinit();
     return mount.present(&ck, "mtp");

@@ -207,6 +207,7 @@ test {
     _ = @import("cli/startup_ui.zig");
     _ = @import("cli/chat/last.zig");
     _ = @import("cli/small_head.zig");
+    _ = @import("cli/small_pull.zig");
     _ = @import("cli/chat/replay.zig");
     _ = @import("cli/chat/screen.zig");
     _ = @import("cli/chat/cells.zig");

@@ -68,7 +68,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, data_dir: []const u8, out: *std.Io.
 
 /// Each file goes to NAME.part, is checked, and only then gets its name: what was cut off goes on
 /// the next time, and nothing half or changed is ever loaded.
-fn from(io: std.Io, a: std.mem.Allocator, base: []const u8, dir: []const u8, list: []const File) !void {
+pub fn from(io: std.Io, a: std.mem.Allocator, base: []const u8, dir: []const u8, list: []const File) !void {
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, dir);
     for (list) |f| {
