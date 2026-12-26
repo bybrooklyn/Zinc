@@ -647,6 +647,7 @@ pub const DSpine2 = struct {
         const pos: u32 = @intCast(in.pos);
         try gpu.put(b.at, &.{ @bitCast(pos -| max_ctx), @bitCast(pos), @bitCast(in.row orelse 0), @bitCast(@as(u32, @intFromBool(in.row != null))) });
         try gpu.put(b.out, &.{@bitCast(in.anchor)});
+        if (pos > max_ctx) @import("round_prof.zig").longDraft(in.row != null);
         try d.go(d.kn.pick, .{ layers, 1, 1 }, 512, .{ in.picks, b.at, @as(u32, max_ctx / 4), @as(u32, AttnDev.keep_rows), b.lst, b.n_lst });
         const hp = at(in.taps, 5 * H);
         try d.norm(in.taps, e.aux_norm, b.tmp, 5, H, 5);

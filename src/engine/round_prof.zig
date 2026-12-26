@@ -135,6 +135,8 @@ pub fn report() void {
     }
     sum = .{};
     seen = 0;
+    long_drafts = 0;
+    long_picks = 0;
 }
 
 fn line(s: *const Sum, w: *std.Io.Writer) !void {
@@ -153,11 +155,20 @@ fn line(s: *const Sum, w: *std.Io.Writer) !void {
         const m: f64 = @floatFromInt(b.n);
         try w.print(" {d}:{d:.2}x{d} ({d:.2} kept, {d:.0} read)", .{ i, per(b.ns, m * 1e6), b.n, per(b.kept, m), per(b.read, m) });
     };
+    if (long_drafts > 0) try w.print("; past 2048 tokens {d} of {d} drafts read the target's picks", .{ long_picks, long_drafts });
     try w.writeAll("; first 4, to 16, then:");
     for (s.age) |b| if (b.n > 0) {
         const m: f64 = @floatFromInt(b.n);
         try w.print(" {d:.2}ms x{d} {d:.2} kept {d:.1}%", .{ per(b.ns, m * 1e6), b.n, per(b.kept, m), 100 * per(b.hits, @floatFromInt(@max(b.pairs, 1))) });
     };
+}
+
+/// The reply's DSpine2 drafts past the positions it reads at most, and those that had the target's picks.
+var long_drafts: u64 = 0;
+var long_picks: u64 = 0;
+pub fn longDraft(picked: bool) void {
+    long_drafts += 1;
+    long_picks += @intFromBool(picked);
 }
 
 // The card's jobs of one round, in stream order.
@@ -241,7 +252,12 @@ test "the host's parts add up to the time between, and a reply starts from zero"
     try std.testing.expectEqual(@as(u64, 0), sum.age[1].n);
     var buf: [2048]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
+    longDraft(true);
+    longDraft(false);
+    defer long_drafts = 0;
+    defer long_picks = 0;
     try line(&sum, &w);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "; past 2048 tokens 1 of 2 drafts read the target's picks") != null);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "experts: 1920 pairs, 46.9% in VRAM, 640 read by the CPU") != null);
     try std.testing.expect(std.mem.startsWith(u8, w.buffered(), "round prof: 1 rounds of 6.00 rows, 4.00 kept, 11.00 ms each, 363.6 tok/s; host ms: draft 3.00 launch 1.50 card 6.00 "));
     _ = to(.off);
