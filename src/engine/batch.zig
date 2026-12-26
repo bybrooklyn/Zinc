@@ -199,3 +199,30 @@ test "batch round refuses more rows than the scratch was sized for" {
     try testing.expectError(error.TooManyRows, round(&model, &sc, &.{.{ .st = &st, .tokens = &.{ 1, 2 } }}, logits, null));
     try testing.expectEqual(@as(usize, 0), st.pos);
 }
+
+test "batch round refuses a token past the vocab before touching any state" {
+    const gpa = testing.allocator;
+    var ckpt = Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    const c = &model.cfg;
+    var st = try State.init(gpa, &model);
+    defer st.deinit();
+    _ = try model.prefill(&st, &.{ 11, 22 }, false, null);
+    const pos = st.pos;
+    var sc = try Scratch.init(gpa, &model, 4);
+    defer sc.deinit();
+    const logits = try gpa.alloc(f32, 4 * c.vocab_size);
+    defer gpa.free(logits);
+    @memset(logits, 7);
+    const bad: u32 = @intCast(c.vocab_size); // one past the last token
+    // in the second stream's drafts: the scan must refuse before embedding anyone
+    try testing.expectError(error.TokenOutOfRange, round(&model, &sc, &.{
+        .{ .st = &st, .tokens = &.{5} },
+        .{ .st = &st, .tokens = &.{ 6, bad } },
+    }, logits, null));
+    try testing.expectEqual(pos, st.pos);
+    for (logits) |v| try testing.expectEqual(@as(f32, 7), v);
+}
