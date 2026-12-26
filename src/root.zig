@@ -217,4 +217,9 @@ test {
     _ = @import("bench_lowram.zig");
     _ = @import("bench_xq.zig");
     _ = @import("bench_vision.zig");
+    _ = @import("cli/step_hits.zig");
+    _ = @import("cli/step_modes.zig");
+    _ = @import("cli/step_rounds.zig");
+    _ = @import("engine/ple_vram_test.zig");
+    _ = @import("sys/win_con.zig");
 }

@@ -148,49 +148,48 @@ pub inline fn addMul(comptime V: type, acc: V, a: V, b: V) V {
     return if (comptime @import("builtin").cpu.arch.isAARCH64()) @mulAdd(V, a, b, acc) else acc + a * b;
 }
 
-/// One q8r64 row dotted with x (x.len a multiple of 64).
-fn dotQ8(w: [*]const u8, x: []const f32) f32 {
-    const n = x.len;
-    var sum: f32 = 0;
-    var g: usize = 0;
-    while (g * 64 < n) : (g += 1) {
-        var acc: VF = @splat(0.0);
-        inline for (0..64 / VL) |k| {
-            const q: @Vector(VL, i8) = @bitCast(w[g * 64 + k * VL ..][0..VL].*);
-            acc = addMul(VF, acc, @floatFromInt(q), x[g * 64 + k * VL ..][0..VL].*);
-        }
-        sum += @reduce(.Add, acc) * q8Scale(w, n, g);
+/// VL weights of a row from column i on, i + VL <= cols.
+inline fn weights(comptime enc: Mat.Enc, w: [*]const u8, cols: usize, i: usize) VF {
+    if (enc != .q8r64) return loadVec(enc, w + i * @as(usize, if (enc == .f32) 4 else 2));
+    const q: @Vector(VL, i8) = @bitCast(w[i..][0..VL].*);
+    return @as(VF, @floatFromInt(q)) * @as(VF, @splat(q8Scale(w, cols, i / 64)));
+}
+
+/// k rows dotted with x, a sum of VL lanes for each: the order of matmat.range, so a token gives the
+/// same bits alone and beside others. How many go together follows from measured times (rounds of
+/// drafts), and must not show in the text. Several rows at once keep the adders busy.
+inline fn dotRows(comptime enc: Mat.Enc, comptime k: usize, w: [k][*]const u8, x: []const f32) [k]f32 {
+    var acc: [k]VF = @splat(@splat(0));
+    var i: usize = 0;
+    while (i + VL <= x.len) : (i += VL) {
+        const xv: VF = x[i..][0..VL].*;
+        inline for (0..k) |r| acc[r] = addMul(VF, acc[r], weights(enc, w[r], x.len, i), xv);
     }
-    return sum;
+    if (enc != .q8r64 and i < x.len) { // (int8 rows are whole groups of 64)
+        const es = @as(usize, if (enc == .f32) 4 else 2);
+        var xs: [VL]f32 = @splat(0);
+        @memcpy(xs[0 .. x.len - i], x[i..]);
+        inline for (0..k) |r| {
+            var ws: [VL]f32 = @splat(0);
+            for (ws[0 .. x.len - i], i..) |*o, c| o.* = loadScalar(enc, w[r] + c * es);
+            acc[r] = addMul(VF, acc[r], ws, xs);
+        }
+    }
+    var y: [k]f32 = undefined;
+    inline for (0..k) |r| y[r] = @reduce(.Add, acc[r]);
+    return y;
 }
 
 fn dotRow(comptime enc: Mat.Enc, w: [*]const u8, x: []const f32) f32 {
-    if (enc == .q8r64) return dotQ8(w, x);
-    const es: usize = if (enc == .f32) 4 else 2;
-    const n = x.len;
-    var acc0: VF = @splat(0.0);
-    var acc1: VF = @splat(0.0);
-    var acc2: VF = @splat(0.0);
-    var acc3: VF = @splat(0.0);
-    var i: usize = 0;
-    while (i + 4 * VL <= n) : (i += 4 * VL) {
-        acc0 = addMul(VF, acc0, loadVec(enc, w + i * es), x[i..][0..VL].*);
-        acc1 = addMul(VF, acc1, loadVec(enc, w + (i + VL) * es), x[i + VL ..][0..VL].*);
-        acc2 = addMul(VF, acc2, loadVec(enc, w + (i + 2 * VL) * es), x[i + 2 * VL ..][0..VL].*);
-        acc3 = addMul(VF, acc3, loadVec(enc, w + (i + 3 * VL) * es), x[i + 3 * VL ..][0..VL].*);
-    }
-    while (i + VL <= n) : (i += VL) {
-        acc0 = addMul(VF, acc0, loadVec(enc, w + i * es), x[i..][0..VL].*);
-    }
-    var sum: f32 = @reduce(.Add, (acc0 + acc1) + (acc2 + acc3));
-    while (i < n) : (i += 1) sum += loadScalar(enc, w + i * es) * x[i];
-    return sum;
+    return dotRows(enc, 1, .{w}, x)[0];
 }
 
 fn matvecRows(comptime enc: Mat.Enc, m: Mat, x: []const f32, y: []f32, r0: usize, r1: usize) void {
-    const stride = m.rowBytes();
+    const st = m.rowBytes();
+    const d = m.data.ptr;
     var r = r0;
-    while (r < r1) : (r += 1) y[r] = dotRow(enc, m.data.ptr + r * stride, x);
+    while (r + 4 <= r1) : (r += 4) y[r..][0..4].* = dotRows(enc, 4, .{ d + r * st, d + (r + 1) * st, d + (r + 2) * st, d + (r + 3) * st }, x);
+    while (r < r1) : (r += 1) y[r] = dotRow(enc, d + r * st, x);
 }
 
 pub fn matvecRange(m: Mat, x: []const f32, y: []f32, r0: usize, r1: usize) void {
