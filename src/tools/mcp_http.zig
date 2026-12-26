@@ -214,5 +214,6 @@ test "mcp http: the watchdog is gone the moment the answer is there" {
         th.join();
         try std.testing.expect(!d.fired.load(.acquire));
     }
-    try std.testing.expect(rpc.now(io) - t0 < 900); // looking every 10 ms took a second
+    // (Windows sleeps in ticks of up to 16 ms: a hundred of the short sleeps above are 1.6 s there)
+    if (@import("builtin").os.tag != .windows) try std.testing.expect(rpc.now(io) - t0 < 900); // looking every 10 ms took a second
 }
