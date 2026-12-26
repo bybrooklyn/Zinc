@@ -209,6 +209,63 @@ test "a cut-back round, or a tree's kept branch, leaves the state of a round of 
     try testing.expect(!rig.gpu.failed);
 }
 
+test "a round's PLE step on the GPU under CUDA: the host step's bits, after a cut back too" {
+    const gpa = testing.allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa);
+    defer rig.deinit();
+    if (hal.api != .cuda or hal.hip or hal.metal) return error.SkipZigTest;
+    defer devstep.gpu_attn = false;
+    devstep.gpu_attn = true;
+    const m = &rig.model;
+    const round_dev = @import("round_dev.zig");
+    const ple_was = round_dev.ple_gpu;
+    defer round_dev.ple_gpu = ple_was;
+
+    var devs: [2]*devstep.Dev = undefined;
+    var sts: [2]model_zig.State = undefined;
+    for (&devs, &sts) |*d, *st| {
+        d.* = try devstep.Dev.init(gpa, rig.gpu, m);
+        st.* = try model_zig.State.init(gpa, m);
+        st.gpu = rig.gpu;
+        st.trunk = d.*;
+        st.prefill_chunk = 4;
+        var prompt: [12]u32 = undefined;
+        for (&prompt, 0..) |*t, i| t.* = @intCast(31 + 7 * i);
+        _ = try m.prefill(st, &prompt, false, null);
+        try d.*.push(st);
+        st.dev = d.*;
+        _ = try m.step(st, 5, false);
+    }
+    defer for (&devs, &sts) |d, *st| {
+        st.deinit();
+        d.deinit();
+    };
+    const V = m.cfg.vocab_size;
+    const W = sts[0].streams.len;
+    const toks = [_]u32{ 17, 250, 99, 4, 201, 202, 8, 61 };
+    var logits: [2][8 * 320]f32 = undefined;
+    var rows: [2][]f32 = undefined;
+    for (&rows) |*r| r.* = try gpa.alloc(f32, 8 * W);
+    defer for (rows) |r| gpa.free(r);
+    // rounds of 1, 3 and 8 rows, each cut back to `kept`, then more on what is left
+    for ([_]usize{ 1, 3, 8, 3, 8 }, [_]usize{ 1, 2, 5, 3, 8 }) |n, kept| {
+        for (0..2) |k| {
+            round_dev.ple_gpu = k == 1;
+            try verify_dev.run(m, &sts[k], devs[k], toks[0..n], &.{n}, logits[k][0 .. n * V], rows[k][0 .. n * W]);
+            try verify_dev.keep(m, &sts[k], devs[k], 0, toks[0..n], kept);
+        }
+        try testing.expectEqualSlices(u32, @ptrCast(rows[0][0 .. n * W]), @ptrCast(rows[1][0 .. n * W]));
+        try testing.expectEqualSlices(u32, @ptrCast(logits[0][0 .. n * V]), @ptrCast(logits[1][0 .. n * V]));
+        for (sts[0].layers, sts[1].layers) |*a, *b| if (a.ple) |*x| {
+            try testing.expectEqual(x.next, b.ple.?.next);
+            try testing.expectEqualSlices(u32, x.hist, b.ple.?.hist);
+            try testing.expectEqualSlices(u32, @ptrCast(x.ring), @ptrCast(b.ple.?.ring));
+        };
+    }
+    try testing.expect(!rig.gpu.failed);
+}
+
 /// Host KV, index groups, PLE and the device GDN state of a and b agree.
 fn expectSameState(a: *model_zig.State, b: *model_zig.State, devs: [2]*devstep.Dev, exact: bool) !void {
     try testing.expectEqual(a.pos, b.pos);
