@@ -250,7 +250,7 @@ test "xtier round: copies stop short of vm.max_map_count, said once" {
     for (0..8) |i| f.route(i, 1);
     t.budget.store(t.total / 2, .release);
     // a limit that leaves room for two experts' mappings over what the process maps now
-    t.map_max = xtier.mapCount().? + xtier.map_margin + 2 * xtier.maps_per_expert + 7;
+    t.map_max = xtier.mapCount().? + xtier.map_margin + 2 * xtier.maps_per_expert + 4; // middle of the step: the count moves both ways
     t.round(all);
     try testing.expectEqual(@as(usize, 2), f.nhot());
     try testing.expect(t.map_capped);
