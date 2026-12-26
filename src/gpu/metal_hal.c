@@ -135,6 +135,7 @@ static double secs(void) {
 typedef struct { id pso; int n; unsigned char size[MAXP]; bool ptr[MAXP], nulls; char name[40]; double gpu; uint64_t runs; } Func;
 static Func *funcs[256];
 static int n_funcs;
+static double most[4]; /* zinc_mtl_prof_most */
 static void prof_cb(id cb, Func *f) { /* oldest first */
     double a = M0(double, cb, "GPUStartTime"), b = M0(double, cb, "GPUEndTime");
     double gap = prof_end > 0 ? a - prof_end : 0;
@@ -146,7 +147,14 @@ static void prof_cb(id cb, Func *f) { /* oldest first */
     prof[P_DRIVER] += M0(double, cb, "kernelEndTime") - M0(double, cb, "kernelStartTime");
     if (b > prof_end) prof_end = b;
     if (f) f->gpu += b - a, f->runs++;
+    if (b - a > most[3]) {
+        double k0 = M0(double, cb, "kernelStartTime"), k1 = M0(double, cb, "kernelEndTime");
+        most[0] = prof[P_BUFFERS], most[1] = k1 - k0, most[2] = a - k1, most[3] = b - a;
+    }
 }
+/* the longest command buffer since the last call: which one (since the start), the driver's seconds, from there to
+ * its start, on the GPU */
+void zinc_mtl_prof_most(double *out) { memcpy(out, most, sizeof most), memset(most, 0, sizeof most); }
 void zinc_mtl_prof_set(int on) { prof_on = on; }
 /* macOS's word for heat: 0 fine, 1 fair, 2 serious, 3 critical (it slows the machine from 1 or 2 on) */
 int zinc_mtl_thermal(void) { return dev ? (int)M0(long, M0(id, cls_("NSProcessInfo"), "processInfo"), "thermalState") : 0; }

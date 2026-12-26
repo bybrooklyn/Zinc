@@ -47,14 +47,23 @@ const piece = 32;
 const piece_ns = 8 * std.time.ns_per_ms;
 /// Let go in a step at most: as dear as wiring.
 const most_let = 64;
-/// The same while under half of the tier is wired (a prompt was read, or a pause ended): a miss costs a
-/// fifth of a millisecond, and the next ten words would have some 200 each.
+/// The same while under half of the tier is wired (a pause ended): a miss costs a fifth of a millisecond,
+/// and the next ten words would have some 200 each.
 const wire_all_ns = 200 * std.time.ns_per_ms;
+/// The same for the driver's thread while a prompt is read, 50 times a second.
+const wire_soon_ns = 10 * std.time.ns_per_ms;
+/// So many tokens before a prompt's end the experts begin to be wired, and so long a word of it holds.
+pub const soon_tokens = 1024;
+const soon_ns = 15 * std.time.ns_per_s;
+/// Experts whose pages other threads map at a time, before they are wired. False (tests): wired at once.
+const most_mapping = 128;
+pub var map_first: bool = true;
 /// Without a step for so long, the experts are not wired any more.
 pub var idle_ns: u64 = 5 * std.time.ns_per_s;
 /// The CPU and the GPU share one power budget: what waits here sleeps, and few threads read. ZINC_XGPU_CALM=0,
 /// to measure: it spins, and all threads read.
 pub var calm: bool = true;
+pub var calm_asked: bool = true;
 const few = 4;
 /// How often memory is looked at, and how long it has to be enough before the experts are wired again.
 const look_ns = 200 * std.time.ns_per_ms;
@@ -114,6 +123,9 @@ pub const XGpu = struct {
     next: usize = 0, // where in it the search for experts to wire goes on
     faults: u64 = 0, // when the step began to compute
     waited: u32 = 0, // those of the step before
+    soon: u64 = 0, // when a prompt was near its end (0: no)
+    pressed: u64 = 0, // when macOS last said that memory is short
+    try_arm: usize = 0, // the profile's (metal_prof.zig)
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -227,12 +239,17 @@ pub const XGpu = struct {
         x.bytes -= x.t.expert_bytes[i];
     }
 
-    /// Whether other programs need the memory. Level 2 is macOS's warning, 4 its last word before it ends
-    /// programs; or by our own count nothing is left for experts.
+    /// Whether other programs need all of the memory: level 4 is macOS's last word before it ends programs, or
+    /// by our own count nothing is left for experts. At its warning (2) a part goes back at once (xroom.zig).
     fn look(x: *XGpu, now: u64) bool {
         if (x.looked == 0 or now - x.looked >= look_ns) {
             x.looked = now;
-            const tight = if (short_test) |s| s else if (os.macMem()) |m| m.pressure >= 2 or
+            const mem = os.macMem();
+            if (mem) |m| if (m.pressure >= 2 and now -| x.pressed >= std.time.ns_per_s) {
+                x.pressed = now;
+                x.room.squeeze(x.bytes);
+            };
+            const tight = if (short_test) |s| s else if (mem) |m| m.pressure >= 4 or
                 (if (x.t.paged) |p| (if (p.room) |f| f(p.share.load(.acquire)) == 0 else false) else false) else false;
             if (tight) x.short_at = now;
             x.short = tight or (x.short and now - x.short_at < calm_ns);
@@ -268,15 +285,22 @@ pub const XGpu = struct {
         return @as([*]u32, @ptrFromInt(p))[0..n];
     }
 
-    /// Where every expert lies in this step: the one place that knows what they lie in.
-    fn refresh(x: *XGpu) void {
+    /// Where every expert lies from now on: the one place that knows what they lie in. Before a step, or while
+    /// a prompt is read, with nothing sent.
+    fn refresh(x: *XGpu, step: bool) void {
         const short = x.look(x.last);
         x.setRest(short);
         if (short) return; // all of them are read, which macOS answers from the pages it still has
         const trunk, const changed = B.wireNamed(true, x.gpu.stream);
         defer count(x.bytes, trunk);
         // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
-        const allowed = if (x.t.paged.?.room != null) x.room.step(x.t.budget.load(.monotonic), trunk, x.waited) else std.math.maxInt(u64);
+        const budget = x.t.budget.load(.monotonic);
+        var allowed: u64 = std.math.maxInt(u64);
+        if (x.t.paged.?.room != null) allowed = if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
+        x.try_arm = if (step) prof.arm() else 0;
+        calm = calm_asked and x.try_arm != 1;
+        if (x.try_arm == 2) allowed -|= 1 << 30;
+        const let_go = if (x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
         if (prof.on) {
             prof.x.allowed = if (allowed == std.math.maxInt(u64)) 0 else allowed;
             prof.x.back = x.room.back;
@@ -284,12 +308,12 @@ pub const XGpu = struct {
         const t0 = Gpu.now();
         if (x.last - x.sorted > std.time.ns_per_s) x.sort();
         var gone: usize = 0;
-        for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic) and gone < most_let) {
+        for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic) and gone < let_go) {
             x.let(i);
             gone += 1;
         };
         var last = x.order.len;
-        while (x.bytes > allowed and gone < most_let and last > 0) {
+        while (x.bytes > allowed and gone < let_go and last > 0) {
             last -= 1;
             if (x.file[x.order[last]] == null) continue;
             x.let(x.order[last]);
@@ -297,7 +321,7 @@ pub const XGpu = struct {
         }
         prof.x.wired += gone;
         if (changed or gone > 0) x.commit();
-        const time: u64 = if (x.bytes < @min(allowed, x.t.resident.load(.monotonic)) / 2) wire_all_ns else wire_ns;
+        const time: u64 = if (!step) wire_soon_ns else if (x.bytes < @min(allowed, x.t.resident.load(.monotonic)) / 2) wire_all_ns else wire_ns;
         if (x.next >= x.order.len) x.next = 0;
         while (x.bytes < allowed and Gpu.now() - t0 < time) {
             const from = Gpu.now();
@@ -307,7 +331,6 @@ pub const XGpu = struct {
             if (os.macMem()) |m| if (m.pressure >= 2) break;
             if (Gpu.now() - from < piece_ns) continue;
             prof.x.slow += 1;
-            if (x.t.ahead) |a| x.readAhead(a);
             break;
         }
         if (x.t.ahead) |a| a.wake();
@@ -346,8 +369,13 @@ pub const XGpu = struct {
             }
             var rs: [4][]const u8 = undefined;
             _ = prefetch.ranges(x.t.layers[i / x.experts], &.{@intCast(i % x.experts)}, &rs);
-            // one that is not in memory (not read yet, or macOS has taken it since) would hold the step up for the drive
-            if (!x.inMemory(rs)) {
+            // one whose pages are not in memory and mapped would hold the step up, so other threads see to that first
+            if (map_first) if (x.t.ahead) |a| if (a.mapped[i].load(.acquire) != 2) {
+                if (x.try_arm != 3 and a.mapping.load(.monotonic) < most_mapping) a.map(i);
+                continue;
+            };
+            if (x.t.ahead) |a| a.mapped[i].store(0, .monotonic);
+            if (!x.inMemory(rs)) { // (macOS has taken it since)
                 x.gone += 1;
                 if (x.t.ahead) |a| if (!p.unread[i].load(.monotonic)) a.ask(i, true); // (those are on their way)
                 if (Gpu.now() < until) continue;
@@ -368,17 +396,6 @@ pub const XGpu = struct {
         return new;
     }
 
-    /// What two pages said was in memory was not: the next ones are asked for whole (nothing is read twice).
-    fn readAhead(x: *XGpu, a: *@import("xahead.zig").Ahead) void {
-        var n: usize = 0;
-        for (x.order[@min(x.next, x.order.len)..]) |i| {
-            if (n == 4 * piece) break;
-            if (x.file[i] != null or !@atomicLoad(bool, &x.t.hot[i], .monotonic)) continue;
-            a.ask(i, false);
-            n += 1;
-        }
-    }
-
     /// Whether macOS still has the expert's pages: it takes them in long runs, so a page in the middle of each
     /// large piece tells. (Asking about all 83 left time to wire a handful of experts a step.)
     fn inMemory(x: *XGpu, rs: [4][]const u8) bool {
@@ -393,7 +410,8 @@ pub const XGpu = struct {
         x.pool = pool;
         if (pool) |p| p.calm.store(calm, .monotonic);
         x.last = os.monoNs();
-        x.refresh();
+        x.soon = 0;
+        x.refresh(true);
         x.faults = prof.majors();
         if (prof.on) prof.x.wiring += os.monoNs() - x.last;
         B.before_wait = .{ .ctx = x, .f = beforeWait };
@@ -518,6 +536,7 @@ pub const XGpu = struct {
             std.atomic.spinLoopHint();
         }
         if (prof.on) prof.x.wait += os.monoNs() - t0;
+        prof.chose(x.li[x.served % most_open]);
         const li = x.li[x.served % most_open];
         const chose = words(x.owned[0], 1 + x.k);
         const list = @as([*]At, @ptrFromInt(x.owned[8]))[0 .. 3 * x.k];
@@ -548,6 +567,7 @@ pub const XGpu = struct {
         }
         x.served = no;
         x.ready.set(no);
+        prof.went();
         if (prof.on) prof.x.reads += os.monoNs() - t1;
         x.missed += nr;
         x.t.noteAt(li, sel[0..n]); // (counted; what is not in memory is read ahead from now on)
@@ -616,8 +636,15 @@ pub fn rest() void {
     const x = live orelse return;
     if (!x.mu.tryLock()) return;
     defer x.mu.unlock();
-    if (x.resting) return;
     const now = os.monoNs();
+    if (x.soon != 0) {
+        if (now -| x.soon < soon_ns) {
+            x.last = now;
+            return x.refresh(false);
+        }
+        x.soon = 0;
+    }
+    if (x.resting) return;
     if (x.look(now) or now - x.last >= idle_ns) x.setRest(true);
 }
 
@@ -634,8 +661,25 @@ fn asked() bool {
     return on_test orelse if (std.c.getenv("ZINC_XGPU")) |v| v[0] != '0' else false;
 }
 
+/// The processor reads a prompt and is near its end: the experts are wired beside it, so that the first word
+/// finds them.
+pub fn soon(d: *Dev, model: *const Model) void {
+    if (!made(d, model)) return;
+    const x = d.xs.?;
+    lock(&x.mu);
+    defer x.mu.unlock();
+    x.soon = os.monoNs();
+}
+
 /// Before a step's layers: whether they run here (d.xs). `end` when it is over.
 pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
+    if (!made(d, model)) return false;
+    check.begin();
+    d.xs.?.begin(pool);
+    return true;
+}
+
+fn made(d: *Dev, model: *const Model) bool {
     if (d.xs_off or tape.mode != .off or !asked()) return false; // (a tape cannot carry addresses)
     const t = xtier.current orelse return false;
     if (t.paged == null) return false;
@@ -646,7 +690,7 @@ pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
         d.xs = null;
     };
     if (d.xs == null) {
-        if (std.c.getenv("ZINC_XGPU_CALM")) |v| calm = v[0] != '0';
+        if (std.c.getenv("ZINC_XGPU_CALM")) |v| calm_asked = v[0] != '0';
         var why: []const u8 = "no kernel for them";
         d.xs = XGpu.init(d.gpa, d.gpu, model, t) catch |e| no: {
             why = @errorName(e);
@@ -655,10 +699,7 @@ pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
         d.xs_off = d.xs == null;
         if (!@import("builtin").is_test) if (d.xs_off) std.debug.print("zn: experts stay on the CPU ({s})\n", .{why}) else std.debug.print("zn: the GPU computes the experts where they lie, in the mapped file\n", .{});
     }
-    const x = d.xs orelse return false;
-    check.begin();
-    x.begin(pool);
-    return true;
+    return d.xs != null;
 }
 
 test {
