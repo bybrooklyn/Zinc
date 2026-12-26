@@ -155,8 +155,7 @@ pub const Verify = struct {
     /// The most tokens a round can verify: a rejected token's PLE ring slot must not
     /// have overwritten a kept one's.
     pub fn maxTokens(st: *const State) usize {
-        // the rounds' kernels have no MSL twins: a Mac decodes a token a step (tests skip at the kernel)
-        if (hal.metal and !@import("builtin").is_test) return 1;
+        if (hal.metal and !@import("builtin").is_test and !metal_rounds) return 1;
         var n: usize = std.math.maxInt(usize);
         for (st.layers) |*ls| if (ls.ple) |ps| {
             n = @min(n, ps.ring.len / st.streams.len);
@@ -314,6 +313,10 @@ pub const Verify = struct {
         @memcpy(v.attn[li].?.tails[t * tail.len ..][0..tail.len], tail);
     }
 };
+
+/// Rounds of several tokens on a Mac's GPU: only where they are measured (cli/dev_round_bench.zig) until they are
+/// known to pay.
+pub var metal_rounds: bool = false;
 
 /// The made (or grown) buffers for rounds of n tokens.
 fn ensure(d: *Dev, m: *const Model, st: *const State, n: usize) !*Verify {
