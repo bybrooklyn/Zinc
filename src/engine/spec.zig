@@ -1,6 +1,7 @@
 //! Speculative decoding: drafts from a drafter, verification in batched rounds, rollback of
 //! rejected tokens, and the adaptive draft depth.
 const debug_env = @import("debug_env");
+const HostDepth = @import("host_depth.zig").HostDepth;
 pub const Drafter = struct {
     ctx: *anyopaque,
     /// History includes the pending last sample. Return the number of tokens
@@ -87,15 +88,13 @@ pub const Depth = struct {
     pb: [max]f64 = @splat(0.5),
     pn: [max]f64 = @splat(prior_weight), // observations behind p (the prior counts prior_weight)
     pbn: [max]f64 = @splat(prior_weight),
-    table_of: []const f64 = &table_ms, // what from_table reads
-    expert0: f64 = shape.expert_ms, // ms of an expert that is not at hand, before the fit
-    miss0: f64 = 1 - shape.vram, // share of the experts that is not at hand, before a round was seen
+    file: ?HostDepth = null, // rounds on the processor, experts as pages of the model's file: it decides
+    ran: [sizes]u32 = @splat(0), // [rows] rounds of the run
     from_table: bool = false, // costs from table_ms before any is timed (seed: the MTP head); else the shape's
     cur: usize = 2, // the last pick, kept unless another beats it by switch_gain
     ms: [sizes]f64 = @splat(0), // [rows], 0: not timed yet
     dist: [sizes]f64 = @splat(-1), // [rows] distinct CPU experts, -1: not known
     seen: [sizes]u8 = @splat(0),
-    ran: [sizes]u32 = @splat(0), // [rows] rounds of the run
     draft_ms: f64 = 0,
     rounds: u64 = 0,
     /// A proposal's time does not grow with its depth (a block drafter): draft_ms is a
@@ -123,41 +122,25 @@ pub const Depth = struct {
     /// 4 interpolated), ms: the cost before any round of the run is timed.
     pub const table_ms = [_]f64{ 20.2, 31.5, 37.1, 44.1, 51.1 };
 
+    /// Rounds run on the processor with experts as pages of the model's file.
+    pub fn onFilePages(d: *Depth) void {
+        if (d.file == null) d.file = .{};
+    }
+
     fn priorMs(d: *const Depth, n: usize) f64 {
-        return if (d.from_table) msIn(d.table_of, n) else shape.roundMs(n);
+        return if (d.from_table) tableMs(n) else shape.roundMs(n);
     }
 
     fn tableMs(n: usize) f64 {
-        return msIn(&table_ms, n);
-    }
-
-    fn msIn(t: []const f64, n: usize) f64 {
-        if (n <= t.len) return t[n - 1];
-        return t[t.len - 1] + (t[t.len - 1] - t[t.len - 2]) * @as(f64, @floatFromInt(n - t.len));
-    }
-
-    /// Measured on an M4 with 16 GB, the usual few experts not in memory: its rounds' costs are not the
-    /// PC's, and an expert that is missing comes from the drive (1.36 MB at 2.3 GB/s).
-    const file_ms = [_]f64{ 60, 88, 110, 153 };
-    /// There each further row brings experts from the drive, so one size's time says little about
-    /// another's: 0, 1 and 2 drafts are each timed this often before any is chosen.
-    const first_looks = 2;
-
-    /// Rounds run on the processor with experts as pages of the model's file.
-    pub fn onFilePages(d: *Depth) void {
-        d.table_of = &file_ms;
-        d.expert0 = 0.58;
-        d.miss0 = 0.05;
+        if (n <= table_ms.len) return table_ms[n - 1];
+        return table_ms[table_ms.len - 1] + 7 * @as(f64, @floatFromInt(n - table_ms.len));
     }
 
     // zn bench round's rig at 40 layers, 20% of expert uses from VRAM
     const shape: cost.Costs = .{ .trunk_ms = 11.7, .row_ms = 1.5, .expert_ms = 0.028, .vram = 0.2 };
 
-    fn filePages(d: *const Depth) bool {
-        return d.table_of.ptr == &file_ms;
-    }
-
     pub fn observe(d: *Depth, accepted: usize, drafted: usize) void {
+        if (d.file) |*f| f.took(accepted);
         update(&d.p, &d.pn, accepted, drafted);
     }
 
@@ -174,7 +157,7 @@ pub const Depth = struct {
     /// drafter's trimmed positions are never seen: toward the confidence itself).
     pub fn confAccept(d: *const Depth, i: usize, c: f32) f64 {
         const b = bin(c);
-        const to = if (d.fixed_draft) c else d.p[@min(i, max - 1)];
+        const to = if (d.fixed_draft or d.file != null) c else d.p[@min(i, max - 1)];
         return (d.cal_n[b] * d.cal[b] + 4 * to) / (d.cal_n[b] + 4);
     }
 
@@ -199,28 +182,22 @@ pub const Depth = struct {
     /// A round of `rows` took ns, its drafts draft_ns; distinct: CPU experts read, if known.
     pub fn timed(d: *Depth, rows: usize, ns: u64, draft_ns: u64, drafted: usize, distinct: ?usize) void {
         if (rows == 0 or rows >= d.ms.len) return;
-        if (drafted > 0) {
-            const one = @as(f64, @floatFromInt(draft_ns)) / 1e6 / @as(f64, @floatFromInt(if (d.fixed_draft) 1 else drafted));
-            // (a reply's first draft takes the prompt's entries through the head too: 100 ms on a Mac, once)
-            ema(&d.draft_ms, if (d.filePages() and d.draft_ms > 0) @min(one, 2 * d.draft_ms) else one);
-        }
-        d.seen[rows] +|= 1;
+        if (drafted > 0) ema(&d.draft_ms, @as(f64, @floatFromInt(draft_ns)) / 1e6 / @as(f64, @floatFromInt(if (d.fixed_draft) 1 else drafted)));
         d.ran[rows] += 1;
-        const dropped: u8 = if (d.filePages()) 0 else 1; // (no graphs on the processor)
-        if (d.seen[rows] <= dropped) return;
+        if (d.file) |*f| f.timed(rows, @as(f64, @floatFromInt(ns)) / 1e6, @as(f64, @floatFromInt(draft_ns)) / 1e6, @floatFromInt(distinct orelse 0));
+        d.seen[rows] +|= 1;
+        if (d.seen[rows] <= 1) return;
         const ms = @as(f64, @floatFromInt(ns)) / 1e6;
         if (distinct) |n| {
             const x: f64 = @floatFromInt(n);
-            if (d.seen[rows] > dropped + 1 and d.dist[rows] >= 0) {
+            if (d.seen[rows] > 2 and d.dist[rows] >= 0) {
                 const dx = x - d.dist[rows];
                 d.fit_rd = 0.98 * d.fit_rd + (ms - d.ms[rows]) * dx;
                 d.fit_dd = 0.98 * d.fit_dd + dx * dx;
             }
             d.dist[rows] = if (d.dist[rows] < 0) x else d.dist[rows] + 0.2 * (x - d.dist[rows]);
         }
-        if (d.filePages() and d.ms[rows] > 0) { // a mean first: the rounds after a prompt miss more experts
-            d.ms[rows] += @max(0.2, 1 / @as(f64, @floatFromInt(d.seen[rows]))) * (ms - d.ms[rows]);
-        } else ema(&d.ms[rows], ms);
+        ema(&d.ms[rows], ms);
     }
 
     /// spec_pick guessed `guess` distinct experts for a round that read `got`.
@@ -236,8 +213,9 @@ pub const Depth = struct {
 
     /// ms of one CPU expert: the fit, pulled toward the shape's (2000 expert^2 of weight).
     pub fn expertMs(d: *const Depth) f64 {
+        if (d.file != null) return HostDepth.read_ms;
         const w0 = 2000;
-        const e0 = d.expert0;
+        const e0 = shape.expert_ms;
         return std.math.clamp((d.fit_rd + w0 * e0) / (d.fit_dd + w0), e0 / 4, e0 * 4);
     }
 
@@ -247,12 +225,13 @@ pub const Depth = struct {
             near = i;
         };
         const f: f64 = @floatFromInt(n);
-        if (near == 0) return shape.layers * d.miss0 * shape.distinct(f);
+        if (near == 0) return shape.layers * (1 - shape.vram) * shape.distinct(f);
         return d.dist[near] * shape.distinct(f) / shape.distinct(@floatFromInt(near));
     }
 
     /// ms of a round of n rows less its routed experts (at least a quarter of it).
     pub fn baseMs(d: *const Depth, n: usize) f64 {
+        if (d.file) |*f| return f.base(n);
         const all = d.roundMs(n);
         return @max(all / 4, all - d.expertMs() * d.distAt(n));
     }
@@ -283,11 +262,10 @@ pub const Depth = struct {
             d.probe = true; // (no draft trimmed)
             return @min(k, top);
         }
-        if (d.unlooked(top)) |k| {
-            d.probe = k > 0; // (whole: the size is what is timed)
-            return k;
+        if (d.file) |*f| {
+            const n = f.pick(top);
+            return if (n > 0 and d.fixed_draft) top else n;
         }
-        if (d.filePages() and d.rounds % 32 == 0) return 0; // (its price moves with what memory holds)
         if ((d.ms[1] == 0 and !d.from_table) or d.rounds % 64 == 0) return 0; // a plain step's time first, then fresh
         var k: usize = 0;
         var best: f64 = 1 / d.roundMs(1);
@@ -309,10 +287,6 @@ pub const Depth = struct {
             d.probe = true;
             return if (d.fixed_draft) top else k + 1;
         }
-        if (d.filePages() and k > 1 and d.rounds % 32 == 8) { // one less is timed again too
-            d.probe = true;
-            return k - 1;
-        }
         return k;
     }
 
@@ -321,16 +295,9 @@ pub const Depth = struct {
         return std.fmt.parseInt(usize, std.mem.span(std.c.getenv("ZINC_DRAFT_DEPTH") orelse return null), 10) catch null;
     }
 
-    /// On file pages, a depth still to be timed before the first choice.
-    fn unlooked(d: *const Depth, top: usize) ?usize {
-        if (!d.filePages() or d.fixed_draft or d.rounds > 16) return null;
-        for (0..first_looks) |n| for ([_]usize{ 1, 0, 2 }) |k| if (k <= top and d.seen[k + 1] <= n) return k;
-        return null;
-    }
-
     /// Rounds between probes: 16 when drafting; when plain, from 4 (drafts nearly pay) to 64.
     fn probeEvery(d: *const Depth, k: usize) u64 {
-        if (k > 0 or d.filePages()) return 16; // (there a round that loses takes twice a plain one's time)
+        if (k > 0) return 16;
         return 4 + @as(u64, @intFromFloat(60 * (1 - @min(1, d.p[0] / 0.6))));
     }
 
@@ -339,7 +306,7 @@ pub const Depth = struct {
         if (d.rounds > 0 or prior.len == 0) return;
         if (!d.fixed_draft) { // (the table and 0.6 ms are the MTP head's)
             d.from_table = true;
-            if (d.draft_ms == 0) d.draft_ms = if (d.filePages()) 5 else 0.6; // bench mtp's, until timed
+            if (d.draft_ms == 0) d.draft_ms = 0.6; // bench mtp's, until timed
         }
         for (&d.p, 0..) |*x, i| x.* = prior[@min(i, prior.len - 1)];
     }
@@ -366,13 +333,14 @@ pub const Depth = struct {
         for (t, 0..) |c, b| {
             if (!c.used) continue;
             if (b < ctx_edges.len) try out.print("  verify cost, context < {d}K:", .{ctx_edges[b] / 1024}) else try out.print("  verify cost, context >= {d}K:", .{ctx_edges[b - 1] / 1024});
-            for (1..9) |n| if (c.ms[n] > 0) {
+            for (1..9) |n| if (c.seen[n] > 1) {
                 try out.print(" {d} rows {d:.1} ms", .{ n, c.ms[n] });
                 if (c.dist[n] >= 0) try out.print(" ({d:.0} experts)", .{c.dist[n]});
-                try out.print(" [modelled {d:.1}]", .{if (d.filePages()) d.priorMs(n) else shape.roundMs(n)});
+                try out.print(" [modelled {d:.1}]", .{shape.roundMs(n)});
             };
             try out.print("; {d:.3} ms a CPU expert (fit)\n", .{d.expertMs()});
         }
+        if (d.file) |f| try out.print("  rounds on the processor: {d:.1} ms a row, plain {d:.1} ms, drafting stopped {d} times\n", .{ f.row_ms, f.plain_ms, f.stops });
         try out.writeAll("  rounds by rows:");
         for (d.ran, 0..) |c, n| if (c > 0) try out.print(" {d}: {d}", .{ n, c });
         try out.writeAll("\n");

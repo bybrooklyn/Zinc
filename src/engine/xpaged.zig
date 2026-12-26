@@ -202,4 +202,5 @@ test {
     _ = @import("xpaged_test.zig");
     _ = @import("draft_host_test.zig");
     _ = @import("round_log.zig");
+    _ = @import("host_depth.zig");
 }
