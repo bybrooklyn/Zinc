@@ -369,7 +369,7 @@ pub var jit_warn_after_ns: u64 = jit_msg_ns;
 pub const jit_msg = "zn: preparing the graphics card, once after an update, about half a minute\n";
 const jit_msg_each = "zn: preparing the graphics card, about half a minute at each start: CUDA_CACHE_DISABLE or CUDA_CACHE_MAXSIZE keeps the driver from saving it\n";
 
-/// Whether the driver keeps what it compiled: not with its cache off, or too small for our 14 MB of it.
+/// Whether the driver keeps what it compiled: not with its cache off, or too small for our 11 MB of it, with room for the next version's.
 pub fn jitKept() bool {
     const env = @import("../sys/pc.zig").c;
     return jitKeptWith(if (env.getenv("CUDA_CACHE_DISABLE")) |v| std.mem.span(v) else null, if (env.getenv("CUDA_CACHE_MAXSIZE")) |v| std.mem.span(v) else null);
