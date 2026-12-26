@@ -16,7 +16,7 @@ const stop = @import("xgpu_stop_test.zig");
 extern "c" fn zinc_sim_wired() i64;
 
 const ntok = 20;
-const Way = enum { cpu_beside, file, rests, taken };
+const Way = enum { cpu_beside, file, rests, taken, mapped };
 const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0 };
 
 fn run(a: std.mem.Allocator, way: Way) !Seen {
@@ -54,6 +54,7 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
         if (way == .taken) xgpu.no_pages = t % 4 < 2; // (nothing is wired in those steps, all is read)
         if (way == .file and t == 9) d.dropXpf(); // a long idle time
         if (way == .rests) try restAt(d.xs.?, t);
+        if (way == .mapped and t == 4) try wiredBeside(d, m);
     }
     if (d.xs) |x| {
         r.layers = x.layers_run;
@@ -64,6 +65,21 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
         d.xs = null;
     }
     return r;
+}
+
+/// A prompt nears its end: other threads map the experts, the driver's wires them, before any step.
+fn wiredBeside(d: *Dev, m: *const mz.Model) !void {
+    const x = d.xs.?;
+    xgpu.idle_ns = 0;
+    xgpu.rest();
+    try testing.expect(x.resting and x.bytes == 0);
+    xgpu.soon(d, m);
+    var tries: usize = 0;
+    while (x.bytes == 0 and tries < 5000) : (tries += 1) {
+        xgpu.rest();
+        try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
+    }
+    try testing.expect(!x.resting and x.bytes > 0);
 }
 
 /// After word t: the seconds pass, or memory is short for a while.
@@ -121,10 +137,15 @@ test "Metal: part of the experts on the GPU, the missing ones read meanwhile: th
     try testing.expectEqual(@as(u64, 0), want.layers);
     defer if (comptime stop.sim) stop.zinc_sim_async(false);
     // (the last ones with the GPU ahead of the CPU, as on a Mac; before, a launch has run when it returns)
-    defer xgpu.calm = true;
+    defer xgpu.calm_asked = true;
+    defer xgpu.map_first = true;
+    const idle = xgpu.idle_ns;
+    defer xgpu.idle_ns = idle;
     defer xgpu.no_pages = false;
-    for ([_]Way{ .file, .rests, .file, .rests, .file, .taken }, 0..) |way, i| {
-        xgpu.calm = i != 0 and i != 4;
+    for ([_]Way{ .file, .rests, .file, .rests, .file, .taken, .mapped }, 0..) |way, i| {
+        xgpu.map_first = way == .mapped;
+        xgpu.idle_ns = idle;
+        xgpu.calm_asked = i != 0 and i != 4;
         if (comptime stop.sim) stop.zinc_sim_async(i >= 2);
         xgpu.calm_ns = calm;
         check.left = if (i == 0) ntok else 0; // (each layer's stages against the processor's)

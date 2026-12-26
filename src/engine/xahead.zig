@@ -10,6 +10,7 @@ const std = @import("std");
 const prefetch = @import("prefetch.zig");
 const filemap = @import("filemap.zig");
 const xtier = @import("xtier.zig");
+const bpx = @import("bpx.zig");
 const os = @import("../sys/os.zig");
 
 pub const n_threads = 4;
@@ -32,6 +33,9 @@ pub const Ahead = struct {
     /// A layer outside the tier whose experts are asked for too (a drafting head's own file): numbered after the tier's.
     other: ?bpx.Layer = null,
     read: std.atomic.Value(u64) = .init(0), // bytes, since the start
+    /// [expert] for what wires them (xgpu.zig): 0, 1 asked for, 2 every page was in memory a moment ago.
+    mapped: []std.atomic.Value(u8) = &.{},
+    mapping: std.atomic.Value(u32) = .init(0), // how many are asked for
     threads: [n_threads]std.Thread = undefined,
     n: usize = 0,
 
@@ -44,7 +48,13 @@ pub const Ahead = struct {
             gpa.destroy(a);
             return null;
         };
-        a.* = .{ .t = t, .io = io, .gpa = gpa, .ring = ring };
+        const mapped = gpa.alloc(std.atomic.Value(u8), t.hot.len) catch {
+            gpa.free(ring);
+            gpa.destroy(a);
+            return null;
+        };
+        @memset(mapped, .init(0));
+        a.* = .{ .t = t, .io = io, .gpa = gpa, .ring = ring, .mapped = mapped };
         for (&a.threads) |*th| {
             th.* = std.Thread.spawn(.{}, worker, .{a}) catch break;
             a.n += 1;
@@ -60,6 +70,7 @@ pub const Ahead = struct {
         for (a.threads[0..a.n]) |th| th.join();
         a.gpa.free(a.ring);
         a.gpa.free(a.fill);
+        a.gpa.free(a.mapped);
         a.gpa.destroy(a);
     }
 
@@ -90,6 +101,19 @@ pub const Ahead = struct {
     }
 
     const missing: u32 = 1 << 31; // in the ring: not in memory for all we know
+    const to_map: u32 = 1 << 30; // each page is touched, too
+
+    /// Expert i's pages read and mapped, so that wiring them waits for nothing. wake() once all are in.
+    pub fn map(a: *Ahead, i: usize) void {
+        if (a.mapped[i].cmpxchgStrong(0, 1, .monotonic, .monotonic) != null) return;
+        while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+        defer a.mu.unlock();
+        const next = (a.tail + 1) % a.ring.len;
+        if (next == a.head) return a.mapped[i].store(0, .monotonic);
+        a.ring[a.tail] = @as(u32, @intCast(i)) | to_map;
+        a.tail = next;
+        _ = a.mapping.fetchAdd(1, .monotonic);
+    }
 
     /// Expert i is about to be used (any thread); wake() once all are in. `first`: its pages have to
     /// come from the file. A full ring drops it: its use reads it then.
@@ -145,7 +169,7 @@ pub const Ahead = struct {
 
     fn expert(a: *Ahead, asked: u32, buf: []u8) void {
         const ne = a.t.layers[0].gu.len;
-        const i = asked & ~missing;
+        const i = asked & ~(missing | to_map);
         var rs: [4][]const u8 = undefined;
         if (i / ne < a.t.layers.len) _ = prefetch.ranges(a.t.layers[i / ne], &.{@intCast(i % ne)}, &rs) else {
             while (!a.mu.tryLock()) std.atomic.spinLoopHint();
@@ -154,6 +178,15 @@ pub const Ahead = struct {
             if (i % ne >= l.gu.len) return;
             _ = prefetch.ranges(l, &.{@intCast(i % ne)}, &rs);
         }
+        defer if (asked & to_map != 0) {
+            for (rs) |r| {
+                var p: usize = 0;
+                while (p < r.len) : (p += std.heap.page_size_min) std.mem.doNotOptimizeAway(@as(*const volatile u8, &r[p]).*);
+                std.mem.doNotOptimizeAway(@as(*const volatile u8, &r[r.len - 1]).*);
+            }
+            a.mapped[i].store(2, .release);
+            _ = a.mapping.fetchSub(1, .monotonic);
+        };
         if (comptime os.darwin) {
             for (rs) |r| {
                 advise(r);

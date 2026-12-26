@@ -16,10 +16,26 @@ pub const Room = struct {
     /// A word's faults that are nobody's fault: n-grams that were not used before.
     const usual = 16;
 
+    /// macOS says memory is short: what was wired then was too much.
+    pub fn squeeze(r: *Room, held: u64) void {
+        if (r.limit == 0) return;
+        r.limit = @min(r.limit, held) / 4 * 3;
+        r.recent = 0;
+        r.calm = 0;
+        r.back += 1;
+        r.wait = @min(r.wait * 2, 256);
+    }
+
+    /// What may be wired without a word: while a prompt is read.
+    pub fn now(r: *Room, budget: u64, trunk: u64) u64 {
+        if (r.limit == 0) r.limit = @max(budget -| trunk, budget / 4);
+        return @min(r.limit, budget);
+    }
+
     /// Before a word: the bytes that may be wired. `faults` came while the word before was computed.
     pub fn step(r: *Room, budget: u64, trunk: u64, faults: u32) u64 {
         const least = budget / 4;
-        if (r.limit == 0) r.limit = @max(budget -| trunk, least);
+        _ = r.now(budget, trunk);
         r.recent = r.recent - r.recent / 8 + @min(faults, 1 << 16);
         r.calm += 1;
         if (r.recent > 8 * usual) {
@@ -55,6 +71,8 @@ test "the wired experts grow while no word waits for the drive, and go back when
     }
     try t.expect(over < 200 and r.back > 3);
     try t.expect(last > 3 * GiB);
+    r.squeeze(4 * GiB);
+    try t.expectEqual(3 * GiB, r.now(8 * GiB, 2 * GiB));
     for (0..500) |_| last = r.step(8 * GiB, 2 * GiB, 1000);
     try t.expectEqual(2 * GiB, last); // never none
 }

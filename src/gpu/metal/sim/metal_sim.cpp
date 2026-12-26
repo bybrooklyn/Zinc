@@ -337,6 +337,7 @@ static bool resting;
 void *zinc_mtl_wire(void *p, size_t, int set, void *, uint64_t *at) { return __atomic_add_fetch(&wired[set], 1, __ATOMIC_RELAXED), *at = (uint64_t)(uintptr_t)p, p; }
 void zinc_mtl_unwire(void *, int set) { __atomic_sub_fetch(&wired[set], 1, __ATOMIC_RELAXED); }
 void zinc_mtl_wire_commit(void) {}
+void zinc_mtl_prof_most(double *o) { o[0] = o[1] = o[2] = o[3] = 0; }
 uint64_t zinc_mtl_wire_named(bool, bool *more, void *) { return *more = false, 0; }
 void zinc_mtl_wire_rest(bool rest, void *) { __atomic_store_n(&resting, rest, __ATOMIC_RELEASE); }
 int64_t zinc_sim_wired(void) { return __atomic_load_n(&resting, __ATOMIC_ACQUIRE) ? 0 : __atomic_load_n(&wired[1], __ATOMIC_ACQUIRE); }
