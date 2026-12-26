@@ -66,9 +66,9 @@ fn mib(b: u64) f64 {
 /// One-sided: does `m` stay within plan + tolerance? Null plan or unreadable /proc: false.
 pub fn withinPlan(plan: ?u64, m: Measured) bool {
     const p = plan orelse return false;
-    const a = (m.rss_anon orelse return false) + (m.vm_swap orelse 0);
-    const tol = @max(tol_floor, p * tol_pct / 100);
-    return a <= p + tol;
+    const a = (m.rss_anon orelse return false) +| (m.vm_swap orelse 0);
+    const tol = @max(tol_floor, p / 100 * tol_pct + (p % 100) * tol_pct / 100);
+    return a <= p +| tol;
 }
 
 /// The line: planned vs measured, RssAnon and VmRSS, at a named point (after load / after gen).
@@ -81,7 +81,7 @@ pub fn report(out: *std.Io.Writer, when: []const u8, plan: ?u64, m: Measured) !v
     if (plan) |p| {
         const ok = withinPlan(p, m);
         try out.print("zn: RSS vs plan ({s}): RssAnon {d:.1} MiB (+swap {d:.1}) = {d:.1} MiB, VmRSS {d:.1} MiB, planned {d:.1} MiB, tolerance {d:.1} MiB: {s}\n", .{
-            when, mib(a), mib(m.vm_swap orelse 0), mib(tot), mib(m.vm_rss orelse a), mib(p), mib(@max(tol_floor, p * tol_pct / 100)), if (ok) "within plan" else "OVER PLAN",
+            when, mib(a), mib(m.vm_swap orelse 0), mib(tot), mib(m.vm_rss orelse a), mib(p), mib(@max(tol_floor, p / 100 * tol_pct + (p % 100) * tol_pct / 100)), if (ok) "within plan" else "OVER PLAN",
         });
     } else {
         try out.print("zn: RSS vs plan ({s}): RssAnon {d:.1} MiB (+swap {d:.1}), VmRSS {d:.1} MiB, no RAM plan (pass --ram N)\n", .{
@@ -198,4 +198,16 @@ test "bench rss: an unknown flag names the flag, shows usage, exits nonzero" {
     try t.expectEqual(@as(u8, 1), code);
     try t.expect(std.mem.indexOf(u8, out.written(), "zn bench rss: unknown flag '--bogus'\n") != null);
     try t.expect(std.mem.indexOf(u8, out.written(), "usage: zn bench rss ") != null);
+}
+
+test "withinPlan: exactly at a large plan's 10% tolerance, and a max-size plan does not overflow" {
+    const p: u64 = 20 << 30;
+    try std.testing.expect(withinPlan(p, .{ .rss_anon = p + (p / 10) }));
+    try std.testing.expect(!withinPlan(p, .{ .rss_anon = p + (p / 10) + 1 }));
+    const mx = std.math.maxInt(u64);
+    try std.testing.expect(withinPlan(mx, .{ .rss_anon = mx }));
+    try std.testing.expect(withinPlan(mx, .{ .rss_anon = mx, .vm_swap = 0 }));
+    // a zero plan still carries only the floor
+    try std.testing.expect(withinPlan(0, .{ .rss_anon = tol_floor }));
+    try std.testing.expect(!withinPlan(0, .{ .rss_anon = tol_floor + 1 }));
 }
