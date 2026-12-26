@@ -379,7 +379,7 @@ test "DFlash2 beside an MTP head in a mix: the head gets streams, the drafter ta
         const got = try s.generate(gpa, &prompt, 30, null, .{});
         defer gpa.free(got);
         try testing.expectEqualSlices(u32, want, got);
-        try testing.expectEqual(s.history.items.len - 1, mtp.drafter.entries()); // (the last ones wait for a draft)
+        try testing.expectEqual(s.history.items.len - 1, mtp.head.state.pos);
         try testing.expectEqualSlices(u32, s.history.items, df.seen.items);
         try testing.expect(mix.srcs[first].picked > 0);
         const got_heads = try Heads.of(a, df, 42, df.seen.items.len);
