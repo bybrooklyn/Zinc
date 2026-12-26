@@ -7,7 +7,7 @@ const rrr = @import("rrr.zig");
 /// c += Σ x xᵀ over the rows of x [n][d].
 pub fn addCov(c: []f64, d: usize, x: []const f32) void {
     var i: usize = 0;
-    while (i < x.len) : (i += d) {
+    while (i + d <= x.len) : (i += d) { // whole rows only: a trailing partial row is not counted
         const r = x[i..][0..d];
         for (0..d) |p| {
             const xp: f64 = r[p];
@@ -137,4 +137,15 @@ fn prod(comptime dout: usize, comptime din: usize, comptime r: usize, b: []const
         o[i * din + p] += b[i * r + k] * a[k * din + p];
     };
     return o;
+}
+
+test "eora: addCov sums outer products, ignores a trailing partial row" {
+    var c: [9]f64 = @splat(0);
+    addCov(&c, 3, &.{ 1, 2, 3, 4, 0, -1 });
+    // row0 outer + row1 outer: [1+16, 2+0, 3-4; ..., 4+0, 9+1]
+    try std.testing.expectEqualSlices(f64, &.{ 17, 2, -1, 2, 4, 6, -1, 6, 10 }, &c);
+    addCov(&c, 3, &.{}); // no rows: untouched
+    try std.testing.expectEqualSlices(f64, &.{ 17, 2, -1, 2, 4, 6, -1, 6, 10 }, &c);
+    addCov(&c, 3, &.{ 9, 9 }); // a partial row is not a row: untouched
+    try std.testing.expectEqualSlices(f64, &.{ 17, 2, -1, 2, 4, 6, -1, 6, 10 }, &c);
 }
