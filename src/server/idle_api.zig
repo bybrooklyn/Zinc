@@ -9,7 +9,8 @@ pub const Reply = struct { status: []const u8, body: []u8 };
 pub fn handle(a: std.mem.Allocator, g: ?*Governor, method: []const u8, path: []const u8) !?Reply {
     const post = std.mem.eql(u8, method, "POST");
     const which: enum { pause, @"resume", power } = if (std.mem.eql(u8, path, "/zinc/pause")) .pause else if (std.mem.eql(u8, path, "/zinc/resume")) .@"resume" else if (std.mem.eql(u8, path, "/zinc/power")) .power else return null;
-    if ((which == .power) == post) return .{ .status = "405 Method Not Allowed", .body = try a.dupe(u8, "{\"error\":{\"message\":\"POST /zinc/pause or /zinc/resume, GET /zinc/power\"}}") };
+    const right = if (which == .power) std.mem.eql(u8, method, "GET") else post;
+    if (!right) return .{ .status = "405 Method Not Allowed", .body = try a.dupe(u8, "{\"error\":{\"message\":\"POST /zinc/pause or /zinc/resume, GET /zinc/power\"}}") };
     const gv = g orelse return unavailable(a);
     const i = gv.o.idle orelse return unavailable(a);
     const t0 = @import("../sys/os.zig").monoNs();
@@ -27,4 +28,13 @@ pub fn handle(a: std.mem.Allocator, g: ?*Governor, method: []const u8, path: []c
 
 fn unavailable(a: std.mem.Allocator) !?Reply {
     return .{ .status = "501 Not Implemented", .body = try a.dupe(u8, "{\"error\":{\"message\":\"no memory governor here\"}}") };
+}
+
+test "power routes: only their own method, any other is 405" {
+    const a = std.testing.allocator;
+    for ([_][2][]const u8{ .{ "DELETE", "/zinc/power" }, .{ "POST", "/zinc/power" }, .{ "GET", "/zinc/pause" } }) |c| {
+        const r = (try handle(a, null, c[0], c[1])).?;
+        defer a.free(r.body);
+        try std.testing.expectEqualStrings("405 Method Not Allowed", r.status);
+    }
 }
