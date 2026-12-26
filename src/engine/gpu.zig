@@ -241,6 +241,7 @@ pub const Gpu = struct {
     bcap: usize = 0, // bytes of bq (bs: a sixteenth)
     bq_of: [4]usize = @splat(0), // x, cols, n and kind (0 int8, 1 F16) bq holds; mmDevEach reuses it
     bq_keep: bool = false,
+    step_bits: bool = false, // a long round runs (round_dev): its rows must come out as steps' do
     bq_pre: bool = false, // rowsQ: a kernel wrote bq for the next multiply (one only)
     // int8 activations for int8 weights (dp4a): set by the device step
     act8: bool = false,
@@ -2077,12 +2078,28 @@ pub const Gpu = struct {
         }
     }
 
+    /// Whether n rows go skinny_max at a time: a multiply of more takes a GEMM, which adds a row's floats in
+    /// another order than a step does.
+    fn pieces(self: *const Gpu, n: usize) bool {
+        return self.step_bits and n > skinny_max and !hal.metal;
+    }
+
+    /// The next piece of `left` rows, never one row over: alone it takes its matrix's kernel, not its group's.
+    fn piece(left: usize) usize {
+        return if (left == skinny_max + 1) skinny_max - 1 else @min(skinny_max, left);
+    }
+
     /// Y[t] = [ms[0]; ms[1]; ...] X[t] for n tokens: each token's outputs back to back, as
     /// mvDevMany's. One multiply when the matrices went up together, a matvec each otherwise.
     pub fn mmDevMany(self: *Gpu, ms: []const Mat, n: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
         var rows: usize = 0;
         for (ms) |m| rows += m.rows;
         if (n == 1) return self.mvDevMany(ms, x, y);
+        if (self.pieces(n)) {
+            var t: usize = 0;
+            while (t < n) : (t += piece(n - t)) try self.mmDevMany(ms, piece(n - t), x + t * ms[0].cols * 4, y + t * rows * 4);
+            return;
+        }
         if (self.run0(ms)) |r| if (r.n == ms.len) return self.mmHit(r.hit, ms[0].enc, rows, ms[0].cols, n, x, y);
         for (0..n) |t| {
             var off: usize = 0;
@@ -2096,6 +2113,16 @@ pub const Gpu = struct {
     /// mmDev of each ms[i] into ys[i], all on x: x goes to int8 once.
     /// Members that went up together run as one skinny multiply (the plain step's launch).
     pub fn mmDevEach(self: *Gpu, ms: []const Mat, n: usize, x: hal.DevPtr, ys: []const hal.DevPtr) !void {
+        if (self.pieces(n)) {
+            self.bq_pre = false; // (it holds all n rows)
+            var part: [8]hal.DevPtr = undefined;
+            var t: usize = 0;
+            while (t < n) : (t += piece(n - t)) {
+                for (ms, ys, part[0..ms.len]) |m, y, *p| p.* = y + t * m.rows * 4;
+                try self.mmDevEach(ms, piece(n - t), x + t * ms[0].cols * 4, part[0..ms.len]);
+            }
+            return;
+        }
         if (!self.bq_pre) self.bq_of = @splat(0); // (x may have changed since bq was made)
         defer self.bq_keep = false; // (on an error too: the next mmDev's x may differ)
         var i: usize = 0;
@@ -2149,6 +2176,12 @@ pub const Gpu = struct {
     /// Y[t] = m X[t] for n tokens, X [n][cols] and Y [n][rows] in VRAM; no copy, no wait.
     pub fn mmDev(self: *Gpu, m: Mat, n: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
         if (n == 1) return self.mvDev(m, x, y);
+        if (self.pieces(n)) {
+            self.bq_pre = false;
+            var t: usize = 0;
+            while (t < n) : (t += piece(n - t)) try self.mmDev(m, piece(n - t), x + t * m.cols * 4, y + t * m.rows * 4);
+            return;
+        }
         const w = self.findHit(m) orelse return error.NotResident;
         return self.mmHit(w, m.enc, m.rows, m.cols, n, x, y);
     }

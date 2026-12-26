@@ -11,7 +11,7 @@ const all = std.math.maxInt(usize);
 pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, gpu: *engine.Gpu, pool: *engine.Pool, out: *std.Io.Writer) !void {
     const V = model.cfg.vocab_size;
     const n = 66;
-    var toks: [np + n + 128]u32 = undefined;
+    var toks: [np + n + 256]u32 = undefined;
     var prng = std.Random.DefaultPrng.init(7);
     for (&toks) |*t| t.* = prng.random().uintLessThan(u32, @intCast(V));
     const two: []const [2]usize = &.{.{ 2, 2 }};
@@ -25,6 +25,9 @@ pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, gpu: *engine.Gpu,
         .{ .{ .name = "steps / rounds of 16", .n = n }, .{ .n = n, .rounds = &.{.{ 16, 16 }} } },
         .{ .{ .name = "steps / rounds of 17", .n = n }, .{ .n = n, .rounds = &.{.{ 17, 17 }} } },
         .{ .{ .name = "steps / rounds of 64", .n = n }, .{ .n = n, .rounds = &.{.{ 64, 64 }} } },
+        .{ .{ .name = "steps / rounds of 40", .n = n }, .{ .n = n, .rounds = &.{.{ 40, 40 }} } },
+        .{ .{ .name = "steps / 30 of 100 kept", .n = n }, .{ .n = n, .rounds = &.{.{ 100, 30 }} } },
+        .{ .{ .name = "steps / 7 of 200 kept", .n = n }, .{ .n = n, .rounds = &.{.{ 200, 7 }} } },
         .{ .{ .name = "rounds of 17 / 64", .n = n, .rounds = &.{.{ 17, 17 }} }, .{ .n = n, .rounds = &.{.{ 64, 64 }} } },
         .{ .{ .name = "rounds of 64 / 20 of 64 kept", .n = n, .rounds = &.{.{ 64, 64 }} }, .{ .n = n, .rounds = &.{.{ 64, 20 }} } },
         .{ .{ .name = "prompt whole / again", .x = card }, .{ .x = card } },
