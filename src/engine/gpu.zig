@@ -232,6 +232,7 @@ pub const Gpu = struct {
     rerecords: u64 = 0,
     k_gemm: ?hal.Func = null, // mm_q8q8
     k_few: [3]?hal.Func = @splat(null), // Metal: mm_q8q8_2, _3 and _4
+    k_few_bf: ?hal.Func = null, // Metal: mm_bf16_few
     few: ?bool = null, // (ZINC_DEV_MM_ANY=1: mm_q8q8 for these too, to compare)
     k_gemm_tc: ?hal.Func = null, // mm_q8q8_tc
     k_gemm_tc64: ?hal.Func = null, // mm_q8q8_tc64 (Vulkan 64x64 small-row tile)
@@ -2524,6 +2525,10 @@ pub const Gpu = struct {
             return self.launch(try self.func("mm_q8h"), .{ (nn + 63) / 64, (rows + 63) / 64, 1 }, .{ 128, 1, 1 }, 0, params[0..6]);
         }
         const np: usize = if (w.q8 and w.gl != 6) 7 else 6;
+        if (hal.metal and !w.q8 and enc == .bf16 and rows * nn <= 32) {
+            if (self.k_few_bf == null) self.k_few_bf = try self.func("mm_bf16_few");
+            return self.launch(self.k_few_bf.?, .{ (rows * nn + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, params[0..6]);
+        }
         try self.launch(self.funcs(w, enc)[2], .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, params[0..np]);
     }
 

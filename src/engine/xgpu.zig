@@ -140,6 +140,9 @@ pub const XGpu = struct {
     waited: u32 = 0, // those of the step before
     soon: u64 = 0, // when a prompt was near its end (0: no)
     pressed: u64 = 0, // when macOS last said that memory is short
+    warned: xroom.Warned = .{},
+    added: u64 = 0, // bytes wired since `added_at`: macOS may not count them yet
+    added_at: u64 = 0,
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -300,13 +303,15 @@ pub const XGpu = struct {
     }
 
     /// The bytes of experts that may be wired as the whole Mac's memory is now (xroom.cap).
-    fn capNow(x: *const XGpu) u64 {
+    fn capNow(x: *XGpu) u64 {
         const no_cap = std.math.maxInt(u64);
         if (xpaged.lab_room.load(.monotonic) > 0) return no_cap; // (the bench that looks for the edge)
-        if (mac_test) |f| return xroom.cap(f(x.bytes), x.bytes, xroom.most_wired);
-        const m = os.macMem() orelse return no_cap; // (the simulator)
+        const m: xroom.Mac = if (mac_test) |f| f(x.bytes) else if (os.macMem()) |m|
+            .{ .total = m.total, .wired = m.wired, .free = m.avail, .pressure = m.pressure }
+        else
+            return no_cap; // (the simulator)
         const percent = if (std.c.getenv("ZINC_XGPU_WIRED")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch xroom.most_wired else xroom.most_wired;
-        return xroom.cap(.{ .total = m.total, .wired = m.wired, .free = m.avail, .pressure = m.pressure }, x.bytes, percent);
+        return @min(xroom.cap(m, x.bytes, percent), x.warned.look(m.pressure, x.bytes, os.monoNs()));
     }
 
     /// Where every expert lies from now on: the one place that knows what they lie in. Before a step, or while
@@ -348,10 +353,15 @@ pub const XGpu = struct {
         const time: u64 = if (!step) wire_soon_ns else if (x.bytes < @min(allowed, x.t.resident.load(.monotonic)) / 2) wire_all_ns else wire_ns;
         if (x.next >= x.order.len) x.next = 0;
         while (x.bytes < allowed and Gpu.now() - t0 < time) {
-            allowed = @min(allowed, x.capNow()); // (before each piece: others take memory too)
+            // (before each piece: others take memory too)
+            if (os.monoNs() - x.added_at > settle_ns) x.added = 0;
+            allowed = @min(allowed, x.capNow() -| x.added);
             const from = Gpu.now();
+            const before = x.bytes;
             const new = x.wirePiece(allowed, t0 + time);
             if (new == 0) break;
+            if (x.added == 0) x.added_at = os.monoNs();
+            x.added += x.bytes - before;
             x.commit();
             if (os.macMem()) |m| if (m.pressure >= 2) break;
             if (Gpu.now() - from < piece_ns) continue;
@@ -509,18 +519,20 @@ pub const XGpu = struct {
         var k: u32 = @intCast(K);
         var H: u32 = @intCast(x.hidden);
         var I: u32 = @intCast(x.inter);
-        for (0..r.n) |t| {
-            var l = rowAt(r.logits, t, x.experts);
+        // (one launch for all rows, everywhere here: the encoder runs launches one after another, a launch's rows at once)
+        const rows: u32 = @intCast(r.n);
+        {
+            var l = r.logits;
             var e: u32 = @intCast(x.experts);
             var nm: u32 = @intFromBool(c.norm_topk_prob);
-            var ps = rowAt(sel, t, 1 + K);
-            var pw = rowAt(wts, t, K);
+            var ps = sel;
+            var pw = wts;
             var p = [_]?*anyopaque{ &l, &e, &k, &nm, &ps, &pw };
-            try gpu.launch(x.f.route, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &p);
+            try gpu.launch(x.f.route, .{ rows, 1, 1 }, .{ 32, 1, 1 }, 0, &p);
             var w = where + @sizeOf(At) * li * x.experts;
-            var pl = list + @sizeOf(At) * 3 * K * t;
+            var pl = list;
             var q = [_]?*anyopaque{ &ps, &w, &pl, &k };
-            try gpu.launch(x.f.find, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &q);
+            try gpu.launch(x.f.find, .{ 1, rows, 1 }, .{ 32, 1, 1 }, 0, &q);
         }
         x.li[x.sent % most_open] = li;
         x.rows[x.sent % most_open] = r.n;
@@ -529,7 +541,7 @@ pub const XGpu = struct {
         // what needs nobody: the CPU reads meanwhile
         try beside.go();
         if (x.rot) |rot| {
-            for (0..r.n) |t| try rot.xTo(rowAt(r.x, t, x.hidden), xq + t * x.hidden, rowAt(xs, t, x.hidden / 64), bp.rot.?.gu_seed);
+            try rot.xToRows(r.x, xq, xs, bp.rot.?.gu_seed, r.n);
         } else {
             var px = r.x;
             var pq = xq;
@@ -544,25 +556,25 @@ pub const XGpu = struct {
         if (B.eager() or prof.each) x.serve();
         x.ready.wait(x.sent, s);
         try x.matrices(2, r.n, false, f.gu, xq, xs, x.hidden, gu, 2 * x.inter, x.hidden);
-        for (0..r.n) |t| {
-            var pg = rowAt(gu, t, K * 2 * x.inter);
-            var ps = rowAt(sel, t, 1 + K);
-            var pq = aq + t * K * x.inter;
-            var pa = rowAt(as, t, K * x.inter / 64);
-            if (x.rot) |rot| try rot.act(pg, ps, pq, pa, x.inter, K, bp.rot.?.dn_seed) else {
+        {
+            var pg = gu;
+            var ps = sel;
+            var pq = aq;
+            var pa = as;
+            if (x.rot) |rot| try rot.actRows(pg, ps, pq, pa, x.inter, K, bp.rot.?.dn_seed, r.n) else {
                 var p = [_]?*anyopaque{ &pg, &ps, &pq, &pa, &I };
-                try gpu.launch(x.f.act, .{ (I / 64 + 7) / 8, k, 1 }, .{ 256, 1, 1 }, 0, &p);
+                try gpu.launch(x.f.act, .{ (I / 64 + 7) / 8, k, rows }, .{ 256, 1, 1 }, 0, &p);
             }
         }
         try x.matrices(1, r.n, true, f.dn, aq, as, x.inter, yk, x.hidden, x.inter);
-        for (0..r.n) |t| {
+        {
             var no: Ptr = 0;
-            var py = rowAt(yk, t, K * x.hidden);
-            var pw = rowAt(wts, t, K);
-            var ps = rowAt(sel, t, 1 + K);
-            var y = rowAt(r.y, t, x.hidden);
+            var py = yk;
+            var pw = wts;
+            var ps = sel;
+            var y = r.y;
             var p = [_]?*anyopaque{ &py, &no, &no, &pw, &ps, &y, &H };
-            try gpu.launch(x.f.sum, .{ (H + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+            try gpu.launch(x.f.sum, .{ (H + 255) / 256, rows, 1 }, .{ 256, 1, 1 }, 0, &p);
         }
         x.layers_run += 1;
         while (x.served < x.sent and x.chosen.value() > x.served) x.serve();
@@ -572,21 +584,18 @@ pub const XGpu = struct {
     /// One half of the experts in list `which` (k_xl_find's three) of n rows: the first half reads its row's x,
     /// the second its expert's own activations.
     fn matrices(x: *XGpu, which: usize, n: usize, second: bool, fmt: u32, xq: Ptr, xs: Ptr, xstride: usize, out: Ptr, rows: usize, cols: usize) !void {
-        for (0..n) |t| {
-            var list = x.owned[8] + @sizeOf(At) * x.k * (3 * t + which);
-            var down: u32 = @intFromBool(second);
-            const in = if (second) t * x.k else t;
-            var q = xq + in * xstride;
-            var s = rowAt(xs, in, xstride / 64);
-            var st: u64 = xstride;
-            var o = rowAt(out, t, x.k * rows);
-            var r: u32 = @intCast(rows);
-            var c: u32 = @intCast(cols);
-            var f = fmt;
-            var share: u32 = @intCast(if (second) 1 else x.k);
-            var p = [_]?*anyopaque{ &list, &down, &q, &s, &st, &o, &r, &c, &f, &share };
-            try x.gpu.launch(x.f.mx, .{ xwrap.groups(rows, cols), @intCast(x.k), 1 }, .{ 256, 1, 1 }, 0, &p);
-        }
+        var list = x.owned[8] + @sizeOf(At) * x.k * which;
+        var down: u32 = @intFromBool(second);
+        var q = xq;
+        var s = xs;
+        var st: u64 = xstride;
+        var o = out;
+        var r: u32 = @intCast(rows);
+        var c: u32 = @intCast(cols);
+        var f = fmt;
+        var share: u32 = @intCast(if (second) 1 else x.k);
+        var p = [_]?*anyopaque{ &list, &down, &q, &s, &st, &o, &r, &c, &f, &share };
+        try x.gpu.launch(x.f.mx, .{ xwrap.groups(rows, cols), @intCast(x.k), @intCast(n) }, .{ 256, 1, 1 }, 0, &p);
     }
 
     fn flush(x: *XGpu) void {
@@ -774,6 +783,9 @@ pub var no_pages: bool = false;
 
 /// Tests: memory is short, or not.
 pub var short_test: ?bool = null;
+
+/// So long macOS's count of wired memory may take to follow.
+pub var settle_ns: u64 = 200 * std.time.ns_per_ms;
 
 /// Tests: the Mac's memory while so many bytes of experts are wired.
 pub var mac_test: ?*const fn (held: u64) xroom.Mac = null;

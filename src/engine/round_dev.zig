@@ -175,7 +175,9 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
             if (!(segs.len == 1 and pleRoundGpu() and !v.long and st.trace == null and st.weight_probe == null and try v.plePathDev(c, st, d, b, p, li, tokens))) {
                 if (xr) |r| try r.drain();
                 try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
+                const t0 = now();
                 for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
+                st.step_prof.ple += now() - t0;
                 try gpu.put(b.streams, ch.streams[0 .. n * H4]);
             }
         }
