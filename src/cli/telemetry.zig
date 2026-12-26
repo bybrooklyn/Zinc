@@ -1170,7 +1170,8 @@ fn statusLine(r: *std.Io.Reader) !u16 {
     const got = try r.readSliceShort(&line);
     var it = std.mem.tokenizeScalar(u8, line[0..got], ' ');
     _ = it.next();
-    const code_s = it.next() orelse return error.BadResponse;
+    const raw = it.next() orelse return error.BadResponse;
+    const code_s = std.mem.trim(u8, raw, "\r\n"); // a bare "204\r" status line
     return std.fmt.parseInt(u16, code_s, 10) catch return error.BadResponse;
 }
 
@@ -2137,4 +2138,22 @@ test "telemetry: a long line without a blank keeps only the mark, ended or not" 
         defer testing.allocator.free(text);
         try testing.expectEqualStrings("[cut]\n", text);
     }
+}
+
+test "telemetry: statusLine parses the code and refuses the rest" {
+    const F = struct {
+        fn code(s: []const u8) !u16 {
+            var r = std.Io.Reader.fixed(s);
+            return statusLine(&r);
+        }
+    };
+    try testing.expectEqual(@as(u16, 200), try F.code("HTTP/1.1 200 OK\r\n"));
+    try testing.expectEqual(@as(u16, 204), try F.code("HTTP/1.1 204\r\n"));
+    try testing.expectEqual(@as(u16, 599), try F.code("HTTP/2 599\n"));
+    try testing.expectError(error.BadResponse, F.code(""));
+    try testing.expectError(error.BadResponse, F.code("garbage\n"));
+    try testing.expectError(error.BadResponse, F.code("HTTP/1.1 abc OK\n"));
+    try testing.expectError(error.BadResponse, F.code("HTTP/1.1 99999 \n")); // does not fit u16
+    // statusLine's own errors are BadResponse; a reader failure propagates as itself
+    try testing.expectEqual(@as(u16, 200), try F.code("HTTP/1.1 200")); // EOF after the code still parses
 }
