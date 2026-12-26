@@ -2,7 +2,6 @@ const std = @import("std");
 const Model = @import("model.zig").Model;
 const Mat = @import("mat.zig").Mat;
 const Hyper = @import("hyper.zig").Hyper;
-const hal = @import("../gpu/hal.zig");
 const gpu_mod = @import("gpu.zig");
 const Gpu = gpu_mod.Gpu;
 const prec = @import("gpu_prec.zig");
@@ -143,10 +142,7 @@ pub fn upload(gpu: *Gpu, model: *const Model, opts: Options) !Summary {
         if (k == .q4) s.q4_bytes += size;
         if (k == .raw) s.raw_bytes += size;
     }
-    if (opts.acct == .trunk) {
-        noteHost(s.skipped_host);
-        if (hal.metal) @import("xpaged.zig").gpu_trunk.store(s.bytes, .monotonic);
-    }
+    if (opts.acct == .trunk) noteHost(s.skipped_host);
     return s;
 }
 

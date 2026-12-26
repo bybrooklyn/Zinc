@@ -174,33 +174,10 @@ pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
 /// Bytes of the file that the GPU has wired (xgpu.zig): macOS counts them neither as free nor as file pages.
 pub var wired: std.atomic.Value(u64) = .init(0);
 
-/// Bytes of the trunk that the GPU holds: file pages it wires while it works, and copies.
-pub var gpu_trunk: std.atomic.Value(u64) = .init(0);
-
-/// What of the trunk is still to come off the free memory. The GPU's part is not in that count while it
-/// works, so taking it off again would cost the experts as much once more: 2.6 GB on a 16 GB Mac.
-fn trunkLeft() u64 {
-    const all = @import("ram_budget.zig").mac_trunk;
-    if (comptime !hal.metal) return all;
-    return leftOf(all, gpu_trunk.load(.monotonic), os.monoNs() -| @import("../gpu/metal.zig").launched.load(.monotonic));
-}
-fn leftOf(all: u64, held: u64, since: u64) u64 {
-    // (macOS lets go of it a second or so after the last launch: later it counts as free again)
-    return if (since < 3 * std.time.ns_per_s) all -| held else all;
-}
-
-test "the GPU's trunk comes off the free memory once" {
-    const s = std.time.ns_per_s;
-    try std.testing.expectEqual(@as(u64, 100), leftOf(2700, 2600, s));
-    try std.testing.expectEqual(@as(u64, 0), leftOf(2700, 3300, 0)); // (copies are larger than the file's rows)
-    try std.testing.expectEqual(@as(u64, 2700), leftOf(2700, 2600, 5 * s));
-    try std.testing.expectEqual(@as(u64, 2700), leftOf(2700, 0, 0));
-}
-
 /// pm.tierNow with this Mac's numbers.
 pub fn macRoom(share: u64) u64 {
     const m = os.macMem() orelse return share;
-    return pm.tierNow(share, m.avail +| wired.load(.monotonic), trunkLeft(), m.pressure);
+    return pm.tierNow(share, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk, m.pressure);
 }
 
 test {
