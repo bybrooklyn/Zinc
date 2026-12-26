@@ -361,6 +361,8 @@ late, sometimes more. Fast replies have neither.
 tok/s of whole replies, by turns: code 22.3 / 23.8 and 1,000 tokens 20.6 / 21.4 (three replies each); 500 tokens 26.4 / 27.4,
 question 23.2 / 23.2 and 2,000 tokens 21.8 / 22.0 (two each). So 2 GiB there; the processor's path was not measured and keeps
 1 GiB. In these runs the experts' share did not yet make room for the larger window; now it does.
+With that (two replies each by turns, 400 written, after a warm-up, same texts, nothing swapped): code 22.9 / 23.9, 500 tokens 26.3 / 26.9,
+1,000 tokens 21.1 / 21.9; at most 8.5 GB wired, at least 5.3 free.
 
 **Asking the drive early** for what a draft's words routed to last time (`ZINC_DRAFT_AHEAD=0`: off), on the GPU path, with / without
 it: with a window of 1 GiB code 22.5 / 23.3 (three replies each), with the 2 GiB above code 24.9 / 24.9 and 1,000 tokens
@@ -387,9 +389,20 @@ between command buffers 1.0. That is all of it, so nothing overlapped. With four
 against 23 for one row (its sums lay in an array that a loop counted through), and the GDN 6.3 ms a round against 1.2: a round
 goes over each layer's state twice, once to try the rows and once to keep those that were right.
 
-Launches that need nothing of each other may now run side by side (`Gpu.noBarrier`, `ZINC_DEV_APART=0` to compare): a layer's
-projections of the same input, the shared expert beside the routed ones. The router has kernels for 2, 3 and 4 rows. Neither is
-measured on a Mac yet.
+Launches that need nothing of each other now run side by side (`Gpu.noBarrier`, `ZINC_DEV_APART=0` to compare): a layer's
+projections of the same input, the shared expert beside the routed ones. The router has kernels for 2, 3 and 4 rows. Measured with
+the words given, by turns (old, new, new, old), the middle round without reads and wiring; every row had the bits of a step:
+
+| Rows a round | one after another | side by side |
+|---|---|---|
+| 4 | 58.1 ms | 56.3 |
+| 3 | 53.0 | 52.2 |
+| 1 | 42.3 | 42.5 |
+
+The router's product with four rows went from 87 to 25 us a layer, 2.5 ms a round, each kernel by itself and against an older run.
+What the two give in whole answers was not measured by turns. A dead end: int8 products that unpack the activations once for all rows,
+in threadgroup memory or as halves or floats: nearly every size and number of rows was slower than the kernels there are (4096 x
+2048 with four rows: 54 GB/s of weights at best, against 73).
 
 **Which of the two writes the answers** is decided when a model starts (`mac_pick.zig`), and one line says it. The GPU does
 when all of this holds, else the processor:
