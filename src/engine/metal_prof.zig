@@ -18,7 +18,7 @@ extern "c" fn zinc_mtl_prof_kernel(i: c_int, name: *[*:0]const u8, s: *f64, runs
 
 extern "c" fn zinc_mtl_prof_most(out: *[4]f64) void;
 extern "c" fn zinc_mtl_fill_done() u64;
-extern "c" fn zinc_mtl_sync_time(out: *[2]f64) void;
+extern "c" fn zinc_mtl_sync_time(out: *[9]f64) void;
 extern "c" fn zinc_mac_vm(out: *[4]u64) bool;
 
 const Kind = enum { gdn, attention, end };
@@ -129,11 +129,12 @@ pub fn chose(li: usize) void {
     n_legs += 1;
     at_chose = majors();
 }
-/// The waits until all that was sent had run, since the last question: all of them and the longest, ms.
-pub fn syncs() [2]f64 {
-    var s: [2]f64 = undefined;
+/// What metal_hal.c lists beside sync_s, times in ms, since the last question.
+pub fn syncs() [9]f64 {
+    var s: [9]f64 = undefined;
     zinc_mtl_sync_time(&s);
-    return .{ s[0] * 1e3, s[1] * 1e3 };
+    for ([_]usize{ 0, 1, 2, 3, 4, 6 }) |i| s[i] *= 1e3;
+    return s;
 }
 /// Pieces of the filler that ended so far (metal_fill.h).
 pub fn pieces() u64 {
