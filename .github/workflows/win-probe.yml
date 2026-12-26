@@ -1,0 +1,45 @@
+# one job: the unit tier on real Windows, for a throwaway ci-win/ branch
+name: win-probe
+on:
+  push:
+    branches: ["ci-win/**"]
+permissions:
+  contents: read
+env:
+  ZIG_VER: "0.17.1"
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (SHA-256 repo; actions/checkout cannot fetch it)
+        shell: bash # Git Bash, so the ubuntu checkout script runs unchanged
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git remote set-url origin "https://github.com/${{ github.repository }}.git"
+          git checkout --detach FETCH_HEAD
+      - name: Zig
+        shell: pwsh
+        run: |
+          $f = "zig-x86_64-windows-$env:ZIG_VER.zip"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VER/$f" -OutFile $f
+          $index = Invoke-RestMethod https://ziglang.org/download/index.json
+          $sum = $index.psobject.Properties[$env:ZIG_VER].Value.psobject.Properties['x86_64-windows'].Value.shasum
+          if (-not $sum) { throw "no shasum for $f in index.json" }
+          $got = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $sum.ToLowerInvariant()) { throw "shasum mismatch for ${f}: $got != $sum" }
+          Expand-Archive $f -DestinationPath .
+          Add-Content $env:GITHUB_PATH "$PWD/zig-x86_64-windows-$env:ZIG_VER"
+      - name: Unit tier (zig build test)
+        env:
+          ZINC_TEST_VERBOSE: "1" # prints each test name before it runs, so a hang names its test
+        run: zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 10m
+      - name: Test report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-report
+          path: .zig-cache/tmp/test-*.tsv
+          if-no-files-found: warn
