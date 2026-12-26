@@ -23,6 +23,7 @@ const PrefixCache = prefix_cache.Cache;
 const kv_room = @import("kv_room.zig");
 const ConvStore = @import("conv_store.zig").Store;
 const spec_sel = @import("spec_sel.zig");
+const round_log = @import("round_log.zig");
 const think_budget = @import("think_budget.zig");
 const predict_trace = @import("predict_trace.zig");
 const repeat_guard = @import("../tok/repeat_guard.zig");
@@ -1259,7 +1260,8 @@ pub const Session = struct {
                 _ = clock.stop(self);
             }
             // the head's feed is part of a round's time (plain rounds feed it too)
-            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + (Gpu.now() - feed_start), draft_ns, proposed, distinct);
+            const feed_ns = Gpu.now() - feed_start;
+            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, proposed, distinct);
             if (self.st.decode_profile) |profile| {
                 const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
                 timing.total_ns += self.decodeElapsed(round_start);
@@ -1279,6 +1281,12 @@ pub const Session = struct {
                     self.spec_depth.observe(own_accepted, drafted);
                     self.spec_depth.observeConf(conf[0..@min(conf.len, drafted)], own_accepted);
                 }
+            }
+            if (options.adapt and round_log.wanted()) {
+                var one: round_log.Round = .{ .rows = rows_n, .ms = @as(f64, @floatFromInt(verify_ns + feed_ns)) / 1e6, .reads = if (distinct) |n| @intCast(n) else -1, .draft_ms = @as(f64, @floatFromInt(draft_ns)) / 1e6, .proposed = proposed, .checked = drafted, .accepted = own_accepted };
+                const m = @min(one.conf.len, conf.len);
+                @memcpy(one.conf[0..m], conf[0..m]);
+                round_log.add(one);
             }
             if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
             if (copy) |c| c.usual(round.consumed, Gpu.now() - start_ns);

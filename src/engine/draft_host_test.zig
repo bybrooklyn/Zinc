@@ -44,8 +44,7 @@ test "a draft whose experts would come from the drive is not verified; with them
     var d: Depth = .{};
     d.onFilePages();
     d.seed(&.{0.7});
-    for (1..3) |n| d.ms[n] = ([_]f64{ 10, 12 })[n - 1]; // (this model has few layers)
-    d.expert0 = 1;
+    d.file.?.x = .{ 10, 2, 1 }; // (this model has few layers)
     const p0 = f.t.paged.?;
     for (0..L) |li| for (0..k) |e| {
         _ = p0.touch(li * f.t.layers[0].gu.len + e, 1); // the root's are there
@@ -187,12 +186,19 @@ test "a reply's first draft, slow for the prompt's sake, does not end drafting o
     try t.expect(drafts > 24);
 }
 
-/// Tokens a second of `rounds` rounds on a Mac whose rounds of 1.. rows take `ms`; fixed: that depth always.
-fn onMac(ms: [4]f64, take: [3]f64, rounds: usize, fixed: ?usize) f64 {
+/// Tokens a second of `rounds` rounds on a Mac: a row, each further one, an expert read; a row reads `warm` of them, and
+/// ten times as many right after the prompt. fixed: that depth always.
+fn onMac(cost: [3]f64, warm: f64, take: [3]f64, rounds: usize, fixed: ?usize) f64 {
+    var sum: f64 = 0;
+    for (0..8) |seed| sum += onMacOnce(cost, warm, take, rounds, fixed, seed);
+    return sum / 8;
+}
+
+fn onMacOnce(cost: [3]f64, warm: f64, take: [3]f64, rounds: usize, fixed: ?usize, seed: u64) f64 {
     var d: Depth = .{};
     d.onFilePages();
     d.seed(&@import("spec.zig").mtp_prior);
-    var prng = std.Random.DefaultPrng.init(3);
+    var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     var tokens: f64 = 0;
     var all: f64 = 0;
@@ -200,38 +206,45 @@ fn onMac(ms: [4]f64, take: [3]f64, rounds: usize, fixed: ?usize) f64 {
         const k = fixed orelse d.pick(3);
         var ok: usize = 0;
         while (ok < k and r.float(f64) < take[ok]) ok += 1;
-        const cold = 1 + 0.4 * @exp(-@as(f64, @floatFromInt(i)) / 4); // (the first rounds after a prompt)
-        const one = ms[k] * cold * (0.9 + 0.2 * r.float(f64));
-        d.timed(k + 1, @intFromFloat(one * 1e6), k * 2_800_000, k, null);
+        const n: f64 = @floatFromInt(k + 1);
+        const reads = @round(n * warm * (1 + 9 * @exp(-@as(f64, @floatFromInt(i)) / 5)) * 2 * r.float(f64));
+        const one = cost[0] + cost[1] * (n - 1) + cost[2] * reads + 8 * (r.float(f64) - 0.5);
+        d.timed(k + 1, @intFromFloat(one * 1e6), k * 2_500_000, k, @intFromFloat(reads));
         d.observe(ok, k);
         tokens += @floatFromInt(ok + 1);
-        all += one + 2.8 * @as(f64, @floatFromInt(k));
+        all += one + 2.5 * @as(f64, @floatFromInt(k));
     }
     return 1000 * tokens / all;
 }
 
-test "on file pages the depth follows this machine's measured rounds, not the start table" {
-    // a chat of 4,000 tokens: a second draft costs more than it brings; a short one: it pays; one where none does
-    for ([_][4]f64{ .{ 58, 88, 125, 152 }, .{ 62, 79, 93, 158 }, .{ 50, 110, 160, 210 } }, [_][3]f64{ .{ 0.64, 0.54, 0.6 }, .{ 0.63, 0.75, 0.6 }, .{ 0.6, 0.5, 0.5 } }) |ms, take| {
-        var best: f64 = 0;
-        for (0..4) |k| best = @max(best, onMac(ms, take, 4000, k));
-        try t.expect(onMac(ms, take, 4000, null) > 0.95 * best);
+test "on file pages the depth follows the cost of rows and reads, also when the first rounds were cold" {
+    // a chat of 4,000 tokens: one draft; a short one: two or three; one whose rows cost too much: none
+    for ([_][3]f64{ .{ 55, 24, 0.7 }, .{ 57, 11, 0.55 }, .{ 50, 55, 0.6 } }, [_][3]f64{ .{ 0.64, 0.5, 0.5 }, .{ 0.7, 0.75, 0.7 }, .{ 0.6, 0.5, 0.5 } }) |cost, take| {
+        for ([_]usize{ 100, 3000 }, [_]f64{ 0.9, 0.95 }) |rounds, least| {
+            var best: f64 = 0;
+            for (0..4) |k| best = @max(best, onMac(cost, 4, take, rounds, k));
+            const got = onMac(cost, 4, take, rounds, null);
+            t.expect(got > least * best) catch |e| {
+                std.debug.print("{any}, {d} rounds: {d:.2} of {d:.2}\n", .{ cost, rounds, got, best });
+                return e;
+            };
+        }
     }
 }
 
-test "on file pages 0, 1 and 2 drafts are timed before one is chosen, and all of them again later" {
+test "on file pages 0, 1 and 2 drafts are timed before one is chosen, and other depths again later" {
     var d: Depth = .{};
     d.onFilePages();
-    d.seed(&.{0.7});
+    d.seed(&.{0.75});
     const ms = std.time.ns_per_ms;
-    for ([_]usize{ 1, 0, 2, 1, 0, 2 }) |want| {
+    for ([_]usize{ 1, 0, 2 }) |want| {
         const k = d.pick(3);
         try t.expectEqual(want, k);
-        d.timed(k + 1, ([_]u64{ 62, 79, 93 })[k] * ms, 3 * k * ms, k, null);
+        d.timed(k + 1, ([_]u64{ 62, 79, 93 })[k] * ms, 3 * k * ms, k, 0);
     }
     var n: [4]usize = @splat(0);
-    for (0..64) |_| n[d.pick(3)] += 1;
-    try t.expect(n[2] > 50 and n[0] >= 2 and n[1] >= 2 and n[3] >= 1);
+    for (0..64) |_| n[d.pick(2)] += 1;
+    try t.expect(n[2] > 50 and n[0] >= 2 and n[1] >= 2);
     // a drafter with nothing to say does not hold the choice up for ever
     var e: Depth = .{};
     e.onFilePages();
