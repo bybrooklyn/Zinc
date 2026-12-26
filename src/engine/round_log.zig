@@ -1,4 +1,4 @@
-//! ZINC_ROUND_LOG=1: gen lists each round of a reply (rows, ms, experts read, drafts and what became of them), to replay a
+//! ZINC_HOST_ROUNDS=1: gen lists each round of a reply (rows, ms, experts read, drafts and what became of them), to replay a
 //! choice of depth on it. With a fixed loop's time beside each round: the clock of the core the rounds are run from.
 const std = @import("std");
 const Gpu = @import("gpu.zig").Gpu;
@@ -10,7 +10,7 @@ pub var n: usize = 0;
 var on: ?bool = null;
 
 pub fn wanted() bool {
-    if (on == null) on = if (std.c.getenv("ZINC_ROUND_LOG")) |v| v[0] != 0 and v[0] != '0' else false;
+    if (on == null) on = if (std.c.getenv("ZINC_HOST_ROUNDS")) |v| v[0] != 0 and v[0] != '0' else false;
     return on.?;
 }
 
