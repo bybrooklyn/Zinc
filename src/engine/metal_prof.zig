@@ -40,6 +40,9 @@ const Row = struct {
     reads: f64 = 0, // the GPU waits for these
     clock: f64 = 0,
     held: f64 = 0, // GB of experts wired for the GPU
+    allowed: f64 = 0, // GB of them that may be (xroom.zig)
+    back: f64 = 0, // how often that went back, since the start
+    slow: f64 = 0, // pieces whose wiring waited for the drive
     free: f64 = 0, // GB macOS could hand out now
     pressure: f64 = 0, // 1 fine, 2 a warning, 4 critical
     swapped: f64 = 0, // MB in and out during the token
@@ -54,7 +57,7 @@ pub var on: bool = false;
 pub var each: bool = false;
 var asked = false;
 /// What xgpu.zig adds to while on: nanoseconds and counts.
-pub var x: struct { wiring: u64 = 0, wired: u64 = 0, commits: u64 = 0, missing: u64 = 0, from_drive: u64 = 0, reads: u64 = 0, wait: u64 = 0 } = .{};
+pub var x: struct { wiring: u64 = 0, slow: u64 = 0, back: u64 = 0, allowed: u64 = 0, wired: u64 = 0, commits: u64 = 0, missing: u64 = 0, from_drive: u64 = 0, reads: u64 = 0, wait: u64 = 0 } = .{};
 
 var rows: std.ArrayList(Row) = .empty;
 var cur: Row = .{};
@@ -127,11 +130,12 @@ pub fn end(experts: u64, ple: u64, gpu: *Gpu) void {
     cur.ple = ms(ple);
     cur.wiring = ms(x.wiring);
     cur.reads = ms(x.reads);
-    inline for (.{ "wired", "commits", "missing", "from_drive" }) |f| @field(cur, f) = @floatFromInt(@field(x, f));
+    cur.allowed = @as(f64, @floatFromInt(x.allowed)) / (1 << 30);
+    inline for (.{ "wired", "commits", "missing", "from_drive", "back", "slow" }) |f| @field(cur, f) = @floatFromInt(@field(x, f));
     cur.faults = @floatFromInt(majors() -| faults0);
     cur.heat = @floatFromInt(zinc_mtl_thermal());
     if (os.macMem()) |m| {
-        cur.held = @as(f64, @floatFromInt(@import("xpaged.zig").wired.load(.monotonic))) / (1 << 30);
+        cur.held = @as(f64, @floatFromInt(@import("xpaged.zig").wired.load(.monotonic) -| @import("xpaged.zig").wired_trunk.load(.monotonic))) / (1 << 30);
         cur.free = @as(f64, @floatFromInt(m.avail)) / (1 << 30);
         cur.pressure = @floatFromInt(m.pressure);
         cur.swapped = @as(f64, @floatFromInt((m.swapins + m.swapouts -| mem0) * m.page_size)) / (1 << 20);
@@ -142,7 +146,7 @@ pub fn end(experts: u64, ple: u64, gpu: *Gpu) void {
     std.debug.print("{s}", .{line(&buf, rows.items.len, cur)});
 }
 
-fn majors() u64 {
+pub fn majors() u64 {
     if (comptime @import("builtin").os.tag == .windows) return 0;
     var ru: std.c.rusage = undefined;
     return if (std.c.getrusage(0, &ru) == 0) @intCast(ru.majflt) else 0;
@@ -164,8 +168,8 @@ fn clock(gpu: *Gpu) !f64 {
 }
 
 fn line(buf: []u8, n: usize, r: Row) []const u8 {
-    return std.fmt.bufPrint(buf, "metal token {d}: {d:.1} ms (+{d:.1} between); GPU busy {d:.1}, gaps {d:.1} (longest {d:.1}), {d:.0} buffers, {d:.0} launches; driver {d:.1}, sending {d:.1} + {d:.1}, waiting {d:.1}; experts on the CPU {d:.1}, missing {d:.0} ({d:.0} from the drive) read in {d:.1}; wiring {d:.2} ({d:.0} moved, {d:.0} commits); n-grams {d:.1}; clock {d:.2}, held {d:.1} GB, free {d:.1} GB, pressure {d:.0}, swapped {d:.0} MB, {d:.0} faults, heat {d:.0}\n", .{
-        n, r.wall, r.between, r.busy, r.gap, r.longest, r.buffers, r.launches, r.driver, r.encode, r.commit, r.wait, r.cpu_experts, r.missing, r.from_drive, r.reads, r.wiring, r.wired, r.commits, r.ple, r.clock, r.held, r.free, r.pressure, r.swapped, r.faults, r.heat,
+    return std.fmt.bufPrint(buf, "metal token {d}: {d:.1} ms (+{d:.1} between); GPU busy {d:.1}, gaps {d:.1} (longest {d:.1}), {d:.0} buffers, {d:.0} launches; driver {d:.1}, sending {d:.1} + {d:.1}, waiting {d:.1}; experts on the CPU {d:.1}, missing {d:.0} ({d:.0} from the drive) read in {d:.1}; wiring {d:.2} ({d:.0} moved, {d:.0} commits); n-grams {d:.1}; clock {d:.2}, held {d:.1} GB of {d:.1} ({d:.0} back, {d:.0} slow), free {d:.1} GB, pressure {d:.0}, swapped {d:.0} MB, {d:.0} faults, heat {d:.0}\n", .{
+        n, r.wall, r.between, r.busy, r.gap, r.longest, r.buffers, r.launches, r.driver, r.encode, r.commit, r.wait, r.cpu_experts, r.missing, r.from_drive, r.reads, r.wiring, r.wired, r.commits, r.ple, r.clock, r.held, r.allowed, r.back, r.slow, r.free, r.pressure, r.swapped, r.faults, r.heat,
     }) catch "metal token: line too long\n";
 }
 
@@ -189,12 +193,12 @@ pub fn report() void {
     const m = [3]Row{ mean(rs), mean(rs[0..h]), mean(rs[h..]) };
     std.debug.print("\nmetal: mean of {d} tokens (ms)          all   first half  second half\n", .{rs.len});
     inline for (.{
-        .{ "the token", "wall" },                  .{ "between two tokens", "between" },  .{ "GPU busy", "busy" },                 .{ "GPU gaps", "gap" },                    .{ "longest gap", "longest" },
-        .{ "driver", "driver" },                   .{ "sending: launches", "encode" },    .{ "sending: buffers", "commit" },       .{ "CPU waits for the GPU", "wait" },      .{ "experts on the CPU", "cpu_experts" },
-        .{ "missing experts read", "reads" },      .{ "wiring", "wiring" },               .{ "n-grams on the CPU", "ple" },        .{ "command buffers (count)", "buffers" }, .{ "launches (count)", "launches" },
-        .{ "missing experts (count)", "missing" }, .{ "  from the drive", "from_drive" }, .{ "experts moved (count)", "wired" },   .{ "wire commits (count)", "commits" },    .{ "clock: a fixed GPU job", "clock" },
-        .{ "experts wired (GB)", "held" },         .{ "free memory (GB)", "free" },       .{ "pressure (1 is fine)", "pressure" }, .{ "swapped (MB)", "swapped" },            .{ "faults from the drive (count)", "faults" },
-        .{ "heat (0 to 3)", "heat" },
+        .{ "the token", "wall" },                  .{ "between two tokens", "between" },           .{ "GPU busy", "busy" },               .{ "GPU gaps", "gap" },                    .{ "longest gap", "longest" },
+        .{ "driver", "driver" },                   .{ "sending: launches", "encode" },             .{ "sending: buffers", "commit" },     .{ "CPU waits for the GPU", "wait" },      .{ "experts on the CPU", "cpu_experts" },
+        .{ "missing experts read", "reads" },      .{ "wiring", "wiring" },                        .{ "n-grams on the CPU", "ple" },      .{ "command buffers (count)", "buffers" }, .{ "launches (count)", "launches" },
+        .{ "missing experts (count)", "missing" }, .{ "  from the drive", "from_drive" },          .{ "experts moved (count)", "wired" }, .{ "wire commits (count)", "commits" },    .{ "clock: a fixed GPU job", "clock" },
+        .{ "experts wired (GB)", "held" },         .{ "experts allowed (GB)", "allowed" },         .{ "slow wiring (count)", "slow" },    .{ "free memory (GB)", "free" },           .{ "pressure (1 is fine)", "pressure" },
+        .{ "swapped (MB)", "swapped" },            .{ "faults from the drive (count)", "faults" }, .{ "heat (0 to 3)", "heat" },
     }) |f| std.debug.print("{s: <30} {d: >10.2} {d: >12.2} {d: >12.2}\n", .{ f[0], @field(m[0], f[1]), @field(m[1], f[1]), @field(m[2], f[1]) });
     for (std.enums.values(Kind), [_][]const u8{ "layers with a GDN", "layers with attention", "before and after them" }) |k, name| {
         const i = @backingInt(k);
@@ -207,6 +211,7 @@ pub fn report() void {
         all += a.*;
     }
     if (all > 0) std.debug.print("experts used (ZINC_POOL_PROF=1): {d:.1} a token: {d} % in the tier, {d} % read just before, {d} % from the file\n", .{ @as(f64, @floatFromInt(all)) / @as(f64, @floatFromInt(rows.items.len)), u[0] * 100 / all, u[1] * 100 / all, u[2] * 100 / all });
+    std.debug.print("wired beside the experts: {d} MB of the trunk\n", .{@import("xpaged.zig").wired_trunk.load(.monotonic) >> 20});
     if (xtier.current) |t| std.debug.print("tier: {d} MB in it, {d} MB allowed now, {d} in and {d} out so far\n", .{ t.resident.load(.monotonic) >> 20, t.budget.load(.monotonic) >> 20, t.moves, t.drops });
     kernels();
 }

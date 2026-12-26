@@ -46,7 +46,7 @@ static void say_err(const char *what, id err) {
 }
 
 /* ---- buffers: sorted by base; a pointer resolves to the last base at or below it ---- */
-typedef struct { uintptr_t base; size_t len; id buf; uintptr_t tag; bool owned; } Buf;
+typedef struct { uintptr_t base; size_t len; id buf; uintptr_t tag; bool owned, wired; } Buf;
 static Buf *bufs;
 static size_t nbufs, capbufs;
 
@@ -59,7 +59,7 @@ static bool add_buf(uintptr_t base, size_t len, id buf, uintptr_t tag, bool owne
     }
     size_t i = nbufs;
     while (i > 0 && bufs[i - 1].base > base) bufs[i] = bufs[i - 1], i--;
-    bufs[i] = (Buf){ base, len, buf, tag, owned };
+    bufs[i] = (Buf){ base, len, buf, tag, owned, false };
     nbufs++;
     return true;
 }
@@ -91,13 +91,19 @@ size_t zinc_mtl_span(DevPtr p, size_t *before) {
     return left;
 }
 
+static id rset[2]; /* zinc_mtl_wire */
+static uint64_t named; /* bytes of bufs in set 1 that lie in host memory (the trunk, in its file) */
 static void drop_where(uintptr_t key, bool by_tag) {
     size_t j = 0;
+    bool out = false;
     for (size_t i = 0; i < nbufs; i++) {
-        if ((by_tag ? bufs[i].tag : bufs[i].base) == key && (by_tag || bufs[i].owned)) M0(void, bufs[i].buf, "release");
-        else bufs[j++] = bufs[i];
+        if ((by_tag ? bufs[i].tag : bufs[i].base) == key && (by_tag || bufs[i].owned)) {
+            if (bufs[i].wired) M1(void, rset[1], "removeAllocation:", id, bufs[i].buf), named -= bufs[i].owned ? 0 : bufs[i].len, out = true;
+            M0(void, bufs[i].buf, "release");
+        } else bufs[j++] = bufs[i];
     }
     nbufs = j;
+    if (out) M0(void, rset[1], "commit"); /* before the memory goes */
 }
 
 /* ---- streams ---- */
@@ -399,22 +405,21 @@ void zinc_mtl_host_unregister(void *ptr) {
 /* Host memory that kernels reach by address (xgpu.zig): no launch names it, so a residency set of the stream's
  * queue keeps it mapped (macOS 15). Changes hold from the next wire_commit on. Returns what unwire takes.
  * Two sets: what always stays (0), and what macOS can have back while nothing reads it (1, wire_rest). */
-static id rset[2];
 static bool resting; /* set 1 is off its queue */
+static void make_set(int set, void *sp) {
+    if (rset[set]) return;
+    id c = cls_("MTLResidencySetDescriptor"), desc = c ? M0(id, M0(id, c, "alloc"), "init") : 0, err = 0;
+    if (!desc) return;
+    rset[set] = M2(id, dev, "newResidencySetWithDescriptor:error:", id, desc, id *, &err);
+    M0(void, desc, "release");
+    if (!rset[set]) say_err("residency set", err);
+    else if (!set || !resting) M1(void, st(sp)->q, "addResidencySet:", id, rset[set]);
+}
 void *zinc_mtl_wire(void *ptr, size_t bytes, int set, void *sp, uint64_t *at) {
     if (!dev || !bytes) return 0;
     void *p = pool_push();
     pthread_mutex_lock(&mu);
-    if (!rset[set]) {
-        id c = cls_("MTLResidencySetDescriptor"), desc = c ? M0(id, M0(id, c, "alloc"), "init") : 0, err = 0;
-        if (desc) {
-            rset[set] = M2(id, dev, "newResidencySetWithDescriptor:error:", id, desc, id *, &err);
-            M0(void, desc, "release");
-            if (rset[set]) {
-                if (!set || !resting) M1(void, st(sp)->q, "addResidencySet:", id, rset[set]);
-            } else say_err("residency set", err);
-        }
-    }
+    make_set(set, sp);
     size_t pg = (size_t)getpagesize();
     uintptr_t lo = (uintptr_t)ptr & ~(pg - 1), hi = ((uintptr_t)ptr + bytes + pg - 1) & ~(pg - 1);
     id b = rset[set] ? M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, (void *)lo, NSUInteger, hi - lo, NSUInteger, 0, void *, 0) : 0;
@@ -441,6 +446,26 @@ void zinc_mtl_wire_commit(void) {
             if (!i || !resting) M0(void, rset[i], "requestResidency");
         }
     pthread_mutex_unlock(&mu);
+}
+/* The buffers that launches name (the trunk, the K/V) into set 1 or out of it, from the next commit on. Returns the bytes in it that are
+ * the host's, so the trunk. Without it
+ * the driver wires them for each command buffer again as soon as memory is not plentiful: 2.3 GB, 40 ms a token. */
+uint64_t zinc_mtl_wire_named(bool on, bool *more, void *sp) {
+    void *p = pool_push();
+    pthread_mutex_lock(&mu);
+    make_set(1, sp);
+    *more = false;
+    for (size_t i = 0; rset[1] && i < nbufs; i++)
+        if (bufs[i].wired != on && bufs[i].len >= (size_t)1 << 20) {
+            if (on) M1(void, rset[1], "addAllocation:", id, bufs[i].buf);
+            else M1(void, rset[1], "removeAllocation:", id, bufs[i].buf);
+            if (!bufs[i].owned) named += on ? bufs[i].len : -bufs[i].len;
+            bufs[i].wired = on, *more = true;
+        }
+    uint64_t n = named;
+    pthread_mutex_unlock(&mu);
+    pool_pop(p);
+    return n;
 }
 /* Set 1 given back to macOS (the buffers stay, their addresses too), or wired again. No launch that reads it may
  * run; any thread. */

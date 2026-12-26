@@ -173,6 +173,8 @@ pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
 
 /// Bytes of the file that the GPU has wired (xgpu.zig): macOS counts them neither as free nor as file pages.
 pub var wired: std.atomic.Value(u64) = .init(0);
+/// Of them the trunk's. (Counted or not by whether macOS happened to have it wired, the tier was 2 GB apart.)
+pub var wired_trunk: std.atomic.Value(u64) = .init(0);
 
 /// pm.tierNow with this Mac's numbers.
 pub fn macRoom(share: u64) u64 {
