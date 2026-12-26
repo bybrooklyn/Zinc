@@ -323,3 +323,34 @@ again, or in another order, moves 20-30%, so the tables give the best of several
 - Metal int8 matvec (`zn bench gpu`): 23-25 GB/s on 1 MB matrices, 63-72 at 16-32 MB, with a
   ~12 µs floor a call. The 32-token column waits for `mm_q8q8`.
 - `zn bench step|rows|round|vram|prefill` stop at the first unported kernel.
+
+## 8. The GPU path's stalls and how much is wired (2026-12-26)
+
+**Measured** on the MacBook Air M4 with 16 GB, macOS 27.2, with `ZINC_XGPU=1` and `ZINC_METAL_DRAFT=1`: replies of 400
+tokens, always the likeliest token, with and without a change by turns. The path is off by default.
+
+Some whole replies are about 10% slower than others with the same text. In those, single rounds stall in two ways: the
+round's end comes some 50 ms late (an *end wait*, counted over 30 ms), or the choice of a layer's experts comes 6 to 27 ms
+late, sometimes more. Fast replies have neither.
+
+| One prompt, about 227 rounds a reply | End waits in each reply |
+|---|---|
+| 55% of the memory wired | 14 to 30 in 40 slow replies, 0 in 14 fast ones |
+| 52% | 7, 0, 10 |
+| 50% | 1, 1, 1 |
+| 48% | 0, 0, 0 (and 0 in 8 replies to four other prompts) |
+| 55%, no filler (`ZINC_METAL_FILL=0`) | 1, 0, 0 |
+| 55%, the wired sets on the filler's queue too | 0, 0, 0, 0, 1, 0 (another prompt: 1, 0, 0) |
+| 48%, the wired sets on the filler's queue too | 0, 0, 0 |
+
+- **What follows from it:** the wired sets belong to both queues, and 48% is the default share. Without the change to the
+  queues, 48% was about as fast as 55% (2% slower to 5% faster over five prompts, two or three replies each). With it,
+  55% is about 3% faster on the one prompt tried (23.9 against 23.1 tok/s, not by turns). The default leaves 1 GB more to
+  other programs; `ZINC_XGPU_WIRED=55` takes the speed. 48% is the largest share tried that had no end wait, on this one
+  Mac. No limit that macOS reports lies near it (it recommends up to 12,124 MiB, the device had 7,000 to 7,700).
+- **A reading, not shown:** when the GPU goes from the filler's queue, which had no residency set, to ours, macOS does work
+  that grows with what is wired.
+- **Did not help:** threads that stay awake or poll, work sent only when its experts are there, asking for residency
+  again before each round.
+- **Open:** the late choices of a layer. They get fewer with the sets on both queues but do not go, and why a whole reply
+  is slow or fast is not known.

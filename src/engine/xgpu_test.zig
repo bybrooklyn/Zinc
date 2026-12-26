@@ -237,7 +237,7 @@ const Small = struct {
     fn mac(held: u64) xroom.Mac {
         over = @max(over, held);
         const base: u64 = 4_000_000_000;
-        return .{ .total = 100 * (base + room * one) / xroom.most_wired, .wired = base + (late orelse held), .free = 1 << 40 };
+        return .{ .total = 100 * (base + room * one) / xroom.usual_wired, .wired = base + (late orelse held), .free = 1 << 40 };
     }
 };
 
