@@ -184,18 +184,12 @@ static inline float xe_exp(float x) {
 static inline float xe_silu(float x) { return x * (1.f / (1.f + xe_exp(-x))); }
 
 // roundf(v * inv) clamped to +-127, as quant_bp3.c
-static inline char xe_round(float v, float inv) {
-    float x = v * inv, t = trunc(x);
-    if (fabs(x - t) >= 0.5f) t = t + copysign(1.f, x);
-    return char(int(t < -127.f ? -127.f : t > 127.f ? 127.f : t));
-}
-
 // a simdgroup's 64 values (a, b: lane, 32 + lane) into q and their scale, times k
 static inline void xe_quant64(float a, float b, device char *q, device float *qs, uint lane, float k) {
     float m = simd_max(fmax(fabs(a), fabs(b)));
     float inv = m == 0.f ? 0.f : 127.f / m;
-    q[lane] = xe_round(a, inv);
-    q[32 + lane] = xe_round(b, inv);
+    q[lane] = act_round(a * inv);
+    q[32 + lane] = act_round(b * inv);
     if (lane == 0) *qs = k == 1.f ? m / 127.f : (m / 127.f) * k;
 }
 
