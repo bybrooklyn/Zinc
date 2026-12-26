@@ -181,6 +181,7 @@ test {
     _ = @import("cli/chat/begin_test.zig"); // named here so that a filter finds its tests
     _ = @import("engine/pf_cut.zig");
     _ = @import("engine/pf_side.zig");
+    _ = @import("tools/sandbox_files.zig"); // its tests ran in no build
     _ = @import("engine/likely.zig");
     _ = @import("engine/gpu.zig");
     _ = @import("engine/xwrap.zig");

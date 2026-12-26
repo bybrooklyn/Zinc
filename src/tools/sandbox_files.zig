@@ -190,3 +190,29 @@ pub fn freeFiles(a: std.mem.Allocator, files: []File) void {
     }
     a.free(files);
 }
+
+test "sandbox_files: a FIFO in the workspace is skipped, never opened for reading" {
+    const t = std.testing;
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "reg", .data = "r" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(t.io, &buf)];
+    // mkfifo via the C library: opening a FIFO for reading would block without a writer
+    const dir = try std.Io.Dir.cwd().openDir(t.io, root, .{ .iterate = true });
+    defer dir.close(t.io);
+    const fifo_path = try std.fmt.allocPrintSentinel(t.allocator, "{s}/pipe", .{root}, 0);
+    defer t.allocator.free(fifo_path);
+    const mkfifo = @extern(*const fn ([*:0]const u8, c_uint) callconv(.c) c_int, .{ .name = "mkfifo" });
+    try t.expect(mkfifo(fifo_path.ptr, 0o644) == 0);
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const before: Snapshot = .empty;
+    const ch = try changed(t.allocator, t.io, root, before, 1 << 20);
+    defer freeFiles(t.allocator, ch);
+    try t.expectEqual(@as(usize, 1), ch.len);
+    try t.expectEqualStrings("reg", ch[0].name);
+    const snap = try snapshot(arena.allocator(), t.io, root);
+    try t.expect(!snap.contains("pipe"));
+}
