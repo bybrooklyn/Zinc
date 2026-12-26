@@ -341,16 +341,30 @@ late, sometimes more. Fast replies have neither.
 | 48% | 0, 0, 0 (and 0 in 8 replies to four other prompts) |
 | 55%, no filler (`ZINC_METAL_FILL=0`) | 1, 0, 0 |
 | 55%, the wired sets on the filler's queue too | 0, 0, 0, 0, 1, 0 (another prompt: 1, 0, 0) |
-| 48%, the wired sets on the filler's queue too | 0, 0, 0 |
+| 48%, the wired sets on the filler's queue too (the default) | 0 in 14 replies, and in 8 to four other prompts |
 
 - **What follows from it:** the wired sets belong to both queues, and 48% is the default share. Without the change to the
   queues, 48% was about as fast as 55% (2% slower to 5% faster over five prompts, two or three replies each). With it,
-  55% is about 3% faster on the one prompt tried (23.9 against 23.1 tok/s, not by turns). The default leaves 1 GB more to
-  other programs; `ZINC_XGPU_WIRED=55` takes the speed. 48% is the largest share tried that had no end wait, on this one
-  Mac. No limit that macOS reports lies near it (it recommends up to 12,124 MiB, the device had 7,000 to 7,700).
+  55% is about 4% faster on the one prompt tried (24.3 against 23.4 tok/s, three replies each by turns). The default leaves
+  1 GB more to other programs; `ZINC_XGPU_WIRED=55` takes the speed. 48% is the largest share tried that had
+  no end wait, on this one Mac. No limit that macOS reports lies near it (it recommends up to 12,124 MiB, the device had 7,000 to 7,700).
 - **A reading, not shown:** when the GPU goes from the filler's queue, which had no residency set, to ours, macOS does work
   that grows with what is wired.
 - **Did not help:** threads that stay awake or poll, work sent only when its experts are there, asking for residency
   again before each round.
 - **Open:** the late choices of a layer. They get fewer with the sets on both queues but do not go, and why a whole reply
   is slow or fast is not known.
+
+The processor alone and the GPU path with these defaults, tok/s, the mean of two replies each by turns, both with the small
+draft head and the same rule for how many words it drafts:
+
+| Prompt | Whole reply, processor / GPU | After 150 words |
+|---|---|---|
+| code | 22.2 / 23.0 (+4%) | 21.6 / 23.6 |
+| question | 22.5 / 23.7 (+6%) | 22.9 / 25.0 |
+| 500 tokens | 21.3 / 26.7 (+25%) | 23.2 / 28.6 |
+| 1,000 tokens | 19.3 / 22.2 (+15%) | 21.2 / 23.7 |
+| 2,000 tokens | 18.6 / 21.2 (+14%) | 19.7 / 22.7 |
+
+The whole Mac had at most 8.6 GB wired and at least 4.8 GB free or easily freed; with the processor alone 1.9 GB and 10.9.
+Nothing was swapped out. Two replies are few: the processor's two at 1,000 tokens were 18.3 and 20.2.
