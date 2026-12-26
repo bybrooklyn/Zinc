@@ -3,21 +3,20 @@
 //! first start does not wait for it. Where that fails, nothing is said: the first start does it, as ever.
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
-const pc = @import("../sys/pc.zig");
+const config = @import("../config.zig");
 const users = @import("vram_users.zig");
 const gpu = @import("../engine/gpu.zig");
 const mix = @import("../engine/gpu_mix.zig");
 
 pub const verb = "__card-ready";
-/// Set for what `zn setup` starts (its `zn pull`), so the work is not begun twice.
-const begun = "ZINC_CARD_READY";
 /// Another program with this much of the card's memory is at work there: leave it alone.
 const busy_mib = 1024;
+/// A driver that hangs would keep the child, and its lock, for ever.
+const longest_s = 600;
 
 /// Begins it and does not wait. (A cache that is warm already costs the child a tenth of a second.)
 pub fn start(io: std.Io, a: std.mem.Allocator) void {
-    if (hal.metal or @import("builtin").is_test or pc.c.getenv(begun) != null or !hal.jitKept()) return;
-    _ = pc.setenv(begun, "1", 1);
+    if (hal.metal or @import("builtin").is_test or !hal.jitKept()) return;
     var env = environ(a) catch return;
     defer env.deinit();
     var eb: [std.fs.max_path_bytes]u8 = undefined;
@@ -41,17 +40,38 @@ fn environ(a: std.mem.Allocator) !std.process.Environ.Map {
 
 /// The child: opens the card zn would take and loads all modules once.
 pub fn child(gpa: std.mem.Allocator, io: std.Io) u8 {
+    (std.Thread.spawn(.{}, giveUp, .{io}) catch return 0).detach();
     _ = @import("../gov/prio.zig").set(.background); // (the driver's threads get it from this one)
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
+    const held = alone(io, arena.allocator(), config.homeDir()) orelse return 0;
+    defer held.close(io);
     if (busy(users.topUsers(io, arena.allocator(), 1))) return 0;
     if (!hal.Backend.init(hal.auto_ordinal)) return 0;
     if (hal.vulkan() or hal.hip) return 0;
+    if (hal.Backend.memInfo()) |m| if (m.free < busy_mib << 20) return 0; // (Windows does not say who has it)
     const g = gpu.Gpu.init(gpa, hal.auto_ordinal) catch return 0;
     defer g.deinit();
     _ = mix.func(g, "k_xm_mv") catch {};
     _ = mix.prompt(g) catch {};
     return 0;
+}
+
+fn giveUp(io: std.Io) void {
+    std.Io.sleep(io, .fromSeconds(longest_s), .awake) catch return;
+    std.c._exit(0);
+}
+
+/// One at a time: `zn setup` starts `zn pull`, and there may be two of either. Null: another one is at it,
+/// or there is no home to write to, where the driver could not keep its work either.
+fn alone(io: std.Io, a: std.mem.Allocator, home: []const u8) ?std.Io.File {
+    var d = std.Io.Dir.cwd().openDir(io, home, .{}) catch return null;
+    defer d.close(io);
+    const data = config.dataDirName(io, home);
+    d.createDirPath(io, data) catch return null;
+    const at = std.fs.path.join(a, &.{ data, "card-ready.lock" }) catch return null;
+    defer a.free(at);
+    return d.createFile(io, at, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch null;
 }
 
 fn busy(top: []const users.User) bool {
@@ -68,4 +88,21 @@ test "card ready: a card at work is left alone, a desktop's share is not work" {
     try std.testing.expect(!busy(&.{}));
     try std.testing.expect(!busy(&.{.{ .pid = 1, .mib = 600, .name = "" }}));
     try std.testing.expect(busy(&.{.{ .pid = 1, .mib = 5000, .name = "" }}));
+}
+
+test "card ready: one at a time, and not without a home" {
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const home = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(home);
+    const one = alone(io, a, home) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(alone(io, a, home) == null);
+    one.close(io);
+    (alone(io, a, home) orelse return error.TestUnexpectedResult).close(io);
+    const none = try std.fs.path.join(a, &.{ home, "none" });
+    defer a.free(none);
+    try std.testing.expect(alone(io, a, none) == null);
+    try std.testing.expectError(error.FileNotFound, t.dir.access(io, "none", .{}));
 }
