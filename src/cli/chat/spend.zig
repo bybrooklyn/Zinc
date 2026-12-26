@@ -39,7 +39,8 @@ pub fn add(gpa: Allocator, io: std.Io, pen: ?*Pen, data: []const u8, by: []const
 fn put(_: Allocator, io: std.Io, p: []const u8, l: []const u8) anyerror!void {
     const dir = std.Io.Dir.cwd();
     dir.createDirPath(io, std.fs.path.dirname(p).?) catch return;
-    const f = dir.createFile(io, p, .{ .truncate = false, .lock = .exclusive }) catch return;
+    // .read: without it Windows refuses the stat below, and no line was ever written there
+    const f = dir.createFile(io, p, .{ .read = true, .truncate = false, .lock = .exclusive }) catch return;
     defer f.close(io);
     f.writePositionalAll(io, l, (f.stat(io) catch return).size) catch {}; // (only a sum less on the Models screen)
 }
