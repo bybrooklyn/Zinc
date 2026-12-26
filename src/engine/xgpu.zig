@@ -143,6 +143,8 @@ pub const XGpu = struct {
     warned: xroom.Warned = .{},
     added: u64 = 0, // bytes wired since `added_at`: macOS may not count them yet
     added_at: u64 = 0,
+    given: u64 = 0, // and bytes let go of since `given_at`: it may count them still
+    given_at: u64 = 0,
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -302,8 +304,9 @@ pub const XGpu = struct {
         return @as([*]u32, @ptrFromInt(p))[0..n];
     }
 
-    /// The bytes of experts that may be wired as the whole Mac's memory is now (xroom.cap).
-    fn capNow(x: *XGpu) u64 {
+    /// The bytes of experts that may be wired as the whole Mac's memory is now (xroom.cap). `gone`: bytes let go of
+    /// that its count may still have.
+    fn capNow(x: *XGpu, gone: u64) u64 {
         const no_cap = std.math.maxInt(u64);
         if (xpaged.lab_room.load(.monotonic) > 0) return no_cap; // (the bench that looks for the edge)
         const m: xroom.Mac = if (mac_test) |f| f(x.bytes) else if (os.macMem()) |m|
@@ -311,7 +314,7 @@ pub const XGpu = struct {
         else
             return no_cap; // (the simulator)
         const percent = if (std.c.getenv("ZINC_XGPU_WIRED")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch xroom.most_wired else xroom.most_wired;
-        return @min(xroom.cap(m, x.bytes, percent), x.warned.look(m.pressure, x.bytes, os.monoNs()));
+        return @min(xroom.cap(m, x.bytes, percent) +| gone, x.warned.look(m.pressure, x.bytes, os.monoNs()));
     }
 
     /// Where every expert lies from now on: the one place that knows what they lie in. Before a step, or while
@@ -326,7 +329,9 @@ pub const XGpu = struct {
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
         if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
-        const most = x.capNow();
+        // (what went a moment ago must not count as too much again: step by step everything would go)
+        if (os.monoNs() - x.given_at > settle_ns) x.given = 0;
+        const most = x.capNow(x.given);
         allowed = @min(allowed, most);
         calm = calm_asked;
         const let_go = if (x.bytes > most or x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
@@ -335,6 +340,7 @@ pub const XGpu = struct {
             prof.x.back = x.room.back;
         }
         const t0 = Gpu.now();
+        const held = x.bytes;
         if (x.last - x.sorted > std.time.ns_per_s) x.sort();
         var gone: usize = 0;
         for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic) and gone < let_go) {
@@ -350,12 +356,16 @@ pub const XGpu = struct {
         }
         prof.x.wired += gone;
         if (changed or gone > 0) x.commit();
+        if (gone > 0) {
+            if (x.given == 0) x.given_at = os.monoNs();
+            x.given += held - x.bytes;
+        }
         const time: u64 = if (!step) wire_soon_ns else if (x.bytes < @min(allowed, x.t.resident.load(.monotonic)) / 2) wire_all_ns else wire_ns;
         if (x.next >= x.order.len) x.next = 0;
         while (x.bytes < allowed and Gpu.now() - t0 < time) {
             // (before each piece: others take memory too)
             if (os.monoNs() - x.added_at > settle_ns) x.added = 0;
-            allowed = @min(allowed, x.capNow() -| x.added);
+            allowed = @min(allowed, x.capNow(0) -| x.added);
             const from = Gpu.now();
             const before = x.bytes;
             const new = x.wirePiece(allowed, t0 + time);
@@ -785,7 +795,7 @@ pub var no_pages: bool = false;
 pub var short_test: ?bool = null;
 
 /// So long macOS's count of wired memory may take to follow.
-pub var settle_ns: u64 = 200 * std.time.ns_per_ms;
+pub var settle_ns: u64 = 500 * std.time.ns_per_ms;
 
 /// Tests: the Mac's memory while so many bytes of experts are wired.
 pub var mac_test: ?*const fn (held: u64) xroom.Mac = null;
