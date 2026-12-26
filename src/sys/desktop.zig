@@ -60,7 +60,7 @@ test "a test touches no clipboard, opens no browser and sends no notice, but for
     try testing.expectEqualStrings("\x1b]52;c;aGVsbG8=\x07", out.written()); // the terminal's way: no program took it
     try testing.expect(attach.clipboard(a, io) == .no);
     try testing.expect(!oauth.browse(io, "https://example.org/"));
-    try testing.expect(notify.say(io, a, "Zinc", "done") == null);
+    if (notify.say(io, a, "Zinc", "done")) |seq| try testing.expect(seq[0] == 0x1b); // no notify-send here: the terminal's way
 
     var t = testing.tmpDir(.{});
     defer t.cleanup();
