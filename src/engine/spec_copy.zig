@@ -1,10 +1,12 @@
 //! Long drafts for text the model writes again (a file with one rename): once the last tokens
 //! occur earlier, a place in that source is followed, and one round checks as many of the
-//! tokens after it as pay. The length has no table and no limit of its own: after A tokens
-//! copied in a row, k more hold with a chance of about A / (A + k), and a round's time is
-//! fitted to the rounds seen; the length with the most expected tokens a ms wins, if it beats
-//! the usual drafter's rounds. Edits are learned: once the text runs on with the source again,
-//! the tokens that changed are drafted changed at the next such spot.
+//! tokens after it as pay. A new place costs nothing at first: the usual drafter goes on until
+//! `holds` tokens came as the source has them, as most places only look alike (code full of
+//! the same calls). Then the length has no table and no limit of its own: the chance that a
+//! token holds comes from the run so far and from how often such runs broke before, and a
+//! round's time is fitted to the rounds seen; the length with the most expected tokens a ms
+//! wins, if it beats the usual drafter's rounds. Edits are learned: once the text runs on with
+//! the source again, the tokens that changed are drafted changed at the next such spot.
 const std = @import("std");
 
 /// The first drafts need this many equal tokens; more after starts that failed.
@@ -13,8 +15,12 @@ const most_match = 96;
 /// Equal tokens that find the place again after an edit, at most `window` past the old one.
 const near_match = 3;
 const window = 64;
-/// A start that copies fewer tokens than this did not pay for its round.
+/// A start is trusted with a long round once it copied this many tokens.
 const holds = 20;
+/// Rows of the first long round at a place, about.
+const short = 16;
+/// A long round must promise this much more than the usual ones: they are sure, it is a guess.
+const margin = 1.3;
 /// Tokens a hash covers (first_match or fewer) and places tried for a start.
 const key_len = 8;
 const tries = 16;
@@ -31,7 +37,9 @@ pub const Copy = struct {
     prev: std.ArrayList(u32) = .empty, // [end] the end before it with the same hash
     at: ?Place = null, // where the next token is expected
     lost: ?struct { src: usize, out: usize, weak: bool } = null, // the last mismatch: in the source, in the history; of a start that did not hold
-    run: f64 = 0, // A
+    run: f64 = 0, // tokens copied in a row
+    went: f64 = 0, // tokens copied from trusted places before this run, and how often those broke off (decayed)
+    broke: f64 = 0,
     fresh: ?usize = null, // tokens copied since a start, until `holds` of them
     need: usize = first_match,
     edits: [max_edits]Edit = undefined,
@@ -42,6 +50,7 @@ pub const Copy = struct {
     cy: f64 = 0,
     cxx: f64 = 0,
     cxy: f64 = 0,
+    use_n: f64 = 1,
     use_tok: f64 = 5,
     use_ms: f64 = 20,
     // for the reports
@@ -86,16 +95,18 @@ pub const Copy = struct {
         try c.follow(history);
         if (c.at == null) c.start();
         const first = c.at orelse return 0;
+        if (c.fresh != null) return 0;
         var p = first;
         var hold: f64 = 1;
         var sum: f64 = 1;
-        var best: f64 = c.use_tok / c.use_ms;
+        var best: f64 = margin * c.use_tok / c.use_ms;
         var n: usize = 0;
         while (out.items.len < most) {
             const x = c.expect(p, out.items) orelse break;
             if (x.edit) |e| hold *= c.edits[e].chance();
             const k: f64 = @floatFromInt(out.items.len);
-            hold *= (c.run + k) / (c.run + k + 1);
+            if (k + 1 > @max(short, c.run - short)) break; // (a place just found: a short round first, then twice what held)
+            hold *= 1 - (1 + c.broke) / (1 + c.broke + c.went + c.run + k);
             if (hold < 0.02) break;
             try out.append(c.gpa, x.tok);
             sum += hold;
@@ -125,18 +136,20 @@ pub const Copy = struct {
 
     /// Another round of the chat alone: the tokens it gave, its time with the drafts.
     pub fn usual(c: *Copy, tokens: usize, ns: u64) void {
+        c.use_n = 0.9 * c.use_n + 1;
         c.use_tok = 0.9 * c.use_tok + @as(f64, @floatFromInt(tokens));
         c.use_ms = 0.9 * c.use_ms + @as(f64, @floatFromInt(ns)) / 1e6;
     }
 
-    /// ms of a round of n rows: a line through the rounds seen and two guessed ones (18 +
-    /// 0.65 n: a round of 8 is 17 ms without its drafts, more rows an estimate).
+    /// ms of a round of n rows: a line through the rounds seen and two guessed ones, a usual
+    /// round's time more for every 32 rows (one PC, 50 ms a round: 31 rows 110 ms, 80 rows 200).
     pub fn roundMs(c: *const Copy, n: usize) f64 {
-        const w = 0.3;
+        const w = 0.1;
+        const usual_ms = c.use_ms / c.use_n;
         const gx = [_]f64{ 16, 256 };
         var s = [_]f64{ c.cw, c.cx, c.cy, c.cxx, c.cxy };
         for (gx) |x| {
-            const y = 18 + 0.65 * x;
+            const y = usual_ms * (1 + x / 32);
             for (&s, [_]f64{ 1, x, y, x * x, x * y }) |*v, add| v.* += w * add;
         }
         const b = @max(0.02, (s[0] * s[4] - s[1] * s[2]) / (s[0] * s[3] - s[1] * s[1]));
@@ -242,6 +255,10 @@ pub const Copy = struct {
         }
         const weak = c.fresh != null;
         if (weak) c.need = @min(most_match, 2 * c.need);
+        if (!weak) {
+            c.went = 0.8 * (c.went + c.run);
+            c.broke = 0.8 * (c.broke + 1);
+        }
         c.fresh = null;
         c.run = @max(near_match, c.run / 2);
         c.at = null;
@@ -308,7 +325,7 @@ pub const Copy = struct {
         if (c.at == null) return;
         c.lost = null;
         c.run = @floatFromInt(best);
-        c.fresh = 0;
+        c.fresh = if (best < first_match + holds) best - first_match else null; // (a long match has shown it already)
     }
 };
 
@@ -355,8 +372,8 @@ test "copied text: rounds grow with what held, an edit is learned, new text keep
     for (src) |x| try want.appendSlice(testing.allocator, if (x == 7) &.{ 8, 9 } else &.{x});
     var c = Copy.init(testing.allocator);
     defer c.deinit();
-    const same = try play(&c, &src, &src); // word for word: ~200 rounds of 6
-    try testing.expect(same.rounds <= 14 and same.longest >= 200);
+    const same = try play(&c, &src, &src); // word for word: 200 rounds of 6
+    try testing.expect(same.rounds <= 18 and same.longest >= 200); // (the first three are the usual drafter's: the place is new)
     const edited = try play(&c, &src, want.items); // another history: it starts over
     try testing.expect(edited.rounds <= 24 and edited.longest >= 100); // well past one edit
     try testing.expectEqual(@as(usize, 1), c.n_edits);
@@ -383,7 +400,32 @@ test "text that repeats itself is drafted past the history's end" {
 test "round times: the guess at first, then the rounds seen" {
     var c = Copy.init(testing.allocator);
     defer c.deinit();
-    try testing.expectApproxEqAbs(18 + 0.65 * 64.0, c.roundMs(64), 1e-6);
+    for (0..60) |_| c.usual(6, 40 * std.time.ns_per_ms);
+    try testing.expectApproxEqAbs(40 * 3, c.roundMs(64), 0.5);
     for (0..40) |i| c.observe(20 + 10 * (i % 10), 0, (30 + 2 * (20 + 10 * (i % 10))) * std.time.ns_per_ms, false);
     try testing.expectApproxEqAbs(158, c.roundMs(64), 12);
+}
+
+test "copied text: code that only looks like the source is left to the usual drafter" {
+    // the answer calls what the source calls, in runs of 14 equal tokens, then goes its own way
+    var prng = std.Random.DefaultPrng.init(9);
+    const rnd = prng.random();
+    var src: [1600]u32 = undefined;
+    for (&src) |*x| x.* = 100 + rnd.uintLessThan(u32, 5000);
+    var want: [900]u32 = undefined;
+    var at: usize = 0;
+    for (&want, 0..) |*x, i| {
+        if (i % 30 == 0) at = rnd.uintLessThan(usize, src.len - 20);
+        x.* = if (i % 30 < 14) src[at + i % 30] else 100 + rnd.uintLessThan(u32, 5000);
+    }
+    var c = Copy.init(testing.allocator);
+    defer c.deinit();
+    try testing.expectEqual(@as(usize, 0), (try play(&c, &src, &want)).long);
+    // runs of 40: the places hold long enough to be tried, with short rounds
+    for (&want, 0..) |*x, i| {
+        if (i % 60 == 0) at = rnd.uintLessThan(usize, src.len - 50);
+        x.* = if (i % 60 < 40) src[at + i % 60] else 100 + rnd.uintLessThan(u32, 5000);
+    }
+    const tried = try play(&c, &src, &want);
+    try testing.expect(tried.longest <= 2 * short);
 }
