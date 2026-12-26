@@ -82,7 +82,12 @@ test "Metal: drafts from the processor, checked by rounds on the GPU, give the w
         // the rule timed rounds of several rows, and was told which experts they took
         try testing.expect(ses.spec_stats.accepted > 0 and ses.spec_depth.ran[2] + ses.spec_depth.ran[3] > 0);
         try testing.expect(ses.spec_sel.?.recall.rows > words / 2);
-        try testing.expect(ses.spec_depth.dist[1] >= 0 and ses.spec_depth.dist[2] >= 0);
+        var several: usize = 0; // sizes of several rows that ran more than once (a size's first round is not counted)
+        for (1..drafts.most + 2) |rows| if (ses.spec_depth.ran[rows] > 1) {
+            try testing.expect(ses.spec_depth.dist[rows] >= 0);
+            several += @intFromBool(rows > 1);
+        };
+        try testing.expect(several > 0);
         try testing.expect(d.xs.?.log == null); // (a log lives for a round)
     }
     try testing.expect(!gpu.failed);
