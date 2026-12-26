@@ -176,6 +176,19 @@ fn matvecs(c: *Ctx) !void {
         try c.run("mm_" ++ e[0], .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dx, dy, @as(u32, R), @as(u32, C), @as(u32, N) });
         try c.report("mm_" ++ e[0], want, try c.down(f32, dy, N * R), 1e-4);
     }
+    { // a few long rows, a simdgroup a row and token: the bits of one token at a time
+        const few = 4;
+        const db = try up(u8, std.mem.sliceAsBytes(wb));
+        var one: [few * few]f32 = undefined;
+        for (0..few) |t| {
+            try c.run("mv_warp_bf16", .{ 1, 1, 1 }, .{ 256, 1, 1 }, 0, .{ db, dx + t * C * 4, dy, @as(u32, few), @as(u32, C) });
+            @memcpy(one[t * few ..][0..few], try c.down(f32, dy, few));
+        }
+        try c.poison(dy, N * R * 4);
+        try c.run("mm_bf16_few", .{ (few * few + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, .{ db, dx, dy, @as(u32, few), @as(u32, C), @as(u32, few) });
+        try c.report("mm_bf16_few, row bits", &one, try c.down(f32, dy, few * few), 0);
+        B.free(db);
+    }
 }
 
 /// The float matvecs at the shapes a trunk of the checkpoint's own weights has: a row over one

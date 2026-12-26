@@ -12,13 +12,31 @@ pub const most_wired = 58;
 pub const stays_free: u64 = 3_000_000_000;
 
 /// The most bytes of experts that may be wired, `held` of them being so already. Counted on the whole Mac, so the
-/// trunk, the buffers, the K/V and other programs all come off it. Memory is short by macOS's word: half of what
-/// is held, a step later half of that; at its critical level none.
+/// trunk, the buffers, the K/V and other programs all come off it. At macOS's critical level none.
 pub fn cap(m: Mac, held: u64, percent: u64) u64 {
     if (m.pressure >= 4) return 0;
-    const fits = @min((held + m.total / 100 * @min(percent, most_wired)) -| m.wired, (held + m.free) -| stays_free);
-    return if (m.pressure >= 2) @min(fits, held / 2) else fits;
+    return @min((held + m.total / 100 * @min(percent, most_wired)) -| m.wired, (held + m.free) -| stays_free);
 }
+
+/// macOS warns that memory is short: half of what is held goes at once, and half of the rest for every further
+/// second of it. (Not at every step: a warning of a moment would take everything.)
+pub const Warned = struct {
+    most: u64 = none,
+    at: u64 = 0,
+    times: u32 = 0,
+    pub const none = std.math.maxInt(u64);
+
+    pub fn look(w: *Warned, pressure: c_int, held: u64, now: u64) u64 {
+        if (pressure < 2) {
+            w.most = none;
+        } else if (w.most == none or now -| w.at >= std.time.ns_per_s) {
+            w.times += @intFromBool(w.most == none);
+            w.most = held / 2;
+            w.at = now;
+        }
+        return w.most;
+    }
+};
 
 pub const Room = struct {
     limit: u64 = 0, // 0: not begun
@@ -91,9 +109,15 @@ test "the cap on what is wired counts everyone's, leaves memory free, and gives 
     // little free: less, though not much is wired; far over: none
     try t.expectEqual(1 * G, cap(.{ .total = total, .wired = 5 * G, .free = 2 * G }, 2 * G, most_wired));
     try t.expectEqual(0, cap(.{ .total = total, .wired = 95 * G, .free = 0 }, 1 * G, most_wired));
-    // a warning, and the critical level
-    try t.expectEqual(4 * G, cap(.{ .total = total, .wired = 13 * G, .free = 50 * G, .pressure = 2 }, 8 * G, most_wired));
+    // the critical level; a warning: half, once a second
     try t.expectEqual(0, cap(.{ .total = total, .wired = 13 * G, .free = 50 * G, .pressure = 4 }, 8 * G, most_wired));
+    var w: Warned = .{};
+    try t.expectEqual(Warned.none, w.look(1, 8 * G, 0));
+    try t.expectEqual(4 * G, w.look(2, 8 * G, 1));
+    for (0..9) |i| try t.expectEqual(4 * G, w.look(2, 4 * G, 2 + i * 100 * std.time.ns_per_ms));
+    try t.expectEqual(2 * G, w.look(2, 4 * G, 2 + std.time.ns_per_s));
+    try t.expectEqual(Warned.none, w.look(1, 2 * G, 3 + std.time.ns_per_s));
+    try t.expectEqual(1, w.times);
 }
 
 test "the wired experts grow while no word waits for the drive, and go back when words do" {
