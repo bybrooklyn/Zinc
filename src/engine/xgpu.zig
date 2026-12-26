@@ -26,6 +26,7 @@ const readFile = @import("xahead.zig").readFile;
 const vmem = @import("../sys/vmem.zig");
 const xtier = @import("xtier.zig");
 const xpaged = @import("xpaged.zig");
+const filemap = @import("filemap.zig");
 const os = @import("../sys/os.zig");
 const xwrap = @import("xwrap.zig");
 const XRot = @import("xrot.zig").XRot;
@@ -41,6 +42,10 @@ const nowhere: At = @splat(0);
 const wire_ns = 3 * std.time.ns_per_ms;
 /// Without a step for so long, the experts are not wired any more.
 pub var idle_ns: u64 = 5 * std.time.ns_per_s;
+/// The CPU and the GPU share one power budget: what waits here sleeps, and few threads read. ZINC_XGPU_CALM=0,
+/// to measure: it spins, and all threads read.
+pub var calm: bool = true;
+const few = 4;
 /// How often memory is looked at, and how long it has to be enough before the experts are wired again.
 const look_ns = 200 * std.time.ns_per_ms;
 pub var calm_ns: u64 = 10 * std.time.ns_per_s;
@@ -92,6 +97,8 @@ pub const XGpu = struct {
     rests: u64 = 0,
     layers_run: u64 = 0, // (tests, and what a run was made of)
     missed: u64 = 0,
+    gone: u64 = 0, // experts the tier counts on whose pages macOS had taken
+    from: usize = 0, // where the search for experts to wire goes on
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -251,11 +258,21 @@ pub const XGpu = struct {
             changed = true;
         };
         const t0 = Gpu.now();
-        for (x.file, x.t.hot, 0..) |w, *h, i| {
+        const n = x.file.len;
+        for (0..n) |j| {
+            const i = (x.from + j) % n;
             // (one that nothing has read yet would come from the drive here)
-            if (w != null or !@atomicLoad(bool, h, .monotonic) or p.unread[i].load(.monotonic)) continue;
+            if (x.file[i] != null or !@atomicLoad(bool, &x.t.hot[i], .monotonic) or p.unread[i].load(.monotonic)) continue;
             var rs: [4][]const u8 = undefined;
             _ = prefetch.ranges(x.t.layers[i / x.experts], &.{@intCast(i % x.experts)}, &rs);
+            // the same for one whose pages macOS has taken since: the step would stand still for the drive
+            if (!x.inMemory(rs)) {
+                x.gone += 1;
+                if (x.t.ahead) |a| a.ask(i, true);
+                if (Gpu.now() - t0 < wire_ns) continue;
+                x.from = i + 1;
+                break;
+            }
             var got: [4]metal.Wired = undefined;
             for (&got, rs, 0..) |*g, r, k| g.* = B.wire(r, .rests, x.gpu.stream) orelse {
                 for (got[0..k]) |y| B.unwire(y);
@@ -268,18 +285,31 @@ pub const XGpu = struct {
                 changed = true;
                 if (Gpu.now() - t0 < wire_ns) continue;
             }
+            x.from = i + 1;
             break; // (Metal refuses more, or the time is up)
         }
+        if (x.t.ahead) |a| a.wake();
         if (changed) {
             B.wireCommit();
             prof.x.commits += 1;
         }
     }
 
+    fn inMemory(x: *XGpu, rs: [4][]const u8) bool {
+        if (no_pages) return false;
+        const page = std.heap.pageSize();
+        for (rs) |r| {
+            const all = (std.mem.alignForward(usize, @intFromPtr(r.ptr) + r.len, page) - std.mem.alignBackward(usize, @intFromPtr(r.ptr), page)) / page;
+            if ((filemap.inMemory(x.gpa, r) orelse all) < all) return false;
+        }
+        return true;
+    }
+
     /// Before a step's layers, with nothing of an earlier step under way.
     fn begin(x: *XGpu, pool: ?*Pool) void {
         lock(&x.mu);
         x.pool = pool;
+        if (pool) |p| p.calm.store(calm, .monotonic);
         x.last = os.monoNs();
         x.refresh();
         if (prof.on) prof.x.wiring += os.monoNs() - x.last;
@@ -289,6 +319,7 @@ pub const XGpu = struct {
     /// The step is over, or failed: then what the GPU still waits for is let through and thrown away.
     pub fn end(x: *XGpu) void {
         B.before_wait = null;
+        if (x.pool) |p| p.calm.store(false, .monotonic);
         if (x.served != x.sent) x.giveUp();
         x.flushed = x.sent;
         B.syncStream(x.gpu.stream) catch {}; // (nothing is left of a step that went well)
@@ -384,7 +415,7 @@ pub const XGpu = struct {
         while (x.served < x.sent) x.serve();
     }
 
-    const Read = struct { x: *XGpu, li: usize, e: [xwrap.max_k]u32 = undefined, at: [xwrap.max_k]usize = undefined };
+    const Read = struct { x: *XGpu, li: usize, n: usize = 0, next: std.atomic.Value(usize) = .init(0), e: [xwrap.max_k]u32 = undefined, at: [xwrap.max_k]usize = undefined };
 
     /// The oldest layer not served: its missing experts read, and the GPU let on.
     fn serve(x: *XGpu) void {
@@ -395,6 +426,10 @@ pub const XGpu = struct {
         while (x.chosen.value() < no) {
             spins +%= 1;
             // (a failed command buffer signals nothing; the wait after this one reports it)
+            if (calm and spins > 16) {
+                if (!x.chosen.sleep(no, 20) and B.broken(x.gpu.stream)) return x.giveUp();
+                continue;
+            }
             if (spins % (1 << 16) == 0 and B.broken(x.gpu.stream)) return x.giveUp();
             std.atomic.spinLoopHint();
         }
@@ -415,7 +450,12 @@ pub const XGpu = struct {
         };
         const t1 = if (prof.on) x.lookMissing(li, r.e[0..nr]) else 0;
         // two tasks an expert: its large half, its small one
-        if (x.pool != null and nr > 0) x.pool.?.run(2 * nr, &r, read) else for (0..2 * nr) |t| read(&r, t);
+        if (x.pool != null and nr > 0) {
+            if (calm and 2 * nr > few) {
+                r.n = 2 * nr;
+                x.pool.?.run(few, &r, readSome);
+            } else x.pool.?.run(2 * nr, &r, read);
+        } else for (0..2 * nr) |t| read(&r, t);
         for (r.at[0..nr]) |i| {
             var v: At = undefined;
             for (&v, x.off) |*a, b| a.* = x.miss_at.at + i * x.stride + b;
@@ -438,7 +478,7 @@ pub const XGpu = struct {
             for (rs) |r| {
                 const lo = std.mem.alignBackward(usize, @intFromPtr(r.ptr), std.heap.pageSize());
                 const hi = std.mem.alignForward(usize, @intFromPtr(r.ptr) + r.len, std.heap.pageSize());
-                if (@import("filemap.zig").inMemory(x.gpa, r)) |n| if (n * std.heap.pageSize() < hi - lo) {
+                if (filemap.inMemory(x.gpa, r)) |n| if (n * std.heap.pageSize() < hi - lo) {
                     prof.x.from_drive += 1;
                     break;
                 };
@@ -450,6 +490,16 @@ pub const XGpu = struct {
     fn giveUp(x: *XGpu) void {
         x.served = x.sent;
         x.ready.set(x.sent);
+    }
+
+    /// One of `few` threads: reads until nothing is left.
+    fn readSome(ctx: *anyopaque, _: usize) void {
+        const r: *Read = @ptrCast(@alignCast(ctx));
+        while (true) {
+            const t = r.next.fetchAdd(1, .monotonic);
+            if (t >= r.n) return;
+            read(ctx, t);
+        }
     }
 
     fn read(ctx: *anyopaque, t: usize) void {
@@ -487,6 +537,9 @@ pub fn rest() void {
     if (x.look(now) or now - x.last >= idle_ns) x.setRest(true);
 }
 
+/// Tests: macOS has taken the pages of every expert.
+pub var no_pages: bool = false;
+
 /// Tests: memory is short, or not.
 pub var short_test: ?bool = null;
 
@@ -509,6 +562,7 @@ pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
         d.xs = null;
     };
     if (d.xs == null) {
+        if (std.c.getenv("ZINC_XGPU_CALM")) |v| calm = v[0] != '0';
         var why: []const u8 = "no kernel for them";
         d.xs = XGpu.init(d.gpa, d.gpu, model, t) catch |e| no: {
             why = @errorName(e);

@@ -53,6 +53,7 @@ extern "c" fn zinc_mtl_wire_commit() void;
 extern "c" fn zinc_mtl_wire_rest(rest: bool, s: Stream) void;
 extern "c" fn zinc_mtl_stream_forget(s: Stream) void;
 extern "c" fn zinc_mtl_eager() bool;
+extern "c" fn zinc_mtl_gate_sleep(g: *anyopaque, v: u64, ms: u64) bool;
 extern "c" fn zinc_mtl_gate_create() ?*anyopaque;
 extern "c" fn zinc_mtl_gate_destroy(g: ?*anyopaque) void;
 extern "c" fn zinc_mtl_gate_signal(g: *anyopaque, v: u64, s: Stream) void;
@@ -87,6 +88,10 @@ pub const Gate = struct {
     pub fn value(x: Gate) u64 {
         return zinc_mtl_gate_value(x.g);
     }
+    /// Asleep until it is at v, or for ms at most: whether it is.
+    pub fn sleep(x: Gate, v: u64, ms: u64) bool {
+        return zinc_mtl_gate_sleep(x.g, v, ms);
+    }
     pub fn set(x: Gate, v: u64) void {
         zinc_mtl_gate_set(x.g, v);
     }
@@ -109,12 +114,12 @@ pub const Backend = struct {
     /// Memory that kernels reach by the address `at`, from the next wireCommit on; null: refused.
     pub fn wire(m: []const u8, set: Set, s: Stream) ?Wired {
         var at: u64 = 0;
-        const b = zinc_mtl_wire(m.ptr, m.len, @intFromEnum(set), s, &at) orelse return null;
+        const b = zinc_mtl_wire(m.ptr, m.len, @backingInt(set), s, &at) orelse return null;
         return .{ .b = b, .at = at, .set = set };
     }
     /// No launch that reads it may run.
     pub fn unwire(w: Wired) void {
-        zinc_mtl_unwire(w.b, @intFromEnum(w.set));
+        zinc_mtl_unwire(w.b, @backingInt(w.set));
     }
     pub fn wireCommit() void {
         zinc_mtl_wire_commit();
