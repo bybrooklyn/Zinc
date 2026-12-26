@@ -92,8 +92,11 @@ fn darwinBeneath(dir: fd_t) bool {
 fn regular(io: std.Io, fd: fd_t) !File {
     const f: File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
     errdefer f.close(io);
-    if ((try f.stat(io)).kind != .file) return error.NotAFile;
-    return f;
+    switch ((try f.stat(io)).kind) {
+        .file => return f,
+        .directory => return error.IsDir, // as on Windows
+        else => return error.NotAFile,
+    }
 }
 
 pub fn openRead(io: std.Io, dir: std.Io.Dir, rel: []const u8) !File {
@@ -168,3 +171,12 @@ test "symlinks out of the directory and FIFOs are refused" {
 }
 
 extern "c" fn mkfifoat(dir: fd_t, path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
+test "reading a directory says it is one" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "d");
+    try std.testing.expectError(error.IsDir, openRead(io, tmp.dir, "d"));
+}
