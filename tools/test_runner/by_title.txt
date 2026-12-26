@@ -26,6 +26,8 @@ engine.q6_quant_test.test.q6q: weights with -32 codes and negative scales equal 
 engine.qch_dev.test.qch on the GPU equals the CPU head; its cost at the real shape (ZINC_QCH_BENCH=1)
 engine.qch_dev_test.test.qch on the GPU: ZINC_QCH=0 over a loaded head is the no-head logits
 engine.qch_dev_test.test.qch on the GPU: device steps and verify rounds move the logits as host steps do
+engine.row_bits_gpu_test.test.Metal row bits: a matrix times one row or several on the GPU
+engine.row_bits_gpu_test.test.Metal row bits: a prompt read in pieces on the GPU, and in single steps
 engine.walk.test.the walk on the GPU trunk matches the CPU walk
 engine.xgpu_test.test.Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it
 engine.xmix_test.test.a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as with every expert on the CPU, bit for bit

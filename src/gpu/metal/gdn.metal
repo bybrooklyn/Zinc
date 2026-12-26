@@ -304,16 +304,24 @@ kernel void k_gdn_head_n128(device float *S_all [[buffer(0)]], device const floa
         sk[j] = row[key_dim + (h / rep) * 128 + j];
         threadgroup_barrier(mem_flags::mem_threadgroup);
         float2 dc = gd_gates(a[size_t(t) * nv + h], b[size_t(t) * nv + h], a_exp[h], dt_bias[h]);
-        float delta = 0.f, o = 0.f;
-        for (uint i = 0; i < 128; i++) {
-            c[i] *= dc.x;
-            delta += c[i] * sk[i];
+        float p[4]; // summed by 32 rows, then the four: k_gdn_conv_head1n's order, so a prompt has a step's bits
+        for (uint g = 0; g < 4; g++) {
+            p[g] = 0.f;
+            for (uint i = 32 * g; i < 32 * g + 32; i++) {
+                c[i] *= dc.x;
+                p[g] += c[i] * sk[i];
+            }
         }
+        float delta = p[0] + p[1] + p[2] + p[3];
         delta = ((j < dv ? row[2 * key_dim + h * dv + j] : 0.f) - delta) * dc.y;
-        for (uint i = 0; i < 128; i++) {
-            c[i] += sk[i] * delta;
-            o += c[i] * sq[i];
+        for (uint g = 0; g < 4; g++) {
+            p[g] = 0.f;
+            for (uint i = 32 * g; i < 32 * g + 32; i++) {
+                c[i] += sk[i] * delta;
+                p[g] += c[i] * sq[i];
+            }
         }
+        float o = p[0] + p[1] + p[2] + p[3];
         float inv = rsqrt(block_sum(j < dv ? o * o : 0.f, part, tid.x, bdim.x) / dv + eps);
         if (j < dv) {
             float zz = z[size_t(t) * nv * dv + h * dv + j];

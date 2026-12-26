@@ -249,7 +249,8 @@ fn preAddAll(d: *Dev, b: *Bufs, c: anytype, h: *const Hyper, norm: Ptr, n: usize
     } else {
         if (pending) |pj| try finishPending(d, b, c, n, pj);
         var p1 = [_]?*anyopaque{ &streams, &nrm, &normed, &H, &eps, &hc };
-        try gpu.launch(d.k.rms, .{ hc * nn, 1, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        // (on Metal the threads of a step's norm, normStreams: they decide the order of the sum)
+        try gpu.launch(d.k.rms, .{ hc * nn, 1, 1 }, .{ if (hal.metal and H % 64 == 0) 1024 else 256, 1, 1 }, 0, &p1);
     }
     return preAfterNorm(d, b, c, h, n, with_inject);
 }
@@ -767,7 +768,12 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             pp.fold();
         }
         st.streams = own;
-        if (done + n >= tokens.len or st.chunk_hook != null) hyper.pre(c, st, &m.mixer, st.x[0..H], null);
+        if (done + n >= tokens.len or st.chunk_hook != null) if (hal.metal) { // (where a step makes it: the same bits)
+            var last = b.*;
+            last.streams += (n - 1) * H4 * 4;
+            try pre(d, &last, c, &m.mixer, d.mixer_norm, 1, false);
+            try gpu.get(st.x[0..H], b.x);
+        } else hyper.pre(c, st, &m.mixer, st.x[0..H], null);
         st.pos = p0 + n;
         done += n;
         mk.finish(st, p0, c.idx_group);
