@@ -705,6 +705,10 @@ terminal's process, not in the server.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.
 - `zn chat -p` has the same tools on a running server, and the user's hooks run there as in the chat.
+- Hooks also go round the web's and MCP's tools, which run on the server: it asks the chat before
+  and after each such call (`tool_hook`, answered on `/zinc/tools/approve`). A search of Claude's
+  own, at Anthropic, is out of their reach. `PreCompact` hooks run before the chat is shortened:
+  exit 2 keeps it as it is, what they print is added to what the summary keeps.
   `-p -` takes the task from the input. On Manual nobody can be asked, so it only reads;
   `--allowed-tools a,b` offers these tools alone and lets them work without a question (only.zig), and the
   sandbox and its rules stay. What nobody could allow is named at the end, and in `refused` of the JSON. `--output-format stream-json` prints a

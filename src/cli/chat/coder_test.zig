@@ -1426,3 +1426,57 @@ test "coder: what a command deletes once it is in the background comes back with
     _ = try g.k.project.takeBack(a, 0);
     for ([_][]const u8{ "src/a.txt", "b.txt" }) |f| try testing.expectEqualStrings("work\n", try g.file(f));
 }
+
+test "hooks chat: the server's own calls are asked about, before and after" {
+    if (win) return error.SkipZigTest; // (hooks do not run there)
+    const ev = "event: zinc\ndata: {\"type\":";
+    const ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    var g: Rig = undefined;
+    try g.init(&.{ ev ++ "\"tool_hook\",\"id\":\"h1\",\"call\":\"a\",\"name\":\"web_search\",\"args\":{\"query\":\"q\"},\"stage\":\"before\",\"conversation\":\"c\"}\n\n" ++
+        ev ++ "\"tool_end\",\"id\":\"a\",\"name\":\"web_search\",\"ok\":false,\"summary\":\"Stopped by a hook\",\"preview\":\"not that\"}\n\n" ++
+        ev ++ "\"tool_hook\",\"id\":\"h2\",\"call\":\"b\",\"name\":\"fetch_url\",\"args\":{\"url\":\"https://a.example/\"},\"stage\":\"after\",\"ok\":true,\"text\":\"page\",\"conversation\":\"c\"}\n\n" ++
+        comptime says("done"), ok, ok });
+    defer g.deinit();
+    var h: @import("hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{
+        .{ .event = .PreToolUse, .matcher = "WebSearch", .command = "echo not that >&2; exit 2" },
+        .{ .event = .PostToolUse, .matcher = "WebFetch", .command = "echo '{\"hookSpecificOutput\":{\"additionalContext\":\"seen\"}}'" },
+    } };
+    g.k.hooks = &h;
+    const Lines_ = struct {
+        all: std.ArrayList(u8) = .empty,
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+        fn never(_: *anyopaque) bool {
+            return false;
+        }
+        fn step(ctx: *anyopaque, _: []const u8, sum: []const u8, show: []const u8, _: bool, _: i64) anyerror!void {
+            const l: *@This() = @ptrCast(@alignCast(ctx));
+            try l.all.print(testing.allocator, "{s} | {s}\n", .{ sum, show });
+        }
+    };
+    var l: Lines_ = .{};
+    defer l.all.deinit(testing.allocator);
+    g.c.to = .{ .ctx = &l, .thinking = Lines_.put, .text = Lines_.put, .stop = Lines_.never, .tool = Lines_.step };
+    try g.c.send("go");
+    try has(g.s.seen.items[0], "\"zinc_hooks\":[\"before\",\"after\"]");
+    try has(g.s.seen.items[1], "\"id\":\"h1\",\"decision\":\"deny\"");
+    try has(g.s.seen.items[1], "a hook of the user's stopped it: not that");
+    try has(g.s.seen.items[2], "\"id\":\"h2\",\"decision\":\"allow\"");
+    try has(g.s.seen.items[2], "[A hook of the user's says: seen]");
+    try has(l.all.items, "A hook stopped WebSearch | not that"); // the step's line, as for the terminal's own tools
+}
+
+test "hooks chat: before a compaction one says no, or adds what to keep" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ says("fine"), says("Done: everything that was asked. Left: nothing at all."), says("unused") });
+    defer g.deinit();
+    const shorten = @import("shorten.zig");
+    try g.c.send("go");
+    g.c.hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreCompact, .matcher = "manual", .command = "echo not now >&2; exit 2" }} };
+    try testing.expectError(error.ReplyFailed, shorten.run(&g.c, "", null, true));
+    try testing.expectEqual(@as(usize, 1), g.s.seen.items.len); // no summary was asked for
+    try has(g.out.written(), "A hook stopped the shortening: not now");
+    g.c.hooks.all = &.{.{ .event = .PreCompact, .command = "grep -q '\"trigger\":\"manual\"' && echo keep the names" }};
+    try shorten.run(&g.c, "the paths", null, true);
+    try has(g.s.seen.items[1], "Above all keep: the paths\\nkeep the names");
+}

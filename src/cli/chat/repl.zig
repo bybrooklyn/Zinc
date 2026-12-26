@@ -263,6 +263,7 @@ pub const Chat = struct {
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
         const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
         c.eng.remote.project = own_;
+        c.eng.remote.around = k;
         defer if (k.only) |l| c.eng.remote.offer(l);
         const w = c.eng.remote.who orelse return;
         k.who = w;
@@ -580,12 +581,17 @@ pub const Chat = struct {
         return .{ .b64 = s.b64, .mime = s.mime };
     }
 
-    /// The user's hooks for an event of the chat itself. What they have to tell the user shows.
-    pub fn hook(c: *Chat, a: std.mem.Allocator, e: hooks_zig.Event, key: []const u8, value: std.json.Value) !hooks_zig.Said {
-        if (!c.hooks.any(e)) return .{};
+    /// The hooks are told where this conversation's file is.
+    pub fn hookLog(c: *Chat) void {
         if (c.store) |s| if (c.conv_id) |id| {
             c.hooks.log = std.fmt.bufPrint(&c.hook_log, "{s}/{s}.jsonl", .{ s.dir, id }) catch "";
         };
+    }
+
+    /// The user's hooks for an event of the chat itself. What they have to tell the user shows.
+    pub fn hook(c: *Chat, a: std.mem.Allocator, e: hooks_zig.Event, key: []const u8, value: std.json.Value) !hooks_zig.Said {
+        if (!c.hooks.any(e)) return .{};
+        c.hookLog();
         var more: std.json.ObjectMap = .empty;
         if (key.len > 0) try more.put(a, key, value);
         if (e == .Stop) try more.put(a, "stop_hook_active", .{ .bool = c.nags > 0 });
@@ -971,7 +977,7 @@ pub const Chat = struct {
         c.fresh = trim.since(c, c.counted);
         if (!shorten.due(c)) return true;
         if (c.still) |s| s.drop(c.io); // another conversation takes this one's place
-        shorten.run(c, "", null) catch |e| return if (e == error.ReplyFailed) false else e;
+        shorten.run(c, "", null, false) catch |e| return if (e == error.ReplyFailed) false else e;
         return true;
     }
 
@@ -1451,7 +1457,7 @@ pub const Chat = struct {
             .redo => try takeback.redo(c),
             .model => |arg| try @import("models.zig").run(c, arg),
             .providers => |arg| try @import("providers.zig").run(c, arg),
-            .compact => |focus| shorten.run(c, focus, null) catch |e| if (e != error.ReplyFailed) return e,
+            .compact => |focus| shorten.run(c, focus, null, true) catch |e| if (e != error.ReplyFailed) return e,
             .context => try @import("context.zig").run(c),
             .copy => try c.copy(),
             .config => try @import("prefs.zig").run(c),

@@ -1971,3 +1971,43 @@ test "harness review: a truncated step feeds its drop back once, then ends (no e
     const ids = try tok.decode(a, o.ids[prompt.len..]);
     try testing.expect(std.mem.indexOf(u8, ids, "cut off before it finished") != null);
 }
+
+/// A client that answers each `tool_hook` as it arrives.
+const Hooking = struct {
+    log: Events,
+    decision: approvals.Decision,
+    note: []const u8,
+
+    fn f(ctx: *anyopaque, ev: loop.Event) anyerror!void {
+        const d: *@This() = @ptrCast(@alignCast(ctx));
+        try Events.f(&d.log, ev);
+        if (ev != .zinc or std.mem.indexOf(u8, ev.zinc, "\"type\":\"tool_hook\"") == null) return;
+        const at = std.mem.indexOf(u8, ev.zinc, "\"id\":\"").?;
+        _ = approvals.decideWith(std.mem.sliceTo(ev.zinc[at + 6 ..], '"'), "ch", d.decision, d.note);
+    }
+};
+
+test "hooks server: a no before a call keeps it from running, words after one go under its result" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try reg.add(.{ .name = "mcp__t__do", .description = "d", .schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}", .call = Echo.call });
+    const call = "<tool_call>\n<function=mcp__t__do>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>";
+    const tenv: tool.Env = .{};
+    for ([_]bool{ false, true }) |parallel| for ([_]approvals.Decision{ .deny, .allow }) |decision| {
+        var script: Script = .{ .tok = &tok, .replies = &.{ call, "done" } };
+        var h: Hooking = .{ .log = .{ .a = a }, .decision = decision, .note = if (decision == .deny) "not here" else "\nseen it" };
+        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &script, .step = Script.step }, .reg = &reg, .tenv = &tenv, .parallel = parallel, .hooks = .{ .before = true, .after = true } }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .conversation = "ch" }, .{ .ctx = &h, .f = Hooking.f });
+        defer o.deinit();
+        const next = try tok.decode(a, script.prompts.items[1]);
+        try testing.expectEqual(decision == .allow, std.mem.indexOf(u8, next, "page for a") != null);
+        try testing.expectEqual(decision == .allow, o.steps[0].ok);
+        try testing.expect(std.mem.indexOf(u8, next, if (decision == .deny) "not here" else "seen it") != null);
+        // a stopped call is asked about once, one that ran twice
+        try testing.expectEqual(@as(usize, if (decision == .deny) 1 else 2), std.mem.count(u8, h.log.log.items, "\"type\":\"tool_hook\""));
+    };
+}

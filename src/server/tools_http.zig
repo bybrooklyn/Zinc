@@ -122,12 +122,12 @@ fn mcpTools(alloc: std.mem.Allocator, cfg: http.ServerConfig) !http.Response {
 }
 
 fn approve(alloc: std.mem.Allocator, body: []const u8) !http.Response {
-    const B = struct { conversation: ?[]const u8 = null, id: []const u8, decision: []const u8 };
+    const B = struct { conversation: ?[]const u8 = null, id: []const u8, decision: []const u8, note: []const u8 = "" };
     var p = std.json.parseFromSlice(B, alloc, body, .{ .ignore_unknown_fields = true }) catch return err(alloc, "400 Bad Request", "want {conversation, id, decision}");
     defer p.deinit();
     const d = std.meta.stringToEnum(tools.approvals.Decision, p.value.decision) orelse return err(alloc, "400 Bad Request", "decision: allow, deny or always");
     if (d == .pending) return err(alloc, "400 Bad Request", "decision: allow, deny or always");
-    if (!tools.approvals.decide(p.value.id, p.value.conversation, d)) return err(alloc, "404 Not Found", "no such call is waiting");
+    if (!tools.approvals.decideWith(p.value.id, p.value.conversation, d, p.value.note)) return err(alloc, "404 Not Found", "no such call is waiting");
     return reply(alloc, "200 OK", "application/json", "{\"ok\":true}");
 }
 

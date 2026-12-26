@@ -411,7 +411,7 @@ const Composer = struct {
         b.tidy_at = term.nowMs();
         b.dock.unlock();
         if (go) term.ring(); // the box may be asleep (nap)
-        if (go) shorten.run(b.c, "", .{ .ctx = b, .f = wanted }) catch {};
+        if (go) shorten.run(b.c, "", .{ .ctx = b, .f = wanted }, false) catch {};
         b.dock.lock();
         b.tidy = false;
         b.dock.unlock();
