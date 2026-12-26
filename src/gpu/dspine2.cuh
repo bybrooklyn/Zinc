@@ -156,64 +156,78 @@ extern "C" __global__ void __launch_bounds__(256) ds2_kv(const unsigned char *K,
     ov[to] = ds2ToBf(ds2KvAt(V + from, t, eight));
 }
 
-// One query head over the target's own keys at lst's cnt positions (bf16 [pos][2][256]; without lst: K's and V's first
-// cnt rows), the block's keys 0..row and the learned sink: out [7][16][256] gated, stats [7][32] = the sink's share,
-// then tanh(lse / 10). Grid (16, 7), 256 threads.
-extern "C" __global__ void __launch_bounds__(256) ds2_attn(const float *q, const float *kb, const float *vb, const float *qin,
-                                                          const unsigned short *K, const unsigned short *V, const float *sink,
-                                                          float *out, float *stats, const unsigned *lst, const unsigned *cnt) {
-    __shared__ float qq[256], sc[DS2_LIST + 8], part[8][256];
-    const unsigned r = blockIdx.y, h = blockIdx.x, t = threadIdx.x, g = h / 8, n = *cnt, nk = n + r + 1;
-    qq[t] = q[((size_t)r * 16 + h) * 256 + t] * 0.0625f;
+// Attention over the keys in slices: block (slice, KV group, row) reads its DS2_KS keys once for the group's 8 query
+// heads, and writes the slice's unnormalised sum exp(s - m) v per head (part [SL][7][16][256]) and (m, sum exp(s - m))
+// (pst [SL][7][16][2]). Grid (DS2_SL, 2, 7), 256 threads. Slices past the row's keys write m = -inf, sum 0.
+#define DS2_KS 64
+#define DS2_SL 33 // ceil((DS2_LIST + DS2_B) / DS2_KS)
+extern "C" __global__ void __launch_bounds__(256) ds2_attn_part(const float *q, const float *kb, const float *vb,
+                                                               const unsigned short *K, const unsigned short *V, float *part,
+                                                               float *pst, const unsigned *lst, const unsigned *cnt) {
+    __shared__ float qs[8][256], sc[DS2_KS][8], mm[8], ll[8];
+    const unsigned sl = blockIdx.x, g = blockIdx.y, r = blockIdx.z, t = threadIdx.x, w = t >> 5, l = t & 31;
+    const unsigned n = *cnt, nk = n + r + 1, j0 = sl * DS2_KS, j1 = min(j0 + DS2_KS, nk), cs = j1 > j0 ? j1 - j0 : 0;
+    for (unsigned hh = 0; hh < 8; hh++) qs[hh][t] = q[((size_t)r * 16 + g * 8 + hh) * 256 + t] * 0.0625f;
     __syncthreads();
-    float mx = -INFINITY;
-    for (unsigned j = t; j < nk; j += 256) {
-        float s = 0.f;
+    for (unsigned j = j0 + w; j < j1; j += 8) {
+        float k8[8];
         if (j < n) {
-            const uint4 *k = (const uint4 *)(K + ((size_t)(lst ? lst[j] : j) * 2 + g) * 256);
-            for (unsigned i = 0; i < 32; i++) {
-                const uint4 w = k[i];
-                const float *a = qq + i * 8;
-                s += a[0] * __uint_as_float(w.x << 16) + a[1] * __uint_as_float(w.x & 0xffff0000u) +
-                     a[2] * __uint_as_float(w.y << 16) + a[3] * __uint_as_float(w.y & 0xffff0000u) +
-                     a[4] * __uint_as_float(w.z << 16) + a[5] * __uint_as_float(w.z & 0xffff0000u) +
-                     a[6] * __uint_as_float(w.w << 16) + a[7] * __uint_as_float(w.w & 0xffff0000u);
-            }
+            const uint4 u = *(const uint4 *)(K + ((size_t)(lst ? lst[j] : j) * 2 + g) * 256 + l * 8);
+            k8[0] = __uint_as_float(u.x << 16), k8[1] = __uint_as_float(u.x & 0xffff0000u);
+            k8[2] = __uint_as_float(u.y << 16), k8[3] = __uint_as_float(u.y & 0xffff0000u);
+            k8[4] = __uint_as_float(u.z << 16), k8[5] = __uint_as_float(u.z & 0xffff0000u);
+            k8[6] = __uint_as_float(u.w << 16), k8[7] = __uint_as_float(u.w & 0xffff0000u);
         } else {
-            const float *k = kb + ((size_t)(j - n) * 2 + g) * 256;
-            for (unsigned i = 0; i < 256; i++) s += qq[i] * k[i];
+            const float4 a = *(const float4 *)(kb + ((size_t)(j - n) * 2 + g) * 256 + l * 8), b = *(const float4 *)(kb + ((size_t)(j - n) * 2 + g) * 256 + l * 8 + 4);
+            k8[0] = a.x, k8[1] = a.y, k8[2] = a.z, k8[3] = a.w, k8[4] = b.x, k8[5] = b.y, k8[6] = b.z, k8[7] = b.w;
         }
-        sc[j] = s;
-        mx = fmaxf(mx, s);
+        for (unsigned hh = 0; hh < 8; hh++) {
+            const float4 a = *(const float4 *)&qs[hh][l * 8], b = *(const float4 *)&qs[hh][l * 8 + 4];
+            float s = a.x * k8[0] + a.y * k8[1] + a.z * k8[2] + a.w * k8[3] + b.x * k8[4] + b.y * k8[5] + b.z * k8[6] + b.w * k8[7];
+            for (unsigned o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+            if (l == 0) sc[j - j0][hh] = s;
+        }
     }
-    mx = ds2Max(mx);
-    float sum = 0.f;
-    for (unsigned j = t; j < nk; j += 256) {
-        const float e = __expf(sc[j] - mx);
-        sc[j] = e;
-        sum += e;
-    }
-    sum = ds2Sum(sum); // (syncs: every score is written)
-    const float lse = mx + logf(sum), sk = sink[h];
-    const float ps = ds2Sig(sk - lse);
-    // 32 groups of 8 dims by 8 shares of the keys
-    const unsigned d8 = t & 31, sh = t >> 5;
-    float a[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-    for (unsigned j = sh; j < n; j += 8) {
-        const float p = sc[j];
-        if (p < 1e-9f) continue;
-        const uint4 w = *(const uint4 *)(V + ((size_t)(lst ? lst[j] : j) * 2 + g) * 256 + d8 * 8);
-        a[0] += p * __uint_as_float(w.x << 16), a[1] += p * __uint_as_float(w.x & 0xffff0000u);
-        a[2] += p * __uint_as_float(w.y << 16), a[3] += p * __uint_as_float(w.y & 0xffff0000u);
-        a[4] += p * __uint_as_float(w.z << 16), a[5] += p * __uint_as_float(w.z & 0xffff0000u);
-        a[6] += p * __uint_as_float(w.w << 16), a[7] += p * __uint_as_float(w.w & 0xffff0000u);
-    }
-    for (unsigned i = 0; i < 8; i++) part[sh][d8 * 8 + i] = a[i];
     __syncthreads();
-    float o = 0.f;
-    for (unsigned i = 0; i < 8; i++) o += part[i][t];
-    for (unsigned j = 0; j <= r; j++) o += sc[n + j] * vb[((size_t)j * 2 + g) * 256 + t];
-    out[((size_t)r * 16 + h) * 256 + t] = o / sum * (1.f - ps) * ds2Sig(qin[(size_t)r * 8192 + h * 512 + 256 + t]);
+    if (t < 8) {
+        float m = -INFINITY, s = 0.f;
+        for (unsigned j = 0; j < cs; j++) m = fmaxf(m, sc[j][t]);
+        for (unsigned j = 0; j < cs; j++) {
+            const float e = __expf(sc[j][t] - m);
+            sc[j][t] = e;
+            s += e;
+        }
+        mm[t] = cs ? m : -INFINITY, ll[t] = s;
+    }
+    __syncthreads();
+    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    for (unsigned j = j0; j < j1; j++) {
+        const float v = j < n ? ds2Bf(V[((size_t)(lst ? lst[j] : j) * 2 + g) * 256 + t]) : vb[((size_t)(j - n) * 2 + g) * 256 + t];
+        const float *p = sc[j - j0];
+        for (unsigned hh = 0; hh < 8; hh++) acc[hh] += p[hh] * v;
+    }
+    const size_t base = ((size_t)sl * 7 + r) * 16 + g * 8;
+    for (unsigned hh = 0; hh < 8; hh++) part[(base + hh) * 256 + t] = acc[hh];
+    if (t < 8) pst[(base + t) * 2] = mm[t], pst[(base + t) * 2 + 1] = ll[t];
+}
+
+// Joins the DS2_SL slices of ds2_attn_part: one block a (row, head), 256 threads (one per dim). Writes
+// out [7][16][256] gated, stats [7][32] = the sink's share, then tanh(lse / 10).
+extern "C" __global__ void __launch_bounds__(256) ds2_attn_fin(const float *part, const float *pst, const float *sink, const float *qin,
+                                                              float *out, float *stats) {
+    const unsigned h = blockIdx.x, r = blockIdx.y, t = threadIdx.x, idx = r * 16 + h;
+    float M = -INFINITY;
+    for (unsigned sl = 0; sl < DS2_SL; sl++) M = fmaxf(M, pst[((size_t)sl * 112 + idx) * 2]);
+    float L = 0.f, O = 0.f;
+    for (unsigned sl = 0; sl < DS2_SL; sl++) {
+        const float m = pst[((size_t)sl * 112 + idx) * 2];
+        if (m == -INFINITY) continue;
+        const float e = __expf(m - M);
+        L += e * pst[((size_t)sl * 112 + idx) * 2 + 1];
+        O += e * part[((size_t)sl * 112 + idx) * 256 + t];
+    }
+    const float lse = M + logf(L), ps = ds2Sig(sink[h] - lse);
+    out[(size_t)idx * 256 + t] = O / L * (1.f - ps) * ds2Sig(qin[(size_t)r * 8192 + h * 512 + 256 + t]);
     if (t == 0) stats[r * 32 + h] = ps, stats[r * 32 + 16 + h] = tanhf(0.1f * lse);
 }
 
