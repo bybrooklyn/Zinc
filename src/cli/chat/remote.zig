@@ -856,8 +856,9 @@ const Stream = struct {
     fn hook(s: *Stream, o: std.json.ObjectMap) !void {
         const id = str(o.get("id")) orelse return;
         const conv = str(o.get("conversation")) orelse "";
-        const k = s.r.around orelse return s.r.approve(id, conv, "allow", "");
-        const x: Call = .{ .id = str(o.get("call")) orelse "", .name = str(o.get("name")) orelse return s.r.approve(id, conv, "allow", ""), .args = try std.json.Stringify.valueAlloc(s.a, o.get("args") orelse .null, .{}) };
+        // no hooks to ask here: an empty deny, which the server takes as "could not be asked"
+        const k = s.r.around orelse return s.r.approve(id, conv, "deny", "");
+        const x: Call = .{ .id = str(o.get("call")) orelse "", .name = str(o.get("name")) orelse return s.r.approve(id, conv, "deny", ""), .args = try std.json.Stringify.valueAlloc(s.a, o.get("args") orelse .null, .{}) };
         if (std.mem.eql(u8, str(o.get("stage")) orelse "", "after")) {
             const text = str(o.get("text")) orelse "";
             const ok = if (o.get("ok")) |b| b == .bool and b.bool else true;

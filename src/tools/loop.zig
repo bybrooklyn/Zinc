@@ -173,7 +173,7 @@ pub const Env = struct {
     rounds: bool = false,
     /// The client has hooks of its own for the web's and MCP's tools ("zinc_hooks"): it is asked
     /// before such a call runs, after it, or both.
-    hooks: struct { before: bool = false, after: bool = false } = .{},
+    hooks: struct { before: bool = false, after: bool = false, wait_ms: u64 = hook_wait_ms } = .{},
 };
 
 pub const Turn = struct {
@@ -1291,17 +1291,19 @@ fn hooked(name: []const u8) bool {
 }
 
 /// The client holds each hook to its own limit (600 s unless its settings say more) and runs
-/// them one after the other, then may ask the user: a shorter wait here would let a call run
-/// that a slow hook was about to stop. This one is only for a client that stays connected and
-/// never answers. One that closes or loses the connection ends the wait at the next tick
+/// them one after the other, then may ask the user: a shorter wait here would cancel a call
+/// while its hooks still run. This one is only for a client that stays connected and never
+/// answers: its call is cancelled, for a hook that was not asked said no yes. One that closes or loses the connection ends the wait at the next tick
 /// (checkConnection), and Esc in the chat hangs up.
 const hook_wait_ms: u64 = 4 * 60 * 60 * 1000;
 
 /// Ask the client's hooks (`tool_hook` out, the answer on /zinc/tools/approve). Before a call
-/// (`done` null): why it must not run, or null. After one: what to put under its result. No
-/// answer in time lets things go on, as a hook that hangs does.
-fn askHook(o: *Outcome, sink: Sink, conversation: []const u8, id: []const u8, name: []const u8, args: Value, done: ?struct { ok: bool, text: []const u8 }) !?[]const u8 {
+/// (`done` null): why it must not run, or null. After one: what to put under its result. A call
+/// whose hooks cannot be asked, or give no answer in time, does not run.
+fn askHook(env: Env, o: *Outcome, sink: Sink, conversation: []const u8, id: []const u8, name: []const u8, args: Value, done: ?struct { ok: bool, text: []const u8 }) !?[]const u8 {
     const a = o.arena.allocator();
+    const unasked = "a hook of the user's could not be asked.";
+    if (!sink.can_ask) return if (done == null) "Not run: " ++ unasked else null;
     var idb: [approvals.id_len]u8 = undefined;
     const ask = try a.dupe(u8, approvals.nextId(&idb));
     const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_hook", .id = ask, .call = id, .name = name, .args = args, .stage = if (done == null) "before" else "after", .ok = if (done) |d| d.ok else true, .text = if (done) |d| try @import("../cli/chat/text.zig").utf8Clean(a, d.text) else "", .conversation = conversation }, .{});
@@ -1311,9 +1313,11 @@ fn askHook(o: *Outcome, sink: Sink, conversation: []const u8, id: []const u8, na
         return e;
     };
     var note: []const u8 = "";
-    const d = try approvals.waitNote(pend, ask, hook_wait_ms, .{ .ctx = sink.ctx, .tick = sink.tick, .cancel = sink.answer_now, .stop = sink.stopped }, a, &note);
+    const d = try approvals.waitNote(pend, ask, env.hooks.wait_ms, .{ .ctx = sink.ctx, .tick = sink.tick, .cancel = sink.answer_now, .stop = sink.stopped }, a, &note);
     if (done != null) return if (note.len > 0) note else null;
-    return if (d == .deny and note.len > 0) note else null;
+    if (d != .deny) return null;
+    if (note.len > 0) return note;
+    return if (cutNow(sink) != null) null else "Not run: " ++ unasked; // (cut: the caller cancels)
 }
 
 /// The turn was stopped, or told to answer now: a wait that ended for that is no yes.
@@ -1413,8 +1417,8 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         const obj = if (args == .object) args.object else std.json.ObjectMap.empty;
         e.t = t;
         e.obj = obj; // (the gate can change it)
-        if (env.hooks.before and sink.can_ask and hooked(t.name)) {
-            if (try askHook(o, sink, conversation, id, t.name, args, null)) |why| {
+        if (env.hooks.before and hooked(t.name)) {
+            if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| {
                 sk.* = try hookStop(sink, a, id, t.name, args, why);
                 continue;
             }
@@ -1529,7 +1533,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         // intoTurn may hand back slices into the worker's arena (no renumbering): copy
         // everything the turn keeps into the turn arena before freeing that arena.
         var text: []const u8 = try a.dupe(u8, try tool.clip(a, res.text, env.tenv.max_result));
-        if (env.hooks.after and sink.can_ask and hooked(e.t.name)) if (try askHook(o, sink, conversation, e.id, e.t.name, e.args, .{ .ok = res.ok, .text = text })) |more| {
+        if (env.hooks.after and sink.can_ask and hooked(e.t.name)) if (try askHook(env, o, sink, conversation, e.id, e.t.name, e.args, .{ .ok = res.ok, .text = text })) |more| {
             text = try std.mem.concat(a, u8, &.{ text, more });
         };
         const srcs = try a.alloc(tool.Source, res.sources.len);
@@ -1653,8 +1657,8 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     var obj = if (args == .object) args.object else std.json.ObjectMap.empty;
     var step: Step = .{ .id = id, .name = t.name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
 
-    if (env.hooks.before and sink.can_ask and hooked(t.name)) {
-        if (try askHook(o, sink, conversation, id, t.name, args, null)) |why| return hookStop(sink, a, id, t.name, args, why);
+    if (env.hooks.before and hooked(t.name)) {
+        if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| return hookStop(sink, a, id, t.name, args, why);
         if (cutNow(sink)) |why| return cancelledStep(o, sink, id, name, arguments, why); // no hook said yes
     }
     const gated = try gateReason(a, o, conversation, t.name, &obj);
@@ -1710,7 +1714,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     const raw: tool.Result = t.call(t, &ctx, obj) catch |e| .{ .ok = false, .text = try std.fmt.allocPrint(a, "error: {s}", .{@errorName(e)}), .summary = @errorName(e) };
     const res = try tool.intoTurn(&o.cites, a, raw); // one number per page across the turn
     var text = try tool.clip(a, res.text, env.tenv.max_result);
-    if (after) if (try askHook(o, sink, conversation, id, t.name, args, .{ .ok = res.ok, .text = text })) |more| {
+    if (after) if (try askHook(env, o, sink, conversation, id, t.name, args, .{ .ok = res.ok, .text = text })) |more| {
         text = try std.mem.concat(a, u8, &.{ text, more });
     };
     if (streamer) |s| {
