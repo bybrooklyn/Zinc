@@ -1,7 +1,7 @@
 //! How much of the experts the GPU of a Mac holds wired (xgpu.zig): what is wired pushes other pages of the
 //! model out, and then every word waits for the drive. No count of free memory tells where that begins, so
 //! this finds it: it starts with a trunk's worth less than the tier may have, grows while the words wait for
-//! no page, and goes back when they do, trying again later and later.
+//! no page, and goes back when they do, trying again later and later, unless that much was fine for long before.
 const std = @import("std");
 
 pub const Room = struct {
@@ -10,6 +10,8 @@ pub const Room = struct {
     calm: u32 = 0, // words since it last changed
     wait: u32 = first_wait, // words without trouble before it grows
     back: u32 = 0, // how often it went back
+    trouble: u64 = 0, // the limit at which it did last
+    fine: u32 = 0, // words since then with that much or more
 
     const first_wait = 4;
     const grow = 128 << 20;
@@ -17,6 +19,8 @@ pub const Room = struct {
     const usual = 16;
     /// What one word can count for: one that reads a lot by itself (a new subject) says nothing, four in a row do.
     const most = 3 * usual;
+    /// So many words with that much, and the trouble came from elsewhere (another program, a new subject).
+    const enough = 32;
 
     /// macOS says memory is short: what was wired then was too much.
     pub fn squeeze(r: *Room, held: u64) void {
@@ -40,12 +44,15 @@ pub const Room = struct {
         _ = r.now(budget, trunk);
         r.recent = r.recent - r.recent / 8 + @min(faults, most);
         r.calm += 1;
+        if (r.limit >= r.trouble) r.fine += 1;
         if (r.recent > 8 * usual) {
-            r.limit = @max(@min(r.limit, budget) / 8 * 7, least);
+            r.wait = if (r.fine >= enough) first_wait else @min(r.wait * 2, 256);
+            r.trouble = r.limit;
+            r.fine = 0;
+            r.limit = @max(@min(r.limit, budget) / 16 * 15, least);
             r.recent = 0;
             r.calm = 0;
             r.back += 1;
-            r.wait = @min(r.wait * 2, 256);
         } else if (r.calm >= r.wait) {
             r.calm = 0;
             if (r.limit < budget) r.limit = @min(r.limit + grow, budget);
@@ -73,6 +80,16 @@ test "the wired experts grow while no word waits for the drive, and go back when
     }
     try t.expect(over < 200 and r.back > 3);
     try t.expect(last > 3 * GiB);
+    // trouble now and then, with long good times at the same size between: it is back there within some words
+    r = .{};
+    var low: u64 = 6 * GiB;
+    var few: usize = 0;
+    for (0..1000) |i| {
+        const now = r.step(6 * GiB, 2 * GiB, if (i % 100 >= 96) 80 else 2);
+        if (i >= 100) low = @min(low, now);
+        if (i >= 100 and now < 6 * GiB) few += 1;
+    }
+    try t.expect(r.back >= 9 and low >= 6 * GiB / 16 * 15 and few < 200);
     // a single word that reads a lot, now and then, takes nothing away
     r = .{};
     for (0..200) |i| _ = r.step(6 * GiB, 2 * GiB, if (i % 20 == 3) 2000 else 3);
