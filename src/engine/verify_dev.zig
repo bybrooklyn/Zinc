@@ -372,6 +372,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, segs: []co
         d.long_idle += 1;
         if (d.long_idle >= long_idle) dropLong(d);
     }
+    if (hal.metal) hal.Backend.atWork(true); // (the GPU keeps its clock)
+    defer if (hal.metal) hal.Backend.atWork(false);
     v.n = tokens.len;
     try v.save(d, st, if (gdn_round.old()) null else gdn_tree.word(segs) catch null);
     // Time the whole round at the caller. Its host helpers overlap device work.
@@ -547,6 +549,8 @@ pub fn rowTo(d: *Dev, i: usize, out: []f32) !void {
 /// After run: keep the first n nodes of path si (n >= 1), as if only they had been fed;
 /// tokens are that path's. Always called: the host state takes the kept rows here.
 pub fn keep(m: *const Model, st: *State, d: *Dev, si: usize, tokens: []const u32, n: usize) !void {
+    if (hal.metal) hal.Backend.atWork(true);
+    defer if (hal.metal) hal.Backend.atWork(false);
     const v = cur(d);
     std.debug.assert(si < v.n_segs and n >= 1 and n <= v.seg_len[si]);
     const c = &m.cfg;
