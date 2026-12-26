@@ -74,6 +74,21 @@ fn has(hay: []const u8, needle: []const u8) !void {
     return error.TestExpectedText;
 }
 
+test "start: serve reads ZINC_TRUNK_FILE, and does not come up without the file it names" {
+    var b: Box = undefined;
+    try b.init(true);
+    defer b.deinit();
+    const a = b.ar.allocator();
+    const home = try std.fmt.allocPrint(a, "{s}/home", .{b.root});
+    const file = try std.fmt.allocPrint(a, "{s}/t.zt", .{home});
+    try b.tmp.dir.writeFile(t.io, .{ .sub_path = "home/t.zt", .data = "not a trunk file" });
+    try b.env.put("ZINC_TRUNK_FILE", file);
+    const r = try std.process.run(a, t.io, .{ .argv = &.{ b.exe, "serve", "--model", try std.fmt.allocPrint(a, "{s}/.zinc/models/raw", .{home}), "--port", try std.fmt.allocPrint(a, "{d}", .{b.port}), "--gpu", "off", "--threads", "1" }, .environ_map = &b.env, .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } } });
+    errdefer std.debug.print("{s}\n{s}\n", .{ r.stdout, r.stderr });
+    try t.expect(r.term == .exited and r.term.exited != 0);
+    try has(try std.mem.concat(a, u8, &.{ r.stdout, r.stderr }), "cannot use the trunk file");
+}
+
 test "start: zinc -p with no server starts one, which stays for the next" {
     if (win) return error.SkipZigTest; // (the server is ended with a signal)
     var b: Box = undefined;

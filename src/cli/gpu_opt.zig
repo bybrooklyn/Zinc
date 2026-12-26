@@ -108,6 +108,7 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
             engine.gpu_prec.trunk_q6 = false;
             engine.gpu_prec.mix = null;
             engine.gpu_prec.head2 = false;
+            if (trunk_file.on()) std.debug.print("zn: ZINC_TRUNK_FILE ignored: this checkpoint has no specialized kernels (descr.zig)\n", .{});
             trunk_file.close();
         }
     }

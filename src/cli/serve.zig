@@ -357,6 +357,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         return @backingInt(config.ExitCode.pack_invalid);
     };
     defer ckpt.deinit();
+    load.trunkFile(io, gpa, &ckpt, out) catch {
+        out.flush() catch {}; // (it says why)
+        return @backingInt(config.ExitCode.pack_invalid);
+    };
     filt.facts.model = load.modelName(model_dir);
     filt.facts.model_bytes = ckpt.file_bytes;
     // mtp "auto": a DSpine2 drafter that is already here (it drafts more than the MTP head), else

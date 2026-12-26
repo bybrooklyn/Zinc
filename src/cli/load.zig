@@ -114,6 +114,19 @@ pub fn needRaw(ckpt: *const engine.Checkpoint, what: []const u8, out: *std.Io.Wr
 /// `zn kld --trunk-from`: a safetensors file whose tensors replace the model's.
 pub var trunk_from: ?[]const u8 = null;
 
+/// ZINC_TRUNK_FILE: maps its 6-bit matrices and says which they are. Every way to load the model calls it, before
+/// Model.init (serve has its own loader: without this it ran int8 and said nothing).
+pub fn trunkFile(io: std.Io, gpa: std.mem.Allocator, ckpt: *engine.Checkpoint, out: *std.Io.Writer) !void {
+    const f = debug_env.trunkFile() orelse return trunk_file.close();
+    _ = trunk_file.open(io, gpa, ckpt, f) catch |e| {
+        try out.print("zn: cannot use the trunk file '{s}' ({s}): {s}\n", .{ f, @errorName(e), engine.diag.last });
+        return e;
+    };
+    try out.writeAll("zn: trunk in 6 bits: ");
+    try trunk_file.describe(out);
+    try out.print(" from {s}\n", .{f});
+}
+
 /// Open the checkpoint in `dir` and build the model; on failure says why on `out`.
 /// A missing model points at `zn pull` (the ready-made package), not only at `zn setup`.
 pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: []const u8, ckpt: *engine.Checkpoint, out: *std.Io.Writer) !engine.Model {
@@ -130,13 +143,7 @@ pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: 
         };
         try out.print("zn: {d} tensors from {s}\n", .{ n, f });
     }
-    if (debug_env.trunkFile()) |f| {
-        const n = trunk_file.open(io, gpa, ckpt, f) catch |e| {
-            try out.print("zn: cannot use the trunk file '{s}' ({s}): {s}\n", .{ f, @errorName(e), engine.diag.last });
-            return e;
-        };
-        try out.print("zn: {d} trunk matrices in 6 bits from {s}\n", .{ n, f });
-    } else trunk_file.close();
+    try trunkFile(io, gpa, ckpt, out);
     const cfg = modelFile(io, arena, dir, ckpt, &.{"config.json"}) orelse {
         try out.print("zn: no config.json in '{s}'\n", .{dir});
         return error.FileNotFound;

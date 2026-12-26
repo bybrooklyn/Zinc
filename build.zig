@@ -91,6 +91,8 @@ pub fn build(b: *std.Build) void {
         .name = "envsnap",
         .root_module = b.createModule(.{ .root_source_file = b.path("tools/test_runner/envsnap.zig"), .target = b.graph.host, .link_libc = true }),
     })).step);
+    // (a module of its own: the library's test binary has none of its tests)
+    uipack_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "debug-env", .root_module = b.createModule(.{ .root_source_file = b.path("src/debug_env.zig"), .target = b.graph.host, .link_libc = true }) })).step);
 
     const exe = b.addExecutable(.{
         .name = "zn",

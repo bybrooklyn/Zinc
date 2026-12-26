@@ -15,6 +15,11 @@ const Row = struct { rows: usize, data: []const u8 };
 /// By the address of the model's own weights (what a Mat of it points at).
 var table: std.AutoHashMapUnmanaged(usize, Row) = .empty;
 var arena: ?std.heap.ArenaAllocator = null;
+/// How many matrices of each class, and their bytes (for the log).
+var classes: [names.len]usize = @splat(0);
+var size: usize = 0;
+const names = [_][]const u8{ "gdn", "attention", "shared expert", "other" };
+const parts = [_][]const u8{ ".linear_attn.", ".self_attn.", ".shared_expert." };
 /// The header's hash (its sha256 in it): part of the saved states' key.
 pub var id: u64 = 0;
 
@@ -33,6 +38,18 @@ pub fn close() void {
     arena = null;
     table = .empty;
     id = 0;
+    classes = @splat(0);
+    size = 0;
+}
+
+/// "gdn 90, shared expert 120 (0.82 GiB)": the matrices in 6 bits, by class.
+pub fn describe(w: *std.Io.Writer) !void {
+    var sep: []const u8 = "";
+    for (names, classes) |name, n| if (n > 0) {
+        try w.print("{s}{s} {d}", .{ sep, name, n });
+        sep = ", ";
+    };
+    try w.print(" ({d:.2} GiB)", .{@as(f64, @floatFromInt(size)) / (1 << 30)});
 }
 
 /// Map `path` for the tensors of `ckpt`; returns how many it has. Refuses a file that is not one, or not of this model: three rows
@@ -82,6 +99,12 @@ pub fn open(io: std.Io, gpa: std.mem.Allocator, ckpt: *Checkpoint, path: []const
             if (!(e < 0.05 * s)) return bad("'{s}' is not made from this model", .{name}); // (6 bits: about 0.002)
         }
         try table.put(a, @intFromPtr(own.data.ptr), .{ .rows = rows, .data = mine });
+        size += mine.len;
+        classes[
+            for (parts, 0..) |p, i| {
+                if (std.mem.indexOf(u8, name, p) != null) break i;
+            } else parts.len
+        ] += 1;
     }
     id = std.hash.Wyhash.hash(6, head);
     return table.count();
@@ -175,6 +198,10 @@ test "trunk file: its rows go to the card as they are, and files of another kind
 
     try tmp.dir.writeFile(t.io, .{ .sub_path = "t.zt", .data = try F.st(a, try F.headOf(&hb, "w", format, F.rows), made.packed_rows) });
     try t.expectEqual(1, try open(t.io, t.allocator, &ck, path));
+    var lb: [96]u8 = undefined;
+    var lw: std.Io.Writer = .fixed(&lb);
+    try describe(&lw);
+    try t.expectEqualStrings("other 1 (0.00 GiB)", lw.buffered());
     const m = try ck.mat("w", &.{ F.rows, F.cols });
     try t.expectEqualSlices(u8, made.packed_rows, rowsOf(m).?);
     for (made.want, 0..) |w, i| try t.expectEqual(w, value(made.packed_rows[i / F.cols * F.rb ..][0..F.rb], F.cols, i % F.cols));

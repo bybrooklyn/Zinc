@@ -172,6 +172,12 @@ pub const Filter = struct {
             const r = body["experts residency: ".len..];
             f.res_len = @min(r.len, f.residency.len);
             @memcpy(f.residency[0..f.res_len], r[0..f.res_len]);
+        } else if (std.mem.startsWith(u8, body, "trunk in 6 bits: ")) {
+            const s = body["trunk in 6 bits: ".len..];
+            const cut = std.mem.indexOf(u8, s, " (") orelse return;
+            var row: Row = .{ .name = "6 bits", .size_gib = trailingGib(s[cut + 2 .. std.mem.indexOfScalar(u8, s, ')') orelse return]) orelse return };
+            setWhere(&row, s[0..cut]);
+            f.addRow(row);
         } else if (std.mem.startsWith(u8, body, "experts from ")) {
             const size = trailingGib(body) orelse return;
             var row: Row = .{ .name = "experts", .size_gib = size, .secs = f.since(f.t_prev) };
@@ -185,7 +191,7 @@ pub const Filter = struct {
             const size = std.fmt.parseFloat(f64, tokenBefore(body, " GiB in VRAM")) catch 0;
             var row: Row = .{ .name = "weights", .size_gib = size, .secs = f.since(if (f.t_copy != 0) f.t_copy else f.t_prev) };
             var tmp: [48]u8 = undefined;
-            const where = std.fmt.bufPrint(&tmp, "VRAM{s}{s}", .{ if (std.mem.indexOf(u8, body, " as int8") != null) ", int8" else "", if (f.cached) ", cached" else "" }) catch "VRAM";
+            const where = std.fmt.bufPrint(&tmp, "VRAM{s}{s}{s}", .{ if (std.mem.indexOf(u8, body, " as int8") != null) ", int8" else "", if (std.mem.indexOf(u8, body, " int8 as q6)") != null) " and 6 bits" else "", if (f.cached) ", cached" else "" }) catch "VRAM";
             setWhere(&row, where);
             f.addRow(row);
             if (std.mem.indexOf(u8, body, "did not fit")) |_| if (std.mem.lastIndexOf(u8, body, ", ")) |c| f.warn(body[c + 2 ..]);
@@ -345,6 +351,14 @@ test "quiet startup: experts held by a chip that shares the RAM, and a driver th
     try std.testing.expect(std.mem.startsWith(u8, bad, "this graphics driver fails on zn's kernels, so everything runs on the processor, much slower."));
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "the graphics chip") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "runs on the processor") != null);
+}
+
+test "quiet startup: a trunk file's matrices are named, and the weights row says that 6 bits went up" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    run("zn: trunk in 6 bits: gdn 90, shared expert 120 (0.82 GiB) from /m/a (b).zt\nzn: NVIDIA X: 645 matrices, 1.99 GiB in VRAM as int8 (0.82 GiB of the int8 as q6)\n", &aw.writer, false);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "6 bits       0.82 GiB  gdn 90, shared expert 120") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "1.99 GiB  VRAM, int8 and 6 bits") != null);
 }
 
 test "quiet startup: header, rows, warning, ready; plain ASCII on a pipe" {
