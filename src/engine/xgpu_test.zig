@@ -233,10 +233,11 @@ const Small = struct {
     var one: u64 = 0; // an expert's bytes
     var room: u64 = 0; // so many of them fit
     var over: u64 = 0; // the most held when it was asked
+    var late: ?u64 = null; // its count of ours stays at this
     fn mac(held: u64) xroom.Mac {
         over = @max(over, held);
         const base: u64 = 4_000_000_000;
-        return .{ .total = 100 * (base + room * one) / xroom.most_wired, .wired = base + held, .free = 1 << 40 };
+        return .{ .total = 100 * (base + room * one) / xroom.most_wired, .wired = base + (late orelse held), .free = 1 << 40 };
     }
 };
 
@@ -289,6 +290,20 @@ test "Metal: experts on the GPU are wired up to the cap of the whole Mac and not
     Small.room = 2; // another program wires memory
     _ = (try m.step(&st, 20, true)).?;
     try testing.expect(x.bytes <= 2 * Small.one);
+    // a count that follows late: what is too much goes once, not again at every step
+    Small.room = 5;
+    for (0..8) |t| _ = (try m.step(&st, @intCast(30 + t), true)).?;
+    const held = x.bytes;
+    try testing.expect(held > 3 * Small.one);
+    xgpu.settle_ns = std.math.maxInt(u64);
+    x.given = 0;
+    Small.late = held;
+    defer Small.late = null;
+    Small.room = held / Small.one - 1;
+    for (0..4) |t| _ = (try m.step(&st, @intCast(50 + t), true)).?;
+    try testing.expect(x.bytes < held and x.bytes + 2 * Small.one >= held);
+    Small.late = null;
+    xgpu.settle_ns = 0;
     Small.room = 0;
     _ = (try m.step(&st, 21, true)).?;
     try testing.expectEqual(0, x.bytes);
