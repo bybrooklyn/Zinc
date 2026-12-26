@@ -267,14 +267,18 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     if (prompt.len <= 400) try out.writeAll(prompt);
     try out.flush();
 
-    if (std.c.getenv("ZINC_ROUND_BENCH")) |v| { // (only to measure)
-        @import("host_round_bench.zig").run(gpa, &session, ids, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 200, out) catch |e| {
-            try out.print("zn gen: round bench: {s}\n", .{@errorName(e)});
+    if (@import("builtin").os.tag.isDarwin()) if (std.c.getenv("ZINC_DEV_ROUND_BENCH")) |v| { // (only to measure)
+        const bench = @import("dev_round_bench.zig");
+        const given = try bench.load(arena, std.mem.span(v)) orelse &.{};
+        const words = try arena.alloc(u32, given.len);
+        for (words, given) |*w, g| w.* = std.math.cast(u32, g) orelse 0;
+        bench.run(gpa, &model, &session.st, ids, words, if (std.c.getenv("ZINC_DEV_ROUND_BITS")) |b| std.mem.span(b) else null, out) catch |e| {
+            try out.print("zn gen: rounds on the GPU: {s}\n", .{@errorName(e)});
             try out.flush();
             return 1;
         };
         return 0;
-    }
+    };
     session.output = output;
     var decode: engine.DecodeProfile = .{};
     session.decode_profile = &decode;
