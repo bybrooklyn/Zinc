@@ -160,7 +160,7 @@ pub const Cache = struct {
     /// What the chats in the scheduler's slots say of an entry (null: every entry is worth its file).
     chats: ?struct {
         ctx: *anyopaque,
-        /// Its chat is held whole, and filed itself when it goes: a routine eviction does not write it.
+        /// Its chat is held whole, and filed itself when it goes: of its points only the last is worth keeping.
         held: *const fn (ctx: *anyopaque, e: *const Entry) bool,
         /// The idle release writes it.
         idle: *const fn (ctx: *anyopaque, e: *const Entry) bool,
@@ -491,25 +491,38 @@ pub const Cache = struct {
         return true;
     }
 
-    /// The entry evict takes (null: none to drop).
+    /// The entry evict takes (null: none to drop): by order, then the one not used for longest.
     fn lowest(c: *const Cache, keep: ?*Entry) ?usize {
         var at: ?usize = null;
+        var best: u8 = 0;
         for (c.entries.items, 0..) |e, i| if (e != keep) {
-            const r = e.rank() orelse continue;
-            const b = if (at) |j| c.entries.items[j] else e;
-            const br = b.rank().?;
-            if (at == null or r < br or (r == br and e.used < b.used)) at = i;
+            const o = c.order(e) orelse continue;
+            if (at == null or o < best or (o == best and e.used < c.entries.items[at.?].used)) at, best = .{ i, o };
         };
         return at;
     }
 
+    /// rank, and within the lowest the last point of a chat that is held after the others: the same
+    /// text with another ending goes on from it.
+    fn order(c: *const Cache, e: *const Entry) ?u8 {
+        const r = e.rank() orelse return null;
+        return 2 * r + @intFromBool(r == 0 and c.lastHeld(e));
+    }
+
+    /// Whether e is the longest point of a chat that sits in its slot or is being read.
+    fn lastHeld(c: *const Cache, e: *const Entry) bool {
+        const h = c.chats orelse return false;
+        return h.held(h.ctx, e) and !c.extended(e);
+    }
+
     /// Entry `at` out: to disk if worth it, its pages and copies freed. A cadence point whose
     /// tokens a held entry extends is not written in a routine eviction: that one's spill
-    /// would only prune the file again. Nor is a point of a chat that sits in its slot.
+    /// would only prune the file again. Nor is a point of a chat that sits in its slot while a
+    /// longer one of it is here: the last one is, or a new ending would have the whole text read again.
     fn removeAt(c: *Cache, at: usize, prune: bool) void {
         const e = c.entries.items[at];
-        const whole = prune and if (c.chats) |h| h.held(h.ctx, e) else false;
-        if (!whole and !(prune and e.kind == .periodic and c.extended(e))) c.spillOut(e, prune);
+        const covered = prune and c.extended(e) and (e.kind == .periodic or if (c.chats) |h| h.held(h.ctx, e) else false);
+        if (!covered) c.spillOut(e, prune);
         c.evictions += 1;
         c.remove(at);
     }

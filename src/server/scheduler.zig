@@ -162,8 +162,9 @@ pub const Scheduler = struct {
     }
 
     /// Whether the chat that a restore point is of sits in a slot or is being read, and will be filed
-    /// whole: the point's own file would be as large, and only serve a chat rewritten after a restart.
-    /// Not the end of the system text: new chats start from that one.
+    /// whole. That file ends where the chat ends and cannot be cut back, so the same text with another
+    /// ending needs a point: the last one stays longest, and is written when it goes; the shorter ones
+    /// are not. Not the end of the system text: new chats start from that one.
     fn heldWhole(ctx: *anyopaque, e: *const prefix_cache.Entry) bool {
         const s: *Scheduler = @ptrCast(@alignCast(ctx));
         const store = s.slots.settings.conv orelse return false;
@@ -1619,6 +1620,7 @@ test {
     _ = @import("scheduler_test.zig");
     _ = @import("defer_sched_test.zig");
     _ = @import("once_sched_test.zig");
+    _ = @import("last_point_sched_test.zig");
     _ = @import("grow_points_test.zig");
     _ = @import("stop_sched_test.zig");
     _ = @import("guard_sched_test.zig");
