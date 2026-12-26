@@ -141,10 +141,7 @@ pub const XGpu = struct {
     soon: u64 = 0, // when a prompt was near its end (0: no)
     pressed: u64 = 0, // when macOS last said that memory is short
     warned: xroom.Warned = .{},
-    added: u64 = 0, // bytes wired since `added_at`: macOS may not count them yet
-    added_at: u64 = 0,
-    given: u64 = 0, // and bytes let go of since `given_at`: it may count them still
-    given_at: u64 = 0,
+    books: xroom.Books = .{},
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -208,6 +205,7 @@ pub const XGpu = struct {
         x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .file = file, .order = order, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
         @memset(x.table(), nowhere);
         B.wireCommit();
+        if (os.macMem()) |m| x.books.others = m.wired;
         x.last = os.monoNs();
         lock(&live_mu);
         defer live_mu.unlock();
@@ -304,9 +302,8 @@ pub const XGpu = struct {
         return @as([*]u32, @ptrFromInt(p))[0..n];
     }
 
-    /// The bytes of experts that may be wired as the whole Mac's memory is now (xroom.cap). `gone`: bytes let go of
-    /// that its count may still have.
-    fn capNow(x: *XGpu, gone: u64) u64 {
+    /// The bytes of experts that may be wired as the whole Mac's memory is now: of those that are, or with new ones.
+    fn capNow(x: *XGpu, new: bool) u64 {
         const no_cap = std.math.maxInt(u64);
         if (xpaged.lab_room.load(.monotonic) > 0) return no_cap; // (the bench that looks for the edge)
         const m: xroom.Mac = if (mac_test) |f| f(x.bytes) else if (os.macMem()) |m|
@@ -314,24 +311,26 @@ pub const XGpu = struct {
         else
             return no_cap; // (the simulator)
         const percent = if (std.c.getenv("ZINC_XGPU_WIRED")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch xroom.most_wired else xroom.most_wired;
-        return @min(xroom.cap(m, x.bytes, percent) +| gone, x.warned.look(m.pressure, x.bytes, os.monoNs()));
+        const now = os.monoNs();
+        const most = if (new) x.books.grow(m, x.bytes, percent, now, settle_ns) else x.books.keep(m, x.bytes, percent, now, settle_ns);
+        return @min(most, x.warned.look(m.pressure, x.bytes, now));
     }
 
     /// Where every expert lies from now on: the one place that knows what they lie in. Before a step, or while
     /// a prompt is read, with nothing sent.
     fn refresh(x: *XGpu, step: bool) void {
         const short = x.look(x.last);
+        if (x.resting and !short) x.books.woke(os.monoNs());
         x.setRest(short);
         if (short) return; // all of them are read, which macOS answers from the pages it still has
         const trunk, const changed = B.wireNamed(true, x.gpu.stream);
         defer count(x.bytes, trunk);
+        x.books.see(x.bytes + trunk, os.monoNs(), settle_ns);
         // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
         if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
-        // (what went a moment ago must not count as too much again: step by step everything would go)
-        if (os.monoNs() - x.given_at > settle_ns) x.given = 0;
-        const most = x.capNow(x.given);
+        const most = x.capNow(false);
         allowed = @min(allowed, most);
         calm = calm_asked;
         const let_go = if (x.bytes > most or x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
@@ -340,7 +339,6 @@ pub const XGpu = struct {
             prof.x.back = x.room.back;
         }
         const t0 = Gpu.now();
-        const held = x.bytes;
         if (x.last - x.sorted > std.time.ns_per_s) x.sort();
         var gone: usize = 0;
         for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic) and gone < let_go) {
@@ -356,22 +354,16 @@ pub const XGpu = struct {
         }
         prof.x.wired += gone;
         if (changed or gone > 0) x.commit();
-        if (gone > 0) {
-            if (x.given == 0) x.given_at = os.monoNs();
-            x.given += held - x.bytes;
-        }
+        x.books.see(x.bytes + trunk, os.monoNs(), settle_ns);
         const time: u64 = if (!step) wire_soon_ns else if (x.bytes < @min(allowed, x.t.resident.load(.monotonic)) / 2) wire_all_ns else wire_ns;
         if (x.next >= x.order.len) x.next = 0;
         while (x.bytes < allowed and Gpu.now() - t0 < time) {
             // (before each piece: others take memory too)
-            if (os.monoNs() - x.added_at > settle_ns) x.added = 0;
-            allowed = @min(allowed, x.capNow(0) -| x.added);
+            allowed = @min(allowed, x.capNow(true));
             const from = Gpu.now();
-            const before = x.bytes;
             const new = x.wirePiece(allowed, t0 + time);
+            x.books.see(x.bytes + trunk, os.monoNs(), settle_ns);
             if (new == 0) break;
-            if (x.added == 0) x.added_at = os.monoNs();
-            x.added += x.bytes - before;
             x.commit();
             if (os.macMem()) |m| if (m.pressure >= 2) break;
             if (Gpu.now() - from < piece_ns) continue;
