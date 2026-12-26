@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const Gpu = @import("gpu.zig").Gpu;
+const hal = @import("../gpu/hal.zig");
 const ple = @import("ple.zig");
 const Config = @import("config.zig").Config;
 const model_zig = @import("model.zig");
@@ -502,5 +503,100 @@ test "ple_core generic path agrees with the CPU core (fast-path canary)" {
         }
         std.debug.print("ple_core vs CPU sequential: token {d} differing words {d}\n", .{ t, ndiff });
         if (t == 0) try testing.expect(ndiff <= 12000);
+    }
+}
+
+// A drafted round's kernels (prefill_dev.pleRows) against the processor's step, ple.core row by
+// row: equal bits in the streams, the ring and the position. The last run is a cut back: the
+// state before the run before it, and only its first rows again.
+test "a drafted round's PLE rows on the GPU have the processor step's bits" {
+    const prefill_dev = @import("prefill_dev.zig");
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (hal.api != .cuda or hal.hip or hal.metal) return error.SkipZigTest; // (known once a Gpu is)
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(0x3c7);
+    const r = prng.random();
+    const max_n = 8;
+
+    const key1p = try a.alloc(f32, H4);
+    const query1p = try a.alloc(f32, H4);
+    const conv1p = try a.alloc(f32, H4);
+    const convw = try a.alloc(f32, H4 * K);
+    for (key1p) |*x| x.* = 0.5 + r.float(f32);
+    for (query1p) |*x| x.* = 0.5 + r.float(f32);
+    for (conv1p) |*x| x.* = 0.5 + r.float(f32);
+    for (convw) |*x| x.* = r.floatNorm(f32) * 0.3;
+    var c: Config = undefined;
+    c.hidden_size = H;
+    c.hc_count = hc;
+    c.rms_norm_eps = 1e-6;
+    var p: ple.Ple = undefined;
+    p.key1p = key1p;
+    p.query1p = query1p;
+    p.conv1p = conv1p;
+    p.conv = convw;
+    p.kernel = K;
+    p.dilation = dil;
+    var ps: ple.PleState = .{ .hist = try a.alloc(u32, 0), .ring = try a.alloc(f32, frames * H4) };
+    @memset(ps.ring, 0);
+
+    var k: [3]hal.Func = undefined;
+    for (&k, [_][:0]const u8{ "k_ple_norms_x", "k_ple_conv_x", "k_ple_ring_x" }) |*f, name| f.* = try gpu.func(name);
+    const sizes = [_]usize{ H4, H4, H4, H4 * K, frames * H4, 1, max_n * H4, max_n * H4, max_n * H, max_n * H4 };
+    var dev: [sizes.len]hal.DevPtr = undefined;
+    var made: usize = 0;
+    defer for (dev[0..made]) |x| gpu.freeDev(x);
+    for (&dev, sizes) |*x, n| {
+        x.* = try gpu.allocF32(n);
+        made += 1;
+    }
+    const d_key1p, const d_query1p, const d_conv1p, const d_convw, const d_ring, const d_next, const d_streams, const d_key, const d_value, const d_cin = dev;
+    try gpu.put(d_key1p, key1p);
+    try gpu.put(d_query1p, query1p);
+    try gpu.put(d_conv1p, conv1p);
+    try gpu.put(d_convw, convw);
+    const pd = .{ .key1p = d_key1p, .query1p = d_query1p, .conv1p = d_conv1p, .convw = d_convw, .ring = d_ring, .frames = @as(usize, frames) };
+
+    const streams = try a.alloc(f32, max_n * H4);
+    const key = try a.alloc(f32, max_n * H4);
+    const value = try a.alloc(f32, max_n * H);
+    const scratch = try a.alloc(f32, H4);
+    const got = try a.alloc(f32, max_n * H4);
+    const gring = try a.alloc(f32, frames * H4);
+    const ring_was = try a.alloc(f32, frames * H4);
+    var next_was: usize = 0;
+    // (the position passes the ring's end more than once)
+    const runs = [_]struct { n: usize, cut: bool = false }{ .{ .n = 1 }, .{ .n = 3 }, .{ .n = 8 }, .{ .n = 3 }, .{ .n = 8 }, .{ .n = 3, .cut = true }, .{ .n = 1 } };
+    for (runs) |run| {
+        const n = run.n;
+        if (run.cut) { // the same rows as the run before, from the state before it
+            @memcpy(ps.ring, ring_was);
+            ps.next = next_was;
+        } else {
+            for (streams) |*x| x.* = r.floatNorm(f32);
+            for (key) |*x| x.* = r.floatNorm(f32);
+            for (value) |*x| x.* = r.floatNorm(f32);
+        }
+        @memcpy(ring_was, ps.ring);
+        next_was = ps.next;
+        try gpu.put(d_streams, streams[0 .. n * H4]);
+        try gpu.put(d_key, key[0 .. n * H4]);
+        try gpu.put(d_value, value[0 .. n * H]);
+        try gpu.put(d_ring, ps.ring); // the host's ring is the round's start (devstep.pleClaim)
+        const at = [1]f32{@bitCast(@as(u32, @intCast(ps.next)))};
+        try gpu.put(d_next, &at);
+        try prefill_dev.pleRows(gpu, k, pd, d_next, d_streams, d_key, d_value, d_cin, H, hc, c.rms_norm_eps, K, dil, n);
+
+        const want = try a.dupe(f32, streams[0 .. n * H4]);
+        const keys = try a.dupe(f32, key[0 .. n * H4]);
+        for (0..n) |t| ple.core(&c, &p, &ps, want[t * H4 ..][0..H4], keys[t * H4 ..][0..H4], value[t * H ..][0..H], scratch);
+        try gpu.get(got[0 .. n * H4], d_streams);
+        try gpu.get(gring, d_ring);
+        try testing.expectEqualSlices(u32, @ptrCast(want), @ptrCast(got[0 .. n * H4]));
+        try testing.expectEqualSlices(u32, @ptrCast(ps.ring), @ptrCast(gring));
+        try testing.expectEqual((next_was + n) % frames, ps.next);
     }
 }
