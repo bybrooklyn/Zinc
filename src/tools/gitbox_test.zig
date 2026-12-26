@@ -249,18 +249,6 @@ test "gitbox: git's folder kept elsewhere in the project: its settings stay as t
     try shut(&r, "p/meta/git/config", &.{ "echo y > meta/git/config", "mv meta m && mkdir -p meta/git && echo y > meta/git/config" });
 }
 
-/// Swaps a folder and a link that leads out of the project, as a command in the background can.
-const Swap = struct {
-    a: [:0]const u8,
-    b: [:0]const u8,
-    stop: std.atomic.Value(bool) = .init(false),
-
-    fn go(s: *Swap) void {
-        const linux = std.os.linux;
-        while (!s.stop.load(.acquire)) _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
-    }
-};
-
 // (the link leads to another repository of the user's: what bwrap looks for in it is there)
 test "gitbox: a folder that is swapped for a link while a sandbox starts opens nothing outside the project" {
     if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
@@ -269,12 +257,14 @@ test "gitbox: a folder that is swapped for a link while a sandbox starts opens n
     defer r.b.deinit();
     const a = r.b.ar.allocator();
     try r.host("git init -q lib && cd lib && git -c user.name=x -c user.email=x@example.org commit -q --allow-empty -m x && cd .. && git -c advice.addEmbeddedRepo=false add lib && git init -q ../private && echo SECRET > ../private/key && ln -s ../private lib2");
-    var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/lib", .{r.b.root}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/lib2", .{r.b.root}, 0) };
+    const Swap = @import("sandbox_try.zig").Swap;
+    var s: Swap = .{ .io = io, .a = try std.fmt.allocPrintSentinel(a, "{s}/lib", .{r.b.root}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/lib2", .{r.b.root}, 0) };
     const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
     defer t.join();
     defer s.stop.store(true, .release);
     var ran: usize = 0;
-    for (0..60) |_| {
+    var n: usize = 0;
+    while (s.more(n, 60, ran > 0)) : (n += 1) {
         const x = r.b.run("cat lib/key lib2/key 2>/dev/null; echo mine 2>/dev/null > lib/planted; echo ran") catch |e| {
             try testing.expectEqual(error.FolderMoved, e);
             continue;
