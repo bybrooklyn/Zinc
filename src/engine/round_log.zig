@@ -10,7 +10,7 @@ pub const Round = struct { rows: usize, ms: f64, reads: i64, draft_ms: f64, prop
 pub const Wait = struct { ms: f64 = 0, layer: ?usize = null, pieces: u64 = 0, all: f64 = 0 };
 
 /// What else a round's time went to: all of it and the longest piece, ms.
-pub const Part = enum { sync, reads, wiring, ngrams, sending };
+pub const Part = enum { sync, late, ran, gap, buffer, reads, wiring, ngrams, sending };
 const Parts = std.EnumArray(Part, [2]f64);
 const no_parts: Parts = .initFill(.{ 0, 0 });
 
@@ -70,9 +70,14 @@ pub fn since(p: Part, t0: u64) void {
     spent(p, ms, ms);
 }
 
-/// Of metal_prof.syncs.
-pub fn sync(s: [2]f64) void {
+/// Of metal_prof.syncs. late, ran: of the longest wait; gap, buffer: the longest, and in place of the longest piece
+/// the number of the command buffer.
+pub fn sync(s: [9]f64) void {
     spent(.sync, s[0], s[1]);
+    spent(.late, s[2], s[8]); // (and how many command buffers there were)
+    spent(.ran, s[3], s[3]);
+    spent(.gap, s[4], s[5]);
+    spent(.buffer, s[6], s[7]);
 }
 
 /// A wait of the round that runs.
@@ -155,5 +160,5 @@ test "the rounds come out as they went in" {
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "wait 30.00 ms layer 7, 4 pieces, all 33.00\n") != null);
     try std.testing.expectEqual(1, std.mem.count(u8, w.buffered(), "wait "));
     try std.testing.expectEqual(1, std.mem.count(u8, w.buffered(), "event "));
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), " (all, longest): sync 0.00 0.00 reads 4.00 2.00 wiring") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), " (all, longest): sync 0.00 0.00 late 0.00 0.00 ran 0.00 0.00 gap 0.00 0.00 buffer 0.00 0.00 reads 4.00 2.00 wiring") != null);
 }

@@ -109,7 +109,7 @@ static void drop_where(uintptr_t key, bool by_tag) {
 /* ---- streams ---- */
 enum { MAXP = 24 };
 enum { IN_FLIGHT = 32 }; /* command buffers sent and not looked at yet (a queue takes 64) */
-typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; void *what[IN_FLIGHT], *now; int n, n_sent; bool failed; struct Stream *next; } Stream;
+typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; void *what[IN_FLIGHT], *now; int n, n_sent; bool failed, polled; id end; uint64_t want; struct Stream *next; } Stream;
 static Stream *def, *streams;
 
 static Stream *st(void *s) { return s ? (Stream *)s : def; }
@@ -168,6 +168,26 @@ bool zinc_mtl_prof_kernel(int i, const char **name, double *s, uint64_t *runs) {
     return true;
 }
 
+/* For engine/round_log.zig, since the last question, in seconds: waits until a stream was empty, all and the longest; of
+ * that one how long after the GPU's end we went on, and how long its last command buffer ran; the longest time between
+ * the end of a command buffer and the start of the next on the GPU's clock, and which one came after it; the longest
+ * command buffer, and which; how many there were. */
+enum { Y_ALL, Y_LONGEST, Y_LATE, Y_RAN, Y_GAP, Y_GAP_AT, Y_CB, Y_CB_AT, Y_CBS, Y_N };
+static double sync_s[Y_N], cb_end;
+void zinc_mtl_sync_time(double *out) { memcpy(out, sync_s, sizeof sync_s), memset(sync_s, 0, sizeof sync_s), cb_end = 0; }
+static void cb_times(id cb) {
+    double a = M0(double, cb, "GPUStartTime"), b = M0(double, cb, "GPUEndTime");
+    if (a <= 0 || b <= 0) return;
+    if (cb_end > 0 && a - cb_end > sync_s[Y_GAP]) sync_s[Y_GAP] = a - cb_end, sync_s[Y_GAP_AT] = sync_s[Y_CBS];
+    if (b - a > sync_s[Y_CB]) sync_s[Y_CB] = b - a, sync_s[Y_CB_AT] = sync_s[Y_CBS];
+    sync_s[Y_CBS]++, cb_end = b;
+}
+static double gpu_clock(void) { /* the one of GPUEndTime */
+    struct timespec t;
+    clock_gettime(CLOCK_UPTIME_RAW, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+
 static bool wait_cb(id cb) {
     if (!cb) return true;
     double t = prof_on ? secs() : 0;
@@ -184,8 +204,12 @@ static bool wait_cb(id cb) {
  * even when the ones after it ran */
 static void reap(Stream *s, int k) {
     for (int i = 0; i < k; i++) {
-        if (!wait_cb(s->sent[i])) s->failed = true;
-        if (prof_on) prof_cb(s->sent[i], s->what[i]);
+        /* (polled: all of them have run, though macOS may not have said so yet) */
+        if (!s->polled || M0(NSUInteger, s->sent[i], "status") >= 4) {
+            if (!wait_cb(s->sent[i])) s->failed = true;
+            cb_times(s->sent[i]);
+            if (prof_on) prof_cb(s->sent[i], s->what[i]);
+        }
         M0(void, s->sent[i], "release");
     }
     s->n_sent -= k;
@@ -228,15 +252,42 @@ static id compute(Stream *s) {
     return s->enc;
 }
 
-static double sync_s[2]; /* waits until a stream was empty since the last question, in seconds: all, the longest */
-void zinc_mtl_sync_time(double *out) { memcpy(out, sync_s, sizeof sync_s), memset(sync_s, 0, sizeof sync_s); }
+/* ZINC_DEV_POLL=1, to compare: the end of what was sent is seen in an event the GPU writes: polled for POLL_S, about
+ * the usual wait, then asleep on it. False: it failed or took too long, wait for the command buffers as usual. */
+#define POLL_S 8e-3
+static bool poll_end(Stream *s) {
+    static int on = -1;
+    if (on < 0) on = getenv("ZINC_DEV_POLL") != 0;
+    if (!on || (!s->cb && s->n_sent == 0)) return false;
+    if (!s->end && !(s->end = M0(id, dev, "newSharedEvent"))) return false;
+    end_enc(s);
+    M2(void, open_cb(s), "encodeSignalEvent:value:", id, s->end, uint64_t, ++s->want);
+    flush(s);
+    for (double t = secs(); secs() - t < POLL_S;) {
+        for (int i = 0; i < 64; i++) {
+            if (M0(uint64_t, s->end, "signaledValue") >= s->want) return true;
+#if defined(__aarch64__)
+            __asm__ volatile("isb");
+#endif
+        }
+    }
+    for (int i = 0; i < 20 && M0(NSUInteger, s->last, "status") < 4; i++)
+        if (M2(bool, s->end, "waitUntilSignaledValue:timeoutMS:", uint64_t, s->want, uint64_t, 20)) return true;
+    return false;
+}
 bool zinc_mtl_stream_sync(void *sp) {
     if (!dev) return false;
     Stream *s = st(sp);
     flush(s);
     double t = secs();
+    s->polled = poll_end(s);
     reap(s, s->n_sent);
-    t = secs() - t, sync_s[0] += t, sync_s[1] = t > sync_s[1] ? t : sync_s[1];
+    s->polled = false;
+    t = secs() - t, sync_s[Y_ALL] += t;
+    if (t > sync_s[Y_LONGEST]) {
+        double end = s->last ? M0(double, s->last, "GPUEndTime") : 0;
+        sync_s[Y_LONGEST] = t, sync_s[Y_LATE] = end > 0 ? gpu_clock() - end : 0, sync_s[Y_RAN] = end > 0 ? end - M0(double, s->last, "GPUStartTime") : 0;
+    }
     bool ok = !s->failed;
     s->failed = false;
     return ok;
@@ -266,6 +317,7 @@ void zinc_mtl_stream_destroy(void *sp) {
         }
     pthread_mutex_unlock(&mu);
     if (s->last) M0(void, s->last, "release");
+    if (s->end) M0(void, s->end, "release");
     M0(void, s->q, "release");
     free(s);
 }
