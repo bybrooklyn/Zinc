@@ -340,7 +340,7 @@ pub const Depth = struct {
             };
             try out.print("; {d:.3} ms a CPU expert (fit)\n", .{d.expertMs()});
         }
-        if (d.file) |f| try out.print("  rounds on the processor: {d:.1} ms a row, plain {d:.1} ms, drafting stopped {d} times\n", .{ f.row_ms, f.plain_ms, f.stops });
+        if (d.file) |f| try out.print("  rounds, experts as file pages: {d:.1} ms a row, plain {d:.1} ms, drafting stopped {d} times\n", .{ f.row_ms, f.plain_ms, f.stops });
         try out.writeAll("  rounds by rows:");
         for (d.ran, 0..) |c, n| if (c > 0) try out.print(" {d}: {d}", .{ n, c });
         try out.writeAll("\n");
