@@ -180,6 +180,10 @@ with GPTQ are not measured), and the file in use now is at 0.127 prose, 0.037 co
 package: int8 trunk, n-gram table in 4 bits (+0.003 prose, +0.002 code, +0.001 math against q8g32,
 `docs/reports/22`), no vision, no MTP head. 27.12 GiB, 29.1 GB on the disk. `--variant lite` of `zn pull` is the same with the head.
 
+**The small draft head** (`~/.zinc/models/mtp-small.safetensors`, 0.48 GB) is made from a package's full head, never
+downloaded: `zn setup` offers it, `zn mtp-small --model PKG --mtp PKG --out FILE` does it by hand. gen and serve
+find it there. While it is loaded the expert tier is 0.46 GB smaller.
+
 **The trunk on the processor** (`trunk8.zig`, `trunk_neon.c`) multiplies int8 rows with int8 activations, a scale per
 64 values on both sides: the arithmetic the GPU uses for it by default, where float activations changed no KL that could be
 seen (`docs/reports/22`). SDOT for a token, SMMLA for two rows by two tokens of a prompt; both give the bits of a

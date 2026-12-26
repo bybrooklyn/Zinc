@@ -259,6 +259,12 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         picked_pkg = true;
     }
     if (have_pkg) try out.print("  {s}package         {s} (zinc and zn serve use it)\n", .{ mark(true), pkg_dir });
+    if (comptime @import("../sys/os.zig").darwin) if (have_pkg) {
+        const small = @import("small_head.zig");
+        const running = @import("running.zig");
+        const busy = running.probe(a, running.servePort(io, a, home)) != null;
+        try small.offer(io, a, ask, .{ .home = home, .data_dir = data_dir, .pkg = pkg_dir, .free_gib = freeDiskGib(home), .busy = busy }, small.makeIt, out);
+    };
     if (!have_pkg and !have_model and !picked_pkg) {
         try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (42 GB)\n");
         if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (the package 42 GB, --variant lite 31 GB){s}\n", .{ yellow, free, reset });

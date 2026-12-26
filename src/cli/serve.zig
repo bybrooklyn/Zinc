@@ -432,7 +432,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     if (mtp_auto and !autoFits(gpu != null)) dropHead(&mtp_path);
     // drafts on the processor: the small head, if its file is here
     const small_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null;
-    if (small_auto) mtp_path = try @import("small_head.zig").find(io, arena, home, model_dir, gpu != null);
+    if (small_auto) {
+        const small = @import("small_head.zig");
+        mtp_path = try small.find(io, arena, home, model_dir, gpu != null);
+        if (mtp_path == null) try small.tell(io, arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) }), &ckpt, gpu != null, out);
+    }
 
     const tok_json = load.modelFile(io, arena, model_dir, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse {
         try err.print("zn serve: no tokenizer.json in '{s}'\n", .{model_dir});
