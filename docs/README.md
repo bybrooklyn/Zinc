@@ -30,8 +30,8 @@ The code points to pages by number, like `docs/36`. A page keeps its number when
 | 37 | [HIP](37-hip.md) |
 | 40 | [Evals: public benchmarks and KL at scale](40-evals.md) |
 | 42 | [Low RAM and idle cost](42-low-ram-and-idle.md) |
-| 43 | [Metal without a Mac: the kernels on the CPU](43-metal-simulator.md) |
 | 45 | [AMD graphics: install, what fits, chips that share the RAM](45-amd.md) |
+| 46 | [Metal without a Mac: the kernels on the CPU](46-metal-simulator.md) |
 
 ## Reports: what we measured
 
