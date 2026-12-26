@@ -46,10 +46,10 @@ pub fn start(total: u64, free: u64, wish: ?u64) Start {
 }
 
 /// The experts' share right now. `free` counts the pages of the model file that are in memory
-/// (macOS can take them), so what the trunk needs and the reserve come off it. Half of it under
+/// (macOS can take them), so what the trunk needs, the window (xpaged.zig, its size now) and the reserve come off it. Half of it under
 /// the kernel's memory warning (level 2), none at its critical level (4).
-pub fn tierNow(share: u64, free: u64, trunk: u64, pressure: c_int) u64 {
-    const b = @min(share, free -| trunk -| reserve -| window / 2); // (its other half is in the reserve)
+pub fn tierNow(share: u64, free: u64, trunk: u64, win: u64, pressure: c_int) u64 {
+    const b = @min(share, free -| trunk -| reserve -| (win -| window / 2)); // (the rest of it is in the reserve)
     return switch (pressure) {
         2 => b / 2,
         4 => 0,
@@ -171,14 +171,16 @@ test "a Mac whose memory others hold: no start, in one plain sentence" {
 test "the experts' share follows what other programs leave" {
     const trunk = rb.mac_trunk;
     const share = plan(placement.qwen4, .{ .ram = 16 * GiB, .working_set = 0 }, 1 << 20, null).b.experts;
-    try t.expectEqual(share, tierNow(share, 12 * GiB, trunk, 1));
-    const some = tierNow(share, 8 * GiB, trunk, 1);
+    try t.expectEqual(share, tierNow(share, 12 * GiB, trunk, window, 1));
+    const some = tierNow(share, 8 * GiB, trunk, window, 1);
     try t.expect(some > 3 * GiB and some < share); // others took 4 GB more: the tier gives them up
     try t.expectEqual(8 * GiB - trunk - reserve - window / 2, some);
-    try t.expectEqual(some / 2, tierNow(share, 8 * GiB, trunk, 2));
-    try t.expectEqual(@as(u64, 0), tierNow(share, 8 * GiB, trunk, 4));
-    try t.expectEqual(@as(u64, 0), tierNow(share, 2 * GiB, trunk, 1)); // no underflow
-    try t.expectEqual(share, tierNow(share, 40 * GiB, trunk, 0)); // a level that could not be read
+    try t.expectEqual(some - GiB, tierNow(share, 8 * GiB, trunk, window + GiB, 1)); // a larger window comes off it whole
+    try t.expectEqual(share, tierNow(share, 16 * GiB, trunk, window + GiB, 1)); // where there is room for both, neither gives way
+    try t.expectEqual(some / 2, tierNow(share, 8 * GiB, trunk, window, 2));
+    try t.expectEqual(@as(u64, 0), tierNow(share, 8 * GiB, trunk, window, 4));
+    try t.expectEqual(@as(u64, 0), tierNow(share, 2 * GiB, trunk, window, 1)); // no underflow
+    try t.expectEqual(share, tierNow(share, 40 * GiB, trunk, window, 0)); // a level that could not be read
 }
 
 test "zn plan on a Mac: the shares, or why not" {

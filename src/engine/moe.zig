@@ -612,7 +612,9 @@ test "audit-parts: decode parts follow this call's pool and expert count" {
 
 /// One expert: y = down(silu(gate) * up) with int8 activations.
 fn expertBp(c: *const Config, bp: bpx.Layer, e: u32, aq: []const i8, sum: []const i32, scale: []const f32, gu: []f32, y: []f32) void {
-    const I = c.moe_inter;
+    expertOf(c.moe_inter, bp, e, aq, sum, scale, gu, y);
+}
+pub fn expertOf(I: usize, bp: bpx.Layer, e: u32, aq: []const i8, sum: []const i32, scale: []const f32, gu: []f32, y: []f32) void {
     bpx.xmat.gemv(&bp.gu[e], aq.ptr, sum.ptr, scale.ptr, gu.ptr);
     for (gu[0..I], gu[I..]) |*a, u| a.* = math.siluX(a.*) * u;
     var aq2: [8192]i8 align(64) = undefined;

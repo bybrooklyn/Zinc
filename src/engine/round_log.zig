@@ -10,7 +10,10 @@ pub const Round = struct { rows: usize, ms: f64, reads: i64, draft_ms: f64, prop
 pub const Wait = struct { ms: f64 = 0, layer: ?usize = null, pieces: u64 = 0, all: f64 = 0 };
 
 /// What else a round's time went to: all of it and the longest piece, ms.
-pub const Part = enum { sync, late, ran, gap, buffer, reads, wiring, ngrams, sending };
+/// From copying on, of reads (xgpu_read.zig): layers that only copied and layers that waited for the drive, until a
+/// second thread was there, from the last task to the end; experts copied, from the drive, and computed in place (all
+/// and the most of a layer); what the threads worked on each, together; and looking what is in memory.
+pub const Part = enum { sync, late, ran, gap, buffer, reads, wiring, ngrams, sending, copying, driving, waking, ending, copied, driven, here, copy_work, drive_work, here_work, looking };
 const Parts = std.EnumArray(Part, [2]f64);
 const no_parts: Parts = .initFill(.{ 0, 0 });
 
@@ -156,7 +159,7 @@ test "the rounds come out as they went in" {
     n = 0;
     n_events.store(0, .monotonic);
     add(.{ .rows = 2, .ms = 81.5, .reads = 7, .draft_ms = 2.5, .proposed = 2, .checked = 1, .accepted = 1, .conf = .{ 0.9, 0.25, -1, -1 } });
-    var buf: [1024]u8 = undefined;
+    var buf: [2048]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try print(&w);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "round 2 81.50 7 2.50 2 1 1 ") != null);

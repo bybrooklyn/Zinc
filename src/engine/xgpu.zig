@@ -22,7 +22,7 @@ const Model = @import("model.zig").Model;
 const Pool = @import("pool.zig").Pool;
 const bpx = @import("bpx.zig");
 const prefetch = @import("prefetch.zig");
-const readFile = @import("xahead.zig").readFile;
+const reads = @import("xgpu_read.zig");
 const round_log = @import("round_log.zig");
 const vmem = @import("../sys/vmem.zig");
 const xtier = @import("xtier.zig");
@@ -67,10 +67,11 @@ pub var idle_ns: u64 = 5 * std.time.ns_per_s;
 /// to measure: it spins, and all threads read.
 pub var calm: bool = true;
 pub var calm_asked: bool = true;
-const few = 4;
 /// How often memory is looked at, and how long it has to be enough before the experts are wired again.
 const look_ns = 200 * std.time.ns_per_ms; // (ZINC_DEV_LOOK=ms, to compare)
 pub var calm_ns: u64 = 10 * std.time.ns_per_s;
+/// File pages of experts outside the tier that may stay in memory while the experts are computed here.
+const window = 2 << 30;
 /// Layers sent and not served: far fewer than the command buffers metal_hal.c keeps before it waits.
 const most_open = 8;
 const Fmt = struct { gu: u32, dn: u32 };
@@ -117,6 +118,7 @@ pub const XGpu = struct {
     flushed: u64 = 0,
     li: [most_open]usize = undefined, // [number % most_open]
     rows: [most_open]usize = undefined,
+    x_at: [most_open]Ptr = undefined,
     mu: std.atomic.Mutex = .unlocked, // a step (begin to end), or the driver's look between two
     last: u64 = 0, // when a step began or ended
     looked: u64 = 0,
@@ -129,6 +131,7 @@ pub const XGpu = struct {
     read_ns: u64 = 0,
     wire_ns: u64 = 0,
     missed: u64 = 0,
+    computed: u64 = 0, // of them, those the processor computed (xgpu_read.zig)
     /// With look_where, the missing experts: all in memory; not, and the tier did not count on them; not, though it did.
     where: [3]u64 = @splat(0),
     look_where: bool = false,
@@ -271,7 +274,7 @@ pub const XGpu = struct {
                 x.room.squeeze(x.bytes);
             };
             const tight = if (short_test) |s| s else if (mem) |m| m.pressure >= 4 or
-                (if (x.t.paged) |p| (if (p.room) |f| f(p.share.load(.acquire)) == 0 else false) else false) else false;
+                (if (x.t.paged) |p| (if (p.room) |f| f(p.share.load(.acquire), @atomicLoad(u64, &p.cap, .monotonic)) == 0 else false) else false) else false;
             if (tight) x.short_at = now;
             x.short = tight or (x.short and now - x.short_at < calm_ns);
         }
@@ -551,6 +554,7 @@ pub const XGpu = struct {
         }
         x.li[x.sent % most_open] = li;
         x.rows[x.sent % most_open] = r.n;
+        x.x_at[x.sent % most_open] = r.x;
         x.sent += 1;
         x.chosen.signal(x.sent, s);
         // what needs nobody: the CPU reads meanwhile
@@ -564,6 +568,9 @@ pub const XGpu = struct {
             var p = [_]?*anyopaque{ &px, &pq, &ps, &nH };
             try gpu.launch(x.f.quant, .{ (nH / 64 + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
         }
+        gpu.noBarrier(); // (the shared expert reads x too, and the routed ones nothing of it)
+        try beside.go();
+        gpu.noBarrier();
         const f = x.fmt[li];
         try x.matrices(0, r.n, false, f.gu, xq, xs, x.hidden, gu, 2 * x.inter, x.hidden);
         // (a command buffer a launch: the HAL would soon wait for one that waits for the CPU, both for ever)
@@ -577,9 +584,6 @@ pub const XGpu = struct {
             var pa = as;
             if (x.rot) |rot| try rot.actRows(pg, ps, pq, pa, x.inter, K, bp.rot.?.dn_seed, r.n) else {
                 var p = [_]?*anyopaque{ &pg, &ps, &pq, &pa, &I };
-        gpu.noBarrier(); // (the shared expert reads x too, and the routed ones nothing of it)
-        try beside.go();
-        gpu.noBarrier();
                 try gpu.launch(x.f.act, .{ (I / 64 + 7) / 8, k, rows }, .{ 256, 1, 1 }, 0, &p);
             }
         }
@@ -631,8 +635,6 @@ pub const XGpu = struct {
         while (x.served < x.sent) x.serve();
     }
 
-    const Read = struct { x: *XGpu, li: usize, n: usize = 0, next: std.atomic.Value(usize) = .init(0), e: [most_places]u32 = undefined, at: [most_places]usize = undefined };
-
     /// A row's three lists (k_xl_find).
     fn lists(x: *XGpu, row: usize) []At {
         return @as([*]At, @ptrFromInt(x.owned[8] + @sizeOf(At) * 3 * x.k * row))[0 .. 3 * x.k];
@@ -662,12 +664,10 @@ pub const XGpu = struct {
         B.busy(false);
         prof.chose(x.li[x.served % most_open]);
         const li = x.li[x.served % most_open];
-        var r: Read = .{ .x = x, .li = li };
-        var nr: usize = 0;
+        var r: reads.Job = .{ .x = x, .li = li };
         var sel: [most_places]u32 = undefined; // each expert once (the next layer writes over the table)
         var ns: usize = 0;
-        const Gap = struct { row: usize, i: usize, r: usize }; // place i of a row waits for read r
-        var gaps: [most_places]Gap = undefined;
+        var gaps: [most_places]reads.Gap = undefined;
         var ng: usize = 0;
         for (0..x.rows[x.served % most_open]) |t| {
             const chose = words(rowAt(x.owned[0], t, 1 + x.k), 1 + x.k);
@@ -679,28 +679,23 @@ pub const XGpu = struct {
                     ns += 1;
                 }
                 if (w[0] != 0) continue;
-                const at = std.mem.findScalar(u32, r.e[0..nr], e) orelse new: {
-                    r.e[nr] = e;
-                    r.at[nr] = nr;
-                    nr += 1;
-                    break :new nr - 1;
+                const at = std.mem.findScalar(u32, r.e[0..r.n], e) orelse new: {
+                    r.e[r.n] = e;
+                    r.n += 1;
+                    break :new r.n - 1;
                 };
                 gaps[ng] = .{ .row = t, .i = i, .r = at };
                 ng += 1;
             }
         }
         if (x.log) |g| x.tell(g, li, x.rows[x.served % most_open]);
-        const t1 = if (prof.on or x.look_where) x.lookMissing(li, r.e[0..nr]) else 0;
+        const t1 = if (prof.on or x.look_where) x.lookMissing(li, r.e[0..r.n]) else 0;
         const t2 = os.monoNs();
         const reading = round_log.clock();
-        // two tasks an expert: its large half, its small one
-        if (x.pool != null and nr > 0) {
-            if (calm and 2 * nr > few) {
-                r.n = 2 * nr;
-                x.pool.?.run(few, &r, readSome);
-            } else x.pool.?.run(2 * nr, &r, read);
-        } else for (0..2 * nr) |t| read(&r, t);
-        for (gaps[0..ng]) |g| {
+        r.gaps = gaps[0..ng];
+        r.run(x.x_at[x.served % most_open]);
+        for (r.gaps) |g| {
+            if (r.here[g.r]) continue; // (computed)
             var v: At = undefined;
             for (&v, x.off) |*a, b| a.* = x.miss_at.at + g.r * x.stride + b;
             x.lists(g.row)[x.k + g.i] = v;
@@ -712,7 +707,8 @@ pub const XGpu = struct {
         B.busy(true); // (until the next layer has chosen)
         prof.went();
         if (prof.on) prof.x.reads += os.monoNs() - t1;
-        x.missed += nr;
+        x.missed += r.n;
+        for (r.here[0..r.n]) |h| x.computed += @intFromBool(h);
         x.read_ns += os.monoNs() - t2;
         x.t.noteAt(li, sel[0..ns]); // (counted; what is not in memory is read ahead from now on)
     }
@@ -752,29 +748,6 @@ pub const XGpu = struct {
     fn giveUp(x: *XGpu) void {
         x.served = x.sent;
         x.ready.set(x.sent);
-    }
-
-    /// One of `few` threads: reads until nothing is left.
-    fn readSome(ctx: *anyopaque, _: usize) void {
-        const r: *Read = @ptrCast(@alignCast(ctx));
-        while (true) {
-            const t = r.next.fetchAdd(1, .monotonic);
-            if (t >= r.n) return;
-            read(ctx, t);
-        }
-    }
-
-    fn read(ctx: *anyopaque, t: usize) void {
-        const r: *Read = @ptrCast(@alignCast(ctx));
-        const x = r.x;
-        var rs: [4][]const u8 = undefined;
-        _ = prefetch.ranges(x.t.layers[r.li], &.{r.e[t / 2]}, &rs);
-        const to = x.miss[r.at[t / 2] * x.stride ..][0..x.stride];
-        const h = t % 2 * 2;
-        for (rs[h..][0..2], x.off[h..][0..2]) |from, at| {
-            const b = to[at..][0..from.len];
-            if (!readFile(from, b)) @memcpy(b, from); // (by page faults)
-        }
     }
 };
 
@@ -876,6 +849,7 @@ fn made(d: *Dev, model: *const Model) bool {
             break :no null;
         };
         d.xs_off = d.xs == null;
+        if (d.xs != null) t.paged.?.widen(window);
         if (!@import("builtin").is_test) if (d.xs_off) std.debug.print("zn: experts stay on the CPU ({s})\n", .{why}) else std.debug.print("zn: the GPU computes the experts where they lie, in the mapped file\n", .{});
     }
     return d.xs != null;
@@ -883,4 +857,5 @@ fn made(d: *Dev, model: *const Model) bool {
 
 test {
     if (hal.metal) _ = @import("xgpu_test.zig");
+    _ = reads;
 }

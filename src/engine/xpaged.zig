@@ -21,7 +21,7 @@ pub const Paged = struct {
     share: std.atomic.Value(u64), // the tier's budget as asked; `room` may allow less of it now
     hand: usize = 0, // the driver's
     /// What of `share` fits now (tests; null: all of it).
-    room: ?*const fn (share: u64) u64 = null,
+    room: ?*const fn (share: u64, window: u64) u64 = null,
     give: *const fn ([]const u8) void = filemap.giveBack,
     /// ZINC_XLOCK, to measure: the tier's pages are locked in memory, so macOS cannot take them.
     lock: bool = false,
@@ -36,11 +36,7 @@ pub const Paged = struct {
         const unread = try gpa.alloc(std.atomic.Value(bool), t.hot.len);
         @memset(unread, .init(false));
         p.* = .{ .win = win, .unread = unread, .share = .init(share) };
-        // to measure: another size for the window, in MiB
-        if (std.c.getenv("ZINC_DEV_WINDOW")) |v| {
-            const mib: u64 = @min(4096, std.fmt.parseInt(u64, std.mem.span(v), 10) catch 1024);
-            p.cap = mib << 20;
-        }
+        if (windowAsked()) |n| p.cap = n;
         // whole ranges: a copy leaves the pages at their ends to the file, here they count too
         t.total = 0;
         const ne = t.layers[0].gu.len;
@@ -60,10 +56,27 @@ pub const Paged = struct {
         gpa.destroy(p);
     }
 
+    /// To measure: another size for the window, ZINC_DEV_WINDOW in MiB.
+    fn windowAsked() ?u64 {
+        const v = std.c.getenv("ZINC_DEV_WINDOW") orelse return null;
+        const mib: u64 = @min(4096, std.fmt.parseInt(u64, std.mem.span(v), 10) catch return null);
+        return mib << 20;
+    }
+
+    /// A larger window for rounds on the GPU (any thread): they use more experts that are not in the tier, and what
+    /// the window has lost by the next use comes from the drive.
+    pub fn widen(p: *Paged, to: u64) void {
+        if (windowAsked() == null) @atomicStore(u64, &p.cap, @max(p.cap, to), .monotonic);
+    }
+
     /// The tier's budget is `share` from here on; what of it fits now.
     pub fn ask(p: *Paged, share: u64) u64 {
         p.share.store(share, .release);
-        return if (p.room) |f| f(share) else share;
+        return p.fits(share);
+    }
+
+    fn fits(p: *const Paged, share: u64) u64 {
+        return if (p.room) |f| f(share, @atomicLoad(u64, &p.cap, .monotonic)) else share;
     }
 
     /// Expert i, not in the tier, is about to be read (the step threads). Whether its pages are
@@ -169,7 +182,7 @@ pub fn sweep(t: *const Tiers, p: *Paged, to: u64) void {
 /// free, what is hot joins the tier, the rest of the window goes back.
 pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
     const share = p.share.load(.acquire);
-    const now = if (p.room) |f| f(share) else share;
+    const now = p.fits(share);
     if (share > 0) t.budget.store(now, .release);
     // a full tier takes nobody in between periods: only the window needs its sweep
     if (period or t.resident.load(.acquire) + p.cap < now) t.rebalance(1 << 60); // (nothing is copied)
@@ -192,14 +205,14 @@ pub var beside: std.atomic.Value(u64) = .init(0);
 pub var lab_room: std.atomic.Value(u64) = .init(0);
 
 /// pm.tierNow with this Mac's numbers.
-pub fn macRoom(share: u64) u64 {
+pub fn macRoom(share: u64, window: u64) u64 {
     const more = beside.load(.monotonic);
     const m = os.macMem() orelse return share -| more;
     if (m.pressure == 1) {
         const v = lab_room.load(.monotonic);
         if (v > 0) return v;
     }
-    return pm.tierNow(share -| more, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk + more, m.pressure);
+    return pm.tierNow(share -| more, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk + more, window, m.pressure);
 }
 
 test {

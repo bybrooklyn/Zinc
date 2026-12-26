@@ -165,8 +165,9 @@ most in serve after a prompt of 2,966 tokens; the program itself 0.25 GB; the sa
   programs. Free means what macOS can hand out without swapping: free pages, file pages, purgeable ones.
   Inactive pages do not count, other programs' memory is among them. `ZINC_NO_LITE=1` turns all of this off.
 - **While it runs**: the hot experts are not copied, their file pages stay. Every other expert's pages pass
-  through a window of 0.5 GB and are given back (`msync(MS_INVALIDATE)` on a shared mapping). Every 2 s
-  the experts' share follows what is free, less 1.5 GB; under macOS's memory warning it is halved, at its
+  through a window of 1 GB (2 GB when the GPU computes the experts, §8) and are given back
+  (`msync(MS_INVALIDATE)` on a shared mapping). Every 2 s the experts' share follows what is free, less 1.5 GB
+  and what the window takes beyond its first half GB; under macOS's memory warning it is halved, at its
   critical level it is zero, and the governor's ladder gives back the caches.
 - `ZINC_XTIER=paged` runs the same tier on Linux, for tests.
 - **Threads**: the pool (one thread a core, the slow ones too: every part ran faster so, §7) and serve's step thread ask macOS for the class
@@ -352,10 +353,20 @@ late, sometimes more. Fast replies have neither.
   that grows with what is wired.
 - **Did not help:** threads that stay awake or poll, work sent only when its experts are there, asking for residency
   again before each round.
-- **Open:** the late choices of a layer. They get fewer with the sets on both queues but do not go, and why a whole reply
-  is slow or fast is not known.
+- **Open, and left so:** the late choices of a layer. They get fewer with the sets on both queues but do not go, also with no
+  program open that reads the GPU's counters. Over ten replies to the prompt that has the most of them, 0 to 24 a reply, they
+  cost 0.35 to 0.7 ms of a round's 74. Why one reply is slower than the next is not known.
 
-The processor alone and the GPU path with these defaults, tok/s, the mean of two replies each by turns, both with the small
+**File pages of experts that are not kept** (the window, `xpaged.zig`), 1 against 2 GiB on the GPU path, 48%, same texts,
+tok/s of whole replies, by turns: code 22.3 / 23.8 and 1,000 tokens 20.6 / 21.4 (three replies each); 500 tokens 26.4 / 27.4,
+question 23.2 / 23.2 and 2,000 tokens 21.8 / 22.0 (two each). So 2 GiB there; the processor's path was not measured and keeps
+1 GiB. In these runs the experts' share did not yet make room for the larger window; now it does.
+
+**Asking the drive early** for what a draft's words routed to last time (`ZINC_DRAFT_AHEAD=0`: off), on the GPU path, with / without
+it: with a window of 1 GiB code 22.5 / 23.3 (three replies each), with the 2 GiB above code 24.9 / 24.9 and 1,000 tokens
+21.9 / 21.8 (two each). A dead end there: no gain from turning it off, so it stays on. The processor's path, with 1 GiB, was not asked.
+
+The processor alone and the GPU path with these defaults and 1 GiB, tok/s, the mean of two replies each by turns, both with the small
 draft head and the same rule for how many words it drafts:
 
 | Prompt | Whole reply, processor / GPU | After 150 words |
@@ -369,6 +380,17 @@ draft head and the same rule for how many words it drafts:
 The whole Mac had at most 8.6 GB wired and at least 4.8 GB free or easily freed; with the processor alone 1.9 GB and 10.9.
 Nothing was swapped out. Two replies are few: the processor's two at 1,000 tokens were 18.3 and 20.2.
 
+**What a round costs when hardly anything is read** (eight words over and over; the median of 78 one-row rounds with 4 to 15
+experts missing, none from the drive): 43 ms, 0.9 of it reads. Each kernel by itself, one row: the trunk's matrices 26.7 ms (565
+launches), the experts 6.2 (120), the other 606 small launches 6.2; beside them the n-grams on the processor 1.6 and the gaps
+between command buffers 1.0. That is all of it, so nothing overlapped. With four rows the router's product cost 87 us a layer
+against 23 for one row (its sums lay in an array that a loop counted through), and the GDN 6.3 ms a round against 1.2: a round
+goes over each layer's state twice, once to try the rows and once to keep those that were right.
+
+Launches that need nothing of each other may now run side by side (`Gpu.noBarrier`, `ZINC_DEV_APART=0` to compare): a layer's
+projections of the same input, the shared expert beside the routed ones. The router has kernels for 2, 3 and 4 rows. Neither is
+measured on a Mac yet.
+
 **Which of the two writes the answers** is decided when a model starts (`mac_pick.zig`), and one line says it. The GPU does
 when all of this holds, else the processor:
 
@@ -381,10 +403,16 @@ when all of this holds, else the processor:
 
 With less than that, another program holding the rest all the time (500 token prompt, 250 written, tok/s by turns; same Mac):
 
-Launches that need nothing of each other may now run side by side (`Gpu.noBarrier`, `ZINC_DEV_APART=0` to compare): a layer's
-projections of the same input, the shared expert beside the routed ones. The router has kernels for 2, 3 and 4 rows. Neither is
-measured on a Mac yet.
+| Free at the start | processor | GPU by hand |
+|---|---|---|
+| 12.3 GB (the runs above) | 21 | 26 |
+| 9 GB | 12.4, 14.6 | 15.3, 14.8 |
+| 6.5 GB | 5.8 | 3.7, stopped: macOS began to swap |
 
+At 9 GB the two are level, so the limit stays. With little free, `--gpu 0` makes a Mac swap. Free memory decides more than
+anything else here: 9 instead of 12 GB cost each of the two about a third or more of its speed.
+
+By hand: `--gpu off` or `--gpu 0`, else `ZINC_GPU=cpu` or `metal`, else `"mac_gpu"` in `config.json`. `ZINC_METAL=1` picks each
 part by its own variable, as the tables above were made. The processor reads the prompts and drafts either way.
 The choice stays until the model is loaded again. When memory gets short during an answer, the GPU gives experts back (half at
 macOS's warning, all when it is critical) and copies them from the file's pages instead: slower, the same words. The trunk and

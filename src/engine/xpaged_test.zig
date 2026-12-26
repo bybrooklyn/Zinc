@@ -34,6 +34,18 @@ fn paged(f: *Fix, share: u64) !*xpaged.Paged {
     return p;
 }
 
+test "paged tier: the window only grows when it is widened" {
+    if (windows or std.c.getenv("ZINC_DEV_WINDOW") != null) return error.SkipZigTest;
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const was = p.cap;
+    p.widen(was / 2);
+    try testing.expectEqual(was, p.cap);
+    p.widen(2 * was);
+    try testing.expectEqual(2 * was, p.cap);
+}
+
 test "paged tier: the longest unused goes back first, the tier's own never" {
     if (windows) return error.SkipZigTest;
     var f: Fix = undefined;
@@ -202,9 +214,10 @@ test "paged tier: a window that is always over its size does not keep the tier f
 test "paged tier: its budget follows what other programs leave, and idle stays idle" {
     if (windows) return error.SkipZigTest;
     const Now = struct {
-        var room: u64 = 0;
-        fn f(share: u64) u64 {
-            return @min(share, room);
+        var room: u64 = 0; // with the first window
+        var first: u64 = 0;
+        fn f(share: u64, win: u64) u64 {
+            return @min(share, room -| (win -| first));
         }
     };
     var f: Fix = undefined;
@@ -215,6 +228,7 @@ test "paged tier: its budget follows what other programs leave, and idle stays i
     p.give = Rec.give;
     p.room = Now.f;
     p.cap = one;
+    Now.first = one;
     Now.room = 6 * one;
     t.setBudget(4 * one);
     for (0..8) |i| {
@@ -232,6 +246,14 @@ test "paged tier: its budget follows what other programs leave, and idle stays i
     Now.room = 6 * one; // it is free again
     xpaged.tick(t, p, true);
     try testing.expectEqual(@as(usize, 4), f.nhot());
+    if (std.c.getenv("ZINC_DEV_WINDOW") == null) {
+        Now.room = 4 * one; // enough, until the window takes two more
+        xpaged.tick(t, p, true);
+        try testing.expectEqual(@as(usize, 4), f.nhot());
+        p.widen(3 * one);
+        xpaged.tick(t, p, true);
+        try testing.expectEqual(@as(usize, 2), f.nhot());
+    }
     t.setBudget(0); // idle release and pause
     xpaged.tick(t, p, true);
     try testing.expectEqual(@as(usize, 0), f.nhot());

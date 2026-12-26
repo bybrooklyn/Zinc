@@ -13,11 +13,12 @@ const Dev = @import("devstep.zig").Dev;
 const xgpu = @import("xgpu.zig");
 const check = @import("xgpu_check.zig");
 const stop = @import("xgpu_stop_test.zig");
+const reads = @import("xgpu_read.zig");
 extern "c" fn zinc_sim_wired() i64;
 
 const ntok = 20;
 const Way = enum { cpu_beside, file, rests, taken, mapped };
-const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0 };
+const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0, computed: u64 = 0 };
 
 fn run(a: std.mem.Allocator, way: Way) !Seen {
     var s: stop.Filed = undefined;
@@ -59,6 +60,7 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
     if (d.xs) |x| {
         r.layers = x.layers_run;
         r.missed = x.missed;
+        r.computed = x.computed;
         try testing.expectEqual(way == .taken, x.gone > 0);
         try testing.expectEqual(x.sent, x.served);
         x.deinit();
@@ -155,9 +157,29 @@ test "Metal: part of the experts on the GPU, the missing ones read meanwhile: th
         if (way == .file) try testing.expect(got.missed < got.layers * 3); // (some were there)
     }
     try testing.expect(check.layers > ntok);
+    if (comptime stop.sim) try testing.expect(stop.zinc_sim_together() > 0); // (in reverse: what is marked as needing nobody does not)
     try testing.expectEqual(@as([check.stages]u64, @splat(0)), check.wrong);
 }
-    if (comptime stop.sim) try testing.expect(stop.zinc_sim_together() > 0); // (in reverse: what is marked as needing nobody does not)
+
+test "Metal: experts on the GPU read in small pieces, or computed by the processor where they lie: the same bits" {
+    if (comptime !hal.metal) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    xgpu.map_first = false;
+    defer xgpu.map_first = true;
+    defer reads.way_test = null;
+    defer reads.odd_gone = false;
+    reads.way_test = .{};
+    const want = try run(arena.allocator(), .cpu_beside);
+    for ([_]reads.Way{ .{}, .{ .piece = 16 << 10, .threads = 8 }, .{ .here = true }, .{ .piece = 16 << 10, .here = true } }, 0..) |way, i| {
+        reads.way_test = way;
+        reads.odd_gone = i == 3; // (some read, some computed)
+        const got = try run(arena.allocator(), .file);
+        for (want.logits, got.logits) |w, g| try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(w), std.mem.sliceAsBytes(g));
+        try testing.expect(got.missed > 0 and (got.computed > 0) == way.here);
+        if (i == 3) try testing.expect(got.computed < got.missed);
+    }
+}
 
 test "Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not" {
     if (comptime !hal.metal) return error.SkipZigTest;
@@ -177,7 +199,10 @@ test "Metal: rounds of several rows with part of the experts on the GPU give the
     for (&toks, 0..) |*t, i| t.* = @intCast(7 + i * 37 % 290);
     var want: ?[]f32 = null; // [toks][V], of single steps
     defer if (want) |w| gpa.free(w);
-    for ([_]bool{ false, true }) |ahead| for ([_]bool{ false, true }) |rounds| {
+    defer reads.way_test = null;
+    for ([_][3]bool{ .{ false, false, false }, .{ false, true, false }, .{ true, false, false }, .{ true, true, false }, .{ true, true, true } }) |v| {
+        const ahead, const rounds, const here = v;
+        reads.way_test = .{ .here = here, .piece = if (here) 16 << 10 else 0 };
         if (rounds or ahead) if (comptime stop.sim) stop.zinc_sim_async(ahead);
         var s: stop.Filed = undefined;
         try s.init();
@@ -221,11 +246,12 @@ test "Metal: rounds of several rows with part of the experts on the GPU give the
         }
         const x = d.xs.?;
         try testing.expect(x.layers_run >= r * m.layers.len / 2 and x.missed > 0 and x.bytes > 0);
+        try testing.expect((x.computed > 0) == here);
         try testing.expect(!gpu.failed);
         try testing.expectEqual(x.sent, x.served);
         x.deinit();
         d.xs = null;
-    };
+    }
 }
 
 /// A Mac on which others and the trunk hold 4 GB; every expert wired comes on top.
