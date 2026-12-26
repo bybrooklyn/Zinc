@@ -27,7 +27,9 @@ fn there(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []co
     return null;
 }
 
-pub const Where = struct { home: []const u8, data_dir: []const u8, pkg: []const u8, free_gib: f64, busy: bool };
+pub const Where = struct { home: []const u8, data_dir: []const u8, pkg: []const u8, free_gib: f64, busy: bool, ram: u64 };
+/// Memory free that making it asks for: 1 GiB for the work, and 2 more (another window may have a model loaded).
+const ram_needed = 3 << 30;
 /// Makes the file `dst` from the package's full head; false: it did not work, and said so.
 pub const Make = *const fn (io: std.Io, a: std.mem.Allocator, pkg: []const u8, dst: []const u8, out: *std.Io.Writer) bool;
 
@@ -39,6 +41,7 @@ pub fn offer(io: std.Io, a: std.mem.Allocator, ask: setup.Ask, w: Where, make: M
     if (try there(io, a, w.home, w.pkg)) |p| return out.print("  small draft head: {s}\n", .{p});
     if (!hasHead(io, a, w.pkg)) return out.writeAll("  no small draft head: this package was installed without the full one that it is made from\n");
     if (w.busy) return out.writeAll("  no small draft head yet: a model is loaded. `zn stop`, then `zn setup` again\n");
+    if (w.ram != 0 and w.ram < ram_needed) return out.print("  no small draft head yet: making it needs 3 GB of free memory and {d:.1} are free. Close what is large (a model in another window?), then `zn setup` again\n", .{@as(f64, @floatFromInt(w.ram)) / (1 << 30)});
     if (w.free_gib < 1) return out.writeAll("  no small draft head yet: it takes 0.48 GB, and less than 1 GB is free on this disk\n");
     if (!try ask.download(out, "Make a small draft head from the package (0.48 GB more on the disk)? Replies were 3 to 26 % faster with it on an M4 with 16 GB")) return;
     try out.flush();
@@ -69,7 +72,7 @@ fn tellOnce(io: std.Io, a: std.mem.Allocator, data_dir: []const u8, out: *std.Io
     // (the mark first: where it cannot be written, the line would come at every start)
     const f = std.Io.Dir.cwd().createFile(io, said, .{ .exclusive = true }) catch return;
     f.close(io);
-    try out.writeAll("zn: replies can be faster on this Mac with a small draft head (0.48 GB): `zn setup` makes it from the model\n");
+    try out.writeAll("zn: replies can be faster on this Mac with a small draft head (0.48 GB): `zn stop`, then `zn setup` makes it from the model\n");
 }
 
 /// The head is loaded: its file is read now (a draft would fetch it 16 KB at a time), its experts are
@@ -136,10 +139,12 @@ test "setup on a Mac makes the small head only on a yes, and leaves no half of i
     const part = try std.fmt.allocPrint(a, "{s}.tmp", .{dst});
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(t.io, std.fs.path.dirname(dst).?);
-    const Case = struct { answer: []const u8, busy: bool = false, free: f64 = 50, works: bool = true, calls: usize, says: []const u8 };
+    const Case = struct { answer: []const u8, busy: bool = false, ram: u64 = 8 << 30, free: f64 = 50, works: bool = true, calls: usize, says: []const u8 };
     for ([_]Case{
         .{ .answer = "\n", .calls = 0, .says = "0.48 GB" }, // Enter: no
         .{ .answer = "y\n", .busy = true, .calls = 0, .says = "a model is loaded" },
+        .{ .answer = "y\n", .ram = 1932735283, .calls = 0, .says = "needs 3 GB of free memory and 1.8" }, // a chat in another window
+        .{ .answer = "y\n", .ram = (3 << 30) - 1, .calls = 0, .says = "needs 3 GB" },
         .{ .answer = "y\n", .free = 0.7, .calls = 0, .says = "less than 1 GB is free" },
         .{ .answer = "y\n", .works = false, .calls = 1, .says = "was not made" },
         .{ .answer = "y\n", .calls = 1, .says = "[y/N]" },
@@ -154,7 +159,7 @@ test "setup on a Mac makes the small head only on a yes, and leaves no half of i
         Fake.calls = 0;
         Fake.works = c.works;
         var o: std.Io.Writer.Allocating = .init(a);
-        try offer(t.io, a, .{ .fd = fd[0] }, .{ .home = f.home, .data_dir = data, .pkg = f.pkg, .free_gib = c.free, .busy = c.busy }, Fake.make, &o.writer);
+        try offer(t.io, a, .{ .fd = fd[0] }, .{ .home = f.home, .data_dir = data, .pkg = f.pkg, .free_gib = c.free, .busy = c.busy, .ram = c.ram }, Fake.make, &o.writer);
         try t.expectEqual(c.calls, Fake.calls);
         try t.expect(std.mem.indexOf(u8, o.written(), c.says) != null);
         try t.expectError(error.FileNotFound, cwd.access(t.io, part, .{}));
@@ -169,7 +174,7 @@ test "a package without the full head: setup says so in a line and asks nothing"
     const a = f.fx.arena.allocator();
     Fake.calls = 0;
     var o: std.Io.Writer.Allocating = .init(a);
-    try offer(t.io, a, .{ .fd = -1, .auto = true }, .{ .home = f.home, .data_dir = f.home, .pkg = f.pkg, .free_gib = 50, .busy = false }, Fake.make, &o.writer);
+    try offer(t.io, a, .{ .fd = -1, .auto = true }, .{ .home = f.home, .data_dir = f.home, .pkg = f.pkg, .free_gib = 50, .busy = false, .ram = 8 << 30 }, Fake.make, &o.writer);
     try t.expectEqual(0, Fake.calls);
     try t.expectEqual(1, std.mem.count(u8, o.written(), "\n"));
     try t.expect(std.mem.indexOf(u8, o.written(), "without the full one") != null);
