@@ -96,6 +96,7 @@ pub fn envOpts() xslots.Opts {
         o.empty_fills = o.fills;
     }
     if (libc.getenv("ZINC_XCACHE_EMPTY_FILLS")) |v| o.empty_fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.empty_fills);
+    if (libc.getenv("ZINC_XCACHE_PER_TOKEN")) |v| o.per_token = v[0] != '0';
     if (libc.getenv("ZINC_XCACHE_HALF")) |v| { // inf ok (no decay); 0/-1/NaN would NaN the counts
         const h = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
         if (h > 0) o.half = h;

@@ -616,6 +616,7 @@ pub fn keep(m: *const Model, st: *State, d: *Dev, si: usize, tokens: []const u32
         a.pos = if (si + 1 == v.n_segs) P else v.p0;
     };
     st.pos = P;
+    if (d.xc) |x| x.s.wrote += n;
     // a fully kept last segment already has the exact rows and open tail in the mirror;
     // still run syncMeta so keys-only layers clamp kg when an earlier branch ran longer
     if (!v.landed) if (d.ad) |a| {
