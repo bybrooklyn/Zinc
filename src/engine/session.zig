@@ -2449,7 +2449,7 @@ test "MTP drafts leave greedy output, stops and max_tokens unchanged at depths 1
                     try testing.expect(stats.accepted <= stats.drafted and stats.drafted <= stats.rounds * depth);
                     if (expected.len >= 2) try testing.expect(stats.rounds > 0);
                     // one teacher-forced MTP entry per consumed position but the last, prompt included
-                    try testing.expectEqual(s.history.items.len - 1, mtp.drafter.entries());
+                    try testing.expectEqual(s.history.items.len - 1, mtp.head.state.pos);
                     if (max_tokens > 2 and expected.len > 2) try testing.expect(stats.drafted > 0);
                 }
             }
@@ -2645,7 +2645,6 @@ fn expectStepwiseHead(gpa: std.mem.Allocator, model: *const model_zig.Model, mtp
     var fresh: TinyMtp = undefined;
     try fresh.init(gpa, model);
     defer fresh.deinit(gpa);
-    fresh.drafter.window = 0; // each entry as it comes, none waits
     var st = try model_zig.State.init(gpa, model);
     defer st.deinit();
     const ref = fresh.drafter.drafter();
@@ -2655,7 +2654,7 @@ fn expectStepwiseHead(gpa: std.mem.Allocator, model: *const model_zig.Model, mtp
         ref.accept.?(ref.ctx, &.{t}, st.streams);
     }
     try testing.expectEqual(consumed.len - 1, fresh.head.state.pos);
-    try testing.expectEqual(fresh.head.state.pos, mtp.drafter.entries());
+    try testing.expectEqual(fresh.head.state.pos, mtp.head.state.pos);
     var history: std.ArrayList(u32) = .empty;
     defer history.deinit(gpa);
     try history.appendSlice(gpa, consumed);
@@ -2823,7 +2822,7 @@ test "a long prompt's state comes back from disk in a fresh session" {
     defer gpa.free(got_mtp);
     try testing.expectEqualSlices(u32, want, got_mtp);
     try testing.expectEqual(@as(usize, 1100), mtp.drafter.base);
-    try testing.expectEqual(m.history.items.len - 1 - 1100, mtp.drafter.entries());
+    try testing.expectEqual(m.history.items.len - 1 - 1100, mtp.head.state.pos);
 
     // other weights (another variant) never load it
     var c = try Session.init(gpa, &model, null);

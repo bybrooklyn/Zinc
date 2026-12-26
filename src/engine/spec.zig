@@ -580,8 +580,10 @@ pub const MtpDrafter = struct {
     late_t: std.ArrayList(u32) = .empty,
     window: usize = default_window, // 0: every entry, as it comes
     late_min: usize = 256, // fewer accepted tokens (a round's, a short turn's) go straight in
-    /// On the processor a round's accepted tokens wait too, and go through the head with the next draft's entry:
-    /// two rows read its weights once. This many at most; more go in by themselves.
+    join: ?bool = null, // tests: accepted tokens wait (join_most) whatever holds the experts, or never
+    /// Where rounds run on the processor with experts as pages of the model's file (a Mac), a round's accepted
+    /// tokens wait too, and go through the head with the next draft's entry: two rows read its weights once. This
+    /// many at most; more go in by themselves. Elsewhere each goes in as it comes: not measured there.
     pub const join_most = 32;
 
     /// 256 to 2,048 keep drafts about alike (zn serve), but the entries cost ~0.3 ms each
@@ -726,7 +728,8 @@ pub const MtpDrafter = struct {
 
     /// Whether accepted tokens wait for the next draft (the window must hold them beside a prompt's).
     fn joins(self: *const MtpDrafter) bool {
-        return self.mtp.dev == null and self.window >= 2 * join_most;
+        if (self.mtp.dev != null or self.window < 2 * join_most) return false;
+        return self.join orelse (@import("xtier.zig").filePages() != null);
     }
 
     /// The first draft after pending `token`, the waiting entries put in by the same pass. (Failed: no
@@ -993,8 +996,7 @@ test "MTP drafter: after rounds that accept 0..k drafts, it drafts as a teacher-
         _ = try model.step(&ref, t, false);
         db.accept.?(db.ctx, &.{t}, ref.streams);
     }
-    // in the head, or waiting for its first draft
-    try std.testing.expectEqual(prompt.len - 1, drafters[0].entries());
+    try std.testing.expectEqual(prompt.len - 1, heads[0].state.pos);
     var last: u32 = 100;
     var accepted_counts: [5]usize = @splat(0);
     for (0..16) |r| {

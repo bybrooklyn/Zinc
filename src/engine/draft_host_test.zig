@@ -137,7 +137,7 @@ test "MTP on the processor: accepted tokens that wait for the next draft change 
     for (&heads, &drafters, 0..) |*h, *d, i| {
         h.* = try engine.Mtp.init(gpa, &model, &mck);
         d.* = try MtpDrafter.init(gpa, h);
-        d.window = if (i == 0) 0 else 256; // 0: every entry goes in as it comes
+        d.join = i == 1; // the other's entries go in as they come
     }
     defer for (&heads, &drafters) |*h, *d| {
         d.deinit(gpa);
@@ -163,11 +163,13 @@ test "MTP on the processor: accepted tokens that wait for the next draft change 
             for (&drafters, &got) |*d, *g| try t.expectEqual(2, d.drafter().propose(d, history.items, g));
             try t.expectEqualSlices(u32, &got[0], &got[1]);
             for (drafters[0].conf[0..2], drafters[1].conf[0..2]) |x, y| try t.expectApproxEqAbs(x, y, 1e-5);
-            try t.expectEqual(0, drafters[1].late_t.items.len);
+            try t.expectEqual(0, drafters[1].late_t.items.len); // none waits past a draft
         }
         const from = history.items.len - 1;
         for (1..keep) |_| try history.append(a, r.uintLessThan(u32, 300));
         for (&drafters) |*d| d.drafter().accept.?(d, history.items[from..], rows[round * w ..][0 .. keep * w]);
+        try t.expect(drafters[1].late_t.items.len <= MtpDrafter.join_most);
+        try t.expectEqual(heads[0].state.pos, drafters[1].entries());
     }
 }
 
