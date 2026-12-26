@@ -154,6 +154,7 @@ test "readAll: exact, truncated at the limit, empty, missing" {
 }
 
 test "existing walks up to the nearest ancestor that statfs answers for" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the paths are Linux's
     try std.testing.expectEqualStrings("/", existing("/"));
     try std.testing.expectEqualStrings("/tmp", existing("/tmp"));
     try std.testing.expectEqualStrings("/tmp", existing("/tmp/zinc-no-such-dir/x"));
