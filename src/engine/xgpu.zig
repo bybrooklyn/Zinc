@@ -40,6 +40,9 @@ const At = [4]u64; // an expert's pieces for the GPU, gate_up data and scales, d
 const nowhere: At = @splat(0);
 /// Time a step may spend on wiring experts of the file that came into the tier.
 const wire_ns = 3 * std.time.ns_per_ms;
+/// The same while under half of the tier is wired (a prompt was read, or a pause ended): a miss costs a
+/// fifth of a millisecond, and the next ten words would have some 200 each.
+const wire_all_ns = 200 * std.time.ns_per_ms;
 /// Without a step for so long, the experts are not wired any more.
 pub var idle_ns: u64 = 5 * std.time.ns_per_s;
 /// The CPU and the GPU share one power budget: what waits here sleeps, and few threads read. ZINC_XGPU_CALM=0,
@@ -258,18 +261,22 @@ pub const XGpu = struct {
             changed = true;
         };
         const t0 = Gpu.now();
+        const time: u64 = if (x.bytes < x.t.resident.load(.monotonic) / 2) wire_all_ns else wire_ns;
         const n = x.file.len;
+        var new: usize = 0;
         for (0..n) |j| {
             const i = (x.from + j) % n;
-            // (one that nothing has read yet would come from the drive here)
-            if (x.file[i] != null or !@atomicLoad(bool, &x.t.hot[i], .monotonic) or p.unread[i].load(.monotonic)) continue;
+            if (x.file[i] != null or !@atomicLoad(bool, &x.t.hot[i], .monotonic)) continue;
+            // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
+            if (p.room != null and x.bytes + x.t.expert_bytes[i] > x.t.budget.load(.monotonic)) break;
+            if (new % 256 == 255) if (os.macMem()) |m| if (m.pressure >= 2) break;
             var rs: [4][]const u8 = undefined;
             _ = prefetch.ranges(x.t.layers[i / x.experts], &.{@intCast(i % x.experts)}, &rs);
-            // the same for one whose pages macOS has taken since: the step would stand still for the drive
+            // one that is not in memory (not read yet, or macOS has taken it since) would hold the step up for the drive
             if (!x.inMemory(rs)) {
                 x.gone += 1;
-                if (x.t.ahead) |a| a.ask(i, true);
-                if (Gpu.now() - t0 < wire_ns) continue;
+                if (x.t.ahead) |a| if (!p.unread[i].load(.monotonic)) a.ask(i, true); // (those are on their way)
+                if (Gpu.now() - t0 < time) continue;
                 x.from = i + 1;
                 break;
             }
@@ -280,10 +287,11 @@ pub const XGpu = struct {
             } else {
                 x.file[i] = got;
                 x.bytes += x.t.expert_bytes[i];
+                new += 1;
                 prof.x.wired += 1;
                 for (&x.table()[i], got) |*a, g| a.* = g.at;
                 changed = true;
-                if (Gpu.now() - t0 < wire_ns) continue;
+                if (Gpu.now() - t0 < time) continue;
             }
             x.from = i + 1;
             break; // (Metal refuses more, or the time is up)
@@ -295,13 +303,11 @@ pub const XGpu = struct {
         }
     }
 
+    /// Whether macOS still has the expert's pages: it takes them in long runs, so a page in the middle of each
+    /// large piece tells. (Asking about all 83 left time to wire a handful of experts a step.)
     fn inMemory(x: *XGpu, rs: [4][]const u8) bool {
         if (no_pages) return false;
-        const page = std.heap.pageSize();
-        for (rs) |r| {
-            const all = (std.mem.alignForward(usize, @intFromPtr(r.ptr) + r.len, page) - std.mem.alignBackward(usize, @intFromPtr(r.ptr), page)) / page;
-            if ((filemap.inMemory(x.gpa, r) orelse all) < all) return false;
-        }
+        for ([_][]const u8{ rs[0], rs[2] }) |r| if ((filemap.inMemory(x.gpa, r[r.len / 2 ..][0..1]) orelse 1) == 0) return false;
         return true;
     }
 
