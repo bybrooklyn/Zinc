@@ -142,6 +142,8 @@ static void prof_cb(id cb, Func *f) { /* oldest first */
     if (f) f->gpu += b - a, f->runs++;
 }
 void zinc_mtl_prof_set(int on) { prof_on = on; }
+/* macOS's word for heat: 0 fine, 1 fair, 2 serious, 3 critical (it slows the machine from 1 or 2 on) */
+int zinc_mtl_thermal(void) { return dev ? (int)M0(long, M0(id, cls_("NSProcessInfo"), "processInfo"), "thermalState") : 0; }
 void zinc_mtl_prof_get(double *out) {
     memcpy(out, prof, sizeof prof);
     prof[P_LONGEST] = 0;

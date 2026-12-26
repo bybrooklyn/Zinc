@@ -401,6 +401,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     }
     try out.flush();
     @import("../engine/metal_prof.zig").report();
+    @import("../engine/xgpu_check.zig").report();
     const sp = st.step_prof;
     if (sp.wait > 0) try out.print("device step: {d:.1}s waiting for the GPU at the routers, {d:.1}s filling the expert cache\n", .{ @as(f64, @floatFromInt(sp.wait)) / s9, @as(f64, @floatFromInt(sp.fill)) / s9 });
     try out.print("generation breakdown: MoE {d:.1}s (routed experts {d:.1}s), attention/GDN (CPU part) {d:.1}s, hyper-connections {d:.1}s, PLE {d:.1}s\n", .{
