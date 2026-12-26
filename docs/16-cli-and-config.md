@@ -203,6 +203,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_TOP_OUT` | File: a line a written word, its id and the 16 likeliest ids with their logits, to compare two engines (`--spec 0`, plain steps). |
 | `ZINC_PF_SIDE` | Mac with the GPU on: `cpu` or `gpu` reads prompts; unset: the faster one, measured once a run. |
 | `ZINC_XGPU` | Mac with the GPU on, whose memory holds a part of the experts. `1`: the GPU computes them where they lie, in the mapped file, and the CPU only reads the missing ones. Default: off, the CPU computes them. |
+| `ZINC_XGPU_CALM` | With `ZINC_XGPU=1`: threads that wait for the GPU sleep, and four of them read missing experts, because CPU and GPU share their power. `0`: they spin and all read, to compare. Default: on. |
 | `ZINC_XGPU_CHECK` | With `ZINC_XGPU=1`: for the first N steps the CPU computes each layer's experts again from the same input, and what differs is printed. Slow. Default: 0. |
 | `ZINC_XCACHE_SEED` | `0`: no saved counts; `1`: saved counts in every command. Default: `zn serve` writes the cache's counts to `~/.zinc/cache/xfreq-VARIANT.bin` (per weights and experts file) at exit and fills the slots from them at start; other commands start cold, so their outputs do not depend on the last session. |
 | `ZINC_MIRROR_BORROW` | serve's expert cache holds the attention mirror's unbuilt room; the mirror takes it back as the context grows. Default: on in `zn serve` on CUDA with adaptive VRAM (`ZINC_VRAM_ADAPT`), off elsewhere; `0`: off, `1`: on. |
