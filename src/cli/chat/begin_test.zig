@@ -68,10 +68,10 @@ const Rig = struct {
         var b: [32]u8 = undefined;
         return std.fmt.parseInt(libc.pid_t, r.tmp.dir.readFile(io, "pid", &b) catch return 0, 10) catch 0;
     }
-    /// Until it stands, or will not.
+    /// Until it stands, or will not. A minute at most: at load 35 the ten seconds it had were too few.
     fn wait() !*begin.Begin {
         const g = begin.now.load(.acquire) orelse return error.NotBegun;
-        for (0..1000) |_| {
+        for (0..6000) |_| {
             if (g.state.load(.acquire) != .loads) return g;
             try std.Io.sleep(io, .fromMilliseconds(10), .awake);
         }
@@ -183,7 +183,7 @@ test "begin: a chat that ends while it loads ends it, unless it is to start each
         c.own_always = always;
         try begin.first(c, .now);
         const g = begin.now.load(.acquire).?;
-        for (0..500) |_| if (g.load.done.load(.monotonic) == 0) try std.Io.sleep(io, .fromMilliseconds(10), .awake) else break;
+        for (0..6000) |_| if (g.load.done.load(.monotonic) == 0) try std.Io.sleep(io, .fromMilliseconds(10), .awake) else break;
         const p = r.pid();
         try t.expect(p > 0 and p == g.load.pid.load(.acquire));
         begin.leave();
