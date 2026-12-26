@@ -43,7 +43,8 @@ pub fn machine(r: anytype) !void {
         const lim = @import("../gpu/metal.zig").Backend.limits();
         ws = d.vram_total;
         try r.line(.ok, "GPU", "{s} (Apple family {d}), Metal working set {d:.1} GiB, largest buffer {d:.1} GiB", .{ d.nameSlice(), d.cc_major, gib(ws), gib(lim.max_buffer) });
-        if (!hal.metalWanted()) try r.fix("the Metal backend is experimental and off: ZINC_GPU=metal (or ZINC_METAL=1) turns it on; `zn metal-check` tests it", .{});
+        const now = @import("../engine/mac_pick.zig").pick(.{ .chip = chip, .total = m.total, .free = m.avail, .wired = m.wired, .pressure = m.pressure }, .auto);
+        try r.line(.info, "answers", "written by the {s} if a model started now (docs/32 says when; --gpu off, --gpu 0 or \"mac_gpu\" in config.json decide by hand; `zn metal-check` tests the GPU)", .{if (now.gpu) "GPU" else "processor"});
     } else try r.line(.warn, "GPU", "no Metal device: everything runs on the CPU", .{});
     const pl = pm.plan(qwen4, .{ .ram = m.total, .working_set = ws }, 1 << 20, null);
     if (!pl.fits) {

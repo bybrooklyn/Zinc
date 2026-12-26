@@ -347,7 +347,7 @@ pub const Gpu = struct {
         gemm_off = debug_env.noGemm();
         skinny_off = debug_env.noSkinny();
         if (hal.metal and !hal.metalWanted()) {
-            diag.set("the Metal backend is experimental: ZINC_GPU=metal (or ZINC_METAL=1) turns it on (docs/32)", .{});
+            diag.set("this Mac's processor was chosen: --gpu 0 or ZINC_GPU=metal takes the GPU (docs/32)", .{});
             return error.NoGpu;
         }
         tc_off = debug_env.noTc();

@@ -67,7 +67,8 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
     pending_model = null;
     pending_out = null;
     engine.offload.noteHost(engine.offload.needed(model)); // on the CPU until an upload says
-    if (spec.mode == .off) {
+    // (a Mac's processor was chosen, and said so: mac_start.zig)
+    if (spec.mode == .off or (spec.mode == .auto and hal.metal and !hal.metalWanted())) {
         _ = try plan.startup(model, null, out);
         return null;
     }

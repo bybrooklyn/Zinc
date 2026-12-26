@@ -2,7 +2,7 @@
 
 **To use Zinc on a Mac** take the install line of [the README](../README.md#install): a preview, for Apple
 Silicon only. `zinc` runs commands in macOS's own sandbox ([29](29-tools-and-ui.md)). The model runs on the
-CPU; `ZINC_GPU=metal` turns the Metal backend on, which is experimental. With 16 GB of RAM `--lite` is on by
+GPU where that was measured and enough memory is free, else on the CPU (§8); `--gpu off` and `--gpu 0` decide by hand. With 16 GB of RAM `--lite` is on by
 itself ([42](42-low-ram-and-idle.md)). Another computer's or a provider's model needs none of that: `/model`.
 
 The target is an M4 MacBook Air (16 GB unified memory, ~120 GB/s, 256 GB SSD), plus
@@ -368,3 +368,19 @@ draft head and the same rule for how many words it drafts:
 
 The whole Mac had at most 8.6 GB wired and at least 4.8 GB free or easily freed; with the processor alone 1.9 GB and 10.9.
 Nothing was swapped out. Two replies are few: the processor's two at 1,000 tokens were 18.3 and 20.2.
+
+**Which of the two writes the answers** is decided when a model starts (`mac_pick.zig`), and one line says it. The GPU does
+when all of this holds, else the processor:
+
+- The chip is a plain M4 and the Mac has 16 GB, as measured. M4 Pro and Max, M5, older chips and other sizes: by hand.
+- 10.5 GB (9.8 GiB, as the line prints it) are free or freed without a loss. In the runs above the free memory went from 12.3 to 4.8 GB,
+  so the GPU path takes up to 7.5, and 3 stay for other programs.
+- What the whole Mac has wired, and 5 GB more, fits into 48%. So the trunk, a chat and some experts have room, and the whole
+  stays below 10 GB.
+- macOS does not say that memory is short.
+
+By hand: `--gpu off` or `--gpu 0`, else `ZINC_GPU=cpu` or `metal`, else `"mac_gpu"` in `config.json`. `ZINC_METAL=1` picks each
+part by its own variable, as the tables above were made. The processor reads the prompts and drafts either way.
+The choice stays until the model is loaded again. When memory gets short during an answer, the GPU gives experts back (half at
+macOS's warning, all when it is critical) and copies them from the file's pages instead: slower, the same words. The trunk and
+the chat are then wired only while the GPU computes a word with them.

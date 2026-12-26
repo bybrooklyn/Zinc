@@ -42,8 +42,13 @@ pub fn aside(m: *const Model, st: *State) ?Aside {
     return a;
 }
 
+/// The processor reads the prompts, whoever writes the answers.
+pub fn processor() bool {
+    return asked() == .cpu;
+}
+
 fn asked() ?Side {
-    const v = std.c.getenv("ZINC_PF_SIDE") orelse return null;
+    const v = std.c.getenv("ZINC_PF_SIDE") orelse return if (hal.mac_gpu) .cpu else null; // (measured so on those Macs)
     return std.meta.stringToEnum(Side, std.mem.span(v));
 }
 

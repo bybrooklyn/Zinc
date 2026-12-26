@@ -8,9 +8,11 @@ const Spec = @import("gpu_opt.zig").Spec;
 const SavedConfig = @import("wizard.zig").SavedConfig;
 
 pub fn spec(c: *const SavedConfig) Spec {
+    // (setup finds no card on a Mac and saves "cpu" unasked; `mac_gpu` in config.json is the choice there)
+    if (hal.metal) return .{};
     if (c.cpu_only) return .{ .mode = .off };
     if (c.n_ordinals == 0) return .{};
-    if (hal.metal or c.gpu_api == .cuda) return .{ .mode = .on, .ordinal = c.gpu_ordinal };
+    if (c.gpu_api == .cuda) return .{ .mode = .on, .ordinal = c.gpu_ordinal };
     if (std.c.getenv("ZINC_GPU")) |v| if (!std.mem.eql(u8, std.mem.span(v), "vulkan")) return .{};
     const V = @import("../gpu/vulkan.zig").Backend;
     if (find(c.gpuName(), c.gpu_ordinal, V.deviceCount())) |o| {

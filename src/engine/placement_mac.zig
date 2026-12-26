@@ -104,7 +104,7 @@ pub fn format(p: Plan, m: Mac, out: *std.Io.Writer) !void {
     try out.print("    trunk {d:.2}, experts {d:.2} of {d:.2} ({d} of 256 a layer; the rest is read from the SSD when needed)\n", .{ gib(p.trunk), gib(p.b.experts), gib(p.b.experts_file), p.b.hot_per_layer });
     try out.print("  Zinc's own: {d:.1} GB\n", .{gib(p.dirty())});
     try out.print("    this chat {d:.2}, other chats {d:.2}, n-gram rows {d:.2}, the program {d:.2}\n", .{ gib(p.b.kv), gib(p.b.sessions), gib(p.b.ple), gib(p.runtime) });
-    if (m.working_set > 0) try out.print("  the GPU (off, experimental) would hold {d:.1} GB of it, Metal allows {d:.1}\n", .{ gib(p.wired() + p.gpuExperts()), gib(m.working_set) });
+    if (m.working_set > 0) try out.print("  the GPU, where it writes the answers, holds {d:.1} GB of it and experts beside that, Metal allows {d:.1}\n", .{ gib(p.wired() + p.gpuExperts()), gib(m.working_set) });
 }
 
 /// One plain sentence on why the model does not start. `big`: the largest programs, or "".

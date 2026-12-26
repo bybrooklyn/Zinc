@@ -834,7 +834,7 @@ var look_dev: u64 = 0;
 pub var on_test: ?bool = null;
 
 pub fn asked() bool {
-    return on_test orelse if (std.c.getenv("ZINC_XGPU")) |v| v[0] != '0' else false;
+    return on_test orelse if (std.c.getenv("ZINC_XGPU")) |v| v[0] != '0' else hal.mac_gpu;
 }
 
 /// The processor reads a prompt and is near its end: the experts are wired beside it, so that the first word

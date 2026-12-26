@@ -1,5 +1,5 @@
-//! ZINC_METAL_DRAFT=1 on a Mac with ZINC_XGPU=1: the small MTP head (cli/small_head.zig) drafts on the processor
-//! and the GPU checks its drafts, a round of up to four rows at once. Off until it is known to pay.
+//! On a Mac whose GPU computes the experts (xgpu.zig): the small MTP head (cli/small_head.zig) drafts on the processor
+//! and the GPU checks its drafts, a round of up to four rows at once. ZINC_METAL_DRAFT=0 or 1 decides by hand.
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const verify_dev = @import("verify_dev.zig");
@@ -16,7 +16,7 @@ pub var on_test: ?bool = null;
 pub fn asked() bool {
     if (comptime !hal.metal) return false;
     if (!xgpu.asked()) return false;
-    return on_test orelse if (std.c.getenv("ZINC_METAL_DRAFT")) |v| v[0] != 0 and v[0] != '0' else false;
+    return on_test orelse if (std.c.getenv("ZINC_METAL_DRAFT")) |v| v[0] != 0 and v[0] != '0' else hal.mac_gpu;
 }
 
 /// The head is loaded: rounds of several tokens may run on the GPU, until close.
