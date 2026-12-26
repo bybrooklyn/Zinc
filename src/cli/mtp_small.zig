@@ -32,6 +32,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const pkg = mount.isPackage(io, src.?);
     var ck = if (pkg) mount.openOnly(io, gpa, src.?, "mtp") catch |e| return failed(err, "open", src.?, e) else engine.Checkpoint.init(gpa);
     defer ck.deinit();
+    if (pkg and !mount.present(&ck, "mtp")) {
+        try err.print("zn mtp-small: the package '{s}' was installed without the MTP head\n", .{src.?});
+        try err.flush();
+        return 1;
+    }
     if (!pkg) ck.addFile(io, src.?) catch |e| return failed(err, "open", src.?, e);
     if (ck.get(engine.mtp_file.experts_name) != null) {
         try err.print("zn mtp-small: '{s}' is a small head already\n", .{src.?});

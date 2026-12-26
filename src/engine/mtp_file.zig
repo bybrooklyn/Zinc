@@ -127,6 +127,7 @@ pub fn write(io: std.Io, gpa: std.mem.Allocator, pool: ?*Pool, ck: *const Checkp
             } else try w.writeAll(ck.get(p.name).?.data);
         }
         try w.flush();
+        try f.sync(io); // the rename must not publish a file whose data is still on its way to the disk
     }
     try cwd.rename(tmp, cwd, dst, io);
     return start + at;
