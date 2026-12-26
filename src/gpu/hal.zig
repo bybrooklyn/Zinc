@@ -1061,6 +1061,7 @@ const Cuda = struct {
     pub fn loadSource(src: [*:0]const u8, headers: []const Header) !Module {
         var names: [8][*:0]const u8 = undefined;
         var texts: [8][*:0]const u8 = undefined;
+        if (headers.len > 8) return error.PtxLoadFailed; // the name/text tables hold 8
         for (headers, 0..) |h, i| {
             names[i] = h.name;
             texts[i] = h.text;
@@ -1373,4 +1374,10 @@ test {
     if (!metal) _ = @import("hip_test.zig");
     if (!metal) _ = @import("vulkan.zig");
     _ = @import("vk/smem_test.zig");
+}
+
+test "Cuda.loadSource refuses more headers than its tables hold" {
+    // 9 headers overflowed the [8] name/text tables before the guard.
+    const hs: [9]Header = @splat(.{ .name = "h", .text = "t" });
+    try std.testing.expectError(error.PtxLoadFailed, Cuda.loadSource("x", &hs));
 }
