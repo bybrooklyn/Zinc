@@ -130,6 +130,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     const graphs = gpu.graphs_on;
     if (bank == null) gpu.graphs_on = false;
     defer gpu.graphs_on = graphs;
+    gpu.step_bits = v.long;
+    defer gpu.step_bits = false;
     errdefer gpu.segAbort();
     d.gdn_on_dev = true;
     defer d.gdn_on_dev = false;

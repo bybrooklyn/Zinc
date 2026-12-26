@@ -133,6 +133,50 @@ test "repeat: steps, rounds of any size, cut back or not, with a cache or none: 
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+test "repeat: a round over copied text, 17 to 200 rows, whole or cut back, is steps' bits" {
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var w: Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try offload.upload(gpu, &w.model, .{ .reserve = 0 });
+    const pool = try Pool.create(gpa, testing.io, 4);
+    defer pool.destroy();
+    const n = 220;
+    const np = 64;
+    const V = w.model.cfg.vocab_size;
+    var toks: [np + n + 256]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(0xc0b1);
+    for (&toks) |*v| v.* = prng.random().uintLessThan(u32, 320);
+    const x: @import("xpf.zig").Opts = .{ .min_tokens = 4, .piece = 2, .mb = 64, .cpu = 0 };
+    const steps = try gpa.alloc(f32, n * V);
+    defer gpa.free(steps);
+    const got = try gpa.alloc(f32, n * V);
+    defer gpa.free(got);
+    var want: repeat.Parts = .{ .a = gpa };
+    defer want.deinit();
+    try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .n = n, .x = x, .chunk = 64 }, steps, &want);
+    var bad: usize = 0;
+    for ([_][]const [2]usize{
+        &.{.{ 17, 17 }}, &.{.{ 32, 5 }}, &.{.{ 48, 48 }}, &.{.{ 64, 64 }}, &.{.{ 100, 37 }}, &.{.{ 129, 129 }}, &.{.{ 200, 200 }}, &.{.{ 200, 3 }}, &.{.{ 40, 1 }},
+        &.{ .{ 90, 40 }, .{ 0, 1 }, .{ 0, 1 }, .{ 7, 3 }, .{ 0, 1 } }, // a cut back in the middle, then steps and a short round
+    }) |r| for ([_]bool{ true, false }) |cache| {
+        var parts: repeat.Parts = .{ .a = gpa };
+        defer parts.deinit();
+        try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .n = n, .x = x, .chunk = 64, .rounds = r, .cache = cache }, got, &parts);
+        var buf: [4096]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buf);
+        try repeat.logits(steps, got, V, &out);
+        try out.writeAll(";");
+        try want.diff(&parts, &out);
+        if (std.mem.eql(u8, "the same bits; the same state", out.buffered())) continue;
+        std.debug.print("rounds of {d}, {d} kept, cache {}: {s}\n", .{ r[0][0], r[0][1], cache, out.buffered() });
+        bad += 1;
+    };
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 test "repeat: a prompt is the same state whole and in whatever chunks the free VRAM allows" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
