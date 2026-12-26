@@ -22,6 +22,7 @@ static struct {
     id q, pso, out;
 } fill = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
+static bool fill_ready; /* its queue is there (mu, metal_hal.c) */
 static _Atomic uint64_t fill_done; /* pieces that ended */
 enum { FILL_TWO, FILL_ONE, FILL_NONE };
 static _Atomic int fill_most; /* pieces that may be sent at a time */
@@ -61,8 +62,13 @@ static bool fill_make(void) {
     if (lib) M0(void, lib, "release");
     fill.q = M0(id, dev, "newCommandQueue"), fill.out = M2(id, dev, "newBufferWithLength:options:", NSUInteger, 16, NSUInteger, 0);
     if (!fill.pso) say_err("filler", err);
+    bool ok = fill.pso && fill.q && fill.out;
+    pthread_mutex_lock(&mu);
+    fill_ready = ok;
+    sets_on_fill();
+    pthread_mutex_unlock(&mu);
     pool_pop(p);
-    return fill.pso && fill.q && fill.out;
+    return ok;
 }
 static void *fill_main(void *x) {
     if (getenv("ZINC_DEV_QOS")) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); /* (to compare) */
@@ -127,5 +133,5 @@ static _Atomic bool fill_on;
 /* a step or a prompt begins, or ends: between the two everything that is sent is a beat */
 void zinc_mtl_fill(bool on) {
     fill_on = on, fill_most = FILL_TWO;
-    if (on) fill_beat(), sets_ask();
+    if (on) fill_beat();
 }
