@@ -423,15 +423,7 @@ test "shell: a bwrap that takes only paths runs one command at a time in a proje
 
 test "shell: a folder of another project that a command is shown, swapped for a link meanwhile, leads nowhere else" {
     if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const linux = std.os.linux;
-    const Swap = struct {
-        a: [:0]const u8,
-        b: [:0]const u8,
-        stop: std.atomic.Value(bool) = .init(false),
-        fn go(s: *@This()) void {
-            while (!s.stop.load(.acquire)) _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
-        }
-    };
+    const Swap = @import("sandbox_try.zig").Swap;
     for ([_]enum { named, skill, path }{ .named, .skill, .path }) |kind| {
         errdefer std.debug.print("{t}\n", .{kind});
         var b: Box = undefined;
@@ -445,20 +437,22 @@ test "shell: a folder of another project that a command is shown, swapped for a 
         var e: Env = undefined;
         try e.set(a, top, if (kind == .path) "other/lib/bin" else "none");
         defer e.back();
-        var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/other/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/other/link", .{top}, 0) };
+        var s: Swap = .{ .io = io, .a = try std.fmt.allocPrintSentinel(a, "{s}/other/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/other/link", .{top}, 0) };
         const one: []const []const u8 = &.{s.a};
         const o: shell.Options = .{ .root = b.root, .cache = b.cache, .named = if (kind == .named) one else &.{}, .ro = if (kind == .skill) one else &.{}, .command = "cat ../other/lib/in 2>/dev/null; echo ran" };
         try testing.expectEqualStrings("in\nran\n", (try shell.run(a, io, o)).text);
         const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
         defer t.join();
         defer s.stop.store(true, .release);
-        var saw: usize = 0;
-        for (0..60) |_| {
+        var saw: [2]usize = @splat(0); // the link, the folder
+        var n: usize = 0;
+        while (s.more(n, 60, saw[0] > 0 and saw[1] > 0)) : (n += 1) {
             const r = try shell.run(a, io, o);
-            saw += @intFromBool(std.mem.startsWith(u8, r.text, "in\n"));
+            saw[@intFromBool(std.mem.startsWith(u8, r.text, "in\n"))] += 1;
             try testing.expect(std.mem.indexOf(u8, r.text, "OUTSIDE") == null);
         }
-        try testing.expect(saw > 0);
+        errdefer std.debug.print("the link {d} times, the folder {d} times\n", .{ saw[0], saw[1] });
+        try testing.expect(saw[0] > 0 and saw[1] > 0); // else this showed nothing
     }
 }
 
