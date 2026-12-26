@@ -9,6 +9,7 @@ typedef struct {
     uint64_t swapins, swapouts, pageins; /* pages, since boot */
     uint64_t page_size;
     int pressure; /* kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical */
+    uint64_t wired; /* bytes no one can take back, of all programs and the kernel */
 } ZincMacMem;
 
 #if defined(__APPLE__)
@@ -32,6 +33,7 @@ bool zinc_mac_mem(ZincMacMem *o) {
      * the inactive ones: other programs' own memory is among them. Speculative pages are in the free
      * count and in the file count. */
     o->avail = ((uint64_t)v.free_count - (v.speculative_count < v.free_count ? v.speculative_count : v.free_count) + v.external_page_count + v.purgeable_count) * ps;
+    o->wired = (uint64_t)v.wire_count * ps;
     o->swapins = v.swapins;
     o->swapouts = v.swapouts;
     o->pageins = v.pageins;

@@ -226,3 +226,67 @@ test "Metal: rounds of several rows with part of the experts on the GPU give the
         d.xs = null;
     };
 }
+
+/// A Mac on which others and the trunk hold 4 GB; every expert wired comes on top.
+const Small = struct {
+    const xroom = @import("xroom.zig");
+    var one: u64 = 0; // an expert's bytes
+    var room: u64 = 0; // so many of them fit
+    var over: u64 = 0; // the most held when it was asked
+    fn mac(held: u64) xroom.Mac {
+        over = @max(over, held);
+        const base: u64 = 4_000_000_000;
+        return .{ .total = 100 * (base + room * one) / xroom.most_wired, .wired = base + held, .free = 1 << 40 };
+    }
+};
+
+test "Metal: experts on the GPU are wired up to the cap of the whole Mac and not past it, and go at once when others need more" {
+    if (comptime !hal.metal) return error.SkipZigTest;
+    const first = xgpu.map_first;
+    xgpu.map_first = false;
+    defer xgpu.map_first = first;
+    xgpu.on_test = true;
+    defer xgpu.on_test = null;
+    xwrap.room_test = 0;
+    defer xwrap.room_test = null;
+    defer xgpu.mac_test = null;
+    const gpa = testing.allocator;
+    var s: stop.Filed = undefined;
+    try s.init();
+    defer s.deinit();
+    const m = &s.f.model;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    _ = try offload.upload(gpu, m, .{ .reserve = 0 });
+    var st = try mz.State.init(gpa, m);
+    defer st.deinit();
+    const d = try Dev.init(gpa, gpu, m);
+    defer d.deinit();
+    st.gpu = gpu;
+    try d.push(&st);
+    st.dev = d;
+    defer st.dev = null;
+    xtier.current = s.f.t;
+    defer xtier.current = null;
+    defer if (d.xs) |x| {
+        x.deinit();
+        d.xs = null;
+    };
+    for (0..s.f.t.hot.len) |i| if (!s.f.t.hot[i]) {
+        _ = xpaged.apply(s.f.t, s.f.t.paged.?, i, true);
+    };
+    for (s.f.t.expert_bytes) |b| Small.one = @max(Small.one, b);
+    Small.room = 5;
+    xgpu.mac_test = Small.mac;
+    for (0..8) |t| _ = (try m.step(&st, @intCast(7 + t), true)).?;
+    const x = d.xs.?;
+    try testing.expect(x.bytes > 3 * Small.one and x.bytes <= 5 * Small.one);
+    try testing.expect(x.missed > 0); // (the others were read, not left out)
+    try testing.expect(Small.over <= 5 * Small.one); // at no moment more
+    Small.room = 2; // another program wires memory
+    _ = (try m.step(&st, 20, true)).?;
+    try testing.expect(x.bytes <= 2 * Small.one);
+    Small.room = 0;
+    _ = (try m.step(&st, 21, true)).?;
+    try testing.expectEqual(0, x.bytes);
+}
