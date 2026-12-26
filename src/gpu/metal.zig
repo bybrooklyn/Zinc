@@ -54,6 +54,7 @@ extern "c" fn zinc_mtl_wire_named(on: bool, more: *bool, s: Stream) u64;
 extern "c" fn zinc_mtl_wire_rest(rest: bool, s: Stream) void;
 extern "c" fn zinc_mtl_stream_forget(s: Stream) void;
 extern "c" fn zinc_mtl_eager() bool;
+extern "c" fn zinc_mtl_no_barrier(s: Stream) void;
 extern "c" fn zinc_mtl_fill(on: bool) void;
 extern "c" fn zinc_mtl_fill_hold(on: bool) void;
 extern "c" fn zinc_mtl_gate_sleep(g: *anyopaque, v: u64, ms: u64) bool;
@@ -337,7 +338,9 @@ pub const Backend = struct {
         return false;
     }
     pub fn graphDestroy(_: ?*anyopaque) void {}
-    pub fn noBarrier(_: Stream) void {}
+    pub fn noBarrier(s: Stream) void {
+        if (tape.mode == .off) zinc_mtl_no_barrier(s);
+    }
     pub fn onGraphInvalidate(_: *const fn () void) void {}
     pub fn launch(f: Func, grid: [3]u32, block: [3]u32, smem: u32, s: Stream, params: []?*anyopaque) !void {
         if (tape.mode != .off) if (tape.nameOf(f)) |name| return tape.launch(f, name, grid, block, smem, s, params);

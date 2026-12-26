@@ -157,6 +157,7 @@ test "Metal: part of the experts on the GPU, the missing ones read meanwhile: th
     try testing.expect(check.layers > ntok);
     try testing.expectEqual(@as([check.stages]u64, @splat(0)), check.wrong);
 }
+    if (comptime stop.sim) try testing.expect(stop.zinc_sim_together() > 0); // (in reverse: what is marked as needing nobody does not)
 
 test "Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not" {
     if (comptime !hal.metal) return error.SkipZigTest;

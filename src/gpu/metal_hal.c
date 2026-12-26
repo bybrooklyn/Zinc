@@ -112,7 +112,7 @@ static void drop_where(uintptr_t key, bool by_tag) {
 /* ---- streams ---- */
 enum { MAXP = 24 };
 enum { IN_FLIGHT = 32 }; /* command buffers sent and not looked at yet (a queue takes 64) */
-typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; void *what[IN_FLIGHT], *now; int n, n_sent; bool failed, polled; id end; uint64_t want; struct Stream *next; } Stream;
+typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; void *what[IN_FLIGHT], *now; int n, n_sent; bool failed, polled, loose, first; id end; uint64_t want; struct Stream *next; } Stream;
 static Stream *def, *streams;
 
 static Stream *st(void *s) { return s ? (Stream *)s : def; }
@@ -246,10 +246,24 @@ static id open_cb(Stream *s) {
     return s->cb;
 }
 
+/* Launches that do not need each other run side by side (gpu.zig marks them, noBarrier): an encoder that starts all
+ * at once, and a barrier before each launch without the mark. ZINC_DEV_APART=0, to compare: one after another. */
+static bool apart(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("ZINC_DEV_APART");
+        on = !(v && *v == '0');
+    }
+    return on;
+}
+void zinc_mtl_no_barrier(void *sp) { st(sp)->loose = true; }
+
 static id compute(Stream *s) {
     if (!s->enc) {
         void *p = pool_push();
-        s->enc = M0(id, M0(id, open_cb(s), "computeCommandEncoder"), "retain");
+        id cb = open_cb(s);
+        s->enc = M0(id, apart() ? M1(id, cb, "computeCommandEncoderWithDispatchType:", NSUInteger, 1) : M0(id, cb, "computeCommandEncoder"), "retain");
+        s->first = true;
         pool_pop(p);
     }
     return s->enc;
@@ -817,6 +831,8 @@ bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned b
     if (f->nulls) M3(void, enc, "setBytes:length:atIndex:", const void *, &nulls, NSUInteger, 4, NSUInteger, 30);
     if (smem) M2(void, enc, "setThreadgroupMemoryLength:atIndex:", NSUInteger, (smem + 15) & ~15u, NSUInteger, 0);
     MTLSize g = { gx, gy, gz }, b = { bx, by, bz };
+    if (apart() && !s->first && !s->loose) M1(void, enc, "memoryBarrierWithScope:", NSUInteger, 1); /* buffers */
+    s->first = s->loose = false;
     M2(void, enc, "dispatchThreadgroups:threadsPerThreadgroup:", MTLSize, g, MTLSize, b);
     if (prof_on) {
         prof[P_ENCODE] += secs() - t, prof[P_LAUNCHES]++;

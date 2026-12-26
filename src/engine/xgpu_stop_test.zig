@@ -18,6 +18,7 @@ const Fix = @import("xtier_round_test.zig").Fix;
 
 pub const sim = @import("debug_env").metal_sim;
 pub extern "c" fn zinc_sim_async(on: bool) void;
+pub extern "c" fn zinc_sim_together() u64;
 extern "c" fn zinc_sim_fail(launches: i64, rest: bool) bool;
 extern "c" fn zinc_sim_refuse(launches: i64) bool;
 extern "c" fn zinc_sim_open() u64;

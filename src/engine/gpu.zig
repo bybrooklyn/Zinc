@@ -233,6 +233,7 @@ pub const Gpu = struct {
     k_gemm: ?hal.Func = null, // mm_q8q8
     k_few: [3]?hal.Func = @splat(null), // Metal: mm_q8q8_2, _3 and _4
     k_few_bf: ?hal.Func = null, // Metal: mm_bf16_few
+    k_few_rows: [3]?hal.Func = @splat(null), // Metal: mm_bf16_2, _3 and _4
     few: ?bool = null, // (ZINC_DEV_MM_ANY=1: mm_q8q8 for these too, to compare)
     k_gemm_tc: ?hal.Func = null, // mm_q8q8_tc
     k_gemm_tc64: ?hal.Func = null, // mm_q8q8_tc64 (Vulkan 64x64 small-row tile)
@@ -1526,6 +1527,7 @@ pub const Gpu = struct {
         while (i < ms.len) {
             const r = self.run0(ms[i..]) orelse return error.NotResident;
             if (prof.on) prof.shape(r.rows, ms[i].cols);
+            if (hal.metal and i > 0 and !r.hit.q6 and !r.hit.q4 and !r.hit.fact) self.noBarrier(); // (one launch each, into places of their own)
             try self.mvHit(r.hit, ms[i].enc, r.rows, ms[i].cols, x, y + off * 4);
             i += r.n;
             off += r.rows;
@@ -1860,9 +1862,9 @@ pub const Gpu = struct {
         self.pend.clearRetainingCapacity();
     }
 
-    /// Skip the Vulkan compute barrier before the next independent launch (also inside graphs).
+    /// Skip the barrier (Vulkan, Metal) before the next launch, which needs nothing of those since the last one (also inside graphs).
     pub fn noBarrier(self: *Gpu) void {
-        if (hal.vulkan() and !prof.on) self.next_no_barrier = true;
+        if ((hal.metal or hal.vulkan()) and !prof.on) self.next_no_barrier = true;
     }
 
     /// End the current segment: launch its graph (recorded now, or replayed if its launches
@@ -2179,6 +2181,7 @@ pub const Gpu = struct {
             const cols = ms[i].cols;
             if (r.hit.q8 and !r.hit.fact and r.hit.gl == 6 and self.act8 and cols % 64 == 0) {
                 try self.quantRows(x, cols, n, keep);
+                if (keep) self.noBarrier();
                 keep = true;
                 try self.mmMetal(r.hit.dev, r.rows, cols, n, y + off * 4, wide);
             } else for (0..n) |t| try self.mvHit(r.hit, ms[i].enc, r.rows, cols, x + t * cols * 4, y + (t * wide + off) * 4);
@@ -2205,6 +2208,7 @@ pub const Gpu = struct {
         var i: usize = 0;
         while (i < ms.len) {
             self.bq_keep = i > 0;
+            if (hal.metal and i > 0) self.noBarrier(); // (x is in int8 already)
             if (try self.mmGroup(ms[i..], n, x, ys[i..])) |k| {
                 i += k;
                 continue;
@@ -2564,6 +2568,14 @@ pub const Gpu = struct {
         if (hal.metal and !w.q8 and enc == .bf16 and rows * nn <= 32) {
             if (self.k_few_bf == null) self.k_few_bf = try self.func("mm_bf16_few");
             return self.launch(self.k_few_bf.?, .{ (rows * nn + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, params[0..6]);
+        }
+        if (hal.metal and !w.q8 and enc == .bf16 and n >= 2 and n <= 4) { // a round's: the sums of all in a register each
+            if (self.few == null) self.few = std.c.getenv("ZINC_DEV_MM_ANY") == null;
+            if (self.few.?) {
+                const f = &self.k_few_rows[n - 2];
+                if (f.* == null) f.* = try self.func(([_][*:0]const u8{ "mm_bf16_2", "mm_bf16_3", "mm_bf16_4" })[n - 2]);
+                return self.launch(f.*.?, .{ (rows + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, params[0..5]);
+            }
         }
         try self.launch(self.funcs(w, enc)[2], .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, params[0..np]);
     }

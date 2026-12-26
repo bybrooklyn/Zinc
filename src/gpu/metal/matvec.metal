@@ -62,6 +62,39 @@ kernel void mm_bf16(device const uchar *w [[buffer(0)]], device const float *x [
                       constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], constant uint &n [[buffer(5)]], IDX) {
     warp_rows_n<BF16>(w, x, y, r, c, n, bid, tid.x, bdim.x);
 }
+// mm_bf16 for exactly N tokens: their sums have a register each (an array that a loop counts through lies in memory)
+template <int N> static inline void bf16_n(device const uchar *w, device const float *x, device float *y, uint rows, uint cols, uint b, uint t, uint bd) {
+    uint row = (b * bd + t) / 32, lane = t & 31;
+    if (row >= rows) return;
+    float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
+    size_t base = size_t(row) * cols;
+    device const float *x1 = x + cols, *x2 = x1 + cols, *x3 = x2 + cols;
+    for (uint j = lane; j < cols; j += 32) {
+        float wv = elem<BF16>(w, base + j);
+        a0 += wv * x[j];
+        a1 += wv * x1[j];
+        if (N > 2) a2 += wv * x2[j];
+        if (N > 3) a3 += wv * x3[j];
+    }
+    float s0 = simd_sum(a0), s1 = simd_sum(a1), s2 = N > 2 ? simd_sum(a2) : 0.f, s3 = N > 3 ? simd_sum(a3) : 0.f;
+    if (lane) return;
+    y[row] = s0;
+    y[rows + row] = s1;
+    if (N > 2) y[2 * rows + row] = s2;
+    if (N > 3) y[3 * rows + row] = s3;
+}
+kernel void mm_bf16_2(device const uchar *w [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
+                      constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], IDX) {
+    bf16_n<2>(w, x, y, r, c, bid.x, tid.x, bdim.x);
+}
+kernel void mm_bf16_3(device const uchar *w [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
+                      constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], IDX) {
+    bf16_n<3>(w, x, y, r, c, bid.x, tid.x, bdim.x);
+}
+kernel void mm_bf16_4(device const uchar *w [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
+                      constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], IDX) {
+    bf16_n<4>(w, x, y, r, c, bid.x, tid.x, bdim.x);
+}
 // mm_bf16 for a matrix of a few long rows: a simdgroup a row and token, not one for a row of all tokens
 kernel void mm_bf16_few(device const uchar *w [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
                         constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], constant uint &n [[buffer(5)]], IDX) {

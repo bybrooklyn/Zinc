@@ -554,7 +554,6 @@ pub const XGpu = struct {
         x.sent += 1;
         x.chosen.signal(x.sent, s);
         // what needs nobody: the CPU reads meanwhile
-        try beside.go();
         if (x.rot) |rot| {
             try rot.xToRows(r.x, xq, xs, bp.rot.?.gu_seed, r.n);
         } else {
@@ -578,6 +577,9 @@ pub const XGpu = struct {
             var pa = as;
             if (x.rot) |rot| try rot.actRows(pg, ps, pq, pa, x.inter, K, bp.rot.?.dn_seed, r.n) else {
                 var p = [_]?*anyopaque{ &pg, &ps, &pq, &pa, &I };
+        gpu.noBarrier(); // (the shared expert reads x too, and the routed ones nothing of it)
+        try beside.go();
+        gpu.noBarrier();
                 try gpu.launch(x.f.act, .{ (I / 64 + 7) / 8, k, rows }, .{ 256, 1, 1 }, 0, &p);
             }
         }

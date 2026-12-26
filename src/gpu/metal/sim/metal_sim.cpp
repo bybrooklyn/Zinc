@@ -388,6 +388,8 @@ bool zinc_mtl_prof_kernel(int, const char **, double *, uint64_t *) { return fal
 
 // Tests. Every stream is synced before a change of mode.
 void zinc_sim_async(bool on) { async_on = on; }
+uint64_t zinc_sim_together(void) { return __atomic_load_n(&together, __ATOMIC_ACQUIRE); }
+void zinc_mtl_no_barrier(void *s) { st(s)->loose = true; }
 // after so many launches; true: the last one asked for has not come yet
 bool zinc_sim_fail(int64_t launches, bool rest) { return fail_rest = rest, __atomic_exchange_n(&fail_in, launches, __ATOMIC_ACQ_REL) >= 0; }
 bool zinc_sim_refuse(int64_t launches) {
@@ -461,7 +463,7 @@ bool zinc_mtl_launch(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx
         const SimKernel *k = (const SimKernel *)f;
         Stream *s = st(sp);
         Op *o = op(Op::LAUNCH);
-        o->k = k, o->smem = smem;
+        o->k = k, o->smem = smem, o->loose = s->loose, s->loose = false;
         memcpy(o->g, g, sizeof g), memcpy(o->b, b, sizeof b);
         for (int i = 0; i < k->n_params; i++) {
             if (k->sizes[i] > sizeof o->val[i]) abort();

@@ -32,7 +32,7 @@ test "Metal row bits: a matrix times one row or several on the GPU" {
         for (raw) |*v| v.* = safetensors.f32ToBf16(rnd.floatNorm(f32) * 0.02);
         const m: Mat = .{ .enc = .bf16, .rows = s[0], .cols = s[1], .data = std.mem.sliceAsBytes(raw) };
         if (q8) try gpu.uploadQ8(m) else try gpu.upload(m);
-        for ([_]usize{ 2, 3, 5, 20 }) |n| {
+        for ([_]usize{ 2, 3, 4, 5, 20 }) |n| {
             const x = try a.alloc(f32, n * s[1]);
             for (x) |*v| v.* = rnd.floatNorm(f32);
             const dx = try gpu.allocF32(x.len);

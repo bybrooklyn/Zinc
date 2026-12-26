@@ -7,6 +7,7 @@
 struct Gate { uint64_t v; };
 struct Op {
     enum Kind { LAUNCH, COPY, SIGNAL, WAIT } kind;
+    bool loose; // needs nothing of the launches since the last one that is not
     const SimKernel *k;
     unsigned g[3], b[3], smem;
     alignas(16) char val[32][16];
@@ -20,7 +21,7 @@ enum { IN_FLIGHT = 32 }; // as metal_hal.c's
 struct Stream {
     pthread_mutex_t m;
     pthread_cond_t c;
-    bool started, failed, ignoring;
+    bool started, failed, ignoring, loose;
     Op *head, *tail;
     uint64_t queued, sent, done; // ops: put in, those of command buffers sent, run
     uint64_t cb, bad_cb;         // the open command buffer's number; the last that failed
@@ -31,6 +32,7 @@ struct Stream {
 struct Event { Stream *s; uint64_t at; };
 
 static bool async_on;
+static uint64_t together; // launches that did not wait for the one before
 static Stream def, *streams = &def;
 static int64_t fail_in = -1, refuse_in = -1; // launches until then
 static bool fail_rest;                       // and what was sent after it is not run either
@@ -73,15 +75,20 @@ static void *work(void *p) {
     for (;;) {
         pthread_mutex_lock(&s->m);
         while (s->done == s->sent) pthread_cond_wait(&s->c, &s->m);
-        Op *o = s->head;
+        // launches that may run together run the last one first: a mark that is wrong shows
+        enum { MOST = 16 };
+        Op *o[MOST] = { s->head };
+        uint64_t n = 1;
+        while (n < MOST && s->done + n < s->sent && o[n - 1]->kind == Op::LAUNCH && o[n - 1]->next->kind == Op::LAUNCH && o[n - 1]->next->loose) o[n] = o[n - 1]->next, n++;
         pthread_mutex_unlock(&s->m);
-        run_op(s, o);
+        for (uint64_t i = n; i-- > 0;) run_op(s, o[i]);
         pthread_mutex_lock(&s->m);
-        if (!(s->head = o->next)) s->tail = 0;
-        s->done++;
+        if (!(s->head = o[n - 1]->next)) s->tail = 0;
+        s->done += n;
+        together += n - 1;
         pthread_cond_broadcast(&s->c);
         pthread_mutex_unlock(&s->m);
-        free(o);
+        for (uint64_t i = 0; i < n; i++) free(o[i]);
     }
 }
 
