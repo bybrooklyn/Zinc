@@ -200,7 +200,8 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_VRAM_ADAPT` | `0`: serve sizes the expert cache and resident layers once at startup. Default on: they follow free VRAM (docs/26 §11); `ZINC_XCACHE_MB` / `ZINC_XRES_LAYERS` pin their part. |
 | `ZINC_NO_VMM` | The cache's slots in one plain allocation (no CUDA virtual memory): it cannot resize. |
 | `ZINC_ROUTE_TRACE` | File: every routing choice, for `zn bench xcache --trace FILE` (`--slots N`, `--conv-us 0` raw-copy fills, `--seed-from TRACE` a saved profile). |
-| `ZINC_TOP_OUT` | File: a line a written word, its id and the 16 likeliest ids with their logits, to compare two engines (`--spec 0`, plain steps). |
+| `ZINC_TOP_IN` | A file that `ZINC_TOP_OUT` wrote: its words are written, whatever the model would choose, so two engines can be compared at every word of one text. |
+| `ZINC_TOP_OUT` | File: a line a written word, its id and the 64 likeliest ids with their logits, `z` the logarithm of the sum over all, to compare two engines (`--spec 0`, plain steps). |
 | `ZINC_PF_SIDE` | Mac with the GPU on: `cpu` or `gpu` reads prompts; unset: the faster one, measured once a run. |
 | `ZINC_XGPU` | Mac with the GPU on, whose memory holds a part of the experts. `1`: the GPU computes them where they lie, in the mapped file, and the CPU only reads the missing ones. Default: off, the CPU computes them. |
 | `ZINC_XGPU_CALM` | With `ZINC_XGPU=1`: threads that wait for the GPU sleep, and four of them read missing experts, because CPU and GPU share their power. `0`: they spin and all read, to compare. Default: on. |
