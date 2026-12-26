@@ -6,11 +6,28 @@ const http = @import("../server/http.zig");
 const ui_embed = @import("../server/ui_embed.zig");
 const setup_web = @import("../server/setup_web.zig");
 
-pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
+/// --port's value (8080 without it); null and the flag at fault in `bad`.
+fn portArg(args: []const []const u8, bad: *[]const u8) ?u16 {
     var port: u16 = 8080;
-    for (args, 0..) |a, i| {
-        if (std.mem.eql(u8, a, "--port") and i + 1 < args.len) port = std.fmt.parseInt(u16, args[i + 1], 10) catch port else if (std.mem.startsWith(u8, a, "-")) return @import("cli_io.zig").badFlag(out, "setup --web", a, "usage: zn setup --web [--port N]\n");
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--port") and i + 1 < args.len) {
+            i += 1;
+            port = std.fmt.parseInt(u16, args[i], 10) catch {
+                bad.* = "--port";
+                return null;
+            };
+        } else if (std.mem.startsWith(u8, args[i], "-")) {
+            bad.* = args[i];
+            return null;
+        }
     }
+    return port;
+}
+
+pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
+    var bad: []const u8 = "";
+    const port = portArg(args, &bad) orelse return @import("cli_io.zig").badFlag(out, "setup --web", bad, "usage: zn setup --web [--port N]\n");
     const home = config.homeDir();
     const data_dir = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     try setup_web.configure(arena, io, data_dir, port);
@@ -34,4 +51,15 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     } else |_| {};
     _ = try http.serve(gpa, .{ .port = port, .io = io, .ui_bundle = bundle, .ui_dir = ui_dir }, out);
     return 0;
+}
+
+test "setup --web: a bad or missing port is refused, not replaced by 8080" {
+    var bad: []const u8 = "";
+    try std.testing.expectEqual(@as(?u16, 8080), portArg(&.{}, &bad));
+    try std.testing.expectEqual(@as(?u16, 9000), portArg(&.{ "--port", "9000" }, &bad));
+    for ([_][]const []const u8{ &.{ "--port", "x" }, &.{ "--port", "70000" }, &.{ "--port", "-1" }, &.{"--port"} }) |args| {
+        bad = "";
+        try std.testing.expectEqual(@as(?u16, null), portArg(args, &bad));
+        try std.testing.expectEqualStrings("--port", bad);
+    }
 }
