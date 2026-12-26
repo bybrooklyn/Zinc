@@ -231,7 +231,8 @@ pub const Depth = struct {
 
     /// ms of a round of n rows less its routed experts (at least a quarter of it).
     pub fn baseMs(d: *const Depth, n: usize) f64 {
-        if (d.file) |*f| return f.base(n);
+        // (the drafts are made by then, and their time is the round's whatever is kept of them)
+        if (d.file) |*f| return f.base(n) + (if (f.on_gpu) HostDepth.drafts * @min(d.draft_ms, 5) else 0);
         const all = d.roundMs(n);
         return @max(all / 4, all - d.expertMs() * d.distAt(n));
     }
