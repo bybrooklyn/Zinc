@@ -321,6 +321,11 @@ fn q8s(c: *Ctx) !void {
         @memcpy(fone[t * R ..][0..R], try c.down(f32, dy, R));
     }
     try c.report("mm_q8q8, row bits", one, many, 0);
+    inline for (.{ "mm_q8q8_2", "mm_q8q8_3", "mm_q8q8_4" }, 2..) |name, n| if (n <= N) {
+        try c.poison(dyn, N * R * 4);
+        try c.run(name, .{ (R * 32 + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn, dsn, dyn, @as(u32, R), @as(u32, C), @as(u32, R) });
+        try c.report(name ++ ", row bits", one[0 .. n * R], try c.down(f32, dyn, n * R), 0);
+    };
     try c.run("mm_q8", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dxn, dyn, @as(u32, R), @as(u32, C), @as(u32, N) });
     try c.report("mm_q8, row bits", fone, try c.down(f32, dyn, N * R), 0);
 }
