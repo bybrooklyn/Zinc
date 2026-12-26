@@ -24,8 +24,14 @@ fn loads(cmd: []const u8, args: []const []const u8) bool {
 /// Sets ram_budget's request for `cmd`, and its refusal. No line for a chat: it may go to a provider.
 pub fn check(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []const u8, out: *std.Io.Writer) !void {
     if (std.c.getenv("ZINC_NO_LITE")) |v| if (v[0] != 0 and v[0] != '0') return; // the user's own risk
-    const m = os.macMem() orelse return;
-    const s = decide(cmd, args, m.total, m.avail) orelse return;
+    var m = os.macMem() orelse return;
+    var s = decide(cmd, args, m.total, m.avail) orelse return;
+    var looks: usize = 0;
+    while (again(s, looks)) : (looks += 1) {
+        std.Io.sleep(io, .fromMilliseconds(look_ms), .awake) catch return;
+        m = os.macMem() orelse return;
+        s = decide(cmd, args, m.total, m.avail) orelse return;
+    }
     if (s == .ok) {
         if (!std.mem.eql(u8, cmd, "chat") and !std.mem.eql(u8, cmd, "plan"))
             try out.print("zn: Zinc takes at most {d:.1} GB of this Mac's {d:.0}; macOS and your programs keep the rest\n", .{ gib(rb.request.?), gib(m.total) });
@@ -35,6 +41,20 @@ pub fn check(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []
     var w: std.Io.Writer.Allocating = .init(a);
     try pm.refuse(s, if (s == .busy) try biggest(a, io) else "", &w.writer);
     rb.says = w.written();
+}
+
+/// A model that just ended: macOS counts its memory as free a second or two later, so a refusal is looked at again.
+const look_ms = 700;
+fn again(s: pm.Start, looks: usize) bool {
+    return s == .busy and looks < 4;
+}
+
+test "no room: looked at again for three seconds, and only then refused" {
+    const t = std.testing;
+    try t.expect(again(.{ .busy = .{ .free = 4, .need = 5 } }, 0));
+    try t.expect(!again(.{ .busy = .{ .free = 4, .need = 5 } }, 4));
+    try t.expect(!again(.{ .ok = 9 }, 0));
+    try t.expect(!again(.{ .small = .{ .total = 4, .need = 5 } }, 0)); // (a small Mac stays small)
 }
 
 /// Whether the GPU writes the answers, and the line that says so. Who sets ZINC_METAL picks each part by hand.

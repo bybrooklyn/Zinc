@@ -379,13 +379,7 @@ when all of this holds, else the processor:
   stays below 10 GB.
 - macOS does not say that memory is short.
 
-By hand: `--gpu off` or `--gpu 0`, else `ZINC_GPU=cpu` or `metal`, else `"mac_gpu"` in `config.json`. `ZINC_METAL=1` picks each
-**What a round costs when hardly anything is read** (eight words over and over; the median of 78 one-row rounds with 4 to 15
-experts missing, none from the drive): 43 ms, 0.9 of it reads. Each kernel by itself, one row: the trunk's matrices 26.7 ms (565
-launches), the experts 6.2 (120), the other 606 small launches 6.2; beside them the n-grams on the processor 1.6 and the gaps
-between command buffers 1.0. That is all of it, so nothing overlapped. With four rows the router's product cost 87 us a layer
-against 23 for one row (its sums lay in an array that a loop counted through), and the GDN 6.3 ms a round against 1.2: a round
-goes over each layer's state twice, once to try the rows and once to keep those that were right.
+With less than that, another program holding the rest all the time (500 token prompt, 250 written, tok/s by turns; same Mac):
 
 Launches that need nothing of each other may now run side by side (`Gpu.noBarrier`, `ZINC_DEV_APART=0` to compare): a layer's
 projections of the same input, the shared expert beside the routed ones. The router has kernels for 2, 3 and 4 rows. Neither is
