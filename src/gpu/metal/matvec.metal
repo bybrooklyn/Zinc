@@ -62,6 +62,14 @@ kernel void mm_bf16(device const uchar *w [[buffer(0)]], device const float *x [
                       constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], constant uint &n [[buffer(5)]], IDX) {
     warp_rows_n<BF16>(w, x, y, r, c, n, bid, tid.x, bdim.x);
 }
+// mm_bf16 for a matrix of a few long rows: a simdgroup a row and token, not one for a row of all tokens
+kernel void mm_bf16_few(device const uchar *w [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
+                        constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], constant uint &n [[buffer(5)]], IDX) {
+    uint i = (bid.x * bdim.x + tid.x) / 32, k = i / r;
+    if (k >= n) return;
+    float s = simd_sum(row_part<BF16>(w, x + size_t(k) * c, i % r, c, tid.x & 31, 32));
+    if ((tid.x & 31) == 0) y[i] = s;
+}
 kernel void mv_warp_f16(device const uchar *w [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
                            constant uint &r [[buffer(3)]], constant uint &c [[buffer(4)]], IDX) {
     warp_rows<F16>(w, x, y, r, c, bid.x, tid.x, bdim.x);

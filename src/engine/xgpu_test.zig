@@ -250,6 +250,9 @@ test "Metal: experts on the GPU are wired up to the cap of the whole Mac and not
     xwrap.room_test = 0;
     defer xwrap.room_test = null;
     defer xgpu.mac_test = null;
+    const settle = xgpu.settle_ns;
+    xgpu.settle_ns = 0; // (this Mac counts at once)
+    defer xgpu.settle_ns = settle;
     const gpa = testing.allocator;
     var s: stop.Filed = undefined;
     try s.init();
