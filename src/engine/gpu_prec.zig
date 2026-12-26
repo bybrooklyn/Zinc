@@ -479,3 +479,9 @@ test "q6/q4 roles: routers and sensitive matrices out, q8-unable and unknown out
     const odd: Mat = .{ .enc = .bf16, .rows = 1, .cols = 48, .data = model.lm_head.data[0..96] };
     try testing.expect(!Gpu.q8Ok(odd) and !q6Role(&model, odd) and !q4Role(&model, odd));
 }
+
+test "gpu_prec: the two-step head and the trunk file are off until asked for" {
+    const debug_env = @import("debug_env");
+    if (libc.getenv("ZINC_HEAD2") == null) try testing.expect(!debug_env.head2());
+    if (libc.getenv("ZINC_TRUNK_FILE") == null) try testing.expect(debug_env.trunkFile() == null and !trunk_file.on());
+}

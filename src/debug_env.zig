@@ -541,7 +541,7 @@ pub fn trunkFile() ?[]const u8 {
 
 /// The vocabulary head in two steps (engine/head2.zig).
 pub fn head2() bool {
-    return read("ZINC_HEAD2", bool, notZero);
+    return read("ZINC_HEAD2", bool, equals("1"));
 }
 
 pub fn mtpHeadQ4() bool {
