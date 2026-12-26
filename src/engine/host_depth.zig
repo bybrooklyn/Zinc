@@ -144,7 +144,7 @@ test "a slow machine's rounds are priced slower, all sizes alike; one read from 
     try t.expectEqual(was, h.row_ms);
 }
 
-test "rounds on the GPU have prices of their own, kept when the next turn says so again" {
+test "a GPU's rounds have prices of their own, kept when the next turn says so again" {
     var h: HostDepth = .{};
     const host = h.base(2) / h.base(1);
     h.onGpu();
@@ -155,7 +155,7 @@ test "rounds on the GPU have prices of their own, kept when the next turn says s
     try t.expectEqual(now, h.row_ms);
 }
 
-test "on the GPU rounds that were held up neither stop the drafts nor raise the price for long; a slower machine does" {
+test "a GPU's rounds that were held up neither stop the drafts nor raise the price for long; a slower machine does" {
     var h: HostDepth = .{};
     h.onGpu();
     for (0..400) |i| {
