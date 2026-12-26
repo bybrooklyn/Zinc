@@ -47,6 +47,12 @@ test "a small MTP head file: mapped 4-bit experts, int8 matrices, its vocabulary
     const size = try mtp_file.write(t.io, gpa, null, &full, c, &ids, dst);
     try t.expectEqual(size, (try tmp.dir.statFile(t.io, "small.safetensors", .{})).size);
 
+    // a run that fails at its end leaves nothing beside what is there
+    try tmp.dir.createDirPath(t.io, "taken/x");
+    const taken = try std.fmt.allocPrint(a, "{s}/{s}/taken", .{ t.TmpDir.parent_dir_path, tmp.sub_path });
+    if (mtp_file.write(t.io, gpa, null, &full, c, &ids, taken)) |_| return error.TestUnexpectedResult else |_| {}
+    try t.expectError(error.FileNotFound, tmp.dir.access(t.io, "taken.tmp", .{}));
+
     var small = engine.Checkpoint.init(gpa);
     defer small.deinit();
     try small.addFile(t.io, dst);
