@@ -568,9 +568,11 @@ pub fn keep(m: *const Model, st: *State, d: *Dev, si: usize, tokens: []const u32
                 try v.restartGdn(d, ls, li);
                 if (st.decode_profile) |profile| profile.device_restore_bytes += (ls.gdn.?.s.len + ls.gdn.?.hist.len) * @sizeOf(f32);
             }
-            if (v.long) { // (all rows again: the kernels the pass took go by their number)
+            if (v.long) { // the kept rows again, as steps make them (two at least: see gpu.piece; Metal: all, its kernel goes by their number)
                 const l = &m.layers[li].gdn.?;
-                try d.gpu.mmDevEach(&.{ l.qkv, l.z, l.a, l.b }, v.n, g.?.x, &.{ g.?.raw, g.?.z, g.?.a, g.?.b });
+                d.gpu.step_bits = true;
+                defer d.gpu.step_bits = false;
+                try d.gpu.mmDevEach(&.{ l.qkv, l.z, l.a, l.b }, if (hal.metal) v.n else @max(n, 2), g.?.x, &.{ g.?.raw, g.?.z, g.?.a, g.?.b });
             }
             try v.gdnKeep(d, c, ls, li, si, n, b.o, b.qkv);
         }
