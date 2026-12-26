@@ -8,6 +8,7 @@ const xtier = @import("../engine/xtier.zig");
 const xpaged = @import("../engine/xpaged.zig");
 const xahead = @import("../engine/xahead.zig");
 const mount = @import("../zir/mount.zig");
+const stamp = @import("../zir/stamp.zig");
 const setup = @import("setup.zig");
 
 pub const name = "mtp-small.safetensors";
@@ -39,7 +40,10 @@ pub fn offer(io: std.Io, a: std.mem.Allocator, ask: setup.Ask, w: Where, make: M
     const part = try std.fmt.allocPrint(a, "{s}.tmp", .{dst});
     std.Io.Dir.cwd().deleteFile(io, part) catch {}; // (of a run that was broken off)
     if (try there(io, a, w.home, w.pkg)) |p| return out.print("  small draft head: {s}\n", .{p});
-    if (!hasHead(io, a, w.pkg)) return out.writeAll("  no small draft head: this package was installed without the full one that it is made from\n");
+    if (!hasHead(io, a, w.pkg)) return if (try headBytes(io, a, w.pkg)) |n|
+        out.print("  no small draft head: this package was installed without the full one that it is made from. `zn pull` fetches that ({d:.2} GB), then `zn setup` again\n", .{@as(f64, @floatFromInt(n)) / 1e9})
+    else
+        out.writeAll("  no small draft head: this package was made without the full one that it is made from\n");
     if (w.busy) return out.writeAll("  no small draft head yet: a model is loaded. `zn stop`, then `zn setup` again\n");
     if (w.ram != 0 and w.ram < ram_needed) return out.print("  no small draft head yet: making it needs 3 GB of free memory and {d:.1} are free. Close what is large (a model in another window?), then `zn setup` again\n", .{@as(f64, @floatFromInt(w.ram)) / (1 << 30)});
     if (w.free_gib < 1) return out.writeAll("  no small draft head yet: it takes 0.48 GB, and less than 1 GB is free on this disk\n");
@@ -53,6 +57,21 @@ pub fn offer(io: std.Io, a: std.mem.Allocator, ask: setup.Ask, w: Where, make: M
 /// `zn mtp-small` in a process of its own.
 pub fn makeIt(io: std.Io, a: std.mem.Allocator, pkg: []const u8, dst: []const u8, out: *std.Io.Writer) bool {
     return setup.runSelf(io, a, &.{ "mtp-small", "--model", pkg, "--mtp", pkg, "--out", dst }, out);
+}
+
+/// The download that a head left out by `zn pull --no-mtp` would be; null: the package has none to fetch.
+fn headBytes(io: std.Io, gpa: std.mem.Allocator, pkg: []const u8) !?u64 {
+    var p = @import("../zir/verify.zig").open(io, gpa, pkg) catch return null;
+    defer p.deinit();
+    const m = p.manifest();
+    for (m.components, 0..) |c, i| if (std.mem.eql(u8, c.name, "mtp")) {
+        const use = try stamp.used(gpa, m, @as(stamp.Set, 1) << @intCast(i));
+        defer gpa.free(use);
+        var n: u64 = 0;
+        for (m.shards, use) |s, u| n += if (u) s.bytes else 0;
+        return n;
+    };
+    return null;
 }
 
 fn hasHead(io: std.Io, gpa: std.mem.Allocator, pkg: []const u8) bool {
@@ -167,17 +186,21 @@ test "setup on a Mac makes the small head only on a yes, and leaves no half of i
     try cwd.access(t.io, dst, .{});
 }
 
-test "a package without the full head: setup says so in a line and asks nothing" {
+test "a package without the full head: setup says so in a line, how to get it where it can be had, and asks nothing" {
     const t = std.testing;
-    var f = try @import("../zir/mount_test.zig").HeadPkg.init(false);
-    defer f.deinit();
-    const a = f.fx.arena.allocator();
-    Fake.calls = 0;
-    var o: std.Io.Writer.Allocating = .init(a);
-    try offer(t.io, a, .{ .fd = -1, .auto = true }, .{ .home = f.home, .data_dir = f.home, .pkg = f.pkg, .free_gib = 50, .busy = false, .ram = 8 << 30 }, Fake.make, &o.writer);
-    try t.expectEqual(0, Fake.calls);
-    try t.expectEqual(1, std.mem.count(u8, o.written(), "\n"));
-    try t.expect(std.mem.indexOf(u8, o.written(), "without the full one") != null);
+    for ([_]bool{ false, true }) |left_out| { // made without it; left out when it was installed
+        var f = try @import("../zir/mount_test.zig").HeadPkg.init(left_out);
+        defer f.deinit();
+        const a = f.fx.arena.allocator();
+        if (left_out) try f.leaveOut();
+        Fake.calls = 0;
+        var o: std.Io.Writer.Allocating = .init(a);
+        try offer(t.io, a, .{ .fd = -1, .auto = true }, .{ .home = f.home, .data_dir = f.home, .pkg = f.pkg, .free_gib = 50, .busy = false, .ram = 8 << 30 }, Fake.make, &o.writer);
+        try t.expectEqual(0, Fake.calls);
+        try t.expectEqual(1, std.mem.count(u8, o.written(), "\n"));
+        try t.expect(std.mem.indexOf(u8, o.written(), "without the full one") != null);
+        try t.expectEqual(left_out, std.mem.indexOf(u8, o.written(), "`zn pull` fetches that (0.") != null);
+    }
 }
 
 test "serve tells of the small head at one start only" {
