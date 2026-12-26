@@ -18,6 +18,7 @@ const defer_rows = @import("defer_rows.zig");
 const batch_round = @import("batch_round.zig");
 const round_x = @import("round_x.zig");
 const xround = @import("xround.zig");
+const xgpu = @import("xgpu.zig");
 const row = prefill.row;
 const grid = Dev.grid;
 const qch = @import("qch.zig");
@@ -161,6 +162,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     const pw = 2 * q_dim + 2 * kv_dim + idn;
     const xr = try xround.begin(d, m, st, n, if (ga == null) 0 else segs.len, ch, v.pinned[1], &v.prof);
     errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for this thread
+    const slots = hal.metal and n <= xgpu.most_rows and !devstep.serial_shared and d.dfr == null and st.trace == null and !st.bf16_experts and xgpu.begin(d, m, st.pool);
+    defer if (hal.metal) if (slots) d.xs.?.end();
     var pending: ?prefill_dev.PendingInj = null;
     for (m.layers, st.layers, 0..) |*layer, *ls, li| {
         if (layer.ple) |*p| {
@@ -219,6 +222,12 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
             }
             try r.drain();
         }
+        if (hal.metal) if (slots) if (mo.bp) |bp| if (d.xs.?.has(li, bp)) {
+            try d.xs.?.runRows(d, c, li, mo, n);
+            pending = .{ .y = b.y, .shy = b.shy, .scale = b.scale };
+            if (test_mid) |f| try f(d, li);
+            continue;
+        };
         if (devstep.serial_shared) try batch_round.shared(d, b, c, mo, n, false);
         // GPU-routed rows: the shared expert beside the routed experts' launches (overlap)
         const lap = !devstep.serial_shared and round_x.rowsAtOnce(d, c, st, mo, li, n);

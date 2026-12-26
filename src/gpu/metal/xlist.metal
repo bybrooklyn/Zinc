@@ -24,10 +24,12 @@ kernel void k_xl_find(device const uint *table [[buffer(0)]], device const uint4
     out[2 * (2 * K + i) + 1] = uint4(0u);
 }
 
-// k_mx_sel with place i's expert from a list (not here: nothing to do); down: its second half
+// k_mx_sel with place i's expert from a list (not here: nothing to do); down: its second half. `share` places after
+// each other take one input: a token's experts its x, and each its own activations (1)
 kernel void k_xl_mx(device const XlExpert *list [[buffer(0)]], constant uint &down [[buffer(1)]], device const char *xq [[buffer(2)]],
                     device const float *xs [[buffer(3)]], constant ulong &xstride [[buffer(4)]], device float *out [[buffer(5)]],
-                    constant uint &rows [[buffer(6)]], constant uint &cols [[buffer(7)]], constant uint &fmt [[buffer(8)]], IDX) {
+                    constant uint &rows [[buffer(6)]], constant uint &cols [[buffer(7)]], constant uint &fmt [[buffer(8)]],
+                    constant uint &share [[buffer(9)]], IDX) {
     threadgroup half4 xh[MX_COLS / 4];
     threadgroup float2 sums[MX_COLS / 64];
     threadgroup float T[1024];
@@ -35,8 +37,8 @@ kernel void k_xl_mx(device const XlExpert *list [[buffer(0)]], constant uint &do
     device const uchar *d = list[i].at[2 * down];
     if (!d) return;
     device const half4 *s = (device const half4 *)list[i].at[2 * down + 1];
-    device const char *a = xq + size_t(i) * xstride;
-    device const float *as = xs + size_t(i) * (xstride / 64);
+    device const char *a = xq + size_t(i / share) * xstride;
+    device const float *as = xs + size_t(i / share) * (xstride / 64);
     device float *o = out + size_t(i) * rows;
     if (fmt == 2) mx_rows<2>(d, s, a, as, o, rows, cols, 256, 1.5f, xh, sums, T, bid.x, tid.x, bdim.x);
     else if (fmt == 3) mx_rows<3>(d, s, a, as, o, rows, cols, 384, 3.5f, xh, sums, T, bid.x, tid.x, bdim.x);
