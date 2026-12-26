@@ -70,10 +70,15 @@ pub fn stats(msg: std.json.Value) std.json.ObjectMap {
     return msg.object.get("stats").?.object;
 }
 
+fn sameSeed(_: ?std.Io) u64 {
+    return 0;
+}
+
 test "conversations over HTTP: turns reuse the prefix, title, search, rename, export, import" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
+    f.cfg.fresh_seed = sameSeed; // (one reply in a hundred holds a <think> of its own: the next prompt then differs before it)
     const id = (try f.json("POST", "/zinc/conversations", "{}")).object.get("id").?.string;
     const s1 = try f.call(f.cfg, "POST", try f.path("/zinc/conversations/{s}/messages", .{id}), "{\"content\":\"hello zebra\",\"settings\":{\"thinking\":\"off\"}}");
     try std.testing.expect(std.mem.indexOf(u8, s1, "text/event-stream") != null);
