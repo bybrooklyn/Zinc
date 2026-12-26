@@ -196,6 +196,7 @@ pub fn state(lbits: u4, tile: *const [tile_bytes]u8, r: usize, i: usize) u8 {
 
 test {
     _ = @import("tcq_test.zig");
+    _ = @import("tcq3r_test.zig");
 }
 
 // Step layout ("tcqs"): each 8-row x 8-column step of a tile is its own tail-biting sequence of

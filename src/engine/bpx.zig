@@ -66,6 +66,7 @@ pub fn check(model: *Model, bytes: []const u8) !Checked {
     if (h.rot == 1 and !(rot.ok(l.hidden) and rot.ok(l.inter))) return bad("rotated, but the sizes are not powers of two");
     if (h.layers != l.layers or h.experts != l.experts or h.hidden != l.hidden or h.inter != l.inter) return bad("made for another model shape");
     if (h.fingerprint != xfile.fingerprint(model)) return bad("made from other weights");
+    if (l.plan.has(.tcq3r, l.layers)) return bad("tcq3r experts: this build writes them, it has no kernels to run them");
     if (bytes.len != l.fileBytes()) return bad("wrong size (damaged or truncated)");
     return .{ .l = l, .seed = if (h.rot == 1) h.rot_seed else null };
 }
@@ -126,7 +127,7 @@ pub fn layerAt(a: std.mem.Allocator, bytes: []const u8, l: Layout, li: usize, se
 /// Formats with no VRAM cache path on any backend (the CPU runs them).
 fn cpuOnly(k: Kind) bool {
     return switch (k) {
-        .q8, .tcq3 => true,
+        .q8, .tcq3, .tcq3r => true,
         .bp2, .bp3, .q4, .q6, .q8s, .tcq4 => false,
     };
 }
@@ -283,6 +284,7 @@ pub fn fillPlan(gpa: std.mem.Allocator, pool: ?*Pool, model: *const Model, cal_i
     var l = Layout.forModel(model);
     l.plan = plan.*;
     if (l.plan.trellis(l.layers, l.experts)) return bad("tcq3 is quantized by GPTQ only (zn quant --gptq --bitplane)");
+    if (l.plan.has(.tcq3r, l.layers)) return bad("tcq3r is quantized by GPTQ only (zn quant --gptq --bitplane)");
     const cal = if (seed != null) null else cal_in;
     const I2 = 2 * l.inter;
     const gu_d = try gpa.alloc(u8, l.guTiles() * (l.hidden / G) * Kind.q8.tileBytes());

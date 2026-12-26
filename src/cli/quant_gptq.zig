@@ -52,7 +52,10 @@ pub const usage =
     \\  --trellis: a test: every expert on a 4-bit trellis, stored as q8s; --out3 FILE: also on a
     \\  3-bit one, from the same walk and Hessians. A rerun goes on after the last finished layer,
     \\  as --layers does; other options or another text are refused. Streamed, AVX-512 only.
-    \\  down's --prior is the average over 4096 tokens of the layer through the expert's own gate_up.
+    \\  --alloc tcq3r,tcq3r: every expert in the 3-bit row trellis, rounded on the CPU. A rerun goes on
+    \\  as with --trellis. Streamed, AVX-512 only. This build writes the file but cannot run it.
+    \\  down's --prior is the average over 4096 tokens of the layer through the expert's own gate_up
+    \\  (--trellis and tcq3r).
     \\  --gptaq/--awq/--autoround/--errors/--probe always use the in-memory walk.
     \\
 ;
@@ -276,6 +279,21 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var lay = engine.bpx.Layout.forModel(&model);
     if (alloc) |spec| lay.plan = load.plan(io, arena, spec, lay.layers, lay.experts, out) catch return fail(out);
     const target: gl.Target = if (bitplane) .{ .bpx = lay } else .{ .xfile = engine.xfile.Layout.forModel(&model, gu.?, dn.?) };
+    const r3 = gl.isTcq3r(target);
+    if (r3) {
+        if (!gl.trellis_ok) {
+            try out.writeAll("zn quant: tcq3r needs a build with AVX-512\n");
+            return fail(out);
+        }
+        const all = for (lay.plan.gu[0..lay.layers], lay.plan.dn[0..lay.layers]) |g, d| {
+            if (g != .tcq3r or d != .tcq3r) break false;
+        } else !lay.plan.perExpert();
+        if (!all or path == null or !stream_on or errors != null or gl.whole(o) or o.gptaq or o.refine > 0 or o.scale_tune) {
+            try out.writeAll("zn quant: tcq3r is --alloc tcq3r,tcq3r alone, with --out and without --refine, --scale-tune or the in-memory methods\n");
+            return fail(out);
+        }
+        if (o.layers == null) o.layers = .{ 0, model.layers.len }; // resumed from the file itself
+    }
     const bytes = switch (target) {
         .bpx => |l| blk: {
             if (!l.ok()) {
@@ -297,7 +315,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // RAM: streams, the layer's routed inputs and activations, its output, 8 expert workers
     const ram = n * c.hidden_size * c.hc_count * 4 + n * (c.top_k * (c.hidden_size + c.moe_inter) + c.hidden_size) * 4;
     // a --layers chunk keeps the in-memory walk: the streamed one writes every layer and the header
-    const use_stream = stream_on and (o.layers == null or o.trellis > 0 or o.record_only) and probe == null and errors == null and !o.gptaq and !gl.whole(o) and !lay.plan.trellis(model.cfg.numLayers(), c.num_experts); // tcq3 needs the in-memory collector
+    const use_stream = stream_on and (o.layers == null or o.trellis > 0 or r3 or o.record_only) and probe == null and errors == null and !o.gptaq and !gl.whole(o) and !lay.plan.trellis(model.cfg.numLayers(), c.num_experts); // tcq3 needs the in-memory collector
     if (use_stream) {
         const sdir = stream_dir_arg orelse blk: {
             const d = if (o.record_only) try std.fmt.allocPrint(arena, "{s}/tmp", .{o.measurements orelse o.walk_cache.?}) else try std.fmt.allocPrint(arena, "{s}.gptq-stream", .{path.?});
@@ -354,7 +372,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     defer if (f3) |g| g.close(io);
     if (chunked) {
         want = gl.header(o, target, engine.xfile.fingerprint(&model), &head);
-        plan = if (o.trellis > 0) try std.mem.concat(arena, u8, &.{ want, std.mem.asBytes(&gl.ckptSeed(&model, ids, o, target)) }) else want;
+        plan = if (o.trellis > 0 or r3) try std.mem.concat(arena, u8, &.{ want, std.mem.asBytes(&gl.ckptSeed(&model, ids, o, target)) }) else want;
         // a chunk writes into the file itself (the checkpoint), not a temp renamed at the end
         var made = false;
         f = cwd.openFile(io, path.?, .{ .mode = .read_write }) catch |err| switch (err) {

@@ -370,6 +370,13 @@ pub fn quantW(gpa: std.mem.Allocator, mode: Mode, fmt: Format, rows: usize, d: u
 
 // (streamed Hessians are below, appended before quantLayer)
 
+extern "c" fn zinc_tcq3r_pack_row(codes: [*]const u8, r: usize, tile: [*]u8) void;
+
+/// A tcq3r run: streamed like --trellis, rounded by its encoder, down's prior through the expert's own gate_up.
+pub fn isTcq3r(target: Target) bool {
+    return target == .bpx and target.bpx.plan.has(.tcq3r, target.bpx.layers);
+}
+
 /// Codes [rows][cols] and scales [rows][cols/128] into kernel tiles of format k.
 pub fn packBpx(k: bpx.Kind, rows: usize, cols: usize, codes: []const u8, scales: []const f16, data: []u8, sc: []u16) void {
     const G = 128;
@@ -379,6 +386,13 @@ pub fn packBpx(k: bpx.Kind, rows: usize, cols: usize, codes: []const u8, scales:
         var tc: [8][G]u8 = undefined;
         for (0..8) |rr| @memcpy(&tc[rr], codes[(rt * 8 + rr) * cols + g * G ..][0..G]);
         const tile = data[(rt * ng + g) * tb ..][0..tb];
+        if (k == .tcq3r) { // the codes are the path and picks, the scales already the file's u16s
+            for (0..8) |rr| {
+                zinc_tcq3r_pack_row(&tc[rr], rr, tile.ptr);
+                sc[(rt * ng + g) * 8 + rr] = @bitCast(scales[(rt * 8 + rr) * ng + g]);
+            }
+            continue;
+        }
         bpx.xmat.pack(k, &tc, tile);
         // kernel: w = s (c - zp); ours: w = d (2c - (L-1)), so s = 2d
         for (0..8) |rr| sc[(rt * ng + g) * 8 + rr] = @bitCast(@as(f16, @floatCast(2.0 * @as(f32, scales[(rt * 8 + rr) * ng + g]))));
@@ -836,7 +850,8 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                 const scales = try j.gpa.alloc(f16, rows * pc / fmt.group);
                 defer j.gpa.free(scales);
                 for (0..rows) |r| mat.row(r, w[r * d ..][0..d]);
-                if (k == 0 and j.o.trellis > 0 and j.xt.len > 0) avg[1] = try downAvg(j.gpa, w[0 .. rows * d], j.xt, j.xt.len / d, d, j.sh.I, if (j.rot) |r| r.dn else null);
+                const r3 = kind != null and kind.? == .tcq3r;
+                if (k == 0 and (j.o.trellis > 0 or isTcq3r(j.target)) and j.xt.len > 0) avg[1] = try downAvg(j.gpa, w[0 .. rows * d], j.xt, j.xt.len / d, d, j.sh.I, if (j.rot) |r| r.dn else null);
                 if (j.rot) |r| rot.rotateRows(if (k == 0) r.gu else r.dn, w[0 .. rows * d]);
                 const hsum = hs[k];
                 if (j.o.trellis > 0) {
@@ -851,7 +866,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                     if (j.sh.counts[e] < j.o.min_tokens) r.rtn = 1;
                     continue;
                 }
-                const st = try quantWHOn(slot, null, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], avg[k], j.o, hsum, w[rows * d ..], codes, scales);
+                const st = try quantWHOn(slot, if (r3) gptq.tcq3r else null, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], avg[k], j.o, hsum, w[rows * d ..], codes, scales);
                 if (k == 0) j.res[e].gate_up = .{ .energy = st[0], .err = st[1] } else j.res[e].down = .{ .energy = st[0], .err = st[1] };
                 if (j.sh.counts[e] < j.o.min_tokens) j.res[e].rtn = 1;
                 switch (j.target) {
@@ -1071,12 +1086,19 @@ pub fn rotateInputs(gpa: std.mem.Allocator, pool: ?*Pool, col: *Collector, seed:
 /// with `trellis` the streamed one, without checkpoints (the caller keeps the finished layers).
 pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, ids: []const u32, o: Options, target: Target, sink: anytype, log: ?*std.Io.Writer) !Totals {
     if (!tableFits(target)) return error.KindTableTooLarge;
-    const streamed = o.stream_dir != null and (o.layers == null or o.trellis > 0 or o.record_only) and o.write and o.errors == null and !whole(o) and !o.gptaq;
+    const r3 = isTcq3r(target);
+    const streamed = o.stream_dir != null and (o.layers == null or o.trellis > 0 or r3 or o.record_only) and o.write and o.errors == null and !whole(o) and !o.gptaq;
     if (streamed and target == .bpx and target.bpx.plan.trellis(m.cfg.numLayers(), m.cfg.num_experts)) return error.TcqNeedsCollector;
     if (o.trellis > 0) {
         if (o.trellis > 2 or !streamed or !gptq.trellis_ok or o.refine > 0 or o.scale_tune or target != .bpx) return error.BadTrellisRun;
         for (0..m.layers.len) |li| for (0..m.cfg.num_experts) |e| {
             if (target.bpx.guKind(li, e) != .q8s or target.bpx.dnKind(li, e) != .q8s) return error.BadTrellisRun;
+        };
+    }
+    if (r3) { // both matrices of every expert, and only through the streamed path
+        if (!streamed or !gptq.trellis_ok or o.refine > 0 or o.scale_tune) return error.BadTcq3rRun;
+        for (0..m.layers.len) |li| for (0..m.cfg.num_experts) |e| {
+            if (target.bpx.guKind(li, e) != .tcq3r or target.bpx.dnKind(li, e) != .tcq3r) return error.BadTcq3rRun;
         };
     }
     if (streamed) return fillStreamed(gpa, pool, m, st, ids, o, target, sink, log);
@@ -1203,6 +1225,11 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
     defer if (cache) |*c| c.deinit();
     const cached = if (cache) |*c| c.has(m.layers.len) else false;
     var store: ?gs.Store = if (o.measurements) |dir| try .init(gpa, io, dir, m, ids, &.{ o.window, o.chunk, @intFromBool(o.dev != null), o.cap, o.rot_seed orelse 0 }) else null;
+    // A run without the card only reads them: take those a walk on the card recorded. (The key names the walk's device.)
+    if (store != null and o.dev == null and !o.record_only and lo < hi and !store.?.has(lo)) {
+        const card: gs.Store = try .init(gpa, io, o.measurements.?, m, ids, &.{ o.window, o.chunk, 1, o.cap, o.rot_seed orelse 0 });
+        if (card.has(lo)) store = card;
+    }
     var stored = store != null;
     for (lo..hi) |l| stored = stored and store.?.has(l);
     if (stored and o.record_only) return .{};
@@ -1232,7 +1259,7 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
         try w.print("zn quant: the walk's experts run on the {s}\n", .{if (fwd != null) "GPU" else "CPU"});
         try w.flush();
     };
-    if (o.trellis > 0 or store != null) sh.sample_every = (ids.len + down_sample - 1) / down_sample;
+    if (o.trellis > 0 or isTcq3r(target) or store != null) sh.sample_every = (ids.len + down_sample - 1) / down_sample;
     const files: usize = @max(o.trellis, 1);
     const buf = try gpa.alloc(u8, files * target.maxLayerBytes());
     defer gpa.free(buf);

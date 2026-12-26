@@ -124,9 +124,14 @@ pub fn solveOn(gpu: ?*Slot, bits: ?u8, fmt: Format, rows: usize, d: usize, w: []
 /// The trellis encoder (quant/quant_trellis.c) is in this build.
 pub const trellis_ok = builtin.cpu.arch == .x86_64 and std.Target.x86.featureSetHas(builtin.cpu.features, .avx512f);
 extern "c" fn zinc_trellis_group(bits: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, out: [*]f32) f32;
+extern "c" fn zinc_tcq3r_encode(tries: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, codes: [*]u8, scales: [*]u16, ss: usize, e: [*]f32) f32;
+/// `solveOn`'s bits for tcq3r (quant/quant_tcq3r.c), rows rounded on the CPU: codes get u << 1 | P, scales the
+/// file's u16s (the scale and the path's start state), both as packBpx takes them.
+pub const tcq3r: u8 = 13;
+const tcq3r_tries = 5; // scales tried with the feedback: the encoder's note
 extern "c" fn zinc_trellis4_real(tries: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, out: [*]f32, codes: [*]u8, scales: [*]u16) f32;
 
-/// Group g (columns from b0): 3- or 4-bit trellis values stored on the q8s grid, so q8s's
+/// Group g (columns from b0): tcq3r codes, or 3- or 4-bit trellis values stored on the q8s grid, so q8s's
 /// kernels run them. c null: plain rounding of t, no feedback.
 fn trellis(bits: u8, rows: usize, d: usize, b0: usize, w: []const f32, c: ?[]const f32, v: []const f32, e: []f32, t: []const f32, codes: []u8, scales: []f16, g: usize, ng: usize) f64 {
     if (!trellis_ok) unreachable; // fill refuses the run
@@ -135,6 +140,16 @@ fn trellis(bits: u8, rows: usize, d: usize, b0: usize, w: []const f32, c: ?[]con
     var r0: usize = 0;
     while (r0 < rows) : (r0 += 16) {
         var out: [16 * 128]f32 = undefined;
+        if (bits == tcq3r) {
+            var cd: [16 * 128]u8 = undefined;
+            var sc: [16]u16 = undefined;
+            err += zinc_tcq3r_encode(tcq3r_tries, t.ptr + r0 * 128, w.ptr + r0 * d + b0, if (c) |x| x.ptr + b0 * d + b0 else null, d, v.ptr, &cd, &sc, 1, e.ptr + r0 * d + b0);
+            for (0..16) |i| {
+                scales[(r0 + i) * ng + g] = @bitCast(sc[i]);
+                @memcpy(codes[(r0 + i) * d + b0 ..][0..128], cd[i * 128 ..][0..128]);
+            }
+            continue;
+        }
         if (bits >= 14) { // the real file's format: 14 (one try), 24 (two); codes are table entries, scales T
             var cd: [16 * 128]u8 = undefined;
             var sc: [16]u16 = undefined;
