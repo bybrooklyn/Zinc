@@ -282,6 +282,8 @@ terminal's process, not in the server.
      question is for all that ask the same in a reply: "Push 3 branches?". It does not hold for text from the
      web that comes later, for a program's name alone ("Run this with pass?"), or for what decides over rights.
      A change on GitHub with `gh` is asked about each time: the judge is not asked and there is no "always".
+     The question about one, or about a push, names the repository, and shows under the command what it takes
+     from a file (`--body-file` and the like; chat/github.zig).
      "Always" keeps the parsed command (`git push`, `npm run build`) for this project in
      `~/.zinc/allowed.json` (chat/allowed.zig, 0600), and "don't push" in the chat still holds.
 - A command first runs shut off from the user's logins and home (below), also when the model wanted `outside`

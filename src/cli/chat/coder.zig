@@ -17,6 +17,7 @@ const Picture = @import("../../tools/picture.zig").Picture;
 const Call = @import("convo.zig").Call;
 const Sink = @import("turn.zig").Sink;
 const ask_zig = @import("ask.zig");
+const github = @import("github.zig");
 const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const ground_zig = @import("ground.zig");
@@ -796,16 +797,17 @@ pub const Coder = struct {
             if (auto and kind.len > 0 and c.quiet.refused(kind)) return .{ .ok = false, .text = no_again, .summary = "Not run" };
             const more = if (auto and outside and !agreed and kind.len > 0) try quiet.alike(c, a, h.title, if (h.title.len == 0) kind else "") else &.{};
             const title = if (auto and (more.len > 0 or h.title.len == 0)) try quiet.many(a, h.title, if (h.title.len == 0) kind else "", more.len + 1) else h.title;
+            const gh: github.Note = if (!agreed) try github.note(a, &hot_at, try std.mem.concat(a, []const u8, &.{ &.{cmd}, more })) else .{};
             const every = if (more.len > 0) try plainly.of(a, try std.mem.join(a, "\n", try std.mem.concat(a, []const u8, &.{ &.{cmd}, more }))) else shown;
             switch (if (agreed) .yes else try c.question(a, "run_command", .{
                 .ask = if (root.any) "Run this as root?" else title,
-                .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason,
+                .why = try gh.after(a, if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason),
                 .yes = if (root.any) "Yes" else "",
                 .no = if (root.any) "No" else "",
                 .then = if (once_root) "sudo asks for your password then" else "",
                 .always = try std.mem.join(a, ", ", x.keys),
                 .logins = outside and !root.any,
-                .cmd = every,
+                .cmd = if (gh.files.len > 0) try std.mem.concat(a, u8, &.{ every, try plainly.of(a, gh.files) }) else every,
                 .hot = h.words,
             }, sink)) {
                 .yes => if (auto) try c.quiet.agree(c.project.gpa, kind, c.web),
@@ -1415,6 +1417,7 @@ test {
     _ = @import("coder_test.zig");
     _ = @import("own_tmp.zig");
     _ = @import("memory_tool.zig");
+    _ = github;
     _ = exit_line;
     _ = check;
     _ = @import("find_test.zig");

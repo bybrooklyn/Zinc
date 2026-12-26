@@ -58,6 +58,7 @@ pub const Ctx = struct {
     seen: ?*std.ArrayList([]const u8) = null, // the ordinary files and folders elsewhere that it names
     veiled: ?*std.ArrayList([]const u8) = null, // and the others of the home: the sandbox does not show them
     each: ?*std.ArrayList([]const Word) = null, // its commands, out of their wrappers
+    sent: ?*std.ArrayList(Sent) = null, // its git and gh commands, and where each runs
 
     /// For the judge, and nothing of it can be saved as "always".
     pub fn dim(c: *Ctx) Verdict {
@@ -203,6 +204,18 @@ pub fn commands(a: Allocator, at: *const places.Places, text: []const u8) ![]con
     if (on_win) return &.{};
     var l: std.ArrayList([]const Word) = .empty;
     var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .each = &l };
+    try c.bases.append(a, at.root);
+    _ = try script(&c, text);
+    return l.items;
+}
+
+pub const Sent = struct { words: []const Word, dir: []const u8 };
+
+/// The git and gh commands in it, each with the folder it runs in (github.zig).
+pub fn sent(a: Allocator, at: *const places.Places, text: []const u8) ![]const Sent {
+    if (on_win) return &.{};
+    var l: std.ArrayList(Sent) = .empty;
+    var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .sent = &l };
     try c.bases.append(a, at.root);
     _ = try script(&c, text);
     return l.items;
@@ -621,6 +634,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     const file_ = std.mem.indexOfScalar(u8, w[0].text, '/') != null and !system(w[0].text);
     if (try unwrapped(c, w, n)) |v| return if (file_) v.worse(c.stuck()) else v;
     if (c.each) |l| try l.append(c.a, w);
+    if (c.sent) |l| if (eql(u8, n, "gh") or eql(u8, n, "git")) try l.append(c.a, .{ .words = w, .dir = c.bases.items[c.bases.items.len - 1] });
     if (eql(u8, n, "cd") and !file_) return cd(c, w);
     if (try gone(c, w, n)) |why| return .{ .ask = why };
     if (!c.outside) {
