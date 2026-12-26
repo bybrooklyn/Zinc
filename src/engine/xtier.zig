@@ -12,6 +12,7 @@ const filemap = @import("filemap.zig");
 const wn_mod = @import("willneed.zig");
 const warm = @import("warm.zig");
 const xpaged = @import("xpaged.zig");
+const hal = @import("../gpu/hal.zig");
 const os = @import("../sys/os.zig");
 pub const look = @import("xpaged_look.zig");
 
@@ -648,6 +649,7 @@ fn drive(period_ms: u64) void {
             var ts: std.c.timespec = .{ .sec = 0, .nsec = @intCast(step * @as(u64, 1_000_000)) };
             _ = std.c.nanosleep(&ts, &ts);
             slept += step;
+            if (hal.metal) @import("xgpu.zig").rest();
         }
         const t = current orelse continue;
         if (t.paged) |p| {
