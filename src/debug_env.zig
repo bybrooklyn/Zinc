@@ -537,6 +537,12 @@ pub fn metalGemm() bool {
     return read("ZINC_METAL_GEMM", bool, switchedOn);
 }
 
+/// ZINC_NUDGE=1: each written token's input on the CPU moved by the last bit, to see how far rounding alone
+/// carries a text (against what another engine changes).
+pub fn nudge() bool {
+    return read("ZINC_NUDGE", bool, switchedOn);
+}
+
 /// ZINC_PLE_ROUND_GPU=1: a drafted round's PLE step on the GPU.
 pub fn pleRoundGpu() bool {
     return read("ZINC_PLE_ROUND_GPU", bool, switchedOn);

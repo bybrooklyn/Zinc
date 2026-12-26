@@ -424,6 +424,9 @@ pub const Model = struct {
         const c = &self.cfg;
         const H = c.hidden_size;
         if (st.decode_profile) |profile| profile.host_calls += 1;
+        if (@import("debug_env").nudge()) for (st.streams) |*v| {
+            v.* = std.math.nextAfter(f32, v.*, std.math.inf(f32));
+        };
         st.ropeAt(st.pos3(st.pos), st.cos, st.sin);
 
         // the n-gram rows depend only on the tokens: start reading them before layer 0
