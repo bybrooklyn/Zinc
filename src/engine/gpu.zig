@@ -205,6 +205,9 @@ pub const Gpu = struct {
     misses: u64 = 0, // matvecs on matrices not in VRAM
     busy_ns: u64 = 0, // wall time inside GPU calls, copies and waits included
     trips: u64 = 0, // upload-launch-download-wait round trips
+    uploads: u64 = 0, // measure: host -> VRAM puts
+    copy_n: u64 = 0, // measure: VRAM -> VRAM copies
+    seg_runs: u64 = 0, // measure: graph segments ended (replayed, recorded or captured)
     failed: bool = false,
     failed_injected: bool = false, // retired by an injected fault only (tests)
     // a bigger scratch was refused (another program has the VRAM): not asked for again before
@@ -1795,6 +1798,7 @@ pub const Gpu = struct {
 
     /// Host -> VRAM, ordered on the stream.
     pub fn put(self: *Gpu, d: hal.DevPtr, data: []const f32) !void {
+        self.uploads += 1;
         if (try self.hand.put(self, d, data)) return;
         try self.segEnd();
         try B.upload(d, std.mem.sliceAsBytes(data), self.cur);
@@ -1802,6 +1806,7 @@ pub const Gpu = struct {
 
     /// VRAM -> VRAM, n floats, ordered on the stream.
     pub fn copy(self: *Gpu, dst: hal.DevPtr, src: hal.DevPtr, n: usize) !void {
+        self.copy_n += 1;
         try self.join();
         try self.segEnd();
         try B.copy(dst, src, n * 4, self.cur);
@@ -1848,10 +1853,13 @@ pub const Gpu = struct {
         const r = if (prof.segs) prof.segBefore(self.stream) else null;
         defer prof.segAfter(r, self.waiting, self.stream);
         try self.join(); // no side stream stays open across a segment end
+        const tq = now();
+        defer prof.tick(4, tq);
         return self.segRun();
     }
 
     fn segRun(self: *Gpu) !void {
+        self.seg_runs += 1;
         defer self.pend.clearRetainingCapacity();
         switch (self.mode) {
             .direct => return,

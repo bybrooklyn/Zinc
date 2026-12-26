@@ -141,6 +141,7 @@ pub const XRound = struct {
         try B.waitFlag(&w[li], d.gpu.stream);
         const t1 = Gpu.now();
         d.gpu.busy_ns += t1 - t0;
+        prof.tm[5] += t1 - t0;
         defer {
             x.p.expert_ns += Gpu.now() - t1;
             x.st.step_prof.moe += Gpu.now() - t1;
@@ -172,6 +173,7 @@ pub const XRound = struct {
             misses[e / 64] |= @as(u64, 1) << @intCast(e % 64);
         }
         if (x.st.routes) |g| g.put(li, x.n, mb.sel, c.top_k);
+        prof.tick(6, t1);
         x.p.slots += nk;
         x.p.gpu_uses += hits;
         x.p.cached += 1;
@@ -180,6 +182,7 @@ pub const XRound = struct {
         if (nm == 0) return;
         d.gpu.trips += 1;
         const mo = &x.m.layers[li].moe;
+        const tb = Gpu.now();
         moe.batchSlots(c, x.st, mo, li, &mb, x.n, x.ch.xs[0 .. x.n * H]);
         for (slots[0..nm], 0..) |sl, i| if (sl != i) @memcpy(mb.slot_y[i * H ..][0..H], mb.slot_y[sl * H ..][0..H]);
         if (late_ms > 0) {
@@ -187,6 +190,9 @@ pub const XRound = struct {
             while (Gpu.now() < end) std.atomic.spinLoopHint();
         }
         @atomicStore(u32, @volatileCast(&w[x.layers + li]), 1, .release);
+        prof.tick(7, tb);
+        const tf = Gpu.now();
+        defer prof.tick(8, tf);
         for (misses, 0..) |set, i| {
             var b = set;
             while (b != 0) : (b &= b - 1) {
@@ -218,6 +224,8 @@ pub const XRound = struct {
     pub fn finish(x: *XRound) !void {
         B.before_wait = null;
         try x.drain();
+        const ts = Gpu.now();
+        defer prof.tick(10, ts);
         try B.syncStream(x.d.gpu.stream); // (every gate has ended; the round's copies waited already)
         for (x.words()[2 * x.layers .. 3 * x.layers]) |v| if (v != 0) return error.XRoundLate;
     }

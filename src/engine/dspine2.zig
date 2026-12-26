@@ -15,6 +15,7 @@ const std = @import("std");
 const Mat = @import("mat.zig").Mat;
 const Checkpoint = @import("checkpoint.zig").Checkpoint;
 const Gpu = @import("gpu.zig").Gpu;
+const prof = @import("gpu_prof.zig");
 const hal = @import("../gpu/hal.zig");
 const Taps = @import("taps.zig").Taps;
 const Dev = @import("devstep.zig").Dev;
@@ -197,6 +198,7 @@ pub const DSpine2 = struct {
     looked: bool = false, // the last draft was its
     row: ?u32 = null, // the last token's in the round that took it
     misses: u32 = 0, // rounds in a row without input; at 8 it says so (one alone is a chat just resumed)
+    m: struct { drafts: u64 = 0, early: u64 = 0, launches: u64 = 0, gets: u64 = 0, wait_ns: u64 = 0, get2_ns: u64 = 0, segs: u64 = 0, replays: u64 = 0, rerecords: u64 = 0, uploads: u64 = 0, copies: u64 = 0, input_ns: u64 = 0, input_wait_ns: u64 = 0, take_ns: u64 = 0, take_wait_ns: u64 = 0, take_n: u64 = 0, take_uploads: u64 = 0, keep_ns: u64 = 0 } = .{}, // measure
 
     /// The first design's tail: a correction from the bridge before it, attention over its own tokens after it.
     const TailX = struct { l_norm: Ptr, i_norm: Ptr, s_norm: Ptr, i_down: Mat, i_up: Mat, p_norm: Ptr, qkv: Mat, o: Mat };
@@ -568,6 +570,15 @@ pub const DSpine2 = struct {
 
     // ---- the pass ----
 
+    // measure: the name a part's kernels get in ZINC_GPU_PROF=1
+    const ptag = [layers][3][]const u8{ .{ "D L0 attn ", "D L0 gdn ", "D L0 ff " }, .{ "D L1 attn ", "D L1 gdn ", "D L1 ff " }, .{ "D L2 attn ", "D L2 gdn ", "D L2 ff " }, .{ "D L3 attn ", "D L3 gdn ", "D L3 ff " }, .{ "D L4 attn ", "D L4 gdn ", "D L4 ff " } };
+    const btag = [4][]const u8{ "D bridge0 ", "D bridge1 ", "D bridge2 ", "D bridge3 " };
+    const ttag = [B][]const u8{ "D tail0 ", "D tail1 ", "D tail2 ", "D tail3 ", "D tail4 ", "D tail5 ", "D tail6 " };
+
+    fn part(t: []const u8) void {
+        if (prof.on) prof.label = t;
+    }
+
     fn go(d: *DSpine2, f: hal.Func, grid: [3]u32, block: u32, args: anytype) !void {
         var vals: [args.len][8]u8 align(8) = undefined;
         var p: [args.len]?*anyopaque = undefined;
@@ -629,8 +640,12 @@ pub const DSpine2 = struct {
         gpu.segEnd() catch {};
         gpu.stepBeginAt(d.bank + @intFromBool(wide)); // one graph: what changes a call is in at and out
         errdefer gpu.segAbort();
+        const s0 = [8]u64{ gpu.launches, gpu.trips, gpu.busy_ns, gpu.seg_runs, gpu.replays, gpu.rerecords, gpu.uploads, gpu.copy_n };
+        prof.label = if (prof.segs) "D " else "";
+        defer prof.label = "";
         const b = &d.b;
         const e = &d.e;
+        part("D entry ");
         // entry: the anchor's embedding, the auxiliary states fused into the final one
         const x = try d.gpa.alloc(f32, H);
         defer d.gpa.free(x);
@@ -670,6 +685,7 @@ pub const DSpine2 = struct {
             if (d.design == .clusters) try d.bridge(i, next) else try d.writeback(b.o, next, 0);
         }
         // the head's best tokens a row, then the corrector one token at a time
+        part("D head ");
         try d.normQ(b.h, e.norm, b.hn, B);
         if (d.t.x == null) try d.norm(b.hn, d.t.h_norm, b.hq, B, H, 1); // the state half of what tail reads, every row
         var head = d.lm_head;
@@ -688,8 +704,14 @@ pub const DSpine2 = struct {
         const n: usize = if (p < d.min_p) early else B;
         if (n > early) {
             for (early..B) |s| try d.tail(s);
+            const w = gpu.busy_ns;
             try gpu.get(&got, b.out);
+            d.m.get2_ns += gpu.busy_ns - w;
         }
+        const s1 = [8]u64{ gpu.launches, gpu.trips, gpu.busy_ns, gpu.seg_runs, gpu.replays, gpu.rerecords, gpu.uploads, gpu.copy_n };
+        d.m.drafts += 1;
+        d.m.early += @intFromBool(n == early);
+        inline for (.{ "launches", "gets", "wait_ns", "segs", "replays", "rerecords", "uploads", "copies" }, 0..) |f, i| @field(d.m, f) += s1[i] - s0[i];
         for (out, conf, 0..) |*o, *c, i| {
             o.* = @bitCast(got[1 + i]);
             c.* = got[1 + B + i];
@@ -701,6 +723,7 @@ pub const DSpine2 = struct {
         const gpu = d.gpu;
         const b = &d.b;
         const l = &d.l[i];
+        part(ptag[i][0]);
         try d.normQ(b.h, l.in_norm, b.hn, B);
         try gpu.mmDev(l.conv_a, B, b.hn, b.dyn);
         try d.conv(b.hn, l.base_a, 0, b.hc, false);
@@ -725,6 +748,7 @@ pub const DSpine2 = struct {
         try gpu.mmDev(l.ad_up, B, b.lat, b.r);
         try d.axpy(b.o, b.r, b.o, 1, B * H);
         if (l.g) |*g| {
+            part(ptag[i][1]);
             try gpu.mmDev(g.q, B, qx, b.gq);
             try gpu.mmDevMany(g.kvzab, B, b.hc, b.gk);
             const w: usize = if (i == 4) 1 else 0;
@@ -742,6 +766,7 @@ pub const DSpine2 = struct {
         }
         try d.conv(b.o, l.base_a, 1, b.h, true);
         if (d.design == .spine and i >= spine_from) try d.bridge(i - spine_from, b.zero);
+        part(ptag[i][2]);
         try d.normQ(b.h, l.post_norm, b.hn, B);
         try gpu.mmDev(l.conv_f, B, b.hn, b.dyn);
         try d.conv(b.hn, l.base_f, 0, b.hc, false);
@@ -756,6 +781,7 @@ pub const DSpine2 = struct {
         const gpu = d.gpu;
         const b = &d.b;
         const h = &d.hop[i];
+        part(btag[i]);
         try d.normQ(b.h, h.read_norm, b.hn, S);
         try gpu.mmDevEach(&.{ h.gate, h.down }, S, b.hn, &.{ b.g, b.u });
         try d.mul(b.g, b.u, S * 384);
@@ -791,6 +817,7 @@ pub const DSpine2 = struct {
 
     /// Token s: row s's state corrected by the token before it, its candidates scored again.
     fn tail(d: *DSpine2, s: usize) !void {
+        part(ttag[s]);
         const gpu = d.gpu;
         const b = &d.b;
         const t = &d.t;

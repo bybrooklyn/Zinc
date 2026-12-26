@@ -10,8 +10,16 @@ const B = hal.Backend;
 const a = std.heap.c_allocator;
 pub var on = false;
 pub var segs = false;
+/// measure: host time by part, printed by gen a round (see tm_names).
+pub var tm: [12]u64 = @splat(0);
+pub const tm_names = [12][]const u8{ "round start", "PLE streams get", "PLE host", "PLE put", "segment launches", "flag waits", "count pairs", "CPU experts", "fills asked", "last download", "last sync", "fills landed" };
+pub fn tick(i: usize, t0: u64) void {
+    tm[i] += @import("gpu.zig").Gpu.now() - t0;
+}
 /// A spin is queued ahead of this run of launches (cleared at each segment's end).
 pub var primed = false;
+/// Prefix of the keys from here on (set by the drafter's parts).
+pub var label: []const u8 = "";
 var names: std.AutoHashMapUnmanaged(hal.Func, [*:0]const u8) = .empty;
 const Tot = struct { ms: f64 = 0, n: u64 = 0 };
 var tot: std.StringHashMapUnmanaged(Tot) = .empty;
@@ -45,7 +53,7 @@ pub fn before(f: hal.Func, grid: [3]u32, s: hal.Stream) ?Rec {
     var buf: [96]u8 = undefined;
     const n = std.mem.span(names.get(f) orelse "?");
     defer next_shape = null;
-    const k = (if (next_shape) |sh| std.fmt.bufPrint(&buf, "{s} {d}x{d}", .{ n, sh[0], sh[1] }) else std.fmt.bufPrint(&buf, "{s} x{d}", .{ n, grid[0] })) catch return null;
+    const k = (if (next_shape) |sh| std.fmt.bufPrint(&buf, "{s}{s} {d}x{d}", .{ label, n, sh[0], sh[1] }) else std.fmt.bufPrint(&buf, "{s}{s} x{d}", .{ label, n, grid[0] })) catch return null;
     const key = (tot.getKey(k)) orelse (a.dupe(u8, k) catch return null);
     const r: Rec = .{ .key = key, .s = ev(), .e = ev() };
     B.recordEvent(r.s, s) catch return null;
@@ -61,8 +69,9 @@ pub fn segBefore(s: hal.Stream) ?Rec {
 
 pub fn segAfter(r: ?Rec, waited: bool, s: hal.Stream) void {
     var rec = r orelse return;
-    const k = if (waited) "graph segment, waited on" else "graph segment, beside the CPU";
-    rec.key = tot.getKey(k) orelse k;
+    var buf: [96]u8 = undefined;
+    const k = std.fmt.bufPrint(&buf, "{s}graph segment, {s}", .{ label, if (waited) "waited on" else "beside the CPU" }) catch return;
+    rec.key = tot.getKey(k) orelse (a.dupe(u8, k) catch return);
     after(rec, s);
 }
 
@@ -85,7 +94,7 @@ pub fn collect() void {
 }
 
 pub fn report() void {
-    if (!on or tot.count() == 0) return;
+    if (!(on or segs) or tot.count() == 0) return;
     collect();
     const Row = struct { k: []const u8, t: Tot };
     var rows: std.ArrayList(Row) = .empty;
@@ -102,7 +111,7 @@ pub fn report() void {
         }
     }.lt);
     std.debug.print("GPU kernels: {d:.1} ms in all\n", .{all});
-    for (rows.items[0..@min(30, rows.items.len)]) |r| {
+    for (rows.items[0..@min(1000, rows.items.len)]) |r| {
         std.debug.print("  {d:>8.1} ms {d:>4.1}% {d:>8} calls {d:>6.1} us  {s}\n", .{ r.t.ms, 100 * r.t.ms / all, r.t.n, 1000 * r.t.ms / @as(f64, @floatFromInt(r.t.n)), r.k });
     }
 }

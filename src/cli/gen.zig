@@ -370,6 +370,10 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         if (st.dev) |d| if (d.vf) |v| {
             const p = v.prof;
             const r: f64 = @floatFromInt(@max(p.rounds, 1));
+            const gprof = @import("../engine/gpu_prof.zig");
+            try out.print("  host parts (ms a round; segment launches with prompt and drafter):", .{});
+            for (gprof.tm, gprof.tm_names) |ns, nm| try out.print(" {s} {d:.3},", .{ nm, ms(ns) / r });
+            try out.print("\n", .{});
             try out.print("  rounds (ms a round, {d} rounds, {d:.2} tokens each): wall {d:.2}, routed experts {d:.2}, in GPU calls {d:.2}, rest {d:.2}; {d:.1} trips; CPU experts read {d:.0}, VRAM uses {d:.0}, of {d:.0} slots a round; {d:.1} cached layers, {d:.1}% without a miss\n", .{
                 p.rounds,                                     @as(f64, @floatFromInt(p.tokens)) / r,                                                 ms(p.wall_ns) / r,                       ms(p.expert_ns) / r,                     ms(p.gpu_ns) / r,
                 ms(p.wall_ns -| p.expert_ns -| p.gpu_ns) / r, @as(f64, @floatFromInt(p.trips)) / r,                                                  @as(f64, @floatFromInt(p.distinct)) / r, @as(f64, @floatFromInt(p.gpu_uses)) / r, @as(f64, @floatFromInt(p.slots)) / r,
@@ -381,6 +385,18 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
             df.drafts, ms(df.draft_ns) / @as(f64, @floatFromInt(@max(df.drafts, 1))), @as(f64, @floatFromInt(df.commit_ns)) / 1e9, if (df.dev == null) "CPU" else if (df.bf16) "GPU, BF16" else "GPU, int8",
         });
         if (dflash.ds) |ds| try out.print("  DSpine2 drafter: {d} blocks, {d:.2} ms a block\n", .{ ds.drafts, ms(ds.draft_ns) / @as(f64, @floatFromInt(@max(ds.drafts, 1))) });
+        if (dflash.ds) |ds| if (ds.m.drafts > 0) {
+            const k: f64 = @floatFromInt(ds.m.drafts);
+            const tk: f64 = @floatFromInt(@max(ds.m.take_n, 1));
+            try out.print("  DSpine2 measure, a block: wall {d:.3} ms, input {d:.3} (its wait {d:.3}), draft wait {d:.3} (after the 7th token {d:.3}), launches {d:.1}, gets {d:.2}, graph segments {d:.2} (replayed {d:.2}, recorded again {d:.3}), puts {d:.2}, copies {d:.2}, stopped after 3 in {d:.3} of blocks\n", .{
+                ms(ds.draft_ns) / k,                        ms(ds.m.input_ns) / k,                    ms(ds.m.input_wait_ns) / k,              ms(ds.m.wait_ns) / k,                      ms(ds.m.get2_ns) / k,
+                @as(f64, @floatFromInt(ds.m.launches)) / k, @as(f64, @floatFromInt(ds.m.gets)) / k,   @as(f64, @floatFromInt(ds.m.segs)) / k,  @as(f64, @floatFromInt(ds.m.replays)) / k, @as(f64, @floatFromInt(ds.m.rerecords)) / k,
+                @as(f64, @floatFromInt(ds.m.uploads)) / k,  @as(f64, @floatFromInt(ds.m.copies)) / k, @as(f64, @floatFromInt(ds.m.early)) / k,
+            });
+            try out.print("  DSpine2 measure, a round: take {d:.3} ms (its wait {d:.3}, puts {d:.2}), keepPicks {d:.3} ms, {d} takes\n", .{
+                ms(ds.m.take_ns) / tk, ms(ds.m.take_wait_ns) / tk, @as(f64, @floatFromInt(ds.m.take_uploads)) / tk, ms(ds.m.keep_ns) / k, ds.m.take_n,
+            });
+        };
         try mtp.report(out, ss.rounds);
     }
     try out.print("\n\nprefill {d} tok in {d:.1}s ({d:.2} tok/s), generated {d} tok in {d:.1}s ({d:.2} tok/s)\n", .{

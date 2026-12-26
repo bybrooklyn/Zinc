@@ -18,6 +18,7 @@ const defer_rows = @import("defer_rows.zig");
 const batch_round = @import("batch_round.zig");
 const round_x = @import("round_x.zig");
 const xround = @import("xround.zig");
+const gprof = @import("gpu_prof.zig");
 const row = prefill.row;
 const grid = Dev.grid;
 const qch = @import("qch.zig");
@@ -161,6 +162,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     const pw = 2 * q_dim + 2 * kv_dim + idn;
     const xr = try xround.begin(d, m, st, n, if (ga == null) 0 else segs.len, ch, v.pinned[1], &v.prof);
     errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for this thread
+    gprof.tick(0, w0);
     var pending: ?prefill_dev.PendingInj = null;
     for (m.layers, st.layers, 0..) |*layer, *ls, li| {
         if (layer.ple) |*p| {
@@ -171,9 +173,15 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
             // one path: the projections and core on the device, no stream round trip and no wait
             if (!(segs.len == 1 and pleRoundGpu() and !v.long and st.trace == null and st.weight_probe == null and try v.plePathDev(c, st, d, b, p, li, tokens))) {
                 if (xr) |r| try r.drain();
+                const ta = now();
                 try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
+                gprof.tick(1, ta);
+                const tb = now();
                 for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
+                gprof.tick(2, tb);
+                const tc = now();
                 try gpu.put(b.streams, ch.streams[0 .. n * H4]);
+                gprof.tick(3, tc);
             }
         }
         try prefill_dev.preAdd(d, b, c, &layer.attn_hc, d.attn_norm[li], n, true, pending);
@@ -280,11 +288,15 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     // buffered launches (a get does that; without either they overtake).
     if (streams != null) try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null) else try gpu.segEnd();
     try v.pleLand(d, st, n);
+    const td = now();
     if (d.greedy_rounds) {
         try hal.Backend.download(std.mem.sliceAsBytes(v.host_ids[0..n]), v.ids, gpu.stream);
     } else try hal.Backend.download(std.mem.sliceAsBytes(logits[0 .. n * V]), v.logits, gpu.stream);
+    gprof.tick(9, td);
     if (xr) |r| try r.finish();
+    const tl = now();
     if (d.xc) |x| try x.flushFills();
+    gprof.tick(11, tl);
     if (streams) |out| {
         @memcpy(out[0 .. n * H4], ch.streams[0 .. n * H4]);
         @memcpy(st.streams, row(ch.streams, n - 1, H4));
