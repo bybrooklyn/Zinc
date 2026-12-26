@@ -171,8 +171,8 @@ kernel void k_quant_x(device const float *x [[buffer(0)]], device char *xq [[buf
     float a = x[g * 64 + lane], b = x[g * 64 + 32 + lane];
     float m = simd_max(max(fabs(a), fabs(b)));
     float inv = m > 0.f ? 127.f / m : 0.f;
-    xq[g * 64 + lane] = char(rint(a * inv));
-    xq[g * 64 + 32 + lane] = char(rint(b * inv));
+    xq[g * 64 + lane] = act_round(a * inv);
+    xq[g * 64 + 32 + lane] = act_round(b * inv);
     if (lane == 0) xs[g] = m / 127.f;
 }
 

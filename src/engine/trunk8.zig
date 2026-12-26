@@ -11,7 +11,7 @@ const Pool = @import("pool.zig").Pool;
 
 pub const max_cols = 16384; // trunk_neon.c's stack buffers
 /// Smaller matrices stay float, in a prompt as in a reply (state.zig sends them to no pool).
-pub const min_size = 1 << 20;
+pub var min_size: usize = 1 << 20; // (tests lower it)
 const block = 32; // tokens a pass over the rows: 64 KB of 2,048 columns, which stay in L1
 
 /// kern.Table's pointers.

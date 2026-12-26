@@ -48,23 +48,11 @@ fn int8(c: *Ctx, name: []const u8, v: []const f32, xq: hal.DevPtr, xs: hal.DevPt
         for (v[g * 64 ..][0..64]) |x| m = @max(m, @abs(x));
         s.* = m / 127.0;
         const inv: f32 = if (m > 0) 127.0 / m else 0;
-        for (want[g * 64 ..][0..64], v[g * 64 ..][0..64]) |*o, x| o.* = roundEven(x * inv);
+        for (want[g * 64 ..][0..64], v[g * 64 ..][0..64]) |*o, x| o.* = @round(x * inv); // (a half away from zero)
     }
     var buf: [64]u8 = undefined;
     try c.report(try std.fmt.bufPrint(&buf, "{s} int8", .{name}), want, try floats(c, i8, try c.down(i8, xq, v.len)), 0);
     try c.report(try std.fmt.bufPrint(&buf, "{s} scales", .{name}), scales, try c.down(f32, xs, scales.len), 0);
-}
-
-fn roundEven(x: f32) f32 {
-    const t = @trunc(x);
-    const d = @abs(x - t);
-    if (d < 0.5 or (d == 0.5 and @rem(t, 2) == 0)) return t;
-    return t + std.math.copysign(@as(f32, 1), x);
-}
-
-test "roundEven: ties go to the even number" {
-    for ([_][2]f32{ .{ 0.5, 0 }, .{ 1.5, 2 }, .{ 2.5, 2 }, .{ -1.5, -2 }, .{ -2.5, -2 }, .{ 2.4, 2 }, .{ -2.6, -3 }, .{ 7, 7 } }) |p|
-        try std.testing.expectEqual(p[1], roundEven(p[0]));
 }
 
 /// k_route against moe.route: the same experts, the same weights to the bit.

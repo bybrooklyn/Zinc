@@ -28,6 +28,7 @@ engine.qch_dev_test.test.qch on the GPU: ZINC_QCH=0 over a loaded head is the no
 engine.qch_dev_test.test.qch on the GPU: device steps and verify rounds move the logits as host steps do
 engine.row_bits_gpu_test.test.Metal row bits: a matrix times one row or several on the GPU
 engine.row_bits_gpu_test.test.Metal row bits: a prompt read in pieces on the GPU, and in single steps
+engine.trunk_both_test.test.Metal: the int8 trunk on the GPU and on the processor are apart as one moved by a millionth
 engine.walk.test.the walk on the GPU trunk matches the CPU walk
 engine.xgpu_stop_test.test.Metal: a step on the GPU that breaks off anywhere leaves nothing waiting, and the next one is right
 engine.xgpu_test.test.Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it
