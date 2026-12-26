@@ -25,6 +25,8 @@ const xroute = @import("xroute.zig");
 const XWrap = @import("xwrap.zig").XWrap;
 const xgpu = @import("xgpu.zig");
 const xown = @import("xown.zig");
+const metal_prof = @import("metal_prof.zig");
+const xgpu_check = @import("xgpu_check.zig");
 const qch = @import("qch.zig");
 
 /// ZINC_OLD_GDN_HEAD=1: the two-pass head kernel (for A/B checks).
@@ -1137,6 +1139,7 @@ pub const Dev = struct {
         };
         if (!told and slots) if (m.bp) |bp| if (d.xs.?.has(li, bp)) {
             try d.xs.?.run(d, c, li, m, scale_done);
+            try xgpu_check.layer(d.xs.?, c, st, li, m, d.xl, d.y);
             return true;
         };
         try d.xh.run(d, c, st, li, m, scale_done, ahead);
@@ -1308,6 +1311,9 @@ pub const Dev = struct {
         const E = c.num_experts;
         const gpu = d.gpu;
         defer @import("gpu.zig").noteVram(.decode);
+        metal_prof.begin();
+        const prof0 = .{ st.step_prof.moe, st.step_prof.ple };
+        defer metal_prof.end(st.step_prof.moe - prof0[0], st.step_prof.ple - prof0[1]);
         const pinned_xl = d.pinned[0].host_ptr != null;
         const bank_off: usize = if (!want_logits) 1 else if (if (fuse) |f| f.hid_dev else false) 2 else 0;
         gpu.stepBeginAt(d.bank + bank_off);
@@ -1366,6 +1372,7 @@ pub const Dev = struct {
         const xr = if (ahead == null) try d.xrFor(model, st) else null;
         errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for its go
         for (model.layers, st.layers, 0..) |*layer, *ls, li| {
+            metal_prof.layer(if (layer.kind == .linear_attention) .gdn else .attention);
             if (layer.ple) |*p| {
                 std.debug.assert(!normed); // (the streams change on the CPU first)
                 if (xr) |r| try xroute.drain(d, c, st, r);
