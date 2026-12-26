@@ -4777,6 +4777,7 @@ extern "C" __global__ void __launch_bounds__(256) k_df_topk(const float *x, unsi
 }
 
 #include "dspine2.cuh"
+#include "head2.cuh"
 
 // PLE core for one token (ple.zig core()), one block per stream s (grid = hc), blockDim 1024.
 // streams [hc*H]: residual streams, updated in place. key [hc*H]: the token's key, overwritten.

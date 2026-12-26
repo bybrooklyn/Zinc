@@ -5,6 +5,7 @@ const engine = @import("../engine/model.zig");
 const hal = @import("../gpu/hal.zig");
 const plan = @import("plan.zig");
 const tc = engine.trunk_cache;
+const trunk_file = @import("../engine/trunk_file.zig");
 
 /// Trunk matrices left on the CPU at start (offload.Pending): serve retries the upload
 /// on its governor tick when free VRAM rises. Set by setup, cleared when complete.
@@ -95,7 +96,9 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
         engine.gpu_prec.trunk_q4 = q4_ok and (engine.Gpu.trunkQ4Usable() or test_q4);
         engine.gpu_prec.trunk_q6 = !engine.gpu_prec.trunk_q4 and engine.Gpu.trunkQ6Usable();
     }
-    if (engine.gpu_prec.trunk_q4 or engine.gpu_prec.trunk_q6) {
+    if (trunk_file.on() and !engine.Gpu.q6Runs("ZINC_TRUNK_FILE")) trunk_file.close();
+    engine.gpu_prec.head2 = debug_env.head2() and !hal.vulkan() and !hal.hip and !hal.metal;
+    if (engine.gpu_prec.trunk_q4 or engine.gpu_prec.trunk_q6 or engine.gpu_prec.head2 or trunk_file.on()) {
         gpu.spec.model = engine.descr.match(&model.cfg);
         if (gpu.spec.model == null and !test_q4) {
             if (engine.gpu_prec.mix != null) {
@@ -104,6 +107,8 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
             engine.gpu_prec.trunk_q4 = false;
             engine.gpu_prec.trunk_q6 = false;
             engine.gpu_prec.mix = null;
+            engine.gpu_prec.head2 = false;
+            trunk_file.close();
         }
     }
     // the trunk's tier (ZINC_GPU_WEIGHTS=bf16|q8 overrides): tiered puts hyper and GDN bf16
@@ -120,7 +125,7 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
     engine.startup.mark("plan");
     gpu.cache = openCache(gpa, model);
     if (test_before_upload) |hook| hook();
-    const s = engine.offload.upload(gpu, model, .{ .release_host = true, .q8 = q8, .reserve = reserve, .q6 = engine.gpu_prec.trunk_q6, .q4 = engine.gpu_prec.trunk_q4 }) catch |e| {
+    const s = engine.offload.upload(gpu, model, .{ .release_host = true, .q8 = q8, .reserve = reserve, .q6 = engine.gpu_prec.trunk_q6 or trunk_file.on(), .q4 = engine.gpu_prec.trunk_q4 or engine.gpu_prec.head2 }) catch |e| {
         closeCache(gpu, out);
         const retry_int8 = spec.mode == .auto and engine.gpu_prec.trunk_q4 and engine.gpu_prec.mix == null and !engine.Gpu.trunkQ4Asked();
         if (spec.mode == .auto) {
@@ -128,6 +133,7 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
             // CPU run, undoing what setup set for the GPU (the errdefer below stays for .on)
             engine.gpu_prec.trunk_q4 = false;
             engine.gpu_prec.trunk_q6 = false;
+            engine.gpu_prec.head2 = false;
             engine.gpu_prec.mix = null;
             engine.gpu_prec.auto_exact = engine.gpu_prec.default_exact;
             gpu.deinit();
@@ -148,6 +154,17 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
         try out.flush();
     }
     closeCache(gpu, out);
+    // left on the CPU for now: a later upload takes it in int8, never in 4 bits without its exact rows
+    if (engine.gpu_prec.head2 and !gpu.residentQ4(model.lm_head)) engine.gpu_prec.head2 = false;
+    if (engine.gpu_prec.head2) {
+        gpu.head2 = @import("../engine/head2.zig").Head2.init(gpu, model.lm_head, null) catch |e| {
+            // never the 4-bit scores alone without a word: this was asked for
+            try out.print("zn: ZINC_HEAD2=1 failed ({s})\n", .{@errorName(e)});
+            try out.flush();
+            return e;
+        };
+        try out.print("zn: vocabulary head in 4 bits, its best {d} words exact from RAM\n", .{@import("../engine/head2.zig").Head2.best});
+    }
     engine.startup.mark("trunk");
     @import("../engine/gpu.zig").noteVram(.trunk);
     const gib = 1024.0 * 1024.0 * 1024.0;
@@ -160,7 +177,7 @@ fn setupOnce(gpa: std.mem.Allocator, model: *const engine.Model, spec: Spec, out
     if (s.skipped_bytes > 0) try out.print(", {d:.2} GiB did not fit and stays on the CPU", .{@as(f64, @floatFromInt(s.skipped_bytes)) / gib});
     try out.writeAll("\n");
     if (s.skipped_bytes > 0) {
-        pending = .of(s, .{ .release_host = true, .q8 = q8, .reserve = reserve, .q6 = engine.gpu_prec.trunk_q6, .q4 = engine.gpu_prec.trunk_q4 });
+        pending = .of(s, .{ .release_host = true, .q8 = q8, .reserve = reserve, .q6 = engine.gpu_prec.trunk_q6 or trunk_file.on(), .q4 = engine.gpu_prec.trunk_q4 or engine.gpu_prec.head2 });
         pending_gpu = gpu;
         pending_model = model;
         pending_out = out;

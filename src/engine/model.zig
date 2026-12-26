@@ -506,6 +506,10 @@ pub const Model = struct {
         }
         if (output) |o| {
             if (st.gpu != null) {
+                if (st.gpu.?.head2) |*h| { // (an allowed word can lie outside the coarse head's best)
+                    h.exact(x, o.ids, o.logits);
+                    return o.logits;
+                }
                 // The GPU projects all rows. Keep only the allowed logits for sampling.
                 st.matvec(self.lm_head, x, st.logits);
                 for (o.ids, o.logits) |id, *logit| logit.* = st.logits[id];
@@ -600,6 +604,8 @@ test {
     _ = @import("verify_test.zig");
     _ = @import("dflash.zig");
     _ = @import("dspine2.zig");
+    _ = @import("head2.zig");
+    _ = @import("trunk_file.zig");
     _ = @import("drafter.zig");
     _ = @import("spec_mix.zig");
     _ = @import("dflash_test.zig");

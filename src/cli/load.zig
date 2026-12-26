@@ -1,7 +1,9 @@
 const std = @import("std");
 const vmem = @import("../sys/vmem.zig");
 const libc = @import("../sys/pc.zig").c;
+const debug_env = @import("debug_env");
 const config = @import("../config.zig");
+const trunk_file = @import("../engine/trunk_file.zig");
 const engine = @import("../engine/model.zig");
 const Format = engine.qmat.Format;
 const mount = @import("../zir/mount.zig");
@@ -128,6 +130,13 @@ pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: 
         };
         try out.print("zn: {d} tensors from {s}\n", .{ n, f });
     }
+    if (debug_env.trunkFile()) |f| {
+        const n = trunk_file.open(io, gpa, ckpt, f) catch |e| {
+            try out.print("zn: cannot use the trunk file '{s}' ({s}): {s}\n", .{ f, @errorName(e), engine.diag.last });
+            return e;
+        };
+        try out.print("zn: {d} trunk matrices in 6 bits from {s}\n", .{ n, f });
+    } else trunk_file.close();
     const cfg = modelFile(io, arena, dir, ckpt, &.{"config.json"}) orelse {
         try out.print("zn: no config.json in '{s}'\n", .{dir});
         return error.FileNotFound;

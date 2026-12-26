@@ -534,6 +534,16 @@ pub fn pleRoundGpu() bool {
     return read("ZINC_PLE_ROUND_GPU", bool, switchedOn);
 }
 
+/// Trunk matrices ready made in 6 bits (engine/trunk_file.zig).
+pub fn trunkFile() ?[]const u8 {
+    return if (std.c.getenv("ZINC_TRUNK_FILE")) |v| std.mem.span(v) else null;
+}
+
+/// The vocabulary head in two steps (engine/head2.zig).
+pub fn head2() bool {
+    return read("ZINC_HEAD2", bool, notZero);
+}
+
 pub fn mtpHeadQ4() bool {
     return read("ZINC_MTP_HEAD_Q4", bool, notZero);
 }

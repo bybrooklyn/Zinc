@@ -200,6 +200,8 @@ pub const DSpine2 = struct {
     pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embed: Mat, lm_head: Mat, target_layers: usize) !*DSpine2 {
         if (embed.cols != H or lm_head.cols != H or target_layers != 40 or embed.rows < lm_head.rows) return error.DFlashTargetMismatch;
         if (!(gpu.residentQ8(lm_head) orelse return error.NotResident)) return error.UnsupportedDFlash; // (ds2_gather reads int8 rows)
+        const own: ?[*]const u8 = if (gpu.head2) |h| h.key else null; // (the two-step head has int8 rows beside the packed ones)
+        if ((gpu.residentQ4(lm_head) or gpu.residentQ6(lm_head)) and own != lm_head.data.ptr) return error.UnsupportedDFlash;
         const d = try gpa.create(DSpine2);
         d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
         errdefer d.deinit();
@@ -210,7 +212,7 @@ pub const DSpine2 = struct {
         const was = gpu.weights;
         gpu.weights = .mtp; // the ledger's account for drafters, as the plan counts it
         defer gpu.weights = was;
-        d.lm = gpu.find(lm_head).?;
+        d.lm = if (own == lm_head.data.ptr) gpu.head2.?.ring.dev_ptr else gpu.find(lm_head).?;
         d.lm_rb = @intCast(Gpu.q8gRowBytes(H, 6));
         try d.weights(embed);
         inline for (.{

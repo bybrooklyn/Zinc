@@ -32,6 +32,7 @@ const hip_headers = [_]hal.Header{
     .{ .name = "xexact.cuh", .text = @embedFile("../gpu/xexact.cuh") },
     .{ .name = "tcq4.cuh", .text = tcq4_hip },
     .{ .name = "dspine2.cuh", .text = "// DSpine2 drafts on CUDA only (dspine2.zig)\n" },
+    .{ .name = "head2.cuh", .text = "// the two-step head runs on CUDA only (head2.zig)\n" },
 };
 /// tcq4.cuh for AMD: prmt.b32 is NVIDIA's, so its byte picks are written out (a selector's bit 3: the byte's sign).
 const tcq4_hip = blk: {
@@ -213,6 +214,9 @@ pub const Gpu = struct {
     scr_until: u64 = 0,
     short_said: u64 = 0, // when no room was last said: once a minute is enough
     kind: enum { auto, warp, block } = .auto, // tests force one kernel
+    /// ZINC_HEAD2: the lm_head in 4 bits and its best words' exact rows from RAM (head2.zig).
+    head2: ?@import("head2.zig").Head2 = null,
+
     // CUDA graphs for the device step: each run of launches between copies is a segment,
     // recorded once and replayed with one call while its launches stay the same.
     graphs_on: bool = false,
@@ -1099,6 +1103,7 @@ pub const Gpu = struct {
     pub fn deinit(self: *Gpu) void {
         if (hal.vulkan()) liveRemove(self); // (frees below must not re-enter dropping this Gpu)
         self.ktSave();
+        if (self.head2) |*h| h.deinit();
         self.dropLentCopy();
         if (self.kt_loaded) {
             if (self.kt_file.entries.len > 0) self.gpa.free(self.kt_file.entries);
@@ -1356,6 +1361,11 @@ pub const Gpu = struct {
     /// Read once, by gpu_opt.setup; says why in one line when the switch is set and ignored.
     pub fn trunkQ6Usable() bool {
         if (!trunkQ6Asked()) return false;
+        return q6Runs("ZINC_TRUNK_Q6=1");
+    }
+
+    /// Whether q6 rows have their kernels here; says why not, for `what` that asked.
+    pub fn q6Runs(what: []const u8) bool {
         const why: ?[]const u8 = blk: {
             if (hal.metal or hal.hip) break :blk "only the CUDA and Vulkan backends have q6 kernels";
             if (!hal.vulkan() and (debug_env.specOff() orelse false)) break :blk "it needs the specialized kernels (ZINC_SPEC=0)";
@@ -1363,7 +1373,7 @@ pub const Gpu = struct {
             if (debug_env.noDevstep()) break :blk "it needs the device step (ZINC_NO_DEVSTEP)";
             break :blk null;
         };
-        if (why) |w| std.debug.print("zn: ZINC_TRUNK_Q6=1 ignored: {s}\n", .{w});
+        if (why) |w| std.debug.print("zn: {s} ignored: {s}\n", .{ what, w });
         return why == null;
     }
 
@@ -1638,6 +1648,7 @@ pub const Gpu = struct {
                 } else {
                     try self.mvHit(w, m.enc, m.rows, m.cols, self.dx, self.dy + off * 4);
                 }
+                if (self.head2) |*h| if (h.of(m)) try h.fix(self, n, self.dx, self.dy + off * 4);
                 off += y.len;
                 continue;
             }
@@ -2150,7 +2161,8 @@ pub const Gpu = struct {
     pub fn mmDev(self: *Gpu, m: Mat, n: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
         if (n == 1) return self.mvDev(m, x, y);
         const w = self.findHit(m) orelse return error.NotResident;
-        return self.mmHit(w, m.enc, m.rows, m.cols, n, x, y);
+        try self.mmHit(w, m.enc, m.rows, m.cols, n, x, y);
+        if (self.head2) |*h| if (h.of(m)) try h.fix(self, n, x, y);
     }
 
     fn mmHit(self: *Gpu, w: Hit, enc: Mat.Enc, rows_n: usize, cols_n: usize, n: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
@@ -2716,7 +2728,8 @@ pub const Gpu = struct {
     pub fn mvDev(self: *Gpu, m: Mat, x: hal.DevPtr, y: hal.DevPtr) !void {
         const w = self.findHit(m) orelse return error.NotResident;
         if (prof.on) prof.shape(m.rows, m.cols);
-        return self.mvHit(w, m.enc, m.rows, m.cols, x, y);
+        try self.mvHit(w, m.enc, m.rows, m.cols, x, y);
+        if (self.head2) |*h| if (h.of(m)) try h.fix(self, 1, x, y);
     }
 
     /// Pre-allocate zeroed atomic counters for k_hc_up_mix4 before graph capture.

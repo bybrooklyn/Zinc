@@ -421,6 +421,7 @@ pub fn build(b: *std.Build) void {
     nvcc.addFileInput(b.path("src/gpu/mm_skinny.cuh"));
     nvcc.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
     nvcc.addFileInput(b.path("src/gpu/dspine2.cuh"));
+    nvcc.addFileInput(b.path("src/gpu/head2.cuh"));
     nvcc.addFileInput(b.path("src/gpu/vision.cu"));
     nvcc.addFileInput(b.path("src/gpu/xexact.cuh"));
     nvcc.addFileInput(b.path("src/gpu/tcq4.cuh"));
@@ -446,6 +447,7 @@ pub fn build(b: *std.Build) void {
     clang.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
     clang.addFileInput(b.path("src/gpu/vision.cu"));
     clang.addFileInput(b.path("src/gpu/dspine2.cuh"));
+    clang.addFileInput(b.path("src/gpu/head2.cuh"));
     clang.addFileInput(b.path("src/gpu/xexact.cuh"));
     clang.addFileInput(b.path("src/gpu/tcq4.cuh"));
     clang.addArgs(&.{ "-o", "src/gpu/matvec_sm61.ptx" });

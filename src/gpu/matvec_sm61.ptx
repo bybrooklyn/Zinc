@@ -454021,6 +454021,238 @@ $L__BB515_77:
 	ret;
                                         // -- End function
 }
+	// .globl	head2_fix               // -- Begin function head2_fix
+.visible .entry head2_fix(
+	.param .u64 .ptr .align 1 head2_fix_param_0,
+	.param .u64 .ptr .align 1 head2_fix_param_1,
+	.param .u64 .ptr .align 1 head2_fix_param_2,
+	.param .u32 head2_fix_param_3,
+	.param .u32 head2_fix_param_4,
+	.param .u32 head2_fix_param_5,
+	.param .u32 head2_fix_param_6,
+	.param .u64 .ptr .align 1 head2_fix_param_7
+)
+.maxntid 256                            // @head2_fix
+{
+	.reg .pred 	%p<15>;
+	.reg .b16 	%rs<2>;
+	.reg .b32 	%r<94>;
+	.reg .b64 	%rd<42>;
+
+// %bb.0:
+	ld.param.b32 	%r13, [head2_fix_param_6];
+	ld.param.b64 	%rd15, [head2_fix_param_0];
+	cvta.to.global.u64 	%rd16, %rd15;
+	ld.param.b64 	%rd17, [head2_fix_param_1];
+	cvta.to.global.u64 	%rd1, %rd17;
+	ld.param.b64 	%rd18, [head2_fix_param_2];
+	ld.param.b64 	%rd19, [head2_fix_param_7];
+	cvta.to.global.u64 	%rd2, %rd19;
+	cvta.to.global.u64 	%rd3, %rd18;
+	mov.u32 	%r16, %ctaid.x;
+	shl.b32 	%r86, %r16, 3;
+	add.s32 	%r17, %r86, 8;
+	min.u32 	%r2, %r13, %r17;
+	setp.ge.u32 	%p1, %r86, %r2;
+	@%p1 bra 	$L__BB538_18;
+// %bb.1:
+	ld.param.b32 	%r12, [head2_fix_param_5];
+	ld.param.b32 	%r11, [head2_fix_param_3];
+	ld.param.b32 	%r14, [head2_fix_param_4];
+	mov.u32 	%r15, %ctaid.y;
+	shr.u32 	%r1, %r14, 11;
+	cvt.u64.u32 	%rd4, %r15;
+	cvt.u64.u32 	%rd5, %r14;
+	mul.wide.u32 	%rd20, %r14, %r15;
+	shl.b64 	%rd21, %rd20, 2;
+	add.s64 	%rd6, %rd16, %rd21;
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd22, %r13;
+	mul.lo.s64 	%rd23, %rd22, %rd4;
+	shl.b64 	%rd24, %rd23, 2;
+	add.s64 	%rd7, %rd1, %rd24;
+	cvt.u64.u32 	%rd8, %r11;
+	shl.b32 	%r4, %r3, 3;
+	and.b32 	%r5, %r3, 31;
+	shr.u32 	%r18, %r3, 5;
+	mul.wide.u32 	%rd25, %r18, 4;
+	mov.b64 	%rd26, _ZZ6ds2SumfE1r;
+	add.s64 	%rd9, %rd26, %rd25;
+	mov.u32 	%r6, %ntid.x;
+	shr.u32 	%r7, %r6, 5;
+	cvt.u64.u32 	%rd27, %r12;
+	mul.lo.s64 	%rd28, %rd27, %rd4;
+	shl.b64 	%rd29, %rd28, 2;
+	add.s64 	%rd10, %rd2, %rd29;
+	bfe.u32 	%r8, %r6, 5, 3;
+	and.b32 	%r9, %r7, 56;
+	setp.eq.b32 	%p3, %r1, 0;
+	setp.ne.b32 	%p5, %r5, 0;
+	setp.eq.b32 	%p6, %r7, 0;
+	setp.ne.b32 	%p12, %r3, 0;
+	bra.uni 	$L__BB538_2;
+$L__BB538_17:                           //   in Loop: Header=BB538_2 Depth=1
+	add.s32 	%r86, %r86, 1;
+	setp.eq.b32 	%p14, %r86, %r2;
+	@%p14 bra 	$L__BB538_18;
+$L__BB538_2:                            // =>This Loop Header: Depth=1
+                                        //     Child Loop BB538_5 Depth 2
+                                        //     Child Loop BB538_11 Depth 2
+                                        //     Child Loop BB538_14 Depth 2
+	mul.wide.u32 	%rd30, %r86, 4;
+	add.s64 	%rd31, %rd7, %rd30;
+	ld.global.b32 	%r19, [%rd31];
+	cvt.u64.u32 	%rd11, %r19;
+	setp.lt.s32 	%p2, %r19, 0;
+	mov.b32 	%r89, 0f00000000;
+	@%p2 bra 	$L__BB538_6;
+// %bb.3:                               //   in Loop: Header=BB538_2 Depth=1
+	@%p3 bra 	$L__BB538_6;
+// %bb.4:                               //   in Loop: Header=BB538_2 Depth=1
+	mad.lo.s64 	%rd12, %rd11, %rd8, %rd3;
+	add.s64 	%rd13, %rd12, %rd5;
+	mov.b32 	%r89, 0f00000000;
+	mov.b32 	%r87, %r4;
+	mov.b32 	%r88, %r1;
+$L__BB538_5:                            //   Parent Loop BB538_2 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+	cvt.u64.u32 	%rd32, %r87;
+	add.s64 	%rd33, %rd12, %rd32;
+	ld.global.v2.b32 	{%r21, %r22}, [%rd33];
+	mul.wide.u32 	%rd34, %r87, 4;
+	add.s64 	%rd35, %rd6, %rd34;
+	ld.global.b32 	%r23, [%rd35];
+	cvt.s32.s8 	%r24, %r21;
+	cvt.rn.f32.s32 	%r25, %r24;
+	ld.global.b32 	%r26, [%rd35+16];
+	cvt.s32.s8 	%r27, %r22;
+	cvt.rn.f32.s32 	%r28, %r27;
+	mul.f32 	%r29, %r26, %r28;
+	fma.rn.f32 	%r30, %r23, %r25, %r29;
+	add.f32 	%r31, %r30, 0f00000000;
+	ld.global.b32 	%r32, [%rd35+4];
+	bfe.s32 	%r33, %r21, 8, 8;
+	cvt.rn.f32.s32 	%r34, %r33;
+	ld.global.b32 	%r35, [%rd35+20];
+	bfe.s32 	%r36, %r22, 8, 8;
+	cvt.rn.f32.s32 	%r37, %r36;
+	mul.f32 	%r38, %r35, %r37;
+	fma.rn.f32 	%r39, %r32, %r34, %r38;
+	add.f32 	%r40, %r31, %r39;
+	ld.global.b32 	%r41, [%rd35+8];
+	bfe.s32 	%r42, %r21, 16, 8;
+	cvt.rn.f32.s32 	%r43, %r42;
+	ld.global.b32 	%r44, [%rd35+24];
+	bfe.s32 	%r45, %r22, 16, 8;
+	cvt.rn.f32.s32 	%r46, %r45;
+	mul.f32 	%r47, %r44, %r46;
+	fma.rn.f32 	%r48, %r41, %r43, %r47;
+	add.f32 	%r49, %r40, %r48;
+	ld.global.b32 	%r50, [%rd35+12];
+	shr.s32 	%r51, %r21, 24;
+	cvt.rn.f32.s32 	%r52, %r51;
+	ld.global.b32 	%r53, [%rd35+28];
+	shr.s32 	%r54, %r22, 24;
+	cvt.rn.f32.s32 	%r55, %r54;
+	mul.f32 	%r56, %r53, %r55;
+	fma.rn.f32 	%r57, %r50, %r52, %r56;
+	add.f32 	%r58, %r49, %r57;
+	shr.u32 	%r59, %r87, 6;
+	mul.wide.u32 	%rd36, %r59, 2;
+	add.s64 	%rd37, %rd13, %rd36;
+	ld.global.b16 	%rs1, [%rd37];
+	// begin inline asm
+	{  cvt.f32.f16 %r20, %rs1;}
+
+	// end inline asm
+	fma.rn.f32 	%r89, %r58, %r20, %r89;
+	add.s32 	%r88, %r88, -1;
+	add.s32 	%r87, %r87, 2048;
+	setp.ne.b32 	%p4, %r88, 0;
+	@%p4 bra 	$L__BB538_5;
+$L__BB538_6:                            //   in Loop: Header=BB538_2 Depth=1
+	shfl.sync.down.b32 	%r60, %r89, 16, 31, -1;
+	add.f32 	%r61, %r89, %r60;
+	shfl.sync.down.b32 	%r62, %r61, 8, 31, -1;
+	add.f32 	%r63, %r61, %r62;
+	shfl.sync.down.b32 	%r64, %r63, 4, 31, -1;
+	add.f32 	%r65, %r63, %r64;
+	shfl.sync.down.b32 	%r66, %r65, 2, 31, -1;
+	add.f32 	%r67, %r65, %r66;
+	shfl.sync.down.b32 	%r68, %r67, 1, 31, -1;
+	@%p5 bra 	$L__BB538_8;
+// %bb.7:                               //   in Loop: Header=BB538_2 Depth=1
+	add.f32 	%r10, %r67, %r68;
+	st.shared.b32 	[%rd9], %r10;
+$L__BB538_8:                            //   in Loop: Header=BB538_2 Depth=1
+	bar.sync 	0;
+	mov.b32 	%r93, 0f00000000;
+	@%p6 bra 	$L__BB538_15;
+// %bb.9:                               //   in Loop: Header=BB538_2 Depth=1
+	setp.lt.u32 	%p7, %r6, 256;
+	mov.b32 	%r93, 0f00000000;
+	mov.b32 	%r91, 0;
+	@%p7 bra 	$L__BB538_13;
+// %bb.10:                              //   in Loop: Header=BB538_2 Depth=1
+	add.s64 	%rd40, %rd26, 16;
+	mov.b32 	%r93, 0f00000000;
+	mov.b32 	%r90, 0;
+$L__BB538_11:                           //   Parent Loop BB538_2 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+	ld.shared.b32 	%r69, [%rd40+-16];
+	add.f32 	%r70, %r93, %r69;
+	ld.shared.b32 	%r71, [%rd40+-12];
+	add.f32 	%r72, %r70, %r71;
+	ld.shared.b32 	%r73, [%rd40+-8];
+	add.f32 	%r74, %r72, %r73;
+	ld.shared.b32 	%r75, [%rd40+-4];
+	add.f32 	%r76, %r74, %r75;
+	ld.shared.b32 	%r77, [%rd40];
+	add.f32 	%r78, %r76, %r77;
+	ld.shared.b32 	%r79, [%rd40+4];
+	add.f32 	%r80, %r78, %r79;
+	ld.shared.b32 	%r81, [%rd40+8];
+	add.f32 	%r82, %r80, %r81;
+	ld.shared.b32 	%r83, [%rd40+12];
+	add.f32 	%r93, %r82, %r83;
+	add.s32 	%r90, %r90, 8;
+	add.s64 	%rd40, %rd40, 32;
+	setp.ne.b32 	%p8, %r9, %r90;
+	@%p8 bra 	$L__BB538_11;
+// %bb.12:                              //   in Loop: Header=BB538_2 Depth=1
+	setp.eq.b32 	%p9, %r8, 0;
+	mov.b32 	%r91, %r9;
+	@%p9 bra 	$L__BB538_15;
+$L__BB538_13:                           //   in Loop: Header=BB538_2 Depth=1
+	mul.wide.u32 	%rd38, %r91, 4;
+	add.s64 	%rd41, %rd26, %rd38;
+	mov.b32 	%r92, %r8;
+$L__BB538_14:                           //   Parent Loop BB538_2 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+	.pragma "nounroll";
+	ld.shared.b32 	%r84, [%rd41];
+	add.f32 	%r93, %r93, %r84;
+	add.s64 	%rd41, %rd41, 4;
+	add.s32 	%r92, %r92, -1;
+	setp.ne.b32 	%p10, %r92, 0;
+	@%p10 bra 	$L__BB538_14;
+$L__BB538_15:                           //   in Loop: Header=BB538_2 Depth=1
+	cvt.u32.u64 	%r85, %rd11;
+	setp.lt.s32 	%p11, %r85, 0;
+	bar.sync 	0;
+	or.pred 	%p13, %p12, %p11;
+	@%p13 bra 	$L__BB538_17;
+// %bb.16:                              //   in Loop: Header=BB538_2 Depth=1
+	shl.b64 	%rd39, %rd11, 2;
+	add.s64 	%rd14, %rd10, %rd39;
+	st.global.b32 	[%rd14], %r93;
+	bra.uni 	$L__BB538_17;
+$L__BB538_18:
+	ret;
+                                        // -- End function
+}
+	// .globl	k_ple_core              // -- Begin function k_ple_core
+
 	// .globl	ds2_silu                // -- Begin function ds2_silu
 .visible .entry ds2_silu(
 	.param .u64 .ptr .align 1 ds2_silu_param_0,

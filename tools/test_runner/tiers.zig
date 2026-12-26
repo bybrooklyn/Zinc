@@ -44,6 +44,8 @@ const gpu = [_][]const u8{
     "server.vram_own_test.",
     "engine.vram_share_test.",
     "engine.gpu_test.",
+    "engine.head2.",
+    "engine.trunk_file.",
     "engine.mlp_fork_test.",
     "engine.attn_dev_test.",
     "engine.determinism_test.",
