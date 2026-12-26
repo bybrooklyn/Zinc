@@ -47,9 +47,11 @@ extern "c" fn zinc_mtl_get_func(m: Module, name: [*:0]const u8) Func;
 extern "c" fn zinc_mtl_param_sizes(f: Func, sizes: *[24]u8) c_int;
 extern "c" fn zinc_mtl_launch(f: Func, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, smem: u32, s: Stream, params: [*]?*anyopaque) bool;
 
-extern "c" fn zinc_mtl_wire(p: *const anyopaque, n: usize, s: Stream, at: *u64) ?*anyopaque;
-extern "c" fn zinc_mtl_unwire(b: *anyopaque) void;
+extern "c" fn zinc_mtl_wire(p: *const anyopaque, n: usize, set: c_int, s: Stream, at: *u64) ?*anyopaque;
+extern "c" fn zinc_mtl_unwire(b: *anyopaque, set: c_int) void;
 extern "c" fn zinc_mtl_wire_commit() void;
+extern "c" fn zinc_mtl_wire_rest(rest: bool, s: Stream) void;
+extern "c" fn zinc_mtl_stream_forget(s: Stream) void;
 extern "c" fn zinc_mtl_eager() bool;
 extern "c" fn zinc_mtl_gate_create() ?*anyopaque;
 extern "c" fn zinc_mtl_gate_destroy(g: ?*anyopaque) void;
@@ -60,7 +62,9 @@ extern "c" fn zinc_mtl_gate_set(g: *anyopaque, v: u64) void;
 extern "c" fn zinc_mtl_stream_flush(s: Stream) void;
 extern "c" fn zinc_mtl_stream_broken(s: Stream) bool;
 
-pub const Wired = struct { b: *anyopaque, at: u64 };
+pub const Wired = struct { b: *anyopaque, at: u64, set: Set };
+/// What always stays wired, and what macOS can have back between the turns (wireRest).
+pub const Set = enum(c_int) { stays, rests };
 
 /// A count that a stream and the CPU raise and wait for in the middle of the stream's work.
 pub const Gate = struct {
@@ -103,17 +107,26 @@ pub const Backend = struct {
         if (before_wait) |h| h.f(h.ctx);
     }
     /// Memory that kernels reach by the address `at`, from the next wireCommit on; null: refused.
-    pub fn wire(m: []const u8, s: Stream) ?Wired {
+    pub fn wire(m: []const u8, set: Set, s: Stream) ?Wired {
         var at: u64 = 0;
-        const b = zinc_mtl_wire(m.ptr, m.len, s, &at) orelse return null;
-        return .{ .b = b, .at = at };
+        const b = zinc_mtl_wire(m.ptr, m.len, @intFromEnum(set), s, &at) orelse return null;
+        return .{ .b = b, .at = at, .set = set };
     }
     /// No launch that reads it may run.
     pub fn unwire(w: Wired) void {
-        zinc_mtl_unwire(w.b);
+        zinc_mtl_unwire(w.b, @intFromEnum(w.set));
     }
     pub fn wireCommit() void {
         zinc_mtl_wire_commit();
+    }
+    /// What was wired as `rests`: macOS may have it (true), or it is wired again. The addresses hold, but
+    /// no launch may read them meanwhile.
+    pub fn wireRest(rest: bool, s: Stream) void {
+        zinc_mtl_wire_rest(rest, s);
+    }
+    /// After a sync: nothing of what ran holds the memory it read.
+    pub fn forget(s: Stream) void {
+        zinc_mtl_stream_forget(s);
     }
     /// A launch has run when it returns (the simulator).
     pub fn eager() bool {

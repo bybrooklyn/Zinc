@@ -347,26 +347,29 @@ void zinc_mtl_host_unregister(void *ptr) {
 }
 
 /* Host memory that kernels reach by address (xgpu.zig): no launch names it, so a residency set of the stream's
- * queue keeps it mapped (macOS 15). Changes hold from the next wire_commit on. Returns what unwire takes. */
-static id rset;
-void *zinc_mtl_wire(void *ptr, size_t bytes, void *sp, uint64_t *at) {
+ * queue keeps it mapped (macOS 15). Changes hold from the next wire_commit on. Returns what unwire takes.
+ * Two sets: what always stays (0), and what macOS can have back while nothing reads it (1, wire_rest). */
+static id rset[2];
+static bool resting; /* set 1 is off its queue */
+void *zinc_mtl_wire(void *ptr, size_t bytes, int set, void *sp, uint64_t *at) {
     if (!dev || !bytes) return 0;
     void *p = pool_push();
     pthread_mutex_lock(&mu);
-    if (!rset) {
+    if (!rset[set]) {
         id c = cls_("MTLResidencySetDescriptor"), desc = c ? M0(id, M0(id, c, "alloc"), "init") : 0, err = 0;
         if (desc) {
-            rset = M2(id, dev, "newResidencySetWithDescriptor:error:", id, desc, id *, &err);
+            rset[set] = M2(id, dev, "newResidencySetWithDescriptor:error:", id, desc, id *, &err);
             M0(void, desc, "release");
-            if (rset) M1(void, st(sp)->q, "addResidencySet:", id, rset);
-            else say_err("residency set", err);
+            if (rset[set]) {
+                if (!set || !resting) M1(void, st(sp)->q, "addResidencySet:", id, rset[set]);
+            } else say_err("residency set", err);
         }
     }
     size_t pg = (size_t)getpagesize();
     uintptr_t lo = (uintptr_t)ptr & ~(pg - 1), hi = ((uintptr_t)ptr + bytes + pg - 1) & ~(pg - 1);
-    id b = rset ? M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, (void *)lo, NSUInteger, hi - lo, NSUInteger, 0, void *, 0) : 0;
+    id b = rset[set] ? M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, (void *)lo, NSUInteger, hi - lo, NSUInteger, 0, void *, 0) : 0;
     if (b) {
-        M1(void, rset, "addAllocation:", id, b);
+        M1(void, rset[set], "addAllocation:", id, b);
         *at = M0(uint64_t, b, "gpuAddress") + ((uintptr_t)ptr - lo);
     }
     pthread_mutex_unlock(&mu);
@@ -374,16 +377,36 @@ void *zinc_mtl_wire(void *ptr, size_t bytes, void *sp, uint64_t *at) {
     return b;
 }
 /* no launch that reads it may run */
-void zinc_mtl_unwire(void *b) {
+void zinc_mtl_unwire(void *b, int set) {
     pthread_mutex_lock(&mu);
-    M1(void, rset, "removeAllocation:", id, b);
+    M1(void, rset[set], "removeAllocation:", id, b);
     M0(void, b, "release");
     pthread_mutex_unlock(&mu);
 }
 void zinc_mtl_wire_commit(void) {
     pthread_mutex_lock(&mu);
-    if (rset) M0(void, rset, "commit"), M0(void, rset, "requestResidency");
+    for (int i = 0; i < 2; i++)
+        if (rset[i]) {
+            M0(void, rset[i], "commit");
+            if (!i || !resting) M0(void, rset[i], "requestResidency");
+        }
     pthread_mutex_unlock(&mu);
+}
+/* Set 1 given back to macOS (the buffers stay, their addresses too), or wired again. No launch that reads it may
+ * run; any thread. */
+void zinc_mtl_wire_rest(bool rest, void *sp) {
+    pthread_mutex_lock(&mu);
+    if (rset[1] && rest != resting) {
+        if (rest) M1(void, st(sp)->q, "removeResidencySet:", id, rset[1]), M0(void, rset[1], "endResidency");
+        else M1(void, st(sp)->q, "addResidencySet:", id, rset[1]), M0(void, rset[1], "requestResidency");
+    }
+    resting = rest;
+    pthread_mutex_unlock(&mu);
+}
+/* after a sync: a finished command buffer may still hold what it read */
+void zinc_mtl_stream_forget(void *sp) {
+    Stream *s = st(sp);
+    if (dev && s->last && !s->n_sent && !s->cb) M0(void, s->last, "release"), s->last = 0;
 }
 
 typedef struct { void *host_ptr; DevPtr dev_ptr; size_t bytes; } Ring;
@@ -478,6 +501,7 @@ void zinc_mtl_stream_flush(void *sp) {
 /* a command buffer sent and not waited for has failed: its signals never come */
 bool zinc_mtl_stream_broken(void *sp) {
     Stream *s = st(sp);
+    if (s->failed) return true;
     for (int i = 0; i < s->n_sent; i++)
         if (M0(NSUInteger, s->sent[i], "status") == 5) return true;
     return false;

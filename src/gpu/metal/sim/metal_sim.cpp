@@ -172,6 +172,8 @@ static Buf *find(uintptr_t p) {
     return 0;
 }
 
+#include "queue.h"
+
 extern "C" {
 
 bool zinc_mtl_init(int ordinal) {
@@ -231,6 +233,12 @@ DevPtr zinc_mtl_buf_alloc(size_t bytes) {
 }
 static void drop(uintptr_t p, bool owned) {
     pthread_mutex_lock(&mu);
+    Stream *all[64];
+    int ns = 0;
+    for (Stream *s = streams; s && ns < 64; s = s->next) all[ns++] = s;
+    pthread_mutex_unlock(&mu);
+    for (int i = 0; i < ns; i++) send(all[i]), until(all[i], all[i]->queued); // (Metal keeps a buffer while a launch uses it)
+    pthread_mutex_lock(&mu);
     size_t j = 0;
     for (size_t i = 0; i < nbufs; i++) {
         if (bufs[i].base == p && (bufs[i].map != 0) == owned) {
@@ -243,13 +251,16 @@ static void drop(uintptr_t p, bool owned) {
 void zinc_mtl_buf_free(DevPtr p) {
     if (p) drop(p, true);
 }
-bool zinc_mtl_buf_upload(DevPtr dst, const void *src, size_t n, void *) { return memcpy((void *)dst, src, n), true; }
-bool zinc_mtl_buf_download(void *dst, DevPtr src, size_t n, void *) { return memcpy(dst, (const void *)src, n), true; }
-bool zinc_mtl_buf_copy(DevPtr dst, DevPtr src, size_t n, void *) {
+bool zinc_mtl_buf_upload(DevPtr dst, const void *src, size_t n, void *s) { return sync(st(s)) && (memcpy((void *)dst, src, n), true); }
+bool zinc_mtl_buf_download(void *dst, DevPtr src, size_t n, void *s) { return sync(st(s)) && (memcpy(dst, (const void *)src, n), true); }
+bool zinc_mtl_buf_copy(DevPtr dst, DevPtr src, size_t n, void *s) {
     pthread_mutex_lock(&mu);
     bool ok = find(dst) && find(src);
     pthread_mutex_unlock(&mu);
-    if (ok) memmove((void *)dst, (const void *)src, n);
+    if (ok && async_on) {
+        Op *o = op(Op::COPY);
+        o->dst = dst, o->src = src, o->n = n, put(st(s), o);
+    } else if (ok) memmove((void *)dst, (const void *)src, n);
     return ok;
 }
 bool zinc_mtl_host_register(void *p, size_t n) {
@@ -280,31 +291,98 @@ void zinc_mtl_host_ring_free(Ring *r) {
     memset(r, 0, sizeof *r);
 }
 
-// ---- streams and events: a launch has run when it returns ----
-void *zinc_mtl_stream_create(void) { return up ? calloc(1, 1) : 0; }
-void zinc_mtl_stream_destroy(void *s) { free(s); }
-bool zinc_mtl_stream_sync(void *) { return up; }
-void *zinc_mtl_event_create(void) { return calloc(1, 1); }
+// ---- streams, events and gates: a launch has run when it returns, or as queue.h says ----
+void *zinc_mtl_stream_create(void) {
+    if (!up) return 0;
+    Stream *s = (Stream *)calloc(1, sizeof *s);
+    pthread_mutex_lock(&mu);
+    s->next = streams, streams = s;
+    pthread_mutex_unlock(&mu);
+    return s;
+}
+void zinc_mtl_stream_destroy(void *p) { // (its thread, if it has one, sleeps on: the memory stays)
+    if (!p) return;
+    Stream *s = (Stream *)p;
+    sync(s);
+    pthread_mutex_lock(&mu);
+    for (Stream **q = &streams; *q; q = &(*q)->next)
+        if (*q == s) {
+            *q = s->next;
+            break;
+        }
+    pthread_mutex_unlock(&mu);
+    if (!s->started) free(s);
+}
+bool zinc_mtl_stream_sync(void *s) { return up && sync(st(s)); }
+void *zinc_mtl_event_create(void) { return calloc(1, sizeof(Event)); }
 void zinc_mtl_event_destroy(void *e) { free(e); }
-bool zinc_mtl_event_record(void *e, void *) { return e != 0; }
-bool zinc_mtl_event_sync(void *e) { return e != 0; }
-bool zinc_mtl_stream_wait_event(void *, void *e) { return e != 0; }
+bool zinc_mtl_event_record(void *p, void *sp) {
+    if (!p) return false;
+    Stream *s = st(sp);
+    send(s);
+    *(Event *)p = { s, s->sent };
+    return true;
+}
+bool zinc_mtl_event_sync(void *p) {
+    Event *e = (Event *)p;
+    if (e && e->s) until(e->s, e->at);
+    return e && !(e->s && e->s->failed);
+}
+bool zinc_mtl_stream_wait_event(void *, void *e) { return zinc_mtl_event_sync(e); }
 bool zinc_mtl_event_elapsed(void *, void *, float *ms) { return *ms = 0.f, true; }
 
-void *zinc_mtl_wire(void *p, size_t, void *, uint64_t *at) { return *at = (uint64_t)(uintptr_t)p, p; }
-void zinc_mtl_unwire(void *) {}
+// what is wired, for the tests; a set at rest is out of the GPU's reach
+static int64_t wired[2];
+static bool resting;
+void *zinc_mtl_wire(void *p, size_t, int set, void *, uint64_t *at) { return __atomic_add_fetch(&wired[set], 1, __ATOMIC_RELAXED), *at = (uint64_t)(uintptr_t)p, p; }
+void zinc_mtl_unwire(void *, int set) { __atomic_sub_fetch(&wired[set], 1, __ATOMIC_RELAXED); }
 void zinc_mtl_wire_commit(void) {}
-bool zinc_mtl_eager(void) { return true; }
-void *zinc_mtl_gate_create(void) { return calloc(1, 8); }
+void zinc_mtl_wire_rest(bool rest, void *) { __atomic_store_n(&resting, rest, __ATOMIC_RELEASE); }
+int64_t zinc_sim_wired(void) { return __atomic_load_n(&resting, __ATOMIC_ACQUIRE) ? 0 : __atomic_load_n(&wired[1], __ATOMIC_ACQUIRE); }
+void zinc_mtl_stream_forget(void *) {}
+bool zinc_mtl_eager(void) { return !async_on; }
+void *zinc_mtl_gate_create(void) { return calloc(1, sizeof(Gate)); }
 void zinc_mtl_gate_destroy(void *g) { free(g); }
-void zinc_mtl_gate_signal(void *g, uint64_t v, void *) { *(uint64_t *)g = v; }
-void zinc_mtl_gate_wait(void *g, uint64_t v, void *) {
-    if (*(uint64_t *)g < v) fprintf(stderr, "metal sim: a gate that nobody opened\n"), abort();
+void zinc_mtl_gate_signal(void *g, uint64_t v, void *s) {
+    if (!async_on) return (void)(((Gate *)g)->v = v);
+    Op *o = op(Op::SIGNAL);
+    o->gate = (Gate *)g, o->v = v, put(st(s), o);
 }
-uint64_t zinc_mtl_gate_value(void *g) { return *(uint64_t *)g; }
-void zinc_mtl_gate_set(void *g, uint64_t v) { *(uint64_t *)g = v; }
-void zinc_mtl_stream_flush(void *) {}
-bool zinc_mtl_stream_broken(void *) { return false; }
+void zinc_mtl_gate_wait(void *g, uint64_t v, void *s) {
+    if (!async_on) {
+        if (((Gate *)g)->v < v) fprintf(stderr, "metal sim: a gate that nobody opened\n"), abort();
+        return;
+    }
+    Op *o = op(Op::WAIT);
+    o->gate = (Gate *)g, o->v = v, put(st(s), o);
+}
+uint64_t zinc_mtl_gate_value(void *g) { return __atomic_load_n(&((Gate *)g)->v, __ATOMIC_ACQUIRE); }
+void zinc_mtl_gate_set(void *g, uint64_t v) { __atomic_store_n(&((Gate *)g)->v, v, __ATOMIC_RELEASE); }
+void zinc_mtl_stream_flush(void *s) { send(st(s)); }
+bool zinc_mtl_stream_broken(void *p) {
+    Stream *s = st(p);
+    pthread_mutex_lock(&s->m);
+    bool bad = s->failed;
+    pthread_mutex_unlock(&s->m);
+    return bad;
+}
+
+// Tests. Every stream is synced before a change of mode.
+void zinc_sim_async(bool on) { async_on = on; }
+// after so many launches; true: the last one asked for has not come yet
+bool zinc_sim_fail(int64_t launches, bool rest) { return fail_rest = rest, __atomic_exchange_n(&fail_in, launches, __ATOMIC_ACQ_REL) >= 0; }
+bool zinc_sim_refuse(int64_t launches) {
+    bool open = refuse_in >= 0;
+    return refuse_in = launches, open;
+}
+// what was put in and did not run yet
+uint64_t zinc_sim_open(void) {
+    uint64_t n = 0;
+    pthread_mutex_lock(&mu);
+    for (Stream *s = streams; s; s = s->next) pthread_mutex_lock(&s->m), n += s->queued - s->done, pthread_mutex_unlock(&s->m);
+    pthread_mutex_unlock(&mu);
+    return n;
+}
 
 // ---- kernels ----
 void *zinc_mtl_load_source(const char *) { return up ? malloc(1) : 0; }
@@ -356,9 +434,24 @@ static bool launch(const SimKernel *k, const unsigned *g, const unsigned *b, uns
     return true;
 }
 
-bool zinc_mtl_launch(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz, unsigned smem, void *, void **params) {
+bool zinc_mtl_launch(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz, unsigned smem, void *sp, void **params) {
     if (!up || !f) return false;
+    if (refuse_in >= 0 && --refuse_in == -1) return false;
     const unsigned g[3] = { gx, gy, gz }, b[3] = { bx, by, bz };
+    if (async_on) {
+        const SimKernel *k = (const SimKernel *)f;
+        Stream *s = st(sp);
+        Op *o = op(Op::LAUNCH);
+        o->k = k, o->smem = smem;
+        memcpy(o->g, g, sizeof g), memcpy(o->b, b, sizeof b);
+        for (int i = 0; i < k->n_params; i++) {
+            if (k->sizes[i] > sizeof o->val[i]) abort();
+            memcpy(o->val[i], params[i], k->sizes[i]);
+        }
+        put(s, o);
+        if (++s->n >= (s->n_sent ? 128 : 24)) send(s);
+        return true;
+    }
     pthread_mutex_lock(&mu);
     bool ok = launch((const SimKernel *)f, g, b, smem, params);
     pthread_mutex_unlock(&mu);
