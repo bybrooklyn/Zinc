@@ -63,12 +63,15 @@ fn readAll(fd: libc.fd_t, out: *std.ArrayList(u8)) void {
 }
 
 /// The client: sends `req`, then reads the reply to the end, or (`leave`) closes once the
-/// server has read it and is queued or generating, as a proxy does at its timeout.
+/// server has read it and is queued or generating, as a proxy does at its timeout. With
+/// `mid`, only once a few tokens of its reply are written.
 const Client = struct {
     fd: libc.fd_t,
     req: []const u8,
     leave: bool = false,
     half_close: bool = false,
+    mid: ?*Rig = null,
+    before: u64 = 0, // mid's tokens when the request was sent
     reply: std.ArrayList(u8) = .empty,
 
     arrivals: u64 = 0, // model_arrivals before the request was sent
@@ -77,6 +80,7 @@ const Client = struct {
     /// the request without the half-close that follows it.
     fn send(c: *Client) !void {
         c.arrivals = http.model_arrivals.load(.acquire);
+        if (c.mid) |r| c.before = r.produced();
         try http.writeAll(c.fd, c.req);
         if (c.half_close) _ = libc.shutdown(c.fd, libc.SHUT.WR);
     }
@@ -85,7 +89,11 @@ const Client = struct {
         if (!c.leave) return readAll(c.fd, &c.reply);
         // queued or generating once it asks for the model: its request was read in full
         while (http.model_arrivals.load(.acquire) == c.arrivals) std.Thread.yield() catch {};
-        std.Io.sleep(testing.io, .fromMilliseconds(100), .awake) catch {};
+        if (c.mid) |r| {
+            // by count, not by time: a release build writes thousands of tokens in 100 ms
+            const until = nowMs() + 60_000;
+            while (r.produced() < c.before + 8 and nowMs() < until) std.Thread.yield() catch {};
+        } else std.Io.sleep(testing.io, .fromMilliseconds(100), .awake) catch {};
         _ = libc.close(c.fd);
         c.fd = -1;
     }
@@ -133,9 +141,9 @@ const Rig = struct {
 
     /// Tokens generated so far, on every session.
     fn produced(r: *Rig) u64 {
-        var n = r.session.tokens_generated;
-        for (r.slots.sessions) |s| if (s) |x| {
-            n += x.tokens_generated;
+        var n = @atomicLoad(u64, &r.session.tokens_generated, .monotonic); // (read while it runs)
+        for (r.slots.sessions) |*s| if (s.*) |*x| {
+            n +%= @atomicLoad(u64, &x.tokens_generated, .monotonic);
         };
         return n;
     }
@@ -181,7 +189,7 @@ test "a proxy that closes mid-reply (no max_tokens) stops the generation and fre
     for ([_]bool{ false, true }) |batched| {
         const cfg = r.cfg(batched, limit);
         const before = r.produced();
-        var c: Client = .{ .fd = -1, .req = "", .leave = true };
+        var c: Client = .{ .fd = -1, .req = "", .leave = true, .mid = &r };
         defer c.reply.deinit(testing.allocator);
         try exchange(cfg, long, &c);
         const n = r.produced() - before;
