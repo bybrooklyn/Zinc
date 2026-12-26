@@ -28,7 +28,7 @@ pub fn route(f: Facts) Route {
 pub const margin: u64 = 4 << 30;
 
 pub fn need(file: u64) u64 {
-    return file + margin;
+    return file +| margin; // a file near maxInt must not wrap to a tiny floor
 }
 
 /// The memlock limit covers `bytes` (root has no limit that matters).
@@ -96,4 +96,12 @@ test "user manager from our cgroup" {
     var b: [128]u8 = undefined;
     try t.expectEqualStrings("/user.slice/user-1000.slice/user@1000.service", userManager(&b, "/user.slice/user-1000.slice/user@1000.service/app.slice/a.scope", 1000));
     try t.expectEqualStrings("/user.slice/user-7.slice/user@7.service", userManager(&b, "/user.slice/user-7.slice/session-3.scope", 7));
+}
+
+test "need saturates at maxInt instead of wrapping" {
+    try std.testing.expectEqual(margin, need(0));
+    try std.testing.expectEqual(margin + 1, need(1));
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), need(std.math.maxInt(u64) - margin));
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), need(std.math.maxInt(u64) - margin + 1));
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), need(std.math.maxInt(u64)));
 }
