@@ -162,7 +162,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     const pw = 2 * q_dim + 2 * kv_dim + idn;
     const xr = try xround.begin(d, m, st, n, if (ga == null) 0 else segs.len, ch, v.pinned[1], &v.prof);
     errdefer if (xr) |r| r.release(gpu); // no kernel left waiting for this thread
-    const slots = hal.metal and n <= xgpu.most_rows and !devstep.serial_shared and d.dfr == null and st.trace == null and !st.bf16_experts and xgpu.begin(d, m, st.pool);
+    const slots = hal.metal and n <= xgpu.most_rows and !devstep.serial_shared and d.dfr == null and st.trace == null and !st.bf16_experts and xgpu.begin(d, m, st.pool, st.routes);
     defer if (hal.metal) if (slots) d.xs.?.end();
     var pending: ?prefill_dev.PendingInj = null;
     for (m.layers, st.layers, 0..) |*layer, *ls, li| {

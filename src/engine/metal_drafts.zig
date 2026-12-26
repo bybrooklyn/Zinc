@@ -1,0 +1,40 @@
+//! ZINC_METAL_DRAFT=1 on a Mac with ZINC_XGPU=1: the small MTP head (cli/small_head.zig) drafts on the processor
+//! and the GPU checks its drafts, a round of up to four rows at once. Off until it is known to pay.
+const std = @import("std");
+const hal = @import("../gpu/hal.zig");
+const verify_dev = @import("verify_dev.zig");
+const xgpu = @import("xgpu.zig");
+const xtier = @import("xtier.zig");
+const State = @import("state.zig").State;
+
+/// The most drafts a round: with the word before them they are the rows xgpu.zig takes at once.
+pub const most = xgpu.most_rows - 1;
+
+/// Tests: on or off, whatever the environment says.
+pub var on_test: ?bool = null;
+
+pub fn asked() bool {
+    if (comptime !hal.metal) return false;
+    if (!xgpu.asked()) return false;
+    return on_test orelse if (std.c.getenv("ZINC_METAL_DRAFT")) |v| v[0] != 0 and v[0] != '0' else false;
+}
+
+/// The head is loaded: rounds of several tokens may run on the GPU, until close.
+pub fn open() void {
+    verify_dev.metal_rounds = true;
+}
+
+pub fn close() void {
+    verify_dev.metal_rounds = false;
+}
+
+/// The tier whose pages price st's rounds (spec.Depth.onFilePages): the processor computes the experts, or a
+/// Mac's GPU does where they lie. Null: experts are copied to a card, or none come from a file.
+pub fn tier(st: *const State) ?*xtier.Tiers {
+    if (st.dev != null and !(verify_dev.metal_rounds and asked())) return null;
+    return xtier.filePages();
+}
+
+test {
+    if (hal.metal) _ = @import("metal_drafts_test.zig");
+}

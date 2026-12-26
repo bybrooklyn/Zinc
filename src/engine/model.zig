@@ -715,6 +715,7 @@ test {
     _ = placement_mac;
     _ = @import("xwrap.zig");
     _ = @import("xwrap_test.zig");
+    _ = @import("metal_drafts.zig");
     _ = kv_room;
     _ = startup;
     _ = trunk_cache;

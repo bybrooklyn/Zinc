@@ -1365,7 +1365,7 @@ pub const Dev = struct {
         }
         var normed = false; // the last addInto did the next pre's norm
         if (d.xw) |w| w.wake();
-        const slots = hal.metal and d.xw == null and xgpu.begin(d, model, st.pool);
+        const slots = hal.metal and d.xw == null and xgpu.begin(d, model, st.pool, st.routes);
         defer if (hal.metal) if (slots) d.xs.?.end();
         const ahead = if (d.xw == null and !slots) d.ahead.get(d.gpa, model, st, d.xc) else null; // (a Mac's GPU reads them itself)
         const xr = if (ahead == null) try d.xrFor(model, st) else null;

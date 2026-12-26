@@ -203,6 +203,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_TOP_IN` | A file that `ZINC_TOP_OUT` wrote: its words are written, whatever the model would choose, so two engines can be compared at every word of one text. |
 | `ZINC_TOP_OUT` | File: a line a written word, its id and the 64 likeliest ids with their logits, `z` the logarithm of the sum over all, to compare two engines (`--spec 0`, plain steps). |
 | `ZINC_PF_SIDE` | Mac with the GPU on: `cpu` or `gpu` reads prompts; unset: the faster one, measured once a run. |
+| `ZINC_METAL_DRAFT` | Mac with `ZINC_XGPU=1`: `1` lets the small draft head (`mtp-small.safetensors`) guess up to three words ahead on the CPU, and the GPU checks them in one go. Default: off, being measured. |
 | `ZINC_METAL_FILL` | Mac with the GPU on. A tiny kernel runs beside a reply or a prompt, because macOS takes the GPU's clock down to a quarter in the gaps between launches. It ends 50 ms after the last launch. `0`: off. Default: on. |
 | `ZINC_METAL_GEMM` | Mac with the GPU on. `1`: a prompt's int8 matrix products run on simdgroup matrices, which round weights and tokens to half. Default: off, sums in float. |
 | `ZINC_METAL_PROF` | Mac with the GPU on. `1`: a line a written token and a table at the end of `zn gen`: GPU time and gaps, sending, waiting, missing experts and their reads, wiring. `2`: also by kernel, each launch in a command buffer of its own (slower). Default: off. |

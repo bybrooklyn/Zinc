@@ -7,13 +7,14 @@ const os = @import("../sys/os.zig");
 const xtier = @import("../engine/xtier.zig");
 const xpaged = @import("../engine/xpaged.zig");
 const xahead = @import("../engine/xahead.zig");
+const metal_drafts = @import("../engine/metal_drafts.zig");
 
 pub const name = "mtp-small.safetensors";
 
 /// The head to draft with when nobody named a drafter: beside the model, else where the other heads are.
-/// Null on other machines, and when the trunk is on the GPU.
+/// Null on other machines, and when the trunk is on the GPU (but for metal_drafts.zig).
 pub fn find(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []const u8, gpu: bool) !?[]const u8 {
-    if (gpu or xtier.filePages() == null) return null;
+    if ((gpu and !metal_drafts.asked()) or xtier.filePages() == null) return null;
     return there(io, arena, home, model_dir);
 }
 
@@ -42,6 +43,7 @@ pub fn keep(head: *const engine.Mtp, ck: *const engine.Checkpoint) void {
 
 /// Before the head and its file go.
 pub fn drop() void {
+    metal_drafts.close();
     xpaged.beside.store(0, .monotonic);
     if (xtier.current) |t| if (t.ahead) |a| a.setOther(null);
 }
