@@ -157,3 +157,72 @@ test "Metal: part of the experts on the GPU, the missing ones read meanwhile: th
     try testing.expect(check.layers > ntok);
     try testing.expectEqual(@as([check.stages]u64, @splat(0)), check.wrong);
 }
+
+test "Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not" {
+    if (comptime !hal.metal) return error.SkipZigTest;
+    const verify_dev = @import("verify_dev.zig");
+    const gdn_round = @import("gdn_round.zig");
+    gdn_round.snap = true; // (the small model's heads have no kernel for the other way; round_metal_test.zig has it)
+    defer gdn_round.snap = null;
+    xgpu.on_test = true;
+    defer xgpu.on_test = null;
+    xgpu.map_first = false;
+    defer xgpu.map_first = true;
+    xwrap.room_test = 0;
+    defer xwrap.room_test = null;
+    defer if (comptime stop.sim) stop.zinc_sim_async(false);
+    const gpa = testing.allocator;
+    var toks: [40]u32 = undefined;
+    for (&toks, 0..) |*t, i| t.* = @intCast(7 + i * 37 % 290);
+    var want: ?[]f32 = null; // [toks][V], of single steps
+    defer if (want) |w| gpa.free(w);
+    for ([_]bool{ false, true }) |ahead| for ([_]bool{ false, true }) |rounds| {
+        if (rounds or ahead) if (comptime stop.sim) stop.zinc_sim_async(ahead);
+        var s: stop.Filed = undefined;
+        try s.init();
+        defer s.deinit();
+        const m = &s.f.model;
+        const V = m.cfg.vocab_size;
+        const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+        defer gpu.deinit();
+        _ = try offload.upload(gpu, m, .{ .reserve = 0 });
+        var st = try mz.State.init(gpa, m);
+        defer st.deinit();
+        const d = try Dev.init(gpa, gpu, m);
+        defer d.deinit();
+        st.gpu = gpu;
+        try d.push(&st);
+        st.dev = d;
+        defer st.dev = null;
+        xtier.current = s.f.t;
+        defer xtier.current = null;
+        const rows = try gpa.alloc(f32, 5 * V);
+        defer gpa.free(rows);
+        if (want == null) want = try gpa.alloc(f32, toks.len * V);
+        var at: usize = 0;
+        var r: usize = 0;
+        while (at + 5 <= toks.len) : (r += 1) {
+            for (0..s.f.t.hot.len) |i| { // experts come and go
+                const hot = i % 5 != r % 5 and i % 2 == 0;
+                if (s.f.t.hot[i] != hot) _ = xpaged.apply(s.f.t, s.f.t.paged.?, i, hot);
+            }
+            const n = if (rounds) ([_]usize{ 2, 3, 1, 4, 5, 2 })[r % 6] else 1; // (5: more than fit together)
+            const kept = if (r % 4 == 1) n - 1 else n;
+            if (n == 1) {
+                const lg = (try m.step(&st, toks[at], true)).?;
+                if (rounds) try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want.?[at * V ..][0..V]), std.mem.sliceAsBytes(lg)) else @memcpy(want.?[at * V ..][0..V], lg);
+            } else {
+                try verify_dev.run(m, &st, d, toks[at..][0..n], &.{n}, rows, null);
+                try verify_dev.keep(m, &st, d, 0, toks[at..][0..n], kept);
+                try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want.?[at * V ..][0 .. n * V]), std.mem.sliceAsBytes(rows[0 .. n * V]));
+            }
+            at += @max(kept, 1);
+        }
+        const x = d.xs.?;
+        try testing.expect(x.layers_run >= r * m.layers.len / 2 and x.missed > 0 and x.bytes > 0);
+        try testing.expect(!gpu.failed);
+        try testing.expectEqual(x.sent, x.served);
+        x.deinit();
+        d.xs = null;
+    };
+}
