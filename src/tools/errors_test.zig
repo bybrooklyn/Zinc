@@ -188,6 +188,7 @@ test "errors: any cut of any output is read without a fault, and the size stays 
             try s.appendSlice(a, all[from..@min(all.len, from + r.random().uintLessThan(usize, 5000))]);
             if (r.random().boolean()) try s.append(a, '\n');
         }
+        if (s.items.len == 0) continue; // (each cut was empty: nothing to change or shorten)
         for (0..r.random().uintLessThan(usize, 20)) |_| s.items[r.random().uintLessThan(usize, s.items.len)] = r.random().int(u8);
         if (try errors.shorten(a, s.items, .{ .root = root, .saved = "/tmp/out-1.txt" })) |got| {
             try testing.expect(got.len < s.items.len and got.len < 24 << 10);
