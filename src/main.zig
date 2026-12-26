@@ -363,6 +363,7 @@ fn run(init: std.process.Init) !u8 {
             return zinc.expert_bench.run(io, arena, o.threads, stdout);
         }
         if (args.len > 2 and std.mem.eql(u8, args[2], "defer")) return zinc.defer_bench.run(io, arena, args[3..], stdout);
+        if (args.len > 2 and std.mem.eql(u8, args[2], "l3")) return zinc.l3_bench.run(io, arena, args[3..], stdout);
         if (args.len > 2 and std.mem.eql(u8, args[2], "prefetch")) return zinc.prefetch_bench.main(io, arena, args[3..], stdout);
         if (args.len > 2 and std.mem.eql(u8, args[2], "pick")) return zinc.pick_bench.main(arena, args[3..], stdout);
         if (args.len > 2 and std.mem.eql(u8, args[2], "recycle")) return zinc.recycle_bench.run(io, arena, args[3..], stdout);

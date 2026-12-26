@@ -141,6 +141,7 @@ pub const dev_climb_bench = @import("cli/dev_climb_bench.zig");
 pub const expert_bench = @import("cli/expert_bench.zig");
 pub const defer_bench = @import("cli/defer_bench.zig");
 pub const prefetch_bench = @import("cli/prefetch_bench.zig");
+pub const l3_bench = @import("cli/l3_bench.zig");
 pub const pick_bench = @import("cli/pick_bench.zig");
 pub const recycle_bench = @import("cli/recycle_bench.zig");
 pub const xcache_bench = @import("cli/xcache_bench.zig");
