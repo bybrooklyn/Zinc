@@ -113,6 +113,118 @@ test "ds2_hear: a row hears the rows up to its own, 8 heads with a distance pena
     };
 }
 
+fn bfBits(x: f32) u16 {
+    return @truncate(@as(u32, @bitCast(x)) >> 16);
+}
+
+// ds2_attn_part + ds2_attn_fin against the old formula in f64: each row's 16 heads over the shared keys (lst's n
+// positions, or the first n rows when lst is absent) and the block's own rows 0..r, with the learned sink.
+fn attnCase(gpu: *Gpu, a: std.mem.Allocator, n: usize, use_lst: bool) !void {
+    var prng = std.Random.DefaultPrng.init(0xa77 + n);
+    const rnd = prng.random();
+    const P = 3100; // rows of the target's cache
+    const K = try a.alloc(u16, P * 512);
+    const V = try a.alloc(u16, P * 512);
+    for (K) |*v| v.* = bfBits(rnd.floatNorm(f32));
+    for (V) |*v| v.* = bfBits(rnd.floatNorm(f32));
+    const kb = try a.alloc(f32, 7 * 512);
+    const vb = try a.alloc(f32, 7 * 512);
+    const q = try a.alloc(f32, 7 * 16 * 256);
+    const qin = try a.alloc(f32, 7 * 8192);
+    const sink = try a.alloc(f32, 16);
+    for (kb) |*v| v.* = rnd.floatNorm(f32);
+    for (vb) |*v| v.* = rnd.floatNorm(f32);
+    for (q) |*v| v.* = rnd.floatNorm(f32);
+    for (qin) |*v| v.* = rnd.floatNorm(f32);
+    for (sink) |*v| v.* = rnd.floatNorm(f32);
+    const pos = try a.alloc(u32, n);
+    for (pos, 0..) |*p, i| p.* = if (use_lst) @intCast(i + i / 2) else @intCast(i);
+    const pq = try up(gpu, q);
+    defer gpu.freeDev(pq);
+    const pkb = try up(gpu, kb);
+    defer gpu.freeDev(pkb);
+    const pvb = try up(gpu, vb);
+    defer gpu.freeDev(pvb);
+    const pqin = try up(gpu, qin);
+    defer gpu.freeDev(pqin);
+    const pK = try up(gpu, K);
+    defer gpu.freeDev(pK);
+    const pV = try up(gpu, V);
+    defer gpu.freeDev(pV);
+    const psink = try up(gpu, sink);
+    defer gpu.freeDev(psink);
+    const plst: hal.DevPtr = if (use_lst) try up(gpu, pos) else 0;
+    defer if (plst != 0) gpu.freeDev(plst);
+    const pcnt = try up(gpu, &[_]u32{@intCast(n)});
+    defer gpu.freeDev(pcnt);
+    const ppart = try gpu.allocF32(33 * 7 * 16 * 256);
+    defer gpu.freeDev(ppart);
+    const ppst = try gpu.allocF32(33 * 7 * 16 * 2);
+    defer gpu.freeDev(ppst);
+    const pout = try gpu.allocF32(7 * 16 * 256);
+    defer gpu.freeDev(pout);
+    const pstats = try gpu.allocF32(7 * 32);
+    defer gpu.freeDev(pstats);
+    var a1 = [_]?*anyopaque{ @ptrCast(@constCast(&pq)), @ptrCast(@constCast(&pkb)), @ptrCast(@constCast(&pvb)), @ptrCast(@constCast(&pK)), @ptrCast(@constCast(&pV)), @ptrCast(@constCast(&ppart)), @ptrCast(@constCast(&ppst)), @ptrCast(@constCast(&plst)), @ptrCast(@constCast(&pcnt)) };
+    try gpu.launch(try gpu.func("ds2_attn_part"), .{ 33, 2, 7 }, .{ 256, 1, 1 }, 0, &a1);
+    var a2 = [_]?*anyopaque{ @ptrCast(@constCast(&ppart)), @ptrCast(@constCast(&ppst)), @ptrCast(@constCast(&psink)), @ptrCast(@constCast(&pqin)), @ptrCast(@constCast(&pout)), @ptrCast(@constCast(&pstats)) };
+    try gpu.launch(try gpu.func("ds2_attn_fin"), .{ 16, 7, 1 }, .{ 256, 1, 1 }, 0, &a2);
+    const out = try a.alloc(f32, 7 * 16 * 256);
+    const stats = try a.alloc(f32, 7 * 32);
+    try gpu.get(out, pout);
+    try gpu.get(stats, pstats);
+    for (0..7) |r| for (0..16) |h| {
+        const g = h / 8;
+        const nk = n + r + 1;
+        const e = try a.alloc(f64, nk);
+        var mx: f64 = -std.math.inf(f64);
+        for (0..nk) |j| {
+            var s: f64 = 0;
+            for (0..256) |t| {
+                const kv: f64 = if (j < n)
+                    @as(f32, @bitCast(@as(u32, K[@as(usize, pos[j]) * 512 + g * 256 + t]) << 16))
+                else
+                    kb[((j - n) * 2 + g) * 256 + t];
+                s += @as(f64, q[(r * 16 + h) * 256 + t]) / 16.0 * kv;
+            }
+            e[j] = s;
+            mx = @max(mx, s);
+        }
+        var sum: f64 = 0;
+        for (e) |*x| {
+            x.* = @exp(x.* - mx);
+            sum += x.*;
+        }
+        const lse = mx + @log(sum);
+        const ps = 1 / (1 + @exp(-(@as(f64, sink[h]) - lse)));
+        try near(@floatCast(ps), stats[r * 32 + h], 1e-4);
+        try near(@floatCast(std.math.tanh(0.1 * lse)), stats[r * 32 + 16 + h], 1e-4);
+        for (0..256) |t| {
+            var o: f64 = 0;
+            for (0..nk) |j| {
+                const vv: f64 = if (j < n)
+                    @as(f32, @bitCast(@as(u32, V[@as(usize, pos[j]) * 512 + g * 256 + t]) << 16))
+                else
+                    vb[((j - n) * 2 + g) * 256 + t];
+                o += e[j] * vv;
+            }
+            const gate = 1 / (1 + @exp(-@as(f64, qin[r * 8192 + h * 512 + 256 + t])));
+            try near(@floatCast(o / sum * (1 - ps) * gate), out[(r * 16 + h) * 256 + t], 1e-4);
+        }
+    };
+}
+
+test "ds2_attn_part and ds2_attn_fin: each row's heads over the shared keys and its own, the old formula, on the GPU" {
+    const gpu = try cuda();
+    defer gpu.deinit();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try attnCase(gpu, a, 2052, true);
+    try attnCase(gpu, a, 150, false);
+    try attnCase(gpu, a, 0, false);
+}
+
 test "ds2_tail_e: the tail's input is the row's state and the last token's normed embedding, on the GPU" {
     const gpu = try cuda();
     defer gpu.deinit();

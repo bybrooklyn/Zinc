@@ -117,7 +117,8 @@ const Kernels = struct {
     kv: hal.Func,
     keep: hal.Func,
     pick: hal.Func,
-    attn: hal.Func,
+    attn_part: hal.Func,
+    attn_fin: hal.Func,
     gdn: hal.Func,
     lat: hal.Func,
     gate: hal.Func,
@@ -136,7 +137,7 @@ const Kernels = struct {
     tail_e: hal.Func,
     dice: hal.Func,
 };
-const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn", "ds2_attn" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "dice", "ds2_dice" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
+const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn_part", "ds2_attn_part" }, .{ "attn_fin", "ds2_attn_fin" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "dice", "ds2_dice" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
 
 /// What a pass reads of the target (all in VRAM but the token).
 const early = 3; // tokens before a look at their probabilities
@@ -216,7 +217,7 @@ pub const DSpine2 = struct {
 
     /// The first design's tail: a correction from the bridge before it, attention over its own tokens after it.
     const TailX = struct { l_norm: Ptr, i_norm: Ptr, s_norm: Ptr, i_down: Mat, i_up: Mat, p_norm: Ptr, qkv: Mat, o: Mat };
-    const Bufs = struct { zero: Ptr, at: Ptr, lst: Ptr, n_lst: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr, wk: Ptr, wv: Ptr };
+    const Bufs = struct { zero: Ptr, at: Ptr, lst: Ptr, n_lst: Ptr, taps: Ptr, bnd: Ptr, ea: Ptr, tmp: Ptr, cat: Ptr, md: Ptr, lat: Ptr, c5: Ptr, cx: Ptr, h: Ptr, hn: Ptr, hc: Ptr, hq: Ptr, dyn: Ptr, qi: Ptr, q: Ptr, ki: Ptr, k: Ptr, v: Ptr, ao: Ptr, st: Ptr, o: Ptr, g: Ptr, u: Ptr, gq: Ptr, gk: Ptr, gb: [3]Ptr, go: Ptr, steer: Ptr, r: Ptr, lc: Ptr, cl: Ptr, ids: Ptr, ld: Ptr, ix: Ptr, pr: Ptr, cnt: Ptr, ep: Ptr, en: Ptr, hs: Ptr, sp: Ptr, um: Ptr, si: Ptr, lg: Ptr, ci: Ptr, tin: Ptr, ks: Ptr, vs: Ptr, sc: Ptr, out: Ptr, wk: Ptr, wv: Ptr, pa: Ptr, pst: Ptr };
 
     pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embed: Mat, lm_head: Mat, target_layers: usize) !*DSpine2 {
         if (embed.cols != H or lm_head.cols != H or target_layers != 40 or embed.rows < lm_head.rows) return error.DFlashTargetMismatch;
@@ -255,8 +256,9 @@ pub const DSpine2 = struct {
             .{ "um", B * 512 },   .{ "si", B * 1024 },  .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
             .{ "tin", 2560 },     .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
             .{ "out", dice_out }, .{ "at", at_dice },   .{ "lst", layers * list },   .{ "n_lst", layers },
-            .{ "wk", list * 256 }, .{ "wv", list * 256 }, // K and V unpacked to bf16, a layer at a time
-            .{ "zero", H },
+            .{ "wk", list * 256 },   .{ "wv", list * 256 }, // K and V unpacked to bf16, a layer at a time
+            .{ "zero", H },          .{ "pa", 33 * B * 4096 },
+            .{ "pst", 33 * B * 32 },
         }) |x| @field(d.b, x[0]) = try d.alloc(x[1]);
         for (&d.b.gb, [_]usize{ H, 4 * H, 4 * H }) |*p, n| p.* = try d.alloc(3 * n);
         return d;
@@ -765,7 +767,8 @@ pub const DSpine2 = struct {
         const lst = at(b.lst, i * list);
         const n = at(b.n_lst, i);
         if (cut) try d.go(d.kn.kv, .{ list, 2, 1 }, 256, .{ in.k[i], in.v[i], b.wk, b.wv, lst, n, @as(u32, @intFromBool(in.codec == .int8)) });
-        try d.go(d.kn.attn, .{ 16, B, 1 }, 256, .{ b.q, b.k, b.v, b.qi, if (cut) b.wk else in.k[i], if (cut) b.wv else in.v[i], l.sink, b.ao, b.st, if (cut) @as(Ptr, 0) else lst, n });
+        try d.go(d.kn.attn_part, .{ 33, 2, B }, 256, .{ b.q, b.k, b.v, if (cut) b.wk else in.k[i], if (cut) b.wv else in.v[i], b.pa, b.pst, if (cut) @as(Ptr, 0) else lst, n });
+        try d.go(d.kn.attn_fin, .{ 16, B, 1 }, 256, .{ b.pa, b.pst, l.sink, b.qi, b.ao, b.st });
         try gpu.mmDev(l.o, B, b.ao, b.o);
         try gpu.mmDev(l.ad_down, B, b.o, b.lat);
         try d.silu(b.lat, B * 256);
