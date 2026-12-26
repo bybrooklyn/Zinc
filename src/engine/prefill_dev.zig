@@ -249,7 +249,8 @@ fn preAddAll(d: *Dev, b: *Bufs, c: anytype, h: *const Hyper, norm: Ptr, n: usize
     } else {
         if (pending) |pj| try finishPending(d, b, c, n, pj);
         var p1 = [_]?*anyopaque{ &streams, &nrm, &normed, &H, &eps, &hc };
-        try gpu.launch(d.k.rms, .{ hc * nn, 1, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        // (on Metal the threads of a step's norm, normStreams: they decide the order of the sum)
+        try gpu.launch(d.k.rms, .{ hc * nn, 1, 1 }, .{ if (hal.metal and H % 64 == 0) 1024 else 256, 1, 1 }, 0, &p1);
     }
     return preAfterNorm(d, b, c, h, n, with_inject);
 }
@@ -281,7 +282,9 @@ pub fn finishPending(d: *Dev, b: *Bufs, c: anytype, n: usize, pj: PendingInj) !v
         var pa = [_]?*anyopaque{ &y, &shy, &sc, &Hu, &nn };
         try d.gpu.launch(d.k.add_sig, grid(H * n), .{ 256, 1, 1 }, 0, &pa);
     }
-    try inject(d, b, c, n);
+    var s = b.*;
+    s.y = pj.y; // (a slice's own rows)
+    try inject(d, &s, c, n);
 }
 
 fn preAfterNorm(d: *Dev, b: *Bufs, c: anytype, h: *const Hyper, n: usize, with_inject: bool) !void {
@@ -346,6 +349,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     const was = rt.prefill;
     rt.prefill = true;
     defer rt.prefill = was;
+    if (hal.metal) hal.Backend.atWork(true);
+    defer if (hal.metal) hal.Backend.atWork(false);
     const slice_was = hc_slice;
     hc_slice = if (st.taps != null) 0 else hc_slice_pin orelse debug_env.hcSlice() / 64 * 64; // (taps read the chunk's norms and gate)
     defer hc_slice = slice_was;
@@ -765,7 +770,12 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             pp.fold();
         }
         st.streams = own;
-        if (done + n >= tokens.len or st.chunk_hook != null) hyper.pre(c, st, &m.mixer, st.x[0..H], null);
+        if (done + n >= tokens.len or st.chunk_hook != null) if (hal.metal) { // (where a step makes it: the same bits)
+            var last = b.*;
+            last.streams += (n - 1) * H4 * 4;
+            try pre(d, &last, c, &m.mixer, d.mixer_norm, 1, false);
+            try gpu.get(st.x[0..H], b.x);
+        } else hyper.pre(c, st, &m.mixer, st.x[0..H], null);
         st.pos = p0 + n;
         done += n;
         mk.finish(st, p0, c.idx_group);
@@ -1342,6 +1352,8 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
     const hooks = st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts;
     const opts = xpf.Opts.fromEnv();
     const can_stream = !d.xpf_off and !hooks and opts != null;
+    // a Mac: the caller's chunk, the experts on the CPU (no streaming kernels; nothing to stream to)
+    if (hal.metal) return .{ .per = pinned orelse per, .stream = false };
     // (every layer resident: no ring to lend the lm_head's VRAM to; measured on Vulkan only)
     if (pinned) |pc| return .{ .per = pc, .lend = can_stream and can_lend and n_tok > pc and !(hal.vulkan() and resCount(m, d) == m.layers.len) };
     if (per < 256 or n_tok <= per or hooks) return .{ .per = per };

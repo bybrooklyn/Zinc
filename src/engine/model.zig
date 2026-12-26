@@ -6,6 +6,7 @@ const checkpoint = @import("checkpoint.zig");
 const hyper = @import("hyper.zig");
 const ple = @import("ple.zig");
 const gdn = @import("gdn.zig");
+const hal = @import("../gpu/hal.zig");
 const attn = @import("attn.zig");
 
 const moe = @import("moe.zig");
@@ -61,6 +62,8 @@ pub const ram_budget = @import("ram_budget.zig");
 pub const placement_mac = @import("placement_mac.zig");
 pub const placement_shared = @import("placement_shared.zig");
 pub const one_piece = @import("one_piece.zig");
+pub const pf_side = @import("pf_side.zig");
+pub const likely = @import("likely.zig");
 pub const kv_room = @import("kv_room.zig");
 pub const gen_limit = @import("gen_limit.zig");
 pub const qmat = @import("qmat.zig");
@@ -422,6 +425,9 @@ pub const Model = struct {
         const c = &self.cfg;
         const H = c.hidden_size;
         if (st.decode_profile) |profile| profile.host_calls += 1;
+        if (@import("debug_env").nudge()) for (st.streams) |*v| {
+            v.* = std.math.nextAfter(f32, v.*, std.math.inf(f32));
+        };
         st.ropeAt(st.pos3(st.pos), st.cos, st.sin);
 
         // the n-gram rows depend only on the tokens: start reading them before layer 0
@@ -528,7 +534,8 @@ pub const Model = struct {
     /// prefill that hands each chunk's final HC streams to `sink` (an MTP drafter's).
     pub fn prefillFed(self: *const Model, st: *State, tokens: []const u32, want_logits: bool, output: ?RestrictedOutput, sink: ?prefill_zig.Sink) !?[]const f32 {
         if (tokens.len == 0) return null;
-        if (st.trace != null or tokens.len == 1) {
+        // (a Mac's GPU reads a single one too, or its bits would be the processor's)
+        if (st.trace != null or (tokens.len == 1 and !(hal.metal and st.trunk != null and st.dev == null))) {
             ttft.note(0, 0, 0, "steps");
             var out: ?[]const f32 = null;
             for (tokens, 0..) |*t, i| {
@@ -706,6 +713,8 @@ test {
     _ = ram_budget;
     _ = @import("trunk8.zig");
     _ = placement_mac;
+    _ = @import("xwrap.zig");
+    _ = @import("xwrap_test.zig");
     _ = kv_room;
     _ = startup;
     _ = trunk_cache;

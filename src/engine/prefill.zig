@@ -12,6 +12,8 @@ const gdn = @import("gdn.zig");
 const attn = @import("attn.zig");
 const ple = @import("ple.zig");
 const moe = @import("moe.zig");
+const xgpu = @import("xgpu.zig");
+const hal = @import("../gpu/hal.zig");
 const groupRms = @import("math.zig").groupRms;
 const Config = @import("config.zig").Config;
 const now = @import("gpu.zig").Gpu.now;
@@ -115,6 +117,8 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     // the trunk resident on the GPU when there is one (calibration, per-token logits and
     // a streams buffer use the host path)
     if (st.gdn_round != null and per < tokens.len) return error.RoundChunked; // one pass
+    const side = @import("pf_side.zig").aside(m, st); // (a Mac whose processor reads faster)
+    defer if (side) |a| a.back(st);
     if (st.trunk) |d| {
         if (logits == null and streams == null and st.calib == null and st.gdn_round == null and !debug_env.noDevprefill()) {
             const start = st.decodeNow();
@@ -150,6 +154,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     var done: usize = 0;
     while (done < tokens.len) {
         if (warming) warm.advance(done);
+        if (comptime hal.metal) if (side) |a| if (a.trunk) |d| if (tokens.len - done <= @max(per, xgpu.soon_tokens)) xgpu.soon(d, m); // (it writes on the GPU)
         var end = @min(tokens.len, done + per);
         if (st.pf_want) |w| { // (a restart point ends the chunk: no streamed experts to spare here)
             const at = w.next(w.ctx, st.pos);

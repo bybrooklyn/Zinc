@@ -254,7 +254,13 @@ pub fn ctxDead() bool {
 
 /// Tests: the next `fail_ops` sync/transfer calls fail (injected fault), once each.
 pub var fail_ops: usize = 0;
+/// Tests: the call after so many fails.
+pub var fail_after: ?usize = null;
 pub fn injectFailure() bool {
+    if (fail_after) |n| {
+        fail_after = if (n > 0) n - 1 else null;
+        if (n == 0) fail_ops = 1;
+    }
     if (fail_ops == 0) return false;
     fail_ops -= 1;
     _ = injected_pending.fetchAdd(1, .acq_rel);
@@ -488,7 +494,8 @@ pub const ledger = struct {
 };
 
 /// Apple GPUs run the Metal HAL (metal.zig); elsewhere CUDA or Vulkan, picked at init.
-pub const metal = @import("builtin").os.tag.isDarwin();
+/// -Dmetal-sim: that HAL on Linux too, over a simulator (metal/sim).
+pub const metal = @import("builtin").os.tag.isDarwin() or @import("debug_env").metal_sim;
 /// CUresult of the last CUDA loadPtx (0 elsewhere or after a success); 222 = PTX newer than the driver.
 pub fn loadErr() c_int {
     return if (metal or hip or vulkan()) 0 else zinc_cuda_load_err();

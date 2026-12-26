@@ -155,6 +155,7 @@ pub const Verify = struct {
     /// The most tokens a round can verify: a rejected token's PLE ring slot must not
     /// have overwritten a kept one's.
     pub fn maxTokens(st: *const State) usize {
+        if (hal.metal and !@import("builtin").is_test and !metal_rounds) return 1;
         var n: usize = std.math.maxInt(usize);
         for (st.layers) |*ls| if (ls.ple) |ps| {
             n = @min(n, ps.ring.len / st.streams.len);
@@ -313,6 +314,10 @@ pub const Verify = struct {
     }
 };
 
+/// Rounds of several tokens on a Mac's GPU: only where they are measured (cli/dev_round_bench.zig) until they are
+/// known to pay.
+pub var metal_rounds: bool = false;
+
 /// The made (or grown) buffers for rounds of n tokens.
 fn ensure(d: *Dev, m: *const Model, st: *const State, n: usize) !*Verify {
     var prof: round_dev.Prof = .{};
@@ -367,6 +372,8 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, segs: []co
         d.long_idle += 1;
         if (d.long_idle >= long_idle) dropLong(d);
     }
+    if (hal.metal) hal.Backend.atWork(true); // (the GPU keeps its clock)
+    defer if (hal.metal) hal.Backend.atWork(false);
     v.n = tokens.len;
     try v.save(d, st, if (gdn_round.old()) null else gdn_tree.word(segs) catch null);
     // Time the whole round at the caller. Its host helpers overlap device work.
@@ -542,6 +549,8 @@ pub fn rowTo(d: *Dev, i: usize, out: []f32) !void {
 /// After run: keep the first n nodes of path si (n >= 1), as if only they had been fed;
 /// tokens are that path's. Always called: the host state takes the kept rows here.
 pub fn keep(m: *const Model, st: *State, d: *Dev, si: usize, tokens: []const u32, n: usize) !void {
+    if (hal.metal) hal.Backend.atWork(true);
+    defer if (hal.metal) hal.Backend.atWork(false);
     const v = cur(d);
     std.debug.assert(si < v.n_segs and n >= 1 and n <= v.seg_len[si]);
     const c = &m.cfg;

@@ -7,6 +7,7 @@ const std = @import("std");
 const filemap = @import("filemap.zig");
 const prefetch = @import("prefetch.zig");
 const pm = @import("placement_mac.zig");
+const hal = @import("../gpu/hal.zig");
 const os = @import("../sys/os.zig");
 const Tiers = @import("xtier.zig").Tiers;
 
@@ -170,14 +171,26 @@ pub fn tick(t: *Tiers, p: *Paged, period: bool) void {
     if (p.over()) sweep(t, p, p.cap / 4 * 3);
 }
 
+/// Bytes of the file that the GPU has wired (xgpu.zig): macOS counts them neither as free nor as file pages.
+pub var wired: std.atomic.Value(u64) = .init(0);
+/// Of them the trunk's. (Counted or not by whether macOS happened to have it wired, the tier was 2 GB apart.)
+pub var wired_trunk: std.atomic.Value(u64) = .init(0);
+
 /// Bytes of another file whose pages should stay too (a drafting head's): the experts' share makes room.
 pub var beside: std.atomic.Value(u64) = .init(0);
+
+/// To measure (cli/dev_climb_bench.zig): this many bytes for the experts while macOS says memory is fine. 0: off.
+pub var lab_room: std.atomic.Value(u64) = .init(0);
 
 /// pm.tierNow with this Mac's numbers.
 pub fn macRoom(share: u64) u64 {
     const more = beside.load(.monotonic);
     const m = os.macMem() orelse return share -| more;
-    return pm.tierNow(share -| more, m.avail, @import("ram_budget.zig").mac_trunk + more, m.pressure);
+    if (m.pressure == 1) {
+        const v = lab_room.load(.monotonic);
+        if (v > 0) return v;
+    }
+    return pm.tierNow(share -| more, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk + more, m.pressure);
 }
 
 test {

@@ -651,7 +651,7 @@ test "kvFetchHost: a failed row put leaves AttnState unchanged (no partial commi
     try gpu.put(dv, &zeros);
     const tab16: [16 * 32]f32 = @splat(0);
     try x.setTab(&tab16, 16);
-    _ = try x.kvPrep(0, &as, 255, 6, dk, dv, &norm);
+    if (!try x.kvPrep(0, &as, 255, 6, dk, dv, &norm)) return error.SkipZigTest; // (Metal: the CPU makes these rows)
     var failing = testing.FailingAllocator.init(gpa, .{ .fail_index = 1 });
     const r = x.kvFetchHost(0, &as, failing.allocator(), null, 255, 6);
     try testing.expectError(error.OutOfMemory, r);

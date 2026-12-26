@@ -12,6 +12,7 @@ const filemap = @import("filemap.zig");
 const wn_mod = @import("willneed.zig");
 const warm = @import("warm.zig");
 const xpaged = @import("xpaged.zig");
+const hal = @import("../gpu/hal.zig");
 const os = @import("../sys/os.zig");
 pub const look = @import("xpaged_look.zig");
 
@@ -127,6 +128,9 @@ pub const Tiers = struct {
     }
 
     pub fn destroy(t: *Tiers, gpa: std.mem.Allocator) void {
+        // (first: the readers look into what is freed below)
+        if (t.ahead) |a| a.stop();
+        t.ahead = null;
         gpa.free(t.counts);
         gpa.free(t.pfcounts);
         gpa.free(t.score);
@@ -135,13 +139,12 @@ pub const Tiers = struct {
         gpa.free(t.in_vram);
         gpa.free(t.expert_bytes);
         gpa.free(t.wn_cache);
-        if (t.ahead) |a| a.stop();
         if (t.paged) |p| p.destroy(gpa);
         if (t.wn_owned) if (t.willneed_shards) |s| std.heap.page_allocator.free(s);
         gpa.destroy(t);
     }
 
-    fn layerOf(t: *Tiers, l: bpx.Layer) ?usize {
+    pub fn layerOf(t: *Tiers, l: bpx.Layer) ?usize {
         const g = t.last_li.load(.monotonic);
         if (g < t.layers.len and t.layers[g].gu.ptr == l.gu.ptr) return g;
         for (t.layers, 0..) |x, li| if (x.gu.ptr == l.gu.ptr) {
@@ -155,6 +158,11 @@ pub const Tiers = struct {
     /// uses, which advance the decay clock in fold().
     pub fn note(t: *Tiers, l: bpx.Layer, sel: []const u32) void {
         const li = t.layerOf(l) orelse return if (t.ahead) |a| a.askOther(l, sel);
+        t.noteAt(li, sel);
+    }
+
+    /// The same by the layer's number.
+    pub fn noteAt(t: *Tiers, li: usize, sel: []const u32) void {
         const ne = t.layers[0].gu.len;
         for (sel) |e| if (e < ne) {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
@@ -642,6 +650,7 @@ fn drive(period_ms: u64) void {
             var ts: std.c.timespec = .{ .sec = 0, .nsec = @intCast(step * @as(u64, 1_000_000)) };
             _ = std.c.nanosleep(&ts, &ts);
             slept += step;
+            if (hal.metal) @import("xgpu.zig").rest();
         }
         const t = current orelse continue;
         if (t.paged) |p| {

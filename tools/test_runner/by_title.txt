@@ -1,4 +1,6 @@
 cli.chat.headless.test.B6: manual mode refuses a scripted run_code through the real loop; auto runs it clean
+cli.dev_climb_bench.test.the climb of what the GPU may wire runs to its end on the GPU and gives the limit back
+cli.dev_round_bench.test.rounds of given words on the GPU have a step's bits, and their times are printed
 cli.gate_test.test.gate --prefill sets st.trunk through the helper run calls (GPU tier)
 cli.gpu_trial.test.on the GPU: the card's own check passes
 engine.dflash_test.test.DFlash2 in a two-branch mix on the device trunk: the kept branch's taps feed it
@@ -14,6 +16,7 @@ engine.mtp_x.test.bitplane head experts: drafts close to the BF16 ones
 engine.mtp_x.test.on the GPU: head experts that fail to load after their room was given are not tried again each round
 engine.mtp_x.test.unplanned plan (no room) and ZINC_MTP_XHOST=1: no Hold, experts never held
 engine.mv_spec_test.test.specialized matvecs match the generic ones at the model's widths
+engine.pf_side.test.Metal: a prompt read by the processor, then written on the GPU: the state goes over whole
 engine.pf_warm_test.test.GPU trunk prefill with file-mapped experts: the helpers run, the logits are bit for bit the same
 engine.prefill_test.test.prefill matches step-by-step, across chunk sizes, with and without threads
 engine.q4_quant_test.test.q4q: ZINC_TRUNK_Q4_KEEP keeps a class at int8 in the plan and the upload
@@ -25,7 +28,14 @@ engine.q6_quant_test.test.q6q: weights with -32 codes and negative scales equal 
 engine.qch_dev.test.qch on the GPU equals the CPU head; its cost at the real shape (ZINC_QCH_BENCH=1)
 engine.qch_dev_test.test.qch on the GPU: ZINC_QCH=0 over a loaded head is the no-head logits
 engine.qch_dev_test.test.qch on the GPU: device steps and verify rounds move the logits as host steps do
+engine.round_metal_test.test.Metal: rounds of 2, 3 and 5 rows on the GPU give the bits of steps, cut back or not
+engine.row_bits_gpu_test.test.Metal row bits: a matrix times one row or several on the GPU
+engine.row_bits_gpu_test.test.Metal row bits: a prompt read in pieces on the GPU, and in single steps
+engine.trunk_both_test.test.Metal: the int8 trunk on the GPU and on the processor are apart as one moved by a millionth
 engine.walk.test.the walk on the GPU trunk matches the CPU walk
+engine.xgpu_stop_test.test.Metal: a step on the GPU that breaks off anywhere leaves nothing waiting, and the next one is right
+engine.xgpu_test.test.Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it
+engine.xgpu_test.test.Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not
 engine.xmix_test.test.a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as with every expert on the CPU, bit for bit
 engine.xmix_test.test.expert kernels by format: microseconds an expert on the GPU
 engine.xmix_test.test.the VRAM cache runs tcq3r and tcq4 experts of one layer as the CPU does, bit for bit (slots, resident; 1 to 16 rows)

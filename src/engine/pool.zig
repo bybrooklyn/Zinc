@@ -82,6 +82,9 @@ pub const Pool = struct {
     func: *const fn (*anyopaque, usize) void = undefined,
     ctx: *anyopaque = undefined,
     stop: bool = false,
+    /// Set while a GPU that shares its power with these cores does the work (xgpu.zig): whoever waits
+    /// sleeps at once, a wake costs less than the spinning takes from the GPU.
+    calm: std.atomic.Value(bool) = .init(false),
     f2_gave_up: std.atomic.Value(u64) = .init(0), // runThen f2 spins that yielded (tests)
     bg: ?u32 = null, // epoch of a started job not waited for (start), its tasks
     bg_n: u32 = 0,
@@ -234,7 +237,7 @@ pub const Pool = struct {
         while (true) {
             const d = self.done.load(.acquire);
             if (d == n) break;
-            if (!s.expired()) continue;
+            if (!self.calm.load(.monotonic) and !s.expired()) continue;
             self.io.futexWaitUncancelable(u32, &self.done.raw, d);
         }
     }
@@ -260,7 +263,7 @@ pub const Pool = struct {
         while (true) {
             var s = Spin.init(os.monoNs);
             while (self.epoch.load(.acquire) == seen) {
-                if (!s.expired()) continue;
+                if (!self.calm.load(.monotonic) and !s.expired()) continue;
                 self.io.futexWaitUncancelable(u32, &self.epoch.raw, seen);
             }
             seen = self.epoch.load(.acquire);
@@ -516,4 +519,22 @@ test "a pinned pool runs every task (or runs unpinned where it cannot pin)" {
     var job: Job = .{};
     pool.run(10, &job, Job.work);
     try std.testing.expectEqual(@as(u32, 10), job.n.load(.monotonic));
+}
+
+test "a calm pool gives the same results, and is told in the middle of its life" {
+    const p = try Pool.create(std.testing.allocator, std.testing.io, 4);
+    defer p.destroy();
+    const J = struct {
+        sum: std.atomic.Value(u64) = .init(0),
+        fn work(c: *anyopaque, i: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(c));
+            _ = j.sum.fetchAdd(i, .monotonic);
+        }
+    };
+    for (0..200) |r| {
+        p.calm.store(r % 50 < 25, .monotonic);
+        var j: J = .{};
+        p.run(17, &j, J.work);
+        try std.testing.expectEqual(@as(u64, 136), j.sum.load(.monotonic));
+    }
 }

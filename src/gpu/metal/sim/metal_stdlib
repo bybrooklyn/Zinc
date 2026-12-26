@@ -1,0 +1,207 @@
+// The part of Metal's standard library our kernels use, for clang on Linux: the kernels
+// compile as C++ and run in metal_sim.cpp (`zig build -Dmetal-sim`). Address spaces are real
+// types here too, so a device pointer given to a threadgroup parameter does not compile.
+#pragma once
+#include "sim.h"
+
+#define device __attribute__((address_space(1)))
+#define constant __attribute__((address_space(2))) const
+#define threadgroup __attribute__((address_space(3)))
+#define thread
+#define kernel static __attribute__((noinline))
+
+typedef unsigned char uchar;
+typedef unsigned short ushort;
+typedef unsigned int uint;
+typedef unsigned long ulong;
+typedef _Float16 half;
+#define SIM_VEC(T, n) typedef T T##n __attribute__((ext_vector_type(n)));
+#define SIM_VECS(T) SIM_VEC(T, 2) SIM_VEC(T, 3) SIM_VEC(T, 4)
+SIM_VECS(char) SIM_VECS(uchar) SIM_VECS(short) SIM_VECS(ushort) SIM_VECS(int) SIM_VECS(uint) SIM_VECS(float) SIM_VECS(half)
+#undef SIM_VEC
+#undef SIM_VECS
+struct packed_uint3 { uint x, y, z; };
+
+#define INFINITY __builtin_inff()
+#define NAN __builtin_nanf("")
+
+// a simdgroup function waits for the simdgroup's other lanes that reach the same line
+#define SITE int site = __builtin_LINE() * 1000 + __builtin_COLUMN()
+
+namespace metal {
+
+enum class mem_flags { mem_none = 0, mem_device = 1, mem_threadgroup = 2 };
+static inline mem_flags operator|(mem_flags a, mem_flags b) { return mem_flags(int(a) | int(b)); }
+static inline void threadgroup_barrier(mem_flags, SITE) { zsim_barrier(site); }
+static inline void simdgroup_barrier(mem_flags, SITE) { zsim_simd(nullptr, 0, site); }
+
+template <class To, class From> static inline To as_type(From v) { return __builtin_bit_cast(To, v); }
+
+static inline float exp(float x) { return __builtin_expf(x); }
+static inline float log(float x) { return __builtin_logf(x); }
+static inline float sin(float x) { return __builtin_sinf(x); }
+static inline float cos(float x) { return __builtin_cosf(x); }
+static inline float sqrt(float x) { return __builtin_sqrtf(x); }
+static inline float rsqrt(float x) { return float(1.0 / __builtin_sqrt(double(x))); }
+static inline float fabs(float x) { return __builtin_fabsf(x); }
+static inline float abs(float x) { return __builtin_fabsf(x); }
+static inline int abs(int x) { return x < 0 ? -x : x; }
+static inline float rint(float x) { return __builtin_rintf(x); }
+static inline float floor(float x) { return __builtin_floorf(x); }
+static inline float ceil(float x) { return __builtin_ceilf(x); }
+static inline float trunc(float x) { return __builtin_truncf(x); }
+static inline float copysign(float x, float y) { return __builtin_copysignf(x, y); }
+static inline float fma(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
+static inline float fmax(float a, float b) { return __builtin_fmaxf(a, b); }
+static inline float fmin(float a, float b) { return __builtin_fminf(a, b); }
+static inline bool isnan(float x) { return __builtin_isnan(x); }
+static inline bool isinf(float x) { return __builtin_isinf(x); }
+static inline bool isfinite(float x) { return __builtin_isfinite(x); }
+static inline bool signbit(float x) { return __builtin_signbit(x); }
+static inline uint popcount(uint x) { return uint(__builtin_popcount(x)); }
+static inline uint clz(uint x) { return x ? uint(__builtin_clz(x)) : 32; }
+static inline uint ctz(uint x) { return x ? uint(__builtin_ctz(x)) : 32; }
+// as Metal's: both arguments of one type (an int beside a uint is ambiguous there too)
+#define SIM_MINMAX(T) \
+    static inline T min(T a, T b) { return b < a ? b : a; } \
+    static inline T max(T a, T b) { return a < b ? b : a; } \
+    static inline T clamp(T x, T lo, T hi) { return min(max(x, lo), hi); }
+SIM_MINMAX(float) SIM_MINMAX(int) SIM_MINMAX(uint) SIM_MINMAX(short) SIM_MINMAX(ushort) SIM_MINMAX(ulong) SIM_MINMAX(long)
+#undef SIM_MINMAX
+template <class T> static inline T select(T a, T b, bool c) { return c ? b : a; }
+static inline float4 fma(float4 a, float4 b, float4 c) { return float4{ fma(a.x, b.x, c.x), fma(a.y, b.y, c.y), fma(a.z, b.z, c.z), fma(a.w, b.w, c.w) }; }
+
+// ---- simdgroup functions, over the lanes that take part ----
+template <class T> static inline T sim_at(const SimOp &o, uint lane) {
+    T r;
+    static_assert(sizeof(T) <= 16, "a slot holds 16 bytes");
+    if (lane < 32 && (o.mask >> lane & 1)) __builtin_memcpy(&r, o.slots + 16 * lane, sizeof r);
+    else __builtin_memset(&r, 0xFF, sizeof r); // undefined on the device
+    return r;
+}
+#define SIM_FOLD(name, expr) \
+    template <class T> static inline T name(T v, SITE) { \
+        SimOp o = zsim_simd(&v, sizeof v, site); \
+        T a = v; \
+        bool first = true; \
+        for (uint l = 0; l < 32; l++) \
+            if (o.mask >> l & 1) { \
+                T b = sim_at<T>(o, l); \
+                a = first ? b : (expr); \
+                first = false; \
+            } \
+        return a; \
+    }
+SIM_FOLD(simd_sum, a + b)
+SIM_FOLD(simd_product, a *b)
+SIM_FOLD(simd_max, a < b ? b : a)
+SIM_FOLD(simd_min, b < a ? b : a)
+SIM_FOLD(simd_or, a | b)
+SIM_FOLD(simd_and, a &b)
+SIM_FOLD(simd_xor, a ^ b)
+SIM_FOLD(simd_broadcast_first, a)
+#undef SIM_FOLD
+template <class T> static inline T sim_prefix(T v, bool incl, int site) {
+    SimOp o = zsim_simd(&v, sizeof v, site);
+    T a = T(0);
+    for (uint l = 0; l < o.lane + (incl ? 1 : 0); l++)
+        if (o.mask >> l & 1) a = a + sim_at<T>(o, l);
+    return a;
+}
+template <class T> static inline T simd_prefix_exclusive_sum(T v, SITE) { return sim_prefix(v, false, site); }
+template <class T> static inline T simd_prefix_inclusive_sum(T v, SITE) { return sim_prefix(v, true, site); }
+template <class T> static inline T simd_shuffle(T v, ushort lane, SITE) { return sim_at<T>(zsim_simd(&v, sizeof v, site), lane); }
+template <class T> static inline T simd_broadcast(T v, ushort lane, SITE) { return sim_at<T>(zsim_simd(&v, sizeof v, site), lane); }
+template <class T> static inline T simd_shuffle_xor(T v, ushort m, SITE) {
+    SimOp o = zsim_simd(&v, sizeof v, site);
+    return sim_at<T>(o, o.lane ^ m);
+}
+template <class T> static inline T simd_shuffle_down(T v, ushort d, SITE) {
+    SimOp o = zsim_simd(&v, sizeof v, site);
+    return sim_at<T>(o, o.lane + d);
+}
+template <class T> static inline T simd_shuffle_up(T v, ushort d, SITE) {
+    SimOp o = zsim_simd(&v, sizeof v, site);
+    return sim_at<T>(o, o.lane - d); // (below lane 0 wraps past 31: undefined)
+}
+static inline bool simd_any(bool v, SITE) { return simd_or(uint(v), site) != 0; }
+static inline bool simd_all(bool v, SITE) { return simd_and(uint(v), site) != 0; }
+
+// ---- simdgroup matrices: every lane holds the whole of one (each does all of the work) ----
+template <class T> struct sim_mat { T v[8][8]; }; // [row][column], as they lie in memory
+typedef sim_mat<half> simdgroup_half8x8;
+typedef sim_mat<float> simdgroup_float8x8;
+template <class T, int C, int R> static inline sim_mat<T> make_filled_simdgroup_matrix(T f) {
+    static_assert(C == 8 && R == 8, "8 x 8 only");
+    sim_mat<T> m;
+    for (int i = 0; i < 64; i++) m.v[i / 8][i % 8] = f;
+    return m;
+}
+template <class T> static inline void simdgroup_load(sim_mat<T> &m, const threadgroup T *p, ulong stride, ulong = 0, bool turned = false) {
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 8; j++) (turned ? m.v[j][i] : m.v[i][j]) = p[i * stride + j];
+}
+template <class T> static inline void simdgroup_store(const sim_mat<T> &m, threadgroup T *p, ulong stride) {
+    for (int i = 0; i < 64; i++) p[i / 8 * stride + i % 8] = m.v[i / 8][i % 8];
+}
+template <class T> static inline void simdgroup_store(const sim_mat<T> &m, device T *p, ulong stride) {
+    for (int i = 0; i < 64; i++) p[i / 8 * stride + i % 8] = m.v[i / 8][i % 8];
+}
+template <class A, class B> static inline void simdgroup_multiply_accumulate(sim_mat<float> &d, const sim_mat<A> &a, const sim_mat<B> &b, const sim_mat<float> &c) {
+    sim_mat<float> r = c;
+    for (int i = 0; i < 8; i++)
+        for (int k = 0; k < 8; k++)
+            for (int j = 0; j < 8; j++) r.v[i][j] += float(a.v[i][k]) * float(b.v[k][j]);
+    d = r;
+}
+
+// ---- atomics: fibers switch only at simdgroup functions and barriers ----
+enum memory_order { memory_order_relaxed };
+enum class atomic_uint : uint {}; // (no plain reads or writes, as on the Mac)
+enum class atomic_int : int {};
+#define SIM_ATOMIC(S, A, T) \
+    static inline void atomic_store_explicit(S A *p, T v, memory_order) { *p = A(v); } \
+    static inline T atomic_load_explicit(S const A *p, memory_order) { return T(*p); } \
+    static inline T atomic_fetch_add_explicit(S A *p, T v, memory_order) { T o = T(*p); *p = A(o + v); return o; } \
+    static inline T atomic_fetch_or_explicit(S A *p, T v, memory_order) { T o = T(*p); *p = A(o | v); return o; } \
+    static inline T atomic_fetch_max_explicit(S A *p, T v, memory_order) { T o = T(*p); *p = A(o < v ? v : o); return o; } \
+    static inline T atomic_fetch_min_explicit(S A *p, T v, memory_order) { T o = T(*p); *p = A(v < o ? v : o); return o; }
+SIM_ATOMIC(device, atomic_uint, uint)
+SIM_ATOMIC(threadgroup, atomic_uint, uint)
+SIM_ATOMIC(device, atomic_int, int)
+SIM_ATOMIC(threadgroup, atomic_int, int)
+#undef SIM_ATOMIC
+
+} // namespace metal
+
+// float4(a, b, c, d) and float4(s): clang's vectors have no such constructors
+#define SIM_CTOR(T) \
+    static inline T##2 sim_##T##2(T a, T b) { return T##2{ a, b }; } \
+    static inline T##2 sim_##T##2(T a) { return T##2{ a, a }; } \
+    static inline T##3 sim_##T##3(T a, T b, T c) { return T##3{ a, b, c }; } \
+    static inline T##3 sim_##T##3(T a) { return T##3{ a, a, a }; } \
+    static inline T##4 sim_##T##4(T a, T b, T c, T d) { return T##4{ a, b, c, d }; } \
+    static inline T##4 sim_##T##4(T##2 a, T##2 b) { return T##4{ a.x, a.y, b.x, b.y }; } \
+    static inline T##4 sim_##T##4(T##3 a, T b) { return T##4{ a.x, a.y, a.z, b }; } \
+    static inline T##4 sim_##T##4(T a) { return T##4{ a, a, a, a }; } \
+    template <class U> static inline T##2 sim_##T##2(U a) { return __builtin_convertvector(a, T##2); } \
+    template <class U> static inline T##3 sim_##T##3(U a) { return __builtin_convertvector(a, T##3); } \
+    template <class U> static inline T##4 sim_##T##4(U a) { return __builtin_convertvector(a, T##4); }
+SIM_CTOR(float) SIM_CTOR(half) SIM_CTOR(int) SIM_CTOR(uint) SIM_CTOR(char) SIM_CTOR(uchar) SIM_CTOR(short) SIM_CTOR(ushort)
+#undef SIM_CTOR
+static inline uint3 sim_uint3(device const packed_uint3 &p) { return uint3{ p.x, p.y, p.z }; }
+#define float2(...) sim_float2(__VA_ARGS__)
+#define float3(...) sim_float3(__VA_ARGS__)
+#define float4(...) sim_float4(__VA_ARGS__)
+#define half2(...) sim_half2(__VA_ARGS__)
+#define half4(...) sim_half4(__VA_ARGS__)
+#define int2(...) sim_int2(__VA_ARGS__)
+#define int3(...) sim_int3(__VA_ARGS__)
+#define int4(...) sim_int4(__VA_ARGS__)
+#define uint2(...) sim_uint2(__VA_ARGS__)
+#define uint3(...) sim_uint3(__VA_ARGS__)
+#define uint4(...) sim_uint4(__VA_ARGS__)
+#define char4(...) sim_char4(__VA_ARGS__)
+#define uchar4(...) sim_uchar4(__VA_ARGS__)
+#define short4(...) sim_short4(__VA_ARGS__)
+#define ushort4(...) sim_ushort4(__VA_ARGS__)

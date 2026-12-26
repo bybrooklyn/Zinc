@@ -10,6 +10,8 @@ const sampler = @import("../tok/sampler.zig");
 const Gpu = @import("../engine/gpu.zig").Gpu;
 const offload = @import("../engine/offload.zig");
 const devstep = @import("../engine/devstep.zig");
+/// Whether streams share a round on the GPU (on a Mac each steps alone).
+const together = @import("../engine/batch_dev.zig").together;
 const Image = @import("../engine/session.zig").Image;
 
 pub const Rig = struct {
@@ -734,8 +736,8 @@ fn check(on_gpu: bool) !void {
         defer gpa.free(want);
         try testing.expectEqualSlices(u32, want, c.got.items);
     }
-    try testing.expect(s.max_batch >= 2);
-    if (on_gpu) try testing.expect(s.bd.?.steps > 0);
+    if (!on_gpu or together) try testing.expect(s.max_batch >= 2);
+    if (on_gpu and together) try testing.expect(s.bd.?.steps > 0);
 
     // a client that leaves mid-stream; the others go on unchanged
     var cs2 = [_]Client{
@@ -877,7 +879,7 @@ test "scheduler: streams with and without VRAM slots decode together" {
         try testing.expectEqualSlices(u32, want, c.got.items);
     }
     try testing.expectEqual(@as(u64, 1), s.bd.?.on_host);
-    try testing.expect(s.bd.?.steps > 0);
+    if (together) try testing.expect(s.bd.?.steps > 0);
 }
 
 test "scheduler: concurrent streams match sequential runs, cancel alone, share prefixes (host)" {
@@ -1016,6 +1018,7 @@ test "scheduler: drafts inside the batch keep greedy replies (host; MTP, MTP + l
 }
 
 test "scheduler: drafts inside the batch on the GPU trunk keep greedy replies" {
+    if (!together) return error.SkipZigTest; // (no drafts there either)
     try checkSpec(true, true, 0);
     try checkSpec(true, true, 3);
     try checkSpec(true, false, 3);
@@ -1050,6 +1053,7 @@ pub const Oracle = struct {
 test "scheduler: drafts kept and cut per request in the batch, two branches alone, as plain greedy" {
     const gpa = testing.allocator;
     for ([_]bool{ false, true }) |on_gpu| {
+        if (on_gpu and !together) continue;
         var rig: Rig = undefined;
         rig.init(gpa, on_gpu) catch |e| {
             if (e == error.SkipZigTest) continue;
@@ -1121,6 +1125,7 @@ test "scheduler: drafts kept and cut per request in the batch, two branches alon
 test "scheduler: adaptive rounds alone pick drafts by expert cost (spec_sel), as plain greedy" {
     const gpa = testing.allocator;
     for ([_]bool{ false, true }) |on_gpu| {
+        if (on_gpu and !together) continue;
         var rig: Rig = undefined;
         rig.init(gpa, on_gpu) catch |e| {
             if (e == error.SkipZigTest) continue;
@@ -1564,9 +1569,9 @@ test "scheduler: VRAM pressure at admission runs 4 streams on the host path, no 
             defer gpa.free(want);
             try testing.expectEqualSlices(u32, want, c.got.items);
         }
-        try testing.expect(s.bd.?.steps > 0); // the batched device path ran
+        if (together) try testing.expect(s.bd.?.steps > 0); // the batched device path ran
         try testing.expectEqual(@as(u64, 0), s.bd.?.on_host);
-        try testing.expect(s.max_batch >= 2);
+        if (together) try testing.expect(s.max_batch >= 2);
     }
 
     // pressure at admission: no room for a slot, so none is attached; the

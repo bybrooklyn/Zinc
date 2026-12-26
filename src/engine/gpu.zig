@@ -9,6 +9,7 @@ const mem = @import("../mem/mem.zig");
 const Mat = @import("mat.zig").Mat;
 const diag = @import("diag.zig");
 const tcache = @import("trunk_cache.zig");
+const trunk_wrap = @import("trunk_wrap.zig");
 const spec = @import("mv_spec.zig");
 const ktune = @import("ktune.zig");
 const pin = @import("../gpu/ptx_pin.zig");
@@ -47,7 +48,7 @@ const tcq4_hip = blk: {
         text[at + nv.len ..];
 };
 /// Below this many rows, a block per row keeps the card busy; above, a warp per row.
-const warp_rows_min = 1024;
+const warp_rows_min = if (hal.metal) 0 else 1024; // (on Metal always: a prompt adds a row up in this order)
 fn envIs(name: [*:0]const u8, val: []const u8) bool {
     return if (std.c.getenv(name)) |v| std.mem.eql(u8, std.mem.span(v), val) else false;
 }
@@ -66,6 +67,10 @@ pub var bf_tc_off = false;
 /// Off by default: each operand rounds once to f16, so they are not mm_q8q8's floats.
 pub var tcf_off = true;
 pub var tcf_calls: usize = 0;
+/// A Mac's int8 multiplies of 32 tokens or more on simdgroup matrices (gemm.metal): ZINC_METAL_GEMM=1. Off by
+/// default: both sides round to half, so they are not mm_q8's floats, and what that costs is not measured.
+pub var mtl_gemm = false;
+pub var mtl_gemm_calls: usize = 0;
 /// ZINC_MM_Q6TC=0: disable direct q6g x q8 TC GEMM (A/B).
 pub var q6tc_off = false;
 /// ZINC_MM_Q6TC=1: the direct q6 GEMM of sm_80..sm_90 too. Off there: 2.4x the time of k_q6_unpack
@@ -302,11 +307,11 @@ pub const Gpu = struct {
 
     /// A resident matrix. Int8 ones have narrower rows on the device than on the host, so a
     /// row view maps by row index.
-    const Region = struct { host: usize, len: usize, dev: hal.DevPtr, q8: bool = false, gl: u8 = 6, fact: bool = false, host_row: usize = 0, dev_row: usize = 0, owned: bool = true, group_rows: u32 = 0, q6: bool = false, q4: bool = false };
+    const Region = struct { host: usize, len: usize, dev: hal.DevPtr, q8: bool = false, gl: u8 = 6, fact: bool = false, host_row: usize = 0, dev_row: usize = 0, owned: bool = true, group_rows: u32 = 0, q6: bool = false, q4: bool = false, wrapped: bool = false };
     /// fact: int8 weights read with float activations (never the dp4a kernels).
     /// q6/q4: q6g/q4g rows, only the q6/q4 kernels and unpack read them; q8 and gl 6 are
-    /// set too, so nothing treats them as float rows.
-    pub const Hit = struct { dev: hal.DevPtr, q8: bool, gl: u8 = 6, fact: bool = false, group_rows: u32 = 0, q6: bool = false, q4: bool = false };
+    /// set too, so nothing treats them as float rows. begins: the first of its buffer.
+    pub const Hit = struct { dev: hal.DevPtr, q8: bool, gl: u8 = 6, fact: bool = false, group_rows: u32 = 0, q6: bool = false, q4: bool = false, wrapped: bool = false, begins: bool = false };
     const Seg = struct { exec: ?*anyopaque = null, sig: u64 = 0 };
     pub const XSlot = struct { src: hal.DevPtr, cols: usize, xq: hal.DevPtr, xs: hal.DevPtr };
     /// Most kernel params a graph segment records (k_xloop_route has 22 with the route bias).
@@ -344,6 +349,7 @@ pub const Gpu = struct {
         tc_off = debug_env.noTc();
         bf_tc_off = !debug_env.bf16Tc();
         tcf_off = !debug_env.vkF16Gemm();
+        mtl_gemm = hal.metal and debug_env.metalGemm();
         q6tc_off = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "0") else false;
         q6tc_80 = if (libc.getenv("ZINC_MM_Q6TC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         hcpf_off = if (libc.getenv("ZINC_HC_PF")) |v| !std.mem.eql(u8, std.mem.span(v), "1") else true;
@@ -390,7 +396,7 @@ pub const Gpu = struct {
         }
         self.q8 = .{ try self.func("mv_warp_q8"), try self.func("mv_block_q8"), try self.func("mm_q8") };
         self.q8g = .{ try self.func("mv_warp_q8g"), try self.func("mv_block_q8g"), try self.func("mm_q8g") };
-        self.spec.off = debug_env.specOff() orelse hal.vulkan(); // (none on Vulkan yet)
+        self.spec.off = debug_env.specOff() orelse (hal.vulkan() or hal.metal); // (CUDA's; none on Vulkan or Metal yet)
         // ZINC_MVS_RW: most weight rows a matvec group takes (default 1: the plain kernels)
         self.spec.max_rw = if (libc.getenv("ZINC_MVS_RW")) |v| std.fmt.parseInt(u16, std.mem.span(v), 10) catch 2 else 2;
         self.ktInit();
@@ -1124,7 +1130,7 @@ pub const Gpu = struct {
         self.segs.deinit(self.gpa);
         self.pend.deinit(self.gpa);
         self.params.deinit(self.gpa);
-        for (self.regions.items) |r| if (r.owned) B.free(r.dev);
+        for (self.regions.items) |r| freeRegion(r);
         self.regions.deinit(self.gpa);
         self.freeScratch();
         B.free(self.q6w); // (0 is a no-op)
@@ -1182,7 +1188,7 @@ pub const Gpu = struct {
             const r = self.regions.items[i];
             if (r.host >= lo and r.host < lo + @max(m.data.len, 1)) {
                 if (self.lent_copy) |k| if (k.dev == r.dev) self.dropLentCopy();
-                if (r.owned) B.free(r.dev);
+                freeRegion(r);
                 _ = self.regions.orderedRemove(i);
             } else i += 1;
         }
@@ -1248,6 +1254,20 @@ pub const Gpu = struct {
         self.lent_copy = null;
     }
 
+    fn freeRegion(r: Region) void {
+        if (r.wrapped) B.hostUnregister(@as([*]const u8, @ptrFromInt(r.host))[0..r.len]) else if (r.owned) B.free(r.dev);
+    }
+
+    /// m read in place (trunk_wrap.zig). False: it has to be copied.
+    fn wrapQ8(self: *Gpu, m: Mat) !bool {
+        if (!trunk_wrap.fits(m)) return false;
+        try self.regions.ensureUnusedCapacity(self.gpa, 1);
+        if (!B.hostRegister(m.data)) return false;
+        const at = @intFromPtr(m.data.ptr);
+        self.insertRegion(.{ .host = at, .len = m.data.len, .dev = at, .q8 = true, .host_row = m.rowBytes(), .dev_row = m.rowBytes(), .owned = false, .group_rows = @intCast(m.rows), .wrapped = true });
+        return true;
+    }
+
     /// Room for it was reserved: its buffer is on the card already, and must have a record.
     fn insertRegion(self: *Gpu, r: Region) void {
         var i = self.regions.items.len;
@@ -1291,6 +1311,7 @@ pub const Gpu = struct {
     pub fn uploadQ8ManyG(self: *Gpu, ms: []const Mat, gl_want: u8, fact: bool) !void {
         const cols = ms[0].cols;
         for (ms) |m| if (m.cols != cols or !q8Ok(m) or self.find(m) != null) return error.CannotGroup;
+        if (ms.len == 1 and try self.wrapQ8(ms[0])) return;
         var pre = false; // q8r64 rows are copied as is: per 64
         for (ms) |m| pre = pre or m.enc == .q8r64;
         const gl: u8 = if (pre) 6 else gl_want;
@@ -1471,6 +1492,9 @@ pub const Gpu = struct {
         var rows: usize = 0;
         for (ms) |m| {
             const h = self.findHit(m) orelse break;
+            // Metal: another buffer is out of a launch's reach, though its address may follow on (big
+            // buffers come page by page, one after the other)
+            if (n > 0 and (first.wrapped or h.wrapped or (hal.metal and h.begins))) break;
             if (h.dev != next or h.q8 != first.q8 or h.q6 != first.q6 or h.q4 != first.q4 or h.gl != first.gl or h.fact != first.fact or m.enc != ms[0].enc or m.cols != ms[0].cols) break;
             next += m.rows * (if (h.q4) q4gRowBytes(m.cols, 64) else if (h.q6) q6gRowBytes(m.cols, 64) else if (h.q8) q8gRowBytes(m.cols, h.gl) else m.rowBytes());
             n += 1;
@@ -1482,7 +1506,7 @@ pub const Gpu = struct {
 
     /// Batch two small projections only when both keep the same per-row reduction.
     pub fn mvDevSmallPair(self: *Gpu, ms: [2]Mat, x: hal.DevPtr, y: hal.DevPtr) !bool {
-        if (ms[0].rows + ms[1].rows >= warp_rows_min) return false;
+        if (!hal.metal and ms[0].rows + ms[1].rows >= warp_rows_min) return false;
         const r = self.run0(&ms) orelse return error.NotResident;
         if (r.n != ms.len) return false;
         if (prof.on) prof.shape(r.rows, ms[0].cols);
@@ -1534,10 +1558,10 @@ pub const Gpu = struct {
         if (lo == 0) return null;
         const r = self.regions.items[lo - 1];
         if (p + m.data.len > r.host + r.len) return null;
-        if (!r.q8) return .{ .dev = r.dev + (p - r.host), .q8 = false, .group_rows = r.group_rows };
+        if (!r.q8) return .{ .dev = r.dev + (p - r.host), .q8 = false, .group_rows = r.group_rows, .begins = r.owned and p == r.host };
         // a row view: whole rows of the matrix, mapped by row index
         if ((p - r.host) % r.host_row != 0 or m.data.len % r.host_row != 0) return null;
-        return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4 };
+        return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4, .wrapped = r.wrapped, .begins = r.owned and p == r.host };
     }
     /// y = m x on the GPU when `m` is resident. False: the caller computes it.
     pub fn matvec(self: *Gpu, m: Mat, x: []const f32, y: []f32) bool {
@@ -1626,14 +1650,16 @@ pub const Gpu = struct {
 
         var off: usize = 0;
         for (ws, ms, ys) |w, m, y| {
-            if (w.q6 or w.q4) {
+            // on Metal int8 rows too: the logits after a prompt are then a step's
+            const as_step = hal.metal and w.q8 and !w.fact and w.gl == 6 and self.act8 and m.cols % 64 == 0;
+            if (w.q6 or w.q4 or as_step) {
                 // q6 rows have no float-activation kernels: run the device step's dispatch (the
                 // int8 kernels on a quantized x, or the skinny ones) on the uploaded x. Direct
                 // launches: the download below reads the outputs this same turn.
                 const graphs = self.graphs_on;
                 self.graphs_on = false;
                 defer self.graphs_on = graphs;
-                if (n > 1) {
+                if (n > 1 or as_step) {
                     try self.mmHit(w, m.enc, m.rows, m.cols, n, self.dx, self.dy + off * 4);
                 } else {
                     try self.mvHit(w, m.enc, m.rows, m.cols, self.dx, self.dy + off * 4);
@@ -2083,6 +2109,7 @@ pub const Gpu = struct {
         var rows: usize = 0;
         for (ms) |m| rows += m.rows;
         if (n == 1) return self.mvDevMany(ms, x, y);
+        if (hal.metal) return self.mmManyMetal(ms, n, rows, x, y);
         if (self.run0(ms)) |r| if (r.n == ms.len) return self.mmHit(r.hit, ms[0].enc, rows, ms[0].cols, n, x, y);
         for (0..n) |t| {
             var off: usize = 0;
@@ -2090,6 +2117,40 @@ pub const Gpu = struct {
                 try self.mvDev(m, x + t * m.cols * 4, y + (t * rows + off) * 4);
                 off += m.rows;
             }
+        }
+    }
+
+    /// The tokens of the last quantRows times int8 rows, token t's outputs at y + t * wide.
+    fn mmMetal(self: *Gpu, w: hal.DevPtr, rows_n: usize, cols_n: usize, n: usize, y: hal.DevPtr, wide_n: usize) !void {
+        var pw = w;
+        var pq = self.bq;
+        var ps = self.bs;
+        var py = y;
+        var rows: u32 = @intCast(rows_n);
+        var cols: u32 = @intCast(cols_n);
+        var nn: u32 = @intCast(n);
+        var wide: u32 = @intCast(wide_n);
+        var pg = [_]?*anyopaque{ &pw, &pq, &ps, &py, &rows, &cols, &nn, &wide };
+        if (self.k_gemm == null) self.k_gemm = try self.func("mm_q8q8");
+        return self.launch(self.k_gemm.?, .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, &pg);
+    }
+
+    /// mmDevMany where matrices of one layer lie in buffers of their own (Metal), with a step's bits: x goes to
+    /// int8 once for all that are int8, and the others take it as it is.
+    fn mmManyMetal(self: *Gpu, ms: []const Mat, n: usize, wide: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
+        var keep = false;
+        var i: usize = 0;
+        var off: usize = 0;
+        while (i < ms.len) {
+            const r = self.run0(ms[i..]) orelse return error.NotResident;
+            const cols = ms[i].cols;
+            if (r.hit.q8 and !r.hit.fact and r.hit.gl == 6 and self.act8 and cols % 64 == 0) {
+                try self.quantRows(x, cols, n, keep);
+                keep = true;
+                try self.mmMetal(r.hit.dev, r.rows, cols, n, y + off * 4, wide);
+            } else for (0..n) |t| try self.mvHit(r.hit, ms[i].enc, r.rows, cols, x + t * cols * 4, y + (t * wide + off) * 4);
+            i += r.n;
+            off += r.rows;
         }
     }
 
@@ -2148,7 +2209,7 @@ pub const Gpu = struct {
 
     /// Y[t] = m X[t] for n tokens, X [n][cols] and Y [n][rows] in VRAM; no copy, no wait.
     pub fn mmDev(self: *Gpu, m: Mat, n: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
-        if (n == 1) return self.mvDev(m, x, y);
+        if (n == 1 and !hal.metal) return self.mvDev(m, x, y); // (on Metal that takes float inputs where x has no slot)
         const w = self.findHit(m) orelse return error.NotResident;
         return self.mmHit(w, m.enc, m.rows, m.cols, n, x, y);
     }
@@ -2392,8 +2453,13 @@ pub const Gpu = struct {
             self.bq_of = .{ x, m.cols, n, 1 };
             return self.launchTcf(k[2], w.dev, m.rows, m.cols, n, y);
         };
+        if (hal.metal and w.q8 and !w.fact and w.gl == 6 and self.act8 and m.cols % 64 == 0 and !(mtl_gemm and n >= 32 and m.rows >= 64)) {
+            // the tokens to int8, as a step's: a prompt gives the bits of single steps
+            try self.quantRows(x, m.cols, n, keep);
+            return self.mmMetal(w.dev, m.rows, m.cols, n, y, m.rows);
+        }
         // (fewer rows from 64 tokens: int8 as decode's matvecs, not float activations)
-        if (w.q8 and !w.fact and w.gl == 6 and self.act8 and !hal.metal and m.cols % 64 == 0 and (dec_rows >= 256 or n >= 64) and blocks >= 16 and !gemm_off) { // (Metal: no mm_q8q8; mm_q8 below)
+        if (w.q8 and !w.fact and w.gl == 6 and self.act8 and !hal.metal and m.cols % 64 == 0 and (dec_rows >= 256 or n >= 64) and blocks >= 16 and !gemm_off) {
             // the tokens to int8 too, then the tiled GEMM (weights read once per 32 tokens)
             try self.quantRows(x, m.cols, n, keep);
             // its 16-byte reads: w a cuMemAlloc base + whole q8RowBytes rows, bq a base
@@ -2437,6 +2503,10 @@ pub const Gpu = struct {
             }
             if (self.k_gemm == null) self.k_gemm = try self.func("mm_q8q8");
             return self.launch(self.k_gemm.?, .{ (rows + 63) / 64, (nn + 31) / 32, 1 }, .{ 256, 1, 1 }, 0, &pg);
+        }
+        if (hal.metal and mtl_gemm and w.q8 and !w.fact and w.gl == 6 and n >= 32 and m.rows >= 64 and m.cols % 64 == 0) {
+            mtl_gemm_calls += 1;
+            return self.launch(try self.func("mm_q8h"), .{ (nn + 63) / 64, (rows + 63) / 64, 1 }, .{ 128, 1, 1 }, 0, params[0..6]);
         }
         const np: usize = if (w.q8 and w.gl != 6) 7 else 6;
         try self.launch(self.funcs(w, enc)[2], .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, params[0..np]);
@@ -3157,6 +3227,24 @@ pub fn matvecQ6G(rows: []const u8, n_rows: usize, cols: usize, gs: usize, x: []c
     }
 }
 
+test "matrices that follow on in memory are one launch, on Metal only inside one buffer" {
+    var g: Gpu = undefined; // (run0 looks at the regions only)
+    g.regions = .empty;
+    defer g.regions.deinit(std.testing.allocator);
+    var bytes: [2 * 4 * 64 * 2]u8 align(2) = @splat(0);
+    const half = bytes.len / 2;
+    const a: Mat = .{ .enc = .bf16, .rows = 4, .cols = 64, .data = bytes[0..half] };
+    const b: Mat = .{ .enc = .bf16, .rows = 4, .cols = 64, .data = bytes[half..] };
+    try g.regions.ensureUnusedCapacity(std.testing.allocator, 2);
+    for ([_]bool{ false, true }) |own| {
+        g.regions.clearRetainingCapacity();
+        g.insertRegion(.{ .host = @intFromPtr(a.data.ptr), .len = half, .dev = 0x10000 });
+        g.insertRegion(.{ .host = @intFromPtr(b.data.ptr), .len = half, .dev = 0x10000 + half, .owned = own });
+        const r = g.run0(&.{ a, b }).?;
+        try std.testing.expectEqual(@as(usize, if (hal.metal and own) 1 else if (group_off) 1 else 2), r.n);
+    }
+}
+
 test "q6: pack and unpack round trip" {
     // Every code -31..31 (then 0 padding), scale exactly 1 because the group holds +-31.
     var w: [64]f32 = @splat(0);
@@ -3448,11 +3536,10 @@ test "every kernel gpu.zig asks for by name is in the Metal library, or listed a
     const metal = @import("../gpu/metal.zig").source;
     // not in MSL yet (docs/32 §3): each is behind a !hal.metal / hasTc / CUDA-only gate
     const unported = [_][]const u8{
-        "k_hc_up_mix4",     "k_hc_up_mix4_q6",  "k_mv_silu_q4_512_r2", "k_mv_silu_q6_512_r2", "k_mv_silu_q8_512_r2", "k_q4_unpack",
-        "k_q6_unpack",      "k_rows_scatter",   "mm_hc_up_mix",        "mm_hc_up_mix_tc",     "mm_q4q8_tc",          "mm_q4q8_tc64",
-        "mm_q6q8_tc",       "mm_q6q8_tc64",     "mm_q8q8",             "mm_q8q8_tc",          "mm_q8q8_tc64",        "mv_block_q4q8_r2",
-        "mv_block_q6q8_r2", "mv_block_q8q8_r2", "mv_warp_q4q8_r2",     "mv_warp_q6q8_r2",     "mv_warp_q8q8_r2",     "mm_q8q8_tck",
-        "k_ksum",
+        "k_hc_up_mix4",     "k_hc_up_mix4_q6", "k_mv_silu_q4_512_r2", "k_mv_silu_q6_512_r2", "k_mv_silu_q8_512_r2", "k_q4_unpack",
+        "k_q6_unpack",      "k_rows_scatter",  "mm_hc_up_mix",        "mm_hc_up_mix_tc",     "mm_q4q8_tc",          "mm_q4q8_tc64",
+        "mm_q6q8_tc",       "mm_q6q8_tc64",    "mm_q8q8_tc",          "mm_q8q8_tc64",        "mv_block_q4q8_r2",    "mv_block_q6q8_r2",
+        "mv_block_q8q8_r2", "mv_warp_q4q8_r2", "mv_warp_q6q8_r2",     "mv_warp_q8q8_r2",     "mm_q8q8_tck",         "k_ksum",
     };
     const src = @embedFile("gpu.zig");
     const pre = "self.func(\"";

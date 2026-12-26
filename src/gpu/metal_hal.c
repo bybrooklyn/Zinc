@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef void *id;
@@ -25,7 +26,8 @@ static id (*cls_)(const char *);
 static void *(*pool_push)(void);
 static void (*pool_pop)(void *);
 
-#define S(n) sel_(n)
+/* a call site looks its selector up once (a launch makes about twenty calls) */
+#define S(n) ({ static SEL s_; if (!s_) s_ = sel_(n); s_; })
 #define M0(R, o, n) ((R(*)(id, SEL))msg)((id)(o), S(n))
 #define M1(R, o, n, T1, a) ((R(*)(id, SEL, T1))msg)((id)(o), S(n), a)
 #define M2(R, o, n, T1, a, T2, b) ((R(*)(id, SEL, T1, T2))msg)((id)(o), S(n), a, b)
@@ -33,8 +35,8 @@ static void (*pool_pop)(void *);
 #define M4(R, o, n, T1, a, T2, b, T3, c, T4, d) ((R(*)(id, SEL, T1, T2, T3, T4))msg)((id)(o), S(n), a, b, c, d)
 #define M5(R, o, n, T1, a, T2, b, T3, c, T4, d, T5, e) ((R(*)(id, SEL, T1, T2, T3, T4, T5))msg)((id)(o), S(n), a, b, c, d, e)
 
-static id dev;
-static NSUInteger max_buf;
+static id dev, zero_buf; /* zero_buf: bound for a null pointer (the kernel knows from NULLS, common.metal) */
+static NSUInteger max_buf, max_smem;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 
 static id nsstr(const char *s) { return M1(id, cls_("NSString"), "stringWithUTF8String:", const char *, s); }
@@ -44,7 +46,7 @@ static void say_err(const char *what, id err) {
 }
 
 /* ---- buffers: sorted by base; a pointer resolves to the last base at or below it ---- */
-typedef struct { uintptr_t base; size_t len; id buf; uintptr_t tag; bool owned; } Buf;
+typedef struct { uintptr_t base; size_t len; id buf; uintptr_t tag; bool owned, wired; } Buf;
 static Buf *bufs;
 static size_t nbufs, capbufs;
 
@@ -57,7 +59,7 @@ static bool add_buf(uintptr_t base, size_t len, id buf, uintptr_t tag, bool owne
     }
     size_t i = nbufs;
     while (i > 0 && bufs[i - 1].base > base) bufs[i] = bufs[i - 1], i--;
-    bufs[i] = (Buf){ base, len, buf, tag, owned };
+    bufs[i] = (Buf){ base, len, buf, tag, owned, false };
     nbufs++;
     return true;
 }
@@ -76,18 +78,39 @@ static bool find(uintptr_t p, id *buf, size_t *off) {
     return false;
 }
 
+/* bytes from p to the end of its buffer (0: in none); *before: from the buffer's start to p */
+size_t zinc_mtl_span(DevPtr p, size_t *before) {
+    size_t left = 0;
+    pthread_mutex_lock(&mu);
+    for (size_t i = nbufs; p && i-- > 0;)
+        if (bufs[i].base <= p && p < bufs[i].base + bufs[i].len) {
+            *before = p - bufs[i].base, left = bufs[i].len - *before;
+            break;
+        }
+    pthread_mutex_unlock(&mu);
+    return left;
+}
+
+static id rset[2]; /* zinc_mtl_wire */
+static uint64_t named; /* bytes of bufs in set 1 that lie in host memory (the trunk, in its file) */
 static void drop_where(uintptr_t key, bool by_tag) {
     size_t j = 0;
+    bool out = false;
     for (size_t i = 0; i < nbufs; i++) {
-        if ((by_tag ? bufs[i].tag : bufs[i].base) == key && (by_tag || bufs[i].owned)) M0(void, bufs[i].buf, "release");
-        else bufs[j++] = bufs[i];
+        if ((by_tag ? bufs[i].tag : bufs[i].base) == key && (by_tag || bufs[i].owned)) {
+            if (bufs[i].wired) M1(void, rset[1], "removeAllocation:", id, bufs[i].buf), named -= bufs[i].owned ? 0 : bufs[i].len, out = true;
+            M0(void, bufs[i].buf, "release");
+        } else bufs[j++] = bufs[i];
     }
     nbufs = j;
+    if (out) M0(void, rset[1], "commit"); /* before the memory goes */
 }
 
 /* ---- streams ---- */
-typedef struct { id q, cb, enc, last; int n; } Stream;
-static Stream *def;
+enum { MAXP = 24 };
+enum { IN_FLIGHT = 32 }; /* command buffers sent and not looked at yet (a queue takes 64) */
+typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; void *what[IN_FLIGHT], *now; int n, n_sent; bool failed; struct Stream *next; } Stream;
+static Stream *def, *streams;
 
 static Stream *st(void *s) { return s ? (Stream *)s : def; }
 
@@ -99,13 +122,93 @@ static void end_enc(Stream *s) {
     }
 }
 
+/* ---- ZINC_METAL_PROF (engine/metal_prof.zig): where a token's time goes. 2: a command buffer a launch, so that
+ * each kernel has a time of its own (slower, and without the overlap of small ones) ---- */
+enum { P_BUSY, P_GAP, P_LONGEST, P_DRIVER, P_ENCODE, P_COMMIT, P_WAIT, P_BUFFERS, P_LAUNCHES, P_N };
+static double prof[P_N], prof_end; /* seconds, then counts */
+static int prof_on;
+static double secs(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+typedef struct { id pso; int n; unsigned char size[MAXP]; bool ptr[MAXP], nulls; char name[40]; double gpu; uint64_t runs; } Func;
+static Func *funcs[256];
+static int n_funcs;
+static double most[4]; /* zinc_mtl_prof_most */
+static void prof_cb(id cb, Func *f) { /* oldest first */
+    double a = M0(double, cb, "GPUStartTime"), b = M0(double, cb, "GPUEndTime");
+    double gap = prof_end > 0 ? a - prof_end : 0;
+    if (b <= 0) return;
+    prof[P_BUFFERS]++;
+    prof[P_BUSY] += b - (gap < 0 ? prof_end : a);
+    if (gap > 0) prof[P_GAP] += gap;
+    if (gap > prof[P_LONGEST]) prof[P_LONGEST] = gap;
+    prof[P_DRIVER] += M0(double, cb, "kernelEndTime") - M0(double, cb, "kernelStartTime");
+    if (b > prof_end) prof_end = b;
+    if (f) f->gpu += b - a, f->runs++;
+    if (b - a > most[3]) {
+        double k0 = M0(double, cb, "kernelStartTime"), k1 = M0(double, cb, "kernelEndTime");
+        most[0] = prof[P_BUFFERS], most[1] = k1 - k0, most[2] = a - k1, most[3] = b - a;
+    }
+}
+/* the longest command buffer since the last call: which one (since the start), the driver's seconds, from there to
+ * its start, on the GPU */
+void zinc_mtl_prof_most(double *out) { memcpy(out, most, sizeof most), memset(most, 0, sizeof most); }
+void zinc_mtl_prof_set(int on) { prof_on = on; }
+/* macOS's word for heat: 0 fine, 1 fair, 2 serious, 3 critical (it slows the machine from 1 or 2 on) */
+int zinc_mtl_thermal(void) { return dev ? (int)M0(long, M0(id, cls_("NSProcessInfo"), "processInfo"), "thermalState") : 0; }
+void zinc_mtl_prof_get(double *out) {
+    memcpy(out, prof, sizeof prof);
+    prof[P_LONGEST] = 0;
+}
+bool zinc_mtl_prof_kernel(int i, const char **name, double *s, uint64_t *runs) {
+    if (i >= n_funcs) return false;
+    *name = funcs[i]->name, *s = funcs[i]->gpu, *runs = funcs[i]->runs;
+    return true;
+}
+
+static bool wait_cb(id cb) {
+    if (!cb) return true;
+    double t = prof_on ? secs() : 0;
+    M0(void, cb, "waitUntilCompleted");
+    if (prof_on) prof[P_WAIT] += secs() - t;
+    if (M0(NSUInteger, cb, "status") == 5) { /* MTLCommandBufferStatusError */
+        say_err("command buffer failed", M0(id, cb, "error"));
+        return false;
+    }
+    return true;
+}
+
+/* wait for the k oldest sent: one that failed (out of memory, a timeout) fails the next sync,
+ * even when the ones after it ran */
+static void reap(Stream *s, int k) {
+    for (int i = 0; i < k; i++) {
+        if (!wait_cb(s->sent[i])) s->failed = true;
+        if (prof_on) prof_cb(s->sent[i], s->what[i]);
+        M0(void, s->sent[i], "release");
+    }
+    s->n_sent -= k;
+    memmove(s->sent, s->sent + k, (size_t)s->n_sent * sizeof *s->sent);
+    memmove(s->what, s->what + k, (size_t)s->n_sent * sizeof *s->what);
+}
+
+#include "metal_fill.h"
+
 /* commit the open command buffer (no wait); it becomes s->last */
 static void flush(Stream *s) {
     end_enc(s);
     if (!s->cb) return;
+    if (fill_on) fill_behind(s->cb);
+    double t = prof_on ? secs() : 0;
     M0(void, s->cb, "commit");
+    if (fill_on) fill_beat();
+    if (prof_on) prof[P_COMMIT] += secs() - t;
+    if (s->n_sent == IN_FLIGHT) reap(s, IN_FLIGHT / 2);
+    s->what[s->n_sent] = s->now, s->now = 0;
+    s->sent[s->n_sent++] = s->cb;
     if (s->last) M0(void, s->last, "release");
-    s->last = s->cb, s->cb = 0, s->n = 0;
+    s->last = M0(id, s->cb, "retain"), s->cb = 0, s->n = 0;
 }
 
 static id open_cb(Stream *s) {
@@ -126,21 +229,14 @@ static id compute(Stream *s) {
     return s->enc;
 }
 
-static bool wait_cb(id cb) {
-    if (!cb) return true;
-    M0(void, cb, "waitUntilCompleted");
-    if (M0(NSUInteger, cb, "status") == 5) { /* MTLCommandBufferStatusError */
-        say_err("command buffer failed", M0(id, cb, "error"));
-        return false;
-    }
-    return true;
-}
-
 bool zinc_mtl_stream_sync(void *sp) {
     if (!dev) return false;
     Stream *s = st(sp);
     flush(s);
-    return wait_cb(s->last);
+    reap(s, s->n_sent);
+    bool ok = !s->failed;
+    s->failed = false;
+    return ok;
 }
 
 void *zinc_mtl_stream_create(void) {
@@ -149,6 +245,9 @@ void *zinc_mtl_stream_create(void) {
     if (!s) return 0;
     s->q = M0(id, dev, "newCommandQueue");
     if (!s->q) return free(s), (void *)0;
+    pthread_mutex_lock(&mu);
+    s->next = streams, streams = s;
+    pthread_mutex_unlock(&mu);
     return s;
 }
 
@@ -156,6 +255,13 @@ void zinc_mtl_stream_destroy(void *sp) {
     Stream *s = sp;
     if (!s || s == def) return;
     zinc_mtl_stream_sync(s);
+    pthread_mutex_lock(&mu);
+    for (Stream **p = &streams; *p; p = &(*p)->next)
+        if (*p == s) {
+            *p = s->next;
+            break;
+        }
+    pthread_mutex_unlock(&mu);
     if (s->last) M0(void, s->last, "release");
     M0(void, s->q, "release");
     free(s);
@@ -179,6 +285,8 @@ bool zinc_mtl_init(int ordinal) {
     dev = create();
     if (!dev) return false;
     max_buf = M0(NSUInteger, dev, "maxBufferLength");
+    max_smem = M0(NSUInteger, dev, "maxThreadgroupMemoryLength");
+    zero_buf = M2(id, dev, "newBufferWithLength:options:", NSUInteger, 256, NSUInteger, 0);
     def = zinc_mtl_stream_create();
     return true;
 }
@@ -297,7 +405,92 @@ bool zinc_mtl_host_register(void *ptr, size_t bytes) {
 void zinc_mtl_host_unregister(void *ptr) {
     pthread_mutex_lock(&mu);
     drop_where((uintptr_t)ptr, true);
+    /* a finished command buffer may still hold the memory it read (wired): let go of it (the caller synced) */
+    for (Stream *s = streams; s; s = s->next)
+        if (s->last && !s->n_sent && !s->cb) M0(void, s->last, "release"), s->last = 0;
     pthread_mutex_unlock(&mu);
+}
+
+/* Host memory that kernels reach by address (xgpu.zig): no launch names it, so a residency set of the stream's
+ * queue keeps it mapped (macOS 15). Changes hold from the next wire_commit on. Returns what unwire takes.
+ * Two sets: what always stays (0), and what macOS can have back while nothing reads it (1, wire_rest). */
+static bool resting; /* set 1 is off its queue */
+static void make_set(int set, void *sp) {
+    if (rset[set]) return;
+    id c = cls_("MTLResidencySetDescriptor"), desc = c ? M0(id, M0(id, c, "alloc"), "init") : 0, err = 0;
+    if (!desc) return;
+    rset[set] = M2(id, dev, "newResidencySetWithDescriptor:error:", id, desc, id *, &err);
+    M0(void, desc, "release");
+    if (!rset[set]) say_err("residency set", err);
+    else if (!set || !resting) M1(void, st(sp)->q, "addResidencySet:", id, rset[set]);
+}
+void *zinc_mtl_wire(void *ptr, size_t bytes, int set, void *sp, uint64_t *at) {
+    if (!dev || !bytes) return 0;
+    void *p = pool_push();
+    pthread_mutex_lock(&mu);
+    make_set(set, sp);
+    size_t pg = (size_t)getpagesize();
+    uintptr_t lo = (uintptr_t)ptr & ~(pg - 1), hi = ((uintptr_t)ptr + bytes + pg - 1) & ~(pg - 1);
+    id b = rset[set] ? M4(id, dev, "newBufferWithBytesNoCopy:length:options:deallocator:", void *, (void *)lo, NSUInteger, hi - lo, NSUInteger, 0, void *, 0) : 0;
+    if (b) {
+        M1(void, rset[set], "addAllocation:", id, b);
+        *at = M0(uint64_t, b, "gpuAddress") + ((uintptr_t)ptr - lo);
+    }
+    pthread_mutex_unlock(&mu);
+    pool_pop(p);
+    return b;
+}
+/* no launch that reads it may run */
+void zinc_mtl_unwire(void *b, int set) {
+    pthread_mutex_lock(&mu);
+    M1(void, rset[set], "removeAllocation:", id, b);
+    M0(void, b, "release");
+    pthread_mutex_unlock(&mu);
+}
+void zinc_mtl_wire_commit(void) {
+    pthread_mutex_lock(&mu);
+    for (int i = 0; i < 2; i++)
+        if (rset[i]) {
+            M0(void, rset[i], "commit");
+            if (!i || !resting) M0(void, rset[i], "requestResidency");
+        }
+    pthread_mutex_unlock(&mu);
+}
+/* The buffers that launches name (the trunk, the K/V) into set 1 or out of it, from the next commit on. Returns the bytes in it that are
+ * the host's, so the trunk. Without it
+ * the driver wires them for each command buffer again as soon as memory is not plentiful: 2.3 GB, 40 ms a token. */
+uint64_t zinc_mtl_wire_named(bool on, bool *more, void *sp) {
+    void *p = pool_push();
+    pthread_mutex_lock(&mu);
+    make_set(1, sp);
+    *more = false;
+    for (size_t i = 0; rset[1] && i < nbufs; i++)
+        if (bufs[i].wired != on && bufs[i].len >= (size_t)1 << 20) {
+            if (on) M1(void, rset[1], "addAllocation:", id, bufs[i].buf);
+            else M1(void, rset[1], "removeAllocation:", id, bufs[i].buf);
+            if (!bufs[i].owned) named += on ? bufs[i].len : -bufs[i].len;
+            bufs[i].wired = on, *more = true;
+        }
+    uint64_t n = named;
+    pthread_mutex_unlock(&mu);
+    pool_pop(p);
+    return n;
+}
+/* Set 1 given back to macOS (the buffers stay, their addresses too), or wired again. No launch that reads it may
+ * run; any thread. */
+void zinc_mtl_wire_rest(bool rest, void *sp) {
+    pthread_mutex_lock(&mu);
+    if (rset[1] && rest != resting) {
+        if (rest) M1(void, st(sp)->q, "removeResidencySet:", id, rset[1]), M0(void, rset[1], "endResidency");
+        else M1(void, st(sp)->q, "addResidencySet:", id, rset[1]), M0(void, rset[1], "requestResidency");
+    }
+    resting = rest;
+    pthread_mutex_unlock(&mu);
+}
+/* after a sync: a finished command buffer may still hold what it read */
+void zinc_mtl_stream_forget(void *sp) {
+    Stream *s = st(sp);
+    if (dev && s->last && !s->n_sent && !s->cb) M0(void, s->last, "release"), s->last = 0;
 }
 
 typedef struct { void *host_ptr; DevPtr dev_ptr; size_t bytes; } Ring;
@@ -312,25 +505,55 @@ void zinc_mtl_host_ring_free(Ring *r) {
     memset(r, 0, sizeof *r);
 }
 
-/* ---- events: the command buffer that was open when recorded ---- */
-typedef struct { id cb; } Event;
-void *zinc_mtl_event_create(void) { return calloc(1, sizeof(Event)); }
+/* ---- events: the command buffer that was open when recorded. Its end is seen in a shared event the
+ * GPU writes, by polling it: waitUntilCompleted sleeps and comes back through the kernel.
+ * ZINC_METAL_WAIT=block: only that (a sleeping core leaves the GPU more of a fanless Mac's power). ---- */
+typedef struct { id cb, sev; uint64_t want; bool polled; } Event;
+void *zinc_mtl_event_create(void) {
+    Event *ev = calloc(1, sizeof *ev);
+    const char *w = getenv("ZINC_METAL_WAIT");
+    if (ev && dev && !(w && !strcmp(w, "block"))) ev->sev = M0(id, dev, "newSharedEvent");
+    return ev;
+}
 void zinc_mtl_event_destroy(void *e) {
     Event *ev = e;
     if (!ev) return;
     if (ev->cb) M0(void, ev->cb, "release");
+    if (ev->sev) M0(void, ev->sev, "release");
     free(ev);
 }
 bool zinc_mtl_event_record(void *e, void *sp) {
     if (!dev || !e) return false;
     Stream *s = st(sp);
     Event *ev = e;
+    ev->polled = s->cb && ev->sev;
+    if (ev->polled) {
+        end_enc(s);
+        M2(void, s->cb, "encodeSignalEvent:value:", id, ev->sev, uint64_t, ++ev->want);
+    }
     flush(s);
     if (ev->cb) M0(void, ev->cb, "release");
     ev->cb = s->last ? M0(id, s->last, "retain") : 0;
     return true;
 }
-bool zinc_mtl_event_sync(void *e) { return e && wait_cb(((Event *)e)->cb); }
+bool zinc_mtl_event_sync(void *e) {
+    Event *ev = e;
+    if (!ev) return false;
+    double t = prof_on ? secs() : 0;
+    /* about 10 ms of polling, then asleep; a command buffer that failed never signals */
+    for (int i = 0; ev->polled && i < 200000; i++) {
+        if (M0(uint64_t, ev->sev, "signaledValue") >= ev->want) {
+            if (prof_on) prof[P_WAIT] += secs() - t;
+            return true;
+        }
+        if (i % 256 == 255 && M0(NSUInteger, ev->cb, "status") >= 4) break;
+#if defined(__aarch64__)
+        __asm__ volatile("isb"); /* some 30 ns, as spin loops there do */
+#endif
+    }
+    if (prof_on) prof[P_WAIT] += secs() - t;
+    return wait_cb(ev->cb);
+}
 bool zinc_mtl_stream_wait_event(void *s, void *e) { /* across queues: wait here */
     (void)s;
     return zinc_mtl_event_sync(e);
@@ -342,10 +565,41 @@ bool zinc_mtl_event_elapsed(void *a, void *b, float *ms) {
     return true;
 }
 
+/* ---- gates: a shared event that a stream signals or waits for in the middle of its work, so launches can be
+ * sent before what the CPU adds to them is there (Apple: "Synchronizing events between a GPU and the CPU") ---- */
+bool zinc_mtl_eager(void) { return false; } /* (the simulator: a launch has run when it returns) */
+void *zinc_mtl_gate_create(void) { return dev ? M0(id, dev, "newSharedEvent") : 0; }
+void zinc_mtl_gate_destroy(void *g) {
+    if (g) M0(void, g, "release");
+}
+void zinc_mtl_gate_signal(void *g, uint64_t v, void *sp) {
+    Stream *s = st(sp);
+    end_enc(s);
+    M2(void, open_cb(s), "encodeSignalEvent:value:", id, g, uint64_t, v);
+}
+void zinc_mtl_gate_wait(void *g, uint64_t v, void *sp) {
+    Stream *s = st(sp);
+    end_enc(s);
+    M2(void, open_cb(s), "encodeWaitForEvent:value:", id, g, uint64_t, v);
+}
+/* asleep until g is at v (then true) or for ms at most */
+bool zinc_mtl_gate_sleep(void *g, uint64_t v, uint64_t ms) { return M2(bool, g, "waitUntilSignaledValue:timeoutMS:", uint64_t, v, uint64_t, ms); }
+uint64_t zinc_mtl_gate_value(void *g) { return M0(uint64_t, g, "signaledValue"); }
+void zinc_mtl_gate_set(void *g, uint64_t v) { M1(void, g, "setSignaledValue:", uint64_t, v); }
+void zinc_mtl_stream_flush(void *sp) {
+    if (dev) flush(st(sp));
+}
+/* a command buffer sent and not waited for has failed: its signals never come */
+bool zinc_mtl_stream_broken(void *sp) {
+    Stream *s = st(sp);
+    if (s->failed) return true;
+    for (int i = 0; i < s->n_sent; i++)
+        if (M0(NSUInteger, s->sent[i], "status") == 5) return true;
+    return false;
+}
+
 /* ---- kernels: a library from MSL source; parameters read from each kernel's signature ---- */
 typedef struct { id lib; char *src; } Module;
-enum { MAXP = 24 };
-typedef struct { id pso; int n; unsigned char size[MAXP]; bool ptr[MAXP]; } Func;
 
 void *zinc_mtl_load_source(const char *src) {
     if (!dev) return 0;
@@ -373,7 +627,8 @@ void zinc_mtl_unload_module(void *mp) {
     free(m);
 }
 
-/* "kernel void NAME(": each [[buffer(i)]] parameter in order; '*' a pointer, ulong 8, else 4 */
+/* "kernel void NAME(": each [[buffer(i)]] parameter in order; '*' a pointer, ulong 8, else 4.
+ * NULLS (common.metal) is no parameter of the launch: the HAL fills it. */
 static bool parse_params(const char *src, const char *name, Func *f) {
     char key[160];
     snprintf(key, sizeof key, "kernel void %s(", name);
@@ -400,6 +655,7 @@ static bool parse_params(const char *src, const char *name, Func *f) {
             f->size[f->n] = p || strstr(arg, "ulong") ? 8 : 4;
             f->n++;
         }
+        if (strstr(arg, "NULLS")) f->nulls = true;
         if (*end != ',') break;
         at = end + 1;
     }
@@ -422,6 +678,8 @@ void *zinc_mtl_get_func(void *mp, const char *name) {
     Func *out = malloc(sizeof *out);
     if (!out) return M0(void, f.pso, "release"), (void *)0;
     *out = f;
+    snprintf(out->name, sizeof out->name, "%s", name);
+    if (n_funcs < 256) funcs[n_funcs++] = out;
     return out;
 }
 
@@ -436,18 +694,23 @@ int zinc_mtl_param_sizes(void *fp, unsigned char *sizes) {
 bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz, unsigned smem, void *sp, void **params) {
     Func *f = fp;
     if (!dev || !f) return false;
-    if ((NSUInteger)bx * by * bz > M0(NSUInteger, f->pso, "maxTotalThreadsPerThreadgroup")) return false;
+    if ((NSUInteger)bx * by * bz > M0(NSUInteger, f->pso, "maxTotalThreadsPerThreadgroup") || smem > max_smem) return false;
     Stream *s = st(sp);
+    double t = prof_on ? secs() : 0;
     id enc = compute(s);
     M1(void, enc, "setComputePipelineState:", id, f->pso);
+    unsigned nulls = 0;
     for (int i = 0; i < f->n; i++) {
         if (f->ptr[i]) {
             uintptr_t v = (uintptr_t) * (const DevPtr *)params[i];
-            id b = 0;
+            id b = zero_buf;
             size_t off = 0;
-            pthread_mutex_lock(&mu);
-            bool ok = v == 0 || find(v, &b, &off);
-            pthread_mutex_unlock(&mu);
+            bool ok = true;
+            if (v) {
+                pthread_mutex_lock(&mu);
+                ok = find(v, &b, &off);
+                pthread_mutex_unlock(&mu);
+            } else nulls |= 1u << i;
             if (!ok) {
                 fprintf(stderr, "zn: Metal launch: parameter %d (%#lx) is not in a GPU buffer\n", i, (unsigned long)v);
                 return false;
@@ -457,10 +720,15 @@ bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned b
             M3(void, enc, "setBytes:length:atIndex:", const void *, params[i], NSUInteger, f->size[i], NSUInteger, (NSUInteger)i);
         }
     }
+    if (f->nulls) M3(void, enc, "setBytes:length:atIndex:", const void *, &nulls, NSUInteger, 4, NSUInteger, 30);
     if (smem) M2(void, enc, "setThreadgroupMemoryLength:atIndex:", NSUInteger, (smem + 15) & ~15u, NSUInteger, 0);
     MTLSize g = { gx, gy, gz }, b = { bx, by, bz };
     M2(void, enc, "dispatchThreadgroups:threadsPerThreadgroup:", MTLSize, g, MTLSize, b);
-    if (++s->n >= 128) flush(s); /* keep the GPU fed; order holds within the queue */
+    if (prof_on) {
+        prof[P_ENCODE] += secs() - t, prof[P_LAUNCHES]++;
+        if (prof_on == 2) return s->now = f, flush(s), true;
+    }
+    if (++s->n >= (s->n_sent ? 128 : 24)) flush(s); /* keep the GPU fed (an idle one soon); order holds within the queue */
     return true;
 }
 #endif

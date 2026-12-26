@@ -275,6 +275,26 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         };
         return 0;
     }
+    if (@import("builtin").os.tag.isDarwin()) if (std.c.getenv("ZINC_DEV_CLIMB")) |v| { // (only to measure)
+        @import("dev_climb_bench.zig").run(gpa, &model, &session.st, ids, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 900, out) catch |e| {
+            try out.print("zn gen: climb: {s}\n", .{@errorName(e)});
+            try out.flush();
+            return 1;
+        };
+        return 0;
+    };
+    if (@import("builtin").os.tag.isDarwin()) if (std.c.getenv("ZINC_DEV_ROUND_BENCH")) |v| { // (only to measure)
+        const bench = @import("dev_round_bench.zig");
+        const given = try bench.load(arena, std.mem.span(v)) orelse &.{};
+        const words = try arena.alloc(u32, given.len);
+        for (words, given) |*w, g| w.* = std.math.cast(u32, g) orelse 0;
+        bench.run(gpa, &model, &session.st, ids, words, if (std.c.getenv("ZINC_DEV_ROUND_BITS")) |b| std.mem.span(b) else null, out) catch |e| {
+            try out.print("zn gen: rounds on the GPU: {s}\n", .{@errorName(e)});
+            try out.flush();
+            return 1;
+        };
+        return 0;
+    };
     session.output = output;
     var decode: engine.DecodeProfile = .{};
     session.decode_profile = &decode;
@@ -395,6 +415,9 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         const ru = std.posix.getrusage(std.posix.rusage.SELF);
         try out.print("page faults: {d} from disk, {d} in memory (expert pages evicted under memory pressure show up as the first)\n", .{ ru.majflt, ru.minflt });
     }
+    try out.flush();
+    @import("../engine/metal_prof.zig").report();
+    @import("../engine/xgpu_check.zig").report();
     const sp = st.step_prof;
     if (sp.wait > 0) try out.print("device step: {d:.1}s waiting for the GPU at the routers, {d:.1}s filling the expert cache\n", .{ @as(f64, @floatFromInt(sp.wait)) / s9, @as(f64, @floatFromInt(sp.fill)) / s9 });
     try out.print("generation breakdown: MoE {d:.1}s (routed experts {d:.1}s), attention/GDN (CPU part) {d:.1}s, hyper-connections {d:.1}s, PLE {d:.1}s\n", .{

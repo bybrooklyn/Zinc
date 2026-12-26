@@ -3,8 +3,6 @@
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
-const kern = @import("../cpu/kern.zig");
-const xmat = @import("../engine/xmat.zig");
 
 pub fn up(comptime T: type, v: []const T) !hal.DevPtr {
     const d = try B.alloc(@max(16, v.len * @sizeOf(T)));
@@ -46,7 +44,7 @@ pub const Ctx = struct {
         const worst = worstError(want, got);
         const ok = worst <= tol and !std.math.isNan(worst);
         if (!ok) c.fails += 1;
-        try c.out.print("{s} {s: <22} worst relative error {e:.2}\n", .{ if (ok) "PASS" else "FAIL", name, worst });
+        try c.out.print("{s} {s: <26} worst relative error {e:.2}\n", .{ if (ok) "PASS" else "FAIL", name, worst });
         try c.out.flush();
     }
     pub fn randf(c: *Ctx, n: usize) ![]f32 {
@@ -72,9 +70,23 @@ test "a NaN element fails the check" {
     try std.testing.expectEqual(@as(f32, 0), worstError(&.{ 1, 2 }, &.{ 1, 2 }));
 }
 
+/// --record FILE (on the simulator), --play FILE (on a Mac): whole steps, launch by launch.
+fn tapeSteps(io: std.Io, a: std.mem.Allocator, record: bool, path: []const u8, out: *std.Io.Writer) !u8 {
+    const tape = @import("../gpu/metal_tape.zig");
+    if (!record) try tape.tape.appendSlice(std.heap.page_allocator, try std.Io.Dir.cwd().readFileAlloc(io, path, std.heap.page_allocator, .unlimited));
+    tape.out = out;
+    tape.mode = if (record) .record else .play;
+    defer tape.mode = .off;
+    try @import("metal_check_step.zig").tapeRun(io, a, out);
+    if (record) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = tape.tape.items });
+    try tape.summary(out);
+    return if (tape.wrong == 0) 0 else 1;
+}
+
 /// `zn metal-check [--bench]`: --bench times the expert phase on the GPU and the CPU (metal_bench.zig).
 pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
-    for (args) |arg| if (!std.mem.eql(u8, arg, "--bench")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench]\n");
+    const taped = args.len == 2 and (std.mem.eql(u8, args[0], "--record") or std.mem.eql(u8, args[0], "--play"));
+    for (args) |arg| if (!taped and !std.mem.eql(u8, arg, "--bench")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench]\n");
     const bench = args.len > 0 and std.mem.eql(u8, args[0], "--bench");
     if (!hal.metal) {
         try out.writeAll("zn metal-check: Metal is only on macOS\n");
@@ -90,6 +102,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
     const lim = @import("../gpu/metal.zig").Backend.limits();
     try out.print("device {s} (Apple GPU family {d}), working set {d:.1} GiB, largest buffer {d:.1} GiB, unified {}\n", .{ d.nameSlice(), d.cc_major, gib(d.vram_total), gib(lim.max_buffer), lim.unified });
     try out.flush();
+    if (taped) return tapeSteps(io, a, std.mem.eql(u8, args[0], "--record"), args[1], out);
     const mod = B.loadPtx(@import("../gpu/metal.zig").source) catch {
         try out.writeAll("FAIL the kernels did not compile (the error is above)\n");
         try out.flush();
@@ -97,14 +110,28 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
     };
     if (bench) {
         try @import("metal_bench.zig").run(io, a, mod, out);
+        try @import("metal_bench_attn.zig").run(a, mod, out);
+        try @import("metal_check_step.zig").bench(io, a, out);
         return 0;
     }
     var prng = std.Random.DefaultPrng.init(1);
     var c: Ctx = .{ .out = out, .mod = mod, .a = a, .rnd = prng.random() };
     const trunk = @import("metal_check_trunk.zig");
-    inline for (.{ matvecs, q8s, glue, experts, trunk.hc, trunk.gdnToken }, .{ "matvecs", "q8", "glue", "experts", "hyper-connections", "gdn" }) |f, name| f(&c) catch |e| {
+    const attn = @import("metal_check_attn.zig");
+    const r = @import("metal_check_route.zig");
+    inline for (.{
+        matvecs,       matvecShapes, q8s,
+        glue,          trunk.hc,     trunk.gdnToken,
+        r.route,       r.fused,      r.gdnFused,
+        r.gdnTokens,   r.acts,       r.experts,
+        attn.encoders, attn.decode,  @import("metal_check_prompt.zig").prompt,
+    }, .{ "matvecs", "matvec shapes", "q8", "glue", "hyper-connections", "gdn", "routing", "fused", "gdn fused", "gdn tokens", "activations", "experts", "k/v rows", "attention", "prompt attention" }) |f, name| f(&c) catch |e| {
         c.fails += 1;
         try out.print("FAIL {s}: {s}\n", .{ name, @errorName(e) });
+    };
+    @import("metal_check_step.zig").check(io, &c) catch |e| {
+        c.fails += 1;
+        try out.print("FAIL steps: {s}\n", .{@errorName(e)});
     };
     try out.print("{d} failed\n", .{c.fails});
     try out.flush();
@@ -149,6 +176,34 @@ fn matvecs(c: *Ctx) !void {
         try c.run("mm_" ++ e[0], .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dx, dy, @as(u32, R), @as(u32, C), @as(u32, N) });
         try c.report("mm_" ++ e[0], want, try c.down(f32, dy, N * R), 1e-4);
     }
+}
+
+/// The float matvecs at the shapes a trunk of the checkpoint's own weights has: a row over one
+/// simdgroup or many, few rows and many, and weights that begin at any even byte.
+fn matvecShapes(c: *Ctx) !void {
+    const shapes = [_][2]u32{ .{ 4, 1024 }, .{ 64, 1024 }, .{ 1024, 64 }, .{ 13, 256 }, .{ 128, 256 }, .{ 512, 256 }, .{ 4, 2048 }, .{ 8, 8192 }, .{ 5, 40 }, .{ 33, 100 } };
+    for (shapes) |s| for ([_]usize{ 0, 1, 3 }) |skip| {
+        const rows, const cols = s;
+        const wb = try c.a.alloc(u16, skip + rows * cols);
+        for (wb) |*b| b.* = @truncate(@as(u32, @bitCast(c.rnd.floatNorm(f32))) >> 16);
+        const x = try c.randf(cols);
+        const want = try c.a.alloc(f32, rows);
+        for (want, 0..) |*y, r| {
+            var t: f32 = 0;
+            for (0..cols) |k| t += @as(f32, @bitCast(@as(u32, wb[skip + r * cols + k]) << 16)) * x[k];
+            y.* = t;
+        }
+        const dw = try up(u16, wb);
+        const dx = try up(f32, x);
+        const dy = try B.alloc(rows * 4);
+        for ([_]bool{ false, true }) |block| {
+            try c.poison(dy, rows * 4);
+            try c.run(if (block) "mv_block_bf16" else "mv_warp_bf16", .{ if (block) rows else (rows + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw + 2 * skip, dx, dy, rows, cols });
+            var name: [48]u8 = undefined;
+            try c.report(try std.fmt.bufPrint(&name, "mv_{s}_bf16 {d}x{d} +{d}", .{ if (block) "block" else "warp", rows, cols, 2 * skip }), want, try c.down(f32, dy, rows), 1e-4);
+        }
+        for ([_]hal.DevPtr{ dw, dx, dy }) |d| B.free(d);
+    };
 }
 
 fn q8s(c: *Ctx) !void {
@@ -206,6 +261,31 @@ fn q8s(c: *Ctx) !void {
     try c.poison(dyn, N * R * 4);
     try c.run("mm_q8g", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dxn, dyn, @as(u32, R), @as(u32, C), @as(u32, N), @as(u32, 6) });
     try c.report("mm_q8g", wn, try c.down(f32, dyn, N * R), 1e-4);
+    // the same on simdgroup matrices, rounded to half: a whole tile and one over both edges
+    {
+        const T = 70;
+        const xt = try c.randf(T * C);
+        const wt = try c.a.alloc(f32, T * R);
+        for (0..T) |t| for (0..R) |r| {
+            var s: f32 = 0;
+            for (0..C) |k| s += wf[r * C + k] * xt[t * C + k];
+            wt[t * R + r] = s;
+        };
+        const dxt = try up(f32, xt);
+        const dyt = try B.alloc(T * R * 4);
+        try c.poison(dyt, T * R * 4);
+        try c.run("mm_q8h", .{ (T + 63) / 64, (R + 63) / 64, 1 }, .{ 128, 1, 1 }, 0, .{ dw, dxt, dyt, @as(u32, R), @as(u32, C), @as(u32, T) });
+        // (against the sum's own size a value near zero may be far off: the largest one is the measure)
+        const got = try c.down(f32, dyt, T * R);
+        var top: f32 = 0;
+        for (wt) |v| top = @max(top, @abs(v));
+        for (wt, got) |*v, *g| {
+            v.* = 1 + v.* / top;
+            g.* = 1 + g.* / top;
+        }
+        try c.report("mm_q8h", wt, got, 2e-3);
+        for ([_]hal.DevPtr{ dxt, dyt }) |d| B.free(d);
+    }
     // int8 activations: quantize on the GPU, then int8 x int8
     const dq = try B.alloc(C);
     const ds = try B.alloc(C / 64 * 4);
@@ -225,6 +305,24 @@ fn q8s(c: *Ctx) !void {
     try c.report("mv_warp_q8q8", want, try c.down(f32, dy, R), 1e-4);
     try c.run("mv_block_q8q8", .{ R, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dq, ds, dy, @as(u32, R), @as(u32, C) });
     try c.report("mv_block_q8q8", want, try c.down(f32, dy, R), 1e-4);
+    // several tokens at once: the bits of one at a time (a prompt and single steps must agree)
+    const dqn = try B.alloc(N * C);
+    const dsn = try B.alloc(N * C / 64 * 4);
+    try c.run("k_quant_x", .{ (N * C / 64 + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dxn, dqn, dsn, @as(u32, N * C) });
+    try c.poison(dyn, N * R * 4);
+    try c.run("mm_q8q8", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn, dsn, dyn, @as(u32, R), @as(u32, C), @as(u32, N), @as(u32, R) });
+    const many = try c.down(f32, dyn, N * R);
+    const one = try c.a.alloc(f32, N * R);
+    const fone = try c.a.alloc(f32, N * R);
+    for (0..N) |t| {
+        try c.run("mv_warp_q8q8", .{ (R * 32 + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn + t * C, dsn + t * C / 64 * 4, dy, @as(u32, R), @as(u32, C) });
+        @memcpy(one[t * R ..][0..R], try c.down(f32, dy, R));
+        try c.run("mv_warp_q8", .{ (R * 32 + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dxn + t * C * 4, dy, @as(u32, R), @as(u32, C) });
+        @memcpy(fone[t * R ..][0..R], try c.down(f32, dy, R));
+    }
+    try c.report("mm_q8q8, row bits", one, many, 0);
+    try c.run("mm_q8", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dxn, dyn, @as(u32, R), @as(u32, C), @as(u32, N) });
+    try c.report("mm_q8, row bits", fone, try c.down(f32, dyn, N * R), 0);
 }
 
 fn glue(c: *Ctx) !void {
@@ -266,62 +364,8 @@ fn glue(c: *Ctx) !void {
     try c.report("k_argmax", &[_]f32{77_777}, &[_]f32{@floatFromInt(got)}, 0);
 }
 
-/// k_mx over each format against the CPU oracle; k_mx_sel over host memory wrapped in place.
-fn experts(c: *Ctx) !void {
-    const rows = 64;
-    const cols = 512;
-    const ng = cols / 128;
-    const na = cols / 64;
-    const x = try c.randf(cols);
-    const aq = try c.a.alloc(i8, cols);
-    var sum: [na]i32 = undefined;
-    var sc: [na]f32 = undefined;
-    kern.scalar.act(x.ptr, cols, aq.ptr, &sum, &sc);
-    const daq = try up(i8, aq);
-    const dsum = try up(i32, &sum);
-    const dsc = try up(f32, &sc);
-    const dy = try B.alloc(4 * rows * 4);
-    for (xmat.Kind.all) |k| {
-        const data = try c.a.alloc(u8, rows / 8 * ng * k.tileBytes() + 64);
-        c.rnd.bytes(data);
-        const s = try c.a.alloc(u16, rows / 8 * ng * 8);
-        for (s) |*v| v.* = @bitCast(@as(f16, @floatCast(0.01 + c.rnd.float(f32) * 0.01)));
-        const m = xmat.XMat.init(k, rows, cols, data.ptr, s.ptr);
-        var want: [rows]f32 = undefined;
-        switch (k) {
-            .bp2 => kern.scalar.bp2(&m.asBp2(), aq.ptr, &sum, &sc, &want),
-            .bp3 => kern.scalar.bp3(&m.asBp3(), aq.ptr, &sum, &sc, &want),
-            .q4 => kern.scalar.q4(&m.asQ4(), aq.ptr, &sum, &sc, &want),
-            .q8 => kern.scalar.q8(&m.asQ8(), aq.ptr, &sum, &sc, &want),
-            .q6, .q8s, .tcq3, .tcq4, .tcq3r => @panic("metal_check: only Kind.all formats have k_mx kernels"),
-        }
-        const dd = try up(u8, data);
-        const ds = try up(u16, s);
-        try c.run("k_mx", .{ rows / 8, 1, 1 }, .{ 32, 1, 1 }, 0, .{ dd, ds, daq, dsum, dsc, dy, @as(u32, k.bits()), @as(u32, rows), @as(u32, ng) });
-        var name: [16]u8 = undefined;
-        try c.report(try std.fmt.bufPrint(&name, "k_mx {s}", .{@tagName(k)}), &want, try c.down(f32, dy, rows), 1e-5);
-    }
-    // 3 experts back to back in page-aligned host memory, wrapped without a copy; pick 2 of them
-    const k: xmat.Kind = .bp3;
-    const eb = rows / 8 * ng * k.tileBytes();
-    const pg = std.heap.pageSize();
-    const host = try c.a.alignedAlloc(u8, .fromByteUnits(16384), std.mem.alignForward(usize, 3 * eb + 64, pg));
-    c.rnd.bytes(host);
-    const s = try c.a.alloc(u16, 3 * rows / 8 * ng * 8);
-    for (s) |*v| v.* = @bitCast(@as(f16, @floatCast(0.01 + c.rnd.float(f32) * 0.01)));
-    if (!B.hostRegister(host)) return error.HostRegisterFailed;
-    defer B.hostUnregister(host);
-    const sel = [_]u32{ 2, 0 };
-    const dsel = try up(u32, &sel);
-    const ds = try up(u16, s);
-    const ss = rows / 8 * ng * 8;
-    try c.run("k_mx_sel", .{ rows / 8, 2, 1 }, .{ 32, 1, 1 }, 0, .{ @as(hal.DevPtr, @intFromPtr(host.ptr)), ds, daq, dsum, dsc, dy, dsel, @as(u32, 3), @as(u32, rows), @as(u32, ng), @as(u64, eb), @as(u64, ss), @as(u32, 0) });
-    var want: [2 * rows]f32 = undefined;
-    for (sel, 0..) |e, i| {
-        const m = xmat.XMat.init(k, rows, cols, host.ptr + e * eb, s.ptr + e * ss);
-        kern.scalar.bp3(&m.asBp3(), aq.ptr, &sum, &sc, want[i * rows ..].ptr);
-    }
-    try c.report("k_mx_sel (no-copy)", &want, try c.down(f32, dy, 2 * rows), 1e-5);
+test {
+    _ = @import("metal_check_attn.zig"); // (run names it on a Mac only)
 }
 
 test "report: pass within tolerance, fail beyond it and on NaN" {
@@ -347,4 +391,9 @@ test "metal-check: an unknown flag names the flag, shows usage, exits nonzero" {
     try std.testing.expectEqual(@as(u8, 1), code);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "zn metal-check: unknown flag '--bogus'\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn metal-check [--bench]\n") != null);
+}
+
+test {
+    _ = @import("metal_model.zig");
+    _ = @import("metal_check_route.zig");
 }

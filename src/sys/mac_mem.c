@@ -43,6 +43,15 @@ bool zinc_mac_mem(ZincMacMem *o) {
     return true;
 }
 
+/* pages since boot: put into the compressor, taken out of it, written out, looked at to be taken away and still in use */
+bool zinc_mac_vm(uint64_t *out) {
+    vm_statistics64_data_t v;
+    mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&v, &cnt) != KERN_SUCCESS) return false;
+    out[0] = v.compressions, out[1] = v.decompressions, out[2] = v.pageouts, out[3] = v.reactivations;
+    return true;
+}
+
 /* per-CPU busy and total ticks ([0] the sum, as /proc/stat's cpu line); returns 1 + CPUs */
 int zinc_mac_cpu_ticks(uint64_t *busy, uint64_t *total, int cap) {
     natural_t n = 0;
@@ -173,6 +182,7 @@ long long zinc_sysctl_int(const char *name) {
     return v;
 }
 #else
+bool zinc_mac_vm(uint64_t *out) { memset(out, 0, 32); return false; }
 bool zinc_mac_mem(ZincMacMem *o) { memset(o, 0, sizeof *o); return false; }
 int zinc_mac_cpu_ticks(uint64_t *busy, uint64_t *total, int cap) { (void)busy, (void)total, (void)cap; return 0; }
 uint64_t zinc_mac_rss(void) { return 0; }
