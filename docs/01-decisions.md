@@ -71,3 +71,5 @@ Rows marked *Built:* say where the code went another way, with the measurement. 
 | 13B fine-tune at 2–4 bits on 8 GB | feasible, forward-only | ZeroQAT, 2026 |
 | 4-bit KV cost in GDN hybrid | ≤0.03 nats | Joint KV/state study, 2026 |
 | 4-bit GDN state cost | ~1 nat, GSM8K 0.600→0.345 | same |
+
+<!-- QUESTION: "now DDR5-6000" above has no record of a check; on 26 December 2026 the PC ran at 4800 MT/s. -->

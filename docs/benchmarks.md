@@ -13,13 +13,15 @@ Rows move to "measured" only when a run record (`~/.zinc/perf/history.jsonl`, `~
 
 | Field | Value |
 |---|---|
-| CPU | Ryzen 9700X (8 cores, one CCD), DDR5-6000 |
+| CPU | Ryzen 9700X (8 cores, one CCD). DDR5 at 4800 MT/s since at least 26 December 2026 (EXPO off), so for the 1.2 rows; the older rows were written down as DDR5-6000 |
 | GPU | RTX 3070 Ti, 8 GB |
 | RAM | 30 GB, shared with a busy desktop (load ~9, 10 GB in swap during the runs below; `docs/22`) |
 | OS | Linux 7.3.7 (CachyOS) |
 | NVIDIA driver / CUDA | TBD (record `nvidia-smi` and `zn doctor` output with each run) |
 | zn commit | per row below; `zn bench model` records it |
 | Experts file | bitplane 3/4-bit, `~/.zinc/models/experts.q4x` (which variant: per row) |
+
+<!-- QUESTION: no record of a check of the DDR5-6000 above. Which rate were the rows before 26 December measured at? -->
 
 A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs recorded here yet: all its cells are TBD.
 
