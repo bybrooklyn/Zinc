@@ -10,6 +10,7 @@ const std = @import("std");
 const prefetch = @import("prefetch.zig");
 const filemap = @import("filemap.zig");
 const xtier = @import("xtier.zig");
+const bpx = @import("bpx.zig");
 const os = @import("../sys/os.zig");
 
 pub const n_threads = 4;
@@ -29,6 +30,8 @@ pub const Ahead = struct {
     /// Read when nobody asks for anything: the tier's own at a start, the most used first.
     fill: []const u32 = &.{},
     filled: usize = 0,
+    /// A layer outside the tier whose experts are asked for too (a drafting head's own file): numbered after the tier's.
+    other: ?bpx.Layer = null,
     read: std.atomic.Value(u64) = .init(0), // bytes, since the start
     threads: [n_threads]std.Thread = undefined,
     n: usize = 0,
@@ -69,6 +72,21 @@ pub const Ahead = struct {
             if (a.fill.len > 0) return a.gpa.free(list);
             a.fill = list;
         }
+        a.wake();
+    }
+
+    /// Null before the layer's file or its matrices go.
+    pub fn setOther(a: *Ahead, l: ?bpx.Layer) void {
+        while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+        defer a.mu.unlock();
+        a.other = l;
+    }
+
+    /// Experts `sel` of `l` are about to be used, if that is the other layer.
+    pub fn askOther(a: *Ahead, l: bpx.Layer, sel: []const u32) void {
+        const o = a.other orelse return;
+        if (o.gu.ptr != l.gu.ptr) return;
+        for (sel) |e| if (e < a.t.layers[0].gu.len) a.ask(a.t.hot.len + e, false);
         a.wake();
     }
 
@@ -130,7 +148,13 @@ pub const Ahead = struct {
         const ne = a.t.layers[0].gu.len;
         const i = asked & ~missing;
         var rs: [4][]const u8 = undefined;
-        _ = prefetch.ranges(a.t.layers[i / ne], &.{@intCast(i % ne)}, &rs);
+        if (i / ne < a.t.layers.len) _ = prefetch.ranges(a.t.layers[i / ne], &.{@intCast(i % ne)}, &rs) else {
+            while (!a.mu.tryLock()) std.atomic.spinLoopHint();
+            defer a.mu.unlock();
+            const l = a.other orelse return;
+            if (i % ne >= l.gu.len) return;
+            _ = prefetch.ranges(l, &.{@intCast(i % ne)}, &rs);
+        }
         if (comptime os.darwin) {
             for (rs) |r| {
                 advise(r);
@@ -153,7 +177,7 @@ pub const Ahead = struct {
 };
 
 /// macOS: read what of r is not in the file cache; returns once that is under way.
-fn advise(r: []const u8) void {
+pub fn advise(r: []const u8) void {
     var p = @intFromPtr(r.ptr);
     const end = p + r.len;
     while (p < end) {

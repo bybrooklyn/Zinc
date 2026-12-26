@@ -105,7 +105,8 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     const mix_on = dflash_dir != null and std.c.getenv("ZINC_DFLASH_MIX") != null;
     if (mtp_path != null and dflash_dir != null and !mix_on) return @import("cli_io.zig").badFlag(out, "gen", "--mtp", usage);
     if (drafter_path != null and (mtp_path != null or dflash_dir != null)) return @import("cli_io.zig").badFlag(out, "gen", "--drafter", usage);
-    const lookup_depth = spec_n orelse if (mix_on or (mtp_path == null and dflash_dir == null and drafter_path == null)) engine.spec.default_lookup_depth else 0;
+    const no_drafter = spec_n == null and mtp_path == null and dflash_dir == null and drafter_path == null;
+    var lookup_depth = spec_n orelse if (mix_on or (mtp_path == null and dflash_dir == null and drafter_path == null)) engine.spec.default_lookup_depth else 0;
     // default: where `zn pull` puts the checkpoint
     const model_dir = dir orelse try load.defaultModelDir(io, arena, home);
 
@@ -169,6 +170,10 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     var tok = try bpe.Tokenizer.loadHuggingFaceJson(arena, tok_json);
     var mtp: Mtp = .{};
     defer mtp.deinit(gpa);
+    if (no_drafter) if (try @import("small_head.zig").find(io, arena, home, model_dir, gpu != null)) |p| {
+        mtp_path = p;
+        lookup_depth = 0;
+    };
     if (mtp_path) |path| {
         session.speculative = mtp.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, &tok) catch |e| {
             try out.print("zn gen: cannot load MTP head '{s}': {s} ({s})\n", .{ path, @errorName(e), engine.diag.last });
@@ -336,6 +341,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         const ss = session.spec_stats;
         try out.print("speculative: {d} rounds, {d} drafted, {d} accepted, {d:.2} tokens a round; drafter {d:.2}s, {d} GPU trips\n", .{ ss.rounds, ss.drafted, ss.accepted, ss.tokensPerRound(), @as(f64, @floatFromInt(ss.head_ns)) / 1e9, ss.head_trips });
         if (ss.tree_rounds > 0) try out.print("  two-branch rounds {d}, won by the second branch {d}\n", .{ ss.tree_rounds, ss.alt_wins });
+        if (session.spec_sel) |s| if (s.asked > 0) try out.print("  experts asked of the drive before their round: {d}, used by it: {d}\n", .{ s.asked, s.asked_right });
         if (ss.sel_trimmed > 0) try out.print("  expert-priced rounds: {d} trimmed\n", .{ss.sel_trimmed});
         if (session.specOptions().?.adapt) {
             const dp = &session.spec_depth;
@@ -460,7 +466,7 @@ pub const Mtp = struct {
             try self.head.?.quantizeExpertsCached(cache);
             if (gpu != null and engine.Mtp.xPlanned()) self.head.?.bitplaneExperts(cache) catch {};
         }
-        if (gpu) |g| self.head.?.useGpu(g);
+        if (gpu) |g| self.head.?.useGpu(g) else if (small) @import("small_head.zig").keep(&self.head.?, &self.ckpt.?);
         if (self.head.?.dev == null) try lowRank(&self.head.?);
         self.drafter = try engine.spec.MtpDrafter.init(gpa, &self.head.?);
         // ZINC_SPEC_MIN_ACCEPT=0.5: plain steps while fewer drafts are accepted (default off)
@@ -468,7 +474,7 @@ pub const Mtp = struct {
         // the depth adapts (spec.Depth) up to --spec N, else 4 (ZINC_SPEC_FIXED=1: N, else 2)
         const adapt = engine.spec.adaptDefault();
         const prior = engine.spec.priorDefault();
-        return .{ .drafter = self.drafter.?.drafter(), .max_draft = if (depth > 0) depth else if (adapt) 4 else 2, .min_accept = min, .adapt = adapt, .prior = if (prior) &engine.spec.mtp_prior else null };
+        return .{ .drafter = self.drafter.?.drafter(), .max_draft = if (depth > 0) depth else if (!adapt) 2 else if (gpu == null) 3 else 4, .min_accept = min, .adapt = adapt, .prior = if (prior) &engine.spec.mtp_prior else null };
     }
 
     /// Where the head ran and, on its device step, where an entry's time went (and a
@@ -494,6 +500,7 @@ pub const Mtp = struct {
     }
 
     pub fn deinit(self: *Mtp, gpa: std.mem.Allocator) void {
+        if (self.head != null) @import("small_head.zig").drop();
         if (self.drafter) |*d| d.deinit(gpa);
         if (self.head) |*h| h.deinit();
         if (self.ckpt) |*c| c.deinit();
