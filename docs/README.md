@@ -30,6 +30,7 @@ The code points to pages by number, like `docs/36`. A page keeps its number when
 | 37 | [HIP](37-hip.md) |
 | 40 | [Evals: public benchmarks and KL at scale](40-evals.md) |
 | 42 | [Low RAM and idle cost](42-low-ram-and-idle.md) |
+| 43 | [Metal without a Mac: the kernels on the CPU](43-metal-simulator.md) |
 | 45 | [AMD graphics: install, what fits, chips that share the RAM](45-amd.md) |
 
 ## Reports: what we measured
@@ -58,6 +59,7 @@ Raw results: [the runs behind the README's numbers](reports/runs/README.md), [th
 | 41 | [Expert-prediction lab](research/41-predictor-lab.md) |
 | 43 | [Quantization correction head](research/43-qch.md) |
 | 44 | [Old experiments, December 2026](research/44-old-experiments.md) |
+|  | [Five minutes or an hour in Anthropic's cache](research/prompt-cache-2026-12.md) |
 |  | [OpenUI and generative UI, for Zinc's rich answers](research/openui-2026-12.md) |
 |  | [Web search and page reading for the model, December 2026](research/web-search-2026-12.md) |
 
