@@ -142,9 +142,9 @@ pub fn report() void {
     const m = [3]Row{ mean(rs), mean(rs[0..h]), mean(rs[h..]) };
     std.debug.print("\nmetal: mean of {d} tokens (ms)          all   first half  second half\n", .{rs.len});
     inline for (.{
-        .{ "the token", "wall" },         .{ "between two tokens", "between" }, .{ "GPU busy", "busy" },                     .{ "GPU gaps", "gap" },             .{ "longest gap", "longest" },
-        .{ "driver", "driver" },          .{ "sending: launches", "encode" },   .{ "sending: buffers", "commit" },            .{ "CPU waits for the GPU", "wait" }, .{ "experts on the CPU", "cpu_experts" },
-        .{ "missing experts read", "reads" }, .{ "wiring", "wiring" },          .{ "n-grams on the CPU", "ple" },             .{ "command buffers (count)", "buffers" }, .{ "launches (count)", "launches" },
+        .{ "the token", "wall" },                  .{ "between two tokens", "between" },  .{ "GPU busy", "busy" },               .{ "GPU gaps", "gap" },                    .{ "longest gap", "longest" },
+        .{ "driver", "driver" },                   .{ "sending: launches", "encode" },    .{ "sending: buffers", "commit" },     .{ "CPU waits for the GPU", "wait" },      .{ "experts on the CPU", "cpu_experts" },
+        .{ "missing experts read", "reads" },      .{ "wiring", "wiring" },               .{ "n-grams on the CPU", "ple" },      .{ "command buffers (count)", "buffers" }, .{ "launches (count)", "launches" },
         .{ "missing experts (count)", "missing" }, .{ "  from the drive", "from_drive" }, .{ "experts moved (count)", "wired" }, .{ "wire commits (count)", "commits" },
     }) |f| std.debug.print("{s: <30} {d: >10.2} {d: >12.2} {d: >12.2}\n", .{ f[0], @field(m[0], f[1]), @field(m[1], f[1]), @field(m[2], f[1]) });
     for (std.enums.values(Kind), [_][]const u8{ "layers with a GDN", "layers with attention", "before and after them" }) |k, name| {

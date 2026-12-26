@@ -1,5 +1,5 @@
-//! A part of the experts on the GPU of a Mac (or -Dmetal-sim): the bits the CPU gives beside the GPU, from slots
-//! of our own (all of them there, a third, memory that comes and goes) and from the mapped file's pages.
+//! A part of the experts on the GPU of a Mac (or -Dmetal-sim): the bits the CPU gives beside the GPU, from the
+//! mapped file's pages while experts come and go, and memory is short or given back.
 const std = @import("std");
 const testing = std.testing;
 const mz = @import("model.zig");
@@ -12,17 +12,15 @@ const Gpu = @import("gpu.zig").Gpu;
 const Dev = @import("devstep.zig").Dev;
 const xgpu = @import("xgpu.zig");
 const check = @import("xgpu_check.zig");
-const Slotted = @import("xown_test.zig").Slotted;
 const stop = @import("xgpu_stop_test.zig");
 extern "c" fn zinc_sim_wired() i64;
 
 const ntok = 20;
-const Way = enum { cpu_beside, slots, few_slots, comes_and_goes, file, rests };
+const Way = enum { cpu_beside, file, rests };
 const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0 };
 
 fn run(a: std.mem.Allocator, way: Way) !Seen {
-    const in_file = way == .file or way == .rests;
-    var s: Slotted = undefined;
+    var s: stop.Filed = undefined;
     try s.init();
     defer s.deinit();
     const m = &s.f.model;
@@ -40,29 +38,19 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
     st.dev = d;
     defer st.dev = null;
     xtier.current = s.f.t;
-    defer xtier.current = null; // (before Dev.deinit: the slots are asked for by then)
+    defer xtier.current = null; // (before Dev.deinit)
     xgpu.on_test = way != .cpu_beside;
     defer xgpu.on_test = null;
-    if (in_file) s.o.destroy(); // (the tier of file pages is what stays)
-    const own = !in_file;
-    if (own) _ = s.o.budget(s.o.chunkBytes());
-    const full = if (own) s.o.owner else undefined;
-    if (way == .few_slots) s.o.owner = full[0 .. s.f.t.hot.len / 3];
-    defer if (own) {
-        s.o.owner = full;
-    };
     var r: Seen = .{ .logits = undefined };
     var id: u32 = 7;
     for (&r.logits, 0..) |*out, t| {
-        if (way == .comes_and_goes) _ = s.o.budget(if (t % 6 == 4) 0 else s.o.chunkBytes());
         const lg = (try m.step(&st, id, true)).?;
         out.* = try a.dupe(f32, lg);
         id = @intCast(std.mem.indexOfMax(f32, lg));
-        if (own) try s.settle(); // (what was sent for is in at the next word)
-        if (in_file) for (0..s.f.t.hot.len) |i| { // experts come and go
+        for (0..s.f.t.hot.len) |i| { // experts come and go
             const hot = i % 5 != t % 5 and i % 2 == 0;
             if (s.f.t.hot[i] != hot) _ = xpaged.apply(s.f.t, s.f.t.paged.?, i, hot);
-        };
+        }
         if (way == .file and t == 9) d.dropXpf(); // a long idle time
         if (way == .rests) try restAt(d.xs.?, t);
     }
@@ -73,7 +61,6 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
         x.deinit();
         d.xs = null;
     }
-    if (own) try testing.expectEqual(@as(u32, 0), s.o.busy.load(.monotonic));
     return r;
 }
 
@@ -130,20 +117,17 @@ test "Metal: part of the experts on the GPU, the missing ones read meanwhile: th
     }
     const want = try run(a, .cpu_beside);
     try testing.expectEqual(@as(u64, 0), want.layers);
-    var missed: [7]u64 = undefined;
     defer if (comptime stop.sim) stop.zinc_sim_async(false);
     // (the last ones with the GPU ahead of the CPU, as on a Mac; before, a launch has run when it returns)
-    for ([_]Way{ .slots, .few_slots, .comes_and_goes, .file, .rests, .few_slots, .rests }, &missed, 0..) |way, *n, i| {
-        if (comptime stop.sim) stop.zinc_sim_async(i >= 5);
+    for ([_]Way{ .file, .rests, .file, .rests }, 0..) |way, i| {
+        if (comptime stop.sim) stop.zinc_sim_async(i >= 2);
         xgpu.calm_ns = calm;
-        check.left = if (i == 1 or i == 3) ntok else 0; // (each layer's stages against the processor's)
+        check.left = if (i == 0) ntok else 0; // (each layer's stages against the processor's)
         const got = try run(a, way);
         for (want.logits, got.logits) |w, g| try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(w), std.mem.sliceAsBytes(g));
         try testing.expect(got.layers > 0 and got.missed > 0);
-        n.* = got.missed;
         if (way != .rests) try testing.expect(got.missed < got.layers * 3); // (some were there)
     }
     try testing.expect(check.layers > ntok);
     try testing.expectEqual(@as([check.stages]u64, @splat(0)), check.wrong);
-    try testing.expect(missed[0] < missed[1]); // a third of the slots: more to read
 }
