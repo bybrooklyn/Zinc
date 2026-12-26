@@ -7,6 +7,7 @@ const xtier = @import("xtier.zig");
 const xpaged = @import("xpaged.zig");
 const xwrap = @import("xwrap.zig");
 const offload = @import("offload.zig");
+const hal = @import("../gpu/hal.zig");
 const Gpu = @import("gpu.zig").Gpu;
 const Dev = @import("devstep.zig").Dev;
 const xgpu = @import("xgpu.zig");
@@ -72,6 +73,7 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
 }
 
 test "Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it" {
+    if (comptime !hal.metal) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
