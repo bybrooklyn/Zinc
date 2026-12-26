@@ -310,7 +310,7 @@ fn q8s(c: *Ctx) !void {
     const dsn = try B.alloc(N * C / 64 * 4);
     try c.run("k_quant_x", .{ (N * C / 64 + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dxn, dqn, dsn, @as(u32, N * C) });
     try c.poison(dyn, N * R * 4);
-    try c.run("mm_q8q8", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn, dsn, dyn, @as(u32, R), @as(u32, C), @as(u32, N) });
+    try c.run("mm_q8q8", .{ (R * 32 + 255) / 256, (N + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn, dsn, dyn, @as(u32, R), @as(u32, C), @as(u32, N), @as(u32, R) });
     const many = try c.down(f32, dyn, N * R);
     const one = try c.a.alloc(f32, N * R);
     const fone = try c.a.alloc(f32, N * R);
