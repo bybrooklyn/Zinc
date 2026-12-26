@@ -206,6 +206,23 @@ test "Log rows into a Table; recall and CPU distinct" {
     try tt.expectEqual(r.all, r.hit);
 }
 
+test "Log marks the experts that run from VRAM: landed slots and resident layers" {
+    const gpa = tt.allocator;
+    var g = try Log.init(gpa, 2, 4, 2, 2);
+    defer g.deinit(gpa);
+    var slot_of = [_]i32{ -1, 0, -1, 3 } ++ @as([4]i32, @splat(-1));
+    var res = [_]@import("../gpu/hal.zig").DevPtr{ 0, 64 };
+    var xc: XCache = undefined;
+    xc.s.slot_of = &slot_of;
+    xc.res = &res;
+    g.begin(&xc);
+    g.put(0, 2, &.{ 0, 1, 3, 2 }, 2);
+    g.put(1, 1, &.{ 2, 0 }, 2);
+    try tt.expectEqualSlices(u16, &.{ 0, 1 | cached_bit, 2 | cached_bit, 0 | cached_bit }, g.row(0));
+    try tt.expectEqualSlices(u16, &.{ 3 | cached_bit, 2, none, none }, g.row(1));
+    try tt.expectEqual(2, g.cpuDistinct(&.{ 0, 1 }));
+}
+
 test "a pair key equal to the empty marker reads as unseen, not heap garbage" {
     const gpa = std.testing.allocator;
     var t = try Table.init(gpa, 2, 2, 4);
