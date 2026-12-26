@@ -347,13 +347,13 @@ pub const Governor = struct {
     /// Free VRAM's level against `vram_keep` (here the 512 MiB headroom): below it the
     /// cache is already shrinking, so critical is transient, not permanent at the level.
     fn vramLevel(g: *const Governor, free: u64) Level {
-        return if (free < g.o.vram_keep) .critical else if (free < 2 * g.o.vram_keep) .tight else .ok;
+        return vramLevelAt(g.o.vram_keep, free);
     }
 
     /// The level string for /health at a given free figure (0 keep: always ok).
     pub fn vramLevelAt(keep: u64, free: u64) Level {
         if (keep == 0) return .ok;
-        return if (free < keep) .critical else if (free < 2 * keep) .tight else .ok;
+        return if (free < keep) .critical else if (free < keep +| keep) .tight else .ok;
     }
 
     /// The state as a JSON object, for /health and the stats endpoint.
@@ -411,4 +411,11 @@ test "vram_level is not permanently critical at the 512 MiB headroom" {
     try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(Governor.headroom_bytes, 1024 * MiB));
     try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(Governor.headroom_bytes, 2048 * MiB));
     try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(0, 0));
+}
+
+test "vram_level with a keep past half of u64 does not wrap to critical" {
+    const max = std.math.maxInt(u64);
+    try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(max / 2 + 1, max));
+    try std.testing.expectEqual(Level.tight, Governor.vramLevelAt(max / 2 + 1, max / 2 + 1));
+    try std.testing.expectEqual(Level.critical, Governor.vramLevelAt(max / 2 + 1, max / 2));
 }
