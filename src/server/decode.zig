@@ -20,6 +20,10 @@ const Gpu = engine.Gpu;
 const spec_sel = @import("../engine/spec_sel.zig");
 const replay = @import("replay.zig");
 const builtin = @import("builtin");
+const debug_env = @import("debug_env");
+
+/// Tests; else ZINC_SPEC_XC.
+pub var price_cache: ?bool = null;
 
 /// A request's decode buffers and drafting state.
 pub const Round = struct {
@@ -369,6 +373,7 @@ fn propose(s: *Scheduler, t: *Ticket, alone: bool) !void {
     // alone and adapting: drafts priced by the experts they add (spec_pick)
     if (r.adapted and t.constraint == null) if (ss.specSel()) |sl| {
         r.sel = sl;
+        sl.xc = if (price_cache orelse debug_env.specCache()) (if (s.bd) |*b| b.d.xc else null) else null;
         const h = ss.history.items;
         r.prev = if (h.len >= 2) h[h.len - 2] else t.next;
         const own = r.own[0..@min(r.proposed, k)];

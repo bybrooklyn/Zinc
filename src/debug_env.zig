@@ -421,6 +421,11 @@ pub fn shortRead() usize {
     return read("ZINC_SHORT_READ", usize, integer(usize, 0));
 }
 
+/// A round's drafts priced with the expert cache it runs with (engine/spec_sel.zig).
+pub fn specCache() bool {
+    return read("ZINC_SPEC_XC", bool, switchedOn);
+}
+
 /// A long prompt's slices made even (engine/pf_slice.zig).
 pub fn pfEven() bool {
     return read("ZINC_PF_EVEN", bool, switchedOn);
