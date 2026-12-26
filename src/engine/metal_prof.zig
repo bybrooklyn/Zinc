@@ -19,6 +19,7 @@ extern "c" fn zinc_mtl_prof_kernel(i: c_int, name: *[*:0]const u8, s: *f64, runs
 extern "c" fn zinc_mtl_prof_most(out: *[4]f64) void;
 extern "c" fn zinc_mtl_fill_done() u64;
 extern "c" fn zinc_mtl_fill_how(how: c_int) void;
+extern "c" fn zinc_mtl_fill_hold(on: bool) void;
 extern "c" fn zinc_mac_vm(out: *[4]u64) bool;
 
 const Kind = enum { gdn, attention, end };
@@ -122,6 +123,7 @@ var usual: f64 = 0; // a token without its reads and wiring, the slow ones left 
 var slow_n: usize = 0;
 var block: usize = 0; // ZINC_XGPU_TRY
 const arms = 4;
+const gap_ns = 10 * std.time.ns_per_ms;
 const Sum = struct { n: f64 = 0, slow: f64 = 0, ms: f64 = 0, all: f64 = 0, missing: f64 = 0, faults: f64 = 0 };
 var tried: [arms]Sum = @splat(.{});
 var by_leg: [2]struct { n: f64 = 0, ms: f64 = 0 } = @splat(.{}); // [the next layer's kind] under 5 missing, not slow
@@ -129,6 +131,7 @@ var by_leg: [2]struct { n: f64 = 0, ms: f64 = 0 } = @splat(.{}); // [the next la
 /// Layer li's experts are known to the CPU.
 pub fn chose(li: usize) void {
     if (!on or n_legs == legs.len) return;
+    if (block > 0) zinc_mtl_fill_hold(false);
     legs[n_legs] = .{ .li = li, .chose = os.monoNs(), .fill = .{ zinc_mtl_fill_done(), 0 } };
     n_legs += 1;
     at_chose = majors();
@@ -139,17 +142,25 @@ pub fn went() void {
     legs[n_legs - 1].went = os.monoNs();
     legs[n_legs - 1].fill[1] = zinc_mtl_fill_done();
     read_faults += majors() -| at_chose;
+    if (block > 0) zinc_mtl_fill_hold(true); // (until the next choice the GPU has work of ours)
 }
 /// The CPU's part of an n-gram layer is over.
 pub fn ngrams() void {
     if (on) ple_faults += majors() -| ple_began;
 }
 
-/// ZINC_XGPU_TRY=N with the profile: from word 61 on, by turns N words as always (0), without the filler that
-/// keeps the GPU's clock up (1), with one piece of it sent at a time (2), and with short pieces (3).
+/// ZINC_XGPU_TRY=N with the profile: from word 61 on, by turns N words with the filler that keeps the GPU's clock up as
+/// always (0), one piece of it sent at a time (1), also none from "go on" to the next choice (2), and none in a queue
+/// of its own but a short piece at the end of each command buffer (3).
 pub fn arm() void {
     if (!on or block == 0 or rows.items.len < 60) return;
     zinc_mtl_fill_how(@intCast((rows.items.len - 60) / block % arms));
+}
+
+fn epoch() f64 {
+    var t: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.REALTIME, &t) != 0) return 0;
+    return @as(f64, @floatFromInt(t.sec)) + 1e-9 * @as(f64, @floatFromInt(t.nsec));
 }
 
 fn legsOver(r: Row) void {
@@ -157,6 +168,11 @@ fn legsOver(r: Row) void {
     const n = rows.items.len;
     const slow = usual > 0 and own > 1.3 * usual and own > usual + 10;
     if (!slow) usual = if (usual == 0 or n < 8) own else 0.9 * usual + 0.1 * own;
+    for (legs[0..n_legs -| 1], legs[@min(1, n_legs)..n_legs]) |a, b| if (b.chose -| a.went > gap_ns) {
+        // (when: seconds since 1970, to lay beside what else the machine did)
+        const back = os.monoNs() -| b.chose;
+        std.debug.print("  gap of {d:.1} ms before the choice of layer {d} in token {d}, way {d}, {d} filler pieces, at {d:.3}\n", .{ ms(b.chose - a.went), b.li, n, if (block > 0 and n > 60) (n - 61) / block % arms else 0, b.fill[0] -| a.fill[1], epoch() - ms(back) / 1e3 });
+    };
     if (n > 8 and !slow and r.missing < 5) for (legs[0..n_legs -| 1], legs[@min(1, n_legs)..n_legs]) |a, b| {
         const k = @backingInt(kinds[b.li]);
         if (k > 1 or b.chose < a.went) continue;
@@ -194,7 +210,7 @@ fn legsReport() void {
     for (by_leg, [_][]const u8{ "GDN", "attention" }) |l, name| if (l.n > 0) std.debug.print("from a layer's go to the next one's choice, that a layer with {s}: {d:.2} ms (under 5 missing)\n", .{ name, l.ms / l.n });
     const all: f64 = @floatFromInt(rows.items.len);
     std.debug.print("faults a token: {d:.1} in the n-gram layers, {d:.1} in reading what was missing\n", .{ @as(f64, @floatFromInt(ple_faults)) / all, @as(f64, @floatFromInt(read_faults)) / all });
-    if (block > 0) for (tried, [_][]const u8{ "as always", "no filler", "one at a time", "short pieces" }) |s, name| if (s.n > 0) {
+    if (block > 0) for (tried, [_][]const u8{ "as always", "one at a time", "held", "same queue" }) |s, name| if (s.n > 0) {
         std.debug.print("try {s: <14} {d:.0} tokens, {d:.1} ms, {d:.0} slow, the others {d:.1} without reads and wiring, {d:.1} missing, {d:.1} faults\n", .{ name, s.n, s.all / s.n, s.slow, s.ms / @max(1, s.n - s.slow), s.missing / s.n, s.faults / s.n });
     };
 }

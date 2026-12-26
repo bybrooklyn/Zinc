@@ -19,30 +19,44 @@ static struct {
 } fill = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 static _Atomic uint64_t fill_done; /* pieces that ended */
-static _Atomic int fill_how;       /* to measure: 1 none, 2 one sent at a time, 3 pieces a quarter as long */
+static _Atomic int fill_how;       /* to measure: 1 one sent at a time; 2 also none while `held`; 3 no queue of its own (fill_behind) */
+static _Atomic bool fill_held, fill_made;
 uint64_t zinc_mtl_fill_done(void) { return fill_done; }
 void zinc_mtl_fill_how(int how) { fill_how = how; }
+void zinc_mtl_fill_hold(bool on) { fill_held = on; } /* our own queue has work */
 
 static uint64_t fill_now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
+static bool fill_encode(id cb, uint32_t n) {
+    id e = M0(id, cb, "computeCommandEncoder");
+    if (!e) return false;
+    M1(void, e, "setComputePipelineState:", id, fill.pso);
+    M3(void, e, "setBuffer:offset:atIndex:", id, fill.out, NSUInteger, 0, NSUInteger, 0);
+    M3(void, e, "setBytes:length:atIndex:", const void *, &n, NSUInteger, sizeof n, NSUInteger, 1);
+    MTLSize one = { 1, 1, 1 }, g = { 32, 1, 1 };
+    M2(void, e, "dispatchThreadgroups:threadsPerThreadgroup:", MTLSize, one, MTLSize, g);
+    M0(void, e, "endEncoding");
+    return true;
+}
 static id fill_piece(void) { /* committed, retained */
-    const uint32_t n = fill_how == 3 ? 50000 : 200000;
     void *p = pool_push();
-    id cb = M0(id, M0(id, fill.q, "commandBuffer"), "retain"), e = cb ? M0(id, cb, "computeCommandEncoder") : 0;
-    if (e) {
-        M1(void, e, "setComputePipelineState:", id, fill.pso);
-        M3(void, e, "setBuffer:offset:atIndex:", id, fill.out, NSUInteger, 0, NSUInteger, 0);
-        M3(void, e, "setBytes:length:atIndex:", const void *, &n, NSUInteger, sizeof n, NSUInteger, 1);
-        MTLSize one = { 1, 1, 1 }, g = { 32, 1, 1 };
-        M2(void, e, "dispatchThreadgroups:threadsPerThreadgroup:", MTLSize, one, MTLSize, g);
-        M0(void, e, "endEncoding");
-        M0(void, cb, "commit");
-    } else if (cb) M0(void, cb, "release"), cb = 0;
+    id cb = M0(id, M0(id, fill.q, "commandBuffer"), "retain");
+    if (cb && fill_encode(cb, 200000)) M0(void, cb, "commit");
+    else if (cb) M0(void, cb, "release"), cb = 0;
     pool_pop(p);
     return cb;
+}
+/* a short piece as the last pass of a command buffer of ours: after its signals, so only the next buffer and the
+ * end of the step wait for it, and no second queue has work (a buffer more each time could fill the queue, which
+ * then waits for one that waits for the CPU) */
+static void fill_behind(id cb) {
+    if (fill_how != 3 || !fill_made) return;
+    void *p = pool_push();
+    fill_encode(cb, 8000); /* some 0.25 ms */
+    pool_pop(p);
 }
 static bool fill_make(void) {
     void *p = pool_push();
@@ -58,6 +72,7 @@ static bool fill_make(void) {
 static void *fill_main(void *x) {
     id a = 0, b = 0; /* the older one, the newer one */
     bool ok = fill_make();
+    fill_made = ok;
     pthread_mutex_lock(&fill.mu);
     while (ok && !fill.off) {
         uint64_t beat = fill.beat; /* (read before the clock: a beat in between would look like one long ago) */
@@ -66,13 +81,14 @@ static void *fill_main(void *x) {
             continue;
         }
         pthread_mutex_unlock(&fill.mu);
-        if (fill_how == 1 && !a) {
-            usleep(1000);
+        int how = fill_how;
+        if (!a && (how == 3 || (how == 2 && fill_held))) {
+            usleep(how == 3 ? 1000 : 100);
             pthread_mutex_lock(&fill.mu);
             continue;
         }
         if (!a) a = fill_piece();
-        if (!b && (!fill_how || fill_how == 3)) b = fill_piece();
+        if (!b && !how) b = fill_piece();
         if (a) {
             M0(void, a, "waitUntilCompleted");
             ok = M0(NSUInteger, a, "status") == 4; /* completed */
@@ -115,6 +131,6 @@ static void fill_stop(void) {
 static _Atomic bool fill_on;
 /* a step or a prompt begins, or ends: between the two everything that is sent is a beat */
 void zinc_mtl_fill(bool on) {
-    fill_on = on;
+    fill_on = on, fill_held = false;
     if (on) fill_beat();
 }
