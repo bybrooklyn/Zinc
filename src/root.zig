@@ -190,6 +190,7 @@ test {
     _ = @import("engine/trunk_both_test.zig");
     _ = @import("engine/round_metal_test.zig");
     _ = @import("engine/xgpu.zig");
+    _ = @import("engine/mac_pick.zig");
     _ = @import("engine/xroom.zig");
     _ = @import("engine/xgpu_stop_test.zig");
     _ = @import("engine/xgpu_test.zig");

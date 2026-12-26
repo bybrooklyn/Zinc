@@ -9,7 +9,7 @@ What works, how it was checked, and what was not. Speeds and quality are in [ben
 | Install | `install.sh` | `install.ps1` | `install.sh`, a preview. Intel Macs are refused |
 | NVIDIA | CUDA, GTX 10-series and newer | CUDA, not validated on a real PC yet | |
 | AMD, Intel | Vulkan ([AMD](45-amd.md)). HIP for AMD with `ZINC_HIP=1`, not tried on a real card | Vulkan | |
-| Apple | | | Metal with `ZINC_GPU=metal`, experimental. The CPU without it |
+| Apple | | | Metal on an M4 with 16 GB when 9.8 GiB are free, else the CPU; by hand `--gpu 0` or `--gpu off` ([docs/32](32-apple-silicon.md)) |
 | `zinc`, files and pictures | yes | yes | yes |
 | `zinc`, commands | in a sandbox (bubblewrap) | off, for trial with `ZINC_WIN_COMMANDS=1` | in a sandbox (Seatbelt) |
 | `/undo` | files and what commands did | files | files and what commands did |

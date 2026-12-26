@@ -525,7 +525,7 @@ const Vk = @import("vulkan.zig").Backend;
 const watch = @import("init_watch.zig");
 
 /// ZINC_GPU=cuda|vulkan|cpu; unset: CUDA when an NVIDIA driver answers, else Vulkan.
-/// (On a Mac, ZINC_GPU=metal or ZINC_METAL=1 turns on Metal, still experimental.)
+/// (On a Mac: engine/mac_pick.zig, unless ZINC_GPU=metal, ZINC_GPU=cpu or ZINC_METAL=1 decides.)
 pub const Api = enum { none, cuda, vulkan };
 pub var api: Api = .none;
 var chosen = false;
@@ -549,11 +549,14 @@ pub fn vulkan() bool {
     return !metal and api == .vulkan;
 }
 
-/// On a Mac: whether Metal is asked for (ZINC_GPU=metal or ZINC_METAL=1; ZINC_GPU=cpu wins).
+/// On a Mac: its GPU writes the answers and the processor reads the prompts and drafts (cli/mac_start.zig decides).
+pub var mac_gpu: bool = false;
+
+/// On a Mac: whether Metal is to be used (mac_gpu, ZINC_GPU=metal or ZINC_METAL=1; ZINC_GPU=cpu wins).
 pub fn metalWanted() bool {
     const want = if (std.c.getenv("ZINC_GPU")) |v| std.mem.span(v) else "";
     if (std.mem.eql(u8, want, "cpu")) return false;
-    return std.mem.eql(u8, want, "metal") or std.c.getenv("ZINC_METAL") != null;
+    return std.mem.eql(u8, want, "metal") or std.c.getenv("ZINC_METAL") != null or mac_gpu;
 }
 
 fn choose(ordinal: c_int) void {

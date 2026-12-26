@@ -4,6 +4,8 @@ const std = @import("std");
 const pm = @import("../engine/placement_mac.zig");
 const rb = @import("../engine/ram_budget.zig");
 const os = @import("../sys/os.zig");
+const hal = @import("../gpu/hal.zig");
+const mac_pick = @import("../engine/mac_pick.zig");
 
 fn has(args: []const []const u8, word: []const u8) bool {
     for (args) |a| if (std.mem.eql(u8, a, word)) return true;
@@ -27,11 +29,51 @@ pub fn check(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []
     if (s == .ok) {
         if (!std.mem.eql(u8, cmd, "chat") and !std.mem.eql(u8, cmd, "plan"))
             try out.print("zn: Zinc takes at most {d:.1} GB of this Mac's {d:.0}; macOS and your programs keep the rest\n", .{ gib(rb.request.?), gib(m.total) });
+        if (hal.metal and !std.mem.eql(u8, cmd, "plan")) try side(a, io, args, m, out);
         return out.flush();
     }
     var w: std.Io.Writer.Allocating = .init(a);
     try pm.refuse(s, if (s == .busy) try biggest(a, io) else "", &w.writer);
     rb.says = w.written();
+}
+
+/// Whether the GPU writes the answers, and the line that says so. Who sets ZINC_METAL picks each part by hand.
+fn side(a: std.mem.Allocator, io: std.Io, args: []const []const u8, m: os.MacMem, out: *std.Io.Writer) !void {
+    const env = if (std.c.getenv("ZINC_GPU")) |v| std.mem.span(v) else "";
+    if (std.c.getenv("ZINC_METAL") != null and env.len == 0) return;
+    const saved = @import("running.zig").configStr(io, a, @import("../config.zig").homeDir(), "mac_gpu") orelse "";
+    var b: [128]u8 = undefined;
+    const mac: mac_pick.Mac = .{ .chip = os.sysctlStr("machdep.cpu.brand_string", &b) orelse "", .total = m.total, .free = m.avail, .wired = m.wired, .pressure = m.pressure };
+    const p = mac_pick.pick(mac, asked(args, env, saved));
+    hal.mac_gpu = p.gpu;
+    try mac_pick.say(p, mac, out);
+}
+
+/// What the user wants: --gpu, else ZINC_GPU, else "mac_gpu" in config.json.
+fn asked(args: []const []const u8, env: []const u8, saved: []const u8) mac_pick.Ask {
+    var i = args.len;
+    while (i > 1) : (i -= 1) if (std.mem.eql(u8, args[i - 2], "--gpu")) {
+        const v = args[i - 1];
+        return if (std.mem.eql(u8, v, "off")) .processor else if (std.mem.eql(u8, v, "auto")) .auto else .gpu;
+    };
+    if (std.mem.eql(u8, env, "cpu")) return .processor;
+    if (std.mem.eql(u8, env, "metal")) return .gpu;
+    if (std.mem.eql(u8, saved, "off")) return .processor;
+    return if (std.mem.eql(u8, saved, "on")) .gpu else .auto;
+}
+
+test "a Mac's side by hand: the flag goes before the variable, that before the config" {
+    const t = std.testing;
+    try t.expectEqual(.auto, asked(&.{}, "", ""));
+    try t.expectEqual(.auto, asked(&.{ "--model", "x" }, "", "auto"));
+    try t.expectEqual(.gpu, asked(&.{}, "", "on"));
+    try t.expectEqual(.processor, asked(&.{}, "", "off"));
+    try t.expectEqual(.processor, asked(&.{}, "cpu", "on"));
+    try t.expectEqual(.gpu, asked(&.{}, "metal", "off"));
+    try t.expectEqual(.processor, asked(&.{ "--gpu", "off" }, "metal", "on"));
+    try t.expectEqual(.gpu, asked(&.{ "--port", "1", "--gpu", "0" }, "", "off"));
+    try t.expectEqual(.auto, asked(&.{ "--gpu", "0", "--gpu", "auto" }, "", "off")); // the last one counts
+    try t.expectEqual(.auto, asked(&.{"--gpu"}, "", "")); // (gpu_opt.zig refuses it)
 }
 
 /// The verdict; sets the request (one byte where nothing would do, so that the split refuses it).

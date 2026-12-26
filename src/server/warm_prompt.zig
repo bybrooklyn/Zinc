@@ -28,9 +28,9 @@ pub fn ids(a: std.mem.Allocator, cfg: http.ServerConfig) ![]const u32 {
     return all[0 .. all.len - open_turn.len];
 }
 
-/// The model runs on a Mac's processor.
+/// A Mac's processor reads the prompts.
 pub fn slow() bool {
-    return @import("../sys/os.zig").darwin and !@import("../gpu/hal.zig").metalWanted();
+    return @import("../sys/os.zig").darwin and (!@import("../gpu/hal.zig").metalWanted() or @import("../engine/pf_side.zig").processor());
 }
 
 pub fn off() bool {

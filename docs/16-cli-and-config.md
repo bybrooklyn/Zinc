@@ -127,6 +127,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `vram_keep_mib`, `expert_cache_max_mib` | `null` | As `--vram-keep` and `--expert-cache-max`. |
 | `gen_timeout`, `gen_idle` | 3600, 300 | As the flags. |
 | `gpu_restart` | `true` | `false`: a server that lost the card does not start itself again. |
+| `mac_gpu` | `"auto"` | On a Mac, who writes the answers: `"on"` the GPU, `"off"` the processor; `"auto"`: by the chip and the free memory ([docs/32](32-apple-silicon.md)). `device_mode` does not count there. |
 | `embed_model`, `rag_dir` | none | As the flags. |
 | `ascii_only` | `false` | As `--ascii-only`. |
 | `telemetry` | `"off"` | `zn telemetry` changes it. |
