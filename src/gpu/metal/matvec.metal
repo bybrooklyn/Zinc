@@ -8,18 +8,13 @@ template <int E> static inline float elem(device const uchar *w, size_t i) {
     return E == BF16 ? bf(b) : hf(b);
 }
 
-// partial dot of a row: elements t, t+n, ... (8 at a time when cols % 8 == 0)
+// Partial dot of a row: elements t, t+n, ... A row's sum must not depend on how many tokens are multiplied at
+// once (engine/row_bits_gpu_test.zig), so one token (warp_rows) adds in the order of several (warp_rows_n):
+// 32 lanes. block_rows splits a row further: another sum, no longer asked for by the engine.
 template <int E> static inline float row_part(device const uchar *w, device const float *x, size_t row, uint cols, uint t, uint n) {
     float acc = 0.f;
     size_t base = row * cols;
-    if (E != F32 && (cols & 7) == 0) {
-        device const ushort *r = (device const ushort *)w + base;
-        for (uint j = t; j < cols / 8; j += n) {
-            for (uint k = 0; k < 8; k++) acc += (E == BF16 ? bf(r[8 * j + k]) : hf(r[8 * j + k])) * x[8 * j + k];
-        }
-    } else {
-        for (uint j = t; j < cols; j += n) acc += elem<E>(w, base + j) * x[j];
-    }
+    for (uint j = t; j < cols; j += n) acc += elem<E>(w, base + j) * x[j];
     return acc;
 }
 
@@ -219,4 +214,32 @@ kernel void mv_block_q8q8(device const uchar *w [[buffer(0)]], device const char
     threadgroup float part[32];
     float s = block_sum(row_part_q8q8(w, xq, xs, bid.x, cols, tid.x, bdim.x), part, tid.x, bdim.x);
     if (tid.x == 0) y[bid.x] = s;
+}
+// mv_warp_q8q8 for n tokens, a simdgroup a row and 8 tokens: the weights are read once for them
+kernel void mm_q8q8(device const uchar *w [[buffer(0)]], device const char *xq [[buffer(1)]], device const float *xs [[buffer(2)]],
+                    device float *y [[buffer(3)]], constant uint &rows [[buffer(4)]], constant uint &cols [[buffer(5)]],
+                    constant uint &n [[buffer(6)]], IDX) {
+    uint row = (bid.x * bdim.x + tid.x) / 32, lane = tid.x & 31, t0 = bid.y * NT;
+    if (row >= rows || t0 >= n) return;
+    uint nt = min(uint(NT), n - t0);
+    device const uchar *p = w + row * q8g_row_bytes(cols, 6);
+    device const uint4 *r = (device const uint4 *)p;
+    device const ushort *sc = (device const ushort *)(p + cols);
+    float acc[NT];
+    for (int k = 0; k < NT; k++) acc[k] = 0.f;
+    for (uint j = lane; j < cols / 16; j += 32) {
+        half4 a[4], b[4];
+        mv_bytes(r[j], a);
+        for (uint k = 0; k < nt; k++) {
+            size_t at = size_t(t0 + k) * cols;
+            mv_bytes(((device const uint4 *)(xq + at))[j], b);
+            float4 d = float4(a[0]) * float4(b[0]);
+            for (uint i = 1; i < 4; i++) d = fma(float4(a[i]), float4(b[i]), d);
+            acc[k] += hf(sc[j / 4]) * xs[at / 64 + j / 4] * (d.x + d.y + d.z + d.w);
+        }
+    }
+    for (uint k = 0; k < NT; k++) {
+        float s = simd_sum(acc[k]);
+        if (lane == 0 && k < nt) y[size_t(t0 + k) * rows + row] = s;
+    }
 }
