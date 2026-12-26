@@ -601,6 +601,34 @@ test "zir load: --mtp PKG drafts with the package's head and draft vocabulary" {
     while (it.next()) |kv| try testing.expectEqualSlices(u8, kv.value_ptr.data, from_pkg.ckpt.?.get(kv.key_ptr.*).?.data);
 }
 
+/// A checked package with or without the full MTP head, and an empty home, for the commands' tests.
+pub const HeadPkg = struct {
+    fx: Fx,
+    home: []const u8,
+    pkg: []const u8,
+
+    pub fn init(with_head: bool) !HeadPkg {
+        const io = testing.io;
+        var f = try fixture();
+        errdefer f.deinit();
+        var o = opts(&f, "pkg", false);
+        if (with_head) {
+            const a = f.arena.allocator();
+            const cfg = try engine.Config.parse(a, f.cfg);
+            o.mtp = f.path("head.safetensors");
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = o.mtp.?, .data = try @import("../engine/mtp.zig").tinyMtpFile(a, cfg) });
+            try engine.draft_vocab.save(io, f.path("head.safetensors.vocab"), &.{ 0, 7, 101 });
+        }
+        _ = try zb.build(io, testing.allocator, &o, null);
+        _ = try zv.verify(io, testing.allocator, o.out_dir, null);
+        try f.tmp.dir.createDirPath(io, "home");
+        return .{ .home = f.path("home"), .pkg = o.out_dir, .fx = f };
+    }
+    pub fn deinit(h: *HeadPkg) void {
+        h.fx.deinit();
+    }
+};
+
 fn plePtr(model: *engine.Model) *ple.Ple {
     for (model.layers) |*l| if (l.ple) |*p| return p;
     unreachable;
