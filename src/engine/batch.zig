@@ -136,6 +136,10 @@ pub fn round(m: *const Model, sc: *Scratch, items: []const Item, logits: []f32, 
     st0.matmat(m.lm_head, n, xs, logits[0 .. n * c.vocab_size]);
 }
 
+test {
+    _ = @import("row_bits_test.zig");
+}
+
 const testing = std.testing;
 const testdata = @import("testdata.zig");
 const Checkpoint = @import("model.zig").Checkpoint;
