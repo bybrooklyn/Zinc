@@ -305,14 +305,14 @@ path_tip() {
   esac
 }
 
-# What works on a Mac with $1 GB of memory today. `zn setup` is not run: it offers a 42 GB model that has
-# not finished a run on any Mac yet, and that needs 16 GB of memory (src/engine/placement_mac.zig).
+# What works on a Mac with $1 GB of memory. `zn setup` is not run by itself: its model is a 42 GB download,
+# and it needs 16 GB of memory (src/engine/placement_mac.zig).
 mac_model() {
   echo "Zinc works on this Mac with a provider's model: run  zinc  and pick one with /providers."
   if [ "$1" -lt 16 ]; then
     echo "Its own model, Qwen4, needs a Mac with 16 GB of memory; this one has $1."
   else
-    echo "Its own model, Qwen4, is not ready for Macs yet."
+    echo "Its own model, Qwen4, runs on Macs as a preview: run  zn setup  to get it (42 GB)."
   fi
 }
 
