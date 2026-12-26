@@ -101,9 +101,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     }
     if (dir_path == null or model_dir == null or texts.items.len == 0 or window < 2 or tokens < window or threads == 0) return bad(out);
 
-    var ckpt = try load.open(io, gpa, model_dir.?);
-    defer ckpt.deinit();
+    var ckpt: engine.Checkpoint = undefined;
     var model = try load.model(io, gpa, arena, model_dir.?, &ckpt, out);
+    defer ckpt.deinit();
     defer model.deinit();
     _ = try load.useExperts(io, arena, &ckpt, &model, experts, out);
     const tokenizer = load.readFirst(io, arena, model_dir.?, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse return error.MissingTokenizer;
