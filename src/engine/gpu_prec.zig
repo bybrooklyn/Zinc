@@ -430,9 +430,9 @@ test "classOf names every tiny trunk matrix; of: router bf16, exact beats fine, 
     ge.set("none");
     gf.unset(); // (fine was still naming hyper_down above)
     try testing.expectEqual(Prec.q8, of(&model, L[0].attn_hc.down));
-    ge.set("");
+    ge.set(""); // (Windows has no empty variable: setting one removes it)
     gf.unset();
-    try testing.expectEqual(Prec.q8, of(&model, L[0].attn_hc.down));
+    if (@import("builtin").os.tag != .windows) try testing.expectEqual(Prec.q8, of(&model, L[0].attn_hc.down));
     auto_exact = default_exact;
     gf.set("hyper_down");
     try testing.expectEqual(Prec.fine, of(&model, L[0].attn_hc.down));
