@@ -427,6 +427,7 @@ pub const XGpu = struct {
         x.wire_ns += os.monoNs() - x.last;
         if (prof.on) prof.x.wiring += os.monoNs() - x.last;
         B.before_wait = .{ .ctx = x, .f = beforeWait };
+        B.busy(false); // (one piece of the filler at a time until the first layer has chosen, too)
     }
 
     /// The step is over, or failed: then what the GPU still waits for is let through and thrown away.
