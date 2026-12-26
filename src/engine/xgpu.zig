@@ -134,7 +134,6 @@ pub const XGpu = struct {
     waited: u32 = 0, // those of the step before
     soon: u64 = 0, // when a prompt was near its end (0: no)
     pressed: u64 = 0, // when macOS last said that memory is short
-    try_arm: usize = 0, // the profile's (metal_prof.zig)
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -306,9 +305,8 @@ pub const XGpu = struct {
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
         if (x.t.paged.?.room != null) allowed = if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
-        x.try_arm = if (step) prof.arm() else 0;
-        calm = calm_asked and x.try_arm != 1;
-        if (x.try_arm == 2) allowed -|= 1 << 30;
+        if (step) prof.arm();
+        calm = calm_asked;
         const let_go = if (x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
         if (prof.on) {
             prof.x.allowed = if (allowed == std.math.maxInt(u64)) 0 else allowed;
@@ -380,7 +378,7 @@ pub const XGpu = struct {
             _ = prefetch.ranges(x.t.layers[i / x.experts], &.{@intCast(i % x.experts)}, &rs);
             // one whose pages are not in memory and mapped would hold the step up, so other threads see to that first
             if (map_first) if (x.t.ahead) |a| if (a.mapped[i].load(.acquire) != 2) {
-                if (x.try_arm != 3 and a.mapping.load(.monotonic) < most_mapping) a.map(i);
+                if (a.mapping.load(.monotonic) < most_mapping) a.map(i);
                 continue;
             };
             if (x.t.ahead) |a| a.mapped[i].store(0, .monotonic);

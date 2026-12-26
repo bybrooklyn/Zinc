@@ -17,6 +17,8 @@ extern "c" fn zinc_mtl_thermal() c_int;
 extern "c" fn zinc_mtl_prof_kernel(i: c_int, name: *[*:0]const u8, s: *f64, runs: *u64) bool;
 
 extern "c" fn zinc_mtl_prof_most(out: *[4]f64) void;
+extern "c" fn zinc_mtl_fill_done() u64;
+extern "c" fn zinc_mtl_fill_how(how: c_int) void;
 extern "c" fn zinc_mac_vm(out: *[4]u64) bool;
 
 const Kind = enum { gdn, attention, end };
@@ -106,7 +108,7 @@ pub fn begin() void {
 
 // ---- the way of the experts through a token (xgpu.zig): from "go on" for a layer to the choice of the next one is
 // that layer's experts and the next one's trunk, so a hole in the GPU's work shows between two layers
-const Leg = struct { li: usize, chose: u64 = 0, went: u64 = 0 };
+const Leg = struct { li: usize, chose: u64 = 0, went: u64 = 0, fill: [2]u64 = @splat(0) }; // (the filler's pieces done at both)
 var legs: [128]Leg = undefined;
 var n_legs: usize = 0;
 var kinds: [128]Kind = @splat(.end); // [layer]
@@ -127,7 +129,7 @@ var by_leg: [2]struct { n: f64 = 0, ms: f64 = 0 } = @splat(.{}); // [the next la
 /// Layer li's experts are known to the CPU.
 pub fn chose(li: usize) void {
     if (!on or n_legs == legs.len) return;
-    legs[n_legs] = .{ .li = li, .chose = os.monoNs() };
+    legs[n_legs] = .{ .li = li, .chose = os.monoNs(), .fill = .{ zinc_mtl_fill_done(), 0 } };
     n_legs += 1;
     at_chose = majors();
 }
@@ -135,6 +137,7 @@ pub fn chose(li: usize) void {
 pub fn went() void {
     if (!on or n_legs == 0) return;
     legs[n_legs - 1].went = os.monoNs();
+    legs[n_legs - 1].fill[1] = zinc_mtl_fill_done();
     read_faults += majors() -| at_chose;
 }
 /// The CPU's part of an n-gram layer is over.
@@ -142,11 +145,11 @@ pub fn ngrams() void {
     if (on) ple_faults += majors() -| ple_began;
 }
 
-/// ZINC_XGPU_TRY=N with the profile: from word 61 on, by turns N words as always (0), with the CPU spinning and
-/// not asleep while it waits (1), with 1 GB less of experts wired (2), and with none read ahead for wiring (3).
-pub fn arm() usize {
-    if (!on or block == 0 or rows.items.len < 60) return 0;
-    return (rows.items.len - 60) / block % arms;
+/// ZINC_XGPU_TRY=N with the profile: from word 61 on, by turns N words as always (0), without the filler that
+/// keeps the GPU's clock up (1), with one piece of it sent at a time (2), and with short pieces (3).
+pub fn arm() void {
+    if (!on or block == 0 or rows.items.len < 60) return;
+    zinc_mtl_fill_how(@intCast((rows.items.len - 60) / block % arms));
 }
 
 fn legsOver(r: Row) void {
@@ -174,16 +177,16 @@ fn legsOver(r: Row) void {
     slow_n += 1;
     var v: [4]u64 = undefined;
     _ = zinc_mac_vm(&v);
-    var far: [2]struct { ms: f64 = 0, li: usize = 0 } = @splat(.{});
+    var far: [2]struct { ms: f64 = 0, li: usize = 0, fill: u64 = 0 } = @splat(.{});
     for (legs[0..n_legs -| 1], legs[@min(1, n_legs)..n_legs]) |a, b| {
         const t = ms(b.chose -| a.went);
         if (t > far[0].ms) {
             far[1] = far[0];
-            far[0] = .{ .ms = t, .li = b.li };
+            far[0] = .{ .ms = t, .li = b.li, .fill = b.fill[0] -| a.fill[1] };
         } else if (t > far[1].ms) far[1] = .{ .ms = t, .li = b.li };
     }
     const first = if (n_legs > 0) ms(legs[0].chose -| t0) else 0;
-    std.debug.print("  slow, {d:.1} where {d:.1} is usual: to the choice of layer {d} ({t}) {d:.1}, of {d} ({t}) {d:.1}, of the first {d:.1}; longest command buffer {d:.0} of {d:.0}: driver {d:.1}, then {d:.1} to its start, GPU {d:.1}; pages compressed {d}, back {d}, written {d}, looked at {d}\n", .{ own, usual, far[0].li, kinds[far[0].li], far[0].ms, far[1].li, kinds[far[1].li], far[1].ms, first, m[0] - c0[7], r.buffers, 1e3 * m[1], 1e3 * m[2], 1e3 * m[3], v[0] -| vm0[0], v[1] -| vm0[1], v[2] -| vm0[2], v[3] -| vm0[3] });
+    std.debug.print("  slow, {d:.1} where {d:.1} is usual: to the choice of layer {d} ({t}) {d:.1} (filler pieces done meanwhile: {d}), of {d} ({t}) {d:.1}, of the first {d:.1}; longest command buffer {d:.0} of {d:.0}: driver {d:.1}, then {d:.1} to its start, GPU {d:.1}; pages compressed {d}, back {d}, written {d}, looked at {d}\n", .{ own, usual, far[0].li, kinds[far[0].li], far[0].ms, far[0].fill, far[1].li, kinds[far[1].li], far[1].ms, first, m[0] - c0[7], r.buffers, 1e3 * m[1], 1e3 * m[2], 1e3 * m[3], v[0] -| vm0[0], v[1] -| vm0[1], v[2] -| vm0[2], v[3] -| vm0[3] });
 }
 
 fn legsReport() void {
@@ -191,7 +194,7 @@ fn legsReport() void {
     for (by_leg, [_][]const u8{ "GDN", "attention" }) |l, name| if (l.n > 0) std.debug.print("from a layer's go to the next one's choice, that a layer with {s}: {d:.2} ms (under 5 missing)\n", .{ name, l.ms / l.n });
     const all: f64 = @floatFromInt(rows.items.len);
     std.debug.print("faults a token: {d:.1} in the n-gram layers, {d:.1} in reading what was missing\n", .{ @as(f64, @floatFromInt(ple_faults)) / all, @as(f64, @floatFromInt(read_faults)) / all });
-    if (block > 0) for (tried, [_][]const u8{ "as always", "the CPU spins", "1 GB less", "none ahead" }) |s, name| if (s.n > 0) {
+    if (block > 0) for (tried, [_][]const u8{ "as always", "no filler", "one at a time", "short pieces" }) |s, name| if (s.n > 0) {
         std.debug.print("try {s: <14} {d:.0} tokens, {d:.1} ms, {d:.0} slow, the others {d:.1} without reads and wiring, {d:.1} missing, {d:.1} faults\n", .{ name, s.n, s.all / s.n, s.slow, s.ms / @max(1, s.n - s.slow), s.missing / s.n, s.faults / s.n });
     };
 }
