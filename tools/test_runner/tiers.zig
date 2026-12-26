@@ -17,6 +17,7 @@ const e2e = [_][]const u8{
 const gpu = [_][]const u8{
     // every test in these files
     "engine.batch_dev_test.",
+    "engine.gptq_grid_test.",
     "engine.batch_pp_test.",
     "engine.defer_round_test.",
     "engine.defer_test.",

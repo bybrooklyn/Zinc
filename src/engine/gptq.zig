@@ -84,6 +84,10 @@ pub fn solveOn(gpu: ?*Slot, bits: ?u8, fmt: Format, rows: usize, d: usize, w: []
     const pc = fmt.paddedCols(d);
     const ng = pc / G;
     const mid: u8 = @intCast((fmt.levels - 1) / 2);
+    if (gpu) |s| if (bits) |b| if (b == tcq3r) { // tcq3r (quant/quant_tcq3r.h), 5 tries; e stays on the card
+        try s.solveTrellis3r(5, rows, d, w, c, vjj2, codes, scales);
+        return 0;
+    };
     if (gpu) |s| if (bits) |b| if (b >= 14) { // (e stays on the card)
         try s.solveTrellis4(b / 10, rows, d, w, c, vjj2, codes, scales);
         return 0;
@@ -280,4 +284,6 @@ pub fn rtnTrellis(bits: u8, rows: usize, d: usize, w: []const f32, imp: []const 
 
 test {
     _ = @import("gptq_test.zig");
+    _ = @import("gptq_tcq3r_test.zig");
+    _ = @import("gptq_grid_test.zig");
 }

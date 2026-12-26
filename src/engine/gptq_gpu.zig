@@ -25,6 +25,8 @@ pub const Dev = struct {
     copy: hal.Func,
     rowdot: hal.Func,
     trellis4: hal.Func,
+    trellis3r: hal.Func,
+    grid: hal.Func,
     mutex: std.atomic.Mutex = .unlocked,
     free: std.ArrayList(*Slot) = .empty,
     all: std.ArrayList(*Slot) = .empty,
@@ -45,6 +47,8 @@ pub const Dev = struct {
             .copy = B.getFunc(mod, "gq_copy") catch return null,
             .rowdot = B.getFunc(mod, "gq_rowdot") catch return null,
             .trellis4 = B.getFunc(mod, "gq_trellis4") catch return null,
+            .trellis3r = B.getFunc(mod, "gq_trellis3r") catch return null,
+            .grid = B.getFunc(mod, "gq_grid") catch return null,
         };
         return d;
     }
@@ -195,6 +199,40 @@ pub const Slot = struct {
     /// The whole solve in the 4-bit trellis file's format (gptq.trellis's bits 14 and 24), the same bits as on the CPU;
     /// w and e stay resident for outErr.
     pub fn solveTrellis4(s: *Slot, tries: u32, rows: usize, d: usize, w: []const f32, c: []const f32, v: []const f32, codes: []u8, scales: []f16) !void {
+        return s.solveRows(s.d.trellis4, tries, rows, d, w, c, v, codes, scales);
+    }
+
+    /// The same in the 3-bit row trellis format (quant/quant_tcq3r.c's encoder, bit for bit): codes get u << 1 | P,
+    /// scales the file's u16s, both as packBpx takes them.
+    pub fn solveTrellis3r(s: *Slot, tries: u32, rows: usize, d: usize, w: []const f32, c: []const f32, v: []const f32, codes: []u8, scales: []f16) !void {
+        return s.solveRows(s.d.trellis3r, tries, rows, d, w, c, v, codes, scales);
+    }
+
+    /// GPTQ's rounding on a plain grid of `levels` values, scales per 128 weights (gq_grid): feedback
+    /// (`gptq`), and with `search` 1 or 2 (gq_grid's ranges) 13 scales tried per group, or with no feedback (`plain`, rtn's rule).
+    /// w and c as solveBegin; e stays resident for outErr. Codes are not kept.
+    pub fn solveGrid(s: *Slot, levels: u32, search: u32, plain: bool, rows: usize, d: usize, w: []const f32, c: []const f32, v: []const f32) !void {
+        const G = 128;
+        const ng = d / G;
+        try s.solveBegin(rows, d, w, c);
+        const pv = try s.up(.v, v[0..d]);
+        const pt = try s.buf(.t, rows * G * 4);
+        const pw = s.bufs[@backingInt(Name.w)].p;
+        const pc = s.bufs[@backingInt(Name.b)].p;
+        const pe = s.bufs[@backingInt(Name.e)].p;
+        for (0..ng) |g| {
+            const b0 = g * G;
+            try s.cp(pw + b0 * 4, pt, rows, G, d, G);
+            if (b0 > 0 and !plain) try s.mm(pe, pc + b0 * 4, pt, rows, G, b0, d, d, G, 1, 0);
+            var a = .{ pt, pw + b0 * 4, pc + (b0 * d + b0) * 4, pv + b0 * 4, pe + b0 * 4, @as(u32, @intCast(d)), levels, search, @as(u32, @intFromBool(!plain)) };
+            var ps_: [a.len]?*anyopaque = undefined;
+            inline for (0..a.len) |i| ps_[i] = &a[i];
+            try B.launch(s.d.grid, .{ @intCast(rows), 1, 1 }, .{ 128, 1, 1 }, 0, s.stream, &ps_);
+        }
+    }
+
+    /// Group by group: the targets, then `f`, one block a row.
+    fn solveRows(s: *Slot, f: hal.Func, tries: u32, rows: usize, d: usize, w: []const f32, c: []const f32, v: []const f32, codes: []u8, scales: []f16) !void {
         const G = 128;
         const ng = d / G;
         try s.solveBegin(rows, d, w, c);
@@ -212,10 +250,15 @@ pub const Slot = struct {
             var a = .{ pt, pw + b0 * 4, pc + (b0 * d + b0) * 4, pv + b0 * 4, pe + b0 * 4, pk + b0, ps + g * 2, @as(u32, @intCast(d)), @as(u32, @intCast(ng)), tries };
             var ps_: [a.len]?*anyopaque = undefined;
             inline for (0..a.len) |i| ps_[i] = &a[i];
-            try B.launch(s.d.trellis4, .{ @intCast(rows), 1, 1 }, .{ 256, 1, 1 }, 0, s.stream, &ps_);
+            try B.launch(f, .{ @intCast(rows), 1, 1 }, .{ 256, 1, 1 }, 0, s.stream, &ps_);
         }
         try B.download(std.mem.sliceAsBytes(scales[0 .. rows * ng]), ps, s.stream);
         try s.down(codes[0 .. rows * d], pk);
+    }
+
+    /// The last solve's e = w - q, from the card.
+    pub fn readErr(s: *Slot, out: []f32) !void {
+        try s.down(out, s.bufs[@backingInt(Name.e)].p);
     }
 
     /// sum((M H) .* M) row by row, for the resident matrix at pm and symmetric H.
@@ -240,6 +283,21 @@ pub const Slot = struct {
         const pe = if (resident) s.bufs[@backingInt(Name.e)].p else try s.up(.e, e[0 .. rows * d]);
         const ph = try s.up(.b, hsym[0 .. d * d]);
         return .{ try s.trace(pw, ph, rows, d, out), try s.trace(pe, ph, rows, d, out) };
+    }
+    /// Relative squared output error ||E X^T||^2 / ||W X^T||^2 of GPTQ on a grid of `levels` values, scales per 128
+    /// weights (3 and 4 levels: 26 scales a group, 0.7 to 1.3 and 0.5 to 2.0 of the fit; more levels: 13 from 0.7 to 1.3). w [rows x d]; c: GPTQ's C and v: vjj2 from gptq.prepare;
+    /// hsym: H with both triangles (outErr). e stays resident on the card. dots: rows f64 scratch.
+    pub fn gridErr(s: *Slot, levels: u32, rows: usize, d: usize, w: []const f32, c: []const f32, v: []const f32, hsym: []const f32, dots: []f64) !f64 {
+        try s.solveGrid(levels, if (levels <= 4) 2 else 1, false, rows, d, w, c, v);
+        const r = try s.outErr(rows, d, w, &.{}, hsym, true, dots);
+        return r[1] / r[0];
+    }
+
+    /// As gridErr, rounding to nearest with the fitted scales and no feedback (gptq.rtn's rule).
+    pub fn plainErr(s: *Slot, levels: u32, rows: usize, d: usize, w: []const f32, c: []const f32, v: []const f32, hsym: []const f32, dots: []f64) !f64 {
+        try s.solveGrid(levels, 0, true, rows, d, w, c, v);
+        const r = try s.outErr(rows, d, w, &.{}, hsym, true, dots);
+        return r[1] / r[0];
     }
 };
 

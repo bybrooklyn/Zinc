@@ -124,4 +124,99 @@ extern "C" __global__ void gq_rowdot(const float *__restrict__ Y, const float *_
     out[r] = s;
 }
 
+// GPTQ's rounding on a plain grid of any level count (engine/gptq_gpu.zig's gridErr): quantize.zig's group fit (clips, refits,
+// f16 scale, weights vjj2) on the group's targets, then the columns' rounding with the feedback of columns() in order. One block
+// a row, 128 threads a column. `search` 1 tries 13 scales in 0.7..1.3 of the fit, 2 those and 13 in 0.5..2.0; keeps the least error. `feedback` 0: plain rounding.
+// The arithmetic is quantize.zig's; the sums run in other orders, so the results agree within rounding.
+#define GQ_N 128
+__constant__ const float gq_mul[13] = {0.70f, 0.75f, 0.80f, 0.85f, 0.90f, 0.95f, 1.00f, 1.05f, 1.10f, 1.15f, 1.20f, 1.25f, 1.30f};
+__constant__ const float gq_mulw[13] = {0.50f, 0.60f, 0.70f, 0.80f, 0.90f, 1.00f, 1.10f, 1.25f, 1.40f, 1.55f, 1.70f, 1.85f, 2.00f};
+__constant__ const float gq_clip[11] = {1.0f, 0.95f, 0.9f, 0.85f, 0.8f, 0.75f, 0.7f, 0.65f, 0.6f, 0.55f, 0.5f};
+
+__device__ __forceinline__ double gq_bsum(double x, double *sh) {
+    for (int o = 16; o > 0; o >>= 1) x += __shfl_down_sync(0xffffffffu, x, o);
+    if ((threadIdx.x & 31) == 0) sh[threadIdx.x >> 5] = x;
+    __syncthreads();
+    const double s = (sh[0] + sh[1]) + (sh[2] + sh[3]);
+    __syncthreads();
+    return s;
+}
+__device__ __forceinline__ float gq_bmax(float x, float *sh) {
+    for (int o = 16; o > 0; o >>= 1) x = fmaxf(x, __shfl_down_sync(0xffffffffu, x, o));
+    if ((threadIdx.x & 31) == 0) sh[threadIdx.x >> 5] = x;
+    __syncthreads();
+    const float s = fmaxf(fmaxf(sh[0], sh[1]), fmaxf(sh[2], sh[3]));
+    __syncthreads();
+    return s;
+}
+// quantize.zig's code and qval: the level q = 2c - (L - 1) nearest to z / d
+__device__ __forceinline__ float gq_lvl(float z, float d, float lm1) {
+    const float c = fminf(fmaxf(roundf((z / d + lm1) / 2.0f), 0.f), lm1);
+    return c + c - lm1;
+}
+__device__ __forceinline__ float gq_f16(float x) { return __half2float(__float2half_rn(x)); }
+
+// The columns' rounding at scale D (f16-exact) from the targets x0 (this thread's column); returns the weighted error
+// sum vjj2 (t - q)^2 over the group, and writes e = w - q to eout (stride d) when given. The feedback as columns() does it.
+__device__ double gq_run(float x0, float wv, float vv, const float *c, unsigned d, float D, float lm1, unsigned feedback, float *eout, double *dred, float *ee) {
+    const unsigned j = threadIdx.x;
+    const float inv = D != 0.f ? 1.f / D : 0.f;
+    float xt = x0, mine = 0.f;
+    for (unsigned s = 0; s < GQ_N; s++) {
+        if (s == j) {
+            const float cf = fminf(fmaxf(roundf((xt * inv + lm1) * 0.5f), 0.f), lm1);
+            const float q = D * (cf + cf - lm1);
+            const float ej = wv - q, df = xt - q;
+            mine = vv * df * df;
+            if (eout) eout[j] = ej;
+            *ee = ej;
+        }
+        __syncthreads();
+        if (feedback && j > s) xt = xt + c[(size_t)s * d + j] * *ee;
+        __syncthreads();
+    }
+    return gq_bsum((double)mine, dred);
+}
+
+extern "C" __global__ void __launch_bounds__(GQ_N) gq_grid(const float *__restrict__ t, const float *__restrict__ w, const float *__restrict__ c, const float *__restrict__ v,
+        float *__restrict__ e, unsigned d, unsigned L, unsigned search, unsigned feedback) {
+    __shared__ double dred[4];
+    __shared__ float fred[4], ee;
+    const unsigned r = blockIdx.x, j = threadIdx.x;
+    const float lm1 = (float)(L - 1);
+    const float x0 = t[(size_t)r * GQ_N + j], wv = w[(size_t)r * d + j], vv = v[j];
+    const float amax = gq_bmax(fabsf(x0), fred);
+    float best_d = 0.f;
+    if (amax > 0.f) {
+        double best_err = __longlong_as_double(0x7ff0000000000000LL);
+        for (int ci = 0; ci < 11; ci++) {
+            float dd = gq_clip[ci] * amax / lm1;
+            for (int it = 0; it < 4; it++) {
+                const float qu = gq_lvl(x0, dd, lm1);
+                const double nf = gq_bsum((double)(vv * x0 * qu), dred);
+                const double df_ = gq_bsum((double)(vv * qu * qu), dred);
+                if (df_ == 0 || nf <= 0) break;
+                dd = (float)(nf / df_);
+            }
+            const float d16 = gq_f16(dd);
+            if (d16 == 0.f) continue;
+            const float rr = x0 - d16 * gq_lvl(x0, d16, lm1);
+            const double err = gq_bsum((double)(vv * rr * rr), dred);
+            if (err < best_err) { best_err = err; best_d = d16; }
+        }
+    }
+    float D = best_d;
+    if (search) {
+        double best = __longlong_as_double(0x7ff0000000000000LL);
+        for (int m = 0; m < (search == 2 ? 26 : 13); m++) {
+            const float Dm = gq_f16(best_d * (m >= 13 ? gq_mulw[m - 13] : gq_mul[m]));
+            if (Dm == 0.f) continue;
+            const double err = gq_run(x0, wv, vv, c, d, Dm, lm1, feedback, nullptr, dred, &ee);
+            if (err < best) { best = err; D = Dm; }
+        }
+    }
+    gq_run(x0, wv, vv, c, d, D, lm1, feedback, e + (size_t)r * d, dred, &ee);
+}
+
 #include "gptq_tcq4.cuh"
+#include "gptq_tcq3r.cuh"
