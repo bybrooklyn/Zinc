@@ -37,6 +37,7 @@ pub fn sampleDefaults(alloc: std.mem.Allocator, json: ?[]const u8) sampler.Sampl
     // degrades and loops, so it is not honoured as a chat default.
     var p: sampler.SampleParams = .{};
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, json orelse return p, .{}) catch return p;
+    defer parsed.deinit();
     if (parsed.value != .object) return p;
     const o = parsed.value.object;
     // the same ranges a request may ask for (server/http.zig)
@@ -57,17 +58,31 @@ pub fn sampleDefaults(alloc: std.mem.Allocator, json: ?[]const u8) sampler.Sampl
         },
         else => {},
     };
-    if (o.get("top_p")) |v| if (v == .float) {
-        p.top_p = std.math.clamp(@as(f32, @floatCast(v.float)), 0.05, 1);
-        p.given |= sampler.SampleParams.given_top_p;
+    if (o.get("top_p")) |v| switch (v) {
+        .float => |f| {
+            p.top_p = std.math.clamp(@as(f32, @floatCast(f)), 0.05, 1);
+            p.given |= sampler.SampleParams.given_top_p;
+        },
+        .integer => |i| {
+            p.top_p = std.math.clamp(@as(f32, @floatFromInt(i)), 0.05, 1);
+            p.given |= sampler.SampleParams.given_top_p;
+        },
+        else => {},
     };
     if (o.get("top_k")) |v| if (v == .integer and v.integer >= 0) {
         p.top_k = @intCast(@min(v.integer, 1 << 20));
         p.given |= sampler.SampleParams.given_top_k;
     };
-    if (o.get("min_p")) |v| if (v == .float) {
-        p.min_p = std.math.clamp(@as(f32, @floatCast(v.float)), 0, 1);
-        p.given |= sampler.SampleParams.given_min_p;
+    if (o.get("min_p")) |v| switch (v) {
+        .float => |f| {
+            p.min_p = std.math.clamp(@as(f32, @floatCast(f)), 0, 1);
+            p.given |= sampler.SampleParams.given_min_p;
+        },
+        .integer => |i| {
+            p.min_p = std.math.clamp(@as(f32, @floatFromInt(i)), 0, 1);
+            p.given |= sampler.SampleParams.given_min_p;
+        },
+        else => {},
     };
     if (o.get("presence_penalty")) |v| switch (v) {
         .float => |f| {
@@ -1077,4 +1092,10 @@ test "serve: an unknown flag names the flag, shows usage, exits nonzero" {
     try std.testing.expectEqual(@as(u8, 1), code);
     try std.testing.expect(std.mem.indexOf(u8, err.written(), "zn serve: unknown flag '--bogus'\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, err.written(), "zn serve --help") != null);
+}
+
+test "sampleDefaults: a whole-number top_p or min_p is read" {
+    const p = sampleDefaults(std.testing.allocator, "{\"top_p\":1,\"min_p\":0}");
+    try std.testing.expectEqual(@as(f32, 1), p.top_p);
+    try std.testing.expectEqual(sampler.SampleParams.given_top_p | sampler.SampleParams.given_min_p, p.given);
 }
