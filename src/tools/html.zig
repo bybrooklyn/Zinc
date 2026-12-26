@@ -156,7 +156,8 @@ pub fn entities(a: std.mem.Allocator, s: []const u8, out: *std.ArrayList(u8)) !v
         }
         i = semi + 1;
         if (e.len > 1 and e[0] == '#') {
-            const cp = (if (e[1] == 'x' or e[1] == 'X') std.fmt.parseInt(u21, e[2..], 16) else std.fmt.parseInt(u21, e[1..], 10)) catch 0xfffd;
+            const num = (if (e[1] == 'x' or e[1] == 'X') std.fmt.parseInt(u21, e[2..], 16) else std.fmt.parseInt(u21, e[1..], 10)) catch 0xfffd;
+            const cp: u21 = if (num == 0) 0xfffd else num; // never a NUL byte in text
             var buf: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(cp, &buf) catch std.unicode.utf8Encode(0xfffd, &buf) catch unreachable;
             try out.appendSlice(a, buf[0..n]);
@@ -199,4 +200,12 @@ test "readable text from a page" {
     const t = try text(arena.allocator(), page);
     try std.testing.expectEqualStrings("T & U\n\n# Big news\n\nOne \u{2014} two!\nthree\n\n- a\n- b \u{263a}\n\n| x | y", t);
     try std.testing.expectEqualStrings("T &amp; U", title(page).?);
+}
+
+test "a zero character reference is the replacement mark, not a NUL byte" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    try entities(arena.allocator(), "a&#0;b&#x0;c", &out);
+    try std.testing.expectEqualStrings("a\u{fffd}b\u{fffd}c", out.items);
 }
