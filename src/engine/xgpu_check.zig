@@ -39,7 +39,6 @@ pub fn end() void {
     if (left == 0) return;
     left -= 1;
     step += 1;
-    if (left == 0 and !@import("builtin").is_test) report();
 }
 
 pub const Diff = struct { n: usize = 0, at: usize = 0, a: f32 = 0, b: f32 = 0, rel: f32 = 0 };
@@ -149,7 +148,9 @@ pub fn layer(x: *XGpu, c: anytype, st: *State, li: usize, m: *const moe.Moe, xl:
     }
 }
 
-fn report() void {
+/// Once, when the reply is written.
+pub fn report() void {
+    if (step == 0) return;
     std.debug.print("experts check: {d} steps, {d} layers; experts in place {d} ({d} wrong), just read {d} ({d} wrong). Layers that differ, and by how much at most:\n", .{ step, layers, in_place_all, in_place_wrong, read_all, read_wrong });
     for (std.enums.values(Stage)) |s| std.debug.print("  {t: <8} {d: >6}  {e}\n", .{ s, wrong[@backingInt(s)], worst[@backingInt(s)] });
 }
