@@ -183,6 +183,5 @@ pub fn macRoom(share: u64) u64 {
 test {
     _ = @import("xpaged_test.zig");
     _ = @import("draft_host_test.zig");
-    _ = @import("round_cost.zig");
     _ = @import("round_log.zig");
 }
