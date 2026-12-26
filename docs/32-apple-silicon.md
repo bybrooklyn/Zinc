@@ -329,7 +329,7 @@ again, or in another order, moves 20-30%, so the tables give the best of several
 ## 8. The GPU path's stalls and how much is wired (2026-12-26)
 
 **Measured** on the MacBook Air M4 with 16 GB, macOS 27.2, with `ZINC_XGPU=1` and `ZINC_METAL_DRAFT=1`: replies of 400
-tokens, always the likeliest token, with and without a change by turns. The path is off by default.
+tokens, always the likeliest token, with and without a change by turns. The path was off by default when these were measured; how it is chosen now stands at the end of this section.
 
 Some whole replies are about 10% slower than others with the same text. In those, single rounds stall in two ways: the
 round's end comes some 50 ms late (an *end wait*, counted over 30 ms), or the choice of a layer's experts comes 6 to 27 ms
