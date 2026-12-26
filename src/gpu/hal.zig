@@ -254,7 +254,13 @@ pub fn ctxDead() bool {
 
 /// Tests: the next `fail_ops` sync/transfer calls fail (injected fault), once each.
 pub var fail_ops: usize = 0;
+/// Tests: the call after so many fails.
+pub var fail_after: ?usize = null;
 pub fn injectFailure() bool {
+    if (fail_after) |n| {
+        fail_after = if (n > 0) n - 1 else null;
+        if (n == 0) fail_ops = 1;
+    }
     if (fail_ops == 0) return false;
     fail_ops -= 1;
     _ = injected_pending.fetchAdd(1, .acq_rel);

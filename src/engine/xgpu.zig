@@ -8,7 +8,10 @@
 //!   ready   the CPU raises it: what was missing is there, the GPU goes on
 //! Layers depend on each other, so one set of places serves all: when a layer has chosen, the one
 //! before has read its own. The arithmetic is k_mx_sel's and k_xe_sum's, so no bit depends on who was there.
-//! Whatever waits for the GPU has to serve first (B.before_wait), or both would wait for ever.
+//! Whatever waits for the GPU has to serve first (B.before_wait), or both would wait for ever; and a step
+//! that ends in the middle opens what the GPU still waits for (`end`).
+//! What the GPU reads is wired: macOS cannot take it for other programs. So it is given back after a few
+//! seconds without a step and while memory is short (`rest`, `look`), and wired again by the next step.
 const std = @import("std");
 const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
@@ -22,6 +25,8 @@ const prefetch = @import("prefetch.zig");
 const readFile = @import("xahead.zig").readFile;
 const vmem = @import("../sys/vmem.zig");
 const xtier = @import("xtier.zig");
+const xpaged = @import("xpaged.zig");
+const os = @import("../sys/os.zig");
 const xwrap = @import("xwrap.zig");
 const xown = @import("xown.zig");
 const XRot = @import("xrot.zig").XRot;
@@ -33,6 +38,11 @@ const At = [4]u64; // an expert's pieces for the GPU, gate_up data and scales, d
 const nowhere: At = @splat(0);
 /// Time a step may spend on wiring experts of the file that came into the tier.
 const wire_ns = 3 * std.time.ns_per_ms;
+/// Without a step for so long, the experts are not wired any more.
+pub var idle_ns: u64 = 5 * std.time.ns_per_s;
+/// How often memory is looked at, and how long it has to be enough before the experts are wired again.
+const look_ns = 200 * std.time.ns_per_ms;
+pub var calm_ns: u64 = 10 * std.time.ns_per_s;
 /// Layers sent and not served: far fewer than the command buffers metal_hal.c keeps before it waits.
 const most_open = 8;
 const Fmt = struct { gu: u32, dn: u32 };
@@ -74,6 +84,14 @@ pub const XGpu = struct {
     served: u64 = 0,
     flushed: u64 = 0,
     li: [most_open]usize = undefined, // [number % most_open]
+    mu: std.atomic.Mutex = .unlocked, // a step (begin to end), or the driver's look between two
+    last: u64 = 0, // when a step began or ended
+    looked: u64 = 0,
+    short: bool = false, // memory was short less than calm_ns ago
+    short_at: u64 = 0,
+    resting: bool = false, // nothing is wired but the places for the missing ones
+    bytes: u64 = 0, // experts of the file with addresses
+    rests: u64 = 0,
     layers_run: u64 = 0, // (tests, and what a run was made of)
     missed: u64 = 0,
 
@@ -132,18 +150,27 @@ pub const XGpu = struct {
             .act = try gpu.func("k_xe_act"),
             .sum = try gpu.func("k_xe_sum"),
         };
-        const miss_at = B.wire(miss, gpu.stream) orelse return error.NotWired;
+        const miss_at = B.wire(miss, .stays, gpu.stream) orelse return error.NotWired;
         errdefer B.unwire(miss_at);
         const x = try gpa.create(XGpu);
         x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .slots = t.own, .chunk = chunk, .file = file, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
         @memset(x.table(), nowhere);
         B.wireCommit();
         if (t.own) |o| o.dropChunk = .{ .ctx = x, .f = dropped };
+        x.last = os.monoNs();
+        lock(&live_mu);
+        defer live_mu.unlock();
+        live = x;
         return x;
     }
 
     /// No step runs.
     pub fn deinit(x: *XGpu) void {
+        {
+            lock(&live_mu);
+            defer live_mu.unlock();
+            if (live == x) live = null;
+        }
         B.syncStream(x.gpu.stream) catch {};
         if (x.slots) |o| if (xtier.current == x.t and x.t.own == o) { // (else it is gone, and gave its chunks back then)
             while (!o.mu.tryLock()) std.atomic.spinLoopHint();
@@ -153,7 +180,9 @@ pub const XGpu = struct {
         for (x.chunk[0..x.n_chunks]) |w| B.unwire(w);
         x.letFile();
         B.unwire(x.miss_at);
+        B.wireRest(false, x.gpu.stream); // (nothing is left in it: for the next one)
         B.wireCommit();
+        xpaged.wired.store(0, .monotonic);
         vmem.munmap(x.miss);
         x.chosen.destroy();
         x.ready.destroy();
@@ -165,11 +194,14 @@ pub const XGpu = struct {
         x.gpa.destroy(x);
     }
 
-    /// An idle time begins: macOS may take the file's pages.
+    /// A long idle time begins: the addresses go, too.
     pub fn release(x: *XGpu) void {
+        lock(&x.mu);
+        defer x.mu.unlock();
         B.syncStream(x.gpu.stream) catch {};
         x.letFile();
         B.wireCommit();
+        xpaged.wired.store(0, .monotonic);
     }
 
     fn letFile(x: *XGpu) void {
@@ -179,12 +211,42 @@ pub const XGpu = struct {
         for (x.file[i].?) |w| B.unwire(w);
         x.file[i] = null;
         x.table()[i] = nowhere;
+        x.bytes -= x.t.expert_bytes[i];
+    }
+
+    /// Whether other programs need the memory. Level 2 is macOS's warning, 4 its last word before it ends
+    /// programs; or by our own count nothing is left for experts.
+    fn look(x: *XGpu, now: u64) bool {
+        if (x.looked == 0 or now - x.looked >= look_ns) {
+            x.looked = now;
+            const tight = if (short_test) |s| s else if (os.macMem()) |m| m.pressure >= 2 or
+                (x.slots == null and if (x.t.paged) |p| (if (p.room) |f| f(p.share.load(.acquire)) == 0 else false) else false) else false;
+            if (tight) x.short_at = now;
+            x.short = tight or (x.short and now - x.short_at < calm_ns);
+        }
+        return x.short;
+    }
+
+    /// macOS can have the experts' memory, or they are wired again. mu held, nothing sent that reads them.
+    fn setRest(x: *XGpu, on: bool) void {
+        if (x.resting == on) return;
+        x.resting = on;
+        if (on) {
+            @memset(x.table(), nowhere);
+            x.rests += 1;
+        } else if (x.slots == null) for (x.table(), x.file) |*a, w| if (w) |f| {
+            for (a, f) |*v, g| v.* = g.at;
+        };
+        B.wireRest(on, x.gpu.stream);
+        xpaged.wired.store(if (on or x.slots != null) 0 else x.bytes, .monotonic);
     }
 
     /// xown: the last chunk goes. No step runs, or none of this one's layers is sent yet, and every
     /// step waits for its end.
     fn dropped(ctx: *anyopaque, i: usize) void {
         const x: *XGpu = @ptrCast(@alignCast(ctx));
+        lock(&x.mu);
+        defer x.mu.unlock();
         if (i >= x.n_chunks) return;
         B.unwire(x.chunk[i]);
         B.wireCommit();
@@ -201,10 +263,15 @@ pub const XGpu = struct {
 
     /// Where every expert lies in this step: the one place that knows what they lie in.
     fn refresh(x: *XGpu) void {
+        // (slots shrink by themselves: read from the file beside them, their experts would take twice the memory)
+        const short = x.look(x.last) and x.slots == null;
+        x.setRest(short);
+        if (short) return; // all of them are read, which macOS answers from the pages it still has
+        defer xpaged.wired.store(x.bytes, .monotonic);
         if (x.slots) |o| {
             var more = false;
             while (x.n_chunks < o.n_chunks) : (x.n_chunks += 1) {
-                x.chunk[x.n_chunks] = B.wire(o.chunk(x.n_chunks), x.gpu.stream) orelse break; // (refused: read like the missing ones)
+                x.chunk[x.n_chunks] = B.wire(o.chunk(x.n_chunks), .rests, x.gpu.stream) orelse break; // (refused: read like the missing ones)
                 more = true;
             }
             if (more) B.wireCommit();
@@ -231,11 +298,12 @@ pub const XGpu = struct {
             var rs: [4][]const u8 = undefined;
             _ = prefetch.ranges(x.t.layers[i / x.experts], &.{@intCast(i % x.experts)}, &rs);
             var got: [4]metal.Wired = undefined;
-            for (&got, rs, 0..) |*g, r, k| g.* = B.wire(r, x.gpu.stream) orelse {
+            for (&got, rs, 0..) |*g, r, k| g.* = B.wire(r, .rests, x.gpu.stream) orelse {
                 for (got[0..k]) |y| B.unwire(y);
                 break;
             } else {
                 x.file[i] = got;
+                x.bytes += x.t.expert_bytes[i];
                 for (&x.table()[i], got) |*a, g| a.* = g.at;
                 changed = true;
                 if (Gpu.now() - t0 < wire_ns) continue;
@@ -247,7 +315,9 @@ pub const XGpu = struct {
 
     /// Before a step's layers, with nothing of an earlier step under way.
     fn begin(x: *XGpu, pool: ?*Pool) void {
+        lock(&x.mu);
         x.pool = pool;
+        x.last = os.monoNs();
         x.refresh();
         B.before_wait = .{ .ctx = x, .f = beforeWait };
     }
@@ -258,6 +328,9 @@ pub const XGpu = struct {
         if (x.served != x.sent) x.giveUp();
         x.flushed = x.sent;
         B.syncStream(x.gpu.stream) catch {}; // (nothing is left of a step that went well)
+        B.forget(x.gpu.stream);
+        x.last = os.monoNs();
+        x.mu.unlock();
     }
 
     /// Whether layer li of the running model is one of the tier's.
@@ -364,6 +437,7 @@ pub const XGpu = struct {
         const n = @min(chose[0], x.k);
         var sel: [xwrap.max_k]u32 = undefined; // (the next layer writes over the table)
         @memcpy(sel[0..n], chose[1..][0..n]);
+        for (sel[0..n]) |e| if (e >= x.experts) return x.giveUp(); // (what chose has failed)
         var r: Read = .{ .x = x, .li = li };
         var nr: usize = 0;
         for (sel[0..n], 0..) |e, i| if (list[i][0] == 0) {
@@ -403,6 +477,30 @@ pub const XGpu = struct {
         }
     }
 };
+
+/// The one that lives: for the driver's thread.
+var live: ?*XGpu = null;
+var live_mu: std.atomic.Mutex = .unlocked;
+
+fn lock(m: *std.atomic.Mutex) void {
+    while (!m.tryLock()) std.atomic.spinLoopHint();
+}
+
+/// The tier's driver, many times a second: between the turns, or when memory is short, macOS gets the
+/// experts' memory back. A step that runs looks for itself.
+pub fn rest() void {
+    if (!live_mu.tryLock()) return;
+    defer live_mu.unlock();
+    const x = live orelse return;
+    if (!x.mu.tryLock()) return;
+    defer x.mu.unlock();
+    if (x.resting) return;
+    const now = os.monoNs();
+    if (x.look(now) or now - x.last >= idle_ns) x.setRest(true);
+}
+
+/// Tests: memory is short, or not.
+pub var short_test: ?bool = null;
 
 /// Tests: on, whatever the environment says.
 pub var on_test: ?bool = null;
