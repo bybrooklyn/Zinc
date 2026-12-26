@@ -221,3 +221,18 @@ test "a kernel without openat2 is named, never worked around" {
     try x.got;
     try testing.expectEqualStrings("x", try s.readWorkspace(a, "c1", "a.txt", 100)); // the others' kernel is as it was
 }
+
+test "zip limits: max_entries and max_unpack stop the unpack" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var s = try tmpStore(a, &tmp);
+    const z = try s.save(a, "pack.zip", @embedFile("testdata/two.zip"));
+    s.max_entries = 1;
+    try testing.expectError(error.TooManyFiles, s.attachBlock(a, null, "c1", z.id));
+    s.max_entries = 4000;
+    s.max_unpack = 10;
+    try testing.expectError(error.TooLarge, s.attachBlock(a, null, "c2", z.id));
+}
