@@ -1089,7 +1089,7 @@ pub const Coder = struct {
         }
         const r = try rules.outside(a, if (outside) &out else &in, cmd);
         if (outside) c.private = c.private or r.home;
-        if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }), .each = r.rights };
+        if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }), .each = r.rights or r.anew };
         const keys: []const []const u8 = if (r.v == .ask or !r.whole) &.{} else if (r.keys.len == 0) &.{rules.only_reads} else r.keys;
         const said = calm and keys.len > 0 and for (keys) |k| { // yes to the same kind, earlier in this chat
             if (!c.quiet.holds(k, c.web)) break false;

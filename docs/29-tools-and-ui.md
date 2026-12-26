@@ -271,7 +271,7 @@ terminal's process, not in the server.
      Free: reading, wherever it is, but for logins; writing where `/undo` has a copy, where nothing was
      before, in scratch folders (`/tmp`, Zinc's own, macOS' `/var/folders/*/*/T`); fetching from the web and
      GitHub; looking at this computer (`ps`, `systemctl status`, `brew list`). Asked: `git stash drop`,
-     `branch -D`, force push, `gh issue create`, `npm publish`, `sudo`, `~/.ssh/config`, a login in a request
+     `branch -D`, force push, whatever changes something on GitHub, `npm publish`, `sudo`, `~/.ssh/config`, a login in a request
      or an address, what starts programs later (`~/.zshrc`, `~/.local/bin`, `.git/hooks`, an agent's settings).
   2. The judge (chat/judge.zig) for what the rules cannot follow (`python -c`, a script, loops with
      variables) and for `git push` and the like: one request of its own to the same server, thinking off, with
@@ -281,6 +281,7 @@ terminal's process, not in the server.
   3. The question, with the reason. A yes holds for its kind for the rest of the chat (chat/quiet.zig), and one
      question is for all that ask the same in a reply: "Push 3 branches?". It does not hold for text from the
      web that comes later, for a program's name alone ("Run this with pass?"), or for what decides over rights.
+     A change on GitHub with `gh` is asked about each time: the judge is not asked and there is no "always".
      "Always" keeps the parsed command (`git push`, `npm run build`) for this project in
      `~/.zinc/allowed.json` (chat/allowed.zig, 0600), and "don't push" in the chat still holds.
 - A command first runs shut off from the user's logins and home (below), also when the model wanted `outside`

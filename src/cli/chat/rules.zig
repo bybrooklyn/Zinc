@@ -28,7 +28,7 @@ pub const Verdict = union(enum) {
 /// saves them; not `whole`: something in it has no such name. `more`: beside what asks there is
 /// something that a judge would have looked at, and nobody did. `mine`: it reads files of the
 /// project; `far`: and it does what only works outside.
-pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false, more: bool = false, mine: bool = false, far: bool = false, needs: auto.Needs = .none };
+pub const Checked = struct { v: Verdict, keys: []const []const u8 = &.{}, whole: bool = true, home: bool = false, into: []const u8 = "", rights: bool = false, more: bool = false, mine: bool = false, far: bool = false, needs: auto.Needs = .none, anew: bool = false };
 pub const unread = " It does more than that, and nothing has checked the rest.";
 pub const only_reads = "commands that only read";
 
@@ -44,6 +44,7 @@ pub const Ctx = struct {
     mine: bool = false,
     far: bool = false,
     needs: auto.Needs = .none,
+    anew: bool = false, // it changes what others see: a yes is for this one time
     named: usize = 0, // the judged commands that went into the two above
     at: *const places.Places,
     outside: bool,
@@ -258,7 +259,7 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     };
     // nor does the judge decide over the system's own files, and the question says which one it is
     if (out and c.system.len > 0 and v != .ask) v = .{ .ask = try std.fmt.allocPrint(a, "It changes the system: {s}.", .{c.system}) };
-    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null, .more = out and c.more, .mine = c.mine, .far = c.far, .needs = c.needs };
+    return .{ .v = v, .keys = c.keys.items, .whole = c.whole, .home = c.home, .into = c.into, .rights = out and c.rights != null, .more = out and c.more, .mine = c.mine, .far = c.far, .needs = c.needs, .anew = out and c.anew };
 }
 
 /// What the system is made of and set up with. (/usr/local and Homebrew's folder are the user's.)

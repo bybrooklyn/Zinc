@@ -51,8 +51,17 @@ const gets = [_]Row{
     .{ .what = "ruleset", .acts = "list view check" },              .{ .what = "project", .acts = "list view item-list field-list" },
 };
 
-/// A `gh` command.
+/// The kinds of thing on GitHub: what does not only look at one or fetch it, changes it.
+const things = "pr issue release repo run workflow cache gist label project ruleset";
+
+/// A `gh` command. What it asks about is asked each time.
 pub fn gh(c: *rules.Ctx, w: []const Word) Verdict {
+    const v = told(c, w);
+    if (v == .ask) c.anew = true;
+    return v;
+}
+
+fn told(c: *rules.Ctx, w: []const Word) Verdict {
     const open = c.at.auto and c.outside;
     const what = at(w, 1);
     const act = at(w, 2);
@@ -81,14 +90,15 @@ pub fn gh(c: *rules.Ctx, w: []const Word) Verdict {
         }
         return if (open) .run else .judge;
     }
+    if (what.len > 0 and what[0] == '-') return .{ .ask = "An option hides what gh is told to do." };
     if (act.len > 0 and act[0] == '-') return if (in("--help -h", act)) .run else .{ .ask = "An option hides what gh is told to do." }; // gh pr -R a/b merge 5
     for (asks) |r| if (eql(u8, r.what, what) and in(r.acts, act)) return .{ .ask = r.why };
     for (looks) |r| if (eql(u8, r.what, what) and in(r.acts, act)) return look(w[3..]);
-    if (open) for (gets) |r| if (eql(u8, r.what, what) and (r.acts.len == 0 or in(r.acts, act))) {
+    for (gets) |r| if (eql(u8, r.what, what) and (r.acts.len == 0 or in(r.acts, act))) {
         for (w[2..]) |x| if (x.unknown or in("-w --web", x.text)) return .judge;
-        return .run;
+        return if (open) .run else .judge;
     };
-    return .judge;
+    return if (w.len > 2 and in(things, what)) .{ .ask = "It changes something on GitHub." } else .judge;
 }
 
 /// A question to GitHub's other interface, in so many words, and no change.
