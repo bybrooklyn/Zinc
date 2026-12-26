@@ -56,7 +56,7 @@ pub fn round(m: *const Model, sc: *Scratch, items: []const Item, logits: []f32, 
         off[i] = n;
         n += it.tokens.len;
     }
-    std.debug.assert(n <= sc.cap);
+    if (n > sc.cap) return error.TooManyRows; // a caller sized the scratch short: refuse, not overflow
     const ch = &sc.ch;
     const st0 = items[0].st;
     for (items, 0..) |it, i| for (it.tokens, 0..) |tok, j| {
@@ -181,4 +181,21 @@ test "a batched step gives each stream the logits of its own step" {
             toks[i] = @import("../tok/sampler.zig").argmax(want);
         }
     }
+}
+
+test "batch round refuses more rows than the scratch was sized for" {
+    const gpa = testing.allocator;
+    var ckpt = Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var st = try State.init(gpa, &model);
+    defer st.deinit();
+    var sc = try Scratch.init(gpa, &model, 1);
+    defer sc.deinit();
+    const logits = try gpa.alloc(f32, model.cfg.vocab_size);
+    defer gpa.free(logits);
+    try testing.expectError(error.TooManyRows, round(&model, &sc, &.{.{ .st = &st, .tokens = &.{ 1, 2 } }}, logits, null));
+    try testing.expectEqual(@as(usize, 0), st.pos);
 }
