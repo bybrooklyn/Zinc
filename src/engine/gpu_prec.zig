@@ -4,6 +4,7 @@ const testing = std.testing;
 const libc = @import("../sys/pc.zig").c;
 const Model = @import("model.zig").Model;
 const Checkpoint = @import("model.zig").Checkpoint;
+const trunk_file = @import("trunk_file.zig");
 const Mat = @import("mat.zig").Mat;
 const Hyper = @import("hyper.zig").Hyper;
 const gpu_mod = @import("gpu.zig");
@@ -107,6 +108,8 @@ pub var trunk_q4 = false;
 pub fn tag() u64 {
     var h = std.hash.Wyhash.init(0x7a1c);
     h.update(&.{ @intFromBool(trunk_q4), @intFromBool(trunk_q6), @intFromBool(trunkQ4HypOn()), fineGl(), quant_version });
+    if (head2) h.update("head2");
+    if (trunk_file.on()) h.update(std.mem.asBytes(&trunk_file.id));
     h.update(std.mem.asBytes(&mixTag()));
     for ([_][*:0]const u8{ "ZINC_GPU_WEIGHTS", "ZINC_GPU_EXACT", "ZINC_GPU_FINE", "ZINC_GPU_ACT8", "ZINC_TRUNK_Q4_KEEP" }) |n| {
         h.update(std.mem.span(libc.getenv(n) orelse "\x00unset"));
@@ -118,6 +121,9 @@ pub fn tag() u64 {
 /// Bump when the q4g/q6g quantizers change: saved states made from rows of the old rounding differ.
 /// 1: max/7 and max/31 rounding (before the scale search); 2: the scale search (q4_quant.zig).
 pub const quant_version: u8 = 2;
+
+/// ZINC_HEAD2=1 and usable (gpu_opt.setup): the lm_head goes up in 4 bits; head2.zig puts its best words right.
+pub var head2 = false;
 
 pub const n_classes = std.enums.values(Class).len;
 pub const class_names = "lm_head, mixer, hyper_down, hyper_up, hyper_inj, gdn_ab, gdn_qkv, gdn_z, gdn_out, attn, shared, ple";
@@ -163,6 +169,8 @@ pub fn packBits(model: *const Model, m: Mat) u8 {
     if (!Gpu.q8Ok(m)) return 8;
     const c = classOf(model, m) orelse return 8;
     if (c == .router) return 8;
+    if (c == .lm_head and head2) return 4;
+    if (trunk_file.on()) return if (trunk_file.rowsOf(m) != null) 6 else 8;
     var b: u8 = 8;
     if (mix) |t| {
         b = t[@backingInt(c)];
@@ -470,4 +478,10 @@ test "q6/q4 roles: routers and sensitive matrices out, q8-unable and unknown out
     try testing.expect(!q6Role(&model, model.layers[0].moe.router) and !q4Role(&model, model.layers[0].moe.router));
     const odd: Mat = .{ .enc = .bf16, .rows = 1, .cols = 48, .data = model.lm_head.data[0..96] };
     try testing.expect(!Gpu.q8Ok(odd) and !q6Role(&model, odd) and !q4Role(&model, odd));
+}
+
+test "gpu_prec: the two-step head and the trunk file are off until asked for" {
+    const debug_env = @import("debug_env");
+    if (libc.getenv("ZINC_HEAD2") == null) try testing.expect(!debug_env.head2());
+    if (libc.getenv("ZINC_TRUNK_FILE") == null) try testing.expect(debug_env.trunkFile() == null and !trunk_file.on());
 }

@@ -7,6 +7,7 @@
 const std = @import("std");
 const vmem = @import("../sys/vmem.zig");
 const libc = @import("../sys/pc.zig").c;
+const trunk_file = @import("trunk_file.zig");
 const Mat = @import("mat.zig").Mat;
 const quantRowQ8G = @import("gpu.zig").quantRowQ8G;
 const quantRowQ6G = @import("gpu.zig").quantRowQ6G;
@@ -339,6 +340,7 @@ pub fn q4Rows(gpa: std.mem.Allocator, cache: ?*Cache, ms: []const Mat, rb: usize
 }
 
 fn packedRows(gpa: std.mem.Allocator, cache: ?*Cache, ms: []const Mat, rb: usize, hold: *?[]u8, mode: PackMode) ![]const u8 {
+    if (mode == .q6 and trunk_file.on()) return fileRows(gpa, ms, rb, hold);
     const kind: Kind = if (mode == .q6) .q6 else .q4;
     var keys: [8]u64 = undefined;
     var lens: [8]usize = undefined;
@@ -359,6 +361,26 @@ fn packedRows(gpa: std.mem.Allocator, cache: ?*Cache, ms: []const Mat, rb: usize
         };
         try convert(gpa, m, 6, dst, rb, mode);
         if (keyed) cache.?.put(keys[i], dst);
+    }
+    return buf;
+}
+
+/// The q6g rows of `ms` as the trunk file has them (gpu_prec.packBits sends no other matrix here): never cached, never rounded.
+fn fileRows(gpa: std.mem.Allocator, ms: []const Mat, rb: usize, hold: *?[]u8) ![]const u8 {
+    var rows: usize = 0;
+    for (ms) |m| rows += m.rows;
+    if (ms.len == 1) {
+        const b = trunk_file.rowsOf(ms[0]) orelse return error.NotInTrunkFile;
+        return if (b.len == rows * rb) b else error.NotInTrunkFile;
+    }
+    const buf = try gpa.alloc(u8, rows * rb);
+    hold.* = buf;
+    var at: usize = 0;
+    for (ms) |m| {
+        const b = trunk_file.rowsOf(m) orelse return error.NotInTrunkFile;
+        if (b.len != m.rows * rb) return error.NotInTrunkFile;
+        @memcpy(buf[at..][0..b.len], b);
+        at += b.len;
     }
     return buf;
 }

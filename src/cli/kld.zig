@@ -30,6 +30,7 @@ const usage =
     \\  its first --tokens tokens in windows, the reference as top-k logits (~0.5 KB a token),
     \\  one resumable file a window. Reports KL (a lower bound), top-1 and perplexity per domain
     \\  with 95% intervals; --baseline: exit 3 when KL rises above the baseline's upper bound.
+    \\  --trunk-from FILE: safetensors with changed matrices (same names and shapes), used in place of the model's.
     \\  --prefill N: the first N tokens go in as a prompt (the GPU-resident prefill), the rest are
     \\  scored step by step from the last of them: the KL the prefill path leaves.
     \\  --route-bias EPS (compare only): ZINC_ROUTE_BIAS for this run (0: off, the default):
@@ -612,6 +613,8 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
             o.texts = v;
         } else if (std.mem.eql(u8, a, "--save-topk")) {
             o.save_topk = v;
+        } else if (std.mem.eql(u8, a, "--trunk-from")) {
+            load.trunk_from = v;
         } else if (std.mem.eql(u8, a, "--ref-topk")) {
             o.ref_topk = v;
         } else if (std.mem.eql(u8, a, "--baseline")) {
