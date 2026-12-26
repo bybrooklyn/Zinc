@@ -184,7 +184,6 @@ test {
     _ = @import("engine/xgpu.zig");
     _ = @import("engine/xgpu_stop_test.zig");
     _ = @import("engine/xgpu_test.zig");
-    _ = @import("engine/xown.zig");
     _ = @import("engine/trunk_wrap.zig");
     _ = @import("gpu/metal_tape.zig");
     _ = @import("cli/metal_check_attn.zig");

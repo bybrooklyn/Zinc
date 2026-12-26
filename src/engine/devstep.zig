@@ -24,7 +24,6 @@ const Defer = @import("defer.zig").Defer;
 const xroute = @import("xroute.zig");
 const XWrap = @import("xwrap.zig").XWrap;
 const xgpu = @import("xgpu.zig");
-const xown = @import("xown.zig");
 const metal_prof = @import("metal_prof.zig");
 const xgpu_check = @import("xgpu_check.zig");
 const qch = @import("qch.zig");
@@ -1364,8 +1363,6 @@ pub const Dev = struct {
         }
         var normed = false; // the last addInto did the next pre's norm
         if (d.xw) |w| w.wake();
-        xown.passed();
-        defer xown.done();
         const slots = hal.metal and d.xw == null and xgpu.begin(d, model, st.pool);
         defer if (hal.metal) if (slots) d.xs.?.end();
         const ahead = if (d.xw == null and !slots) d.ahead.get(d.gpa, model, st, d.xc) else null; // (a Mac's GPU reads them itself)

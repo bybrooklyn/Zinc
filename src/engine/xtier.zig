@@ -62,10 +62,6 @@ pub const Tiers = struct {
     paged: ?*xpaged.Paged = null,
     /// Set: threads that read what is about to be used, in place of asking the kernel at the use.
     ahead: ?*@import("xahead.zig").Ahead = null,
-    /// Set: the tier's experts stand in slots of our own (xown.zig), which decides who is in; `hot` says
-    /// who has one, and `live` are the model's layers, whose matrices point there.
-    own: ?*@import("xown.zig").Own = null,
-    live: []const bpx.Layer = &.{},
 
     pub fn create(gpa: std.mem.Allocator, layers: []const bpx.Layer, span: []const u8, budget: u64, all_hot: bool) !*Tiers {
         const ne = layers[0].gu.len;
@@ -86,7 +82,7 @@ pub const Tiers = struct {
         errdefer gpa.free(expert_bytes);
         const wn_cache = try gpa.alloc(std.atomic.Value(u8), n);
         errdefer gpa.free(wn_cache);
-        t.* = .{ .layers = layers, .live = layers, .span = span, .max_hot = n, .counts = counts, .pfcounts = pfcounts, .score = score, .hot = hot, .in_vram = in_vram, .expert_bytes = expert_bytes, .wn_cache = wn_cache, .budget = .init(budget), .half_uses = half_per_expert * @as(f64, @floatFromInt(n)) };
+        t.* = .{ .layers = layers, .span = span, .max_hot = n, .counts = counts, .pfcounts = pfcounts, .score = score, .hot = hot, .in_vram = in_vram, .expert_bytes = expert_bytes, .wn_cache = wn_cache, .budget = .init(budget), .half_uses = half_per_expert * @as(f64, @floatFromInt(n)) };
         @memset(t.counts, .init(0));
         @memset(t.pfcounts, .init(0));
         @memset(t.wn_cache, .init(0));
@@ -132,10 +128,9 @@ pub const Tiers = struct {
     }
 
     pub fn destroy(t: *Tiers, gpa: std.mem.Allocator) void {
-        // (first: the readers and the slots look into what is freed below)
+        // (first: the readers look into what is freed below)
         if (t.ahead) |a| a.stop();
         t.ahead = null;
-        if (t.own) |o| o.destroy();
         gpa.free(t.counts);
         gpa.free(t.pfcounts);
         gpa.free(t.score);
@@ -151,8 +146,8 @@ pub const Tiers = struct {
 
     pub fn layerOf(t: *Tiers, l: bpx.Layer) ?usize {
         const g = t.last_li.load(.monotonic);
-        if (g < t.live.len and t.live[g].gu.ptr == l.gu.ptr) return g;
-        for (t.live, 0..) |x, li| if (x.gu.ptr == l.gu.ptr) {
+        if (g < t.layers.len and t.layers[g].gu.ptr == l.gu.ptr) return g;
+        for (t.layers, 0..) |x, li| if (x.gu.ptr == l.gu.ptr) {
             t.last_li.store(li, .monotonic);
             return li;
         };
@@ -172,7 +167,7 @@ pub const Tiers = struct {
             _ = t.counts[li * ne + e].fetchAdd(1, .monotonic);
             const first = t.passing(li * ne + e);
             if (t.paged != null) look.count(@atomicLoad(bool, &t.hot[li * ne + e], .monotonic), first);
-            if (t.ahead) |a| t.ask(a, li * ne + e, first) else if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
+            if (t.ahead) |a| a.ask(li * ne + e, first) else if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
         };
         if (t.ahead) |a| a.wake();
     }
@@ -183,7 +178,7 @@ pub const Tiers = struct {
         const a = t.ahead orelse return;
         const li = t.layerOf(l) orelse return;
         const ne = t.layers[0].gu.len;
-        for (li * ne..(li + 1) * ne) |i| t.ask(a, i, t.passing(i));
+        for (li * ne..(li + 1) * ne) |i| a.ask(i, t.passing(i));
         a.wake();
     }
 
@@ -205,17 +200,11 @@ pub const Tiers = struct {
         } else if (first and t.willneed and t.wnAllowed(li, e)) t.willNeed(li, e);
     }
 
-    fn ask(t: *const Tiers, a: *@import("xahead.zig").Ahead, i: usize, first: bool) void {
-        if (t.own != null and @atomicLoad(bool, &t.hot[i], .monotonic)) return; // (not in the file's pages)
-        a.ask(i, first);
-    }
-
     /// Expert i is used now; whether its pages have to come from the file first. (xpaged: those of
     /// one outside the tier go back later.)
     fn passing(t: *Tiers, i: usize) bool {
         const hot = @atomicLoad(bool, &t.hot[i], .monotonic);
         const p = t.paged orelse return !hot;
-        if (hot and t.own != null) return false;
         return if (hot) p.first(i) else p.touch(i, t.expert_bytes[i]);
     }
 
@@ -303,11 +292,6 @@ pub const Tiers = struct {
         t.budget.store(if (t.paged) |p| p.ask(budget) else budget, .release);
         while (!t.mu.tryLock()) std.Thread.yield() catch {};
         defer t.mu.unlock();
-        if (t.own) |o| {
-            while (o.budget(t.budget.load(.acquire))) {}
-            if (budget > 0) o.start(null);
-            return;
-        }
         if (t.span.len > 0 and budget == 0) return t.whole(false);
         if (t.span.len > 0 and budget >= t.total) return t.rest();
         t.round(std.math.maxInt(u64));
@@ -633,7 +617,6 @@ pub fn stop() void {
 /// A paged tier's window is over its size: the driver does not wait out its period.
 fn passed() bool {
     const t = current orelse return false;
-    if (t.own) |o| if (o.growing.load(.acquire)) return true;
     return if (t.paged) |p| p.over() else false;
 }
 
@@ -690,7 +673,7 @@ pub fn inOrder(l: bpx.Layer, start: []const u32, out: []u16) ?[]const u16 {
         if (start[e] == start[e + 1] or @atomicLoad(bool, &t.hot[i], .monotonic) != hot) continue;
         out[n] = @intCast(e);
         n += 1;
-        t.ask(a, i, t.passing(i));
+        a.ask(i, t.passing(i));
     };
     a.wake();
     return out[0..n];
@@ -713,7 +696,6 @@ test {
     _ = xpaged;
     _ = @import("xhome.zig");
     _ = @import("xtier_keep.zig");
-    _ = @import("xown.zig");
 }
 
 test "hysteresis: a resident expert gives way only to a clear lead" {
