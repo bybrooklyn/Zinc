@@ -48,7 +48,7 @@ const tcq4_hip = blk: {
         text[at + nv.len ..];
 };
 /// Below this many rows, a block per row keeps the card busy; above, a warp per row.
-const warp_rows_min = 1024;
+const warp_rows_min = if (hal.metal) 0 else 1024; // (on Metal always: a prompt adds a row up in this order)
 fn envIs(name: [*:0]const u8, val: []const u8) bool {
     return if (std.c.getenv(name)) |v| std.mem.eql(u8, std.mem.span(v), val) else false;
 }
@@ -1506,7 +1506,7 @@ pub const Gpu = struct {
 
     /// Batch two small projections only when both keep the same per-row reduction.
     pub fn mvDevSmallPair(self: *Gpu, ms: [2]Mat, x: hal.DevPtr, y: hal.DevPtr) !bool {
-        if (ms[0].rows + ms[1].rows >= warp_rows_min) return false;
+        if (!hal.metal and ms[0].rows + ms[1].rows >= warp_rows_min) return false;
         const r = self.run0(&ms) orelse return error.NotResident;
         if (r.n != ms.len) return false;
         if (prof.on) prof.shape(r.rows, ms[0].cols);
@@ -1650,14 +1650,16 @@ pub const Gpu = struct {
 
         var off: usize = 0;
         for (ws, ms, ys) |w, m, y| {
-            if (w.q6 or w.q4) {
+            // on Metal int8 rows too: the logits after a prompt are then a step's
+            const as_step = hal.metal and w.q8 and !w.fact and w.gl == 6 and self.act8 and m.cols % 64 == 0;
+            if (w.q6 or w.q4 or as_step) {
                 // q6 rows have no float-activation kernels: run the device step's dispatch (the
                 // int8 kernels on a quantized x, or the skinny ones) on the uploaded x. Direct
                 // launches: the download below reads the outputs this same turn.
                 const graphs = self.graphs_on;
                 self.graphs_on = false;
                 defer self.graphs_on = graphs;
-                if (n > 1) {
+                if (n > 1 or as_step) {
                     try self.mmHit(w, m.enc, m.rows, m.cols, n, self.dx, self.dy + off * 4);
                 } else {
                     try self.mvHit(w, m.enc, m.rows, m.cols, self.dx, self.dy + off * 4);
@@ -2172,7 +2174,7 @@ pub const Gpu = struct {
 
     /// Y[t] = m X[t] for n tokens, X [n][cols] and Y [n][rows] in VRAM; no copy, no wait.
     pub fn mmDev(self: *Gpu, m: Mat, n: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
-        if (n == 1) return self.mvDev(m, x, y);
+        if (n == 1 and !hal.metal) return self.mvDev(m, x, y); // (on Metal that takes float inputs where x has no slot)
         const w = self.findHit(m) orelse return error.NotResident;
         return self.mmHit(w, m.enc, m.rows, m.cols, n, x, y);
     }
@@ -2416,8 +2418,17 @@ pub const Gpu = struct {
             self.bq_of = .{ x, m.cols, n, 1 };
             return self.launchTcf(k[2], w.dev, m.rows, m.cols, n, y);
         };
+        if (hal.metal and w.q8 and !w.fact and w.gl == 6 and self.act8 and m.cols % 64 == 0 and !(mtl_gemm and n >= 32 and m.rows >= 64)) {
+            // the tokens to int8, as a step's: a prompt gives the bits of single steps
+            try self.quantRows(x, m.cols, n, keep);
+            var pq = self.bq;
+            var ps = self.bs;
+            var pg = [_]?*anyopaque{ &pw, &pq, &ps, &py, &rows, &cols, &nn };
+            if (self.k_gemm == null) self.k_gemm = try self.func("mm_q8q8");
+            return self.launch(self.k_gemm.?, .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, &pg);
+        }
         // (fewer rows from 64 tokens: int8 as decode's matvecs, not float activations)
-        if (w.q8 and !w.fact and w.gl == 6 and self.act8 and !hal.metal and m.cols % 64 == 0 and (dec_rows >= 256 or n >= 64) and blocks >= 16 and !gemm_off) { // (Metal: no mm_q8q8; mm_q8 below)
+        if (w.q8 and !w.fact and w.gl == 6 and self.act8 and !hal.metal and m.cols % 64 == 0 and (dec_rows >= 256 or n >= 64) and blocks >= 16 and !gemm_off) {
             // the tokens to int8 too, then the tiled GEMM (weights read once per 32 tokens)
             try self.quantRows(x, m.cols, n, keep);
             // its 16-byte reads: w a cuMemAlloc base + whole q8RowBytes rows, bq a base
@@ -3494,11 +3505,10 @@ test "every kernel gpu.zig asks for by name is in the Metal library, or listed a
     const metal = @import("../gpu/metal.zig").source;
     // not in MSL yet (docs/32 §3): each is behind a !hal.metal / hasTc / CUDA-only gate
     const unported = [_][]const u8{
-        "k_hc_up_mix4",     "k_hc_up_mix4_q6",  "k_mv_silu_q4_512_r2", "k_mv_silu_q6_512_r2", "k_mv_silu_q8_512_r2", "k_q4_unpack",
-        "k_q6_unpack",      "k_rows_scatter",   "mm_hc_up_mix",        "mm_hc_up_mix_tc",     "mm_q4q8_tc",          "mm_q4q8_tc64",
-        "mm_q6q8_tc",       "mm_q6q8_tc64",     "mm_q8q8",             "mm_q8q8_tc",          "mm_q8q8_tc64",        "mv_block_q4q8_r2",
-        "mv_block_q6q8_r2", "mv_block_q8q8_r2", "mv_warp_q4q8_r2",     "mv_warp_q6q8_r2",     "mv_warp_q8q8_r2",     "mm_q8q8_tck",
-        "k_ksum",
+        "k_hc_up_mix4",     "k_hc_up_mix4_q6", "k_mv_silu_q4_512_r2", "k_mv_silu_q6_512_r2", "k_mv_silu_q8_512_r2", "k_q4_unpack",
+        "k_q6_unpack",      "k_rows_scatter",  "mm_hc_up_mix",        "mm_hc_up_mix_tc",     "mm_q4q8_tc",          "mm_q4q8_tc64",
+        "mm_q6q8_tc",       "mm_q6q8_tc64",    "mm_q8q8_tc",          "mm_q8q8_tc64",        "mv_block_q4q8_r2",    "mv_block_q6q8_r2",
+        "mv_block_q8q8_r2", "mv_warp_q4q8_r2", "mv_warp_q6q8_r2",     "mv_warp_q8q8_r2",     "mm_q8q8_tck",         "k_ksum",
     };
     const src = @embedFile("gpu.zig");
     const pre = "self.func(\"";

@@ -7,6 +7,7 @@ const hyper = @import("hyper.zig");
 const ple = @import("ple.zig");
 const gdn = @import("gdn.zig");
 const xown = @import("xown.zig");
+const hal = @import("../gpu/hal.zig");
 const attn = @import("attn.zig");
 
 const moe = @import("moe.zig");
@@ -532,7 +533,8 @@ pub const Model = struct {
     /// prefill that hands each chunk's final HC streams to `sink` (an MTP drafter's).
     pub fn prefillFed(self: *const Model, st: *State, tokens: []const u32, want_logits: bool, output: ?RestrictedOutput, sink: ?prefill_zig.Sink) !?[]const f32 {
         if (tokens.len == 0) return null;
-        if (st.trace != null or tokens.len == 1) {
+        // (a Mac's GPU reads a single one too, or its bits would be the processor's)
+        if (st.trace != null or (tokens.len == 1 and !(hal.metal and st.trunk != null and st.dev == null))) {
             ttft.note(0, 0, 0, "steps");
             var out: ?[]const f32 = null;
             for (tokens, 0..) |*t, i| {

@@ -18,14 +18,17 @@ static inline float hf(ushort b) { return float(as_type<half>(b)); }
 static inline float sigm(float x) { return 1.f / (1.f + exp(-x)); }
 static inline float siluf(float x) { return x * sigm(x); }
 
-// sum over the threadgroup (a multiple of 32 threads, at most 1024); part: 32 floats
+// sum over the threadgroup (a multiple of 32 threads, at most 1024); part: 32 floats. The simdgroups' sums are
+// added one after the other, as gdn.metal's step does by hand: simd_sum's own order is not documented
 static inline float block_sum(float v, threadgroup float *part, uint t, uint n) {
     v = simd_sum(v);
     if ((t & 31) == 0) part[t / 32] = v;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float s = t < (n + 31) / 32 ? part[t] : 0.f;
-    if (t < 32) s = simd_sum(s);
-    if (t == 0) part[0] = s;
+    if (t == 0) {
+        float s = part[0];
+        for (uint i = 1; i < (n + 31) / 32; i++) s += part[i];
+        part[0] = s;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float r = part[0];
     threadgroup_barrier(mem_flags::mem_threadgroup);
