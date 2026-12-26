@@ -14,7 +14,7 @@ const Func = hal.Func;
 pub const source: [:0]const u8 = @embedFile("metal/common.metal") ++ @embedFile("metal/matvec.metal") ++
     @embedFile("metal/trunk.metal") ++ @embedFile("metal/fused.metal") ++ @embedFile("metal/gdn.metal") ++
     @embedFile("metal/experts.metal") ++ @embedFile("metal/xlist.metal") ++ @embedFile("metal/gemm.metal") ++
-    @embedFile("metal/attn_kv.metal") ++ @embedFile("metal/attn.metal") ++ @embedFile("metal/pf_attn.metal");
+    @embedFile("metal/attn_kv.metal") ++ @embedFile("metal/attn.metal") ++ @embedFile("metal/pf_attn.metal") ++ @embedFile("metal/prof.metal");
 
 extern "c" fn zinc_mtl_init(ordinal: c_int) bool;
 extern "c" fn zinc_mtl_device_count() c_int;
@@ -91,9 +91,6 @@ pub const Gate = struct {
         zinc_mtl_gate_set(x.g, v);
     }
 };
-
-/// When the last launch was (os.monoNs): what kernels read is wired until a while after.
-pub var launched: std.atomic.Value(u64) = .init(0);
 
 /// Tests: a kernel the library is asked for and does not have.
 pub var missing: ?[]const u8 = null;
@@ -324,7 +321,6 @@ pub const Backend = struct {
         return launchNow(f, grid, block, smem, s, params);
     }
     pub fn launchNow(f: Func, grid: [3]u32, block: [3]u32, smem: u32, s: Stream, params: []?*anyopaque) !void {
-        launched.store(@import("../sys/os.zig").monoNs(), .monotonic);
         if (!zinc_mtl_launch(f, grid[0], grid[1], grid[2], block[0], block[1], block[2], smem, s, params.ptr)) return error.GpuLaunchFailed;
     }
 };
