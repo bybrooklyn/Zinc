@@ -104,6 +104,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var model_dir: ?[]const u8 = null;
     var text_file: ?[]const u8 = null;
     var output: ?[]const u8 = null;
+    for (args) |x| if (std.mem.eql(u8, x, "--inputs")) return @import("trunk_inputs.zig").run(io, gpa, arena, args, out);
     if (args.len % 2 != 0) return badFlagFromArgs(out, args);
     var i: usize = 0;
     while (i < args.len) : (i += 2) {
