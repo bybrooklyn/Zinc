@@ -52,6 +52,7 @@ pub const Facts = extern struct {
     }
     /// Memory that counts and what is free of it (vulkan_facts.c count_mem).
     pub fn memory(f: *const Facts) struct { free: u64, total: u64 } {
+        if (comptime @import("hal.zig").metal) return .{ .free = 0, .total = 0 }; // (no Vulkan in that program)
         var free: u64 = 0;
         var total: u64 = 0;
         zinc_vk_count(f, &free, &total);
@@ -215,6 +216,7 @@ fn gib(x: u64) f64 {
 }
 
 test "memory that counts, on heaps real cards reported" {
+    if (comptime @import("hal.zig").metal) return error.SkipZigTest; // (no Vulkan in that program)
     try t.expectEqual(@sizeOf(Facts), zinc_vk_facts_size());
     // both parts of what the BIOS gives the chip, and the RAM it shares (the largest alone: 64)
     try t.expectApproxEqAbs(@as(f64, 112), gib(seen.strix96().memory().total), 0.01);
@@ -234,11 +236,13 @@ test "memory that counts, on heaps real cards reported" {
 }
 
 test "a card with only a small heap of its own still counts it" {
+    if (comptime @import("hal.zig").metal) return error.SkipZigTest; // (no Vulkan in that program)
     const f = made("AMD Radeon", false, 3, "Mesa 26.1", &.{ .{ 0.5, 0.5, true, true }, .{ 8, 8, false, false } });
     try t.expectApproxEqAbs(@as(f64, 0.5), gib(f.memory().total), 0.01);
 }
 
 test "buffers go to the card's memory first, then to its second heap, and to shared RAM only on a chip" {
+    if (comptime @import("hal.zig").metal) return error.SkipZigTest; // (no Vulkan in that program)
     // types as AMD's drivers list them: local; host; local and mapped; host, cached; an uncached kind for debugging
     const flags = [_]u32{ 1, 6, 7, 14, 0xc7 };
     var o: [8]u32 = undefined;

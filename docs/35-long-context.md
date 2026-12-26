@@ -125,7 +125,7 @@ BF16 and NVFP4 as they ran before the changes below, int8 after them. KL against
 | code | 0.0111 | 0.0109 | 0.0195 |
 | prose | 0.0185 | 0.0190 | 0.0284 |
 
-So int8 is the default on CUDA (`kv_room.pickStart`). What it took:
+So int8 is the default on CUDA and Vulkan (`kv_room.pickStart`; measured on CUDA, the rows are the same). What it took:
 - Prompts read on the GPU with int8 rows too (`pf_attn.uploadI8Rows`, unpacked to BF16 on the
   way up); the CPU's attention had read them at 143 tok/s.
 - **Every attention layer stays on the card** while the expert cache can make room

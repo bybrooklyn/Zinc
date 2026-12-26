@@ -7,6 +7,7 @@ const listing = @import("listing.zig");
 const copies = @import("undo_copies.zig");
 const Item = @import("undo_apply.zig").Item;
 const shell = @import("shell.zig");
+const line = @import("../test_line.zig");
 const testing = std.testing;
 const io = testing.io;
 
@@ -137,6 +138,29 @@ test "undo: a folder that got another name, or came from where nothing is kept" 
     try testing.expectEqualStrings("src/pkg", b.p.undo.steps.items[0].left[1].path);
     _ = try b.undo(0);
     try b.p.dir.access(io, "src/pkg/lib/c", .{}); // the only copy there is
+}
+
+test "undo: the look at the project before a command ends when the user breaks in" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    for (0..40) |i| {
+        var n: [32]u8 = undefined;
+        try b.p.dir.createDirPath(io, try std.fmt.bufPrint(&n, "d{d}", .{i}));
+    }
+    const S = struct {
+        left: usize,
+        fn stop(ctx: *anyopaque) bool {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.left -|= 1;
+            return s.left == 0;
+        }
+    };
+    var s: S = .{ .left = 5 };
+    const w = (try watch.beginUntil(&b.p.undo, .{ .ctx = &s, .f = S.stop })) orelse return error.SkipZigTest;
+    defer watch.drop(w);
+    try testing.expect(w.list.over and s.left == 0);
+    try testing.expect(b.p.undo.copies.halt == null and b.p.undo.look.halt == null); // (nobody asks it later)
 }
 
 test "undo: a rule for git that comes or goes with the command changes nothing" {
@@ -677,9 +701,16 @@ test "undo: large files come back where the drive can clone: deleted, emptied, w
     try b.p.undo.named("c1");
     try b.user(big ++ "big gone; big emptied; big over; big moved; big mode; big same; echo small > small; chmod 640 gone");
     const before = try b.all();
-    try testing.expect(try b.p.undo.covers(b.p.root, "small"));
+    const gone = try std.fs.path.join(a, &.{ b.p.root, "gone" });
+    {
+        copies.no_clones = true; // as on ext4: the small one is copied, the large ones are not
+        defer copies.no_clones = false;
+        try line.expect(@src(), try b.p.undo.covers(b.p.root, "sm*"));
+        try line.expect(@src(), !try b.p.undo.covers(gone, null));
+    }
+    const has = try b.p.undo.covers(gone, null);
     if (!b.p.undo.copies.can) return error.SkipZigTest; // ext4
-    try testing.expect(try b.p.undo.covers(try std.fs.path.join(a, &.{ b.p.root, "gone" }), null));
+    try line.expect(@src(), has);
     try b.run("eval 'rm gone; : > emptied; mv small over; mv moved there; chmod 600 mode; cp -p same x; mv x same; head -c 20000000 /dev/zero > made'");
     const after = try b.all();
     for (0..2) |_| {

@@ -276,12 +276,15 @@ pub const Local = struct {
         var s: Local = .{ .child = try std.process.spawn(io, .{ .argv = argv.items, .environ_map = if (cenv) |*e| e else null, .stdin = .ignore, .stdout = .{ .file = log }, .stderr = .{ .file = log } }), .port = port };
         // the real model takes minutes to load
         var i: usize = 0;
+        var gone: usize = 0;
         while (running.probe(a, port) == null) : (i += 1) {
             if (i > 30 * 60 * 5) {
                 s.stop(io);
                 return error.ServerDidNotStart;
             }
-            if (!running.alive(@import("../sys/win_proc.zig").pidOf(s.child.id.?))) {
+            // (just started it does not have its own command line yet, so once proves nothing: the wait below would never end)
+            gone = if (running.alive(@import("../sys/win_proc.zig").pidOf(s.child.id.?))) 0 else gone + 1;
+            if (gone >= 5) {
                 _ = s.child.wait(io) catch {};
                 try tail(io, a, dir, out);
                 return error.ServerExited;

@@ -3,6 +3,7 @@ const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const mat = @import("mat.zig");
 const os = @import("../sys/os.zig");
+const prof = @import("pool_prof.zig");
 
 /// Time a wait spins before sleeping (~0.5 ms): long enough to bridge a decode layer's
 /// GPU phase, so the next dispatch does not pay a futex wake. A time, not a pause count:
@@ -94,6 +95,7 @@ pub const Pool = struct {
 
     /// With `caller`, the calling thread is pinned to core 0 too, for good.
     pub fn createPinned(gpa: std.mem.Allocator, io: std.Io, n_threads: usize, pin: Pin, caller: bool) !*Pool {
+        prof.start(n_threads);
         const self = try gpa.create(Pool);
         errdefer gpa.destroy(self);
         const threads = try gpa.alloc(std.Thread, n_threads -| 1);
@@ -157,6 +159,7 @@ pub const Pool = struct {
     pub fn destroy(self: *Pool) void {
         self.finish();
         self.stopWorkers();
+        prof.report("the reply");
         self.gpa.free(self.scratch);
         self.gpa.free(self.threads);
         self.gpa.destroy(self);
@@ -180,9 +183,13 @@ pub const Pool = struct {
             for (0..n_tasks) |i| func(ctx, i);
             return;
         }
+        const t0 = if (prof.on) os.monoNs() else 0;
+        if (prof.on) _ = prof.row(func); // (the workers look for it)
         const e = self.post(n_tasks, ctx, func, n_tasks - 1);
         self.drain(e);
+        const own = if (prof.on) os.monoNs() else 0;
         self.wait(@intCast(n_tasks));
+        if (prof.on) prof.ran(func, n_tasks, t0, own);
     }
 
     /// run without waiting: the workers take the tasks, finish (or the next run) waits for
@@ -241,7 +248,7 @@ pub const Pool = struct {
             const n = self.n_tasks.load(.acquire); // job e's count if the claim below succeeds
             if (i >= n) return;
             if (self.next.cmpxchgWeak(v, v + 1, .acq_rel, .acquire) != null) continue;
-            self.func(self.ctx, i);
+            if (prof.on) prof.task(self.func, self.ctx, i) else self.func(self.ctx, i);
             if (self.done.fetchAdd(1, .acq_rel) + 1 == n) self.io.futexWake(u32, &self.done.raw, 1);
         }
     }

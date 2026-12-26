@@ -134,7 +134,7 @@ pub fn change(c: *Coder, a: Allocator, plan: Plan, sink: Sink) !Result {
 }
 
 /// A later call of the same reply changes this file (`same`), or any that the project's check sees.
-fn later(c: *const Coder, a: Allocator, rel: []const u8, same: bool) bool {
+pub fn later(c: *const Coder, a: Allocator, rel: []const u8, same: bool) bool {
     for (c.rest) |x| {
         if (!std.mem.eql(u8, x.name, "edit_file") and !std.mem.eql(u8, x.name, "write_file")) continue;
         const v = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch continue;
@@ -304,7 +304,7 @@ fn runBig(c: *Coder, a: Allocator, b: Which, sink: Sink) !?Seen {
     if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Check with ", b.name }));
     const s = &c.checks.big[b.i];
     // a build script may write anywhere, so /undo has to know
-    const watch = undo_watch.begin(&c.project.undo) catch null;
+    const watch = undo_watch.beginUntil(&c.project.undo, .{ .ctx = sink.ctx, .f = sink.stop }) catch null;
     defer if (watch) |w| undo_watch.end(&c.project.undo, w, &.{}) catch {};
     var got = try see(c, a, b.cmd, .{ .look = false, .limit_s = 4, .net = true }, sink) orelse {
         s.late += @intFromBool(!sink.stop(sink.ctx));
@@ -360,7 +360,7 @@ fn see(c: *Coder, a: Allocator, cmd: []const u8, h: How, sink: Sink) !?Seen {
 
 /// As run_command would without a question. Manual asks about every command, but not about a
 /// `pure` one: the user said yes to the change, and this only reads it.
-fn mayRun(c: *Coder, a: Allocator, cmd: []const u8, pure: bool, sink: Sink) !bool {
+pub fn mayRun(c: *Coder, a: Allocator, cmd: []const u8, pure: bool, sink: Sink) !bool {
     if (c.planning or c.cache == null) return false;
     if (try c.plugins.refuses(a, cmd) != null) return false;
     if (try c.weigh(a, cmd, false, "", sink, null)) |q| if (!pure or q.why.len > 0) return false;
@@ -372,7 +372,7 @@ fn mayRun(c: *Coder, a: Allocator, cmd: []const u8, pure: bool, sink: Sink) !boo
     var more: std.json.ObjectMap = .empty;
     try more.put(a, "tool_name", .{ .string = as });
     try more.put(a, "tool_input", in);
-    const s = try h.fire(a, c.project.io, .PreToolUse, as, more, c.modeName());
+    const s = h.fire(a, c.project.io, .PreToolUse, as, more, c.modeName(), sink) catch |e| return if (e == error.Interrupted) false else e;
     return s.deny == null and s.ask == null and s.command == null;
 }
 

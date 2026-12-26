@@ -122,6 +122,7 @@ pub const compile_cmd = @import("cli/compile.zig");
 pub const tokenize_cmd = @import("cli/tokenize.zig");
 pub const ple_extract_cmd = @import("cli/ple_extract.zig");
 pub const mtp_accept_cmd = @import("cli/mtp_accept.zig");
+pub const mtp_small_cmd = @import("cli/mtp_small.zig");
 pub const draft_dump_cmd = @import("cli/draft_dump.zig");
 pub const train_test = @import("train/test.zig");
 pub const mtp_tune_cmd = @import("cli/mtp_tune.zig");
@@ -129,6 +130,8 @@ pub const ktune_cmd = @import("cli/ktune_run.zig");
 pub const qch_train_cmd = @import("cli/qch_train.zig");
 pub const gpu_bench = @import("cli/gpu_bench.zig");
 pub const rows_bench = @import("cli/rows_bench.zig");
+pub const prompt_bench = @import("cli/prompt_bench.zig");
+pub const host_round_bench = @import("cli/host_round_bench.zig");
 pub const mix_bench = @import("cli/mix_bench.zig");
 pub const step_bench = @import("cli/step_bench.zig");
 pub const round_bench = @import("cli/round_bench.zig");
@@ -179,6 +182,7 @@ test {
     _ = @import("sys/win_mem.zig"); // its pure helpers; the kernel32 calls are never reached here
     _ = @import("cli/startup_ui.zig");
     _ = @import("cli/chat/last.zig");
+    _ = @import("cli/small_head.zig");
     _ = @import("cli/chat/replay.zig");
     _ = @import("cli/chat/screen.zig");
     _ = @import("cli/chat/cells.zig");
@@ -203,4 +207,9 @@ test {
     _ = @import("bench_lowram.zig");
     _ = @import("bench_xq.zig");
     _ = @import("bench_vision.zig");
+    _ = @import("cli/step_hits.zig");
+    _ = @import("cli/step_modes.zig");
+    _ = @import("cli/step_rounds.zig");
+    _ = @import("engine/ple_vram_test.zig");
+    _ = @import("sys/win_con.zig");
 }

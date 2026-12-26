@@ -356,6 +356,41 @@ test "a picture made smaller to fit the context is said: in the reply's timings 
     }
 }
 
+test "the reading of a picture ends between two layers when nobody waits for it any more" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var tok = try bpe.Tokenizer.loadHuggingFaceJson(gpa, tok_json);
+    defer tok.deinit();
+    var ckpt = engine.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(engine.testdata.model);
+    var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
+    defer model.deinit();
+    var slots = try @import("slots.zig").Slots.init(gpa, &model, .{ .max_context = 1200 }, 1, std.math.maxInt(usize));
+    defer slots.deinit();
+    const vc: engine.vision.VConfig = .{ .depth = 4, .hidden = 16, .heads = 2, .inter = 24, .out = model.cfg.hidden_size, .pos_side = 4 };
+    const v = try engine.vision_rand.make(arena.allocator(), 4, vc, .f32, false);
+    const cfg: http.ServerConfig = .{ .slots = &slots, .tokenizer = &tok, .vision = &v };
+    const b64 = try screenshot(gpa, 200, 100);
+    defer gpa.free(b64);
+    const req = try uiRequest(gpa, b64);
+    defer gpa.free(req);
+    const Client = struct {
+        n: usize = 0,
+        fn layer(ctx: *anyopaque) anyerror!void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.n += 1;
+            if (c.n == 2) return error.ClientDisconnected;
+        }
+    };
+    var c: Client = .{};
+    var prompt = try http.promptIdsCapped(gpa, &tok, .openai, req[std.mem.indexOf(u8, req, "\r\n\r\n").? + 4 ..], cfg.chat, 1 << 20);
+    defer prompt.deinit(gpa);
+    try std.testing.expectError(error.ClientDisconnected, http.withImagesFit(gpa, cfg, &tok, &prompt, .{ .ctx = @ptrCast(&c), .f = Client.layer }));
+    try std.testing.expectEqual(@as(usize, 2), c.n);
+}
+
 test "with the scheduler an image encode waits for its pause (pool, GPU, image cache)" {
     const gpa = std.testing.allocator;
     try http.ignoreSigpipe(null);

@@ -11,6 +11,7 @@ const pick = @import("spec_pick.zig");
 const Depth = @import("spec.zig").Depth;
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
+const xtier = @import("xtier.zig");
 
 pub const max_rows = 66;
 
@@ -32,6 +33,13 @@ pub const Sel = struct {
     la: usize = 0,
     n: usize = 0,
     guess: f64 = -1, // spec_pick's, for the rows laid out (-1: none)
+    early: [max_early]u16 = undefined, // experts asked of the drive before the round (layer * E + e)
+    n_early: usize = 0,
+    asked: u64 = 0, // in all, and those the round then used
+    asked_right: u64 = 0,
+
+    /// Of a round: the first layers' come first, and a wrong one costs the drive 0.6 ms.
+    pub const max_early = 48;
 
     /// The switch for rounds Depth.pick does not govern (fixed-depth and mix rounds):
     /// on by default, ZINC_SPEC_EVICT=0 turns expert pricing off there too.
@@ -75,6 +83,7 @@ pub const Sel = struct {
     pub fn choose(s: *Sel, d: *const Depth, st: *const State, prev: u32, root: u32, a: []const u32, b: []const u32, min_a: usize, min_b: usize, pa: ?[]const f64) pick.Pick {
         if (pick.rows(a.len, b.len) >= Depth.sizes) return .{ .ka = a.len, .kb = b.len, .guess = -1 };
         s.log.xc = if (st.dev) |dv| dv.xc else null;
+        s.log.tier = if (st.dev == null) xtier.filePages() else null;
         var base: [Depth.sizes]f64 = undefined;
         for (&base, 0..) |*x, n| x.* = if (n == 0) 0 else d.baseMs(n) + if (d.fixed_draft) d.draft_ms else 0; // (a block is already paid for)
         const m: pick.Model = .{ .L = s.log.L, .k = s.log.k, .log = &s.log, .table = &s.table, .pair = s.pair, .pa = pa orelse &d.p, .pb = &d.pb, .base = &base, .expert_ms = d.expertMs(), .ratio = d.ratio(), .miss = s.miss(), .recall = s.recall.estimate() };
@@ -136,7 +145,42 @@ pub const Sel = struct {
         s.n = n;
         s.guess = guess;
         s.log.begin(if (st.dev) |dv| dv.xc else null);
+        s.log.tier = if (st.dev == null) xtier.filePages() else null;
         st.routes = &s.log;
+        s.ahead();
+    }
+
+    /// The drive is asked now for what the round's tokens routed to last time and is not in memory:
+    /// a layer names its experts only when it is reached. ZINC_DRAFT_AHEAD=0: off.
+    fn ahead(s: *Sel) void {
+        s.n_early = 0;
+        const t = xtier.filePages() orelse return;
+        if (s.log.tier == null or !aheadOn()) return;
+        for (0..s.log.L) |li| for (s.toks[0..s.n], 0..) |tok, r| {
+            const g = s.table.get(sr.keyOf(if (r == 0) s.prev else s.toks[r - 1], tok, s.pair)) orelse continue;
+            for (g[li * s.log.k ..][0..s.log.k]) |e| {
+                if (e == sr.none or s.n_early == max_early or !t.likely(li, e)) continue;
+                s.early[s.n_early] = @intCast(li * s.log.E + e);
+                s.n_early += 1;
+            }
+        };
+        if (s.n_early > 0) if (t.ahead) |a| a.wake();
+    }
+
+    /// How many of the experts asked for early the round used.
+    fn scoreEarly(s: *Sel, rows: usize) void {
+        for (s.early[0..s.n_early]) |x| {
+            const li = x / s.log.E;
+            const e = x % s.log.E;
+            s.asked += 1;
+            for (0..rows) |r| if (std.mem.indexOfScalar(u16, s.log.row(r)[li * s.log.k ..][0..s.log.k], @intCast(e | sr.cached_bit)) != null or
+                std.mem.indexOfScalar(u16, s.log.row(r)[li * s.log.k ..][0..s.log.k], @intCast(e)) != null)
+            {
+                s.asked_right += 1;
+                break;
+            };
+        }
+        s.n_early = 0;
     }
 
     /// The round failed: stop logging (st holds the log only for a round).
@@ -149,6 +193,7 @@ pub const Sel = struct {
     pub fn end(s: *Sel, d: *Depth, st: *State) ?usize {
         s.abort(st);
         const rows = s.log.rows;
+        s.scoreEarly(rows);
         if (s.n == 0 or rows == 0) return null;
         // a tree that ran as a chain, or a plain step instead: the first rows
         const tree = rows == s.n and s.n > s.la;
@@ -183,6 +228,11 @@ fn lead(a: []const u32, b: []const u32) usize {
     var i: usize = 0;
     while (i < a.len and i < b.len and a[i] == b[i]) i += 1;
     return i;
+}
+
+fn aheadOn() bool {
+    const v = std.c.getenv("ZINC_DRAFT_AHEAD") orelse return true;
+    return v[0] != '0';
 }
 
 fn env(name: [*:0]const u8, want: []const u8) bool {

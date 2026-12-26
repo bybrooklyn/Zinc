@@ -11,7 +11,7 @@ const checks = @import("checks.zig");
 const Allocator = std.mem.Allocator;
 
 /// `refused`: a command that was not run, `kept`: a change that was not made, since somebody said no.
-pub const Kind = enum { read, listed, searched, web, opened, ran, started, waited, sent, skill, asked, advice, change, refused, kept, other };
+pub const Kind = enum { read, listed, searched, web, opened, ran, started, waited, sent, skill, noted, asked, advice, change, refused, kept, other };
 
 pub const Deed = struct {
     kind: Kind = .other,
@@ -33,7 +33,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
     const sum = std.mem.trimEnd(u8, tools.flat(a, sum_), ".");
     var d: Deed = .{ .line = sum, .bad = !ok, .ran = ok };
     const edits = is(tool, "edit_file") or is(tool, "write_file");
-    for ([_]struct { []const u8, Kind }{ .{ "read_file", .read }, .{ "search", .searched }, .{ "web_search", .web }, .{ "fetch_url", .opened }, .{ "background", .waited }, .{ "skill", .skill }, .{ "ask_user", .asked }, .{ @import("advice.zig").name, .advice }, .{ "run_command", .refused } }) |k| {
+    for ([_]struct { []const u8, Kind }{ .{ "read_file", .read }, .{ "search", .searched }, .{ "symbol", .searched }, .{ "web_search", .web }, .{ "fetch_url", .opened }, .{ "background", .waited }, .{ "skill", .skill }, .{ "memory", .noted }, .{ "ask_user", .asked }, .{ @import("advice.zig").name, .advice }, .{ "run_command", .refused } }) |k| {
         if (is(tool, k[0])) d.kind = k[1];
     }
     if (d.kind == .asked and args == .object) if (args.object.get("questions")) |q| if (q == .array) {
@@ -59,7 +59,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         return d;
     }
     if (is(tool, "run_command")) {
-        const out = "Ran outside the sandbox: ";
+        const out = "Ran outside the sandbox: "; // (chats from before 1.2 have it)
         const outside = begins(sum, out);
         const back = "In the background, job ";
         if (ok and begins(sum, back)) if (std.mem.indexOfPos(u8, sum, back.len, ": ")) |i| {
@@ -77,7 +77,7 @@ pub fn of(a: Allocator, tool: []const u8, args: std.json.Value, sum_: []const u8
         }
         d.kind = .ran;
         d.ran = true;
-        d.name = if (outside) try std.mem.concat(a, u8, &.{ sum[out.len..], " outside the sandbox" }) else sum[4..];
+        d.name = sum[if (outside) out.len else 4..];
         if (outcome.split(show, ok)) |x| {
             d.how = tools.flat(a, x.how);
             d.why = tools.flat(a, x.why);
@@ -195,6 +195,7 @@ fn phrase(w: *std.Io.Writer, k: Kind, n: usize, first: bool) !void {
         .waited => .{ "checked", "job", "jobs" },
         .sent => .{ "ran", "subagent", "subagents" },
         .skill => .{ "loaded", "skill", "skills" },
+        .noted => .{ "read", "note", "notes" },
         .advice => .{ "asked", "model", "models" },
         .change => .{ "tried", "change", "changes" },
         .asked => return w.print("{s}sked {d} question{s}, no answer", .{ if (first) "A" else ", a", n, if (n == 1) "" else "s" }),

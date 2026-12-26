@@ -148,6 +148,11 @@ test "trimViews scan: a null BaseAddress (free region at 0) continues from the q
     try std.testing.expectEqual(@as(usize, 0x20000), regionBase(0x21000, @ptrFromInt(0x20000)));
 }
 
+/// Drop this part of a file view from the working set (its pages stay on the standby list).
+pub fn dropView(b: []const u8) void {
+    _ = k.VirtualUnlock(@constCast(b.ptr), b.len); // (fails, having dropped them: not locked)
+}
+
 /// Drop unlocked read-only file views from the working set (never touches private KV or locked ranges).
 pub fn trimViews() void {
     var addr: usize = 0;

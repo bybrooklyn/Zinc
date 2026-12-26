@@ -28,7 +28,7 @@ fn release() void {
 pub fn add(m: []const u8, fd: anytype, off: usize) void {
     const os = @import("builtin").os.tag;
     if (os == .linux or os.isDarwin()) @import("../sys/guard.zig").noteMap(@intFromPtr(m.ptr), m.len, fdOf(fd), off);
-    if (os != .linux) return;
+    if (os != .linux and !os.isDarwin()) return;
     addFd(m, fd, off);
 }
 

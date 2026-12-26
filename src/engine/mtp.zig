@@ -11,6 +11,8 @@ const qmat = @import("qmat.zig");
 const quantize = @import("quantize.zig");
 const trunk_cache = @import("trunk_cache.zig");
 const mtp_x = @import("mtp_x.zig");
+const mtp_file = @import("mtp_file.zig");
+const trunk8 = @import("trunk8.zig");
 const lowrank = @import("lowrank_head.zig");
 const predict_trace = @import("predict_trace.zig");
 const mem = @import("../mem/mem.zig");
@@ -37,6 +39,8 @@ pub const Mtp = struct {
     /// The draft vocabulary (draft_vocab.zig): decoder.lm_head is then its rows as int8, and
     /// logits index into it. null: the whole vocabulary (the main model's lm_head).
     vocab: ?[]const u32 = null,
+    /// The draft vocabulary's rows are read in main_head (setVocabInPlace); decoder.lm_head is all of it.
+    in_place: bool = false,
     main_head: Mat,
     /// The routed experts as bitplane rows for VRAM (bitplaneExperts; mtp_x.zig), and when
     /// to hold them there; slots' copies share both (the base head owns them). moe.bp is
@@ -78,6 +82,9 @@ pub const Mtp = struct {
         const a = decoder.arena.allocator();
         const fc_embedding = try checkpoint.mat("mtp.fc_embedding.weight", &.{ h, h });
         const fc_hidden = try checkpoint.mat("mtp.fc_hidden.weight", &.{ h, h });
+        // a small file (mtp_file.zig): its experts are bitplane rows only, used where they are mapped
+        const m = &decoder.layers[0].moe;
+        if (m.gate_up.rows == 0) m.bp = try mtp_file.layer(a, checkpoint, c);
         const embedding_norm = try checkpoint.vecF32(a, "mtp.pre_fc_norm_embedding.weight", &.{h});
         const hidden_norm = try checkpoint.vecF32(a, "mtp.pre_fc_norm_hidden.weight", &.{h * c.hc_count});
         for (embedding_norm) |*w| w.* += 1;
@@ -91,6 +98,7 @@ pub const Mtp = struct {
             .embedding_norm = embedding_norm,
             .hidden_norm = hidden_norm,
             .main_head = model.lm_head,
+            .bp = decoder.layers[0].moe.bp,
         };
     }
 
@@ -141,6 +149,7 @@ pub const Mtp = struct {
         gpu.weights = .mtp; // the ledger's account (mem.zig)
         defer gpu.weights = was;
         const keep = engine.placement.keepBytes(); // the operator's VRAM for other programs
+        if (self.vocab != null and headQ4(self.decoder.lm_head)) gpu.uploadQ4(self.decoder.lm_head) catch return;
         _ = engine.offload.upload(gpu, &self.decoder, .{ .q8 = true, .acct = .mtp, .reserve = (512 << 20) + keep }) catch return;
         for ([_]Mat{ self.fc_embedding, self.fc_hidden }) |m| {
             if (gpu.find(m) != null or gpu.freeVram() < m.data.len + (64 << 20) + keep) continue;
@@ -156,7 +165,12 @@ pub const Mtp = struct {
         if (gpu.find(self.fc_embedding) == null or gpu.find(self.fc_hidden) == null or !engine.devstep.allResident(gpu, &self.decoder)) return;
         // (moe.bp is null here: not the main model's expert cache plan)
         self.host_why = "its device step did not start";
-        const d = engine.devstep.Dev.init(self.state.allocator, gpu, &self.decoder) catch return;
+        const m0 = &self.decoder.layers[0].moe;
+        const own = m0.bp;
+        m0.bp = null;
+        const got = engine.devstep.Dev.init(self.state.allocator, gpu, &self.decoder);
+        m0.bp = own;
+        const d = got catch return;
         self.host_why = null;
         // its mirror: the working context the plan gave it, past the main mirror's cap
         if (engine.placement.current) |p| if (p.mtp_cap > 0) {
@@ -267,7 +281,8 @@ pub const Mtp = struct {
 
     pub fn giveExperts(self: *Mtp) void {
         if (self.dev) |d| mtp_x.give(d);
-        self.decoder.layers[0].moe.bp = null;
+        const m = &self.decoder.layers[0].moe;
+        if (m.gate_up.rows != 0) m.bp = null; // (a small file has no other rows)
         engine.placement.mtp_want.store(0, .monotonic);
     }
 
@@ -287,6 +302,7 @@ pub const Mtp = struct {
 
     /// Draft over `ids` only (ascending, kept by the caller): their lm_head rows as int8 (as
     /// the GPU holds the full one), 1/8 of its reads at 32K ids.
+    /// (4-bit rows in VRAM as the trunk's are: headQ4.)
     pub fn setVocab(self: *Mtp, ids: []const u32) !void {
         const m = try compactRows(self.state.allocator, self.state.pool, self.main_head, ids);
         errdefer self.state.allocator.free(m.data);
@@ -295,10 +311,24 @@ pub const Mtp = struct {
             const was = g.weights;
             g.weights = .mtp;
             defer g.weights = was;
-            try g.upload(m);
+            if (headQ4(m)) try g.uploadQ4(m) else try g.upload(m);
         }
         self.decoder.lm_head = m;
         self.vocab = ids;
+    }
+
+    /// setVocab without the copy of its rows: they are read where the main model has them. For host
+    /// drafts, when the main lm_head is int8 that this processor's kernels take; false: not done.
+    pub fn setVocabInPlace(self: *Mtp, ids: []const u32) bool {
+        if (self.state.gpu != null or self.state.pool == null or trunk8.takes(self.main_head) == null) return false;
+        self.vocab = ids;
+        self.in_place = true;
+        return true;
+    }
+
+    /// Logits a draft has: one for each id of the draft vocabulary, or the whole vocabulary's.
+    pub fn logitRows(self: *const Mtp) usize {
+        return if (self.in_place) self.vocab.?.len else self.decoder.lm_head.rows;
     }
 
     /// The head's routed experts as 4-bit rows (group 64) in RAM: ~0.4 GB read 8 experts a
@@ -464,19 +494,29 @@ pub const Mtp = struct {
     /// feed for n entries at once, from the current position: `hiddens` holds the main
     /// model's streams for each ([n][width]). One batched pass, as a prefill chunk.
     pub fn feedBatch(self: *Mtp, hiddens: []const f32, tokens: []const u32) !void {
+        _ = try self.entries(hiddens, tokens, false);
+    }
+
+    /// feedBatch on the processor whose last entry drafts: its logits, as draftLogits gives them.
+    pub fn draftBatch(self: *Mtp, hiddens: []const f32, tokens: []const u32) ![]const f32 {
+        if (tokens.len == 1) return self.draftLogits(hiddens, tokens[0], self.state.pos);
+        return (try self.entries(hiddens, tokens, true)).?;
+    }
+
+    fn entries(self: *Mtp, hiddens: []const f32, tokens: []const u32, draft: bool) !?[]const f32 {
         const st = &self.state;
         const c = &self.decoder.cfg;
         const n = tokens.len;
         const w = st.streams.len;
         if (n <= 1) {
             if (n == 1) try self.feed(hiddens, tokens[0], st.pos);
-            return;
+            return null;
         }
         if (hiddens.len != n * w) return error.InvalidHiddenSize;
         for (tokens) |t| if (t >= c.vocab_size) return error.TokenOutOfRange;
         if (self.dev != null and n <= 8) { // a round's few: device steps
             for (tokens, 0..) |t, i| try self.feed(hiddens[i * w ..][0..w], t, st.pos);
-            return;
+            return null;
         }
         const d = c.idx_head_dim;
         try self.tails.ensureUnusedCapacity(st.allocator, n * d);
@@ -502,6 +542,10 @@ pub const Mtp = struct {
             self.tails.appendSliceAssumeCapacity(tail0);
         }
         st.pos = p0 + n;
+        if (!draft) return null;
+        @memcpy(st.streams, ch.streams[(n - 1) * w ..][0..w]); // (hidden() for the draft after it)
+        @import("hyper.zig").pre(c, st, &self.decoder.mixer, st.x[0..c.hidden_size], null);
+        return try self.hostHead();
     }
 
     fn append(self: *Mtp, state_hidden: []const f32, token: u32, pos: usize, want_logits: bool) !?[]const f32 {
@@ -552,6 +596,22 @@ pub const Mtp = struct {
         return .{ .id = if (self.vocab) |v| v[i] else i, .index = i };
     }
 
+    /// A draft and its probability, both made on the device: 33 floats down, not the row
+    /// (state.logits stays as it was). hidden null: the last draft's streams, as draftChain.
+    pub const TopDraft = struct { id: u32, conf: f32 };
+    pub fn topOn(self: *const Mtp) bool {
+        const hal = @import("../gpu/hal.zig");
+        return debug_env.mtpTop() and hal.vulkan() and self.dev != null and self.lr == null and !self.state.ptrace and self.dev.?.host_xl.len > @import("round_dev.zig").argmax_split;
+    }
+    pub fn draftTop(self: *Mtp, state_hidden: ?[]const f32, token: u32, pos: usize) !TopDraft {
+        const d = self.dev.?;
+        d.conf_step = true;
+        defer d.conf_step = false;
+        _ = try self.appendAt(state_hidden, token, pos, true, true);
+        const i = self.last_id;
+        return .{ .id = if (self.vocab) |v| v[i] else i, .conf = d.step_conf };
+    }
+
     /// The low-rank head of rank r over the head's lm_head rows (after setVocab).
     pub fn useLowRank(self: *Mtp, r: usize, iters: usize) !void {
         if (self.lr != null) return;
@@ -564,9 +624,14 @@ pub const Mtp = struct {
         const st = &self.state;
         const lm = self.decoder.lm_head;
         const x = st.x[0..lm.cols];
-        const lg = st.logits[0..lm.rows];
+        const lg = st.logits[0..self.logitRows()];
         const t0 = engine.Gpu.now();
         self.host_drafts += 1;
+        if (self.in_place) {
+            st.pool.?.matvecGather(lm, x, self.vocab.?, lg);
+            self.head_ns += engine.Gpu.now() - t0;
+            return lg;
+        }
         const l = &(self.lr orelse {
             st.matvec(lm, x, lg);
             self.head_ns += engine.Gpu.now() - t0;
@@ -636,6 +701,12 @@ pub const Mtp = struct {
         return out;
     }
 };
+
+/// Whether a draft vocabulary's rows go up as 4-bit where the trunk's do: they only choose
+/// drafts, the verifier decides. ZINC_MTP_HEAD_Q4=0: int8.
+fn headQ4(m: Mat) bool {
+    return @import("../gpu/hal.zig").vulkan() and @import("gpu_prec.zig").trunk_q4 and m.enc == .q8r64 and debug_env.mtpHeadQ4();
+}
 
 /// Rows `ids` of lm as q8r64 (f32 when cols is not whole 64s); the caller frees .data.
 pub fn compactRows(gpa: std.mem.Allocator, pool: ?*engine.Pool, lm: Mat, ids: []const u32) !Mat {
@@ -876,6 +947,18 @@ test "4-bit routed experts keep the head's logits close to the BF16 ones" {
     var w: std.Io.Writer = .fixed(&buf);
     try heads[1].where(&w);
     try testing.expectEqualStrings("zn: MTP head: drafts on the host (no GPU)\n", w.buffered());
+}
+
+test "a draft vocabulary's rows are 4-bit only beside a 4-bit trunk, on Vulkan" {
+    const prec = @import("gpu_prec.zig");
+    const was = prec.trunk_q4;
+    defer prec.trunk_q4 = was;
+    const m: Mat = .{ .enc = .q8r64, .rows = 1, .cols = 64, .data = &.{} };
+    prec.trunk_q4 = true;
+    try testing.expectEqual(@import("../gpu/hal.zig").vulkan(), headQ4(m));
+    try testing.expect(!headQ4(.{ .enc = .bf16, .rows = 1, .cols = 64, .data = &.{} }));
+    prec.trunk_q4 = false;
+    try testing.expect(!headQ4(m));
 }
 
 test "a draft vocabulary drafts the argmax over its ids, and full drafts are unchanged" {
@@ -1123,6 +1206,20 @@ test "chained MTP drafts on the GPU match the host chain, draft by draft" {
     try testing.expectEqual(heads[0].state.pos, heads[1].state.pos);
     try Chain.run(&heads, hid[2], 77, 6, true);
     try Chain.run(&heads, hid[1], 99, 5, false); // the id-only (k_argmax) chain
+    if (heads[1].topOn()) { // the pick and its probability from the device, first draft and chained
+        const at = heads[0].state.pos;
+        var t: u32 = 13;
+        for (0..6) |n| {
+            const la = try heads[0].draftLogits(if (n == 0) hid[2] else try heads[0].hidden(), t, at + n);
+            const r = try heads[1].draftTop(if (n == 0) hid[2] else null, t, at + n);
+            const j = sampler.argmax(la);
+            try testing.expectEqual(j, r.id);
+            try testing.expectApproxEqAbs(@import("spec.zig").topProb(la, j), r.conf, 1e-5);
+            try testing.expectEqualSlices(f32, try heads[0].hidden(), try heads[1].hidden());
+            t = r.id;
+        }
+        for (&heads) |*h| try h.truncate(at + 1);
+    }
 
     // trips: the host chain brings back streams and logits; the chained one only logits
     const p0 = heads[0].state.pos;

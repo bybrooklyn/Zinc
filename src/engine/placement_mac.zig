@@ -13,8 +13,9 @@ const MiB = 1 << 20;
 pub const keep: u64 = 5 * GiB;
 /// Of what is free now, this much stays free: the experts' share gives way first.
 pub const reserve: u64 = 3 * GiB / 2;
-/// Experts read for one use and given back soon after (xpaged.zig), a part of the experts' share.
-pub const window: u64 = 512 * MiB;
+/// Experts read for one use and given back soon after (xpaged.zig). As large as this it catches what
+/// comes again within a few words (recorded chats, 4 GiB in all: 37 for 46 reads a token at first).
+pub const window: u64 = 1 * GiB;
 const gpu_scratch: u64 = 256 * MiB;
 /// ram_budget's shares on a Mac: the trunk and the runtime (stacks, tokenizer, prompt buffers).
 pub const params: rb.Params = .{ .fixed = rb.mac_fixed };
@@ -48,7 +49,7 @@ pub fn start(total: u64, free: u64, wish: ?u64) Start {
 /// (macOS can take them), so what the trunk needs and the reserve come off it. Half of it under
 /// the kernel's memory warning (level 2), none at its critical level (4).
 pub fn tierNow(share: u64, free: u64, trunk: u64, pressure: c_int) u64 {
-    const b = @min(share, free -| trunk -| reserve);
+    const b = @min(share, free -| trunk -| reserve -| window / 2); // (its other half is in the reserve)
     return switch (pressure) {
         2 => b / 2,
         4 => 0,
@@ -172,8 +173,8 @@ test "the experts' share follows what other programs leave" {
     const share = plan(placement.qwen4, .{ .ram = 16 * GiB, .working_set = 0 }, 1 << 20, null).b.experts;
     try t.expectEqual(share, tierNow(share, 12 * GiB, trunk, 1));
     const some = tierNow(share, 8 * GiB, trunk, 1);
-    try t.expect(some > 7 * GiB / 2 and some < share); // others took 4 GB more: the tier gives them up
-    try t.expectEqual(8 * GiB - trunk - reserve, some);
+    try t.expect(some > 3 * GiB and some < share); // others took 4 GB more: the tier gives them up
+    try t.expectEqual(8 * GiB - trunk - reserve - window / 2, some);
     try t.expectEqual(some / 2, tierNow(share, 8 * GiB, trunk, 2));
     try t.expectEqual(@as(u64, 0), tierNow(share, 8 * GiB, trunk, 4));
     try t.expectEqual(@as(u64, 0), tierNow(share, 2 * GiB, trunk, 1)); // no underflow

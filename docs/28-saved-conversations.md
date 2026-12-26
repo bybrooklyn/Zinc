@@ -31,7 +31,7 @@ A file is named `<hash of its tokens>-<count>.conv`. Any later prompt that exten
 one (web UI, `zn chat` after `/load`, agents, after a restart) restores the longest match
 instead of prefilling. That happens when the match holds at least 256 more tokens than
 what is in memory. Saving a longer state of the same conversation deletes the shorter
-ones but two (Spill, below). `--conv-budget GB` (default: 10% of the free space on the disk holding the cache, within 2 and 20 GB, re-read at each save; 0 turns it off) keeps the newest files. A restore
+ones but two (Spill, below). `--conv-budget GB` (default: 10% of the free space on the disk holding the cache, within 0.5 and 20 GB, re-read at each save; 0 turns it off) keeps the newest files. A restore
 refreshes its file's mtime, so this works on `noatime` mounts. Conversations under 2048
 tokens are not saved, because each file carries about 66 MB of fixed state.
 

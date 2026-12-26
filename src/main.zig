@@ -294,6 +294,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "tokenize")) return zinc.tokenize_cmd.run(io, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "ple-extract")) return zinc.ple_extract_cmd.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "mtp-accept")) return zinc.mtp_accept_cmd.run(io, init.gpa, arena, args[2..], stdout, raw_stderr);
+    if (std.mem.eql(u8, cmd, "mtp-small")) return zinc.mtp_small_cmd.run(io, init.gpa, arena, args[2..], stdout, raw_stderr);
     if (std.mem.eql(u8, cmd, "draft-dump")) return zinc.draft_dump_cmd.run(io, init.gpa, arena, args[2..], stdout, raw_stderr);
     if (std.mem.eql(u8, cmd, "mtp-tune")) return zinc.mtp_tune_cmd.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "tune")) return zinc.ktune_cmd.run(io, init.gpa, arena, args[2..], stdout);
@@ -338,6 +339,10 @@ fn run(init: std.process.Init) !u8 {
         if (args.len > 2 and std.mem.eql(u8, args[2], "rows")) {
             if (try zinc.cli_io.badBenchNoArgs("rows", args[3..], stdout)) |c| return c;
             return zinc.rows_bench.run(init.gpa, stdout);
+        }
+        if (args.len > 2 and std.mem.eql(u8, args[2], "prompt")) {
+            if (try zinc.cli_io.badBenchNoArgs("prompt", args[3..], stdout)) |c| return c;
+            return zinc.prompt_bench.run(io, init.gpa, stdout);
         }
         if (args.len > 2 and std.mem.eql(u8, args[2], "mix")) {
             if (try zinc.cli_io.badBenchNoArgs("mix", args[3..], stdout)) |c| return c;

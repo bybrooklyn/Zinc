@@ -1,6 +1,7 @@
 //! Streamed prefill experts (xpf.zig) against the CPU's bitplane kernels, small shapes.
 const std = @import("std");
 const testing = std.testing;
+const hal = @import("../gpu/hal.zig");
 const bpx = @import("bpx.zig");
 const rot = @import("rot.zig");
 const moe = @import("moe.zig");
@@ -596,7 +597,34 @@ test "widened tiny model: a GPU-resident prefill with streamed experts matches t
     const kld = @import("kld.zig");
     const own = [3]f64{ kld.kl(outs[2], outs[0]), kld.kl(outs[2], outs[1]), kld.kl(outs[2], outs[3]) };
     std.debug.print("vs the resident prefill with CPU experts: KL {e:.2} streamed, {e:.2} half, {e:.2} half adapted\n", .{ own[0], own[1], own[2] });
-    try testing.expect(own[0] < 1e-9 and own[1] < 1e-9);
+    // one int8 input on the edge between two steps may round the other way: some 1e-6 for a prompt it happens to
+    // (2 to 4 of 10 prompts, by nothing but the order of the trunk's sums), so six prompts: none far off, most the same
+    var same: usize = 0;
+    for (0..6) |n| {
+        var ts = toks;
+        if (n > 0) for (&ts, 0..) |*x, k| {
+            x.* = @intCast((x.* * (n * 2 + 1) + k * n * 7) % 300);
+        };
+        var o: [3][]f32 = undefined;
+        for ([_]f32{ 0, 0.5, -1 }, &o) |share, *out| {
+            xpf.Opts.override = if (share < 0) .{ .min_tokens = 1000 } else .{ .min_tokens = 4, .piece = 5, .mb = 64, .cpu = share, .adapt = false, .order = .auto, .skip = false, .early = 1 };
+            if (dev.xpf) |x| x.deinit();
+            dev.xpf = null;
+            var g = try mz.State.init(gpa, &model);
+            defer g.deinit();
+            g.gpu = gpu;
+            g.trunk = dev;
+            g.prefill_chunk = 6;
+            out.* = try a.dupe(f32, (try model.prefill(&g, &ts, true, null)).?);
+        }
+        for (o[0..2]) |x| {
+            const d = kld.kl(o[2], x);
+            try testing.expect(d < 1e-4);
+            same += @intFromBool(d < 1e-9);
+        }
+    }
+    std.debug.print("six prompts, streamed and half streamed: {d} of 12 the same as with CPU experts\n", .{same});
+    try testing.expect(same >= 7);
     try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(outs[0]), std.mem.sliceAsBytes(outs[4]));
     // adapted, token 0's experts of one layer land on the GPU, whose rotated int8 inputs
     // round one value the other way (sums in another order): ~7e-3 on its slots
@@ -933,8 +961,11 @@ test "experts streamed through a matrix's lent VRAM give the same floats; restor
 
 test "resident VRAM experts match streamed prefill experts bit for bit" {
     const gpa = testing.allocator;
+    const tcf_was = @import("gpu.zig").tcf_off;
+    defer @import("gpu.zig").tcf_off = tcf_was;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
+    @import("gpu.zig").tcf_off = true; // (f16 cooperative matrices round their operands: the next test)
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -979,7 +1010,7 @@ test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit f
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
-    if (!gpu.hasTc() or gpu.mod80 == null) return error.SkipZigTest; // the sm_80 kernels only
+    if (!hal.vulkan() and (!gpu.hasTc() or gpu.mod80 == null)) return error.SkipZigTest; // the sm_80 kernels, or Vulkan's
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -990,8 +1021,9 @@ test "Q4/Q6/TCQ4 gate_up and down stream by default as the CPU's, resident bit f
     const pairs = [_]?[2]bpx.Kind{ .{ .q4, .q6 }, .{ .q4, .q4 }, .{ .q6, .q4 }, .{ .q6, .q6 }, .{ .bp3, .q6 }, .{ .tcq4, .tcq4 }, .{ .tcq4, .q6 }, .{ .tcq3r, .tcq3r }, .{ .tcq3r, .tcq4 }, null }; // null: tcq3r and tcq4 experts in each layer
     for (pairs) |pair| {
         const f: [2]bpx.Kind = pair orelse .{ .tcq4, .tcq4 }; // (null: the larger, a slot's size)
+        if (hal.vulkan() and !(f[0].rowTrellis() and f[1].rowTrellis())) continue; // (Vulkan streams the trellises only)
         const r = if (pair == null) try rigMixed(a, rnd) else try rigOf(a, rnd, f[0], f[1]);
-        try testing.expect((try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .q46 = false })) == null);
+        if (!hal.vulkan()) try testing.expect((try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .q46 = false })) == null);
         for ([_]f32{ 0, 0.25 }) |cpu| {
             const x = (try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .cpu = cpu, .mb = 64 })).?;
             defer x.deinit();
@@ -1036,7 +1068,7 @@ test "a streamer of tcq3r and tcq4 experts: held experts copy from the cache, a 
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
-    if (!gpu.hasTc() or gpu.mod80 == null) return error.SkipZigTest; // the sm_80 kernels only
+    if (!hal.vulkan() and (!gpu.hasTc() or gpu.mod80 == null)) return error.SkipZigTest; // the sm_80 kernels, or Vulkan's
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1082,4 +1114,114 @@ fn heldCase(gpa: std.mem.Allocator, gpu: *Gpu, a: std.mem.Allocator, r: Rig, c: 
         for (0..L) |li| try testing.expectEqualSlices(f32, want[li], try run(gpu, x, a, r, c, N, li));
         try testing.expect(x.reused > 0);
     };
+}
+
+test "resident Q4 gate_up experts run on Vulkan's GPU prefill, as the CPU within rounding; never streamed" {
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(12);
+    const rnd = prng.random();
+    if (!hal.vulkan()) return error.SkipZigTest; // k_xpf_gu4_res is Vulkan's
+    const r = try rigOf(a, rnd, .q4, .q4);
+    for (r.layers) |l| try testing.expect(!xpf.layerEligible(l, E, H, I) and xpf.resEligible(l, E, H, I));
+    // nothing resident: nothing to run, the format does not stream
+    try testing.expect(try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3 }) == null);
+    const xc = (try xcache.XCache.init(gpa, gpu, L, E, H, I, 0, K, .{ .bits = .{ 4, 4 } })).?;
+    defer xc.deinit();
+    try xc.makeResident(0, r.layers[0].?, .experts);
+    try xc.makeResident(1, r.layers[1].?, .experts); // the rotated one
+    const res: xpf.XPf.Res = .{ .ptrs = xc.res, .stride = xc.slot_bytes, .off = xc.off };
+    const xd = try gpu.allocF32(N * H);
+    defer gpu.freeDev(xd);
+    const yd = try gpu.allocF32(N * H);
+    defer gpu.freeDev(yd);
+    const tc_was = @import("gpu.zig").tc_off;
+    defer @import("gpu.zig").tc_off = tc_was;
+    const tcf_was = @import("gpu.zig").tcf_off;
+    defer @import("gpu.zig").tcf_off = tcf_was;
+    var first: [2][]f32 = undefined;
+    for ([_]bool{ true, tc_was, tc_was }, [_]bool{ true, true, false }) |tc_off, tcf_off| { // the dp4a kernels, int8 cooperative matrices, f16 ones
+        @import("gpu.zig").tc_off = tc_off;
+        @import("gpu.zig").tcf_off = tcf_off;
+        const x = (try xpf.XPf.initRes(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3 }, res, true)).?;
+        defer x.deinit();
+        try testing.expect(x.hasRes(0) and x.hasRes(1) and !x.hasRes(2) and !x.has(2) and x.n_res == 2);
+        try testing.expect(try x.beginMode(N, false));
+        for ([_]usize{ 1, 31, N }) |n| for (0..2) |li| {
+            const c = try chunk(a, rnd, n);
+            try gpu.put(xd, c.x);
+            try x.launchRes(li, &c.b, n, xd);
+            try x.finish(n, yd, false);
+            const got = try a.alloc(f32, n * H);
+            try gpu.get(got, yd);
+            try testing.expect(relErr(try cpuRef(a, r.layers[li].?, c, n, null), got) < 6e-3);
+        };
+        const c = try fixedChunk(a);
+        for (0..2) |li| {
+            try gpu.put(xd, c.x);
+            try x.launchRes(li, &c.b, N, xd);
+            try x.finish(N, yd, false);
+            const got = try a.alloc(f32, N * H);
+            try gpu.get(got, yd);
+            if (tc_off) first[li] = got else if (tcf_off) try testing.expectEqualSlices(f32, first[li], got) // same floats
+            else try testing.expect(relErr(first[li], got) < 6e-3); // (f16 operands, and the int8 gate x up codes they move)
+        }
+    }
+}
+
+fn fixedChunk(a: std.mem.Allocator) !Chunk {
+    var prng = std.Random.DefaultPrng.init(13);
+    return chunk(a, prng.random(), N);
+}
+
+test "a streamer on the GPU locks no RAM of others between two layers: freed and handed out again, it uploads right" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // (mmap at a fixed address)
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (hal.vulkan() or hal.hip or hal.metal) return error.SkipZigTest; // (the page-lock's old pages: CUDA)
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(29);
+    var r = try rig(a, prng.random());
+    // [layers 0 and 1][other memory][layer 2]: two copies of the file apart, the last layer in the second
+    const pg = std.heap.pageSize();
+    const len = std.mem.alignForward(usize, r.bytes.len, pg);
+    const hole = 16 * pg;
+    const ram = try std.posix.mmap(null, 2 * len + hole, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(ram);
+    @memcpy(ram[0..r.bytes.len], r.bytes);
+    @memcpy(ram[len + hole ..][0..r.bytes.len], r.bytes);
+    for (&r.layers, 0..) |*ol, li| {
+        const l = &ol.*.?;
+        const to = ram[if (li == 2) len + hole else 0..].ptr;
+        const gu = try a.dupe(bpx.XMat, l.gu);
+        const dn = try a.dupe(bpx.XMat, l.dn);
+        for ([_][]bpx.XMat{ gu, dn }) |ms| for (ms) |*m| {
+            m.data = to + (@intFromPtr(m.data) - @intFromPtr(r.bytes.ptr));
+            m.scales = @ptrCast(@alignCast(to + (@intFromPtr(m.scales) - @intFromPtr(r.bytes.ptr))));
+        };
+        l.gu = gu;
+        l.dn = dn;
+    }
+    const x = (try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .pin = true, .cpu = 0, .mb = 64 })).?;
+    defer x.deinit();
+    const mid = ram[len..][0..hole];
+    std.posix.munmap(@alignCast(mid));
+    const again = try std.posix.mmap(@alignCast(mid.ptr), hole, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true }, -1, 0);
+    @memset(again, 0x22);
+    const dev = try gpu.allocF32(hole / 4);
+    defer gpu.freeDev(dev);
+    try hal.Backend.upload(dev, again, gpu.stream);
+    try hal.Backend.syncStream(gpu.stream);
+    const back = try gpa.alloc(f32, hole / 4);
+    defer gpa.free(back);
+    try gpu.get(back, dev);
+    try testing.expect(std.mem.allEqual(u8, std.mem.sliceAsBytes(back), 0x22));
+    try testing.expect(x.reg == null and x.stager != null);
 }

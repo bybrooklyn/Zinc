@@ -59,3 +59,61 @@ test "kv fit: a tool loop past the context at step 1 reports it (event, finish l
         try testing.expectEqualStrings(call_rf ++ "<|im_end|>\n<|im_start|>tool\npage\n<|im_end|>\n<|im_start|>assistant\n<think></think>", try tok.decode(a, o.ids[prompt.len..]));
     }
 }
+
+test "a reply that the repeat guard ended says so, once, and only to the terminal's own turns" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    const tenv: tool.Env = .{};
+    const prompt = try tok.encode(a, "hi");
+    const Loops = struct {
+        fn step(ctx: *anyopaque, al: std.mem.Allocator, _: []const u32, _: loop.Choice, _: loop.Sink) anyerror!loop.StepOut {
+            const t: *const @import("../tok/bpe.zig").Tokenizer = @ptrCast(@alignCast(ctx));
+            return .{ .ids = try t.encode(al, "again again again"), .calls = &.{}, .looped = true };
+        }
+    };
+    for ([_]bool{ true, false }) |ours| {
+        var ev: Log = .{ .a = a };
+        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = @ptrCast(&tok), .step = Loops.step }, .reg = &reg, .tenv = &tenv, .harness = ours }, .{ .prompt = prompt, .thinking = false }, .{ .ctx = &ev, .f = Log.f });
+        defer o.deinit();
+        try testing.expectEqual(@as(usize, if (ours) 1 else 0), std.mem.count(u8, ev.log.items, "\"type\":\"looped\""));
+        try testing.expectEqualStrings("stop", o.finish());
+    }
+}
+
+test "no tool now: a call of the server's own tools goes to the client and does not run" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    const Ran = struct {
+        var n: usize = 0;
+        fn f(_: *const tool.Tool, c: *tool.Ctx, _: std.json.ObjectMap) anyerror!tool.Result {
+            n += 1;
+            return .{ .text = try c.arena.dupe(u8, "page"), .summary = "Read" };
+        }
+    };
+    Ran.n = 0;
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try reg.add(.{ .name = "read_file", .description = "read", .schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}", .verb = "Reading", .subject = "path", .call = Ran.f });
+    const tenv: tool.Env = .{};
+    const offered = try std.json.parseFromSliceLeaky(std.json.Value, a, "[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"read\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}}}]", .{});
+    const Body = struct { []const u8, usize };
+    for ([_]Body{ .{ "{\"tool_choice\":\"none\"}", 0 }, .{ "{\"tool_choice\":\"auto\"}", 1 }, .{ "{}", 1 } }) |x| {
+        Ran.n = 0;
+        const root = (try std.json.parseFromSliceLeaky(std.json.Value, a, x[0], .{})).object;
+        var full: Full = .{ .tok = &tok, .err = error.ContextTooLong };
+        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &full, .step = Full.step }, .reg = try @import("../server/agent.zig").runs(a, root, &reg), .tenv = &tenv, .harness = true }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .tools = offered }, .{ .ctx = &full, .f = nothing });
+        defer o.deinit();
+        try testing.expectEqual(x[1], Ran.n);
+        if (x[1] == 0) try testing.expectEqualStrings("read_file", o.client_calls[0].name);
+    }
+}
+
+fn nothing(_: *anyopaque, _: loop.Event) anyerror!void {}

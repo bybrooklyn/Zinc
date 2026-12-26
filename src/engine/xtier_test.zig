@@ -459,7 +459,7 @@ test "fold: a prefill batch does not advance the decay clock" {
     const before = t.score[0];
     try testing.expectApproxEqAbs(@as(f32, 1000), before, 1);
     // a short prefill: 200 tokens routing every expert, one prefill note per expert
-    for (layers) |lay| for (0..ne) |e| t.notePrefill(lay, @intCast(e));
+    for (layers) |lay| for (0..ne) |e| t.notePrefill(lay, @intCast(e), 1);
     t.fold();
     // the hot set barely moved: no half-life of decay, at most one use each
     try testing.expect(before - t.score[0] <= 2);
@@ -528,7 +528,10 @@ test "decode rounds advance the xtier decay clock; a prefill chunk does not" {
             b.wts[i] = 0.3;
         }
         reseed(t);
-        for (0..4) |_| for (layers, 0..) |_, li| moe.batchSlots(c, &st, &model.layers[li].moe, li, &b, n, x);
+        // (the round's one expert counts once, however many rows chose it: a quarter of a half-life takes this many)
+        const rounds: usize = @intFromFloat(@ceil(t.half_uses / 4 / @as(f64, @floatFromInt(layers.len))));
+        for (0..rounds) |_| for (layers, 0..) |_, li| moe.batchSlots(c, &st, &model.layers[li].moe, li, &b, n, x);
+        try testing.expectEqual(rounds, t.counts[0].load(.monotonic));
         t.fold();
         try testing.expect(t.score[0] < 900); // decayed: decode uses moved the clock
     }
@@ -577,7 +580,7 @@ test "willneed: an expert in no registered file is never advised, and note() ret
     t.advise_hook = AdvRec.hook;
     AdvRec.n.store(0, .monotonic);
     t.note(layer, &.{ 0, 1 });
-    t.notePrefill(layer, 0);
+    t.notePrefill(layer, 0, 1);
     try testing.expectEqual(@as(usize, 0), AdvRec.n.load(.monotonic));
     // derived verdicts agree: unregistered bytes deny, as spanOk did for the whole span
     try t.deriveWillneed(@import("willneed.zig").decide, @import("willneed.zig").probe);

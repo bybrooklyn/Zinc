@@ -64,6 +64,7 @@ const View_ = struct {
     panel: []const u8 = "",
     panel_cur: ?[2]usize = null, // where in it is typed; null: no cursor
     own: bool = false, // the user opened it
+    jump: []const u8 = "", // while the text is scrolled up: the button that leads back to its end
 
     /// The mode as the coder has it: "auto", or "auto   sudo" while there are root's rights.
     pub fn says(v: *View_, s: []const u8) void {
@@ -186,8 +187,13 @@ pub const Dock = struct {
     still_till: i64 = 0,
     kept: bool = false,
     stream: @import("stream.zig").Stream = .{},
+    jump: ?usize = null, // the window's row with the button that leads to the end of the text,
+    jump_x: [2]usize = .{ 0, 0 }, // and its columns
+    footed: bool = false,
     menu_rows: usize = 0, // so many it had since it opened,
     menu_wide: usize = 0, // and so many columns the names
+    under_rows: usize = 0, // the most that the list of those at work had
+    was_listed: bool = false,
     parks: bool = false, // the cursor's place changed in this picture
     moved: bool = false, // by the user's own hand (the wheel, a mark)
     anew: bool = false, // nothing on the screen is counted on: all of it at once
@@ -617,7 +623,8 @@ pub const Dock = struct {
         if (d.still_till > 0 and term.nowMs() >= d.still_till) d.still_till = 0;
         if (now or all) d.flow();
         d.box(v);
-        if (all or now) d.words();
+        if (all or now or d.footed) d.words();
+        d.footed = false;
         if (one) d.close(at, from, all);
         d.anew = false;
         d.send();
@@ -688,7 +695,13 @@ pub const Dock = struct {
             d.working(v);
             r.end();
         }
-        if (v.now.len + v.waiting.len > 0) r.end();
+        // (the button stands in the empty row over the line, else over the last row of the text)
+        const gap = v.now.len + v.waiting.len > 0;
+        d.jump = null;
+        if (gap and up and v.jump.len > 0) d.button(v.jump, &r.b);
+        if (gap) r.end();
+        const place_ = if (gap and up and v.jump.len > 0) r.n else 0;
+        d.foot(if (up and !gap) v.jump else "");
         const recent = r.n;
         if (v.recent.len > 0 and !up) {
             if (r.n == 0 and d.scr == null and !d.fresh) r.end();
@@ -705,7 +718,9 @@ pub const Dock = struct {
             d.hit.place = r.n;
             d.place(v);
             r.end();
-            return d.put_rows(d.fill(low, soft) + top, 0, false);
+            const free_ = d.fill(low, soft);
+            d.put_rows(free_ + top, 0, false);
+            return d.jumps(if (place_ > 0) free_ + place_ else 0);
         }
         if (d.scr) |*x| x.low = v.start;
 
@@ -744,13 +759,21 @@ pub const Dock = struct {
             d.hit.under = r.n;
             d.lines(v.under);
             d.hit.under_n = r.n - d.hit.under;
+            // (rows of it go, and the line does not move for each of them; what the user looked up goes at once)
+            if (!v.listed) d.under_rows = if (d.was_listed) d.hit.under_n else @max(d.under_rows, d.hit.under_n);
+            const own = d.hit.under_n -| d.under_rows;
+            for (d.hit.under_n..@max(d.under_rows, d.hit.under_n)) |_| r.end();
             r.end();
-        }
+            soft += if (d.under_rows == 0) r.n - d.hit.under else own;
+        } else d.under_rows = 0;
+        d.was_listed = v.listed;
         d.hit.place = r.n; // always the last row
         d.place(v);
         r.end();
 
-        d.put_rows((if (v.start) 0 else d.fill(low, soft + seen - 1)) + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
+        const free_ = if (v.start) 0 else d.fill(low, soft + seen - 1);
+        d.put_rows(free_ + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
+        d.jumps(if (place_ > 0) free_ + place_ else 0);
     }
 
     /// Rows that are drawn already, a '\n' after each.
@@ -775,8 +798,44 @@ pub const Dock = struct {
         d.place(v);
         r.end();
         d.hit.panel = 1;
+        d.foot(if (d.below() > 0) v.jump else "");
         const c = v.panel_cur orelse .{ 0, 0 };
         d.put_rows(d.fill(0, if (v.own) r.n -| 4 else 0) + 1 + c[0], c[1], v.panel_cur != null);
+        d.jumps(0);
+    }
+
+    /// "  Jump to the end   click or esc  ", in the middle of the row, on the ground of a message.
+    fn button(d: *Dock, s: []const u8, o: *std.ArrayList(u8)) void {
+        const w = text.width(s) + 4;
+        const tone = if (!d.color) "" else if (d.th.user.n > 0) d.th.user.seq() else theme.invert;
+        d.jump_x = .{ (d.wide() -| w) / 2, (d.wide() -| w) / 2 + w };
+        o.appendNTimes(d.gpa, ' ', d.jump_x[0]) catch {};
+        d.put(o, "{s}  {f}  {s}", .{ tone, text.safe(s), if (d.color) theme.reset else "" });
+    }
+
+    /// The same over the text's last row, or ("") nothing there.
+    fn foot(d: *Dock, s: []const u8) void {
+        const x = d.front() orelse return;
+        var o: std.ArrayList(u8) = .empty;
+        defer o.deinit(d.gpa);
+        if (s.len > 0) d.button(s, &o);
+        const n = if (o.items.len > x.foot.len) 0 else o.items.len;
+        if (std.mem.eql(u8, x.foot[0..x.foot_n], o.items[0..n])) return;
+        @memcpy(x.foot[0..n], o.items[0..n]);
+        x.foot_n = n;
+        d.stale = true;
+        d.footed = true;
+    }
+
+    /// Where the button came to stand: row `at` of these (from 1), 0: over the text, if at all.
+    fn jumps(d: *Dock, at: usize) void {
+        const x = d.front() orelse return;
+        d.jump = if (at > d.cut) d.rows - d.h + at - d.cut - 1 else if (at == 0 and x.foot_n > 0) d.rows - d.h -| 1 else null;
+    }
+
+    /// Whether a click there means the button.
+    pub fn inJump(d: *const Dock, y: usize, x: usize) bool {
+        return if (d.jump) |j| y == j and x >= d.jump_x[0] and x < d.jump_x[1] else false;
     }
 
     /// Rows that step back, set in like the text.
@@ -1350,6 +1409,14 @@ test "chat dock: text goes up for what comes, and never down when something ends
     d.scroll(-@as(isize, @intCast(n)));
     try std.testing.expect(d.below() == 2);
     try eq(before[0] - 2 - @as(isize, @intCast(n)), T.stands(&d, .{})[0]);
+    // subagents: a row that goes does not move the line; what the user looked up goes with its rows
+    d.scr.?.top = null;
+    const four = T.stands(&d, .{ .now = "Reading", .under = "  a\n  b\n  c\n  d\n" });
+    try eq(four, T.stands(&d, .{ .now = "Reading", .under = "  b\n" }));
+    try eq(@as(?usize, null), d.inUnder(d.hit.under + 1));
+    try eq(four[1] - 2, T.stands(&d, .{ .now = "Reading", .listed = true, .under = "  a\n  b\n  c\n  d\n  e\n  f\n" })[1]);
+    try eq(four[1] + 3, T.stands(&d, .{ .now = "Reading", .under = "  b\n" })[1]);
+    try eq(four[1] + 5, T.stands(&d, .{})[1]);
     // a window of another size begins anew
     d.scr.?.top = null;
     try d.scr.?.resize(50);

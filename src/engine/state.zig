@@ -408,7 +408,10 @@ pub const State = struct {
     }
 
     pub fn matmatCpu(self: *const State, m: mat.Mat, n: usize, x: []const f32, y: []f32) void {
-        if (std.mem.alignForward(usize, m.cols, 16) > qmat.max_cols) {
+        // a drafted round's small matrices go row by row, as a step's do: the float sums of a row then have a step's
+        // bits, and drafting changes no word (the large ones are int8 on ARM, the same bits either way)
+        const alone = self.gdn_round != null and m.rows * m.cols < @import("trunk8.zig").min_size;
+        if (alone or std.mem.alignForward(usize, m.cols, 16) > qmat.max_cols) {
             for (0..n) |t| self.matvec(m, x[t * m.cols ..][0..m.cols], y[t * m.rows ..][0..m.rows]);
             return;
         }

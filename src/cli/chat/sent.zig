@@ -29,6 +29,7 @@ const gen_head = "{\"zinc_gen\":"; // before the message that has it
 const state_head = "{\"zinc_state\":";
 const held_head = "{\"zinc_held\":"; // where in the messages the logins stand that were held back (sent_held.zig)
 const firsts_head = "{\"zinc_firsts\":"; // what each provider's model was told at its start (Texts)
+const notes_head = "{\"zinc_notes\":"; // what Zinc's own remembered then (Convo.notes): it may be another today
 
 /// What a request has beside the messages that a user can set in a chat, and what the last one was
 /// counted to.
@@ -60,6 +61,7 @@ pub const Sent = struct {
     state: u64 = 0, // the last state in it
     firsts: u64 = 0, // and the last firsts
     held: u64 = 0, // and the last logins' places
+    notes: u64 = 0, // and the notes
     known: held_zig.Known = .{},
     off: bool = false, // not for this conversation: another window has it, it is too large, the drive is full
 
@@ -92,6 +94,7 @@ pub const Sent = struct {
             s.state = 0;
             s.firsts = 0;
             s.held = 0;
+            s.notes = 0;
         }
         var out: std.Io.Writer.Allocating = .init(c.gpa);
         defer out.deinit();
@@ -108,6 +111,7 @@ pub const Sent = struct {
             try s.known.follow(c.gpa, &c.convo, same);
             try once(&out, &s.held, held_head, try s.known.line(ar.allocator(), &c.convo));
         }
+        if (c.convo.notes) |x| if (x.len > 0) try once(&out, &s.notes, notes_head, x);
         try once(&out, &s.state, state_head, stateOf(c));
         try s.flush(c, &out);
         if (s.end > most) return error.TooLarge;
@@ -274,6 +278,7 @@ const Reader = struct {
     behind: bool = false, // and nothing was written after it
     firsts: []const u8 = "", // the same
     held: []const u8 = "", // the same
+    notes: []const u8 = "", // the same
     gen: usize = 0, // for the next message
 
     /// Null: there is no further whole one.
@@ -291,6 +296,11 @@ const Reader = struct {
             }
             if (std.mem.startsWith(u8, l, firsts_head)) {
                 r.firsts = l;
+                if (out.items.len == 0) r.row = end + 1;
+                continue;
+            }
+            if (std.mem.startsWith(u8, l, notes_head)) {
+                r.notes = l;
                 if (out.items.len == 0) r.row = end + 1;
                 continue;
             }
@@ -425,6 +435,7 @@ fn read(c: *Chat, id: []const u8, rows: []const saved.Row) !Back {
     c.recovered = next.msgs.items.len - old;
     if (r.state.len > 0) restore(c, &st);
     c.convo.own = try c.convo.arena.allocator().dupe(u8, st.own);
+    if (c.memory.on) c.convo.notes = if (r.notes.len == 0) "" else try std.json.parseFromSliceLeaky([]const u8, c.convo.arena.allocator(), r.notes[notes_head.len .. r.notes.len - 1], .{ .allocate = .alloc_always });
     if (counted) {
         c.eng.remote.last.context = st.context;
         c.counted = st.counted;

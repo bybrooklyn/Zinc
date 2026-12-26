@@ -16,13 +16,18 @@ const magic = "ZXF1";
 pub var variant: ?u64 = null;
 
 fn path(buf: []u8) ?[]const u8 {
+    return file(buf, "xfreq");
+}
+
+/// `name`-VARIANT.bin in the cache folder; null: nothing is kept.
+pub fn file(buf: []u8, name: []const u8) ?[]const u8 {
     if (@import("builtin").is_test) return null;
     if (std.c.getenv("ZINC_XCACHE_SEED")) |v| {
         if (v[0] == '0') return null;
     } else if (variant == null) return null;
     const io = std.Io.Threaded.global_single_threaded.io();
     const home = std.mem.span(libc.getenv("HOME") orelse return null);
-    return std.fmt.bufPrint(buf, "{s}/{s}/cache/xfreq-{x}.bin", .{ home, @import("../config.zig").dataDirName(io, home), variant orelse 0 }) catch null;
+    return std.fmt.bufPrint(buf, "{s}/{s}/cache/{s}-{x}.bin", .{ home, @import("../config.zig").dataDirName(io, home), name, variant orelse 0 }) catch null;
 }
 
 /// The model's cache (load ran for it, in makeCache). Only it saves: an MTP head's cache is

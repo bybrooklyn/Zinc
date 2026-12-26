@@ -14,7 +14,7 @@ const from = "/System/Library/Keychains/SystemRootCertificates.keychain";
 pub const names = [_][]const u8{ "SSL_CERT_FILE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "CARGO_HTTP_CAINFO", "REQUESTS_CA_BUNDLE", "PIP_CERT", "NODE_EXTRA_CA_CERTS" };
 /// What a program says that has to ask macOS.
 const signs = [_][]const u8{ "OSStatus -26276", "x509: ", "SSL certificate problem", "certificate verify failed", "CERTIFICATE_VERIFY_FAILED" };
-pub const hint = "In the sandbox no program can ask macOS which certificates to trust. One that takes no list (Go programs, gh, and on some sites Apple's own python3 and ruby) runs with outside";
+pub const hint = "It could not ask macOS which certificates to trust. " ++ @import("shell.zig").as_user;
 
 pub fn refused(text: []const u8) bool {
     for (signs) |s| if (std.mem.indexOf(u8, text, s) != null) return true;

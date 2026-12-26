@@ -130,6 +130,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     var root = root_v.object;
     // (zn chat says when web text, somebody's tool or a private file came into the chat earlier)
     o.foreign = req.foreign or (if (root.get("zinc_foreign_text")) |v| v == .bool and v.bool else false);
+    if (root.get("zinc_pages_free")) |v| o.pages_free = v == .bool and v.bool;
     o.said = try prefetch.said(a, &root, req.msgs);
     const conv = if (req.conversation.len > 0) req.conversation else try freshId(a, cfg.io);
     var env: loop.Env = .{ .tok = tok, .gen = undefined, .reg = rt.tools(), .tenv = &rt.env, .mode = tools.settings.get().mode, .max_steps = rt.max_steps, .parallel = req.mode == .harness, .doom_guard = turn_mode.features(.{ .mode = req.mode }).doom_guard, .harness = turn_mode.features(.{ .mode = req.mode }).harness };
@@ -161,6 +162,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         env.reg = p.reg;
         list = p.list;
     }
+    env.reg = try runs(a, root, env.reg);
     const merged: Value = .{ .array = std.json.Array.fromOwnedSlice(a, list) };
     // warm run_code shell ahead of generation (warm.zig): harness turns only —
     // keyed on the turn mode (turn_mode.features), never on the conversation id:
@@ -180,7 +182,8 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         prompt.ids = ids;
     }
     if (root.get("zinc_read_ahead")) |v| if (v == .bool and v.bool) try beforeWords(alloc, tok, &prompt.ids);
-    var vis = try http.withImagesFit(alloc, cfg, tok, &prompt);
+    var looks: Looking = .{ .sink = sink };
+    var vis = try http.withImagesFit(alloc, cfg, tok, &prompt, if (sink.tick != null) .{ .ctx = @ptrCast(&looks), .f = Looking.layer } else null);
     defer if (vis) |*v| v.deinit(alloc);
     var gp = http.parseGenParams(alloc, body, cfg.max_tokens, cfg.default_sample);
     if (gp.chat == 0) gp.chat = http.chatMark(req.conversation);
@@ -205,6 +208,17 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     const project = req.project_instructions or (zpi != null and zpi.? == .bool and zpi.?.bool);
     try loop.runInto(&o, e, .{ .prompt = prompt.ids, .thinking = prompt.thinking, .tools = merged, .conversation = conv, .user = try think_level.typedUser(a, root), .project_instructions = project }, sink);
     return o;
+}
+
+/// The tools that run here. "tool_choice":"none": the tools stand in the prompt as ever (it is read
+/// already), and a call that the model writes all the same runs nowhere: it goes to the client, who
+/// said that there is none now.
+pub fn runs(a: std.mem.Allocator, root: std.json.ObjectMap, reg: *const tools.tool.Registry) !*const tools.tool.Registry {
+    const v = root.get("tool_choice") orelse return reg;
+    if (v != .string or !std.mem.eql(u8, v.string, "none")) return reg;
+    const none = try a.create(tools.tool.Registry);
+    none.* = .{ .gpa = a };
+    return none;
 }
 
 /// "zinc_read_ahead": the prompt up to where the last user message's words begin. `zn chat`
@@ -691,7 +705,18 @@ const Gen = struct {
         if (asked) live.calls.clearRetainingCapacity(); // the bridge closed the thinking: this reply is the answer
         const reused_out = lm.reused_tokens -| g.stream_fed;
         g.stream_fed = 0;
-        return .{ .ids = live.ids.items, .reasoning = live.reasoning, .calls = live.calls.items, .truncated = lm.truncated or live.dec.cut_tool or (lm.looping and g.turn.mode == .api), .dropped_call = live.dec.tool_in_think, .answered_now = asked, .stop = live.filt.hit, .reused = reused_out, .prompt_ns = usage.prompt_ns, .work_ns = usage.work_ns, .ttft_ns = usage.ttftNs() };
+        return .{ .ids = live.ids.items, .reasoning = live.reasoning, .calls = live.calls.items, .truncated = lm.truncated or live.dec.cut_tool or (lm.looping and g.turn.mode == .api), .dropped_call = live.dec.tool_in_think, .answered_now = asked, .looped = lm.looping, .stop = live.filt.hit, .reused = reused_out, .prompt_ns = usage.prompt_ns, .work_ns = usage.work_ns, .ttft_ns = usage.ttftNs() };
+    }
+};
+
+/// Between the layers that read a picture: a keep-alive, and the end when the client left.
+const Looking = struct {
+    sink: loop.Sink,
+
+    fn layer(ctx: *anyopaque) anyerror!void {
+        const l: *Looking = @ptrCast(@alignCast(ctx));
+        try @import("../sys/shutdown.zig").chunkCheck(ctx);
+        try l.sink.tick.?(l.sink.ctx);
     }
 };
 
@@ -786,6 +811,7 @@ pub fn serve(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, 
     // headers go out with the first event: a request refused before that gets its 4xx
     var o = chatTurn(alloc, cfg, .{ .body = body, .conversation = conv, .fd = fd, .tools_opt = opt, .mode = mode, .think_auto = thinkOptIn(alloc, req) }, out.sink()) catch |e| return http.reportChatFailure(fd, .openai, e, out.headers, http.frontFit());
     defer o.deinit();
+    http.owes(o.client_calls.len > 0);
     (if (stream) out.end(&o) else out.reply(&o)) catch {};
 }
 

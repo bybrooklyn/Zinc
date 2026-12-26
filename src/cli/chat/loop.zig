@@ -200,7 +200,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             try c.pasted.note(c.gpa, line.pastes);
             try c.disp.sent(line.shown);
             b.title.heard(line.shown);
+            c.broke = false;
             if (!try oneLine(c, full)) break :work;
+            if (c.broke) try b.giveBack(false);
             b.title.heard(""); // (a command: what begins next is not about it)
             if (c.convo.msgs.items.len == 0) b.cleared();
             try c.unsaved();
@@ -211,7 +213,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         .wake => b.ahead(),
         .job => try b.job(),
         .stands => {
-            if (try begin.over(c) == .back) b.giveBack() else b.ahead();
+            if (try begin.over(c) == .back) try b.giveBack(true) else b.ahead();
             b.dock.lock();
             b.reads = c.convo.msgs.items.len == 0;
             b.dock.unlock();
@@ -225,6 +227,21 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
 
 /// What the user types, all the time: its own thread edits the line, shows what goes on
 /// and hands finished lines over. `dock.mu` guards all of it but the atomics.
+/// How long the rest of a prompt takes, in fives, once enough of it is read to tell; null: soon over.
+fn left(ms: i64, read: [2]usize) ?u64 {
+    if (ms < 3000 or read[0] == 0 or read[0] >= read[1]) return null;
+    const rest = @as(u64, @intCast(ms)) * (read[1] - read[0]) / read[0] / 1000;
+    return if (rest < 5) null else (rest + 4) / 5 * 5;
+}
+
+test "the time left of a long prompt" {
+    const t = std.testing;
+    try t.expectEqual(@as(?u64, 65), left(60_000, .{ 2300, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(60_000, .{ 4700, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(60_000, .{ 0, 4800 }));
+    try t.expectEqual(@as(?u64, null), left(1000, .{ 100, 4800 }));
+}
+
 const Composer = struct {
     c: *Chat,
     dock: Dock,
@@ -801,6 +818,12 @@ const Composer = struct {
         b.slide.go(near, term.nowMs());
     }
 
+    /// What the button says while the text is scrolled up, and how one takes it.
+    fn wayBack(b: *Composer, comptime how: []const u8) []const u8 {
+        if (b.dock.below() == 0) return "";
+        return if (b.dock.front().?.more) "New text below" ++ text.sep ++ how else "Jump to the end" ++ text.sep ++ how;
+    }
+
     fn slideToEnd(b: *Composer) void {
         b.slideTo(@intCast(b.dock.below()), true);
     }
@@ -934,8 +957,11 @@ const Composer = struct {
                 b.esc_at = now;
                 b.say("esc again: back to an earlier message");
             },
-            .eof => if (b.ed.line().len == 0) {
-                if (b.busy) return b.leave(.closed);
+            .eof => if (b.ed.line().len == 0) { // Ctrl+D
+                if (b.busy) { // it ends now, not after the step: what is done is saved, and -c goes on with it
+                    b.leave(.closed);
+                    return b.halt();
+                }
                 b.eof = true;
                 b.cond.signal(b.c.io);
             } else {
@@ -976,7 +1002,7 @@ const Composer = struct {
         }
     }
 
-    /// The subagents and jobs, those at work first. `old`: also the subagents of earlier turns.
+    /// The subagents and jobs, those at work first. `old`: also those of this chat that are over.
     fn listed(b: *Composer, a: std.mem.Allocator, old: bool) ![]under_zig.Item {
         var all: std.ArrayList(under_zig.Item) = .empty;
         const crew = &b.c.disp.crew;
@@ -1073,11 +1099,21 @@ const Composer = struct {
     fn enterList(b: *Composer) !bool {
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
-        const all = try b.listed(ar.allocator(), true);
+        var all = try b.listed(ar.allocator(), b.under.all);
+        if (all.len == 0) { // (nothing goes on: those that are over)
+            b.under.all = true;
+            all = try b.listed(ar.allocator(), true);
+        }
         if (all.len == 0) return false;
         b.under.go(all, 0);
         b.handed = true;
         return true;
+    }
+
+    /// /subagents: all of this chat, also while they work.
+    fn allOfThem(b: *Composer) !void {
+        b.under.all = true;
+        if (!try b.enterList()) b.say("no subagents or jobs in this chat yet");
     }
 
     /// A key while the user is in the list. False: it is for the line, and the list is left.
@@ -1086,7 +1122,12 @@ const Composer = struct {
             .up, .down => {
                 var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
                 defer ar.deinit();
-                if (!b.under.move(try b.listed(ar.allocator(), true), k == .up)) b.under.on = null;
+                var all = try b.listed(ar.allocator(), b.under.all);
+                if (k == .down and !b.under.all and b.under.at + 1 >= all.len) { // on from the last one: those that are over
+                    b.under.all = true;
+                    all = try b.listed(ar.allocator(), true);
+                }
+                if (!b.under.move(all, k == .up)) b.under.on = null;
                 return true;
             },
             .escape => {
@@ -1196,8 +1237,13 @@ const Composer = struct {
     }
 
     /// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
-    /// chat after this step, as Ctrl+D does. The other commands wait.
+    /// chat after this step (Ctrl+D at once). The other commands wait.
     fn atOnce(b: *Composer, t: []const u8) !bool {
+        if (cmds.parse(t)) |x| if (x == .subagents) {
+            b.ed.reset();
+            try b.allOfThem();
+            return true;
+        };
         const cmd = (if (b.busy) cmds.parse(t) else null) orelse return false;
         if (cmd == .exit) {
             b.ed.reset();
@@ -1225,16 +1271,17 @@ const Composer = struct {
         return b.waiting.takeBack(&b.ed);
     }
 
-    /// The model will not come: the first message that waited for it is in the line. (Up has the others.)
-    fn giveBack(b: *Composer) void {
+    /// What waits is not sent: the message before it got no answer, or (`gone`) the model will not
+    /// come. It stands in the line; a draft there stays, and then it is held, or is put away.
+    fn giveBack(b: *Composer, gone: bool) !void {
         b.dock.lock();
         defer b.dock.unlock();
-        _ = b.waiting.keep(&b.ed) catch false;
-        var mb: [Waiting.shown][]const u8 = undefined;
-        if (b.waiting.messages(&mb).len == 0) return;
-        if (b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null;
-        while (b.waiting.takeBack(&b.ed)) {}
+        _ = try b.waiting.keep(&b.ed);
+        if (b.waiting.lines() == 0) return;
+        if (gone and b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null;
+        const there = try b.waiting.giveBack(&b.ed);
         b.held_at = 0;
+        if (!gone) b.say(if (there) "not sent, the message before it failed" ++ text.sep ++ "enter sends it" ++ text.sep ++ "ctrl+s puts it aside" else "what waits was not sent, the message before it failed: it goes behind your next one");
     }
 
     /// Esc or Ctrl+C while something goes on.
@@ -1476,7 +1523,6 @@ const Composer = struct {
     /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
     /// answer, and the marked answer is taken.
     fn click(b: *Composer, y: usize, x: usize) !void {
-        if (b.dock.inPlace(y)) return if (b.dock.below() > 0) b.slideToEnd();
         if (b.asking()) {
             const p = b.panel.?;
             const row = b.dock.inPanel(y) orelse return;
@@ -1534,6 +1580,9 @@ const Composer = struct {
         if (m.what == .press) {
             b.said_n = 0;
             b.slide.stop();
+            if (d.inJump(m.y, m.x)) return b.slideToEnd();
+            // the message on the first row: to where it stands
+            if (m.y == 0 and h > 0) if (s.asked()) |r| return b.slideTo(@as(isize, @intCast(r)) - s.at, false);
         }
         if (m.y >= h) switch (m.what) { // down here
             .press => {
@@ -1664,11 +1713,11 @@ const Composer = struct {
         b.cond.signal(b.c.io);
     }
 
-    /// "12s   1.2K tokens"
+    /// "12s   1.2K tokens": whole seconds, tenths would never stand still.
     fn figures(buf: []u8, ms: i64, tokens: usize) []const u8 {
         var w: std.Io.Writer = .fixed(buf);
         var a: [24]u8 = undefined;
-        w.print("{s}", .{info.took(&a, ms)}) catch {};
+        w.print("{s}", .{under_zig.List.whole(&a, ms)}) catch {};
         if (tokens > 0) w.print(text.sep ++ "{s} tokens", .{count(a[0..16], tokens)}) catch {};
         return w.buffered();
     }
@@ -1677,7 +1726,7 @@ const Composer = struct {
     /// second. The line it is at goes on counting in the same text: a file is written faster than a
     /// quarter of a second for each.
     fn steady(b: *Composer, what: []const u8, now: i64) []const u8 {
-        const h = std.hash.Wyhash.hash(0, what[0 .. std.mem.lastIndexOf(u8, what, ", line ") orelse what.len]);
+        const h = std.hash.Wyhash.hash(0, @import("live.zig").same(what));
         if (h != b.next_text) {
             b.next_text = h;
             b.next_at = now;
@@ -1731,7 +1780,8 @@ const Composer = struct {
             if (!x.key.job) v.thought = sb.thought();
             if (!x.key.job) v.tail = sb.tail();
         }
-        v.left = if (b.said_n > 0) b.said[0..b.said_n] else if (b.dock.below() > 0) try std.fmt.allocPrint(a, "{d} rows below", .{b.dock.below()}) else if (all.len > 1) try std.fmt.allocPrint(a, "{d} of {d}", .{ i + 1, all.len }) else "";
+        v.jump = b.wayBack("click");
+        v.left = if (b.said_n > 0) b.said[0..b.said_n] else if (all.len > 1) try std.fmt.allocPrint(a, "{d} of {d}", .{ i + 1, all.len }) else "";
         b.dock.show(v);
     }
 
@@ -1837,12 +1887,13 @@ const Composer = struct {
             var cb: [16]u8 = undefined;
             var w: std.Io.Writer = .fixed(&rb);
             if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
+            if (left(now - sb.since, sb.read)) |secs| w.print("about {d}s left" ++ text.sep, .{secs}) catch {};
             if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
             if (sb.read[1] == 0 and !b.c.disp.crew.live) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
                 w.writeAll(text.sep ++ "ctrl+b to the background") catch {};
             };
             v.hint = w.buffered();
-            b.pace.see(sb.tokens);
+            b.pace.see(sb.tokens, now);
             v.figures = figures(&nb, now - b.since, if (b.c.whole.load(.acquire)) 0 else b.pace.shown); // (no model is at work there)
         } else if (b.tidy) {
             b.was_busy = false;
@@ -1876,17 +1927,16 @@ const Composer = struct {
             v.left = std.fmt.bufPrint(&sbuf, "earlier messages with \"{s}\"", .{b.ed.search_query.items[0..@min(b.ed.search_query.items.len, 200)]}) catch "";
             v.right = "ctrl+r older" ++ text.sep ++ "enter takes it" ++ text.sep ++ "esc back";
         } else if (now < b.quit_by) v.left = "ctrl+c again quits" else if (b.said_n > 0) v.left = b.said[0..b.said_n];
-        var below: [96]u8 = undefined;
-        if (b.dock.below() > 0 and b.said_n == 0) v.left = std.fmt.bufPrint(&below, "{d} row{s} below, {s}", .{ b.dock.below(), if (b.dock.below() == 1) "" else "s", if (v.panel.len > 0) "a click goes there" else "esc" }) catch "";
+        v.jump = if (v.panel.len > 0) b.wayBack("click") else b.wayBack("click or esc");
         var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
         defer ar.deinit();
         var aw: std.Io.Writer.Allocating = .init(ar.allocator());
         if (b.btw) |*x| x.rows(&aw.writer, ar.allocator(), b.dock.cols, if (x.made) @max(3, b.dock.rows -| 14) else @max(3, b.dock.rows / 3), b.dock.color, &b.theme) catch {};
         v.aside = aw.written();
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
-        const all = b.listed(ar.allocator(), b.under.on != null) catch &.{};
+        const all = b.listed(ar.allocator(), b.under.on != null and b.under.all) catch &.{};
         b.under.follow(all);
-        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color) catch {};
+        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color, now) catch {};
         v.under = uw.written();
         v.listed = b.under.on != null;
         if (v.listed and v.left.len == 0) v.left = if (b.dock.scr != null) "enter looks inside" ++ text.sep ++ "esc goes back" else "esc goes back"; // (the terminal's own history has no place for it)
@@ -1952,12 +2002,16 @@ test "the box sleeps long only on a picture that a second look found true" {
     try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
 }
 
-/// The tokens as they are shown: they run up to the true count.
+/// The tokens as they are shown: another count once a second, with the time beside it. A number that
+/// runs all the while draws the eye away from the text.
 const Pace = struct {
     shown: usize = 0,
+    at: i64 = 0,
 
-    fn see(p: *Pace, tokens: usize) void {
-        p.shown = if (tokens > p.shown) p.shown + (tokens - p.shown + 2) / 3 else tokens;
+    fn see(p: *Pace, tokens: usize, now: i64) void {
+        if (tokens > p.shown and now - p.at < 1000) return; // (the first one too: "1 token" says nothing)
+        if (tokens != p.shown or tokens == 0) p.at = now;
+        p.shown = tokens;
     }
 };
 
@@ -2082,10 +2136,10 @@ test "chat composer: while Qwen4 loads the bar stands in the last row; a message
     const y = b.waiting.popBut(begin.holds(&c)).?;
     defer y.line.deinit(a);
     try std.testing.expectEqualStrings("fix the cart now", y.line.shown);
-    // or it will not come: the first message is in the line, and what was being typed is kept
+    // or it will not come: the messages are in the line, and what was being typed is kept
     for ([_][]const u8{ "one", "two" }) |m| try b.waiting.push(.{ .line = .{ .shown = try a.dupe(u8, m) } });
-    b.giveBack();
-    try std.testing.expectEqualStrings("one", b.ed.line());
+    try b.giveBack(true);
+    try std.testing.expectEqualStrings("one\ntwo", b.ed.line());
     try std.testing.expectEqualStrings("half", b.kept.?.shown);
     try std.testing.expect(!b.waiting.any());
 }
@@ -2123,14 +2177,24 @@ test "chat composer: another background turns the theme, and what the terminal c
     try std.testing.expect(b.theme.bg.?[0] == 255);
 }
 
-test "the shown tokens run up to the count, and begin anew with the next exchange" {
+test "the shown tokens change once a second, and begin anew with the next exchange" {
     var p: Pace = .{};
-    for (1..31) |i| p.see(i * 8);
-    try std.testing.expect(p.shown <= 240 and p.shown > 220);
-    for (0..20) |_| p.see(240);
-    try std.testing.expectEqual(@as(usize, 240), p.shown);
-    p.see(3);
+    p.see(0, 900); // (it waits for the first one)
+    p.see(1, 1000);
+    try std.testing.expectEqual(@as(usize, 0), p.shown);
+    var was: usize = 0;
+    var n: usize = 0;
+    for (0..300) |i| { // ten seconds, 30 pictures in each
+        p.see(1 + i * 4, @intCast(1000 + i * 33));
+        n += @intFromBool(p.shown != was);
+        was = p.shown;
+    }
+    try std.testing.expect(n >= 9 and n <= 11 and p.shown > 1000);
+    p.see(3, 11_000);
     try std.testing.expectEqual(@as(usize, 3), p.shown);
+    var b: [48]u8 = undefined;
+    try std.testing.expectEqualStrings("2s" ++ text.sep ++ "1.2K tokens", Composer.figures(&b, 2900, 1200));
+    try std.testing.expectEqualStrings("1m 05s", Composer.figures(&b, 65_900, 0));
 }
 
 /// One thing going wrong does not end the chat. False: the user is done.
@@ -2609,6 +2673,11 @@ test "chat composer: while it works a command that tells something is answered a
     }
     for ("/undo\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     try std.testing.expect(b.waiting.lines() == 1 and b.btw.?.state == .none and !b.eof);
+    try b.key(.eof); // Ctrl+D: at once, the step is stopped too
+    try std.testing.expect(b.eof and c.leave.now() and b.stop.load(.acquire));
+    b.eof = false;
+    b.stop.store(false, .release);
+    c.leave.why.store(.stay, .release);
     for ("/exit\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     try std.testing.expect(b.eof and b.waiting.lines() == 1 and c.leave.now() and !Composer.stopped(&b)); // the step is finished
 }
@@ -2899,7 +2968,7 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     c.disp.crew.over();
     try eq("", try T.mark(&b, &.{}));
     try std.testing.expect(b.dock.hit.under_n == 0);
-    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site     done") != null and b.dock.hit.under_n == 2);
+    try std.testing.expect(has(u8, try T.mark(&b, &.{.down}), "Audit site   ") != null and b.dock.hit.under_n == 2);
     try std.testing.expect((try T.mark(&b, &.{.clear_screen})).len > 0); // the same picture anew, and still in the list
     const own = b.dock.scr; // in the terminal's own history there is no place to look inside: that is said
     b.dock.scr = null;
@@ -3091,6 +3160,95 @@ test "chat composer: the text goes with the finger, a page glides, and a key sto
     try x.keys_("a");
     try std.testing.expect(b.slide.left == 0 and b.dock.below() == 0);
     try eq(end + 2, T.at(&x));
+}
+
+test "chat composer: scrolled up, a button leads back and the first row to its message; both take a click, and nothing moves for them" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    const d = &b.dock;
+    b.slide.each = 1;
+    x.c.disp.dock(&d.w, &b.theme);
+    x.c.disp.flows = true;
+    x.c.disp.color = true;
+    d.start();
+    d.cols = 100;
+    d.rows = 24;
+    d.scr.?.width = 100;
+    try x.c.disp.said("why is it late?");
+    for (0..80) |_| try d.scr.?.add("  words\n", &d.past);
+    const T = struct {
+        fn at(y: *Typed) isize {
+            y.b.dock.stale = true;
+            y.b.dock.drawn_at = 0;
+            _ = y.shows("");
+            return y.b.dock.scr.?.at;
+        }
+        fn rest(y: *Typed) isize {
+            y.b.slid_at = 0;
+            y.b.slide.till = 0;
+            _ = y.b.slid();
+            return at(y);
+        }
+        fn foot(y: *Typed) []const u8 {
+            return y.b.dock.scr.?.foot[0..y.b.dock.scr.?.foot_n];
+        }
+    };
+    const end = T.at(&x);
+    const line = d.rows - d.h + d.at_row;
+    try std.testing.expect(d.jump == null and T.foot(&x).len == 0);
+    try b.mouse(.{ .what = .up, .y = 3, .x = 3 });
+    try std.testing.expectEqual(end - 1, T.rest(&x));
+    try std.testing.expect(std.mem.indexOf(u8, T.foot(&x), "Jump to the end   click or esc") != null);
+    try std.testing.expect(d.jump.? == d.rows - d.h - 1 and line == d.rows - d.h + d.at_row and !x.shows("below"));
+    // while it works the button has the empty row over the line
+    try d.scr.?.add("  more\n", &d.past);
+    b.busy = true;
+    b.turn_at = 1;
+    try b.waiting.push(.{ .line = .{ .shown = try b.c.gpa.dupe(u8, "and then this") } });
+    try std.testing.expect(x.shows("New text below   click or esc") and T.foot(&x).len == 0 and T.at(&x) == end - 1);
+    try std.testing.expect(std.mem.indexOf(u8, d.was.get(d.jump.? - (d.rows - d.h)), "New text below") != null);
+    b.busy = false;
+    b.turn_at = 0;
+    b.waiting.pop().?.line.deinit(b.c.gpa);
+    _ = T.at(&x);
+    // beside the button a click is one in the text
+    try b.mouse(.{ .what = .press, .y = @intCast(d.jump.?), .x = 1 });
+    try std.testing.expect(b.slide.left == 0);
+    try b.mouse(.{ .what = .press, .y = @intCast(d.jump.?), .x = @intCast(d.jump_x[0]) });
+    try std.testing.expectEqual(end + 1, T.rest(&x));
+    try std.testing.expect(d.jump == null and T.foot(&x).len == 0);
+    // the first row: to the message
+    try b.mouse(.{ .what = .up, .y = 3, .x = 3 });
+    _ = T.rest(&x);
+    try b.mouse(.{ .what = .press, .y = 0, .x = 30 });
+    try std.testing.expectEqual(@as(isize, 0), T.rest(&x) - @as(isize, @intCast(d.scr.?.asked() orelse 0)));
+    try std.testing.expect(d.scr.?.asked() == null);
+}
+
+test "chat composer: the list has the subagents at work; Down from the last one, or /subagents, brings those that are done" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const crew = &x.c.disp.crew;
+    for ([_][]const u8{ "Audit the site", "Audit the codecs" }, 0..) |n, i| {
+        crew.start();
+        const one = crew.add(n);
+        crew.begin(one);
+        if (i > 0) break;
+        crew.end(one, true);
+        crew.over();
+    }
+    try std.testing.expect(x.shows("Audit the codecs") and !x.shows("Audit the site"));
+    try x.keys_("\x1b[B");
+    try std.testing.expect(x.b.under.on != null and !x.shows("Audit the site"));
+    try x.keys_("\x1b[B");
+    try std.testing.expect(x.shows(theme.pick ++ " Audit the site") and x.shows("Audit the codecs"));
+    x.b.under.on = null;
+    try std.testing.expect(!x.shows("Audit the site") and !x.b.under.all);
+    try x.keys_("/subagents\r");
+    try std.testing.expect(x.line().len == 0 and !x.b.waiting.any() and x.shows(theme.pick ++ " Audit the codecs") and x.shows("Audit the site"));
 }
 
 test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {

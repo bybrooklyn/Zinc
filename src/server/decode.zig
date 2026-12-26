@@ -11,6 +11,7 @@ const batch_dev = @import("../engine/batch_dev.zig");
 const Snapshot = @import("../engine/snapshot.zig").Snapshot;
 const verify_dev = @import("../engine/verify_dev.zig");
 const gdn_round = @import("../engine/gdn_round.zig");
+const host_keep = @import("../engine/host_keep.zig");
 const sampler = @import("../tok/sampler.zig");
 const lane = @import("lane.zig");
 const Ticket = lane.Ticket;
@@ -338,6 +339,7 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
         // alone: the slot session's Depth; in a batch, max_draft and the gate as before
         r.adapted = o.adapt and alone;
         ss.spec_depth.fixed_draft = o.drafter.taps;
+        if (ss.st.dev == null and @import("../engine/xtier.zig").filePages() != null) ss.spec_depth.onFilePages();
         if (r.adapted) ss.spec_depth.atContext(ss.st.pos);
         if (o.prior) |pr| ss.spec_depth.seed(pr);
         const want = if (r.adapted) ss.spec_depth.pick(out.len) else out.len;
@@ -828,8 +830,10 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
                 }
             } else lost = error.GpuDead; // the device went down: no cut back, no proof the host state is current
         } else if (consumed < r.len) {
-            try r.snap.?.restore(st);
-            try m.decodeBatch(st, path[0..consumed], null);
+            if (r.gdn_rd == null or !host_keep.keep(m, st, &r.snap.?, &r.gdn_rd.?, path, consumed)) {
+                try r.snap.?.restore(st);
+                try m.decodeBatch(st, path[0..consumed], null);
+            }
         } else if (!r.snap.?.gdn) gdn_round.commitChain(&r.gdn_rd.?, m, st, consumed);
     }
     // a plain device member after the device went down: nothing shows its host state current

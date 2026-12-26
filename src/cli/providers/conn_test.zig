@@ -99,7 +99,9 @@ test "errors in plain words, without the key, and nothing is asked twice in vain
         .{ "400 Bad Request", "<html>", "Xprov sent an error that Zinc does not know (400)." },
         .{ "418 Teapot", "{\"error\":{\"message\":\"I am\\na teapot\"}}", "does not know (418). /retry asks again. Xprov says: I am a teapot" },
         .{ "200 OK", "{\"error\":{\"message\":\"boom\",\"type\":\"strange\"}}", "Xprov sent an error that Zinc does not know. /retry asks again. Xprov says: boom" }, // good by its status alone
-        .{ "302 Found", "", "does not know (302)" }, // the key goes to no other address
+        .{ "302 Found", "", "sends Zinc to another address, where it does not go with your chat and key." },
+        .{ "200 OK", "<!DOCTYPE html><html><head><title>Sign in to Cafe</title></head></html>", "A web page came back instead of an answer from Xprov: from a proxy, a firewall or the sign-in of this network. Open a page in your browser to see it, then /retry. The page is called \"Sign in to Cafe\"." },
+        .{ "403 Forbidden", "<html><title>Blocked</title></html>", "The page is called \"Blocked\"." },
         .{ "403 Forbidden", "{\"error\":{\"code\":403,\"message\":\"flagged\",\"metadata\":{\"reasons\":[\"self_harm\"],\"provider_name\":\"OpenAI\"}}}", "OpenAI's safety system (asked through Xprov) stopped this before an answer. OpenAI says: flagged This is a decision of theirs" },
     }) |x| {
         var s: Set = undefined;
@@ -308,28 +310,24 @@ test "ollama: what its server answers for a model of the cloud, in words that sa
     try t.expectEqualStrings("Ollama Cloud does not answer. Trying again in 2 s\n", s.screen.said.items);
 }
 
-test "a reply of which nothing comes says who is waited for, and one that comes does not" {
-    conn.silent_ms = 60;
-    defer conn.silent_ms = 700;
-    for ([_]bool{ true, false }) |mute| {
-        var s: Set = undefined;
-        try s.init(&.{if (mute) .{ .hang = true } else .{ .body = hello }});
-        defer s.deinit();
-        const Stops = struct {
-            fn soon(x: *Set) void {
-                for (0..400) |_| {
-                    if (x.screen.who_n.load(.acquire) > 0) break;
-                    fake.nap(5);
-                }
-                x.screen.stopped.store(true, .release);
+test "who is waited for is said at once, before anything comes" {
+    var s: Set = undefined;
+    try s.init(&.{.{ .hang = true }});
+    defer s.deinit();
+    const Stops = struct {
+        fn soon(x: *Set) void {
+            for (0..400) |_| {
+                if (x.screen.who_n.load(.acquire) > 0) break;
+                fake.nap(5);
             }
-        };
-        const th = if (mute) try std.Thread.spawn(.{}, Stops.soon, .{&s}) else null;
-        var r = try s.reply();
-        if (th) |x| x.join();
-        r.deinit(t.allocator);
-        try t.expectEqualStrings(if (mute) "Xprov" else "", s.screen.who[0..s.screen.who_n.load(.acquire)]);
-    }
+            x.screen.stopped.store(true, .release);
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Stops.soon, .{&s});
+    var r = try s.reply();
+    th.join();
+    r.deinit(t.allocator);
+    try t.expectEqualStrings("Xprov", s.screen.who[0..s.screen.who_n.load(.acquire)]);
 }
 
 test "a refusal is asked once, its calls do not run, and what it cost is counted" {

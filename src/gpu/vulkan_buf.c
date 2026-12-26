@@ -34,7 +34,11 @@ static Buf *find_by_map(const void *p, size_t n) {
     return NULL;
 }
 
-static bool make_buf(uint64_t bytes, bool host, Buf *o) {
+/* where a buffer lives: VRAM, RAM the GPU reads, or VRAM the CPU can address too */
+enum { AT_DEV = 0, AT_HOST = 1, AT_BAR = 2 };
+
+static bool make_buf(uint64_t bytes, int at, Buf *o) {
+    bool host = at != AT_DEV;
     memset(o, 0, sizeof *o);
     bytes = (bytes + 255) & ~(uint64_t)255;
     uint32_t fams[2] = { qfam, xfer_fam };
@@ -45,8 +49,11 @@ static bool make_buf(uint64_t bytes, bool host, Buf *o) {
     vkGetBufferMemoryRequirements(dev, o->buf, &rq);
     uint32_t ts[8];
     int nt = 0;
-    if (host) {
+    if (at == AT_HOST) {
         ts[0] = pick_type(rq.memoryTypeBits, MEM_HOST_VISIBLE | MEM_HOST_COHERENT, MEM_HOST_CACHED);
+        nt = ts[0] != UINT32_MAX;
+    } else if (at == AT_BAR) {
+        ts[0] = pick_type(rq.memoryTypeBits, MEM_DEVICE_LOCAL | MEM_HOST_VISIBLE | MEM_HOST_COHERENT, 0);
         nt = ts[0] != UINT32_MAX;
     } else {
         VkFacts f = { .type = props.properties.deviceType };
@@ -104,9 +111,9 @@ static bool add_buf(Buf b) {
     return true;
 }
 
-static uint64_t alloc_locked(size_t bytes, bool host, void **map) {
+static uint64_t alloc_locked(size_t bytes, int at, void **map) {
     Buf b;
-    if (!dev || !bytes || !make_buf(bytes, host, &b)) return 0;
+    if (!dev || !bytes || !make_buf(bytes, at, &b)) return 0;
     if (!add_buf(b)) return drop_buf(&b), 0;
     if (map) *map = b.map;
     return b.addr;
@@ -114,7 +121,7 @@ static uint64_t alloc_locked(size_t bytes, bool host, void **map) {
 
 uint64_t zinc_vk_buf_alloc(size_t bytes) {
     lock(&mu);
-    uint64_t p = alloc_locked(bytes, false, NULL);
+    uint64_t p = alloc_locked(bytes, AT_DEV, NULL);
     unlock(&mu);
     return p;
 }
@@ -383,7 +390,19 @@ static bool after_xfer(Stream *s) {
     return true;
 }
 
-bool zinc_vk_graphs_available(void) { return dev != NULL && !getenv("ZINC_VK_NO_GRAPHS"); }
+/* AMD's Windows driver replays a captured buffer slower than one recorded again (decode, a
+   Radeon 8060S: 5-8%), and the profiler sees only recorded launches. ZINC_VK_GRAPHS=1 / 0
+   decides instead; ZINC_VK_NO_GRAPHS as before. */
+bool zinc_vk_graphs_available(void) {
+    static int ok = -1;
+    if (!dev || getenv("ZINC_VK_NO_GRAPHS")) return false;
+    if (ok < 0) {
+        const char *v = getenv("ZINC_VK_GRAPHS"), *p = getenv("ZINC_VK_PROF");
+        if (v && *v) ok = strcmp(v, "0") != 0;
+        else ok = !(p && *p && strcmp(p, "0")) && driver_id != 1;
+    }
+    return ok;
+}
 
 void zinc_vk_no_barrier(void *sp) {
     if (!dev) return;

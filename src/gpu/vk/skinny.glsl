@@ -12,7 +12,7 @@ void main() {
     uint row = T == 32 ? GIDX / 32 : BID.x, t = TID.x % T, t0 = BID.y * SK, cols = p.cols;
     if (T == 32 && row >= p.rows) return;
     uint nt = min(SK, p.n - t0);
-    float acc[SK];
+    precise float acc[SK];
     for (uint i = 0; i < SK; i++) acc[i] = 0.f;
 #if defined(QQ) || defined(Q4Q8) || defined(Q6Q8)
 #if defined(Q4Q8)
@@ -26,25 +26,41 @@ void main() {
     I32x4 rv = I32x4(r);
     F16 sc = F16(r + cols);
 #endif
-    for (uint j = t; j < cols / 16; j += T) {
+    // each row count gets a loop of its own (no test a row, the row's addresses made once):
+    // same ops in the same order whatever the count
 #if defined(Q4Q8)
-        ivec4 v = q4Unpack16(r + uint64_t(j) * 8ul);
+#define SK_V q4Unpack16(r + uint64_t(j) * 8ul)
 #elif defined(Q6Q8)
-        ivec4 v = q6Unpack16(r + uint64_t(j) * 12ul);
+#define SK_V q6Unpack16(r + uint64_t(j) * 12ul)
 #else
-        ivec4 v = rv.v[j];
+#define SK_V rv.v[j]
 #endif
-        float s = float(sc.v[j / 4]);
-        for (uint i = 0; i < SK; i++)
-            if (i < nt) {
-                ivec4 a = I32x4(p.xq + uint64_t(t0 + i) * cols).v[j];
-                int d = dp4a(v.x, a.x, 0);
-                d = dp4a(v.y, a.y, d);
-                d = dp4a(v.z, a.z, d);
-                d = dp4a(v.w, a.w, d);
-                acc[i] += s * F32(p.xs + uint64_t(t0 + i) * (cols / 64) * 4).v[j / 4] * float(d);
-            }
+#define SK_LOOP(N) \
+    for (uint j = t; j < cols / 16; j += T) { \
+        ivec4 v = SK_V; \
+        float s = float(sc.v[j / 4]); \
+        [[unroll]] for (uint i = 0; i < N; i++) { \
+            ivec4 a = I32x4(xq[i]).v[j]; \
+            int d = dp4a(v.x, a.x, 0); \
+            d = dp4a(v.y, a.y, d); \
+            d = dp4a(v.z, a.z, d); \
+            d = dp4a(v.w, a.w, d); \
+            acc[i] += s * F32(xs[i]).v[j / 4] * float(d); \
+        } \
     }
+    uint64_t xq[SK], xs[SK];
+    [[unroll]] for (uint i = 0; i < SK; i++) {
+        xq[i] = p.xq + uint64_t(t0 + i) * cols;
+        xs[i] = p.xs + uint64_t(t0 + i) * (cols / 64) * 4;
+    }
+    if (nt == 1) SK_LOOP(1)
+    else if (nt == 2) SK_LOOP(2)
+    else if (nt == 3) SK_LOOP(3)
+    else if (nt == 4) SK_LOOP(4)
+    else if (nt == 5) SK_LOOP(5)
+    else if (nt == 6) SK_LOOP(6)
+    else if (nt == 7) SK_LOOP(7)
+    else SK_LOOP(8)
 #elif defined(Q8)
     uint gl = p.gl;
     uint64_t r = p.w + uint64_t(row) * q8gRowBytes(cols, gl);

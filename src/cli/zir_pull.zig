@@ -65,7 +65,7 @@ const usage =
     \\  With several variants: --variant NAME (default|lite), else the best the RAM and disk allow
     \\    (never lite by itself: 31 GB instead of 42, the n-gram table in 4 bits, no vision).
     \\  zn pull --run: the raw BF16 checkpoint instead; zn pull --mtp: the MTP head only;
-    \\  zn pull --drafter: DSpine2, which makes an NVIDIA card write faster (1.2 GB, by Tencent).
+    \\  zn pull --drafter: DSpine2, which makes an NVIDIA card write faster (1.1 GB, by Tencent).
     \\
 ;
 

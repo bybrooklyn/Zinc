@@ -34,6 +34,7 @@ pub const Part = enum {
     tools,
     skills,
     project,
+    notes,
 
     /// At most 21 columns: a name is not cut in a window of 40.
     fn name(p: Part) []const u8 {
@@ -52,6 +53,7 @@ pub const Part = enum {
             .tools => "The tools",
             .skills => "Skills",
             .project => "The project's rules",
+            .notes => "What Zinc remembers",
         };
     }
 
@@ -140,7 +142,7 @@ pub fn pieces(a: Allocator, c: *Chat) ![]Piece {
                 try l.add(.answers, try std.mem.concat(a, u8, &.{ "answer: ", try plain(a, s) }), s, new);
                 if (thinks(m, by)) {
                     try l.add(.thinking, "thinking", m.reasoning, new);
-                    if (@hasField(convo.Msg, "proof") and by != null) try l.add(.thinking, "thinking", m.proof, new);
+                    if (@hasField(convo.Msg, "proof") and by != null) try l.add(if (m.searched.len > 0) .results else .thinking, if (m.searched.len > 0) "Anthropic's web search" else "thinking", m.proof, new);
                 }
                 for (m.calls) |x| {
                     const w = try what(a, c, x);
@@ -169,6 +171,7 @@ fn system(l: *List, c: *Chat) !void {
         .{ .zinc, "Zinc's instructions", c.coder_far }, // (one of the two is in it)
         .{ .zinc, "which model it is", @import("self.zig").in(all) },
         .{ .skills, "the list of skills", c.skills.rules },
+        .{ .notes, "what Zinc remembers", if (c.memory.far.len > 0 and std.mem.indexOf(u8, all, c.memory.far) != null) c.memory.far else c.convo.notes orelse "" },
     };
     for (ours) |x| {
         const s = std.mem.trim(u8, x[2], " \t\r\n");

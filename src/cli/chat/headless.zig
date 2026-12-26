@@ -183,7 +183,7 @@ pub const Headless = struct {
             h.err_msg = "a tool call needs approval; headless mode cannot ask";
             return error.ToolApproval;
         }
-        const kind = if (std.mem.startsWith(u8, z, "{\"type\":\"tool_start\"")) "tool_call" else if (std.mem.startsWith(u8, z, "{\"type\":\"context_full\"")) "context_full" else "tool_result";
+        const kind = if (std.mem.startsWith(u8, z, "{\"type\":\"tool_start\"")) "tool_call" else if (std.mem.startsWith(u8, z, "{\"type\":\"context_full\"")) "context_full" else if (std.mem.startsWith(u8, z, "{\"type\":\"looped\"")) "looped" else "tool_result";
         try h.out.writeAll("{\"type\":\"");
         try h.out.writeAll(kind);
         try h.out.writeAll("\",\"zinc\":");

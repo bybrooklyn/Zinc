@@ -86,6 +86,7 @@ pub const Stats = struct {
     interrupted: bool = false,
     /// the server's tool loop stopped: its next step did not fit the context
     context_full: bool = false,
+    looped: bool = false, // it said the same over and over, and the server ended it there
     truncated: bool = false,
     ttft_ns: u64 = 0, // request in to first token (0: unknown)
     drafted: u64 = 0, // MTP / lookup drafts proposed and accepted this reply
@@ -124,6 +125,7 @@ pub const Reply = struct {
     /// a provider's: who it is, and what it wants back with this reply (convo.Msg)
     by: []const u8 = "",
     proof: []u8 = &.{},
+    searched: []u8 = &.{},
 
     pub fn doneFor(r: *const Reply, id: []const u8) ?convo_zig.Msg {
         for (r.done) |m| if (std.mem.eql(u8, m.call_id, id)) return m;
@@ -132,6 +134,7 @@ pub const Reply = struct {
 
     pub fn deinit(r: *Reply, gpa: std.mem.Allocator) void {
         gpa.free(r.proof);
+        gpa.free(r.searched);
         for (r.calls) |c| for ([_][]const u8{ c.id, c.name, c.args }) |s| gpa.free(s);
         gpa.free(r.calls);
         gpa.free(r.text);

@@ -7,6 +7,7 @@ const spec = @import("spec.zig");
 const sampler = @import("../tok/sampler.zig");
 const Snapshot = @import("snapshot.zig").Snapshot;
 const gdn_round = @import("gdn_round.zig");
+const host_keep = @import("host_keep.zig");
 const ttft = @import("ttft.zig");
 const disk_cache = @import("disk_cache.zig");
 const disk_saver = @import("disk_saver.zig");
@@ -22,6 +23,7 @@ const PrefixCache = prefix_cache.Cache;
 const kv_room = @import("kv_room.zig");
 const ConvStore = @import("conv_store.zig").Store;
 const spec_sel = @import("spec_sel.zig");
+const round_log = @import("round_log.zig");
 const think_budget = @import("think_budget.zig");
 const predict_trace = @import("predict_trace.zig");
 const repeat_guard = @import("../tok/repeat_guard.zig");
@@ -492,9 +494,11 @@ pub const Session = struct {
     /// Tell the cache what prompt[0..pos] is, put next: the end of the system text, or of no use to
     /// another chat (past it, in one that nobody goes on with).
     fn say(self: *const Session, pc: *prefix_cache.Cache, prompt: []const u32, pos: usize) void {
-        const sys = if (self.turn) |t| prefix_cache.turnMarks(prompt, t)[1] else 0;
-        pc.base = pos == sys;
-        pc.aside = self.aside != .no and pos > sys;
+        const ends = if (self.turn) |t| prefix_cache.bases(prompt, t) else [2]usize{ 0, 0 };
+        // (the folder's own part of it, when it is quicker read again than worth a file of 125 MB)
+        const short = ends[1] > 0 and ends[0] - ends[1] < 80;
+        pc.base = pos > 0 and (pos == ends[1] or (pos == ends[0] and !short));
+        pc.aside = self.aside != .no and pos > ends[0];
     }
 
     pub const Warmed = enum { held, disk, prefilled };
@@ -1089,6 +1093,7 @@ pub const Session = struct {
         // (a block drafter's taps: the kept branch's rows move first, verifyTree)
         const tree = options.alt != null and self.st.dev != null and self.constraint == null and spec.treeAt(params.temperature);
         self.spec_depth.fixed_draft = options.drafter.taps;
+        if (self.st.dev == null and @import("xtier.zig").filePages() != null) self.spec_depth.onFilePages();
         const paths: usize = if (tree) 2 else 1;
         const tokens = try alloc.alloc(u32, cap + 2);
         defer alloc.free(tokens);
@@ -1255,7 +1260,8 @@ pub const Session = struct {
                 _ = clock.stop(self);
             }
             // the head's feed is part of a round's time (plain rounds feed it too)
-            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + (Gpu.now() - feed_start), draft_ns, proposed, distinct);
+            const feed_ns = Gpu.now() - feed_start;
+            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, proposed, distinct);
             if (self.st.decode_profile) |profile| {
                 const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
                 timing.total_ns += self.decodeElapsed(round_start);
@@ -1275,6 +1281,12 @@ pub const Session = struct {
                     self.spec_depth.observe(own_accepted, drafted);
                     self.spec_depth.observeConf(conf[0..@min(conf.len, drafted)], own_accepted);
                 }
+            }
+            if (options.adapt and round_log.wanted()) {
+                var one: round_log.Round = .{ .rows = rows_n, .ms = @as(f64, @floatFromInt(verify_ns + feed_ns)) / 1e6, .reads = if (distinct) |n| @intCast(n) else -1, .draft_ms = @as(f64, @floatFromInt(draft_ns)) / 1e6, .proposed = proposed, .checked = drafted, .accepted = own_accepted };
+                const m = @min(one.conf.len, conf.len);
+                @memcpy(one.conf[0..m], conf[0..m]);
+                round_log.add(one);
             }
             if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
             if (copy) |c| c.usual(round.consumed, Gpu.now() - start_ns);
@@ -1604,6 +1616,10 @@ pub const Session = struct {
                 try verify_dev.keep(self.model, &self.st, d, 0, tokens[0 .. k + 1], consumed);
                 self.spec_stats.device_cutback_ns += self.decodeElapsed(start);
             }
+        } else if (consumed < k + 1 and self.gdn_rd != null and !self.st.ptrace and
+            host_keep.keep(self.model, &self.st, &snapshot.*.?, &self.gdn_rd.?, tokens[0 .. k + 1], consumed))
+        {
+            self.spec_stats.cut_back += 1;
         } else if (consumed < k + 1) {
             const restore_start = self.st.decodeNow();
             try snapshot.*.?.restore(&self.st);
@@ -2214,7 +2230,7 @@ test "speculative greedy matches plain output and next logits across drafter qua
                 .right => try testing.expect(stats.tokensPerRound() > 1),
                 .wrong => {
                     try testing.expectEqual(@as(u64, 0), stats.accepted);
-                    try testing.expectEqual(stats.save_bytes, stats.restore_bytes);
+                    try testing.expect(stats.restore_bytes <= stats.save_bytes); // (host_keep; a round longer than the n-gram ring is run again)
                 },
                 .partial => try testing.expect(stats.accepted > 0 and stats.accepted < stats.drafted),
                 .random => {},

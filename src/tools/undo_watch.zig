@@ -41,8 +41,17 @@ pub const Watch = struct {
 
 /// Before a command that may write. Null: there is nothing to watch it with.
 pub fn begin(u: *Undo) !?*Watch {
+    return beginUntil(u, null);
+}
+
+/// The same; `halt` ends the look at the project, which then counts as too large.
+pub fn beginUntil(u: *Undo, halt: ?listing.Halt) !?*Watch {
     if (comptime !works) return null;
     if (u.base.len == 0) return null;
+    u.copies.halt = halt;
+    defer u.copies.halt = null;
+    var look = u.look;
+    look.halt = halt;
     const wait = u.copies.settle(u.io, u.copies.wait);
     if (copies.isLow(u.dir.handle)) try u.dropBigs();
     var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
@@ -52,7 +61,7 @@ pub fn begin(u: *Undo) !?*Watch {
     const t0 = listing.clock(.REALTIME_COARSE);
     lanes_zig.lane(u, .{ .p = libc.getpid(), .s = t0 });
     const repo = try listing.Repo.find(a, u.io, u.root);
-    w.* = .{ .ar = undefined, .t0 = t0, .repo = repo, .list = try listing.take(a, u.io, u.dir, repo, u.home, u.look) };
+    w.* = .{ .ar = undefined, .t0 = t0, .repo = repo, .list = try listing.take(a, u.io, u.dir, repo, u.home, look) };
     if (!w.list.over) try u.copies.fill(u, a, w.list.all.items, @intCast(@max(20, wait)));
     if (repo) |r| {
         w.head = try size(u, a, r.dir, "logs/HEAD");
@@ -81,7 +90,14 @@ const Pair = struct {
 
 /// After it. `stays_in`: what the chat knows it did elsewhere.
 pub fn end(u: *Undo, w: *Watch, stays_in: []const Stay) !void {
+    return endUntil(u, w, stays_in, null);
+}
+
+/// The same, with somebody who hears that it takes a while (`halt` as in `beginUntil`).
+pub fn endUntil(u: *Undo, w: *Watch, stays_in: []const Stay, halt: ?listing.Halt) !void {
     if (comptime !works) return;
+    var look = u.look;
+    look.halt = halt;
     defer drop(w);
     const a = w.ar.allocator();
     const t1 = listing.clock(.REALTIME_COARSE);
@@ -91,7 +107,7 @@ pub fn end(u: *Undo, w: *Watch, stays_in: []const Stay) !void {
     try stays.appendSlice(a, stays_in);
     const repo = w.repo orelse try listing.Repo.find(a, u.io, u.root);
     if (w.repo == null and repo != null) try stays.append(a, .init);
-    const after = try listing.take(a, u.io, u.dir, repo, u.home, u.look);
+    const after = try listing.take(a, u.io, u.dir, repo, u.home, look);
     if (w.list.over or after.over) {
         try stays.append(a, .{ .not_kept = .over });
         return u.add(.{ .stays = stays.items });

@@ -97,7 +97,7 @@ pub const Backend = union(enum) {
 pub const Failed = union(enum) {
     none, // the last exchange, from its start: it came to its end, or the user broke in
     here, // its request broke: the conversation waits for a reply as it stands
-    out: convo_zig.Msg, // the message was refused and left the conversation, or it would be in the way
+    out: convo_zig.Msg, // the message was refused for what is in it, and left the conversation: it would be in the way
     held: []const u8, // a hook of the user's stopped the message
 };
 
@@ -168,6 +168,8 @@ pub const Chat = struct {
     owed: bool = false, // the last reply was all thinking: it is asked for its answer
     recovered: usize = 0, // the last messages came from journal.zig
     failed: Failed = .none, // (its texts lie with the conversation's)
+    broke: bool = false, // the last message got no answer, and the user did not stop it (loop.zig)
+    unfit: bool = false, // the last request was refused for what is in it
     /// What goes on ends by itself and is not broken off: files are being put back (takeback.zig).
     whole: std.atomic.Value(bool) = .init(false),
     leave: Leave = .{}, // the terminal is gone, or it is being closed: the running step is the last
@@ -194,9 +196,11 @@ pub const Chat = struct {
     coder: ?*coder_zig.Coder = null,
     coder_text: []const u8 = "",
     coder_far: []const u8 = "", // the same for a provider's model (prompt.zig)
+    coder_here: []const u8 = "", // where the chat is, for Zinc's own (prompt.place): behind all that is the same in every folder
     names_skills: bool = false, // the user types here: a skill's /name counts anywhere in a message, not only at its start
     skills: skills_zig.Skills = .{},
     mcp: mcp_zig.Here = .{},
+    memory: @import("memory.zig").Memory = .{}, // what it remembers of earlier chats
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends
@@ -228,6 +232,8 @@ pub const Chat = struct {
         c.coder = k;
         c.coder_text = rules;
         k.skills = &c.skills;
+        k.memory = &c.memory;
+        c.memory.home = k.home;
         c.disp.peek = &k.peek;
         c.disp.files = .{ .io = c.io, .root = k.project.root, .home = k.home };
         if (@import("builtin").os.tag != .windows) if (c.store) |s| {
@@ -247,7 +253,11 @@ pub const Chat = struct {
 
     fn setTools(c: *Chat) void {
         const k = c.coder.?;
-        const zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null });
+        k.own = c.eng.remote.far() == null;
+        if (k.symbol == null) k.symbol = @import("servers.zig").offered(k, std.heap.page_allocator) catch false;
+        var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.? });
+        c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
+        if (c.memory.offered) zincs = @import("memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
         const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
         c.eng.remote.project = own_;
@@ -258,7 +268,18 @@ pub const Chat = struct {
         c.eng.remote.project = w.tools(std.heap.page_allocator, c.eng.remote.far() != null) catch own_;
     }
 
-    /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project instructions.
+    /// A chat begins: what is remembered by now stands in its system text, and stays as it is.
+    pub fn remember(c: *Chat) !void {
+        const k = c.coder orelse return;
+        if (!c.memory.on and !c.memory.offered) return;
+        c.memory.look(if (k.ground != null) null else k.project.root);
+        if (c.convo.msgs.items.len == 0) c.convo.notes = null; // (one that goes on has its own)
+        if (c.memory.offered != (c.memory.on and k.user)) c.setTools();
+        try c.setSystemText(c.system_user);
+    }
+
+    /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project
+    /// instructions, what is remembered.
     pub fn setSystemText(c: *Chat, user: []const u8) !void {
         const duped = try c.gpa.dupe(u8, user);
         c.gpa.free(c.system_user);
@@ -266,6 +287,7 @@ pub const Chat = struct {
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
         const a = ar.allocator();
+        if (c.memory.on and c.convo.notes == null) c.convo.notes = try c.convo.arena.allocator().dupe(u8, c.memory.own);
         try c.convo.setSystem(try c.systemFor(a, c.eng == .remote and c.eng.remote.far() != null, if (c.coder != null) try self_zig.inText(c, a) else ""));
     }
 
@@ -278,7 +300,10 @@ pub const Chat = struct {
         const own_ = if (far and c.coder_far.len > 0) c.coder_far else c.coder_text;
         const names = if (k != null and (c.skills.rules.len > 0 or p.len > 0 or k.?.ground != null)) @import("prompt.zig").names(k.?.runs()) else "";
         // (Zinc's server adds the guard itself)
-        const parts = [_][]const u8{ u, own_, self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p };
+        // (last, for it is another one in every chat: all before it has been read)
+        const notes = if (k == null or !c.memory.on) "" else if (far) c.memory.far else c.convo.notes orelse c.memory.own;
+        const at = if (far) "" else c.coder_here; // (the user's own words are the folder's, or this chat's: behind it)
+        const parts = [_][]const u8{ if (at.len > 0) "" else u, own_, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
         var joined: std.ArrayList(u8) = .empty;
         errdefer joined.deinit(a);
         for (parts) |x| if (x.len > 0) {
@@ -307,6 +332,7 @@ pub const Chat = struct {
         c.disp.deinit();
         c.convo.deinit();
         c.newConversation();
+        c.memory.deinit();
         c.leave.deinit(c);
         c.pasted.clear(c.gpa);
         if (c.eng == .remote) if (c.eng.remote.who) |w| {
@@ -471,7 +497,7 @@ pub const Chat = struct {
             var arena = std.heap.ArenaAllocator.init(c.gpa); // the word is red; what it says wraps beside it
             defer arena.deinit();
             const margin = c.disp.margin();
-            for (try Renderer.lines(arena.allocator(), s, @max(c.disp.width, margin + 28) - margin - 8, .{ .out = undefined, .cell = true, .markdown = false }), 0..) |l, i| {
+            for (try Renderer.lines(arena.allocator(), s, @max(c.disp.textWidth(), margin + 28) - margin - 8, .{ .out = undefined, .cell = true, .markdown = false }), 0..) |l, i| {
                 try w.print("{s}{s}{s}" ++ theme_zig.reset ++ "\n", .{ if (i == 0) c.disp.dotted(c.disp.alone) else "  "[0..@min(margin, 2)], if (i == 0) theme_zig.bad ++ "error:" ++ theme_zig.reset ++ " " else "       ", l });
             }
         } else {
@@ -560,9 +586,33 @@ pub const Chat = struct {
         var more: std.json.ObjectMap = .empty;
         if (key.len > 0) try more.put(a, key, value);
         if (e == .Stop) try more.put(a, "stop_hook_active", .{ .bool = c.nags > 0 });
-        const said = try c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default");
+        const said = c.hooks.fire(a, c.io, e, if (e == .SessionStart or e == .SessionEnd) value.string else "", more, if (c.coder) |k| (if (k.planning) "plan" else if (k.mode == .manual) "default" else "auto") else "default", if (c.to != null or c.disp.docked) (if (e == .SessionEnd) null else c.sink()) else if (c.log_color or c.aloud != null) startSink(c) else null) catch |err| {
+            if (err != error.Interrupted) return err;
+            if (e == .SessionStart) return .{};
+            if (e != .Stop) try c.note("Stopped.", .{});
+            return error.ReplyFailed;
+        };
+        if (c.disp.docked) c.disp.doing("");
         if (said.warn.len > 0) try c.note("{s}", .{said.warn});
         return said;
+    }
+
+    /// Before the box stands, and after it is gone: a line of its own says what is waited for (Ctrl+C
+    /// ends the program there).
+    fn startSink(c: *Chat) turn.Sink {
+        const S = struct {
+            fn say(ctx: *anyopaque, line_: []const u8) anyerror!void {
+                const x: *Chat = @ptrCast(@alignCast(ctx));
+                const w = x.aloud orelse x.disp.out; // (`log` is kept back until the box stands)
+                try w.print("  " ++ theme_zig.dim ++ "{f}" ++ theme_zig.reset ++ "\n", .{text_mod.safe(line_)});
+                try w.flush();
+            }
+            fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+            fn no(_: *anyopaque) bool {
+                return false;
+            }
+        };
+        return .{ .ctx = c, .thinking = S.put, .text = S.put, .stop = S.no, .tool_start = S.say };
     }
 
     /// "/plugins": what they add; "/plugins add": the project's too, from the next message on.
@@ -628,7 +678,7 @@ pub const Chat = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const last = if (c.convo.last()) |m| m.content else "";
-        const s = try c.hook(a, .Stop, "last_assistant_message", .{ .string = last });
+        const s = c.hook(a, .Stop, "last_assistant_message", .{ .string = last }) catch |e| return if (e == error.ReplyFailed) false else e;
         const why = s.deny orelse if (s.context.len > 0) s.context else return false;
         if (s.stop) return false;
         c.nags += 1;
@@ -641,10 +691,15 @@ pub const Chat = struct {
     pub fn send(c: *Chat, msg_: []const u8) !void {
         var arena = std.heap.ArenaAllocator.init(c.gpa);
         defer arena.deinit();
-        const said = try c.hook(arena.allocator(), .UserPromptSubmit, "prompt", .{ .string = msg_ });
+        if (c.disp.docked) c.disp.doing(""); // (else the last reply's words stand there until the request goes out)
+        const said = c.hook(arena.allocator(), .UserPromptSubmit, "prompt", .{ .string = msg_ }) catch |e| {
+            if (e == error.ReplyFailed) c.failed = .{ .held = try c.convo.arena.allocator().dupe(u8, msg_) };
+            return e;
+        };
         if (said.deny) |why| {
             c.failed = .{ .held = try c.convo.arena.allocator().dupe(u8, msg_) };
             try c.fail("a hook stopped this message: {s}", .{why});
+            c.broke = true;
             return error.ReplyFailed;
         }
         const extra = if (c.hook_start.len > 0 and said.context.len > 0) try std.mem.concat(arena.allocator(), u8, &.{ c.hook_start, "\n", said.context }) else if (c.hook_start.len > 0) c.hook_start else said.context;
@@ -665,7 +720,7 @@ pub const Chat = struct {
 
     /// Replies until the exchange ends. One that breaks stays as far as it came: the files are
     /// changed, and the model has to know. /retry goes on from there. `new`: where a message
-    /// stands that goes out for the first time.
+    /// stands that goes out for the first time. It leaves the chat only when it was refused itself.
     fn work(c: *Chat, new: ?usize) !void {
         const cuts = c.shortened;
         c.failed = .none;
@@ -675,8 +730,7 @@ pub const Chat = struct {
         defer c.disp.turnOver() catch {}; // (also one that was stopped, or broke)
         c.generate() catch |e| {
             if (c.leave.mid) return e; // its steps are in the journal, for the chat that goes on
-            const lost = c.eng == .remote and c.eng.remote.lost;
-            if (!lost and new != null and c.convo.msgs.items.len == new.? + 1 and c.shortened == cuts) {
+            if (c.unfit and new != null and c.convo.msgs.items.len == new.? + 1 and c.shortened == cuts) {
                 c.failed = .{ .out = c.convo.pop().? }; // refused once, it would be with every message after it
                 return e;
             }
@@ -922,7 +976,10 @@ pub const Chat = struct {
             try c.disp.said(l.shown);
             var ar: std.heap.ArenaAllocator = .init(c.gpa);
             defer ar.deinit();
-            const said = try c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t });
+            const said = c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t }) catch |e| {
+                if (e == error.ReplyFailed and c.refill == null) c.refill = try c.gpa.dupe(u8, t); // back into the line
+                return e;
+            };
             if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(if (said.context.len > 0) try std.mem.concat(ar.allocator(), u8, &.{ t, convo_zig.hook_mark, said.context }) else t, true);
         }
         return c.convo.msgs.items.len > n;
@@ -979,14 +1036,19 @@ pub const Chat = struct {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
         if (c.eng == .remote) c.eng.remote.keptAs(c.conv_id);
         if (c.eng == .remote) c.eng.remote.foreign = @import("web_here.zig").foreign(c);
+        if (c.eng == .remote) c.eng.remote.calm = if (c.coder) |k| @import("quiet.zig").on(k, c.sink()) else false;
         if (c.eng == .remote) c.eng.remote.own = .{ .pasted = &c.pasted };
         if (c.eng == .remote) c.eng.remote.keep = &c.convo; // (what its own tools read goes in as they end)
         defer if (c.eng == .remote) {
             c.eng.remote.keep = null;
         };
         c.cut = false;
+        c.unfit = false;
         // seed the status-line context meter from the last reply's usage
         c.disp.seedMeters(c.eng.last().context, c.eng.limit(), 0);
+        c.disp.fresh = for (c.convo.msgs.items) |*m| {
+            if (m.role == .assistant) break false;
+        } else true;
         c.disp.begin();
         const level = c.convo.think;
         // (a provider's model has one level for a whole exchange, or its cache is lost)
@@ -1000,6 +1062,12 @@ pub const Chat = struct {
         if (c.coder) |k| k.time.asks = false;
         var r = got catch |e| {
             c.disp.end() catch {};
+            c.broke = e != error.Interrupted;
+            c.unfit = switch (e) {
+                error.Server => c.eng == .remote and c.eng.remote.bad,
+                error.ContextTooLong, error.ContextTooLargeForMemory, error.NoVision, error.InvalidImage => true,
+                else => false,
+            };
             switch (e) {
                 error.ContextTooLong => try c.fail("The chat is longer than the context of {d} tokens. /compact shortens it, /clear starts a new one. For more room start zinc again with {s}.", .{ c.eng.limit(), if (@import("../../server/friendly_err.zig").ctx_from_ram) "more RAM (--ram N), which sets the context" else "a larger --ctx" }),
                 error.Server => if (c.eng == .remote and c.eng.remote.wrong.kind != null) try c.trouble() else try c.fail("{s}", .{c.eng.remote.err_msg}),
@@ -1034,6 +1102,7 @@ pub const Chat = struct {
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
         c.owed = false;
         if (!more and r.calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
+            c.broke = true;
             try c.fail("{s} sent an empty answer.{s}", .{ if (c.info.model.len > 0) c.info.model else "The model", if (c.to == null) " /retry asks again." else "" });
             return error.ReplyFailed;
         }
@@ -1045,7 +1114,7 @@ pub const Chat = struct {
             defer c.gpa.free(rs);
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
+        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
         if (r.calls.len > 0) {
             if (c.still) |s| s.take(c); // (the calls can take long)
             if (try c.runCalls(&r)) return true;
@@ -1069,6 +1138,7 @@ pub const Chat = struct {
             const paid = if (c.eng == .remote) if (c.eng.remote.who) |w| w.price(&cost, w.spent() - c.spent0) else "" else "";
             try c.disp.finished(stats_line.brief(&ended, @intCast(@divTrunc(std.Io.Clock.awake.now(c.io).nanoseconds - c.t0, std.time.ns_per_ms)), paid, r.stats));
         } else try c.status(r.stats);
+        if (r.stats.looped) try c.note("It began to repeat itself, so the answer was ended there. /retry asks again.", .{});
         if (r.stats.truncated) {
             c.cut = true;
             const more_ = if (c.to != null) "." else if (c.eng.knobs().max.* > 0) ". /retry goes on, /max auto allows longer ones." else ". /retry goes on.";
@@ -1211,6 +1281,7 @@ pub const Chat = struct {
                 try c.log.flush();
             },
             .exit => return false,
+            .subagents => try c.note("Subagents show under the line you type in, and there is none here.", .{}),
             .bad => |msg| try c.fail("{s}", .{msg}),
             .unknown => |name| {
                 var b: [40]u8 = undefined;
@@ -1365,6 +1436,7 @@ pub const Chat = struct {
                 for (c.instructions.labels) |l| try c.note("  {s}{s}", .{ info.short(&b, l.path), if (l.truncated) "   too long: its end is left out" else "" });
             },
             .skills => try skills_zig.show(c),
+            .memory => try @import("memory_screen.zig").run(c),
             .mcp => |arg| try mcp_zig.run(c, arg),
             .hooks => |arg| try c.showHooks(arg),
             .plugins => |arg| try c.showPlugins(arg),

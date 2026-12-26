@@ -1,6 +1,7 @@
 //! The DFlash2 drafter (dflash.zig) on the tiny model: greedy output unchanged, its context
 //! the one teacher-forced taps give, and the GPU forward against the CPU one.
 const std = @import("std");
+const line = @import("../test_line.zig");
 const testing = std.testing;
 const Gpu = @import("gpu.zig").Gpu;
 const offload = @import("offload.zig");
@@ -56,7 +57,7 @@ const Heads = struct {
         for (want.cand, got.cand, want.unary) |x, y, u| if (x != y) {
             var near = false;
             for (want.cand, want.unary) |c, v| near = near or (c == y and @abs(v - u) <= 2 * tol * (1 + @abs(u)));
-            try testing.expect(near);
+            try line.expect(@src(), near);
         };
     }
 };
@@ -326,19 +327,24 @@ test "DFlash2 in a mix with lookup: greedy output unchanged, its context the tea
     var mix: Mix = .{};
     mix.add(.lookup, look.specOptions().drafter);
     mix.add(.dflash, o.drafter());
-    try testing.expect(mix.primary().taps); // (no source reads the streams)
-    var s = try Session.init(gpa, &model, null);
-    defer s.deinit();
-    s.st.taps = &df.taps;
-    s.st.prefill_chunk = 5;
-    s.speculative = .{ .drafter = mix.primary(), .alt = mix.second(), .mix = &mix, .max_draft = 7, .adapt = true };
-    const got = try s.generate(gpa, &prompt, 40, null, .{});
-    defer gpa.free(got);
-    try testing.expectEqualSlices(u32, want, got);
-    try testing.expect(mix.srcs[1].picked > 0 and mix.srcs[1].accepted > 0);
-    try testing.expectEqualSlices(u32, s.history.items, df.seen.items);
-    const got_heads = try Heads.of(a, df, 42, df.seen.items.len);
-    try Heads.expectNear(try teacherForced(a, &model, ref, s.history.items, 42), got_heads, 1e-3);
+    try line.expect(@src(), mix.primary().taps); // (no source reads the streams)
+    // as it picks by the times it measures (which source drafts is chance), then DFlash2 every round
+    for ([_]?@import("spec_mix.zig").Plan{ null, .{ .a = .{ .src = 1, .k = 3 } } }) |fixed| {
+        mix.fixed = fixed;
+        const before = mix.srcs[1];
+        var s = try Session.init(gpa, &model, null);
+        defer s.deinit();
+        s.st.taps = &df.taps;
+        s.st.prefill_chunk = 5;
+        s.speculative = .{ .drafter = mix.primary(), .alt = mix.second(), .mix = &mix, .max_draft = 7, .adapt = true };
+        const got = try s.generate(gpa, &prompt, 40, null, .{});
+        defer gpa.free(got);
+        try testing.expectEqualSlices(u32, want, got);
+        if (fixed != null) try line.expect(@src(), mix.srcs[1].picked > before.picked and mix.srcs[1].accepted > before.accepted);
+        try testing.expectEqualSlices(u32, s.history.items, df.seen.items);
+        const got_heads = try Heads.of(a, df, 42, df.seen.items.len);
+        try Heads.expectNear(try teacherForced(a, &model, ref, s.history.items, 42), got_heads, 1e-3);
+    }
 }
 
 test "DFlash2 beside an MTP head in a mix: the head gets streams, the drafter taps" {

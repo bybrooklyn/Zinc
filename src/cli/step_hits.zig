@@ -211,34 +211,15 @@ fn flagLatency(gpu: *Gpu, d: anytype, out: *std.Io.Writer) !void {
     try out.print("  launch to flag (median): handoff {d:.1} us, k_xroute {d:.1} us\n", .{ median(&t[0]), median(&t[1]) });
 }
 
-fn testXc(a: std.mem.Allocator, layers: usize, experts: usize, slot_of: []i32) !engine.xcache.XCache {
-    return .{
-        .gpa = a,
-        .gpu = undefined,
-        .layers = layers,
-        .experts = experts,
-        .hidden = 2048,
-        .inter = 512,
-        .quota = 0,
-        .slot_bytes = 0,
-        .pool = 0,
-        .stride = 0,
-        .region = .{ .gpa = a, .slab = 1 << 20 },
-        .s = .{ .layers = layers, .experts = experts, .o = .{}, .base = &.{}, .slot_of = slot_of, .owner = &.{}, .used = &.{}, .misses = &.{}, .cnt = &.{}, .at = &.{}, .cand = &.{}, .vic = &.{}, .vsc = &.{}, .vok = &.{} },
-        .lbp = &.{},
-        .table = 0,
-        .wts = 0,
-        .gu = 0,
-        .aq = 0,
-        .as = 0,
-        .yk = 0,
-        .yg = 0,
-        .xq = 0,
-        .xs = 0,
-        .mix = 0,
-        .rowbuf = &.{},
-        .k = @splat(null),
-    };
+/// Only what Trace.token reads; the rest stays undefined.
+fn testXc(layers: usize, experts: usize, slot_of: []i32) engine.xcache.XCache {
+    var x: engine.xcache.XCache = undefined;
+    x.layers = layers;
+    x.experts = experts;
+    x.s.layers = layers;
+    x.s.experts = experts;
+    x.s.slot_of = slot_of;
+    return x;
 }
 
 test "trace token at p=0 stamps only misses, at p=1 only hits, counters exact" {
@@ -251,7 +232,7 @@ test "trace token at p=0 stamps only misses, at p=1 only hits, counters exact" {
     const k = 2;
     const slot = try a.alloc(i32, L * E);
     @memset(slot, -1);
-    var xc = try testXc(a, L, E, slot);
+    var xc = testXc(L, E, slot);
     var prng = std.Random.DefaultPrng.init(0x417);
     const logits = try a.alloc(f32, L * E);
     var tr: Trace = .{ .rnd = prng.random(), .logits = logits };
@@ -293,7 +274,7 @@ test "trace token: hit layer with mixed cache takes the all-hit share from allhi
     const k = 3;
     const slot = try a.alloc(i32, L * E);
     for (slot, 0..) |*s, i| s.* = if (i % 2 == 0) 1 else -1; // half the experts cached
-    var xc = try testXc(a, L, E, slot);
+    var xc = testXc(L, E, slot);
     var prng = std.Random.DefaultPrng.init(99);
     const logits = try a.alloc(f32, L * E);
     var tr: Trace = .{ .rnd = prng.random(), .logits = logits };
