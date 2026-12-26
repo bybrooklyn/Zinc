@@ -260,6 +260,18 @@ pub fn build(b: *std.Build) void {
     vision_run.addPassthruArgs();
     b.step("bench-vision", "Time the vision tower at real shapes on random weights (CPU, or --gpu)").dependOn(&vision_run.step);
 
+    const expert_bits = b.addExecutable(.{
+        .name = "expert-bits",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/expert_bits.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "zinc", .module = lib }},
+        }),
+    });
+    b.step("expert-bits", "Build expert-bits: every expert's error at several sizes, on the card").dependOn(&b.addInstallArtifact(expert_bits, .{}).step);
+
     const pages_bench = b.addExecutable(.{
         .name = "bench-kv-pages",
         .root_module = b.createModule(.{
