@@ -906,7 +906,8 @@ pub fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytyp
         try gpu.put(next0_at, &d.ple_next0);
     }
     try gpu.put(b.x, ch.emb[0 .. n * E]);
-    try gpu.mmDevEach(&.{ p.key, p.value }, n, b.x, &.{ b.normed, b.y });
+    // (same_bits: key and value as the host step's matmats, too)
+    if (same_bits) try gpu.mmDevAsHost(&.{ p.key, p.value }, n, b.x, &.{ b.normed, b.y }) else try gpu.mmDevEach(&.{ p.key, p.value }, n, b.x, &.{ b.normed, b.y });
     if (!hal.metal and p.kernel <= 16 and !d.k_ple_pf_off) {
         const fresh = d.pledev[li] == null;
         if (d.pleLayer(c, p, ps, li)) |pd| {
