@@ -390,6 +390,16 @@ pub const Coder = struct {
 
     /// The user's PreToolUse hooks. An answer: the call does not run. They may change a command.
     pub fn before(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+        return c.vet(a, x, sink, true);
+    }
+
+    /// `before` for a call that the server runs. It comes while a reply streams, outside the
+    /// subagents' lock: `waited` is then another call's, and is left alone.
+    pub fn beforeTheirs(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+        return c.vet(a, x, sink, false);
+    }
+
+    fn vet(c: *Coder, a: Allocator, x: *Call, sink: Sink, ours: bool) !?Answer {
         const h = c.hooks orelse return null;
         if (!h.any(.PreToolUse)) return null;
         const y = try c.asCommand(a, x.*);
@@ -400,7 +410,7 @@ pub const Coder = struct {
         try more.put(a, "tool_use_id", .{ .string = x.id });
         const s = h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName(), sink) catch |e| return if (e == error.Interrupted) .{ .text = "Not run: the user broke in.", .stop = true } else e;
         var no = s.deny;
-        if (no == null) if (s.ask) |why| switch (try c.question(a, x.name, .{ .why = why, .always = "" }, sink)) {
+        if (no == null) if (s.ask) |why| switch (try if (ours) c.question(a, x.name, .{ .why = why, .always = "" }, sink) else answerTo(a, x.name, .{ .why = why, .always = "" }, sink)) {
             .no => |w| no = w orelse if (sink.approve == null) try std.fmt.allocPrint(a, "it wants the user asked first, and nobody is here ({s})", .{why}) else "The user said no.",
             else => {},
         };
@@ -1199,10 +1209,14 @@ pub const Coder = struct {
 
     /// `args`: an asks.zig `Say`: why, what "always" covers ("": it is not offered), the command, ...
     pub fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
-        const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
+        defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
+        return answerTo(a, name, args, sink);
+    }
+
+    fn answerTo(a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
+        const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
         const d = try f(sink.ctx, if (args.always.len == 0) once else name, try std.json.Stringify.valueAlloc(a, args, .{}), @import("turn.zig").ours);
-        c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
         if (std.mem.eql(u8, d, "allow")) return .yes;
         if (std.mem.eql(u8, d, "always")) return if (args.always.len > 0) .always else .yes;
         const words = if (std.mem.startsWith(u8, d, "deny:")) std.mem.trim(u8, d[5..], " \t\r\n") else "";

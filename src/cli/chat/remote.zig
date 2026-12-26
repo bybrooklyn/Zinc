@@ -687,7 +687,7 @@ const Stream = struct {
                 const done = try s.event(pending.items[from..end]);
                 _ = s.ev.reset(.{ .retain_with_limit = 64 << 10 });
                 from = end + 2;
-                if (done) return;
+                if (done or s.stats.interrupted) return;
             }
             pending.replaceRangeAssumeCapacity(0, from, &.{});
         }
@@ -862,14 +862,23 @@ const Stream = struct {
             const text = str(o.get("text")) orelse "";
             const ok = if (o.get("ok")) |b| b == .bool and b.bool else true;
             const all = try k.after(s.a, x, text, ok, s.sink);
+            if (s.sink.stop(s.sink.ctx)) return s.hangUp(); // Esc: nothing goes back, and the turn ends
             return s.r.approve(id, conv, "allow", all[@min(text.len, all.len)..]);
         }
         var y = x;
         var quiet = s.sink;
         quiet.tool = null; // (the server's tool_end draws the line)
-        const no = try k.before(s.a, &y, quiet) orelse return s.r.approve(id, conv, "allow", "");
+        const said = try k.beforeTheirs(s.a, &y, quiet);
+        if (s.sink.stop(s.sink.ctx) or (said != null and said.?.stop)) return s.hangUp();
+        const no = said orelse return s.r.approve(id, conv, "allow", "");
         if (no.step) |st| try s.stopped.append(s.a, .{ .id = try s.a.dupe(u8, x.id), .sum = st.sum, .why = st.show });
         return s.r.approve(id, conv, "deny", no.text);
+    }
+
+    /// The user broke in while a hook ran. The reply is left as it is: `run` hangs up, and the
+    /// server, which waits for the answer, sees that and frees the turn.
+    fn hangUp(s: *Stream) void {
+        s.stats.interrupted = true;
     }
 
     /// The server ran calls of the model's, and this is all that they gave. The words since the last

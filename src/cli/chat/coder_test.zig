@@ -1480,3 +1480,62 @@ test "hooks chat: before a compaction one says no, or adds what to keep" {
     try shorten.run(&g.c, "the paths", null, true);
     try has(g.s.seen.items[1], "Above all keep: the paths\\nkeep the names");
 }
+
+test "hooks chat: two subagents' hooks run at the same time, and neither touches the other's wait" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    // each waits for the other's mark, so they overlap or the test says no
+    var h: @import("hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreToolUse, .command = "touch mark.$$; i=0; while [ $(ls mark.* | wc -l) -lt 2 ]; do i=$((i+1)); [ $i -gt 200 ] && exit 2; sleep 0.05; done; echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"sure?\"}}'" }} };
+    g.k.hooks = &h;
+    const One = struct {
+        k: *coder.Coder,
+        ok: bool = false,
+        fn run(o: *@This()) void {
+            var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer ar.deinit();
+            var x: convo.Call = .{ .id = "1", .name = "web_search", .args = "{\"query\":\"q\"}" };
+            const no = o.k.beforeTheirs(ar.allocator(), &x, .{ .ctx = o, .thinking = put, .text = put, .stop = never, .approve = yes }) catch return;
+            o.ok = no == null;
+        }
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+        fn never(_: *anyopaque) bool {
+            return false;
+        }
+        fn yes(_: *anyopaque, _: []const u8, _: []const u8, _: []const u8) anyerror![]const u8 {
+            io.sleep(.fromMilliseconds(20), .awake) catch {};
+            return "allow";
+        }
+    };
+    var two = [_]One{ .{ .k = &g.k }, .{ .k = &g.k } };
+    g.k.waited = 7;
+    const t = try std.Thread.spawn(.{}, One.run, .{&two[0]});
+    two[1].run();
+    t.join();
+    try testing.expect(two[0].ok and two[1].ok);
+    try testing.expectEqual(@as(i96, 7), g.k.waited);
+}
+
+test "hooks chat: Esc while a hook runs hangs up and answers nothing" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{"event: zinc\ndata: {\"type\":\"tool_hook\",\"id\":\"h1\",\"call\":\"a\",\"name\":\"web_search\",\"args\":{\"query\":\"q\"},\"stage\":\"before\",\"conversation\":\"c\"}\n\n"});
+    defer g.deinit();
+    var h: @import("hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreToolUse, .command = "touch esc; sleep 30" }} };
+    g.k.hooks = &h;
+    const Esc = struct {
+        dir: std.Io.Dir,
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+        fn stop(ctx: *anyopaque) bool { // pressed once the hook is at work
+            const e: *@This() = @ptrCast(@alignCast(ctx));
+            e.dir.access(io, "esc", .{}) catch return false;
+            return true;
+        }
+    };
+    var e: Esc = .{ .dir = g.tmp.dir };
+    var rep = try g.r.reply(&g.c.convo, .{ .ctx = &e, .thinking = Esc.put, .text = Esc.put, .stop = Esc.stop });
+    defer rep.deinit(testing.allocator);
+    try testing.expect(rep.stats.interrupted);
+    try testing.expectEqual(@as(usize, 1), g.s.seen.items.len);
+}

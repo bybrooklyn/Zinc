@@ -2011,3 +2011,64 @@ test "hooks server: a no before a call keeps it from running, words after one go
         try testing.expectEqual(@as(usize, if (decision == .deny) 1 else 2), std.mem.count(u8, h.log.log.items, "\"type\":\"tool_hook\""));
     };
 }
+
+test "hooks server: a client that is lost while a hook is asked ends the wait at once, and the call does not run" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try reg.add(.{ .name = "mcp__t__do", .description = "d", .schema = "{}", .call = Echo.call });
+    const call = "<tool_call>\n<function=mcp__t__do>\n</function>\n</tool_call>";
+    const tenv: tool.Env = .{};
+    const Gone = struct {
+        log: Events,
+        asked: bool = false,
+        fn f(ctx: *anyopaque, ev: loop.Event) anyerror!void {
+            const d: *@This() = @ptrCast(@alignCast(ctx));
+            try Events.f(&d.log, ev);
+            if (ev == .zinc and std.mem.indexOf(u8, ev.zinc, "\"type\":\"tool_hook\"") != null) d.asked = true;
+        }
+        fn tick(ctx: *anyopaque) anyerror!void {
+            const d: *@This() = @ptrCast(@alignCast(ctx));
+            if (d.asked) return error.ClientDisconnected; // as http.checkConnection says it
+        }
+    };
+    for ([_]bool{ false, true }) |parallel| {
+        var script: Script = .{ .tok = &tok, .replies = &.{ call, "done" } };
+        var g: Gone = .{ .log = .{ .a = a } };
+        const t0 = @import("../sys/os.zig").monoNs();
+        try testing.expectError(error.ClientDisconnected, loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &script, .step = Script.step }, .reg = &reg, .tenv = &tenv, .parallel = parallel, .hooks = .{ .before = true } }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .conversation = "cg" }, .{ .ctx = &g, .f = Gone.f, .tick = Gone.tick }));
+        try testing.expect((@import("../sys/os.zig").monoNs() - t0) / std.time.ns_per_ms < 2000);
+        try testing.expect(std.mem.indexOf(u8, g.log.log.items, "\"type\":\"tool_start\"") == null);
+        const at = std.mem.indexOf(u8, g.log.log.items, "\"id\":\"").?;
+        try testing.expect(!approvals.decide(std.mem.sliceTo(g.log.log.items[at + 6 ..], '"'), "cg", .allow)); // nothing waits
+    }
+}
+
+test "hooks server: answer now while a hook is asked is no yes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try reg.add(.{ .name = "mcp__t__do", .description = "d", .schema = "{}", .call = Echo.call });
+    const call = "<tool_call>\n<function=mcp__t__do>\n</function>\n</tool_call>";
+    const tenv: tool.Env = .{};
+    const Now = struct {
+        flag: std.atomic.Value(bool) = .init(false),
+        fn f(ctx: *anyopaque, ev: loop.Event) anyerror!void {
+            const d: *@This() = @ptrCast(@alignCast(ctx));
+            if (ev == .zinc and std.mem.indexOf(u8, ev.zinc, "\"type\":\"tool_hook\"") != null) d.flag.store(true, .release);
+        }
+    };
+    var script: Script = .{ .tok = &tok, .replies = &.{ call, "done" } };
+    var n: Now = .{};
+    var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &script, .step = Script.step }, .reg = &reg, .tenv = &tenv, .hooks = .{ .before = true } }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .conversation = "cn" }, .{ .ctx = &n, .f = Now.f, .answer_now = &n.flag });
+    defer o.deinit();
+    try testing.expect(!o.steps[0].ok);
+}

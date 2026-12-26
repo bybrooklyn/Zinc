@@ -1290,7 +1290,11 @@ fn hooked(name: []const u8) bool {
     return std.mem.eql(u8, name, "web_search") or std.mem.eql(u8, name, "fetch_url") or std.mem.startsWith(u8, name, "mcp__");
 }
 
-/// A client may run several hooks of an hour each; one that is gone ends the wait by itself (tick).
+/// The client holds each hook to its own limit (600 s unless its settings say more) and runs
+/// them one after the other, then may ask the user: a shorter wait here would let a call run
+/// that a slow hook was about to stop. This one is only for a client that stays connected and
+/// never answers. One that closes or loses the connection ends the wait at the next tick
+/// (checkConnection), and Esc in the chat hangs up.
 const hook_wait_ms: u64 = 4 * 60 * 60 * 1000;
 
 /// Ask the client's hooks (`tool_hook` out, the answer on /zinc/tools/approve). Before a call
@@ -1310,6 +1314,12 @@ fn askHook(o: *Outcome, sink: Sink, conversation: []const u8, id: []const u8, na
     const d = try approvals.waitNote(pend, ask, hook_wait_ms, .{ .ctx = sink.ctx, .tick = sink.tick, .cancel = sink.answer_now, .stop = sink.stopped }, a, &note);
     if (done != null) return if (note.len > 0) note else null;
     return if (d == .deny and note.len > 0) note else null;
+}
+
+/// The turn was stopped, or told to answer now: a wait that ended for that is no yes.
+fn cutNow(sink: Sink) ?Cut {
+    if (sink.isStopped()) return .stop;
+    return if (sink.answer_now != null and sink.answer_now.?.load(.acquire)) .answer_now else null;
 }
 
 /// A call that a hook of the client's stopped.
@@ -1408,8 +1418,8 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
                 sk.* = try hookStop(sink, a, id, t.name, args, why);
                 continue;
             }
-            if (sink.isStopped()) {
-                sk.* = try cancelledStep(o, sink, id, p.name, p.arguments, .stop);
+            if (cutNow(sink)) |why| {
+                sk.* = try cancelledStep(o, sink, id, p.name, p.arguments, why);
                 continue;
             }
         }
@@ -1645,7 +1655,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
 
     if (env.hooks.before and sink.can_ask and hooked(t.name)) {
         if (try askHook(o, sink, conversation, id, t.name, args, null)) |why| return hookStop(sink, a, id, t.name, args, why);
-        if (sink.isStopped()) return cancelledStep(o, sink, id, name, arguments, .stop);
+        if (cutNow(sink)) |why| return cancelledStep(o, sink, id, name, arguments, why); // no hook said yes
     }
     const gated = try gateReason(a, o, conversation, t.name, &obj);
     const manual = gated == null and env.mode == .manual and !t.free and !approvals.alwaysAllowed(conversation, t.name);
