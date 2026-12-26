@@ -55,6 +55,7 @@ extern "c" fn zinc_mtl_wire_rest(rest: bool, s: Stream) void;
 extern "c" fn zinc_mtl_stream_forget(s: Stream) void;
 extern "c" fn zinc_mtl_eager() bool;
 extern "c" fn zinc_mtl_fill(on: bool) void;
+extern "c" fn zinc_mtl_fill_hold(on: bool) void;
 extern "c" fn zinc_mtl_gate_sleep(g: *anyopaque, v: u64, ms: u64) bool;
 extern "c" fn zinc_mtl_gate_create() ?*anyopaque;
 extern "c" fn zinc_mtl_gate_destroy(g: ?*anyopaque) void;
@@ -142,11 +143,15 @@ pub const Backend = struct {
     pub fn forget(s: Stream) void {
         zinc_mtl_stream_forget(s);
     }
-    /// A launch has run when it returns (the simulator).
     /// A step or a prompt begins (true) or ends: the GPU keeps its clock up in between (metal_fill.h).
     pub fn atWork(on: bool) void {
         zinc_mtl_fill(on);
     }
+    /// In a step: the GPU has work of ours from now on (true), or waits for the CPU (metal_fill.h).
+    pub fn busy(on: bool) void {
+        zinc_mtl_fill_hold(on);
+    }
+    /// A launch has run when it returns (the simulator).
     pub fn eager() bool {
         return zinc_mtl_eager();
     }

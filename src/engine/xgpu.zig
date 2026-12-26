@@ -310,7 +310,6 @@ pub const XGpu = struct {
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
         if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
-        if (step) prof.arm();
         calm = calm_asked;
         const let_go = if (x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
         if (prof.on) {
@@ -610,6 +609,7 @@ pub const XGpu = struct {
             std.atomic.spinLoopHint();
         }
         if (prof.on) prof.x.wait += os.monoNs() - t0;
+        B.busy(false);
         prof.chose(x.li[x.served % most_open]);
         const li = x.li[x.served % most_open];
         var r: Read = .{ .x = x, .li = li };
@@ -657,6 +657,7 @@ pub const XGpu = struct {
         }
         x.served = no;
         x.ready.set(no);
+        B.busy(true); // (until the next layer has chosen)
         prof.went();
         if (prof.on) prof.x.reads += os.monoNs() - t1;
         x.missed += nr;
