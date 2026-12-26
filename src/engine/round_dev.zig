@@ -287,8 +287,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     // not optional either way: the async downloads below must stay behind the
     // buffered launches (a get does that; without either they overtake).
     if (streams != null) try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null) else try gpu.segEnd();
+    const td = now(); // measure: "last download" with pleLand, whose get waits for the round
     try v.pleLand(d, st, n);
-    const td = now();
     if (d.greedy_rounds) {
         try hal.Backend.download(std.mem.sliceAsBytes(v.host_ids[0..n]), v.ids, gpu.stream);
     } else try hal.Backend.download(std.mem.sliceAsBytes(logits[0 .. n * V]), v.logits, gpu.stream);
