@@ -53,12 +53,16 @@ static inline float rt_exp(float x) {
 }
 
 // the k largest logits (the lower index on ties), ascending by expert, into table [k, ids..];
-// weights over their sum (norm) or over every logit's, summed in the CPU's order. One simdgroup.
+// weights over their sum (norm) or over every logit's, summed in the CPU's order. One simdgroup; grid.x = rows, each
+// with its own logits, table and weights.
 kernel void k_route(device const float *l [[buffer(0)]], constant uint &E [[buffer(1)]], constant uint &k [[buffer(2)]],
                     constant uint &norm [[buffer(3)]], device uint *table [[buffer(4)]], device float *w [[buffer(5)]], IDX) {
     threadgroup uint sel[32];
     threadgroup float ex[32];
     uint lane = tid.x;
+    l += size_t(bid.x) * E;
+    table += size_t(bid.x) * (1 + k);
+    w += size_t(bid.x) * k;
     float mx = -INFINITY;
     for (uint e = lane; e < E; e += 32) mx = fmax(mx, l[e]);
     mx = simd_max(mx);

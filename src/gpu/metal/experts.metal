@@ -201,11 +201,12 @@ kernel void k_xe_quant(device const float *x [[buffer(0)]], device char *xq [[bu
     xe_quant64(x[g * 64 + lane], x[g * 64 + 32 + lane], xq + g * 64, xs + g, lane, 1.f);
 }
 
-// silu(gate) * up of each expert (grid.y), int8 per 64
+// silu(gate) * up of each expert (grid.y), int8 per 64; grid.z = rows of so many, a list with its count each
 kernel void k_xe_act(device const float *gu [[buffer(0)]], device const uint *count [[buffer(1)]], device char *aq [[buffer(2)]],
                      device float *as [[buffer(3)]], constant uint &I [[buffer(4)]], IDX) {
     uint i = bid.y, g = bid.x * (bdim.x / 32) + tid.x / 32, lane = tid.x & 31;
-    if (i >= count[0] || g * 64 >= I) return;
+    if (i >= count[size_t(bid.z) * (1 + gdim.y)] || g * 64 >= I) return;
+    i += bid.z * gdim.y;
     device const float *p = gu + size_t(i) * 2 * I + g * 64;
     float v0 = xe_silu(p[lane]) * p[I + lane], v1 = xe_silu(p[32 + lane]) * p[I + 32 + lane];
     xe_quant64(v0, v1, aq + size_t(i) * I + g * 64, as + size_t(i) * (I / 64) + g, lane, 1.f);
@@ -241,33 +242,43 @@ static inline void xe_rot_quant(threadgroup float *s, uint n, device char *q, de
     for (uint g = t / 32; g < n / 64; g += nt / 32) xe_quant64(s[g * 64 + (t & 31)], s[g * 64 + 32 + (t & 31)], q + g * 64, qs + g, t & 31, k);
 }
 
-// R x as int8 per 64 (one threadgroup, n <= XE_ROT)
+// R x as int8 per 64 (one threadgroup, n <= XE_ROT); grid.x = rows
 kernel void k_xe_rot_x(device const float *x [[buffer(0)]], device char *xq [[buffer(1)]], device float *xs [[buffer(2)]],
                        constant uint &n [[buffer(3)]], constant uint &seed [[buffer(4)]], IDX) {
     threadgroup float s[XE_ROT];
+    x += size_t(bid.x) * n;
     for (uint i = tid.x; i < n; i += bdim.x) s[i] = x[i] * xe_sign(seed, i);
-    xe_rot_quant(s, n, xq, xs, tid.x, bdim.x);
+    xe_rot_quant(s, n, xq + size_t(bid.x) * n, xs + size_t(bid.x) * (n / 64), tid.x, bdim.x);
 }
 
-// k_xe_act with the activations rotated: a threadgroup an expert, I <= XE_ROT
+// k_xe_act with the activations rotated: a threadgroup an expert, I <= XE_ROT; grid.y = rows
 kernel void k_xe_act_rot(device const float *gu [[buffer(0)]], device const uint *count [[buffer(1)]], device char *aq [[buffer(2)]],
                          device float *as [[buffer(3)]], constant uint &I [[buffer(4)]], constant uint &seed [[buffer(5)]], IDX) {
     threadgroup float s[XE_ROT];
     uint i = bid.x;
-    if (i >= count[0]) return;
+    if (i >= count[size_t(bid.y) * (1 + gdim.x)]) return;
+    i += bid.y * gdim.x;
     device const float *p = gu + size_t(i) * 2 * I;
     for (uint j = tid.x; j < I; j += bdim.x) s[j] = (xe_silu(p[j]) * p[I + j]) * xe_sign(seed, j);
     xe_rot_quant(s, I, aq + size_t(i) * I, as + size_t(i) * (I / 64), tid.x, bdim.x);
 }
 
 // y[j] = sum in routing order of w[o] * (expert o's row j): ord null, the experts in order
-// (count[0] of them); else ord [n | codes], a code expert i or 0x80000000 | CPU row i (yc)
+// (count[0] of them); else ord [n | codes], a code expert i or 0x80000000 | CPU row i (yc). grid.y = rows, in
+// order, all with as many experts as the first
 kernel void k_xe_sum(device const float *yk [[buffer(0)]], device const float *yc [[buffer(1)]], device const uint *ord [[buffer(2)]],
                      device const float *w [[buffer(3)]], device const uint *count [[buffer(4)]], device float *y [[buffer(5)]],
                      constant uint &H [[buffer(6)]], NULLS, IDX) {
     uint j = bid.x * bdim.x + tid.x;
     if (j >= H) return;
     bool listed = (nulls & (1u << 2)) == 0;
+    if (bid.y > 0) {
+        size_t K = count[0];
+        yk += bid.y * K * H;
+        w += bid.y * K;
+        count += bid.y * (1 + K);
+        y += size_t(bid.y) * H;
+    }
     uint n = listed ? ord[0] : count[0];
     float s = 0.f;
     for (uint o = 0; o < n; o++) {
