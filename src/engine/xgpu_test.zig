@@ -16,7 +16,7 @@ const stop = @import("xgpu_stop_test.zig");
 extern "c" fn zinc_sim_wired() i64;
 
 const ntok = 20;
-const Way = enum { cpu_beside, file, rests };
+const Way = enum { cpu_beside, file, rests, taken };
 const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0 };
 
 fn run(a: std.mem.Allocator, way: Way) !Seen {
@@ -51,12 +51,14 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
             const hot = i % 5 != t % 5 and i % 2 == 0;
             if (s.f.t.hot[i] != hot) _ = xpaged.apply(s.f.t, s.f.t.paged.?, i, hot);
         }
+        if (way == .taken) xgpu.no_pages = t % 4 < 2; // (nothing is wired in those steps, all is read)
         if (way == .file and t == 9) d.dropXpf(); // a long idle time
         if (way == .rests) try restAt(d.xs.?, t);
     }
     if (d.xs) |x| {
         r.layers = x.layers_run;
         r.missed = x.missed;
+        try testing.expectEqual(way == .taken, x.gone > 0);
         try testing.expectEqual(x.sent, x.served);
         x.deinit();
         d.xs = null;
@@ -119,14 +121,17 @@ test "Metal: part of the experts on the GPU, the missing ones read meanwhile: th
     try testing.expectEqual(@as(u64, 0), want.layers);
     defer if (comptime stop.sim) stop.zinc_sim_async(false);
     // (the last ones with the GPU ahead of the CPU, as on a Mac; before, a launch has run when it returns)
-    for ([_]Way{ .file, .rests, .file, .rests }, 0..) |way, i| {
+    defer xgpu.calm = true;
+    defer xgpu.no_pages = false;
+    for ([_]Way{ .file, .rests, .file, .rests, .file, .taken }, 0..) |way, i| {
+        xgpu.calm = i != 0 and i != 4;
         if (comptime stop.sim) stop.zinc_sim_async(i >= 2);
         xgpu.calm_ns = calm;
         check.left = if (i == 0) ntok else 0; // (each layer's stages against the processor's)
         const got = try run(a, way);
         for (want.logits, got.logits) |w, g| try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(w), std.mem.sliceAsBytes(g));
         try testing.expect(got.layers > 0 and got.missed > 0);
-        if (way != .rests) try testing.expect(got.missed < got.layers * 3); // (some were there)
+        if (way == .file) try testing.expect(got.missed < got.layers * 3); // (some were there)
     }
     try testing.expect(check.layers > ntok);
     try testing.expectEqual(@as([check.stages]u64, @splat(0)), check.wrong);

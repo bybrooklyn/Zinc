@@ -545,6 +545,8 @@ void zinc_mtl_gate_wait(void *g, uint64_t v, void *sp) {
     end_enc(s);
     M2(void, open_cb(s), "encodeWaitForEvent:value:", id, g, uint64_t, v);
 }
+/* asleep until g is at v (then true) or for ms at most */
+bool zinc_mtl_gate_sleep(void *g, uint64_t v, uint64_t ms) { return M2(bool, g, "waitUntilSignaledValue:timeoutMS:", uint64_t, v, uint64_t, ms); }
 uint64_t zinc_mtl_gate_value(void *g) { return M0(uint64_t, g, "signaledValue"); }
 void zinc_mtl_gate_set(void *g, uint64_t v) { M1(void, g, "setSignaledValue:", uint64_t, v); }
 void zinc_mtl_stream_flush(void *sp) {
