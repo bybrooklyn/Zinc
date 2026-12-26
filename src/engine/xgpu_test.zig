@@ -12,12 +12,15 @@ const Gpu = @import("gpu.zig").Gpu;
 const Dev = @import("devstep.zig").Dev;
 const xgpu = @import("xgpu.zig");
 const Slotted = @import("xown_test.zig").Slotted;
+const stop = @import("xgpu_stop_test.zig");
+extern "c" fn zinc_sim_wired() i64;
 
 const ntok = 20;
-const Way = enum { cpu_beside, slots, few_slots, comes_and_goes, file };
+const Way = enum { cpu_beside, slots, few_slots, comes_and_goes, file, rests };
 const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0 };
 
 fn run(a: std.mem.Allocator, way: Way) !Seen {
+    const in_file = way == .file or way == .rests;
     var s: Slotted = undefined;
     try s.init();
     defer s.deinit();
@@ -39,8 +42,8 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
     defer xtier.current = null; // (before Dev.deinit: the slots are asked for by then)
     xgpu.on_test = way != .cpu_beside;
     defer xgpu.on_test = null;
-    if (way == .file) s.o.destroy(); // (the tier of file pages is what stays)
-    const own = way != .file;
+    if (in_file) s.o.destroy(); // (the tier of file pages is what stays)
+    const own = !in_file;
     if (own) _ = s.o.budget(s.o.chunkBytes());
     const full = if (own) s.o.owner else undefined;
     if (way == .few_slots) s.o.owner = full[0 .. s.f.t.hot.len / 3];
@@ -55,11 +58,12 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
         out.* = try a.dupe(f32, lg);
         id = @intCast(std.mem.indexOfMax(f32, lg));
         if (own) try s.settle(); // (what was sent for is in at the next word)
-        if (way == .file) for (0..s.f.t.hot.len) |i| { // experts come and go
+        if (in_file) for (0..s.f.t.hot.len) |i| { // experts come and go
             const hot = i % 5 != t % 5 and i % 2 == 0;
             if (s.f.t.hot[i] != hot) _ = xpaged.apply(s.f.t, s.f.t.paged.?, i, hot);
         };
-        if (way == .file and t == 9) d.dropXpf(); // an idle time
+        if (way == .file and t == 9) d.dropXpf(); // a long idle time
+        if (way == .rests) try restAt(d.xs.?, t);
     }
     if (d.xs) |x| {
         r.layers = x.layers_run;
@@ -72,20 +76,70 @@ fn run(a: std.mem.Allocator, way: Way) !Seen {
     return r;
 }
 
+/// After word t: the seconds pass, or memory is short for a while.
+fn restAt(x: *xgpu.XGpu, t: usize) !void {
+    const was = xgpu.idle_ns;
+    defer xgpu.idle_ns = was;
+    switch (t) {
+        3 => { // a step was a moment ago
+            xgpu.rest();
+            try testing.expect(!x.resting and x.bytes > 0);
+            try testing.expectEqual(x.bytes, xpaged.wired.load(.monotonic));
+        },
+        4 => {
+            xgpu.idle_ns = 0;
+            xgpu.rest();
+            try testing.expect(x.resting and x.rests == 1);
+        },
+        5 => try testing.expect(!x.resting and x.bytes > 0), // the word after it had them again
+        8 => { // short: at once, and while words are written, too
+            xgpu.short_test = true;
+            x.looked = 0;
+            xgpu.rest();
+            try testing.expect(x.resting and x.rests == 2);
+        },
+        10 => {
+            try testing.expect(x.resting and x.rests == 2);
+            xgpu.short_test = false;
+            x.looked = 0;
+        },
+        11 => { // enough again, but not for long yet
+            try testing.expect(x.resting);
+            xgpu.calm_ns = 0;
+            x.looked = 0;
+        },
+        12 => try testing.expect(!x.resting),
+        else => {},
+    }
+    if (x.resting) {
+        try testing.expectEqual(@as(u64, 0), xpaged.wired.load(.monotonic));
+        if (comptime stop.sim) try testing.expectEqual(@as(i64, 0), zinc_sim_wired());
+    } else if (comptime stop.sim) if (t > 1) try testing.expect(zinc_sim_wired() > 0);
+}
+
 test "Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it" {
     if (comptime !hal.metal) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const calm = xgpu.calm_ns;
+    defer {
+        xgpu.calm_ns = calm;
+        xgpu.short_test = null;
+    }
     const want = try run(a, .cpu_beside);
     try testing.expectEqual(@as(u64, 0), want.layers);
-    var missed: [4]u64 = undefined;
-    for ([_]Way{ .slots, .few_slots, .comes_and_goes, .file }, &missed) |way, *n| {
+    var missed: [7]u64 = undefined;
+    defer if (comptime stop.sim) stop.zinc_sim_async(false);
+    // (the last ones with the GPU ahead of the CPU, as on a Mac; before, a launch has run when it returns)
+    for ([_]Way{ .slots, .few_slots, .comes_and_goes, .file, .rests, .few_slots, .rests }, &missed, 0..) |way, *n, i| {
+        if (comptime stop.sim) stop.zinc_sim_async(i >= 5);
+        xgpu.calm_ns = calm;
         const got = try run(a, way);
         for (want.logits, got.logits) |w, g| try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(w), std.mem.sliceAsBytes(g));
         try testing.expect(got.layers > 0 and got.missed > 0);
         n.* = got.missed;
-        try testing.expect(got.missed < got.layers * 3); // (some were there)
+        if (way != .rests) try testing.expect(got.missed < got.layers * 3); // (some were there)
     }
     try testing.expect(missed[0] < missed[1]); // a third of the slots: more to read
 }
