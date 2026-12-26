@@ -173,7 +173,7 @@ pub fn mutate(gpa: std.mem.Allocator, r: std.Random, seeds: []const []const u8, 
         }
     }
     if (buf.items.len == 0) try buf.appendSlice(gpa, seed);
-    const k = 1 + r.uintLessThan(u8, o.depth);
+    const k = 1 + r.uintLessThan(u8, @max(1, o.depth));
     for (0..k) |_| try mutateBytes(gpa, r, &buf, seeds, o.words);
     return buf.toOwnedSlice(gpa);
 }
@@ -359,4 +359,14 @@ test "fuzz harness: some inputs are made of the format's own words alone" {
         n += @intFromBool(in.len > 0 and std.mem.indexOfNone(u8, in, "ab") == null);
     }
     try std.testing.expect(n > 10 and n < 60);
+}
+
+test "mutate survives empty seeds and depth zero" {
+    const a = std.testing.allocator;
+    var r = std.Random.DefaultPrng.init(42);
+    // depth 0 used to panic in uintLessThan(0); it clamps to one mutation
+    const e = try mutate(a, r.random(), &.{""}, .{ .depth = 0 });
+    defer a.free(e);
+    const j = try mutate(a, r.random(), &.{ "", "{\"a\":[1]}" }, .{ .json = true });
+    defer a.free(j); // whatever it made, it came back without crashing
 }
