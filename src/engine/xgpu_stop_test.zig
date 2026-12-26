@@ -90,6 +90,8 @@ test "Metal: a step on the GPU that breaks off anywhere leaves nothing waiting, 
     xwrap.room_test = 0;
     defer xwrap.room_test = null;
     xgpu.on_test = true;
+    xgpu.map_first = false;
+    defer xgpu.map_first = true;
     defer xgpu.on_test = null;
     var s: Filed = undefined;
     try s.init();
