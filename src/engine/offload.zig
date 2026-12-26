@@ -42,7 +42,12 @@ pub const Pending = struct {
     }
 
     pub fn fits(p: *const Pending, free: u64) bool {
-        return p.missing > 0 and free >= p.missing + p.opts.reserve;
+        // saturate: a wrapping sum would claim any free figure fits
+        const need: u64 = blk: {
+            const r = @addWithOverflow(p.missing, p.opts.reserve);
+            break :blk if (r[1] != 0) std.math.maxInt(u64) else r[0];
+        };
+        return p.missing > 0 and free >= need;
     }
 };
 
@@ -274,4 +279,20 @@ test "formatShortfall prints WARNING with free and needed, and nothing when comp
     try std.testing.expect(std.mem.indexOf(u8, txt, "1.00 GiB") != null); // free at start
     try std.testing.expect(std.mem.indexOf(u8, txt, "3.00 GiB") != null); // needed
     try std.testing.expect(std.mem.indexOf(u8, txt, "2.00 GiB did not fit") != null);
+}
+
+test "Pending.of: missing and needed come from the summary; fits saturates at the top" {
+    const p = Pending.of(.{ .bytes = 100, .skipped_bytes = 50 }, .{ .reserve = 10 });
+    try std.testing.expectEqual(@as(u64, 50), p.missing);
+    try std.testing.expectEqual(@as(u64, 150), p.needed);
+    try std.testing.expect(!p.fits(59));
+    try std.testing.expect(p.fits(60));
+    // an empty summary is complete: nothing missing, needed 0, never fits
+    const e = Pending.of(.{}, .{});
+    try std.testing.expectEqual(@as(u64, 0), e.missing);
+    try std.testing.expectEqual(@as(u64, 0), e.needed);
+    try std.testing.expect(!e.fits(std.math.maxInt(u64)));
+    // missing + reserve saturates instead of wrapping past the top
+    const big: Pending = .{ .opts = .{ .reserve = std.math.maxInt(u64) - 5 }, .missing = 100 };
+    try std.testing.expect(big.fits(std.math.maxInt(u64)));
 }

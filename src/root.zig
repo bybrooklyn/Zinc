@@ -174,6 +174,7 @@ test {
     @import("std").testing.refAllDecls(@This());
     _ = @import("fuzz_tests.zig");
     _ = @import("engine/mv_spec_test.zig");
+    _ = @import("engine/offload.zig"); // its tests ran in no build
     _ = @import("gpu/ptx_pin_test.zig");
     _ = @import("gpu/tensor_cores.zig");
     _ = @import("sys/win_topo.zig");
