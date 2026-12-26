@@ -1312,7 +1312,7 @@ pub const Dev = struct {
         defer @import("gpu.zig").noteVram(.decode);
         metal_prof.begin();
         const prof0 = .{ st.step_prof.moe, st.step_prof.ple };
-        defer metal_prof.end(st.step_prof.moe - prof0[0], st.step_prof.ple - prof0[1]);
+        defer metal_prof.end(st.step_prof.moe - prof0[0], st.step_prof.ple - prof0[1], gpu);
         const pinned_xl = d.pinned[0].host_ptr != null;
         const bank_off: usize = if (!want_logits) 1 else if (if (fuse) |f| f.hid_dev else false) 2 else 0;
         gpu.stepBeginAt(d.bank + bank_off);
