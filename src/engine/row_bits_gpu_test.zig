@@ -64,7 +64,11 @@ test "Metal row bits: a matrix times one row or several on the GPU" {
 test "Metal row bits: a prompt read in pieces on the GPU, and in single steps" {
     if (!hal.metal) return error.SkipZigTest;
     var bad: usize = 0;
-    for ([_]bool{ false, true }) |q8| bad += try pieces(q8);
+    defer dt.Wide.real_heads = false;
+    for ([_]bool{ false, true }) |real| for ([_]bool{ false, true }) |q8| {
+        dt.Wide.real_heads = real; // (Qwen4's head sizes have kernels of their own)
+        bad += try pieces(q8);
+    };
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
@@ -105,7 +109,7 @@ fn pieces(q8: bool) !usize {
             const got = (try m.prefill(&st, toks[at..][0..n], true, null)).?;
             d += differ(one[(at + n - 1) * V ..][0..V], got);
         }
-        if (d > 0) std.debug.print("{s}, pieces of {d}: {d} logits differ\n", .{ if (q8) "int8" else "bf16", k, d });
+        if (d > 0) std.debug.print("{s}{s}, pieces of {d}: {d} logits differ\n", .{ if (dt.Wide.real_heads) "real heads, " else "", if (q8) "int8" else "bf16", k, d });
         for (steps.layers, st.layers, 0..) |*a, *b, li| if (a.gdn) |*g| {
             const e = differ(g.s, b.gdn.?.s);
             if (e > 0) std.debug.print("  layer {d}: {d} of {d} numbers of the state differ\n", .{ li, e, g.s.len });
