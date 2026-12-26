@@ -12,6 +12,8 @@ const gdn = @import("gdn.zig");
 const attn = @import("attn.zig");
 const ple = @import("ple.zig");
 const moe = @import("moe.zig");
+const xgpu = @import("xgpu.zig");
+const hal = @import("../gpu/hal.zig");
 const groupRms = @import("math.zig").groupRms;
 const Config = @import("config.zig").Config;
 const now = @import("gpu.zig").Gpu.now;
@@ -152,6 +154,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     var done: usize = 0;
     while (done < tokens.len) {
         if (warming) warm.advance(done);
+        if (comptime hal.metal) if (side) |a| if (a.trunk) |d| if (tokens.len - done <= @max(per, xgpu.soon_tokens)) xgpu.soon(d, m); // (it writes on the GPU)
         var end = @min(tokens.len, done + per);
         if (st.pf_want) |w| { // (a restart point ends the chunk: no streamed experts to spare here)
             const at = w.next(w.ctx, st.pos);

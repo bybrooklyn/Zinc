@@ -1383,6 +1383,7 @@ pub const Dev = struct {
                     try gpu.put(d.streams, st.streams);
                 }
                 st.step_prof.ple += Gpu.now() - t0;
+                metal_prof.ngrams();
             }
             try d.pre(c, &layer.attn_hc, d.attn_norm[li], true, normed);
             if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, 1, c.hc_count, d.normed, d.gate, d.streams);
