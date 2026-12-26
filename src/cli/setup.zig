@@ -281,11 +281,14 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     // not a question: it is part of a model that is here, and small beside it
     var drafter = try drafter_file.find(io, a, data_dir);
     if (drafts and drafter == null and (have_pkg or model_ok) and (ask.tty or ask.auto)) {
-        try out.writeAll("  the drafter, DSpine2 by Tencent (1.2 GB): with it this card writes faster\n");
+        try out.writeAll("  the drafter, DSpine2 by Tencent (1.1 GB): with it this card writes faster\n");
         if (!runSelf(io, a, &.{ "pull", "--drafter" }, out)) try out.writeAll("zn: that download stopped; Zinc works without it, and `zn pull --drafter` goes on with it\n");
         drafter = try drafter_file.find(io, a, data_dir);
     }
-    if (drafter) |d| try out.print("  {s}drafter         {s}\n", .{ mark(true), d });
+    if (drafter) |d| {
+        try out.print("  {s}drafter         {s}\n", .{ mark(true), d });
+        if (drafts and try drafter_file.newest(io, a, data_dir) == null) try out.writeAll("  a faster version of the drafter is out (1.1 GB): `zn pull --drafter` gets it\n");
+    }
     if (model_ok and drafter == null and !exists(io, p.mtp) and try ask.download(out, "Download the MTP head (1.7 GB, only its tensors)?")) {
         if (!runSelf(io, a, &.{ "pull", "--mtp" }, out)) try out.writeAll("zn: the MTP download failed; `zn setup` retries it\n");
     }
