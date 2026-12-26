@@ -71,6 +71,12 @@ pub var calm_ns: u64 = 10 * std.time.ns_per_s;
 /// Layers sent and not served: far fewer than the command buffers metal_hal.c keeps before it waits.
 const most_open = 8;
 const Fmt = struct { gu: u32, dn: u32 };
+/// Rows of a round that are computed together (verify_dev.zig); a step has one.
+pub const most_rows = 4;
+const most_places = most_rows * xwrap.max_k;
+/// What a layer's experts take and give, a row after another: x [rows][hidden], the router's logits
+/// [rows][experts], and their sums y [rows][hidden].
+const Rows = struct { x: Ptr, logits: Ptr, y: Ptr, n: usize = 1 };
 
 /// The kernel's number of a layer's half; null: no kernel, or not all of one format and size.
 fn fmtOf(ms: []const bpx.XMat, rows: usize, cols: usize) ?u32 {
@@ -96,7 +102,7 @@ pub const XGpu = struct {
     rot: ?*XRot,
     f: struct { route: hal.Func, find: hal.Func, quant: hal.Func, mx: hal.Func, act: hal.Func, sum: hal.Func },
     owned: [10]Ptr,
-    miss: []align(std.heap.page_size_min) u8, // k places for those that are missing
+    miss: []align(std.heap.page_size_min) u8, // k places a row for those that are missing
     miss_at: metal.Wired,
     chosen: metal.Gate,
     ready: metal.Gate,
@@ -106,6 +112,7 @@ pub const XGpu = struct {
     served: u64 = 0,
     flushed: u64 = 0,
     li: [most_open]usize = undefined, // [number % most_open]
+    rows: [most_open]usize = undefined,
     mu: std.atomic.Mutex = .unlocked, // a step (begin to end), or the driver's look between two
     last: u64 = 0, // when a step began or ended
     looked: u64 = 0,
@@ -115,6 +122,8 @@ pub const XGpu = struct {
     bytes: u64 = 0, // experts of the file with addresses
     rests: u64 = 0,
     layers_run: u64 = 0, // (tests, and what a run was made of)
+    read_ns: u64 = 0,
+    wire_ns: u64 = 0,
     missed: u64 = 0,
     gone: u64 = 0, // experts the tier counts on whose pages macOS had taken
     room: Room = .{},
@@ -163,7 +172,7 @@ pub const XGpu = struct {
         const order = try gpa.alloc(u32, n);
         errdefer gpa.free(order);
         for (order, 0..) |*o, i| o.* = @intCast(i);
-        const miss = try vmem.mmap(null, c.top_k * stride, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        const miss = try vmem.mmap(null, most_rows * c.top_k * stride, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
         errdefer vmem.munmap(miss);
         const chosen = metal.Gate.create() orelse return error.NoEvent;
         errdefer chosen.destroy();
@@ -174,7 +183,7 @@ pub const XGpu = struct {
         const I = c.moe_inter;
         var owned: [10]Ptr = @splat(0);
         errdefer for (owned) |p| if (p != 0) gpu.freeDev(p);
-        for (&owned, [_]usize{ 1 + k, k, k * 2 * I, k * I / 4, k * I / 64, k * H, H / 4, H / 64, 3 * k * 8, n * 8 }) |*p, w| p.* = try gpu.allocFor(.scratch, w);
+        for (&owned, [_]usize{ 1 + k, k, k * 2 * I, k * I / 4, k * I / 64, k * H, H / 4, H / 64, 3 * k * 8, n * 8 }) |*p, w| p.* = try gpu.allocFor(.scratch, if (p == &owned[9]) w else most_rows * w);
         const f: @FieldType(XGpu, "f") = .{
             .route = try gpu.func("k_route"),
             .find = try gpu.func("k_xl_find"),
@@ -413,6 +422,7 @@ pub const XGpu = struct {
         x.soon = 0;
         x.refresh(true);
         x.faults = prof.majors();
+        x.wire_ns += os.monoNs() - x.last;
         if (prof.on) prof.x.wiring += os.monoNs() - x.last;
         B.before_wait = .{ .ctx = x, .f = beforeWait };
     }
@@ -439,71 +449,126 @@ pub const XGpu = struct {
     /// d.y = layer li's routed experts of d.xl, and the shared expert (d.shy): all of it sent, and what
     /// is known of earlier layers served.
     pub fn run(x: *XGpu, d: *Dev, c: anytype, li: usize, m: anytype, scale_done: bool) !void {
+        const Beside = struct {
+            d: *Dev,
+            c: @TypeOf(c),
+            m: @TypeOf(m),
+            scale_done: bool,
+            fn go(b: @This()) !void {
+                try b.d.shared(b.c, b.m, b.scale_done);
+            }
+        };
+        try x.layer(c, li, m, .{ .x = d.xl, .logits = d.xl + 4 * x.hidden, .y = d.y }, Beside{ .d = d, .c = c, .m = m, .scale_done = scale_done });
+    }
+
+    /// The same for the n rows of a round, at most most_rows (d.pf's buffers; the shared expert's scale is there).
+    pub fn runRows(x: *XGpu, d: *Dev, c: anytype, li: usize, m: anytype, n: usize) !void {
+        const Beside = struct {
+            d: *Dev,
+            c: @TypeOf(c),
+            m: @TypeOf(m),
+            n: usize,
+            fn go(b: @This()) !void {
+                try @import("batch_round.zig").shared(b.d, &b.d.pf, b.c, b.m, b.n, false);
+            }
+        };
+        try x.layer(c, li, m, .{ .x = d.pf.x, .logits = d.pf.logits, .y = d.pf.y, .n = n }, Beside{ .d = d, .c = c, .m = m, .n = n });
+    }
+
+    /// Row t of a buffer with n 4-byte words a row.
+    fn rowAt(p: Ptr, t: usize, n: usize) Ptr {
+        return p + 4 * t * n;
+    }
+
+    fn layer(x: *XGpu, c: anytype, li: usize, m: anytype, r: Rows, beside: anytype) !void {
         const gpu = x.gpu;
         const s = gpu.stream;
         const bp = m.bp.?;
+        std.debug.assert(r.n >= 1 and r.n <= most_rows);
         while (x.sent - x.served >= most_open) x.serve();
-        var sel, var wts, var gu, var aq, var as, var yk, var xq, var xs, var list, const where = x.owned;
-        var k: u32 = @intCast(x.k);
+        const sel, const wts, const gu, const aq, const as, const yk, const xq, const xs, const list, const where = x.owned;
+        const K = x.k;
+        var k: u32 = @intCast(K);
         var H: u32 = @intCast(x.hidden);
         var I: u32 = @intCast(x.inter);
-        {
-            var l = d.xl + 4 * x.hidden;
+        for (0..r.n) |t| {
+            var l = rowAt(r.logits, t, x.experts);
             var e: u32 = @intCast(x.experts);
             var nm: u32 = @intFromBool(c.norm_topk_prob);
-            var p = [_]?*anyopaque{ &l, &e, &k, &nm, &sel, &wts };
+            var ps = rowAt(sel, t, 1 + K);
+            var pw = rowAt(wts, t, K);
+            var p = [_]?*anyopaque{ &l, &e, &k, &nm, &ps, &pw };
             try gpu.launch(x.f.route, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &p);
             var w = where + @sizeOf(At) * li * x.experts;
-            var q = [_]?*anyopaque{ &sel, &w, &list, &k };
+            var pl = list + @sizeOf(At) * 3 * K * t;
+            var q = [_]?*anyopaque{ &ps, &w, &pl, &k };
             try gpu.launch(x.f.find, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &q);
         }
         x.li[x.sent % most_open] = li;
+        x.rows[x.sent % most_open] = r.n;
         x.sent += 1;
         x.chosen.signal(x.sent, s);
         // what needs nobody: the CPU reads meanwhile
-        try d.shared(c, m, scale_done);
-        if (x.rot) |r| {
-            try r.x(d.xl, bp.rot.?.gu_seed);
-            xq = r.xq;
-            xs = r.xs;
+        try beside.go();
+        if (x.rot) |rot| {
+            for (0..r.n) |t| try rot.xTo(rowAt(r.x, t, x.hidden), xq + t * x.hidden, rowAt(xs, t, x.hidden / 64), bp.rot.?.gu_seed);
         } else {
-            var px = d.xl;
-            var p = [_]?*anyopaque{ &px, &xq, &xs, &H };
-            try gpu.launch(x.f.quant, .{ (H / 64 + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+            var px = r.x;
+            var pq = xq;
+            var ps = xs;
+            var nH: u32 = @intCast(r.n * x.hidden);
+            var p = [_]?*anyopaque{ &px, &pq, &ps, &nH };
+            try gpu.launch(x.f.quant, .{ (nH / 64 + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
         }
         const f = x.fmt[li];
-        try x.matrices(0, false, f.gu, xq, xs, 0, gu, 2 * x.inter, x.hidden);
+        try x.matrices(0, r.n, false, f.gu, xq, xs, x.hidden, gu, 2 * x.inter, x.hidden);
         // (a command buffer a launch: the HAL would soon wait for one that waits for the CPU, both for ever)
         if (B.eager() or prof.each) x.serve();
         x.ready.wait(x.sent, s);
-        try x.matrices(2, false, f.gu, xq, xs, 0, gu, 2 * x.inter, x.hidden);
-        if (x.rot) |r| try r.act(gu, sel, aq, as, x.inter, x.k, bp.rot.?.dn_seed) else {
-            var p = [_]?*anyopaque{ &gu, &sel, &aq, &as, &I };
-            try gpu.launch(x.f.act, .{ (I / 64 + 7) / 8, k, 1 }, .{ 256, 1, 1 }, 0, &p);
+        try x.matrices(2, r.n, false, f.gu, xq, xs, x.hidden, gu, 2 * x.inter, x.hidden);
+        for (0..r.n) |t| {
+            var pg = rowAt(gu, t, K * 2 * x.inter);
+            var ps = rowAt(sel, t, 1 + K);
+            var pq = aq + t * K * x.inter;
+            var pa = rowAt(as, t, K * x.inter / 64);
+            if (x.rot) |rot| try rot.act(pg, ps, pq, pa, x.inter, K, bp.rot.?.dn_seed) else {
+                var p = [_]?*anyopaque{ &pg, &ps, &pq, &pa, &I };
+                try gpu.launch(x.f.act, .{ (I / 64 + 7) / 8, k, 1 }, .{ 256, 1, 1 }, 0, &p);
+            }
         }
-        try x.matrices(1, true, f.dn, aq, as, x.inter, yk, x.hidden, x.inter);
-        var no: Ptr = 0;
-        var y = d.y;
-        var p = [_]?*anyopaque{ &yk, &no, &no, &wts, &sel, &y, &H };
-        try gpu.launch(x.f.sum, .{ (H + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+        try x.matrices(1, r.n, true, f.dn, aq, as, x.inter, yk, x.hidden, x.inter);
+        for (0..r.n) |t| {
+            var no: Ptr = 0;
+            var py = rowAt(yk, t, K * x.hidden);
+            var pw = rowAt(wts, t, K);
+            var ps = rowAt(sel, t, 1 + K);
+            var y = rowAt(r.y, t, x.hidden);
+            var p = [_]?*anyopaque{ &py, &no, &no, &pw, &ps, &y, &H };
+            try gpu.launch(x.f.sum, .{ (H + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+        }
         x.layers_run += 1;
         while (x.served < x.sent and x.chosen.value() > x.served) x.serve();
         if (x.sent - x.served <= 2) x.flush(); // the GPU is about to run out of work
     }
 
-    /// One half of the experts in list `which` (k_xl_find's three).
-    fn matrices(x: *XGpu, which: usize, second: bool, fmt: u32, xq: Ptr, xs: Ptr, xstride: usize, out: Ptr, rows: usize, cols: usize) !void {
-        var list = x.owned[8] + @sizeOf(At) * which * x.k;
-        var down: u32 = @intFromBool(second);
-        var q = xq;
-        var s = xs;
-        var st: u64 = xstride;
-        var o = out;
-        var r: u32 = @intCast(rows);
-        var c: u32 = @intCast(cols);
-        var f = fmt;
-        var p = [_]?*anyopaque{ &list, &down, &q, &s, &st, &o, &r, &c, &f };
-        try x.gpu.launch(x.f.mx, .{ xwrap.groups(rows, cols), @intCast(x.k), 1 }, .{ 256, 1, 1 }, 0, &p);
+    /// One half of the experts in list `which` (k_xl_find's three) of n rows: the first half reads its row's x,
+    /// the second its expert's own activations.
+    fn matrices(x: *XGpu, which: usize, n: usize, second: bool, fmt: u32, xq: Ptr, xs: Ptr, xstride: usize, out: Ptr, rows: usize, cols: usize) !void {
+        for (0..n) |t| {
+            var list = x.owned[8] + @sizeOf(At) * x.k * (3 * t + which);
+            var down: u32 = @intFromBool(second);
+            const in = if (second) t * x.k else t;
+            var q = xq + in * xstride;
+            var s = rowAt(xs, in, xstride / 64);
+            var st: u64 = xstride;
+            var o = rowAt(out, t, x.k * rows);
+            var r: u32 = @intCast(rows);
+            var c: u32 = @intCast(cols);
+            var f = fmt;
+            var share: u32 = @intCast(if (second) 1 else x.k);
+            var p = [_]?*anyopaque{ &list, &down, &q, &s, &st, &o, &r, &c, &f, &share };
+            try x.gpu.launch(x.f.mx, .{ xwrap.groups(rows, cols), @intCast(x.k), 1 }, .{ 256, 1, 1 }, 0, &p);
+        }
     }
 
     fn flush(x: *XGpu) void {
@@ -517,7 +582,12 @@ pub const XGpu = struct {
         while (x.served < x.sent) x.serve();
     }
 
-    const Read = struct { x: *XGpu, li: usize, n: usize = 0, next: std.atomic.Value(usize) = .init(0), e: [xwrap.max_k]u32 = undefined, at: [xwrap.max_k]usize = undefined };
+    const Read = struct { x: *XGpu, li: usize, n: usize = 0, next: std.atomic.Value(usize) = .init(0), e: [most_places]u32 = undefined, at: [most_places]usize = undefined };
+
+    /// A row's three lists (k_xl_find).
+    fn lists(x: *XGpu, row: usize) []At {
+        return @as([*]At, @ptrFromInt(x.owned[8] + @sizeOf(At) * 3 * x.k * row))[0 .. 3 * x.k];
+    }
 
     /// The oldest layer not served: its missing experts read, and the GPU let on.
     fn serve(x: *XGpu) void {
@@ -538,19 +608,34 @@ pub const XGpu = struct {
         if (prof.on) prof.x.wait += os.monoNs() - t0;
         prof.chose(x.li[x.served % most_open]);
         const li = x.li[x.served % most_open];
-        const chose = words(x.owned[0], 1 + x.k);
-        const list = @as([*]At, @ptrFromInt(x.owned[8]))[0 .. 3 * x.k];
-        const n = @min(chose[0], x.k);
-        var sel: [xwrap.max_k]u32 = undefined; // (the next layer writes over the table)
-        @memcpy(sel[0..n], chose[1..][0..n]);
-        for (sel[0..n]) |e| if (e >= x.experts) return x.giveUp(); // (what chose has failed)
         var r: Read = .{ .x = x, .li = li };
         var nr: usize = 0;
-        for (sel[0..n], 0..) |e, i| if (list[i][0] == 0) {
-            r.e[nr] = e;
-            r.at[nr] = i;
-            nr += 1;
-        };
+        var sel: [most_places]u32 = undefined; // each expert once (the next layer writes over the table)
+        var ns: usize = 0;
+        const Gap = struct { row: usize, i: usize, r: usize }; // place i of a row waits for read r
+        var gaps: [most_places]Gap = undefined;
+        var ng: usize = 0;
+        for (0..x.rows[x.served % most_open]) |t| {
+            const chose = words(rowAt(x.owned[0], t, 1 + x.k), 1 + x.k);
+            const n = @min(chose[0], x.k);
+            for (chose[1..][0..n], x.lists(t)[0..n], 0..) |e, w, i| {
+                if (e >= x.experts) return x.giveUp(); // (what chose has failed)
+                if (std.mem.findScalar(u32, sel[0..ns], e) == null) {
+                    sel[ns] = e;
+                    ns += 1;
+                }
+                if (w[0] != 0) continue;
+                const at = std.mem.findScalar(u32, r.e[0..nr], e) orelse new: {
+                    r.e[nr] = e;
+                    r.at[nr] = nr;
+                    nr += 1;
+                    break :new nr - 1;
+                };
+                gaps[ng] = .{ .row = t, .i = i, .r = at };
+                ng += 1;
+            }
+        }
+        const t2 = os.monoNs();
         const t1 = if (prof.on) x.lookMissing(li, r.e[0..nr]) else 0;
         // two tasks an expert: its large half, its small one
         if (x.pool != null and nr > 0) {
@@ -559,18 +644,19 @@ pub const XGpu = struct {
                 x.pool.?.run(few, &r, readSome);
             } else x.pool.?.run(2 * nr, &r, read);
         } else for (0..2 * nr) |t| read(&r, t);
-        for (r.at[0..nr]) |i| {
+        for (gaps[0..ng]) |g| {
             var v: At = undefined;
-            for (&v, x.off) |*a, b| a.* = x.miss_at.at + i * x.stride + b;
-            list[x.k + i] = v;
-            list[2 * x.k + i] = v;
+            for (&v, x.off) |*a, b| a.* = x.miss_at.at + g.r * x.stride + b;
+            x.lists(g.row)[x.k + g.i] = v;
+            x.lists(g.row)[2 * x.k + g.i] = v;
         }
         x.served = no;
         x.ready.set(no);
         prof.went();
         if (prof.on) prof.x.reads += os.monoNs() - t1;
         x.missed += nr;
-        x.t.noteAt(li, sel[0..n]); // (counted; what is not in memory is read ahead from now on)
+        x.read_ns += os.monoNs() - t2;
+        x.t.noteAt(li, sel[0..ns]); // (counted; what is not in memory is read ahead from now on)
     }
 
     /// The profile's: which of them the drive has to give. When the reads begin.

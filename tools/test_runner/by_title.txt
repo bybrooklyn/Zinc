@@ -33,6 +33,8 @@ engine.trunk_both_test.test.Metal: the int8 trunk on the GPU and on the processo
 engine.walk.test.the walk on the GPU trunk matches the CPU walk
 engine.xgpu_stop_test.test.Metal: a step on the GPU that breaks off anywhere leaves nothing waiting, and the next one is right
 engine.xgpu_test.test.Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it
+engine.xgpu_test.test.Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not
+engine.xhost_test.test.page-locked experts: other memory between two of them, freed and handed out again, still uploads right on the GPU
 engine.xmix_test.test.a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as with every expert on the CPU, bit for bit
 engine.xmix_test.test.expert kernels by format: microseconds an expert on the GPU
 engine.xmix_test.test.the VRAM cache runs tcq3r and tcq4 experts of one layer as the CPU does, bit for bit (slots, resident; 1 to 16 rows)

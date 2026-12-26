@@ -37,9 +37,14 @@ pub const XRot = struct {
 
     /// xq/xs = int8 of R x for x [hidden] in VRAM.
     pub fn x(r: *XRot, xp: Ptr, seed: u32) !void {
+        return r.xTo(xp, r.xq, r.xs, seed);
+    }
+
+    /// The same into xq and xs.
+    pub fn xTo(r: *XRot, xp: Ptr, xq: Ptr, xs: Ptr, seed: u32) !void {
         var px = xp;
-        var pq = r.xq;
-        var ps = r.xs;
+        var pq = xq;
+        var ps = xs;
         var n: u32 = @intCast(r.hidden);
         var s = seed;
         var p = [_]?*anyopaque{ &px, &pq, &ps, &n, &s };

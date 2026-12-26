@@ -105,8 +105,8 @@ pub fn layer(x: *XGpu, c: anytype, st: *State, li: usize, m: *const moe.Moe, xl:
         const g = H / bpx.ag;
         @memcpy(v[0..H], in[0..H]);
         bpx.quantRot(bpx.guSigns(bp), v[0..H], q[0..H], sum[0..g], scale[0..g]);
-        const gq = @as([*]const i8, @ptrFromInt(if (x.rot) |r| r.xq else x.owned[6]))[0..H];
-        var d = diff(floats(if (x.rot) |r| r.xs else x.owned[7], g), scale[0..g]);
+        const gq = @as([*]const i8, @ptrFromInt(x.owned[6]))[0..H];
+        var d = diff(floats(x.owned[7], g), scale[0..g]);
         if (d.n > 0) note(.input, li, " (scales)", d, g);
         if (d.n > 0) bad[@backingInt(Stage.input)] = true;
         d = .{};
