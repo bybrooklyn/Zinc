@@ -31,7 +31,7 @@ pub fn wanted() bool {
 }
 
 /// What other threads did, and when: each with its time and length, to lay beside the rounds.
-pub const Event = struct { what: enum { ping, sweep, look, wait }, at: u64, ns: u64 };
+pub const Event = struct { what: enum { ping, sweep, look, wait, gone }, at: u64, ns: u64 };
 var events: [4096]Event = undefined;
 var n_events: std.atomic.Value(usize) = .init(0);
 /// Page faults from the drive in a round, MB of experts wired at its end, and how often they had been cut by then.
@@ -88,7 +88,18 @@ pub fn waited(ns: u64, layer: ?usize, pieces: u64) void {
     wait.all = all;
 }
 
+/// metal_prof.facts at the first round and at the 20th (the last ones: at the end).
+var facts: [2][10]u64 = @splat(@splat(0));
+pub var ask_facts: ?*const fn () [10]u64 = null;
+
+fn printFacts(out: *std.Io.Writer, when: []const u8, f: [10]u64) !void {
+    try out.print("wired set at {s}: recommended {d} MB, device {d} MB; stays {d} MB in {d}, rests {d} MB in {d}; {d} commits; on the queue {d:.0} and {d:.0} ms, asked for {d:.0}\n", .{ when, f[0] >> 20, f[1] >> 20, f[2] >> 20, f[3], f[4] >> 20, f[5], f[6], from(ended[0], f[7]), from(ended[0], f[8]), from(ended[0], f[9]) });
+}
+
 pub fn add(r: Round) void {
+    if (ask_facts) |f| if (n == 0 or n == 20) {
+        facts[@intFromBool(n == 20)] = f();
+    };
     defer wait = .{};
     defer part = no_parts;
     defer hold = .{};
@@ -130,6 +141,11 @@ pub fn print(out: *std.Io.Writer) !void {
         try out.print("parts at {d:.1} (all, longest):", .{from(first, at)});
         for (std.enums.values(Part)) |k| try out.print(" {t} {d:.2} {d:.2}", .{ k, p.get(k)[0], p.get(k)[1] });
         try out.print(" faults {d} wired {d} back {d}\n", .{ h.faults, h.mb, h.back });
+    }
+    if (ask_facts) |f| {
+        try printFacts(out, "the first round", facts[0]);
+        try printFacts(out, "the 20th", facts[1]);
+        try printFacts(out, "the end", f());
     }
     for (events[0..@min(n_events.load(.monotonic), events.len)]) |e|
         try out.print("event {t} {d:.1} {d:.2}\n", .{ e.what, from(first, e.at), @as(f64, @floatFromInt(e.ns)) / 1e6 });

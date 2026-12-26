@@ -92,6 +92,9 @@ size_t zinc_mtl_span(DevPtr p, size_t *before) {
 }
 
 static id rset[2]; /* zinc_mtl_wire */
+static uint64_t set_commits, set_at[3];
+static bool resting; /* set 1 is off its queue */
+static void sets_ask(void);
 static uint64_t named; /* bytes of bufs in set 1 that lie in host memory (the trunk, in its file) */
 static void drop_where(uintptr_t key, bool by_tag) {
     size_t j = 0;
@@ -469,7 +472,6 @@ void zinc_mtl_host_unregister(void *ptr) {
 /* Host memory that kernels reach by address (xgpu.zig): no launch names it, so a residency set of the stream's
  * queue keeps it mapped (macOS 15). Changes hold from the next wire_commit on. Returns what unwire takes.
  * Two sets: what always stays (0), and what macOS can have back while nothing reads it (1, wire_rest). */
-static bool resting; /* set 1 is off its queue */
 static void make_set(int set, void *sp) {
     if (rset[set]) return;
     id c = cls_("MTLResidencySetDescriptor"), desc = c ? M0(id, M0(id, c, "alloc"), "init") : 0, err = 0;
@@ -477,7 +479,7 @@ static void make_set(int set, void *sp) {
     rset[set] = M2(id, dev, "newResidencySetWithDescriptor:error:", id, desc, id *, &err);
     M0(void, desc, "release");
     if (!rset[set]) say_err("residency set", err);
-    else if (!set || !resting) M1(void, st(sp)->q, "addResidencySet:", id, rset[set]);
+    else if (!set || !resting) M1(void, st(sp)->q, "addResidencySet:", id, rset[set]), set_at[set] = (uint64_t)(secs() * 1e9);
 }
 void *zinc_mtl_wire(void *ptr, size_t bytes, int set, void *sp, uint64_t *at) {
     if (!dev || !bytes) return 0;
@@ -502,13 +504,60 @@ void zinc_mtl_unwire(void *b, int set) {
     M0(void, b, "release");
     pthread_mutex_unlock(&mu);
 }
+/* ZINC_DEV_SETFILL=2, to compare: they are asked for again at the start of each round (metal_fill.h) */
+static void sets_ask(void) {
+    static int asked = -1;
+    if (asked < 0) {
+        const char *v = getenv("ZINC_DEV_SETFILL");
+        asked = v && *v == '2';
+    }
+    if (!asked) return;
+    pthread_mutex_lock(&mu);
+    for (int i = 0; i < 2; i++)
+        if (rset[i] && (!i || !resting)) M0(void, rset[i], "requestResidency");
+    pthread_mutex_unlock(&mu);
+}
+/* ZINC_DEV_SETFILL=1, to compare: the sets belong to the filler's queue too, so work that has them is under way while
+ * our own queue is empty (the drafts are made then). mu held. */
+static bool on_fill[2];
+static void sets_on_fill(bool on) {
+    static int asked = -1;
+    if (asked < 0) {
+        const char *v = getenv("ZINC_DEV_SETFILL");
+        asked = v && *v == '1';
+    }
+    if (!asked || !fill.running || !fill.pso || !fill.q) return;
+    for (int i = 0; i < 2; i++) {
+        bool want = on && rset[i] && (!i || !resting);
+        if (want == on_fill[i]) continue;
+        if (want) M1(void, fill.q, "addResidencySet:", id, rset[i]);
+        else M1(void, fill.q, "removeResidencySet:", id, rset[i]);
+        on_fill[i] = want;
+    }
+}
+/* what macOS says about all of it: the working set it recommends, what the device has allocated; per set (0 what
+ * stays, 1 what rests) bytes and pieces; how often they were committed; and when (ns) each came to the queue, and the
+ * second was asked for first */
+void zinc_mtl_wire_facts(uint64_t *o) {
+    memset(o, 0, 10 * sizeof *o);
+    if (!dev) return;
+    pthread_mutex_lock(&mu);
+    o[0] = M0(uint64_t, dev, "recommendedMaxWorkingSetSize"), o[1] = M0(NSUInteger, dev, "currentAllocatedSize");
+    for (int i = 0; i < 2; i++)
+        if (rset[i]) o[2 + 2 * i] = M0(uint64_t, rset[i], "allocatedSize"), o[3 + 2 * i] = M0(NSUInteger, rset[i], "allocationCount");
+    o[6] = set_commits, o[7] = set_at[0], o[8] = set_at[1], o[9] = set_at[2];
+    pthread_mutex_unlock(&mu);
+}
 void zinc_mtl_wire_commit(void) {
     pthread_mutex_lock(&mu);
+    set_commits++;
     for (int i = 0; i < 2; i++)
         if (rset[i]) {
             M0(void, rset[i], "commit");
             if (!i || !resting) M0(void, rset[i], "requestResidency");
+            if (i && !resting && !set_at[2]) set_at[2] = (uint64_t)(secs() * 1e9);
         }
+    sets_on_fill(true);
     pthread_mutex_unlock(&mu);
 }
 /* The buffers that launches name (the trunk, the K/V) into set 1 or out of it, from the next commit on. Returns the bytes in it that are
@@ -540,6 +589,7 @@ void zinc_mtl_wire_rest(bool rest, void *sp) {
         else M1(void, st(sp)->q, "addResidencySet:", id, rset[1]), M0(void, rset[1], "requestResidency");
     }
     resting = rest;
+    sets_on_fill(true);
     pthread_mutex_unlock(&mu);
 }
 /* after a sync: a finished command buffer may still hold what it read */
