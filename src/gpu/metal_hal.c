@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef void *id;
@@ -100,8 +101,9 @@ static void drop_where(uintptr_t key, bool by_tag) {
 }
 
 /* ---- streams ---- */
+enum { MAXP = 24 };
 enum { IN_FLIGHT = 32 }; /* command buffers sent and not looked at yet (a queue takes 64) */
-typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; int n, n_sent; bool failed; struct Stream *next; } Stream;
+typedef struct Stream { id q, cb, enc, last, sent[IN_FLIGHT]; void *what[IN_FLIGHT], *now; int n, n_sent; bool failed; struct Stream *next; } Stream;
 static Stream *def, *streams;
 
 static Stream *st(void *s) { return s ? (Stream *)s : def; }
@@ -114,9 +116,47 @@ static void end_enc(Stream *s) {
     }
 }
 
+/* ---- ZINC_METAL_PROF (engine/metal_prof.zig): where a token's time goes. 2: a command buffer a launch, so that
+ * each kernel has a time of its own (slower, and without the overlap of small ones) ---- */
+enum { P_BUSY, P_GAP, P_LONGEST, P_DRIVER, P_ENCODE, P_COMMIT, P_WAIT, P_BUFFERS, P_LAUNCHES, P_N };
+static double prof[P_N], prof_end; /* seconds, then counts */
+static int prof_on;
+static double secs(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+typedef struct { id pso; int n; unsigned char size[MAXP]; bool ptr[MAXP], nulls; char name[40]; double gpu; uint64_t runs; } Func;
+static Func *funcs[256];
+static int n_funcs;
+static void prof_cb(id cb, Func *f) { /* oldest first */
+    double a = M0(double, cb, "GPUStartTime"), b = M0(double, cb, "GPUEndTime");
+    double gap = prof_end > 0 ? a - prof_end : 0;
+    if (b <= 0) return;
+    prof[P_BUFFERS]++;
+    prof[P_BUSY] += b - (gap < 0 ? prof_end : a);
+    if (gap > 0) prof[P_GAP] += gap;
+    if (gap > prof[P_LONGEST]) prof[P_LONGEST] = gap;
+    prof[P_DRIVER] += M0(double, cb, "kernelEndTime") - M0(double, cb, "kernelStartTime");
+    if (b > prof_end) prof_end = b;
+    if (f) f->gpu += b - a, f->runs++;
+}
+void zinc_mtl_prof_set(int on) { prof_on = on; }
+void zinc_mtl_prof_get(double *out) {
+    memcpy(out, prof, sizeof prof);
+    prof[P_LONGEST] = 0;
+}
+bool zinc_mtl_prof_kernel(int i, const char **name, double *s, uint64_t *runs) {
+    if (i >= n_funcs) return false;
+    *name = funcs[i]->name, *s = funcs[i]->gpu, *runs = funcs[i]->runs;
+    return true;
+}
+
 static bool wait_cb(id cb) {
     if (!cb) return true;
+    double t = prof_on ? secs() : 0;
     M0(void, cb, "waitUntilCompleted");
+    if (prof_on) prof[P_WAIT] += secs() - t;
     if (M0(NSUInteger, cb, "status") == 5) { /* MTLCommandBufferStatusError */
         say_err("command buffer failed", M0(id, cb, "error"));
         return false;
@@ -129,18 +169,23 @@ static bool wait_cb(id cb) {
 static void reap(Stream *s, int k) {
     for (int i = 0; i < k; i++) {
         if (!wait_cb(s->sent[i])) s->failed = true;
+        if (prof_on) prof_cb(s->sent[i], s->what[i]);
         M0(void, s->sent[i], "release");
     }
     s->n_sent -= k;
     memmove(s->sent, s->sent + k, (size_t)s->n_sent * sizeof *s->sent);
+    memmove(s->what, s->what + k, (size_t)s->n_sent * sizeof *s->what);
 }
 
 /* commit the open command buffer (no wait); it becomes s->last */
 static void flush(Stream *s) {
     end_enc(s);
     if (!s->cb) return;
+    double t = prof_on ? secs() : 0;
     M0(void, s->cb, "commit");
+    if (prof_on) prof[P_COMMIT] += secs() - t;
     if (s->n_sent == IN_FLIGHT) reap(s, IN_FLIGHT / 2);
+    s->what[s->n_sent] = s->now, s->now = 0;
     s->sent[s->n_sent++] = s->cb;
     if (s->last) M0(void, s->last, "release");
     s->last = M0(id, s->cb, "retain"), s->cb = 0, s->n = 0;
@@ -455,14 +500,19 @@ bool zinc_mtl_event_record(void *e, void *sp) {
 bool zinc_mtl_event_sync(void *e) {
     Event *ev = e;
     if (!ev) return false;
+    double t = prof_on ? secs() : 0;
     /* about 10 ms of polling, then asleep; a command buffer that failed never signals */
     for (int i = 0; ev->polled && i < 200000; i++) {
-        if (M0(uint64_t, ev->sev, "signaledValue") >= ev->want) return true;
+        if (M0(uint64_t, ev->sev, "signaledValue") >= ev->want) {
+            if (prof_on) prof[P_WAIT] += secs() - t;
+            return true;
+        }
         if (i % 256 == 255 && M0(NSUInteger, ev->cb, "status") >= 4) break;
 #if defined(__aarch64__)
         __asm__ volatile("isb"); /* some 30 ns, as spin loops there do */
 #endif
     }
+    if (prof_on) prof[P_WAIT] += secs() - t;
     return wait_cb(ev->cb);
 }
 bool zinc_mtl_stream_wait_event(void *s, void *e) { /* across queues: wait here */
@@ -509,8 +559,6 @@ bool zinc_mtl_stream_broken(void *sp) {
 
 /* ---- kernels: a library from MSL source; parameters read from each kernel's signature ---- */
 typedef struct { id lib; char *src; } Module;
-enum { MAXP = 24 };
-typedef struct { id pso; int n; unsigned char size[MAXP]; bool ptr[MAXP], nulls; } Func;
 
 void *zinc_mtl_load_source(const char *src) {
     if (!dev) return 0;
@@ -589,6 +637,8 @@ void *zinc_mtl_get_func(void *mp, const char *name) {
     Func *out = malloc(sizeof *out);
     if (!out) return M0(void, f.pso, "release"), (void *)0;
     *out = f;
+    snprintf(out->name, sizeof out->name, "%s", name);
+    if (n_funcs < 256) funcs[n_funcs++] = out;
     return out;
 }
 
@@ -605,6 +655,7 @@ bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned b
     if (!dev || !f) return false;
     if ((NSUInteger)bx * by * bz > M0(NSUInteger, f->pso, "maxTotalThreadsPerThreadgroup") || smem > max_smem) return false;
     Stream *s = st(sp);
+    double t = prof_on ? secs() : 0;
     id enc = compute(s);
     M1(void, enc, "setComputePipelineState:", id, f->pso);
     unsigned nulls = 0;
@@ -632,6 +683,10 @@ bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned b
     if (smem) M2(void, enc, "setThreadgroupMemoryLength:atIndex:", NSUInteger, (smem + 15) & ~15u, NSUInteger, 0);
     MTLSize g = { gx, gy, gz }, b = { bx, by, bz };
     M2(void, enc, "dispatchThreadgroups:threadsPerThreadgroup:", MTLSize, g, MTLSize, b);
+    if (prof_on) {
+        prof[P_ENCODE] += secs() - t, prof[P_LAUNCHES]++;
+        if (prof_on == 2) return s->now = f, flush(s), true;
+    }
     if (++s->n >= (s->n_sent ? 128 : 24)) flush(s); /* keep the GPU fed (an idle one soon); order holds within the queue */
     return true;
 }
