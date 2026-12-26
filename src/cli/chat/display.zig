@@ -1882,6 +1882,7 @@ test "a subagent leaves one line, at once when it is over, and a click opens its
     for (&two, [_][]const u8{ "Audit codecs", "Audit minis" }) |*x, n| {
         x.* = d.crew.add(n);
         d.crew.begin(x.*);
+        x.*.?.from = std.math.maxInt(i64) / 2; // no time behind their lines, however slow the machine is
     }
     d.subOver(two[0], true, "All good.");
     d.subOver(two[1], false, @import("mates.zig").cut_off ++ "No connection to a.org could be made (its certificate). To let it finish call task.");
