@@ -6,6 +6,7 @@
 //! decode the tiles and give the CPU's bits.
 const debug_env = @import("debug_env");
 const std = @import("std");
+const rprof = @import("round_prof.zig");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
 const Gpu = @import("gpu.zig").Gpu;
@@ -883,7 +884,9 @@ pub const XCache = struct {
             return;
         }
         // Wait on the host for the fill stream to finish reading the staging buffer.
+        const t0 = if (rprof.on) rprof.clock() else 0;
         if (x.sent != null) try hal.Backend.syncEvent(x.sent);
+        if (rprof.on) rprof.filled(0, rprof.clock() -| t0);
         if (pool != null and need >= 2) {
             const Job = struct {
                 x: *const XCache,
@@ -956,6 +959,7 @@ pub const XCache = struct {
         // sent now names the copy stream: prepFills syncs it before rowbuf is rewritten.
         errdefer hal.Backend.recordEvent(x.sent, x.fstream) catch {};
         errdefer hal.Backend.recordEvent(x.fdone, x.fstream) catch {};
+        if (rprof.on) rprof.filled(x.s.n_pending * x.slot_bytes, 0);
         for (x.s.pending[0..x.s.n_pending], 0..) |p, i| {
             const dst = x.slotAddr(p.slot);
             const bp = x.lbp[p.li];
