@@ -2,7 +2,7 @@
 // int8 per 64 rounded half away (quant_bp3.c), one int32 dot per 64-column half, then
 // (as ws)(dot - zp sum) folded in group order into two sums, silu by xeExp (math.zig expX),
 // the k outputs summed in routing order. Float ops are _rn intrinsics: nothing contracts.
-// Included by matvec.cu after rotSign.
+// Included by matvec.cu after rotSign; by matvec_wide.cu for the row templates alone (XE_ROWS_ONLY).
 
 // math.zig expX: Cody-Waite, Cephes polynomial, 2^k by bits; x clamped to [-87, 88]
 __device__ __forceinline__ float xeExp(float x) {
@@ -44,11 +44,13 @@ __device__ __forceinline__ void xeQuant64(float a, float b, signed char *q, floa
 }
 
 // x [cols] as zinc_quantize_act_g64 does it (one warp per 64)
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_quant(const float *x, signed char *xq, float *xs, unsigned cols) {
     unsigned g = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32, lane = threadIdx.x & 31;
     if (g * 64 >= cols) return;
     xeQuant64(x[g * 64 + lane], x[g * 64 + 32 + lane], xq + g * 64, xs + g, 1.f);
 }
+#endif
 
 // One cached matrix's rows for the hits i < count[0] (grid.y), in the file's own layout:
 // 8x128 tiles (F = 2 BP2, 3 BP3, 4 Q4) at moff, their f16 scales at soff. A warp takes half
@@ -228,6 +230,7 @@ __device__ __forceinline__ void xeRowsL(const unsigned char *tiles, const unsign
     }
 }
 
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(256) k_xe_mv(const unsigned char *pool, const unsigned *slots, const unsigned *count,
                                                           unsigned long long slot_bytes, unsigned long long moff, unsigned long long soff,
                                                           const signed char *xq, const float *xs, unsigned long long xstride, float *out,
@@ -250,10 +253,12 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_mv(const unsigned char *p
     else if (fmt == 14) xeRowsL<14>(m + moff, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else __trap();
 }
+#endif
 
 // k_xe_mv over k_xloop_route's entries (ent [count][4] addresses: gate_up tiles, scales,
 // down tiles, scales; which 0 or 2): a hit's slot or a miss's scratch slot. The same rows
 // as k_xe_mv, so the same bits.
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(256) k_xloop_mv(const unsigned long long *ent, unsigned which, const unsigned *count,
                                                              const signed char *xq, const float *xs, unsigned long long xstride,
                                                              float *out, unsigned rows, unsigned cols, float zp, unsigned L,
@@ -276,6 +281,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xloop_mv(const unsigned long
     else if (fmt == 14) xeRowsL<14>(m, sc, a8, as, o, rows, cols, zp, L, row0, T);
     else __trap();
 }
+#endif
 
 // Grouped rows (one launch for all rows of a layer): as xeRows, but a block is one expert
 // and one weight row tile (grid.z one token tile of <= 8 occurrences), and the weight words
@@ -482,6 +488,7 @@ __device__ __forceinline__ unsigned xeGather(const unsigned *tables, unsigned n,
 // k_xe_mv for n rows at once: grid.y the n kb (row, hit) entries of tables (kb <= mh a row),
 // of which the first of each slot runs it for the slot's rows (grid.z: their tiles of 8), the
 // rest return. Each (row, hit) lands at out + (row mh + hit) rows, as k_xe_mv puts it.
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(256) k_xe_g_mv(const unsigned char *pool, const unsigned *tables, unsigned n, unsigned kb,
                                                             unsigned mh, unsigned long long slot_bytes, unsigned long long moff,
                                                             unsigned long long soff, const signed char *xq, const float *xs,
@@ -505,8 +512,10 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_g_mv(const unsigned char 
     else if (fmt == 14) xeRowsGL<14>(m + moff, sc, xq, xs, out, rows, cols, zp, L, row0, T, oc, qcnt, in_stride, in_mode, mh);
     else __trap();
 }
+#endif
 
 // act = silu(gate) * up per hit, int8 per 64 (one warp per group of 64)
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_act(const float *gu, const unsigned *count, signed char *aq, float *as, unsigned I) {
     unsigned i = blockIdx.y;
     if (i >= count[0]) return;
@@ -517,9 +526,11 @@ extern "C" __global__ void k_xe_act(const float *gu, const unsigned *count, sign
     float v1 = __fmul_rn(xeSilu(p[32 + lane]), p[I + 32 + lane]);
     xeQuant64(v0, v1, aq + (size_t)i * I + g * 64, as + (size_t)i * (I / 64) + g, 1.f);
 }
+#endif
 
 // k_xe_act for n rows' hits (grid.y: the n kb entries y = r kb + h of tables, as k_xe_g_mv;
 // the hits h < count): gu/aq/as indexed by r mh + h, as k_xe_g_mv lays them.
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_g_act(const float *gu, const unsigned *tables, unsigned kb, unsigned mh, signed char *aq, float *as,
                                       unsigned I) {
     unsigned r = blockIdx.y / kb, h = blockIdx.y % kb;
@@ -532,6 +543,7 @@ extern "C" __global__ void k_xe_g_act(const float *gu, const unsigned *tables, u
     float v1 = __fmul_rn(xeSilu(p[32 + lane]), p[I + 32 + lane]);
     xeQuant64(v0, v1, aq + (size_t)flat * I + g * 64, as + (size_t)flat * (I / 64) + g, 1.f);
 }
+#endif
 
 // s <- H s (rot.fwht), then int8 per 64 with the scales times 1/sqrt(n) (bpx.quantRot)
 __device__ void xeRotQuant(float *s, unsigned n, signed char *q, float *qs) {
@@ -573,14 +585,17 @@ __device__ void xeRotQuant(float *s, unsigned n, signed char *q, float *qs) {
 }
 
 // R x as int8 per 64 (one block, n <= ROT_MAX)
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(1024) k_xe_rot_x(const float *x, signed char *xq, float *xs, unsigned n, unsigned seed) {
     __shared__ float s[ROT_MAX];
     for (unsigned i = threadIdx.x; i < n; i += blockDim.x) s[i] = __fmul_rn(x[i], rotSign(seed, i));
     xeRotQuant(s, n, xq, xs);
 }
+#endif
 
 // k_xe_rot_x for nrows rows at once (grid.y), each row's int8 at its own slice: x is
 // [nrows][n], xq/xs likewise.
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(1024) k_xe_g_rot_x(const float *x, signed char *xq, float *xs, unsigned n, unsigned seed,
                                                                 unsigned nrows) {
     __shared__ float s[ROT_MAX];
@@ -590,8 +605,10 @@ extern "C" __global__ void __launch_bounds__(1024) k_xe_g_rot_x(const float *x, 
     for (unsigned i = threadIdx.x; i < n; i += blockDim.x) s[i] = __fmul_rn(xr[i], rotSign(seed, i));
     xeRotQuant(s, n, xq + (size_t)r * n, xs + (size_t)r * (n / 64));
 }
+#endif
 
 // k_xe_act with h rotated: one block per hit, I <= ROT_MAX
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(1024) k_xe_act_rot(const float *gu, const unsigned *count, signed char *aq, float *as, unsigned I, unsigned seed) {
     __shared__ float s[ROT_MAX];
     unsigned i = blockIdx.x;
@@ -600,8 +617,10 @@ extern "C" __global__ void __launch_bounds__(1024) k_xe_act_rot(const float *gu,
     for (unsigned j = threadIdx.x; j < I; j += blockDim.x) s[j] = __fmul_rn(__fmul_rn(xeSilu(p[j]), p[I + j]), rotSign(seed, j));
     xeRotQuant(s, I, aq + (size_t)i * I, as + (size_t)i * (I / 64));
 }
+#endif
 
 // k_xe_act_rot for n rows' hits (grid.x: the n kb entries, as k_xe_g_act), by r mh + h.
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(1024) k_xe_g_act_rot(const float *gu, const unsigned *tables, unsigned kb, unsigned mh,
                                                                   signed char *aq, float *as, unsigned I, unsigned seed) {
     __shared__ float s[ROT_MAX];
@@ -612,9 +631,11 @@ extern "C" __global__ void __launch_bounds__(1024) k_xe_g_act_rot(const float *g
     for (unsigned j = threadIdx.x; j < I; j += blockDim.x) s[j] = __fmul_rn(__fmul_rn(xeSilu(p[j]), p[I + j]), rotSign(seed, j));
     xeRotQuant(s, I, aq + (size_t)flat * I, as + (size_t)flat * (I / 64));
 }
+#endif
 
 // y[j] = sum in routing order of w[o] * (expert o's row j): ord null, the hits in order
 // (count[0] of them); else ord [n | codes], a code hit i or 0x80000000 | CPU row i (yc)
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_sum(const float *yk, const float *yc, const unsigned *ord, const float *w, const unsigned *count,
                                     float *y, unsigned H) {
     unsigned j = blockIdx.x * blockDim.x + threadIdx.x;
@@ -628,9 +649,11 @@ extern "C" __global__ void k_xe_sum(const float *yk, const float *yc, const unsi
     }
     y[j] = s;
 }
+#endif
 
 // k_xe_sum for n rows (grid.y): row r's [n | codes] at ord + r (1 + mh), weights at
 // w + r mh, hits' outputs at yk + r mh H; a CPU code indexes yc over every row
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_sum_rows(const float *yk, const float *yc, const unsigned *ord, const float *w, float *y,
                                          unsigned H, unsigned mh) {
     unsigned j = blockIdx.x * blockDim.x + threadIdx.x, r = blockIdx.y;
@@ -645,10 +668,12 @@ extern "C" __global__ void k_xe_sum_rows(const float *yk, const float *yc, const
     }
     y[(size_t)r * H + j] = s;
 }
+#endif
 
 // ---- grouped routing (one launch for all rows) ----
 // k_route for n rows (grid.x): row r's [k | ids..] at tables + r (1 + mh), its weights at
 // w + r mh, and its k_xe_sum_rows order (hit indices, routing order) at ord + r (1 + mh).
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_g_route(const float *l, unsigned E, unsigned k, unsigned norm, unsigned *tables, unsigned *ord, float *w,
                                         unsigned mh) {
     unsigned r = blockIdx.x;
@@ -659,11 +684,13 @@ extern "C" __global__ void k_xe_g_route(const float *l, unsigned E, unsigned k, 
         for (unsigned i = 0; i < k; i++) od[1 + i] = i;
     }
 }
+#endif
 
 // ---- Multi-row batched verify / serving experts (Issue #3): 1 weight load per distinct expert ----
 
 // Group (row r, hit i) pairs across n <= 16 rows by physical slot/expert id.
 // grp[0] = ng; grp[1 + g*18] = slot, [1] = cnt (1..16), [2+p] = (r << 4) | i.
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(32) k_xe_group_rows(const unsigned *table, unsigned n, unsigned tstride, unsigned *grp) {
     __shared__ unsigned s_sl[128];
     __shared__ unsigned s_cnt[128];
@@ -708,6 +735,7 @@ extern "C" __global__ void __launch_bounds__(32) k_xe_group_rows(const unsigned 
         if (lane < cnt) dst[2 + lane] = s_pair[g][lane];
     }
 }
+#endif
 
 template <int F>
 __device__ __forceinline__ void xePrepAGrp(const signed char *a8, const float *as, unsigned cols, float zp,
@@ -928,6 +956,7 @@ __device__ __forceinline__ void xeMvGrpRun(const unsigned char *tiles, const uns
 
 // Grouped multi-row expert matvec: loads each distinct expert's weights once across up to 4 rows at a time.
 // Bit-exact to per-row k_xe_mv; cols <= 2048.
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(256) k_xe_mv_grp(const unsigned char *pool, const unsigned *grp,
                                                               unsigned long long slot_bytes, unsigned long long moff,
                                                               unsigned long long soff, const signed char *xq, const float *xs,
@@ -953,6 +982,7 @@ extern "C" __global__ void __launch_bounds__(256) k_xe_mv_grp(const unsigned cha
     else if (fmt == 14) xeMvGrpRun<14>(m + moff, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp, L, row0, T, sA, sSc, sOff);
     else __trap();
 }
+#endif
 
 // Tile-per-warp grouped expert matvec (Q4 / Q6 tiles): bit for bit k_xe_mv_grp, same grid (blocks(rows) x groups),
 // 128 threads. A warp takes one whole 8-row tile of the expert (all cols: NG tiles of 128 columns, contiguous in the
@@ -1110,26 +1140,33 @@ __device__ __forceinline__ void xeTpEntry(const unsigned char *pool, const unsig
 }
 
 // rows % 8 == 0 and cols in {256, 512, 1024, 2048} (the host falls back to k_xe_mv_grp otherwise)
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(128) k_xe_tp4(const unsigned char *pool, const unsigned *grp, unsigned long long slot_bytes,
                                                            unsigned long long moff, unsigned long long soff, const signed char *xq,
                                                            const float *xs, unsigned long long xrow_stride, unsigned long long xhit_stride,
                                                            float *out, unsigned out_row_stride, unsigned rows, unsigned cols, float zp) {
     xeTpEntry<4>(pool, grp, slot_bytes, moff, soff, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp);
 }
+#endif
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(128) k_xe_tpt4(const unsigned char *pool, const unsigned *grp, unsigned long long slot_bytes,
                                                            unsigned long long moff, unsigned long long soff, const signed char *xq,
                                                            const float *xs, unsigned long long xrow_stride, unsigned long long xhit_stride,
                                                            float *out, unsigned out_row_stride, unsigned rows, unsigned cols, float zp) {
     xeTpEntry<14>(pool, grp, slot_bytes, moff, soff, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp);
 }
+#endif
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(128) k_xe_tp6(const unsigned char *pool, const unsigned *grp, unsigned long long slot_bytes,
                                                            unsigned long long moff, unsigned long long soff, const signed char *xq,
                                                            const float *xs, unsigned long long xrow_stride, unsigned long long xhit_stride,
                                                            float *out, unsigned out_row_stride, unsigned rows, unsigned cols, float zp) {
     xeTpEntry<6>(pool, grp, slot_bytes, moff, soff, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp);
 }
+#endif
 
 // Multi-row FWHT rotation + int8 quant of x (grid.x = rows, n <= ROT_MAX).
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(1024) k_xe_rot_x_rows(const float *x, signed char *xq, float *xs, unsigned n, unsigned seed) {
     __shared__ float s[ROT_MAX];
     size_t r = blockIdx.x;
@@ -1137,8 +1174,10 @@ extern "C" __global__ void __launch_bounds__(1024) k_xe_rot_x_rows(const float *
     for (unsigned i = threadIdx.x; i < n; i += blockDim.x) s[i] = __fmul_rn(xr[i], rotSign(seed, i));
     xeRotQuant(s, n, xq + r * n, xs + r * (n / 64));
 }
+#endif
 
 // Multi-row SiLU*up + FWHT rotation + int8 quant for n rows (grid.x = mh, grid.y = n, I <= ROT_MAX).
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void __launch_bounds__(1024) k_xe_act_rot_rows(const float *gu, const unsigned *table, unsigned tstride, unsigned mh,
                                                                      signed char *aq, float *as, unsigned I, unsigned seed) {
     __shared__ float s[ROT_MAX];
@@ -1149,8 +1188,10 @@ extern "C" __global__ void __launch_bounds__(1024) k_xe_act_rot_rows(const float
     for (unsigned j = threadIdx.x; j < I; j += blockDim.x) s[j] = __fmul_rn(__fmul_rn(xeSilu(p[j]), p[I + j]), rotSign(seed, j));
     xeRotQuant(s, I, aq + idx * I, as + idx * (I / 64));
 }
+#endif
 
 // Multi-row SiLU*up + int8 quant for n rows (grid.z = n, grid.y = mh).
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_act_rows(const float *gu, const unsigned *table, unsigned tstride, unsigned mh,
                                          signed char *aq, float *as, unsigned I) {
     unsigned r = blockIdx.z, i = blockIdx.y;
@@ -1163,8 +1204,10 @@ extern "C" __global__ void k_xe_act_rows(const float *gu, const unsigned *table,
     float v1 = __fmul_rn(xeSilu(p[32 + lane]), p[I + 32 + lane]);
     xeQuant64(v0, v1, aq + idx * I + g * 64, as + idx * (I / 64) + g, 1.f);
 }
+#endif
 
 // Multi-row weighted sum for GPU-routed resident layers (grid.y = n).
+#ifndef XE_ROWS_ONLY
 extern "C" __global__ void k_xe_sum_routed_rows(const float *yk, const unsigned *table, unsigned tstride, const float *wts,
                                                 unsigned wstride, float *y, unsigned H, unsigned mh) {
     unsigned j = blockIdx.x * blockDim.x + threadIdx.x, r = blockIdx.y;
@@ -1176,3 +1219,4 @@ extern "C" __global__ void k_xe_sum_routed_rows(const float *yk, const unsigned 
     for (unsigned i = 0; i < cnt; i++) s = __fadd_rn(s, __fmul_rn(wr[i], yr[(size_t)i * H + j]));
     y[(size_t)r * H + j] = s;
 }
+#endif
