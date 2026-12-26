@@ -306,10 +306,11 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     st.pos = if (ga == null) p0 + n else p0; // the CPU core appended its rows
 }
 
-/// A one-path round's PLE step on the device (Vulkan): no wait for its streams, no round trip.
+/// A one-path round's PLE step on the device (Vulkan, CUDA but not HIP): no wait for its streams, no round trip.
 /// ZINC_PLE_ROUND_GPU=1; off by default: it rounds otherwise than the host's step.
 fn pleRoundGpu() bool {
-    return hal.vulkan() and (ple_gpu orelse debug_env.pleRoundGpu());
+    const gpu_api = hal.vulkan() or (!hal.metal and hal.api == .cuda and !hal.hip);
+    return gpu_api and (ple_gpu orelse debug_env.pleRoundGpu());
 }
 
 /// pleRoundGpu's answer in tests.
