@@ -84,6 +84,7 @@ pub const telemetry = @import("cli/telemetry.zig");
 pub const doctor = @import("cli/doctor.zig");
 pub const doctor_gpu = @import("cli/doctor_gpu.zig");
 pub const gpu_trial = @import("cli/gpu_trial.zig");
+pub const card_ready = @import("cli/card_ready.zig");
 pub const init_watch = @import("gpu/init_watch.zig");
 pub const vram_users = @import("cli/vram_users.zig");
 pub const metal_check = @import("cli/metal_check.zig");

@@ -226,6 +226,7 @@ const kv_bytes_per_token = 10 * 2 * 2 * 256 * 2;
 pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_dir: []const u8, ram_gib: f64, drafts: bool, out: *std.Io.Writer) !usize {
     const p = try Paths.init(a, data_dir);
     const free = freeDiskGib(home);
+    @import("card_ready.zig").start(io, a); // (also after an update, which install.sh ends with this setup)
 
     try out.print("\n{s}Model files{s} {s}(in {s}, {d:.0} GiB free on disk){s}\n", .{ bold, reset, dim, data_dir, free, reset });
     const models = std.fs.path.dirname(p.model) orelse p.model;

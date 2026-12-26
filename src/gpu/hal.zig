@@ -366,7 +366,25 @@ pub fn growFails(site: []const u8) struct { n: u64, last_bytes: u64 } {
 pub const jit_msg_ns: u64 = std.time.ns_per_s;
 /// Tests: lower the wait so a 200 ms injected load crosses it.
 pub var jit_warn_after_ns: u64 = jit_msg_ns;
-pub const jit_msg = "zn: compiling GPU kernels for this card (first start only, can take a minute)\n";
+pub const jit_msg = "zn: preparing the graphics card, once after an update, about half a minute\n";
+const jit_msg_each = "zn: preparing the graphics card, about half a minute at each start: CUDA_CACHE_DISABLE or CUDA_CACHE_MAXSIZE keeps the driver from saving it\n";
+
+/// Whether the driver keeps what it compiled: not with its cache off, or too small for our 14 MB of it.
+pub fn jitKept() bool {
+    const env = @import("../sys/pc.zig").c;
+    return jitKeptWith(if (env.getenv("CUDA_CACHE_DISABLE")) |v| std.mem.span(v) else null, if (env.getenv("CUDA_CACHE_MAXSIZE")) |v| std.mem.span(v) else null);
+}
+fn jitKeptWith(off: ?[]const u8, max: ?[]const u8) bool {
+    if (off) |v| if (std.mem.eql(u8, v, "1")) return false;
+    const m = std.fmt.parseInt(u64, max orelse return true, 10) catch return true;
+    return m >= 32 << 20;
+}
+
+test "the driver's cache: off or too small, the kernels are compiled at each start" {
+    const t = std.testing;
+    try t.expect(jitKeptWith(null, null) and jitKeptWith("0", null) and jitKeptWith(null, "1073741824") and jitKeptWith(null, "?"));
+    try t.expect(!jitKeptWith("1", null) and !jitKeptWith(null, "1000000") and !jitKeptWith(null, "0"));
+}
 /// Tests: capture the JIT line here instead of stderr.
 pub var jit_sink: ?*std.Io.Writer = null;
 var jit_announced: std.atomic.Value(bool) = .init(false);
@@ -402,7 +420,7 @@ fn writeJitMsg() void {
     @import("../engine/loading.zig").kernels.store(true, .release);
     if (jit_sink) |w| {
         w.writeAll(jit_msg) catch {};
-    } else std.debug.print(jit_msg, .{});
+    } else std.debug.print("{s}", .{if (jitKept()) jit_msg else jit_msg_each});
 }
 
 const JitWatch = struct {
