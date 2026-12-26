@@ -40,7 +40,7 @@ pub const Glide = struct {
         if (!g.on) g.* = .{ .on = true, .when = now };
         g.of = @floatFromInt(x.total.load(.monotonic));
         const done: f64 = @floatFromInt(x.done.load(.monotonic));
-        g.stage = if (g.of > 0 and done < g.of) "" else if (x.kernels.load(.monotonic)) "Preparing the graphics card, only this once" else if (g.of > 0) "" else "Starting";
+        g.stage = if (g.of > 0 and done < g.of) "" else if (x.kernels.load(.monotonic)) preparing else if (g.of > 0) "" else "Starting";
         g.follow(now, done, 450);
     }
 
@@ -81,9 +81,10 @@ pub const Glide = struct {
         try o.print(a, "{s}{s}{s}", .{ if (look) |t| t.blue.seq() else "", name, off });
         var w = text.width(name);
         if (g.stage.len > 0) {
-            if (w + text.sep.len + g.stage.len > have) return w;
-            try o.print(a, "{s}" ++ text.sep ++ "{s}{s}", .{ dim, g.stage, off });
-            return w + text.sep.len + g.stage.len;
+            var s = g.stage; // (what stands behind a comma goes first where there is no room)
+            while (w + text.sep.len + s.len > have) s = s[0 .. std.mem.lastIndexOfScalar(u8, s, ',') orelse return w];
+            try o.print(a, "{s}" ++ text.sep ++ "{s}{s}", .{ dim, s, off });
+            return w + text.sep.len + s.len;
         }
         var b: [32]u8 = undefined;
         const s = g.numbers(&b);
@@ -131,6 +132,7 @@ pub const Glide = struct {
 };
 
 const G = 1 << 30;
+const preparing = "Preparing the graphics card, once after an update, about half a minute";
 
 test "loading: the bar follows the server's numbers evenly, never jumps and never goes back" {
     const t = std.testing;
@@ -182,6 +184,9 @@ test "loading: what the row says, wide and narrow, and at each stage" {
     try T.row(half, 12, "Qwen4");
     try T.row(.{ .at = 13 * G, .of = 13 * G }, 100, "Qwen4  ━━━━━━━━━━━━━━━━━━━━━━━━  13.0 of 13 GB");
     try T.row(.{ .stage = "Starting" }, 100, "Qwen4   Starting");
+    try T.row(.{ .stage = preparing }, 80, "Qwen4   Preparing the graphics card, once after an update, about half a minute");
+    try T.row(.{ .stage = preparing }, 60, "Qwen4   Preparing the graphics card, once after an update");
+    try T.row(.{ .stage = preparing }, 40, "Qwen4   Preparing the graphics card");
     var b: [96]u8 = undefined;
     try t.expectEqualStrings("Qwen4 is still loading, 6.5 of 13 GB", half.words(&b, "Qwen4"));
     try t.expectEqualStrings("Qwen4 is still loading", (Glide{ .stage = "Starting" }).words(&b, "Qwen4"));
