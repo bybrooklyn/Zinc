@@ -18,15 +18,19 @@ pub fn next(left: usize, per: usize) usize {
     return n;
 }
 
-/// The chunk to try when `per` had no VRAM.
+/// The chunk to try when `per` had no VRAM: half, up to whole blocks, so that two still hold a prompt
+/// of `per` tokens (a third pass for a few tokens streams the experts once more).
 pub fn less(per: usize) usize {
-    const h = per / 2;
-    return if (h >= block) h - h % block else h;
+    return if (per >= 2 * block) std.mem.alignForward(usize, (per + 1) / 2, block) else per / 2;
 }
 
 test "a prompt's cuts are whole blocks from its start, and its last chunk is no short one" {
     const t = std.testing;
-    try t.expectEqual(@as(usize, 1088), less(2212));
+    try t.expectEqual(@as(usize, 1152), less(2212));
+    for (2..5000) |per| { // smaller each time, and two of them do
+        try t.expect(less(per) < per);
+        if (per >= 2 * block) try t.expect(per - next(per, less(per)) <= less(per));
+    }
     for ([_]usize{ 128, 768, 1088, 1106, 2048, 4096 }) |per| for ([_]usize{ 65, 129, 1106, 2049, 2064, 2065, 2212, 4097, 4112, 9000 }) |all| {
         var at: usize = 0;
         while (at < all) {
