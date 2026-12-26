@@ -367,6 +367,10 @@ bool zinc_mtl_stream_broken(void *p) {
     return bad;
 }
 
+void zinc_mtl_prof_set(int) {}
+void zinc_mtl_prof_get(double *out) { memset(out, 0, 9 * sizeof *out); }
+bool zinc_mtl_prof_kernel(int, const char **, double *, uint64_t *) { return false; }
+
 // Tests. Every stream is synced before a change of mode.
 void zinc_sim_async(bool on) { async_on = on; }
 // after so many launches; true: the last one asked for has not come yet

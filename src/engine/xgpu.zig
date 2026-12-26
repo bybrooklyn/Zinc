@@ -32,6 +32,8 @@ const xown = @import("xown.zig");
 const XRot = @import("xrot.zig").XRot;
 const metal = @import("../gpu/metal.zig");
 const tape = @import("../gpu/metal_tape.zig");
+const prof = @import("metal_prof.zig");
+const check = @import("xgpu_check.zig");
 
 const Ptr = hal.DevPtr;
 const At = [4]u64; // an expert's pieces for the GPU, gate_up data and scales, down data and scales; 0: not here
@@ -289,6 +291,7 @@ pub const XGpu = struct {
         var changed = false;
         for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic)) {
             x.let(i);
+            prof.x.wired += 1;
             changed = true;
         };
         const t0 = Gpu.now();
@@ -304,13 +307,17 @@ pub const XGpu = struct {
             } else {
                 x.file[i] = got;
                 x.bytes += x.t.expert_bytes[i];
+                prof.x.wired += 1;
                 for (&x.table()[i], got) |*a, g| a.* = g.at;
                 changed = true;
                 if (Gpu.now() - t0 < wire_ns) continue;
             }
             break; // (Metal refuses more, or the time is up)
         }
-        if (changed) B.wireCommit();
+        if (changed) {
+            B.wireCommit();
+            prof.x.commits += 1;
+        }
     }
 
     /// Before a step's layers, with nothing of an earlier step under way.
@@ -319,6 +326,7 @@ pub const XGpu = struct {
         x.pool = pool;
         x.last = os.monoNs();
         x.refresh();
+        if (prof.on) prof.x.wiring += os.monoNs() - x.last;
         B.before_wait = .{ .ctx = x, .f = beforeWait };
     }
 
@@ -331,6 +339,7 @@ pub const XGpu = struct {
         B.forget(x.gpu.stream);
         x.last = os.monoNs();
         x.mu.unlock();
+        check.end();
     }
 
     /// Whether layer li of the running model is one of the tier's.
@@ -375,7 +384,8 @@ pub const XGpu = struct {
         }
         const f = x.fmt[li];
         try x.matrices(0, false, f.gu, xq, xs, 0, gu, 2 * x.inter, x.hidden);
-        if (B.eager()) x.serve();
+        // (a command buffer a launch: the HAL would soon wait for one that waits for the CPU, both for ever)
+        if (B.eager() or prof.each) x.serve();
         x.ready.wait(x.sent, s);
         try x.matrices(2, false, f.gu, xq, xs, 0, gu, 2 * x.inter, x.hidden);
         if (x.rot) |r| try r.act(gu, sel, aq, as, x.inter, x.k, bp.rot.?.dn_seed) else {
@@ -424,6 +434,7 @@ pub const XGpu = struct {
     fn serve(x: *XGpu) void {
         const no = x.served + 1;
         if (x.flushed < no) x.flush();
+        const t0 = if (prof.on) os.monoNs() else 0;
         var spins: u32 = 0;
         while (x.chosen.value() < no) {
             spins +%= 1;
@@ -431,6 +442,7 @@ pub const XGpu = struct {
             if (spins % (1 << 16) == 0 and B.broken(x.gpu.stream)) return x.giveUp();
             std.atomic.spinLoopHint();
         }
+        if (prof.on) prof.x.wait += os.monoNs() - t0;
         const li = x.li[x.served % most_open];
         const chose = words(x.owned[0], 1 + x.k);
         const list = @as([*]At, @ptrFromInt(x.owned[8]))[0 .. 3 * x.k];
@@ -445,6 +457,7 @@ pub const XGpu = struct {
             r.at[nr] = i;
             nr += 1;
         };
+        const t1 = if (prof.on) x.lookMissing(li, r.e[0..nr]) else 0;
         // two tasks an expert: its large half, its small one
         if (x.pool != null and nr > 0) x.pool.?.run(2 * nr, &r, read) else for (0..2 * nr) |t| read(&r, t);
         for (r.at[0..nr]) |i| {
@@ -455,8 +468,27 @@ pub const XGpu = struct {
         }
         x.served = no;
         x.ready.set(no);
+        if (prof.on) prof.x.reads += os.monoNs() - t1;
         x.missed += nr;
         x.t.noteAt(li, sel[0..n]); // (counted; what is not in memory is read ahead from now on)
+    }
+
+    /// The profile's: which of them the drive has to give. When the reads begin.
+    fn lookMissing(x: *XGpu, li: usize, es: []const u32) u64 {
+        prof.x.missing += es.len;
+        for (es) |e| {
+            var rs: [4][]const u8 = undefined;
+            _ = prefetch.ranges(x.t.layers[li], &.{e}, &rs);
+            for (rs) |r| {
+                const lo = std.mem.alignBackward(usize, @intFromPtr(r.ptr), std.heap.pageSize());
+                const hi = std.mem.alignForward(usize, @intFromPtr(r.ptr) + r.len, std.heap.pageSize());
+                if (@import("filemap.zig").inMemory(x.gpa, r)) |n| if (n * std.heap.pageSize() < hi - lo) {
+                    prof.x.from_drive += 1;
+                    break;
+                };
+            }
+        }
+        return os.monoNs();
     }
 
     fn giveUp(x: *XGpu) void {
@@ -530,6 +562,7 @@ pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
         if (!@import("builtin").is_test) if (d.xs_off) std.debug.print("zn: experts stay on the CPU ({s})\n", .{why}) else std.debug.print("zn: the GPU computes the experts where they lie, in {s}\n", .{if (t.own != null) "slots of our own" else "the mapped file"});
     }
     const x = d.xs orelse return false;
+    check.begin();
     x.begin(pool);
     return true;
 }
