@@ -1095,7 +1095,7 @@ pub const Session = struct {
         // (a block drafter's taps: the kept branch's rows move first, verifyTree)
         const tree = options.alt != null and self.st.dev != null and self.constraint == null and spec.treeAt(params.temperature);
         self.spec_depth.fixed_draft = options.drafter.taps;
-        if (@import("metal_drafts.zig").tier(&self.st) != null) self.spec_depth.onFilePages();
+        @import("metal_drafts.zig").price(&self.st, &self.spec_depth);
         const paths: usize = if (tree) 2 else 1;
         const tokens = try alloc.alloc(u32, cap + 2);
         defer alloc.free(tokens);
