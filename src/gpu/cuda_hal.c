@@ -290,6 +290,17 @@ int zinc_cuda_display(void) {
     return v;
 }
 
+/* ZINC_VRAM_FILL=7f (tests): every new block starts as this byte, not as whatever was there: a
+ * kernel that reads what nothing wrote then shows it each time, not now and then. */
+static void fill_new(uint64_t p, size_t bytes) {
+    static CUresult (*set8)(uint64_t, unsigned char, size_t);
+    const char *v = getenv("ZINC_VRAM_FILL");
+    if (!v || !*v) return;
+    if (!set8) set8 = dlsym(G.lib, "cuMemsetD8_v2");
+    if (!set8 || set8(p, (unsigned char)strtoul(v, nullptr, 16), bytes) != 0) return;
+    G.cuStreamSynchronize(nullptr); /* the memset only queues, and our streams do not wait for its stream */
+}
+
 ZincDevPtr zinc_cuda_buf_alloc(size_t bytes) {
     bind();
     if (!G.ready || !G.cuMemAlloc || bytes == 0) return 0;
@@ -301,6 +312,7 @@ ZincDevPtr zinc_cuda_buf_alloc(size_t bytes) {
         else tl_err = r;
         return 0;
     }
+    fill_new(ptr, bytes);
     return ptr;
 }
 
@@ -709,6 +721,7 @@ uint64_t zinc_cuda_vmm_map(ZincDevPtr p, size_t bytes) {
         G.cuMemRelease(h);
         return 0;
     }
+    fill_new(p, bytes);
     return h;
 }
 
