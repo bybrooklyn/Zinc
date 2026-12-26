@@ -295,8 +295,7 @@ test "Metal: experts on the GPU are wired up to the cap of the whole Mac and not
     for (0..8) |t| _ = (try m.step(&st, @intCast(30 + t), true)).?;
     const held = x.bytes;
     try testing.expect(held > 3 * Small.one);
-    xgpu.settle_ns = std.math.maxInt(u64);
-    x.given = 0;
+    xgpu.settle_ns = 100 * std.time.ns_per_s;
     Small.late = held;
     defer Small.late = null;
     Small.room = held / Small.one - 1;

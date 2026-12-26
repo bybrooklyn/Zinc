@@ -6,8 +6,9 @@ const std = @import("std");
 
 /// The whole Mac's memory just now, in bytes: wired by anyone, and free or freed without a loss.
 pub const Mac = struct { total: u64, wired: u64, free: u64, pressure: c_int = 1 };
-/// Percent of a Mac's memory that may be wired, by us and all others together (10 of 16 GB).
-pub const most_wired = 58;
+/// Percent of a Mac's memory that may be wired, by us and all others together (9.5 of 16 GB: under the 10 that are
+/// fine, since others wire memory between two looks).
+pub const most_wired = 55;
 /// And this much stays free for the user's programs.
 pub const stays_free: u64 = 3_000_000_000;
 
@@ -17,6 +18,64 @@ pub fn cap(m: Mac, held: u64, percent: u64) u64 {
     if (m.pressure >= 4) return 0;
     return @min((held + m.total / 100 * @min(percent, most_wired)) -| m.wired, (held + m.free) -| stays_free);
 }
+
+/// macOS counts what was wired or let go of some time later. So what we did lately is kept here, each amount with
+/// its own time, and our own sum beside macOS's: the larger one counts.
+pub const Books = struct {
+    others: u64 = 0, // wired by everyone else, as of the last quiet time
+    ours: u64 = 0, // the experts and the trunk
+    changed: u64 = 0, // when that last did
+    up: Late = .{},
+    down: Late = .{},
+
+    /// Every amount of the last `settle` ns, in slots of a sixteenth of that.
+    const Late = struct {
+        const slots = 18; // (more than can be young at once)
+        at: [slots]u64 = @splat(0), // when a slot began
+        bytes: [slots]u64 = @splat(0),
+        last: usize = 0,
+
+        fn add(l: *Late, n: u64, now: u64, settle: u64) void {
+            if (l.bytes[l.last] == 0 or now -| l.at[l.last] >= settle / 16) {
+                l.last = (l.last + 1) % slots;
+                l.at[l.last] = now;
+                l.bytes[l.last] = 0;
+            }
+            l.bytes[l.last] += n;
+        }
+        fn sum(l: *const Late, now: u64, young: u64) u64 {
+            var n: u64 = 0;
+            for (l.at, l.bytes) |at, b| if (now -| at < young) {
+                n += b;
+            };
+            return n;
+        }
+    };
+
+    /// We hold `ours` now.
+    pub fn see(b: *Books, ours: u64, now: u64, settle: u64) void {
+        if (ours == b.ours) return;
+        if (ours > b.ours) b.up.add(ours - b.ours, now, settle) else b.down.add(b.ours - ours, now, settle);
+        b.ours = ours;
+        b.changed = now;
+    }
+    /// All of ours was given back for a rest, and is wired again from here on.
+    pub fn woke(b: *Books, now: u64) void {
+        b.* = .{ .others = b.others, .changed = now };
+    }
+    /// The experts among ours (`held`) that may stay. What macOS still counts though it went is not taken for too
+    /// much again, or step by step all would go. When memory is short it is: then rather too much goes.
+    pub fn keep(b: *Books, m: Mac, held: u64, percent: u64, now: u64, settle: u64) u64 {
+        if (now -| b.changed > 4 * settle) b.others = m.wired -| b.ours;
+        const gone = if (m.pressure >= 2) 0 else b.down.sum(now, settle);
+        return cap(.{ .total = m.total, .wired = @max(m.wired -| gone, b.others + b.ours), .free = m.free + gone, .pressure = m.pressure }, held, percent);
+    }
+    /// And the experts there may be when more are wired: what macOS may not count yet comes off.
+    pub fn grow(b: *const Books, m: Mac, held: u64, percent: u64, now: u64, settle: u64) u64 {
+        const new = b.up.sum(now, settle + settle / 16); // (a slot's youngest may be that much younger than it)
+        return cap(.{ .total = m.total, .wired = @max(m.wired + new, b.others + b.ours), .free = m.free -| new, .pressure = m.pressure }, held, percent);
+    }
+};
 
 /// macOS warns that memory is short: half of what is held goes at once, and half of the rest for every further
 /// second of it. (Not at every step: a warning of a moment would take everything.)
@@ -98,14 +157,14 @@ pub const Room = struct {
 test "the cap on what is wired counts everyone's, leaves memory free, and gives back when macOS says so" {
     const t = std.testing;
     const G = 1_000_000_000;
-    const total = 100 * G; // (58 of them)
+    const total = 100 * G; // (55 of them)
     // nothing of ours yet: what the system and the trunk hold comes off
-    try t.expectEqual(53 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, most_wired));
+    try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, most_wired));
     // what we hold is in both counts, so the answer does not move while we grow
-    try t.expectEqual(53 * G, cap(.{ .total = total, .wired = 25 * G, .free = 70 * G }, 20 * G, most_wired));
+    try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 25 * G, .free = 70 * G }, 20 * G, most_wired));
     // the switch can only lower it
     try t.expectEqual(43 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 48));
-    try t.expectEqual(53 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 100));
+    try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 100));
     // little free: less, though not much is wired; far over: none
     try t.expectEqual(1 * G, cap(.{ .total = total, .wired = 5 * G, .free = 2 * G }, 2 * G, most_wired));
     try t.expectEqual(0, cap(.{ .total = total, .wired = 95 * G, .free = 0 }, 1 * G, most_wired));
@@ -118,6 +177,64 @@ test "the cap on what is wired counts everyone's, leaves memory free, and gives 
     try t.expectEqual(2 * G, w.look(2, 4 * G, 2 + std.time.ns_per_s));
     try t.expectEqual(Warned.none, w.look(1, 2 * G, 3 + std.time.ns_per_s));
     try t.expectEqual(1, w.times);
+}
+
+test "a count of macOS that follows late never lets more be wired than the cap, nor takes everything back" {
+    const t = std.testing;
+    const ms = std.time.ns_per_ms;
+    const settle = 500 * ms;
+    const M = 1_000_000;
+    const total = 17_180 * M;
+    const most = total / 100 * most_wired;
+    for ([_]u64{ 0, 50, 200, 450 }) |late| {
+        var b: Books = .{ .others = 1_800 * M };
+        var was: [8000]u64 = @splat(0); // what we held at each ms
+        var others: u64 = 1_800 * M;
+        var held: u64 = 0;
+        var peak: u64 = 0;
+        for (&was, 0..) |*w, i| {
+            const now = (10_000 + i) * ms;
+            if (i == 6000) others += 1_000 * M; // another program
+            const seen = if (i > late) was[i - late - 1] else 0;
+            const m: Mac = .{ .total = total, .wired = others + seen, .free = 12_000 * M };
+            if (i % 40 == 0) {
+                held = @min(held, b.keep(m, held, most_wired, now, settle));
+                b.see(held, now, settle);
+            }
+            if (i % 40 < 8 and held + 30 * M <= b.grow(m, held, most_wired, now, settle)) held += 30 * M;
+            b.see(held, now, settle);
+            w.* = held;
+            if (i < 6000) peak = @max(peak, others + held);
+            if (i > 6000 + late + 40) {
+                try t.expect(others + held <= most);
+                try t.expect(others + held + 400 * M > most); // (went once, not again and again)
+            }
+        }
+        try t.expect(peak <= most and peak + 100 * M > most);
+    }
+}
+
+test "what was just given back keeps nothing wired when memory is short" {
+    const t = std.testing;
+    const G = 1_000_000_000;
+    const s = std.time.ns_per_s;
+    var b: Books = .{ .others = 5 * G };
+    b.see(50 * G, 10 * s, s);
+    b.see(40 * G, 20 * s, s);
+    // macOS still counts the 10 that went
+    var m: Mac = .{ .total = 100 * G, .wired = 58 * G, .free = 30 * G };
+    try t.expectEqual(47 * G, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
+    try t.expectEqual(37 * G, b.grow(m, 40 * G, most_wired, 20 * s + 1, s));
+    m.pressure = 2;
+    try t.expectEqual(37 * G, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
+    m.pressure = 4;
+    try t.expectEqual(0, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
+    try t.expectEqual(0, b.grow(m, 40 * G, most_wired, 20 * s + 1, s));
+    // after a rest nothing of before is credited, and all that is wired is new
+    b.woke(30 * s);
+    b.see(10 * G, 30 * s, s);
+    m = .{ .total = 100 * G, .wired = 5 * G, .free = 90 * G };
+    try t.expectEqual(50 * G, b.grow(m, 10 * G, most_wired, 30 * s + 1, s));
 }
 
 test "the wired experts grow while no word waits for the drive, and go back when words do" {
