@@ -237,14 +237,14 @@ test "disk cache: save then load through the file, in each KV codec" {
         try d.access(io, "b.qpk.new", .{});
         try d.deleteFile(io, "b.qpk.new");
     }
-    { // a few large ones are limited in bytes, too: 2 GiB here (files with nothing in them)
+    { // a few large ones are limited in bytes, too: a tenth of 20 GiB here (files with nothing in them)
         const was = conv_store.freeBytes;
         defer conv_store.freeBytes = was;
         conv_store.freeBytes = struct {
-            fn none(_: []const u8) u64 {
-                return 0;
+            fn some(_: []const u8) u64 {
+                return 20 << 30;
             }
-        }.none;
+        }.some;
         var d = try std.Io.Dir.cwd().openDir(io, dir, .{});
         defer d.close(io);
         for ([_][]const u8{ "a.state", "b.state", "c.state" }, 1..) |name, t| {
