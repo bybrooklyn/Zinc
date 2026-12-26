@@ -2109,6 +2109,7 @@ pub const Gpu = struct {
         var rows: usize = 0;
         for (ms) |m| rows += m.rows;
         if (n == 1) return self.mvDevMany(ms, x, y);
+        if (hal.metal) return self.mmManyMetal(ms, n, rows, x, y);
         if (self.run0(ms)) |r| if (r.n == ms.len) return self.mmHit(r.hit, ms[0].enc, rows, ms[0].cols, n, x, y);
         for (0..n) |t| {
             var off: usize = 0;
@@ -2116,6 +2117,40 @@ pub const Gpu = struct {
                 try self.mvDev(m, x + t * m.cols * 4, y + (t * rows + off) * 4);
                 off += m.rows;
             }
+        }
+    }
+
+    /// The tokens of the last quantRows times int8 rows, token t's outputs at y + t * wide.
+    fn mmMetal(self: *Gpu, w: hal.DevPtr, rows_n: usize, cols_n: usize, n: usize, y: hal.DevPtr, wide_n: usize) !void {
+        var pw = w;
+        var pq = self.bq;
+        var ps = self.bs;
+        var py = y;
+        var rows: u32 = @intCast(rows_n);
+        var cols: u32 = @intCast(cols_n);
+        var nn: u32 = @intCast(n);
+        var wide: u32 = @intCast(wide_n);
+        var pg = [_]?*anyopaque{ &pw, &pq, &ps, &py, &rows, &cols, &nn, &wide };
+        if (self.k_gemm == null) self.k_gemm = try self.func("mm_q8q8");
+        return self.launch(self.k_gemm.?, .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, &pg);
+    }
+
+    /// mmDevMany where matrices of one layer lie in buffers of their own (Metal), with a step's bits: x goes to
+    /// int8 once for all that are int8, and the others take it as it is.
+    fn mmManyMetal(self: *Gpu, ms: []const Mat, n: usize, wide: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
+        var keep = false;
+        var i: usize = 0;
+        var off: usize = 0;
+        while (i < ms.len) {
+            const r = self.run0(ms[i..]) orelse return error.NotResident;
+            const cols = ms[i].cols;
+            if (r.hit.q8 and !r.hit.fact and r.hit.gl == 6 and self.act8 and cols % 64 == 0) {
+                try self.quantRows(x, cols, n, keep);
+                keep = true;
+                try self.mmMetal(r.hit.dev, r.rows, cols, n, y + off * 4, wide);
+            } else for (0..n) |t| try self.mvHit(r.hit, ms[i].enc, r.rows, cols, x + t * cols * 4, y + (t * wide + off) * 4);
+            i += r.n;
+            off += r.rows;
         }
     }
 
@@ -2421,11 +2456,7 @@ pub const Gpu = struct {
         if (hal.metal and w.q8 and !w.fact and w.gl == 6 and self.act8 and m.cols % 64 == 0 and !(mtl_gemm and n >= 32 and m.rows >= 64)) {
             // the tokens to int8, as a step's: a prompt gives the bits of single steps
             try self.quantRows(x, m.cols, n, keep);
-            var pq = self.bq;
-            var ps = self.bs;
-            var pg = [_]?*anyopaque{ &pw, &pq, &ps, &py, &rows, &cols, &nn };
-            if (self.k_gemm == null) self.k_gemm = try self.func("mm_q8q8");
-            return self.launch(self.k_gemm.?, .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, &pg);
+            return self.mmMetal(w.dev, m.rows, m.cols, n, y, m.rows);
         }
         // (fewer rows from 64 tokens: int8 as decode's matvecs, not float activations)
         if (w.q8 and !w.fact and w.gl == 6 and self.act8 and !hal.metal and m.cols % 64 == 0 and (dec_rows >= 256 or n >= 64) and blocks >= 16 and !gemm_off) {
