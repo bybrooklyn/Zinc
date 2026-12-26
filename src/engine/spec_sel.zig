@@ -83,8 +83,9 @@ pub const Sel = struct {
         if (pick.rows(a.len, b.len) >= Depth.sizes) return .{ .ka = a.len, .kb = b.len, .guess = -1 };
         s.log.xc = s.cacheOf(st);
         var base: [Depth.sizes]f64 = undefined;
-        for (&base, 0..) |*x, n| x.* = if (n == 0) 0 else d.baseMs(n) + if (d.fixed_draft) d.draft_ms else 0; // (a block is already paid for)
-        const m: pick.Model = .{ .L = s.log.L, .k = s.log.k, .log = &s.log, .table = &s.table, .pair = s.pair, .pa = pa orelse &d.p, .pb = &d.pb, .base = &base, .expert_ms = d.expertMs(), .ratio = d.ratio(), .miss = s.miss(), .recall = s.recall.estimate() };
+        const fit = d.fitted();
+        for (&base, 0..) |*x, n| x.* = if (n == 0) 0 else (if (fit) |f| f.baseMs(n) else d.baseMs(n)) + if (d.fixed_draft) d.draft_ms else 0; // (a block is already paid for)
+        const m: pick.Model = .{ .L = s.log.L, .k = s.log.k, .log = &s.log, .table = &s.table, .pair = s.pair, .pa = pa orelse &d.p, .pb = &d.pb, .base = &base, .expert_ms = if (fit) |f| f.expertMs() else d.expertMs(), .ratio = d.ratio(), .miss = s.miss(), .recall = s.recall.estimate() };
         return pick.choose(&m, prev, root, a, b, min_a, min_b);
     }
 

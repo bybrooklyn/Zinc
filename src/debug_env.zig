@@ -526,6 +526,11 @@ pub fn subagents() ?usize {
     return std.fmt.parseInt(usize, std.mem.span(v), 10) catch null;
 }
 
+/// ZINC_SPEC_FIT=1: drafts priced by what all chats' rounds taught (engine/spec_fit.zig).
+pub fn specFit() bool {
+    return read("ZINC_SPEC_FIT", bool, switchedOn);
+}
+
 pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }

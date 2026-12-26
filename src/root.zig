@@ -174,6 +174,7 @@ test {
     _ = @import("sys/win_topo.zig");
     _ = @import("engine/skinny_test.zig");
     _ = @import("server/round_log.zig");
+    _ = @import("engine/spec_fit.zig");
     _ = @import("engine/attn.zig"); // its tests were not reached from root
     _ = @import("server/think_req.zig");
     _ = @import("eval/tests.zig");
