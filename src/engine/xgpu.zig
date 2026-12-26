@@ -193,7 +193,7 @@ pub const XGpu = struct {
 
     /// [expert] what the GPU looks up.
     fn table(x: *XGpu) []At {
-        return @as([*]At, @ptrFromInt(x.owned[9]))[0..x.t.hot.len];
+        return @as([*]At, @ptrFromInt(x.owned[9]))[0..x.file.len]; // (not the tier's length: it may be gone by deinit)
     }
     fn words(p: Ptr, n: usize) []u32 {
         return @as([*]u32, @ptrFromInt(p))[0..n];
