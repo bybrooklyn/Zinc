@@ -147,9 +147,11 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
   was measured. A saved conversation supersedes the shorter files of the same tokens, all but two: the
   one that ends with its system text, and the longest that ends before the message a person wrote
   last. A restore
-  (`Session.convRestore`) applies the same test to the tokens it would gain. An entry pushed out
-  while its chat sits in a slot is not written: the chat is filed whole when it leaves. The end of a
-  system text is, and so are the points of a chat with pictures, which is not filed itself.
+  (`Session.convRestore`) applies the same test to the tokens it would gain. While
+  a chat sits in a slot, its last point goes after the other cadence points: the chat's own file ends
+  where the chat ends and cannot be cut back, so the same text with another ending goes on from that
+  point. It is written when it has to go; the chat's shorter points are not. The end of a system text
+  is written too, and so are the points of a chat with pictures, which is not filed itself.
 - **Idle.** After `--conv-idle` minutes without a request the whole cache is freed. Beside each chat
   only the end of its system text and the last point before the message that a person wrote last are
   written (of a chat with pictures its longest point). Each file is a whole state (66 MB and about
