@@ -1,4 +1,5 @@
 cli.chat.headless.test.B6: manual mode refuses a scripted run_code through the real loop; auto runs it clean
+cli.dev_round_bench.test.rounds of given words on the GPU have a step's bits, and their times are printed
 cli.gate_test.test.gate --prefill sets st.trunk through the helper run calls (GPU tier)
 cli.gpu_trial.test.on the GPU: the card's own check passes
 engine.dflash_test.test.DFlash2 in a two-branch mix on the device trunk: the kept branch's taps feed it
