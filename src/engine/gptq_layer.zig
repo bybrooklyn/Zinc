@@ -671,8 +671,9 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
     @memset(avg_dn, 0);
     for (0..E) |e| {
         const row = sh.hdn[e * I * I ..][0 .. I * I];
-        for (row, avg_dn) |v, *x| x.* += v * invd;
+        for (row, avg_dn) |v, *x| x.* += v;
     }
+    for (avg_dn) |*x| x.* *= invd; // (last, as avgGram: the in-memory walk's bits)
     const Job = struct {
         gpa: std.mem.Allocator,
         m: *const Model,
