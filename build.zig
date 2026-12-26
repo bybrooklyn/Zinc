@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) void {
     };
 
     const debug_env = b.createModule(.{ .root_source_file = b.path("src/debug_env.zig") });
-    const metal_sim = b.option(bool, "metal-sim", "x86-64 Linux: the Metal backend, its kernels run on the CPU by a simulator (docs/43-metal-simulator.md)") orelse false;
+    const metal_sim = b.option(bool, "metal-sim", "x86-64 Linux: the Metal backend, its kernels run on the CPU by a simulator (docs/46-metal-simulator.md)") orelse false;
     const debug_opts = b.addOptions();
     debug_opts.addOption(bool, "metal_sim", metal_sim);
     debug_env.addOptions("build_opts", debug_opts);
