@@ -37,6 +37,8 @@ What each step needs from the card is 2.4 GB of weights that are always read, an
 The limit below is **calculated, not measured**: those bytes over the memory's bandwidth, and the experts that are not on the card
 over DDR5-6000's 96 GB/s. Nothing reaches such a limit. An RTX 3070 Ti, by the same sum 139 tokens a second, does 84.
 
+<!-- QUESTION: the 139 takes DDR5-6000; the 3070 Ti's PC ran at 4800 MT/s on 26 December 2026. At which rate was the 84 measured? -->
+
 | Card | Memory, bandwidth | Experts on the card | Limit, tokens a second |
 |---|---|---|---|
 | RX 6600 | 8 GB, 224 GB/s | 32% | 70 |
