@@ -8,9 +8,11 @@ pub const HostDepth = struct {
     /// at a time, a third alone costs as much as a pair, so rounds of three rows are poor.
     const sizes = [_]f64{ 1, 1.35, 1.71, 1.79 };
     const first_row_ms = 55.5;
-    /// The same where the Mac's GPU runs the rounds (metal_drafts.zig): 1 and 4 rows measured on that M4, 2 and 3 between.
-    const gpu_sizes = [_]f64{ 1, 1.1, 1.3, 1.62 };
-    const gpu_first_row_ms = 45;
+    /// The same where the Mac's GPU runs the rounds (metal_drafts.zig), on that M4.
+    const gpu_sizes = [_]f64{ 1, 1.28, 1.45, 1.65 };
+    const gpu_first_row_ms = 46;
+    /// There one round in seven is held up, by 30 ms and more, whatever its size: no price of its rows.
+    const held_up_ms = 15;
     /// An expert from the drive (measured in short and in long chats: 0.58 and 0.9).
     pub const read_ms = 0.7;
     pub const drafts = 3;
@@ -56,7 +58,8 @@ pub const HostDepth = struct {
     }
 
     /// A round took `ms` with its share of the drafts' time in `draft_ms`, and read `reads` experts.
-    pub fn timed(h: *HostDepth, rows: usize, ms: f64, draft_ms: f64, reads: f64) void {
+    pub fn timed(h: *HostDepth, rows: usize, took_ms: f64, draft_ms: f64, reads: f64) void {
+        const ms = if (h.on_gpu) @min(took_ms, h.base(rows) + read_ms * reads + held_up_ms) else took_ms;
         const own = ms - read_ms * reads;
         if (rows == 1 and own > 0) {
             h.plain_n +|= 1;
@@ -150,6 +153,21 @@ test "rounds on the GPU have prices of their own, kept when the next turn says s
     const now = h.row_ms;
     h.onGpu();
     try t.expectEqual(now, h.row_ms);
+}
+
+test "on the GPU rounds that were held up neither stop the drafts nor raise the price for long; a slower machine does" {
+    var h: HostDepth = .{};
+    h.onGpu();
+    for (0..400) |i| {
+        const k = h.pick(3);
+        const usual = 46 * h.size(k + 1);
+        h.timed(k + 1, usual + @as(f64, if (i % 7 == 0) 80 else 0), 7, 0);
+        h.took(if (k > 0) 1 else 0);
+    }
+    try t.expectEqual(0, h.stops);
+    try t.expect(h.row_ms < 1.1 * 46);
+    for (0..100) |_| h.timed(4, 2 * 46 * h.size(4), 7, 0);
+    try t.expect(h.row_ms > 1.8 * 46);
 }
 
 test "the first draft's reading of the prompt does not stop drafting" {

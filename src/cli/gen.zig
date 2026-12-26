@@ -358,6 +358,8 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         @as(f64, @floatFromInt(st.prof.hyper)) / s9, @as(f64, @floatFromInt(st.prof.attn)) / s9,
         @as(f64, @floatFromInt(st.prof.gdn)) / s9,   @as(f64, @floatFromInt(st.prof.ple)) / s9,
     });
+    if (@import("../gpu/hal.zig").metal and @import("../engine/round_log.zig").wanted()) if (st.dev) |d| if (d.xs) |x|
+        try out.print("experts on the GPU: {d} MB wired at the end, {d} warnings by macOS that memory is short, {d} times less by itself\n", .{ x.bytes >> 20, x.warned.times, x.room.back });
     if (@import("../engine/round_log.zig").wanted()) if (@import("../engine/xtier.zig").filePages()) |x| {
         const u = &@import("../engine/xtier.zig").look.uses;
         try out.print("experts of written tokens: {d} in the tier, {d} read shortly before, {d} from the drive; tier {d} MB of {d}\n", .{ u[0].load(.monotonic), u[1].load(.monotonic), u[2].load(.monotonic), x.resident.load(.monotonic) >> 20, x.budget.load(.monotonic) >> 20 });
