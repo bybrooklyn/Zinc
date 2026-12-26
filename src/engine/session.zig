@@ -952,7 +952,8 @@ pub const Session = struct {
             };
             self.st.timeDecode(.sample, sample_start);
             if (self.st.decode_profile) |profile| profile.samples += 1;
-            const next = if (self.output) |o| o.ids[index] else index;
+            var next = if (self.output) |o| o.ids[index] else index;
+            if (debug_env.topIn()) |p| next = @import("likely.zig").next(p) orelse break;
             if (debug_env.topOut()) |p| @import("likely.zig").note(p, logits, next);
             if (next == self.model.cfg.eos_token_id) break;
             if (stop_id) |s| {
@@ -1423,7 +1424,7 @@ pub const Session = struct {
     /// by nobody once the conditions below hold. ZINC_HOST_ARGMAX=1, and a logit
     /// dump, keep the full row. Read once per generation, as ZINC_HOST_VERIFY is.
     fn greedyStep(self: *const Session, params: sampler.SampleParams) bool {
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and !debug_env.hostArgmax() and debug_env.logitsOut() == null and debug_env.topOut() == null;
+        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and !debug_env.hostArgmax() and debug_env.logitsOut() == null and debug_env.topOut() == null and debug_env.topIn() == null;
     }
 
     /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks); long: a
