@@ -1177,3 +1177,51 @@ fn fixedChunk(a: std.mem.Allocator) !Chunk {
     var prng = std.Random.DefaultPrng.init(13);
     return chunk(a, prng.random(), N);
 }
+
+test "a streamer on the GPU locks no RAM of others between two layers: freed and handed out again, it uploads right" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // (mmap at a fixed address)
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (hal.vulkan() or hal.hip or hal.metal) return error.SkipZigTest; // (the page-lock's old pages: CUDA)
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(29);
+    var r = try rig(a, prng.random());
+    // [layers 0 and 1][other memory][layer 2]: two copies of the file apart, the last layer in the second
+    const pg = std.heap.pageSize();
+    const len = std.mem.alignForward(usize, r.bytes.len, pg);
+    const hole = 16 * pg;
+    const ram = try std.posix.mmap(null, 2 * len + hole, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(ram);
+    @memcpy(ram[0..r.bytes.len], r.bytes);
+    @memcpy(ram[len + hole ..][0..r.bytes.len], r.bytes);
+    for (&r.layers, 0..) |*ol, li| {
+        const l = &ol.*.?;
+        const to = ram[if (li == 2) len + hole else 0..].ptr;
+        const gu = try a.dupe(bpx.XMat, l.gu);
+        const dn = try a.dupe(bpx.XMat, l.dn);
+        for ([_][]bpx.XMat{ gu, dn }) |ms| for (ms) |*m| {
+            m.data = to + (@intFromPtr(m.data) - @intFromPtr(r.bytes.ptr));
+            m.scales = @ptrCast(@alignCast(to + (@intFromPtr(m.scales) - @intFromPtr(r.bytes.ptr))));
+        };
+        l.gu = gu;
+        l.dn = dn;
+    }
+    const x = (try xpf.XPf.init(gpa, gpu, testing.io, &r.layers, E, H, I, K, N, .{ .piece = 3, .pin = true, .cpu = 0, .mb = 64 })).?;
+    defer x.deinit();
+    const mid = ram[len..][0..hole];
+    std.posix.munmap(@alignCast(mid));
+    const again = try std.posix.mmap(@alignCast(mid.ptr), hole, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true }, -1, 0);
+    @memset(again, 0x22);
+    const dev = try gpu.allocF32(hole / 4);
+    defer gpu.freeDev(dev);
+    try hal.Backend.upload(dev, again, gpu.stream);
+    try hal.Backend.syncStream(gpu.stream);
+    const back = try gpa.alloc(f32, hole / 4);
+    defer gpa.free(back);
+    try gpu.get(back, dev);
+    try testing.expect(std.mem.allEqual(u8, std.mem.sliceAsBytes(back), 0x22));
+    try testing.expect(x.reg == null and x.stager != null);
+}
