@@ -6,20 +6,24 @@
 const std = @import("std");
 const Slots = @import("xslots.zig").Slots;
 
-/// Bytes of a slot of each class, and slots a slab.
+/// Bytes of a slot of each class, and slots a slab. A slab need not be a multiple of unit (the real sizes' is not), so
+/// its first slot starts at the next number: every slot lies wholly in its slab, and number * unit / slab names it.
 pub const Shape = struct {
     bytes: [2]usize,
     per: [2]usize,
     unit: usize, // slot numbers count these from the pool's start
 
     pub fn of(small: usize, large: usize, slab: usize) ?Shape {
-        const s: Shape = .{ .bytes = .{ small, large }, .per = .{ slab / small, slab / large }, .unit = std.math.gcd(small, large) };
+        const unit = std.math.gcd(small, large);
+        const room = slab -| (unit - std.math.gcd(slab, unit)); // less the most a slab's start is rounded up
+        const s: Shape = .{ .bytes = .{ small, large }, .per = .{ room / small, room / large }, .unit = unit };
         return if (s.per[1] == 0 or s.unit % 16 != 0) null else s;
     }
 
     /// Slot k of slab b, as a slot number.
     pub fn number(s: Shape, slab: usize, b: usize, k: usize, c: u1) u32 {
-        return @intCast((b * slab + k * s.bytes[c]) / s.unit);
+        const first = std.math.divCeil(usize, b * slab, s.unit) catch unreachable;
+        return @intCast(first + k * s.bytes[c] / s.unit);
     }
 };
 
@@ -217,11 +221,19 @@ test "split: slabs go where the uses a byte are, floors hold, nothing used falls
 }
 
 test "place: entries keep their slab's class or move once, into space no entry still waits in" {
+    // a slab of whole units, and one that is not (as the real sizes': 64 MiB over 48 KiB)
+    for ([_]usize{ 4096, 4000 }) |slab| try placeRounds(slab);
+}
+
+fn placeRounds(slab: usize) !void {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const slab = 4096;
     const sh = Shape.of(768, 1024, slab).?;
+    for (0..6) |b| for (0..2) |c| for (0..sh.per[c]) |k| { // every slot wholly in its slab
+        const at = @as(usize, sh.number(slab, b, k, @intCast(c))) * sh.unit;
+        try t.expect(at >= b * slab and at + sh.bytes[c] <= (b + 1) * slab);
+    };
     var prng = std.Random.DefaultPrng.init(9);
     const rnd = prng.random();
     for (0..300) |_| {

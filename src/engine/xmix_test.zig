@@ -311,6 +311,25 @@ test "the VRAM cache runs tcq3r and tcq4 experts of one layer as the CPU does, b
             }
             try t.expect(left > 0);
         }
+        // a resize that fails once the new slot numbers are in keeps them (they were freed: deinit's double free)
+        if (x.two != null) {
+            xcache.fail_copy = 0;
+            defer xcache.fail_copy = null;
+            var failed = false;
+            for ([_]usize{ 2, E, 1, E / 2, 3, E }) |q| { // until one of them has an entry to move
+                x.setQuota(0, q) catch |e| {
+                    try t.expectEqual(error.GpuTransferFailed, e);
+                    failed = true;
+                    break;
+                };
+                for (r.layers, 0..) |ob, li| {
+                    d.cpu(ob.?);
+                    try d.fill(li, ob.?);
+                }
+            }
+            try t.expect(failed);
+            try t.expectEqual(x.s.total(), x.phys.len);
+        }
         try t.expect(!gpu.failed);
     }
 }
