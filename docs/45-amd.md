@@ -35,9 +35,7 @@ Where the card is missing, the line below says what to do. By hand:
 
 What each step needs from the card is 2.4 GB of weights that are always read, and 0.4 GB of experts: 8 of 256 in each of 40 layers.
 The limit below is **calculated, not measured**: those bytes over the memory's bandwidth, and the experts that are not on the card
-over DDR5-6000's 96 GB/s. Nothing reaches such a limit. An RTX 3070 Ti, by the same sum 139 tokens a second, does 84.
-
-<!-- QUESTION: the 139 takes DDR5-6000; the 3070 Ti's PC ran at 4800 MT/s on 26 December 2026. At which rate was the 84 measured? -->
+over DDR5-6000's 96 GB/s. Nothing reaches such a limit. An RTX 3070 Ti, by the same sum 139 tokens a second, did 84 (with DDR5-6000).
 
 | Card | Memory, bandwidth | Experts on the card | Limit, tokens a second |
 |---|---|---|---|

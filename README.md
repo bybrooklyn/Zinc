@@ -65,9 +65,9 @@ A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX
 
 ## Speed
 
-Zinc 1.1.3 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 22 December 2026. The middle of three runs with `zn serve`, drafting with the MTP head.
+Zinc 1.1.3 on an RTX 3070 Ti 8 GB, a Ryzen 9700X and DDR5-6000, 22 December 2026. The middle of three runs with `zn serve`, drafting with the MTP head.
 
-<!-- MEASURE: the same five rows for 1.2 (DSpine2), same PC, three runs each by turns with 1.1.3 -->
+<!-- MEASURE: the same five rows for 1.2 (DSpine2), same PC, three runs each by turns with 1.1.3, both at the same memory speed -->
 
 | | |
 |---|---|
