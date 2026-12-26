@@ -1,5 +1,7 @@
 //! `zn bench step repeat`: which ways of feeding the same tokens give the same bits at the real
 //! model's shapes (step_bench.zig's random weights), and in which part of the state they part first.
+//! `... repeat 16 100`: steps and rounds of 16 by turns, 100 times each, every one against the first of its kind: a
+//! result that is wrong now and then. The wrong and the right logits and state go to files (ZINC_BENCH_DUMP, a folder).
 const std = @import("std");
 const engine = @import("../engine/model.zig");
 const repeat = @import("../engine/repeat.zig");
@@ -60,4 +62,67 @@ pub fn run(gpa: std.mem.Allocator, model: *const engine.Model, gpu: *engine.Gpu,
         try out.writeAll("\n");
         try out.flush();
     }
+}
+
+/// 0 only when every result was the first's. rows_n: a round's rows.
+pub fn loop(gpa: std.mem.Allocator, io: std.Io, model: *const engine.Model, gpu: *engine.Gpu, pool: *engine.Pool, rows_n: []const u8, times: usize, out: *std.Io.Writer) !u8 {
+    const V = model.cfg.vocab_size;
+    const n = 66;
+    const r = try std.fmt.parseInt(usize, rows_n, 10);
+    var toks: [np + n + 128]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(7); // (run's tokens)
+    for (&toks) |*t| t.* = prng.random().uintLessThan(u32, @intCast(V));
+    const ways = [2]Way{ .{ .name = "steps", .n = n }, .{ .name = "rounds", .n = n, .rounds = &.{.{ r, r }} } };
+    var ref: [2][]f32 = undefined;
+    for (&ref) |*x| x.* = try gpa.alloc(f32, n * V);
+    defer for (ref) |x| gpa.free(x);
+    var refp: [2]repeat.Parts = .{ .{ .a = gpa }, .{ .a = gpa } };
+    defer for (&refp) |*p| p.deinit();
+    const got = try gpa.alloc(f32, n * V);
+    defer gpa.free(got);
+    var bad: [2]usize = @splat(0);
+    for (0..times) |i| for (ways, 0..) |w, k| {
+        if (i == 0) {
+            try repeat.feed(gpa, model, gpu, pool, &toks, np, w, ref[k], &refp[k]);
+            continue;
+        }
+        var p: repeat.Parts = .{ .a = gpa };
+        defer p.deinit();
+        try repeat.feed(gpa, model, gpu, pool, &toks, np, w, got, &p);
+        var buf: [8192]u8 = undefined;
+        var line: std.Io.Writer = .fixed(&buf);
+        try repeat.logits(ref[k], got, V, &line);
+        const same = std.mem.eql(u8, line.buffered(), "the same bits");
+        try refp[k].diff(&p, &line);
+        if (same and std.mem.endsWith(u8, line.buffered(), " the same state")) continue;
+        bad[k] += 1;
+        try out.print("HIT {s} {d}: {s}\n", .{ w.name, i, line.buffered() });
+        try out.flush();
+        if (std.c.getenv("ZINC_BENCH_DUMP")) |d| for ([_][]const f32{ ref[k], got }, [_]*const repeat.Parts{ &refp[k], &p }, [_][]const u8{ "right", "wrong" }) |lg, parts, what| {
+            var name: [512]u8 = undefined;
+            const f = try std.Io.Dir.cwd().createFile(io, try std.fmt.bufPrint(&name, "{s}/{s}-{d}-{s}.bin", .{ std.mem.span(d), w.name, i, what }), .{});
+            defer f.close(io);
+            var fb: [1 << 16]u8 = undefined;
+            var fw = f.writer(io, &fb);
+            const o = &fw.interface;
+            try o.print("logits 0 {d}\n", .{lg.len * 4}); // each part: a line with its name, layer and bytes, then those
+            try o.writeAll(std.mem.sliceAsBytes(lg));
+            for (parts.list.items) |x| {
+                try o.print("{t} {d} {d}\n", .{ x.what, x.layer, x.b.len });
+                try o.writeAll(x.b);
+            }
+            try o.flush();
+        };
+    };
+    var line: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&line);
+    try repeat.logits(ref[0], ref[1], V, &w);
+    try out.print("{d} times: steps wrong {d}, rounds of {d} wrong {d}; the first of each against the other: {s}\n", .{ times, bad[0], r, bad[1], w.buffered() });
+    for (ref, &refp, ways) |lg, *p, way| { // to hold against another run's (ZINC_VRAM_FILL, another build)
+        var h: std.hash.XxHash64 = .init(0);
+        h.update(std.mem.sliceAsBytes(lg));
+        for (p.list.items) |x| h.update(x.b);
+        try out.print("{s}: checksum of logits and state {x:0>16}\n", .{ way.name, h.final() });
+    }
+    return @intFromBool(bad[0] + bad[1] > 0);
 }

@@ -229,7 +229,12 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     if (rep) {
         const pool = try engine.Pool.create(gpa, io, debug_env.benchThreads());
         defer pool.destroy();
-        try @import("step_repeat.zig").run(gpa, &model, gpu, pool, out);
+        const sr = @import("step_repeat.zig");
+        if (args.len > 1) {
+            const times = if (args.len > 2) std.fmt.parseInt(usize, args[2], 10) catch 100 else 100;
+            return sr.loop(gpa, io, &model, gpu, pool, args[1], times, out);
+        }
+        try sr.run(gpa, &model, gpu, pool, out);
         return 0;
     }
     const dev = try engine.devstep.Dev.init(gpa, gpu, &model);
