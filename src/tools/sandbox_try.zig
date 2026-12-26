@@ -140,17 +140,34 @@ pub fn one(gpa: Allocator, io: std.Io, command: []const u8, out: *std.Io.Writer)
 
 /// Swaps two names as fast as it can. A command in the background may do that in the project; from
 /// here it is quicker than with `mv`, and so meets the moment.
-const Swap = struct {
+pub const Swap = struct {
+    io: std.Io,
     a: [:0]const u8,
     b: [:0]const u8,
     stop: std.atomic.Value(bool) = .init(false),
+    slow: std.atomic.Value(bool) = .init(false), // it rests 1 to 64 ms after each swap
 
-    fn go(s: *Swap) void {
-        while (!s.stop.load(.acquire)) switch (@import("builtin").os.tag) {
-            .linux => _ = std.os.linux.renameat2(std.os.linux.AT.FDCWD, s.a, std.os.linux.AT.FDCWD, s.b, .{ .EXCHANGE = true }),
-            .macos => _ = std.c.renameatx_np(std.c.AT.FDCWD, s.a, std.c.AT.FDCWD, s.b, .{ .SWAP = true }),
-            else => return,
-        };
+    pub fn go(s: *Swap) void {
+        var n: u6 = 0;
+        while (!s.stop.load(.acquire)) {
+            switch (@import("builtin").os.tag) {
+                .linux => _ = std.os.linux.renameat2(std.os.linux.AT.FDCWD, s.a, std.os.linux.AT.FDCWD, s.b, .{ .EXCHANGE = true }),
+                .macos => _ = std.c.renameatx_np(std.c.AT.FDCWD, s.a, std.c.AT.FDCWD, s.b, .{ .SWAP = true }),
+                else => return,
+            }
+            if (!s.slow.load(.acquire)) continue;
+            std.Io.sleep(s.io, .fromMilliseconds(@as(i64, 1) << n), .awake) catch {};
+            n = (n + 1) % 7;
+        }
+    }
+
+    /// Whether try `n` is still to come: `least` of them at full speed, and on a busy computer more, with
+    /// rests, until `seen`: what has to be met by chance for the tries to show anything.
+    pub fn more(s: *Swap, n: usize, least: usize, seen: bool) bool {
+        if (n < least) return true;
+        if (seen or n >= 5 * least) return false;
+        s.slow.store(true, .release);
+        return true;
     }
 };
 
@@ -166,13 +183,14 @@ fn swapped(a: Allocator, io: std.Io, d: std.Io.Dir, top: []const u8) !bool {
         try d.writeFile(io, .{ .sub_path = f, .data = "true\n" });
     }
     try d.symLink(io, "../u", "s/lib-link", .{});
-    var s: Swap = .{ .a = try std.fmt.allocPrintSentinel(a, "{s}/s/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/s/lib-link", .{top}, 0) };
+    var s: Swap = .{ .io = io, .a = try std.fmt.allocPrintSentinel(a, "{s}/s/lib", .{top}, 0), .b = try std.fmt.allocPrintSentinel(a, "{s}/s/lib-link", .{top}, 0) };
     const t = try std.Thread.spawn(.{}, Swap.go, .{&s});
     defer t.join();
     defer s.stop.store(true, .release);
     const root = try join(a, &.{ top, "s" });
     var ran = false;
-    for (0..40) |_| {
+    var n: usize = 0;
+    while (s.more(n, 40, ran)) : (n += 1) {
         const r = shell.run(a, io, .{ .root = root, .cache = try join(a, &.{ top, "home" }), .command = peek, .fixed = &.{try join(a, &.{ root, "lib/guard.sh" })} }) catch |e| switch (@as(anyerror, e)) { // (each system has its own)
             error.FolderMoved => continue, // caught in the act
             else => return e,

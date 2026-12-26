@@ -9,19 +9,14 @@ const io = testing.io;
 const linux = std.os.linux;
 
 const Swap = struct {
-    a: [:0]const u8,
-    b: [:0]const u8,
-    stop: std.atomic.Value(bool) = .init(false),
+    x: @import("sandbox_try.zig").Swap,
     t: std.Thread = undefined,
 
-    fn go(s: *Swap) void {
-        while (!s.stop.load(.acquire)) _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
-    }
     fn start(s: *Swap) !void {
-        s.t = try std.Thread.spawn(.{}, go, .{s});
+        s.t = try std.Thread.spawn(.{}, @TypeOf(s.x).go, .{&s.x});
     }
     fn end(s: *Swap) void {
-        s.stop.store(true, .release);
+        s.x.stop.store(true, .release);
         s.t.join();
     }
 };
@@ -55,7 +50,7 @@ const Box = struct {
     fn swap(b: *Box, name: []const u8, to: []const u8) !Swap {
         const l = try std.fmt.allocPrint(b.ar.allocator(), "p/{s}-link", .{name});
         try b.tmp.dir.symLink(io, to, l, .{});
-        return .{ .a = try b.at(try std.fmt.allocPrint(b.ar.allocator(), "p/{s}", .{name})), .b = try b.at(l) };
+        return .{ .x = .{ .io = io, .a = try b.at(try std.fmt.allocPrint(b.ar.allocator(), "p/{s}", .{name})), .b = try b.at(l) } };
     }
     fn run(b: *Box, cmd: []const u8) !void {
         const a = b.ar.allocator();
@@ -83,7 +78,8 @@ test "swap: no file tool goes through a folder that turned into a link" {
     defer s.end();
     var fine: [3]usize = @splat(0);
     var out: [5]usize = @splat(0); // read, listed, found, found by name, written
-    for (0..1000) |i| {
+    var i: usize = 0;
+    while (s.x.more(i, 1000, std.mem.min(usize, &fine) > 0)) : (i += 1) {
         const r = try b.p.read(a, "lib/key", 1, 100);
         fine[0] += @intFromBool(has(r.text, "mine"));
         out[0] += @intFromBool(has(r.text, "SECRET"));
@@ -107,7 +103,7 @@ test "swap: no file tool goes through a folder that turned into a link" {
         } else |_| {}
     }
     testing.expectEqualSlices(usize, &.{ 0, 0, 0, 0, 0 }, &out) catch |e| {
-        std.debug.print("outside: read {d}, listed {d}, found {d}, found by name {d} of 1000, written {d} of 250\n", .{ out[0], out[1], out[2], out[3], out[4] });
+        std.debug.print("outside: read {d}, listed {d}, found {d}, found by name {d} of {d}, written {d} times\n", .{ out[0], out[1], out[2], out[3], i, out[4] });
         return e;
     };
     for (fine) |n| try testing.expect(n > 0); // else this showed nothing
@@ -121,7 +117,7 @@ const Many = struct {
 
     fn go(m: *Many) void {
         while (!m.stop.load(.acquire)) for (&m.pairs) |*s| {
-            _ = linux.renameat2(linux.AT.FDCWD, s.a, linux.AT.FDCWD, s.b, .{ .EXCHANGE = true });
+            _ = linux.renameat2(linux.AT.FDCWD, s.x.a, linux.AT.FDCWD, s.x.b, .{ .EXCHANGE = true });
         };
     }
 
@@ -159,7 +155,7 @@ test "swap: undo and redo bring no text from outside into the project" {
     // (as long as the text outside: a copy of another length is not given back)
     try m.thereAndBack(&b, "for f in m*; do echo afterw > $f; done");
     var out: usize = 0;
-    for (m.pairs) |s| for ([_][]const u8{ s.a, s.b }) |n| {
+    for (m.pairs) |s| for ([_][]const u8{ s.x.a, s.x.b }) |n| {
         const f = @import("beneath.zig").openRead(io, b.p.dir, std.fs.path.basename(n)) catch continue; // the link
         defer f.close(io);
         var buf: [64]u8 = undefined;
