@@ -50,6 +50,7 @@ extern "c" fn zinc_mtl_launch(f: Func, gx: u32, gy: u32, gz: u32, bx: u32, by: u
 extern "c" fn zinc_mtl_wire(p: *const anyopaque, n: usize, set: c_int, s: Stream, at: *u64) ?*anyopaque;
 extern "c" fn zinc_mtl_unwire(b: *anyopaque, set: c_int) void;
 extern "c" fn zinc_mtl_wire_commit() void;
+extern "c" fn zinc_mtl_wire_named(on: bool, more: *bool, s: Stream) u64;
 extern "c" fn zinc_mtl_wire_rest(rest: bool, s: Stream) void;
 extern "c" fn zinc_mtl_stream_forget(s: Stream) void;
 extern "c" fn zinc_mtl_eager() bool;
@@ -124,6 +125,13 @@ pub const Backend = struct {
     }
     pub fn wireCommit() void {
         zinc_mtl_wire_commit();
+    }
+    /// The buffers that launches name join `rests` with the next wireCommit, or leave it: the bytes that lie in the host's
+    /// memory, and whether some are new.
+    pub fn wireNamed(on: bool, s: Stream) struct { u64, bool } {
+        var more = false;
+        const n = zinc_mtl_wire_named(on, &more, s);
+        return .{ n, more };
     }
     /// What was wired as `rests`: macOS may have it (true), or it is wired again. The addresses hold, but
     /// no launch may read them meanwhile.

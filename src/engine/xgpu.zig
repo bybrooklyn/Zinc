@@ -38,8 +38,15 @@ const check = @import("xgpu_check.zig");
 const Ptr = hal.DevPtr;
 const At = [4]u64; // an expert's pieces for the GPU, gate_up data and scales, down data and scales; 0: not here
 const nowhere: At = @splat(0);
+const Room = @import("xroom.zig").Room;
 /// Time a step may spend on wiring experts of the file that came into the tier.
 const wire_ns = 3 * std.time.ns_per_ms;
+/// Wired at once: macOS does it when it is told to (some 30 us an expert), so the time is looked at in between.
+const piece = 32;
+/// A piece that took longer waited for the drive: enough for this step, and the next ones are read ahead.
+const piece_ns = 8 * std.time.ns_per_ms;
+/// Let go in a step at most: as dear as wiring.
+const most_let = 64;
 /// The same while under half of the tier is wired (a prompt was read, or a pause ended): a miss costs a
 /// fifth of a millisecond, and the next ten words would have some 200 each.
 const wire_all_ns = 200 * std.time.ns_per_ms;
@@ -101,7 +108,12 @@ pub const XGpu = struct {
     layers_run: u64 = 0, // (tests, and what a run was made of)
     missed: u64 = 0,
     gone: u64 = 0, // experts the tier counts on whose pages macOS had taken
-    from: usize = 0, // where the search for experts to wire goes on
+    room: Room = .{},
+    order: []u32, // the experts, the most used first, as of `sorted`
+    sorted: u64 = 0,
+    next: usize = 0, // where in it the search for experts to wire goes on
+    faults: u64 = 0, // when the step began to compute
+    waited: u32 = 0, // those of the step before
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -136,6 +148,9 @@ pub const XGpu = struct {
         const file = try gpa.alloc(?[4]metal.Wired, n);
         errdefer gpa.free(file);
         @memset(file, null);
+        const order = try gpa.alloc(u32, n);
+        errdefer gpa.free(order);
+        for (order, 0..) |*o, i| o.* = @intCast(i);
         const miss = try vmem.mmap(null, c.top_k * stride, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
         errdefer vmem.munmap(miss);
         const chosen = metal.Gate.create() orelse return error.NoEvent;
@@ -159,7 +174,7 @@ pub const XGpu = struct {
         const miss_at = B.wire(miss, .stays, gpu.stream) orelse return error.NotWired;
         errdefer B.unwire(miss_at);
         const x = try gpa.create(XGpu);
-        x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .file = file, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
+        x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .file = file, .order = order, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
         @memset(x.table(), nowhere);
         B.wireCommit();
         x.last = os.monoNs();
@@ -178,10 +193,11 @@ pub const XGpu = struct {
         }
         B.syncStream(x.gpu.stream) catch {};
         x.letFile();
+        _ = B.wireNamed(false, x.gpu.stream);
         B.unwire(x.miss_at);
         B.wireRest(false, x.gpu.stream); // (nothing is left in it: for the next one)
         B.wireCommit();
-        xpaged.wired.store(0, .monotonic);
+        count(0, 0);
         vmem.munmap(x.miss);
         x.chosen.destroy();
         x.ready.destroy();
@@ -189,6 +205,7 @@ pub const XGpu = struct {
         if (x.rot) |r| r.deinit(x.gpa);
         x.gpa.free(x.fmt);
         x.gpa.free(x.file);
+        x.gpa.free(x.order);
         x.gpa.destroy(x);
     }
 
@@ -197,9 +214,7 @@ pub const XGpu = struct {
         lock(&x.mu);
         defer x.mu.unlock();
         B.syncStream(x.gpu.stream) catch {};
-        x.letFile();
-        B.wireCommit();
-        xpaged.wired.store(0, .monotonic);
+        x.setRest(true);
     }
 
     fn letFile(x: *XGpu) void {
@@ -225,18 +240,24 @@ pub const XGpu = struct {
         return x.short;
     }
 
-    /// macOS can have the experts' memory, or they are wired again. mu held, nothing sent that reads them.
+    /// macOS can have the memory, or the trunk is wired again: the experts follow in pieces, as after a prompt.
+    /// mu held, nothing sent that reads them.
     fn setRest(x: *XGpu, on: bool) void {
         if (x.resting == on) return;
         x.resting = on;
         if (on) {
-            @memset(x.table(), nowhere);
+            x.letFile();
             x.rests += 1;
-        } else for (x.table(), x.file) |*a, w| if (w) |f| {
-            for (a, f) |*v, g| v.* = g.at;
-        };
+        }
         B.wireRest(on, x.gpu.stream);
-        xpaged.wired.store(if (on) 0 else x.bytes, .monotonic);
+        if (on) {
+            B.wireCommit();
+            count(0, 0);
+        }
+    }
+    fn count(experts: u64, trunk: u64) void {
+        xpaged.wired.store(experts + trunk, .monotonic);
+        xpaged.wired_trunk.store(trunk, .monotonic);
     }
 
     /// [expert] what the GPU looks up.
@@ -252,54 +273,109 @@ pub const XGpu = struct {
         const short = x.look(x.last);
         x.setRest(short);
         if (short) return; // all of them are read, which macOS answers from the pages it still has
-        defer xpaged.wired.store(x.bytes, .monotonic);
-        const p = x.t.paged.?;
-        var changed = false;
-        for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic)) {
-            x.let(i);
-            prof.x.wired += 1;
-            changed = true;
-        };
+        const trunk, const changed = B.wireNamed(true, x.gpu.stream);
+        defer count(x.bytes, trunk);
+        // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
+        const allowed = if (x.t.paged.?.room != null) x.room.step(x.t.budget.load(.monotonic), trunk, x.waited) else std.math.maxInt(u64);
+        if (prof.on) {
+            prof.x.allowed = if (allowed == std.math.maxInt(u64)) 0 else allowed;
+            prof.x.back = x.room.back;
+        }
         const t0 = Gpu.now();
-        const time: u64 = if (x.bytes < x.t.resident.load(.monotonic) / 2) wire_all_ns else wire_ns;
-        const n = x.file.len;
+        if (x.last - x.sorted > std.time.ns_per_s) x.sort();
+        var gone: usize = 0;
+        for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic) and gone < most_let) {
+            x.let(i);
+            gone += 1;
+        };
+        var last = x.order.len;
+        while (x.bytes > allowed and gone < most_let and last > 0) {
+            last -= 1;
+            if (x.file[x.order[last]] == null) continue;
+            x.let(x.order[last]);
+            gone += 1;
+        }
+        prof.x.wired += gone;
+        if (changed or gone > 0) x.commit();
+        const time: u64 = if (x.bytes < @min(allowed, x.t.resident.load(.monotonic)) / 2) wire_all_ns else wire_ns;
+        if (x.next >= x.order.len) x.next = 0;
+        while (x.bytes < allowed and Gpu.now() - t0 < time) {
+            const from = Gpu.now();
+            const new = x.wirePiece(allowed, t0 + time);
+            if (new == 0) break;
+            x.commit();
+            if (os.macMem()) |m| if (m.pressure >= 2) break;
+            if (Gpu.now() - from < piece_ns) continue;
+            prof.x.slow += 1;
+            if (x.t.ahead) |a| x.readAhead(a);
+            break;
+        }
+        if (x.t.ahead) |a| a.wake();
+    }
+
+    fn commit(x: *XGpu) void {
+        _ = x;
+        B.wireCommit();
+        prof.x.commits += 1;
+    }
+
+    /// The most used first (the scores change under the tier's lock; an old one does no harm here).
+    fn sort(x: *XGpu) void {
+        x.sorted = x.last;
+        x.next = 0;
+        const s = x.gpa.alloc(f32, x.order.len) catch return;
+        defer x.gpa.free(s);
+        for (s, x.t.score) |*a, *b| a.* = @atomicLoad(f32, b, .monotonic);
+        std.sort.pdq(u32, x.order, s, struct {
+            fn f(v: []const f32, a: u32, b: u32) bool {
+                return if (v[a] != v[b]) v[a] > v[b] else a < b;
+            }
+        }.f);
+    }
+
+    /// Up to `piece` experts of the tier that the GPU cannot reach yet, from order[x.next] on: how many got addresses.
+    fn wirePiece(x: *XGpu, allowed: u64, until: u64) usize {
+        const p = x.t.paged.?;
         var new: usize = 0;
-        for (0..n) |j| {
-            const i = (x.from + j) % n;
+        while (x.next < x.order.len and new < piece) : (x.next += 1) {
+            const i = x.order[x.next];
             if (x.file[i] != null or !@atomicLoad(bool, &x.t.hot[i], .monotonic)) continue;
-            // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
-            if (p.room != null and x.bytes + x.t.expert_bytes[i] > x.t.budget.load(.monotonic)) break;
-            if (new % 256 == 255) if (os.macMem()) |m| if (m.pressure >= 2) break;
+            if (x.bytes + x.t.expert_bytes[i] > allowed) {
+                x.next = x.order.len;
+                break;
+            }
             var rs: [4][]const u8 = undefined;
             _ = prefetch.ranges(x.t.layers[i / x.experts], &.{@intCast(i % x.experts)}, &rs);
             // one that is not in memory (not read yet, or macOS has taken it since) would hold the step up for the drive
             if (!x.inMemory(rs)) {
                 x.gone += 1;
                 if (x.t.ahead) |a| if (!p.unread[i].load(.monotonic)) a.ask(i, true); // (those are on their way)
-                if (Gpu.now() - t0 < time) continue;
-                x.from = i + 1;
+                if (Gpu.now() < until) continue;
                 break;
             }
             var got: [4]metal.Wired = undefined;
             for (&got, rs, 0..) |*g, r, k| g.* = B.wire(r, .rests, x.gpu.stream) orelse {
                 for (got[0..k]) |y| B.unwire(y);
-                break;
-            } else {
-                x.file[i] = got;
-                x.bytes += x.t.expert_bytes[i];
-                new += 1;
-                prof.x.wired += 1;
-                for (&x.table()[i], got) |*a, g| a.* = g.at;
-                changed = true;
-                if (Gpu.now() - t0 < time) continue;
-            }
-            x.from = i + 1;
-            break; // (Metal refuses more, or the time is up)
+                x.next = x.order.len; // (Metal refuses more)
+                return new;
+            };
+            x.file[i] = got;
+            x.bytes += x.t.expert_bytes[i];
+            new += 1;
+            prof.x.wired += 1;
+            for (&x.table()[i], got) |*a, g| a.* = g.at;
         }
-        if (x.t.ahead) |a| a.wake();
-        if (changed) {
-            B.wireCommit();
-            prof.x.commits += 1;
+        return new;
+    }
+
+    /// What two pages said was in memory was not: the next ones are asked for whole (nothing is read twice).
+    fn readAhead(x: *XGpu, a: *@import("xahead.zig").Ahead) void {
+        var n: usize = 0;
+        for (x.order[@min(x.next, x.order.len)..]) |i| {
+            if (n == 4 * piece) break;
+            if (x.file[i] != null or !@atomicLoad(bool, &x.t.hot[i], .monotonic)) continue;
+            a.ask(i, false);
+            n += 1;
         }
     }
 
@@ -318,6 +394,7 @@ pub const XGpu = struct {
         if (pool) |p| p.calm.store(calm, .monotonic);
         x.last = os.monoNs();
         x.refresh();
+        x.faults = prof.majors();
         if (prof.on) prof.x.wiring += os.monoNs() - x.last;
         B.before_wait = .{ .ctx = x, .f = beforeWait };
     }
@@ -330,6 +407,7 @@ pub const XGpu = struct {
         x.flushed = x.sent;
         B.syncStream(x.gpu.stream) catch {}; // (nothing is left of a step that went well)
         B.forget(x.gpu.stream);
+        x.waited = std.math.lossyCast(u32, prof.majors() -| x.faults);
         x.last = os.monoNs();
         x.mu.unlock();
         check.end();
