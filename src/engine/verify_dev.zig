@@ -247,8 +247,12 @@ pub const Verify = struct {
         const prefill_dev = @import("prefill_dev.zig");
         // (its rows come back from the ring: no more than that holds)
         if (tokens.len > ps.ring.len / st.streams.len or !prefill_dev.pleOnDev(c, d, p, ps, li)) return false;
+        // under CUDA with the processor step's bits, so a text does not follow from how many
+        // drafts a round checks
+        const exact = !hal.vulkan();
+        if (exact and !prefill_dev.pleExact(c, d)) return false;
         var none: @import("pf_marks.zig").Chunk = .{ .gpa = d.gpa };
-        try prefill_dev.plePart(c, st, d, b, p, ps, li, &v.ch, tokens, &none);
+        try prefill_dev.plePart(c, st, d, b, p, ps, li, &v.ch, tokens, &none, exact);
         d.pleInvalidate(st);
         ps.next = v.ple[li].?.next;
         v.ple_dev = true;
