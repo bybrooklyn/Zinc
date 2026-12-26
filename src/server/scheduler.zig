@@ -1241,9 +1241,7 @@ pub const Scheduler = struct {
             sampler.restoreRow(mut, saved);
             if (saved.len > 0) s.gpa.free(saved);
         }
-        const id = if (drawn) |q| try sampler.verifySampled(s.gpa, row, t.params, q.x, q.ids, q.w, t.prng.random()) else try sampler.verifyPenalised(s.gpa, row, t.params, draft, t.prng.random());
-        try sampler.measure.note(s.gpa, row, t.params, id, drawn);
-        return id;
+        return if (drawn) |q| try sampler.verifySampled(s.gpa, row, t.params, q.x, q.ids, q.w, t.prng.random()) else try sampler.verifyPenalised(s.gpa, row, t.params, draft, t.prng.random());
     }
 
     // park a grow ticket while its tool runs. The scheduler thread

@@ -611,61 +611,6 @@ fn verifyWhole(alloc: std.mem.Allocator, logits: []const f32, params: SamplePara
     return null;
 }
 
-/// measure: ZINC_DICE_TEMP=x: the drafter's temperature is x times the request's. ZINC_DICE_CHECK=1:
-/// each sampled token's surprise (-ln p) against what p expects (its entropy): z must stay near 0.
-/// second: of the drawn guesses that failed, how often q's best other token came.
-pub const measure = struct {
-    var n: u64 = 0;
-    var sum: f64 = 0;
-    var ent: f64 = 0;
-    var vari: f64 = 0;
-    var drawn_n: u64 = 0;
-    var held: u64 = 0;
-    var second: u64 = 0;
-
-    pub fn warmed(p: SampleParams) SampleParams {
-        var x = p;
-        if (std.c.getenv("ZINC_DICE_TEMP")) |v| x.temperature *= std.fmt.parseFloat(f32, std.mem.span(v)) catch 1;
-        return x;
-    }
-
-    pub fn note(alloc: std.mem.Allocator, row: []const f32, params: SampleParams, id: u32, drawn: ?Drawn) !void {
-        if (params.temperature <= 0 or std.c.getenv("ZINC_DICE_CHECK") == null) return;
-        var cands: std.ArrayList(Candidate) = .empty;
-        defer cands.deinit(alloc);
-        const mass: f64 = try weights(alloc, row, params, &cands);
-        if (cands.items.len == 0 or !(mass > 0)) return;
-        var h: f64 = 0;
-        var sq: f64 = 0;
-        var got: f64 = 50; // (a token p does not have: a large surprise)
-        for (cands.items) |c| {
-            const p = c.p / mass;
-            if (!(p > 0)) continue;
-            const l = -@log(p);
-            h += p * l;
-            sq += p * l * l;
-            if (c.id == id) got = l;
-        }
-        n += 1;
-        sum += got;
-        ent += h;
-        vari += @max(0, sq - h * h);
-        if (drawn) |q| {
-            drawn_n += 1;
-            if (q.x == id) held += 1 else {
-                var best: f32 = -1;
-                var b: u32 = 0;
-                for (q.ids, q.w) |i, w| if (i != q.x and w > best) {
-                    best = w;
-                    b = i;
-                };
-                if (best > 0 and b == id) second += 1;
-            }
-        }
-        if (n % 256 == 0) std.debug.print("dice check: {d} tokens, surprise {d:.4}, expected {d:.4}, z {d:.2}; drawn guesses checked {d}, held {d}, then the second choice {d}\n", .{ n, sum / @as(f64, @floatFromInt(n)), ent / @as(f64, @floatFromInt(n)), (sum - ent) / @sqrt(@max(vari, 1e-9)), drawn_n, held, second });
-    }
-};
-
 /// A drafter's own guess: the token x and the distribution q it was drawn from, as weights
 /// over candidate ids.
 pub const Drawn = struct { x: u32, ids: []const u32, w: []const f32 };

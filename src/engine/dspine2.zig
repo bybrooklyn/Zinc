@@ -644,10 +644,6 @@ pub const DSpine2 = struct {
     pub fn draft(d: *DSpine2, in: Input, wide: bool, out: *[B]u32, conf: *[B]f32) !usize {
         const gpu = d.gpu;
         gpu.segEnd() catch {};
-        // measure: ZINC_OWN_DICE=0 guesses the likeliest token, as before
-        if (std.c.getenv("ZINC_OWN_DICE")) |v| {
-            if (std.mem.eql(u8, std.mem.span(v), "0")) d.dice.ask = null;
-        }
         const ask = d.dice.ask;
         d.dice.made = 0;
         gpu.stepBeginAt(d.bank + @intFromBool(wide) + if (ask != null) @as(usize, dice_bank) else 0); // one graph: what changes a call is in at and out

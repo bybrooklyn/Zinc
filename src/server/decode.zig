@@ -357,7 +357,7 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
         // a request that samples has a drafter that can draw its guesses (not under a grammar or
         // an output set: their rows are not p)
         if (want > 0) if (o.drafter.dice) |dc| {
-            dc.ask = if (t.params.temperature > 0 and t.constraint == null and s.slots.settings.output == null) .{ .params = sampler.measure.warmed(t.params), .rnd = t.prng.random() } else null;
+            dc.ask = if (t.params.temperature > 0 and t.constraint == null and s.slots.settings.output == null) .{ .params = t.params, .rnd = t.prng.random() } else null;
             dc.made = 0; // (nothing drawn yet: propose may not run)
             r.dice = dc;
         };
