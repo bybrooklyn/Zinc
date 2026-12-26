@@ -1,0 +1,441 @@
+//! Routed experts on the GPU of a Mac that holds only part of them: the GPU reads those in memory where
+//! they lie, and the CPU reads the missing ones into places of their own while the GPU computes the others.
+//! Where they lie is `refresh`'s to say, once a step, as four addresses an expert: slots of our own
+//! (xown.zig), or the mapped file's pages of those in the tier (xpaged.zig).
+//! The GPU makes the choice and looks the experts up itself, so a layer is sent before the one before it
+//! is done. Two counts keep the order:
+//!   chosen  the GPU raises it: this layer's list can be read
+//!   ready   the CPU raises it: what was missing is there, the GPU goes on
+//! Layers depend on each other, so one set of places serves all: when a layer has chosen, the one
+//! before has read its own. The arithmetic is k_mx_sel's and k_xe_sum's, so no bit depends on who was there.
+//! Whatever waits for the GPU has to serve first (B.before_wait), or both would wait for ever.
+const std = @import("std");
+const hal = @import("../gpu/hal.zig");
+const B = hal.Backend;
+const Gpu = @import("gpu.zig").Gpu;
+const Dev = @import("devstep.zig").Dev;
+const State = @import("state.zig").State;
+const Model = @import("model.zig").Model;
+const Pool = @import("pool.zig").Pool;
+const bpx = @import("bpx.zig");
+const prefetch = @import("prefetch.zig");
+const readFile = @import("xahead.zig").readFile;
+const vmem = @import("../sys/vmem.zig");
+const xtier = @import("xtier.zig");
+const xwrap = @import("xwrap.zig");
+const xown = @import("xown.zig");
+const XRot = @import("xrot.zig").XRot;
+const metal = @import("../gpu/metal.zig");
+const tape = @import("../gpu/metal_tape.zig");
+
+const Ptr = hal.DevPtr;
+const At = [4]u64; // an expert's pieces for the GPU, gate_up data and scales, down data and scales; 0: not here
+const nowhere: At = @splat(0);
+/// Time a step may spend on wiring experts of the file that came into the tier.
+const wire_ns = 3 * std.time.ns_per_ms;
+/// Layers sent and not served: far fewer than the command buffers metal_hal.c keeps before it waits.
+const most_open = 8;
+const Fmt = struct { gu: u32, dn: u32 };
+
+/// The kernel's number of a layer's half; null: no kernel, or not all of one format and size.
+fn fmtOf(ms: []const bpx.XMat, rows: usize, cols: usize) ?u32 {
+    for (ms) |*m| if (m.kind != ms[0].kind or m.rows != rows or m.cols != cols) return null;
+    return switch (ms[0].kind) {
+        .bp2, .bp3, .q4, .q8 => ms[0].kind.bits(),
+        else => null,
+    };
+}
+
+pub const XGpu = struct {
+    gpa: std.mem.Allocator,
+    gpu: *Gpu,
+    t: *xtier.Tiers,
+    slots: ?*xown.Own, // null: they lie in the file
+    chunk: []metal.Wired, // slots: the chunks the GPU reaches
+    n_chunks: usize = 0,
+    file: []?[4]metal.Wired, // the file: [expert] its pieces
+    off: At, // where a place's pieces begin
+    stride: usize,
+    fmt: []Fmt, // [layer]
+    experts: usize,
+    hidden: usize,
+    inter: usize,
+    k: usize,
+    rot: ?*XRot,
+    f: struct { route: hal.Func, find: hal.Func, quant: hal.Func, mx: hal.Func, act: hal.Func, sum: hal.Func },
+    owned: [10]Ptr,
+    miss: []align(std.heap.page_size_min) u8, // k places for those that are missing
+    miss_at: metal.Wired,
+    chosen: metal.Gate,
+    ready: metal.Gate,
+
+    pool: ?*Pool = null, // the step's
+    sent: u64 = 0, // layers sent, since the start: a layer's number in both counts
+    served: u64 = 0,
+    flushed: u64 = 0,
+    li: [most_open]usize = undefined, // [number % most_open]
+    layers_run: u64 = 0, // (tests, and what a run was made of)
+    missed: u64 = 0,
+
+    /// Null: something stands in the way.
+    fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
+        const c = &model.cfg;
+        if (c.top_k > xwrap.max_k or c.hidden_size % 64 != 0 or c.moe_inter % 64 != 0) return null;
+        const rotated = t.live[0].rot != null;
+        const n = t.hot.len;
+        const fmt = try gpa.alloc(Fmt, t.live.len);
+        errdefer gpa.free(fmt);
+        var len: [4]usize = @splat(0); // the largest of each piece
+        for (fmt, t.layers) |*f, l| {
+            const gu = fmtOf(l.gu, 2 * c.moe_inter, c.hidden_size);
+            const dn = fmtOf(l.dn, c.hidden_size, c.moe_inter);
+            if (gu == null or dn == null or (l.rot != null) != rotated) {
+                gpa.free(fmt);
+                return null;
+            }
+            f.* = .{ .gu = gu.?, .dn = dn.? };
+            var rs: [4][]const u8 = undefined;
+            _ = prefetch.ranges(l, &.{0}, &rs);
+            for (&len, rs) |*a, p| a.* = @max(a.*, p.len);
+        }
+        var off: At = undefined;
+        var at: usize = 0;
+        for (&off, len) |*o, l| {
+            o.* = at;
+            at = std.mem.alignForward(usize, at + l, 64);
+        }
+        const stride = std.mem.alignForward(usize, at, std.heap.pageSize());
+        const rot = if (rotated) try XRot.init(gpa, gpu, c.hidden_size, c.moe_inter) orelse return error.NoRotation else null;
+        errdefer if (rot) |r| r.deinit(gpa);
+        const chunk = try gpa.alloc(metal.Wired, xown.max_chunks);
+        errdefer gpa.free(chunk);
+        const file = try gpa.alloc(?[4]metal.Wired, n);
+        errdefer gpa.free(file);
+        @memset(file, null);
+        const miss = try vmem.mmap(null, c.top_k * stride, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        errdefer vmem.munmap(miss);
+        const chosen = metal.Gate.create() orelse return error.NoEvent;
+        errdefer chosen.destroy();
+        const ready = metal.Gate.create() orelse return error.NoEvent;
+        errdefer ready.destroy();
+        const k = c.top_k;
+        const H = c.hidden_size;
+        const I = c.moe_inter;
+        var owned: [10]Ptr = @splat(0);
+        errdefer for (owned) |p| if (p != 0) gpu.freeDev(p);
+        for (&owned, [_]usize{ 1 + k, k, k * 2 * I, k * I / 4, k * I / 64, k * H, H / 4, H / 64, 3 * k * 8, n * 8 }) |*p, w| p.* = try gpu.allocFor(.scratch, w);
+        const f: @FieldType(XGpu, "f") = .{
+            .route = try gpu.func("k_route"),
+            .find = try gpu.func("k_xl_find"),
+            .quant = try gpu.func("k_xe_quant"),
+            .mx = try gpu.func("k_xl_mx"),
+            .act = try gpu.func("k_xe_act"),
+            .sum = try gpu.func("k_xe_sum"),
+        };
+        const miss_at = B.wire(miss, gpu.stream) orelse return error.NotWired;
+        errdefer B.unwire(miss_at);
+        const x = try gpa.create(XGpu);
+        x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .slots = t.own, .chunk = chunk, .file = file, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
+        @memset(x.table(), nowhere);
+        B.wireCommit();
+        if (t.own) |o| o.dropChunk = .{ .ctx = x, .f = dropped };
+        return x;
+    }
+
+    /// No step runs.
+    pub fn deinit(x: *XGpu) void {
+        B.syncStream(x.gpu.stream) catch {};
+        if (x.slots) |o| if (xtier.current == x.t and x.t.own == o) { // (else it is gone, and gave its chunks back then)
+            while (!o.mu.tryLock()) std.atomic.spinLoopHint();
+            defer o.mu.unlock();
+            o.dropChunk = null;
+        };
+        for (x.chunk[0..x.n_chunks]) |w| B.unwire(w);
+        x.letFile();
+        B.unwire(x.miss_at);
+        B.wireCommit();
+        vmem.munmap(x.miss);
+        x.chosen.destroy();
+        x.ready.destroy();
+        for (x.owned) |p| x.gpu.freeDev(p);
+        if (x.rot) |r| r.deinit(x.gpa);
+        x.gpa.free(x.fmt);
+        x.gpa.free(x.chunk);
+        x.gpa.free(x.file);
+        x.gpa.destroy(x);
+    }
+
+    /// An idle time begins: macOS may take the file's pages.
+    pub fn release(x: *XGpu) void {
+        B.syncStream(x.gpu.stream) catch {};
+        x.letFile();
+        B.wireCommit();
+    }
+
+    fn letFile(x: *XGpu) void {
+        for (x.file, 0..) |w, i| if (w != null) x.let(i);
+    }
+    fn let(x: *XGpu, i: usize) void {
+        for (x.file[i].?) |w| B.unwire(w);
+        x.file[i] = null;
+        x.table()[i] = nowhere;
+    }
+
+    /// xown: the last chunk goes. No step runs, or none of this one's layers is sent yet, and every
+    /// step waits for its end.
+    fn dropped(ctx: *anyopaque, i: usize) void {
+        const x: *XGpu = @ptrCast(@alignCast(ctx));
+        if (i >= x.n_chunks) return;
+        B.unwire(x.chunk[i]);
+        B.wireCommit();
+        x.n_chunks = i;
+    }
+
+    /// [expert] what the GPU looks up.
+    fn table(x: *XGpu) []At {
+        return @as([*]At, @ptrFromInt(x.owned[9]))[0..x.t.hot.len];
+    }
+    fn words(p: Ptr, n: usize) []u32 {
+        return @as([*]u32, @ptrFromInt(p))[0..n];
+    }
+
+    /// Where every expert lies in this step: the one place that knows what they lie in.
+    fn refresh(x: *XGpu) void {
+        if (x.slots) |o| {
+            var more = false;
+            while (x.n_chunks < o.n_chunks) : (x.n_chunks += 1) {
+                x.chunk[x.n_chunks] = B.wire(o.chunk(x.n_chunks), x.gpu.stream) orelse break; // (refused: read like the missing ones)
+                more = true;
+            }
+            if (more) B.wireCommit();
+            const per = xown.slots_per_chunk;
+            for (x.table(), o.slot_of) |*a, *s| {
+                const v = s.load(.monotonic);
+                a.* = nowhere;
+                if (v < 0 or v >= x.n_chunks * per) continue;
+                const u: usize = @intCast(v);
+                for (a, o.off) |*p, b| p.* = x.chunk[u / per].at + u % per * o.stride + b;
+            }
+            return;
+        }
+        const p = x.t.paged.?;
+        var changed = false;
+        for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic)) {
+            x.let(i);
+            changed = true;
+        };
+        const t0 = Gpu.now();
+        for (x.file, x.t.hot, 0..) |w, *h, i| {
+            // (one that nothing has read yet would come from the drive here)
+            if (w != null or !@atomicLoad(bool, h, .monotonic) or p.unread[i].load(.monotonic)) continue;
+            var rs: [4][]const u8 = undefined;
+            _ = prefetch.ranges(x.t.layers[i / x.experts], &.{@intCast(i % x.experts)}, &rs);
+            var got: [4]metal.Wired = undefined;
+            for (&got, rs, 0..) |*g, r, k| g.* = B.wire(r, x.gpu.stream) orelse {
+                for (got[0..k]) |y| B.unwire(y);
+                break;
+            } else {
+                x.file[i] = got;
+                for (&x.table()[i], got) |*a, g| a.* = g.at;
+                changed = true;
+                if (Gpu.now() - t0 < wire_ns) continue;
+            }
+            break; // (Metal refuses more, or the time is up)
+        }
+        if (changed) B.wireCommit();
+    }
+
+    /// Before a step's layers, with nothing of an earlier step under way.
+    fn begin(x: *XGpu, pool: ?*Pool) void {
+        x.pool = pool;
+        x.refresh();
+        B.before_wait = .{ .ctx = x, .f = beforeWait };
+    }
+
+    /// The step is over, or failed: then what the GPU still waits for is let through and thrown away.
+    pub fn end(x: *XGpu) void {
+        B.before_wait = null;
+        if (x.served != x.sent) x.giveUp();
+        x.flushed = x.sent;
+        B.syncStream(x.gpu.stream) catch {}; // (nothing is left of a step that went well)
+    }
+
+    /// Whether layer li of the running model is one of the tier's.
+    pub fn has(x: *const XGpu, li: usize, bp: bpx.Layer) bool {
+        return li < x.t.live.len and x.t.live[li].gu.ptr == bp.gu.ptr;
+    }
+
+    /// d.y = layer li's routed experts of d.xl, and the shared expert (d.shy): all of it sent, and what
+    /// is known of earlier layers served.
+    pub fn run(x: *XGpu, d: *Dev, c: anytype, li: usize, m: anytype, scale_done: bool) !void {
+        const gpu = x.gpu;
+        const s = gpu.stream;
+        const bp = m.bp.?;
+        while (x.sent - x.served >= most_open) x.serve();
+        var sel, var wts, var gu, var aq, var as, var yk, var xq, var xs, var list, const where = x.owned;
+        var k: u32 = @intCast(x.k);
+        var H: u32 = @intCast(x.hidden);
+        var I: u32 = @intCast(x.inter);
+        {
+            var l = d.xl + 4 * x.hidden;
+            var e: u32 = @intCast(x.experts);
+            var nm: u32 = @intFromBool(c.norm_topk_prob);
+            var p = [_]?*anyopaque{ &l, &e, &k, &nm, &sel, &wts };
+            try gpu.launch(x.f.route, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &p);
+            var w = where + @sizeOf(At) * li * x.experts;
+            var q = [_]?*anyopaque{ &sel, &w, &list, &k };
+            try gpu.launch(x.f.find, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &q);
+        }
+        x.li[x.sent % most_open] = li;
+        x.sent += 1;
+        x.chosen.signal(x.sent, s);
+        // what needs nobody: the CPU reads meanwhile
+        try d.shared(c, m, scale_done);
+        if (x.rot) |r| {
+            try r.x(d.xl, bp.rot.?.gu_seed);
+            xq = r.xq;
+            xs = r.xs;
+        } else {
+            var px = d.xl;
+            var p = [_]?*anyopaque{ &px, &xq, &xs, &H };
+            try gpu.launch(x.f.quant, .{ (H / 64 + 7) / 8, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+        }
+        const f = x.fmt[li];
+        try x.matrices(0, false, f.gu, xq, xs, 0, gu, 2 * x.inter, x.hidden);
+        if (B.eager()) x.serve();
+        x.ready.wait(x.sent, s);
+        try x.matrices(2, false, f.gu, xq, xs, 0, gu, 2 * x.inter, x.hidden);
+        if (x.rot) |r| try r.act(gu, sel, aq, as, x.inter, x.k, bp.rot.?.dn_seed) else {
+            var p = [_]?*anyopaque{ &gu, &sel, &aq, &as, &I };
+            try gpu.launch(x.f.act, .{ (I / 64 + 7) / 8, k, 1 }, .{ 256, 1, 1 }, 0, &p);
+        }
+        try x.matrices(1, true, f.dn, aq, as, x.inter, yk, x.hidden, x.inter);
+        var no: Ptr = 0;
+        var y = d.y;
+        var p = [_]?*anyopaque{ &yk, &no, &no, &wts, &sel, &y, &H };
+        try gpu.launch(x.f.sum, .{ (H + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+        x.layers_run += 1;
+        while (x.served < x.sent and x.chosen.value() > x.served) x.serve();
+        if (x.sent - x.served <= 2) x.flush(); // the GPU is about to run out of work
+    }
+
+    /// One half of the experts in list `which` (k_xl_find's three).
+    fn matrices(x: *XGpu, which: usize, second: bool, fmt: u32, xq: Ptr, xs: Ptr, xstride: usize, out: Ptr, rows: usize, cols: usize) !void {
+        var list = x.owned[8] + @sizeOf(At) * which * x.k;
+        var down: u32 = @intFromBool(second);
+        var q = xq;
+        var s = xs;
+        var st: u64 = xstride;
+        var o = out;
+        var r: u32 = @intCast(rows);
+        var c: u32 = @intCast(cols);
+        var f = fmt;
+        var p = [_]?*anyopaque{ &list, &down, &q, &s, &st, &o, &r, &c, &f };
+        try x.gpu.launch(x.f.mx, .{ xwrap.groups(rows, cols), @intCast(x.k), 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    fn flush(x: *XGpu) void {
+        if (x.flushed == x.sent) return;
+        B.flushStream(x.gpu.stream);
+        x.flushed = x.sent;
+    }
+
+    fn beforeWait(ctx: *anyopaque) void {
+        const x: *XGpu = @ptrCast(@alignCast(ctx));
+        while (x.served < x.sent) x.serve();
+    }
+
+    const Read = struct { x: *XGpu, li: usize, e: [xwrap.max_k]u32 = undefined, at: [xwrap.max_k]usize = undefined };
+
+    /// The oldest layer not served: its missing experts read, and the GPU let on.
+    fn serve(x: *XGpu) void {
+        const no = x.served + 1;
+        if (x.flushed < no) x.flush();
+        var spins: u32 = 0;
+        while (x.chosen.value() < no) {
+            spins +%= 1;
+            // (a failed command buffer signals nothing; the wait after this one reports it)
+            if (spins % (1 << 16) == 0 and B.broken(x.gpu.stream)) return x.giveUp();
+            std.atomic.spinLoopHint();
+        }
+        const li = x.li[x.served % most_open];
+        const chose = words(x.owned[0], 1 + x.k);
+        const list = @as([*]At, @ptrFromInt(x.owned[8]))[0 .. 3 * x.k];
+        const n = @min(chose[0], x.k);
+        var sel: [xwrap.max_k]u32 = undefined; // (the next layer writes over the table)
+        @memcpy(sel[0..n], chose[1..][0..n]);
+        var r: Read = .{ .x = x, .li = li };
+        var nr: usize = 0;
+        for (sel[0..n], 0..) |e, i| if (list[i][0] == 0) {
+            r.e[nr] = e;
+            r.at[nr] = i;
+            nr += 1;
+        };
+        // two tasks an expert: its large half, its small one
+        if (x.pool != null and nr > 0) x.pool.?.run(2 * nr, &r, read) else for (0..2 * nr) |t| read(&r, t);
+        for (r.at[0..nr]) |i| {
+            var v: At = undefined;
+            for (&v, x.off) |*a, b| a.* = x.miss_at.at + i * x.stride + b;
+            list[x.k + i] = v;
+            list[2 * x.k + i] = v;
+        }
+        x.served = no;
+        x.ready.set(no);
+        x.missed += nr;
+        x.t.noteAt(li, sel[0..n]); // (counted; what is not in memory is read ahead from now on)
+    }
+
+    fn giveUp(x: *XGpu) void {
+        x.served = x.sent;
+        x.ready.set(x.sent);
+    }
+
+    fn read(ctx: *anyopaque, t: usize) void {
+        const r: *Read = @ptrCast(@alignCast(ctx));
+        const x = r.x;
+        var rs: [4][]const u8 = undefined;
+        _ = prefetch.ranges(x.t.layers[r.li], &.{r.e[t / 2]}, &rs);
+        const to = x.miss[r.at[t / 2] * x.stride ..][0..x.stride];
+        const h = t % 2 * 2;
+        for (rs[h..][0..2], x.off[h..][0..2]) |from, at| {
+            const b = to[at..][0..from.len];
+            if (!readFile(from, b)) @memcpy(b, from); // (by page faults)
+        }
+    }
+};
+
+/// Tests: on, whatever the environment says.
+pub var on_test: ?bool = null;
+
+fn asked() bool {
+    return on_test orelse if (std.c.getenv("ZINC_XGPU")) |v| v[0] != '0' else false;
+}
+
+/// Before a step's layers, after xown.passed: whether they run here (d.xs). `end` when it is over.
+pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
+    if (d.xs_off or tape.mode != .off or !asked()) return false; // (a tape cannot carry addresses)
+    const t = xtier.current orelse return false;
+    if (if (t.own) |o| o.n_chunks == 0 else t.paged == null) return false;
+    const bp = model.layers[0].moe.bp orelse return false;
+    if (t.live.len != model.layers.len or t.live[0].gu.ptr != bp.gu.ptr) return false; // (a draft head)
+    if (d.xs) |x| if (x.t != t or x.slots != t.own) {
+        x.deinit();
+        d.xs = null;
+    };
+    if (d.xs == null) {
+        var why: []const u8 = "no kernel for them";
+        d.xs = XGpu.init(d.gpa, d.gpu, model, t) catch |e| no: {
+            why = @errorName(e);
+            break :no null;
+        };
+        d.xs_off = d.xs == null;
+        if (!@import("builtin").is_test) if (d.xs_off) std.debug.print("zn: experts stay on the CPU ({s})\n", .{why}) else std.debug.print("zn: the GPU computes the experts where they lie, in {s}\n", .{if (t.own != null) "slots of our own" else "the mapped file"});
+    }
+    const x = d.xs orelse return false;
+    x.begin(pool);
+    return true;
+}
+
+test {
+    if (hal.metal) _ = @import("xgpu_test.zig");
+}
