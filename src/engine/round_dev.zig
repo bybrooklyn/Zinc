@@ -176,6 +176,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
                 if (xr) |r| try r.drain();
                 try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
                 const t0 = now();
+                defer if (hal.metal) @import("round_log.zig").since(.ngrams, if (@import("round_log.zig").wanted()) t0 else 0);
                 for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
                 st.step_prof.ple += now() - t0;
                 try gpu.put(b.streams, ch.streams[0 .. n * H4]);

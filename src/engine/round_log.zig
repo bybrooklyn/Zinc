@@ -9,6 +9,13 @@ pub const Round = struct { rows: usize, ms: f64, reads: i64, draft_ms: f64, prop
 /// filler (metal_fill.h) ended meanwhile, and all waits of the round together.
 pub const Wait = struct { ms: f64 = 0, layer: ?usize = null, pieces: u64 = 0, all: f64 = 0 };
 
+/// What else a round's time went to: all of it and the longest piece, ms.
+pub const Part = enum { sync, reads, wiring, ngrams, sending };
+const Parts = std.EnumArray(Part, [2]f64);
+const no_parts: Parts = .initFill(.{ 0, 0 });
+
+var parts: [1024]Parts = undefined;
+var part: Parts = no_parts;
 var list: [1024]Round = undefined;
 var waits: [1024]Wait = undefined;
 var wait: Wait = .{};
@@ -16,8 +23,56 @@ pub var n: usize = 0;
 var on: ?bool = null;
 
 pub fn wanted() bool {
-    if (on == null) on = if (std.c.getenv("ZINC_HOST_ROUNDS")) |v| v[0] != 0 and v[0] != '0' else false;
+    if (on == null) {
+        on = if (std.c.getenv("ZINC_HOST_ROUNDS")) |v| v[0] != 0 and v[0] != '0' else false;
+        if (on.?) @import("../sys/dio.zig").on_ping = pinged;
+    }
     return on.?;
+}
+
+/// What other threads did, and when: each with its time and length, to lay beside the rounds.
+pub const Event = struct { what: enum { ping, sweep, look, wait }, at: u64, ns: u64 };
+var events: [4096]Event = undefined;
+var n_events: std.atomic.Value(usize) = .init(0);
+/// Page faults from the drive in a round, MB of experts wired at its end, and how often they had been cut by then.
+const Held = struct { faults: u32 = 0, mb: u64 = 0, back: u32 = 0 };
+var holds: [1024]Held = undefined;
+var hold: Held = .{};
+var ended: [1024]u64 = undefined; // when each round was over
+
+pub fn held(faults: u32, mb: u64, back: u32) void {
+    hold = .{ .faults = hold.faults +| faults, .mb = mb, .back = back };
+}
+
+fn pinged(t0: u64) void {
+    event(.ping, t0);
+}
+
+/// Any thread; `t0` from clock().
+pub fn event(what: @FieldType(Event, "what"), t0: u64) void {
+    if (t0 == 0) return;
+    const i = n_events.fetchAdd(1, .monotonic);
+    if (i < events.len) events[i] = .{ .what = what, .at = t0, .ns = Gpu.now() -| t0 };
+}
+
+/// Time of the round that runs.
+pub fn spent(p: Part, ms: f64, longest: f64) void {
+    const x = part.getPtr(p);
+    x.* = .{ x[0] + ms, @max(x[1], longest) };
+}
+/// When a part begins (0: nobody asks).
+pub fn clock() u64 {
+    return if (wanted()) Gpu.now() else 0;
+}
+pub fn since(p: Part, t0: u64) void {
+    if (t0 == 0) return;
+    const ms = @as(f64, @floatFromInt(Gpu.now() -| t0)) / 1e6;
+    spent(p, ms, ms);
+}
+
+/// Of metal_prof.syncs.
+pub fn sync(s: [2]f64) void {
+    spent(.sync, s[0], s[1]);
 }
 
 /// A wait of the round that runs.
@@ -30,11 +85,20 @@ pub fn waited(ns: u64, layer: ?usize, pieces: u64) void {
 
 pub fn add(r: Round) void {
     defer wait = .{};
+    defer part = no_parts;
+    defer hold = .{};
     if (n == list.len) return;
     waits[n] = wait;
+    parts[n] = part;
+    holds[n] = hold;
+    ended[n] = Gpu.now();
     list[n] = r;
     list[n].loop_us = loop();
     n += 1;
+}
+
+fn from(first: u64, at: u64) f64 {
+    return (@as(f64, @floatFromInt(at)) - @as(f64, @floatFromInt(first))) / 1e6;
 }
 
 /// About 50 us of work that touches no memory.
@@ -49,7 +113,8 @@ fn loop() f64 {
 pub fn print(out: *std.Io.Writer) !void {
     if (n == 0) return;
     try out.writeAll("round log: rows ms reads draft_ms proposed checked accepted loop_us conf\n");
-    for (list[0..n], waits[0..n]) |r, w| {
+    const first = ended[0]; // (all times are from the end of the first round on)
+    for (list[0..n], waits[0..n], parts[0..n], ended[0..n], holds[0..n]) |r, w, *p, at, h| {
         try out.print("round {d} {d:.2} {d} {d:.2} {d} {d} {d} {d:.1}", .{ r.rows, r.ms, r.reads, r.draft_ms, r.proposed, r.checked, r.accepted, r.loop_us });
         for (r.conf) |c| if (c >= 0) try out.print(" {d:.3}", .{c});
         try out.writeAll("\n");
@@ -57,14 +122,20 @@ pub fn print(out: *std.Io.Writer) !void {
         try out.print("wait {d:.2} ms ", .{w.ms});
         if (w.layer) |l| try out.print("layer {d}", .{l}) else try out.writeAll("end");
         try out.print(", {d} pieces, all {d:.2}\n", .{ w.pieces, w.all });
+        try out.print("parts at {d:.1} (all, longest):", .{from(first, at)});
+        for (std.enums.values(Part)) |k| try out.print(" {t} {d:.2} {d:.2}", .{ k, p.get(k)[0], p.get(k)[1] });
+        try out.print(" faults {d} wired {d} back {d}\n", .{ h.faults, h.mb, h.back });
     }
+    for (events[0..@min(n_events.load(.monotonic), events.len)]) |e|
+        try out.print("event {t} {d:.1} {d:.2}\n", .{ e.what, from(first, e.at), @as(f64, @floatFromInt(e.ns)) / 1e6 });
 }
 
 test "the rounds come out as they went in" {
     defer n = 0;
     n = 0;
+    n_events.store(0, .monotonic);
     add(.{ .rows = 2, .ms = 81.5, .reads = 7, .draft_ms = 2.5, .proposed = 2, .checked = 1, .accepted = 1, .conf = .{ 0.9, 0.25, -1, -1 } });
-    var buf: [512]u8 = undefined;
+    var buf: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try print(&w);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "round 2 81.50 7 2.50 2 1 1 ") != null);
@@ -73,10 +144,16 @@ test "the rounds come out as they went in" {
     waited(2_000_000, 0, 1);
     waited(30_000_000, 7, 4);
     waited(1_000_000, null, 0);
+    spent(.reads, 3, 2);
+    spent(.reads, 1, 1);
     add(.{ .rows = 1, .ms = 50, .reads = 0, .draft_ms = 0, .proposed = 0, .checked = 0, .accepted = 0 });
     add(.{ .rows = 1, .ms = 50, .reads = 0, .draft_ms = 0, .proposed = 0, .checked = 0, .accepted = 0 });
+    event(.ping, 0); // (nobody asked)
+    event(.sweep, Gpu.now());
     w = .fixed(&buf);
     try print(&w);
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "wait 30.00 ms layer 7, 4 pieces, all 33.00\n") != null);
     try std.testing.expectEqual(1, std.mem.count(u8, w.buffered(), "wait "));
+    try std.testing.expectEqual(1, std.mem.count(u8, w.buffered(), "event "));
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), " (all, longest): sync 0.00 0.00 reads 4.00 2.00 wiring") != null);
 }

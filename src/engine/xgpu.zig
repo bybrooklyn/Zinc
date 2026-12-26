@@ -69,7 +69,7 @@ pub var calm: bool = true;
 pub var calm_asked: bool = true;
 const few = 4;
 /// How often memory is looked at, and how long it has to be enough before the experts are wired again.
-const look_ns = 200 * std.time.ns_per_ms;
+const look_ns = 200 * std.time.ns_per_ms; // (ZINC_DEV_LOOK=ms, to compare)
 pub var calm_ns: u64 = 10 * std.time.ns_per_s;
 /// Layers sent and not served: far fewer than the command buffers metal_hal.c keeps before it waits.
 const most_open = 8;
@@ -260,8 +260,10 @@ pub const XGpu = struct {
     /// Whether other programs need all of the memory: level 4 is macOS's last word before it ends programs, or
     /// by our own count nothing is left for experts. At its warning (2) a part goes back at once (xroom.zig).
     fn look(x: *XGpu, now: u64) bool {
-        if (x.looked == 0 or now - x.looked >= look_ns) {
+        if (x.looked == 0 or now - x.looked >= lookNs()) {
             x.looked = now;
+            const asked_at = round_log.clock();
+            defer round_log.event(.look, asked_at);
             const mem = os.macMem();
             if (mem) |m| if (m.pressure >= 2 and now -| x.pressed >= std.time.ns_per_s) {
                 x.pressed = now;
@@ -330,7 +332,7 @@ pub const XGpu = struct {
         // never more than the tier may hold now (it follows what other programs need, and can be ahead of `hot`)
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
-        if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
+        if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, if (noFaults()) 0 else x.waited) else x.room.now(budget, trunk);
         const most = x.capNow(false);
         allowed = @min(allowed, most);
         calm = calm_asked;
@@ -449,7 +451,9 @@ pub const XGpu = struct {
         if (pool) |p| p.calm.store(calm, .monotonic);
         x.last = os.monoNs();
         x.soon = 0;
+        const wiring = round_log.clock();
         x.refresh(true);
+        round_log.since(.wiring, wiring);
         x.faults = prof.majors();
         x.wire_ns += os.monoNs() - x.last;
         if (prof.on) prof.x.wiring += os.monoNs() - x.last;
@@ -464,6 +468,7 @@ pub const XGpu = struct {
         if (x.pool) |p| p.calm.store(false, .monotonic);
         if (x.served != x.sent) x.giveUp();
         x.flushed = x.sent;
+        round_log.sync(prof.syncs());
         const listed = round_log.wanted();
         const t0 = if (listed) os.monoNs() else 0;
         const f0 = if (listed) prof.pieces() else 0;
@@ -471,6 +476,7 @@ pub const XGpu = struct {
         if (listed) round_log.waited(os.monoNs() - t0, null, prof.pieces() - f0);
         B.forget(x.gpu.stream);
         x.waited = std.math.lossyCast(u32, prof.majors() -| x.faults);
+        if (listed) round_log.held(x.waited, x.bytes >> 20, x.room.back);
         x.last = os.monoNs();
         x.mu.unlock();
         check.end();
@@ -607,7 +613,9 @@ pub const XGpu = struct {
 
     fn flush(x: *XGpu) void {
         if (x.flushed == x.sent) return;
+        const t0 = round_log.clock();
         B.flushStream(x.gpu.stream);
+        round_log.since(.sending, t0);
         x.flushed = x.sent;
         // (ZINC_DEV_HOLD=1, to compare: no filler from the first launches of a step on, not from its first layer's choice)
         if (hold == null) hold = std.c.getenv("ZINC_DEV_HOLD") != null;
@@ -645,6 +653,7 @@ pub const XGpu = struct {
             std.atomic.spinLoopHint();
         }
         if (prof.on) prof.x.wait += os.monoNs() - t0;
+        if (listed and os.monoNs() - t0 > 5 * std.time.ns_per_ms) round_log.event(.wait, t0);
         if (listed) round_log.waited(os.monoNs() - t0, x.li[x.served % most_open], prof.pieces() - f0);
         B.busy(false);
         prof.chose(x.li[x.served % most_open]);
@@ -679,6 +688,7 @@ pub const XGpu = struct {
         if (x.log) |g| x.tell(g, li, x.rows[x.served % most_open]);
         const t1 = if (prof.on or x.look_where) x.lookMissing(li, r.e[0..nr]) else 0;
         const t2 = os.monoNs();
+        const reading = round_log.clock();
         // two tasks an expert: its large half, its small one
         if (x.pool != null and nr > 0) {
             if (calm and 2 * nr > few) {
@@ -692,6 +702,7 @@ pub const XGpu = struct {
             x.lists(g.row)[x.k + g.i] = v;
             x.lists(g.row)[2 * x.k + g.i] = v;
         }
+        round_log.since(.reads, reading);
         x.served = no;
         x.ready.set(no);
         B.busy(true); // (until the next layer has chosen)
@@ -803,6 +814,19 @@ pub var settle_ns: u64 = 500 * std.time.ns_per_ms;
 
 /// Tests: the Mac's memory while so many bytes of experts are wired.
 pub var mac_test: ?*const fn (held: u64) xroom.Mac = null;
+
+/// ZINC_DEV_NO_FAULTS=1, to compare: page faults do not lower what may be wired. (They are counted for the whole
+/// process, so those of the threads that map experts to be wired next are among them.)
+fn noFaults() bool {
+    if (no_faults == null) no_faults = std.c.getenv("ZINC_DEV_NO_FAULTS") != null;
+    return no_faults.?;
+}
+var no_faults: ?bool = null;
+fn lookNs() u64 {
+    if (look_dev == 0) look_dev = if (std.c.getenv("ZINC_DEV_LOOK")) |v| (std.fmt.parseInt(u64, std.mem.span(v), 10) catch 200) * std.time.ns_per_ms else look_ns;
+    return look_dev;
+}
+var look_dev: u64 = 0;
 
 /// Tests: on, whatever the environment says.
 pub var on_test: ?bool = null;

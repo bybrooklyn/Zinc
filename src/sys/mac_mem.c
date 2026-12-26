@@ -157,12 +157,13 @@ uint64_t zinc_mac_clean(void) {
 /* the calling thread's place among all others (gov/prio.zig): 0 a reply is waited for: the fast cores,
  * but behind what the user touches; 1 its helpers, 2 what can wait: the slow cores will do */
 bool zinc_mac_role(int role) {
-    qos_class_t q = role == 0 ? QOS_CLASS_USER_INITIATED : role == 1 ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
+    /* (ZINC_DEV_QOS=1, to compare: the highest class for what a reply waits for) */
+    qos_class_t q = role == 0 ? (getenv("ZINC_DEV_QOS") ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED) : role == 1 ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
     return pthread_set_qos_class_self_np(q, 0) == 0;
 }
 int zinc_mac_role_now(void) {
     qos_class_t q = qos_class_self();
-    return q == QOS_CLASS_USER_INITIATED ? 0 : q == QOS_CLASS_DEFAULT ? 1 : q == QOS_CLASS_UTILITY ? 2 : -1;
+    return q == QOS_CLASS_USER_INITIATED || q == QOS_CLASS_USER_INTERACTIVE ? 0 : q == QOS_CLASS_DEFAULT ? 1 : q == QOS_CLASS_UTILITY ? 2 : -1;
 }
 
 /* a sysctl string (machdep.cpu.brand_string, ...) or an int as text */

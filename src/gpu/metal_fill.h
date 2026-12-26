@@ -8,6 +8,7 @@
  * time is sent, while it has work of ours none. In some runs our queue is held up now and then; with a piece of the
  * filler under way that took about 100 ms, without one some 25 (540 words of the real model by turns).
  * Without a beat for FILL_MS the thread sleeps. */
+#include <pthread/qos.h>
 #include <stdatomic.h>
 enum { FILL_MS = 50 };
 static const char *fill_src =
@@ -64,6 +65,7 @@ static bool fill_make(void) {
     return fill.pso && fill.q && fill.out;
 }
 static void *fill_main(void *x) {
+    if (getenv("ZINC_DEV_QOS")) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); /* (to compare) */
     id a = 0, b = 0; /* the older one, the newer one */
     bool ok = fill_make();
     pthread_mutex_lock(&fill.mu);

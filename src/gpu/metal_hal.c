@@ -228,11 +228,15 @@ static id compute(Stream *s) {
     return s->enc;
 }
 
+static double sync_s[2]; /* waits until a stream was empty since the last question, in seconds: all, the longest */
+void zinc_mtl_sync_time(double *out) { memcpy(out, sync_s, sizeof sync_s), memset(sync_s, 0, sizeof sync_s); }
 bool zinc_mtl_stream_sync(void *sp) {
     if (!dev) return false;
     Stream *s = st(sp);
     flush(s);
+    double t = secs();
     reap(s, s->n_sent);
+    t = secs() - t, sync_s[0] += t, sync_s[1] = t > sync_s[1] ? t : sync_s[1];
     bool ok = !s->failed;
     s->failed = false;
     return ok;
