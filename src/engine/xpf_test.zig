@@ -597,7 +597,34 @@ test "widened tiny model: a GPU-resident prefill with streamed experts matches t
     const kld = @import("kld.zig");
     const own = [3]f64{ kld.kl(outs[2], outs[0]), kld.kl(outs[2], outs[1]), kld.kl(outs[2], outs[3]) };
     std.debug.print("vs the resident prefill with CPU experts: KL {e:.2} streamed, {e:.2} half, {e:.2} half adapted\n", .{ own[0], own[1], own[2] });
-    try testing.expect(own[0] < 1e-9 and own[1] < 1e-9);
+    // one int8 input on the edge between two steps may round the other way: some 1e-6 for a prompt it happens to
+    // (2 to 4 of 10 prompts, by nothing but the order of the trunk's sums), so six prompts: none far off, most the same
+    var same: usize = 0;
+    for (0..6) |n| {
+        var ts = toks;
+        if (n > 0) for (&ts, 0..) |*x, k| {
+            x.* = @intCast((x.* * (n * 2 + 1) + k * n * 7) % 300);
+        };
+        var o: [3][]f32 = undefined;
+        for ([_]f32{ 0, 0.5, -1 }, &o) |share, *out| {
+            xpf.Opts.override = if (share < 0) .{ .min_tokens = 1000 } else .{ .min_tokens = 4, .piece = 5, .mb = 64, .cpu = share, .adapt = false, .order = .auto, .skip = false, .early = 1 };
+            if (dev.xpf) |x| x.deinit();
+            dev.xpf = null;
+            var g = try mz.State.init(gpa, &model);
+            defer g.deinit();
+            g.gpu = gpu;
+            g.trunk = dev;
+            g.prefill_chunk = 6;
+            out.* = try a.dupe(f32, (try model.prefill(&g, &ts, true, null)).?);
+        }
+        for (o[0..2]) |x| {
+            const d = kld.kl(o[2], x);
+            try testing.expect(d < 1e-4);
+            same += @intFromBool(d < 1e-9);
+        }
+    }
+    std.debug.print("six prompts, streamed and half streamed: {d} of 12 the same as with CPU experts\n", .{same});
+    try testing.expect(same >= 7);
     try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(outs[0]), std.mem.sliceAsBytes(outs[4]));
     // adapted, token 0's experts of one layer land on the GPU, whose rotated int8 inputs
     // round one value the other way (sums in another order): ~7e-3 on its slots
