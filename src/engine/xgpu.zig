@@ -1,7 +1,7 @@
 //! Routed experts on the GPU of a Mac that holds only part of them: the GPU reads those in memory where
 //! they lie, and the CPU reads the missing ones into places of their own while the GPU computes the others.
-//! Where they lie is `refresh`'s to say, once a step, as four addresses an expert: slots of our own
-//! (xown.zig), or the mapped file's pages of those in the tier (xpaged.zig).
+//! Where they lie is `refresh`'s to say, once a step, as four addresses an expert: the mapped file's pages
+//! of those in the tier (xpaged.zig).
 //! The GPU makes the choice and looks the experts up itself, so a layer is sent before the one before it
 //! is done. Two counts keep the order:
 //!   chosen  the GPU raises it: this layer's list can be read
@@ -28,7 +28,6 @@ const xtier = @import("xtier.zig");
 const xpaged = @import("xpaged.zig");
 const os = @import("../sys/os.zig");
 const xwrap = @import("xwrap.zig");
-const xown = @import("xown.zig");
 const XRot = @import("xrot.zig").XRot;
 const metal = @import("../gpu/metal.zig");
 const tape = @import("../gpu/metal_tape.zig");
@@ -62,10 +61,7 @@ pub const XGpu = struct {
     gpa: std.mem.Allocator,
     gpu: *Gpu,
     t: *xtier.Tiers,
-    slots: ?*xown.Own, // null: they lie in the file
-    chunk: []metal.Wired, // slots: the chunks the GPU reaches
-    n_chunks: usize = 0,
-    file: []?[4]metal.Wired, // the file: [expert] its pieces
+    file: []?[4]metal.Wired, // [expert] its pieces
     off: At, // where a place's pieces begin
     stride: usize,
     fmt: []Fmt, // [layer]
@@ -101,9 +97,9 @@ pub const XGpu = struct {
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
         const c = &model.cfg;
         if (c.top_k > xwrap.max_k or c.hidden_size % 64 != 0 or c.moe_inter % 64 != 0) return null;
-        const rotated = t.live[0].rot != null;
+        const rotated = t.layers[0].rot != null;
         const n = t.hot.len;
-        const fmt = try gpa.alloc(Fmt, t.live.len);
+        const fmt = try gpa.alloc(Fmt, t.layers.len);
         errdefer gpa.free(fmt);
         var len: [4]usize = @splat(0); // the largest of each piece
         for (fmt, t.layers) |*f, l| {
@@ -127,8 +123,6 @@ pub const XGpu = struct {
         const stride = std.mem.alignForward(usize, at, std.heap.pageSize());
         const rot = if (rotated) try XRot.init(gpa, gpu, c.hidden_size, c.moe_inter) orelse return error.NoRotation else null;
         errdefer if (rot) |r| r.deinit(gpa);
-        const chunk = try gpa.alloc(metal.Wired, xown.max_chunks);
-        errdefer gpa.free(chunk);
         const file = try gpa.alloc(?[4]metal.Wired, n);
         errdefer gpa.free(file);
         @memset(file, null);
@@ -155,10 +149,9 @@ pub const XGpu = struct {
         const miss_at = B.wire(miss, .stays, gpu.stream) orelse return error.NotWired;
         errdefer B.unwire(miss_at);
         const x = try gpa.create(XGpu);
-        x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .slots = t.own, .chunk = chunk, .file = file, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
+        x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .file = file, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
         @memset(x.table(), nowhere);
         B.wireCommit();
-        if (t.own) |o| o.dropChunk = .{ .ctx = x, .f = dropped };
         x.last = os.monoNs();
         lock(&live_mu);
         defer live_mu.unlock();
@@ -174,12 +167,6 @@ pub const XGpu = struct {
             if (live == x) live = null;
         }
         B.syncStream(x.gpu.stream) catch {};
-        if (x.slots) |o| if (xtier.current == x.t and x.t.own == o) { // (else it is gone, and gave its chunks back then)
-            while (!o.mu.tryLock()) std.atomic.spinLoopHint();
-            defer o.mu.unlock();
-            o.dropChunk = null;
-        };
-        for (x.chunk[0..x.n_chunks]) |w| B.unwire(w);
         x.letFile();
         B.unwire(x.miss_at);
         B.wireRest(false, x.gpu.stream); // (nothing is left in it: for the next one)
@@ -191,7 +178,6 @@ pub const XGpu = struct {
         for (x.owned) |p| x.gpu.freeDev(p);
         if (x.rot) |r| r.deinit(x.gpa);
         x.gpa.free(x.fmt);
-        x.gpa.free(x.chunk);
         x.gpa.free(x.file);
         x.gpa.destroy(x);
     }
@@ -222,7 +208,7 @@ pub const XGpu = struct {
         if (x.looked == 0 or now - x.looked >= look_ns) {
             x.looked = now;
             const tight = if (short_test) |s| s else if (os.macMem()) |m| m.pressure >= 2 or
-                (x.slots == null and if (x.t.paged) |p| (if (p.room) |f| f(p.share.load(.acquire)) == 0 else false) else false) else false;
+                (if (x.t.paged) |p| (if (p.room) |f| f(p.share.load(.acquire)) == 0 else false) else false) else false;
             if (tight) x.short_at = now;
             x.short = tight or (x.short and now - x.short_at < calm_ns);
         }
@@ -236,23 +222,11 @@ pub const XGpu = struct {
         if (on) {
             @memset(x.table(), nowhere);
             x.rests += 1;
-        } else if (x.slots == null) for (x.table(), x.file) |*a, w| if (w) |f| {
+        } else for (x.table(), x.file) |*a, w| if (w) |f| {
             for (a, f) |*v, g| v.* = g.at;
         };
         B.wireRest(on, x.gpu.stream);
-        xpaged.wired.store(if (on or x.slots != null) 0 else x.bytes, .monotonic);
-    }
-
-    /// xown: the last chunk goes. No step runs, or none of this one's layers is sent yet, and every
-    /// step waits for its end.
-    fn dropped(ctx: *anyopaque, i: usize) void {
-        const x: *XGpu = @ptrCast(@alignCast(ctx));
-        lock(&x.mu);
-        defer x.mu.unlock();
-        if (i >= x.n_chunks) return;
-        B.unwire(x.chunk[i]);
-        B.wireCommit();
-        x.n_chunks = i;
+        xpaged.wired.store(if (on) 0 else x.bytes, .monotonic);
     }
 
     /// [expert] what the GPU looks up.
@@ -265,28 +239,10 @@ pub const XGpu = struct {
 
     /// Where every expert lies in this step: the one place that knows what they lie in.
     fn refresh(x: *XGpu) void {
-        // (slots shrink by themselves: read from the file beside them, their experts would take twice the memory)
-        const short = x.look(x.last) and x.slots == null;
+        const short = x.look(x.last);
         x.setRest(short);
         if (short) return; // all of them are read, which macOS answers from the pages it still has
         defer xpaged.wired.store(x.bytes, .monotonic);
-        if (x.slots) |o| {
-            var more = false;
-            while (x.n_chunks < o.n_chunks) : (x.n_chunks += 1) {
-                x.chunk[x.n_chunks] = B.wire(o.chunk(x.n_chunks), .rests, x.gpu.stream) orelse break; // (refused: read like the missing ones)
-                more = true;
-            }
-            if (more) B.wireCommit();
-            const per = xown.slots_per_chunk;
-            for (x.table(), o.slot_of) |*a, *s| {
-                const v = s.load(.monotonic);
-                a.* = nowhere;
-                if (v < 0 or v >= x.n_chunks * per) continue;
-                const u: usize = @intCast(v);
-                for (a, o.off) |*p, b| p.* = x.chunk[u / per].at + u % per * o.stride + b;
-            }
-            return;
-        }
         const p = x.t.paged.?;
         var changed = false;
         for (x.file, x.t.hot, 0..) |w, *h, i| if (w != null and !@atomicLoad(bool, h, .monotonic)) {
@@ -344,7 +300,7 @@ pub const XGpu = struct {
 
     /// Whether layer li of the running model is one of the tier's.
     pub fn has(x: *const XGpu, li: usize, bp: bpx.Layer) bool {
-        return li < x.t.live.len and x.t.live[li].gu.ptr == bp.gu.ptr;
+        return li < x.t.layers.len and x.t.layers[li].gu.ptr == bp.gu.ptr;
     }
 
     /// d.y = layer li's routed experts of d.xl, and the shared expert (d.shy): all of it sent, and what
@@ -541,14 +497,14 @@ fn asked() bool {
     return on_test orelse if (std.c.getenv("ZINC_XGPU")) |v| v[0] != '0' else false;
 }
 
-/// Before a step's layers, after xown.passed: whether they run here (d.xs). `end` when it is over.
+/// Before a step's layers: whether they run here (d.xs). `end` when it is over.
 pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
     if (d.xs_off or tape.mode != .off or !asked()) return false; // (a tape cannot carry addresses)
     const t = xtier.current orelse return false;
-    if (if (t.own) |o| o.n_chunks == 0 else t.paged == null) return false;
+    if (t.paged == null) return false;
     const bp = model.layers[0].moe.bp orelse return false;
-    if (t.live.len != model.layers.len or t.live[0].gu.ptr != bp.gu.ptr) return false; // (a draft head)
-    if (d.xs) |x| if (x.t != t or x.slots != t.own) {
+    if (t.layers.len != model.layers.len or t.layers[0].gu.ptr != bp.gu.ptr) return false; // (a draft head)
+    if (d.xs) |x| if (x.t != t) {
         x.deinit();
         d.xs = null;
     };
@@ -559,7 +515,7 @@ pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
             break :no null;
         };
         d.xs_off = d.xs == null;
-        if (!@import("builtin").is_test) if (d.xs_off) std.debug.print("zn: experts stay on the CPU ({s})\n", .{why}) else std.debug.print("zn: the GPU computes the experts where they lie, in {s}\n", .{if (t.own != null) "slots of our own" else "the mapped file"});
+        if (!@import("builtin").is_test) if (d.xs_off) std.debug.print("zn: experts stay on the CPU ({s})\n", .{why}) else std.debug.print("zn: the GPU computes the experts where they lie, in the mapped file\n", .{});
     }
     const x = d.xs orelse return false;
     check.begin();

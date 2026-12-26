@@ -13,13 +13,35 @@ const metal = @import("../gpu/metal.zig");
 const Gpu = @import("gpu.zig").Gpu;
 const Dev = @import("devstep.zig").Dev;
 const xgpu = @import("xgpu.zig");
-const Slotted = @import("xown_test.zig").Slotted;
+const xahead = @import("xahead.zig");
+const Fix = @import("xtier_round_test.zig").Fix;
 
 pub const sim = @import("debug_env").metal_sim;
 pub extern "c" fn zinc_sim_async(on: bool) void;
 extern "c" fn zinc_sim_fail(launches: i64, rest: bool) bool;
 extern "c" fn zinc_sim_refuse(launches: i64) bool;
 extern "c" fn zinc_sim_open() u64;
+
+/// A small model in a file, its experts a tier of that file's pages with threads that read ahead.
+pub const Filed = struct {
+    f: Fix,
+
+    pub fn init(s: *Filed) !void {
+        try s.f.init();
+        errdefer s.f.deinit();
+        const t = s.f.t;
+        try xpaged.Paged.attach(t, testing.allocator, 0);
+        t.ahead = xahead.Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
+    }
+
+    pub fn deinit(s: *Filed) void {
+        s.f.t.destroy(testing.allocator); // (before the file is unmapped)
+        s.f.model.deinit();
+        s.f.ck.deinit();
+        s.f.tmp.cleanup();
+        s.f.arena.deinit();
+    }
+};
 
 /// How a step is broken off after n launches or waits.
 const Break = enum {
@@ -30,12 +52,12 @@ const Break = enum {
 };
 
 const Setup = struct {
-    s: *Slotted,
+    s: *Filed,
     gpu: *Gpu,
     d: *Dev,
 
     /// (a failure ends the use of its Gpu: each case has one of its own)
-    fn init(s: *Slotted) !Setup {
+    fn init(s: *Filed) !Setup {
         const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
         errdefer gpu.deinit();
         const m = &s.f.model;
@@ -69,10 +91,9 @@ test "Metal: a step on the GPU that breaks off anywhere leaves nothing waiting, 
     defer xwrap.room_test = null;
     xgpu.on_test = true;
     defer xgpu.on_test = null;
-    var s: Slotted = undefined;
+    var s: Filed = undefined;
     try s.init();
     defer s.deinit();
-    s.o.destroy(); // (the tier of file pages is what stays)
     const t = s.f.t;
     for (0..t.hot.len) |i| if (i % 2 == 0) {
         _ = xpaged.apply(t, t.paged.?, i, true);
