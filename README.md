@@ -39,7 +39,7 @@ zn claude     # or codex, pi, hermes, opencode
 
 From source: [quickstart](docs/quickstart.md). Commands, flags and settings: [docs/16](docs/16-cli-and-config.md). What works on which system: [docs/27](docs/27-status.md).
 
-**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD ([what to expect](docs/45-amd.md)) or Intel GPU with 8 GB, 30 GB of RAM, and 45 GB of disk. With 16 GB of RAM it reads part of the model from the SSD and is slower. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
+**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD ([what to expect](docs/45-amd.md)) or Intel GPU with 8 GB, 30 GB of RAM, and 45 GB of disk. On an RTX 20-series or newer with 8 GB, setup also downloads Tencent's DSpine2 drafter (1.1 GB), which makes replies faster. With 16 GB of RAM it reads part of the model from the SSD and is slower. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. A Mac with Apple silicon and 16 GB is a [preview](docs/32-apple-silicon.md).
 
 ## The coding agent
 
@@ -51,13 +51,11 @@ zinc                         # or: zinc "fix the failing test"
 `zinc` is a coding agent in the terminal, made for this one model. It reads, searches and edits the project's files, looks at pictures and runs commands. It uses the running server and starts one when there is none. The agent itself takes 9 MB of RAM when it opens. The server and the model need the rest.
 
 - On Linux and macOS, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. It asks before it publishes or deletes for good. It asks before it pushes, too, unless you told it to. On Windows it runs no commands yet.
-- `/undo` takes back a message and what it did to your files, including what its commands did.
-- Shift+Tab switches to plan mode, where nothing can be changed.
-- Subagents take a piece of the work and bring back the answer.
-- Skills, MCP servers and Claude Code's command hooks work as they are.
-- Ctrl+B sends a long command to the background. Zinc is told when it ends.
-- A project can bring its own tools and rules in `.zinc/plugins`.
-- `/model` connects other models, too: OpenRouter, your ChatGPT plan, Ollama, any compatible server. One can answer in place of Qwen4, or help it when it is stuck. With one of them `zinc` works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
+- `/undo` takes back a message and what it did to your files, on Linux and macOS also what its commands did. `/redo` brings it back.
+- Shift+Tab switches between Auto, Plan, where nothing can be changed, and Manual, where each change asks.
+- Subagents, background commands (Ctrl+B), pictures, web search, and notes that last from chat to chat (`/memory`).
+- Skills, MCP servers and Claude Code's command hooks work. A project can bring its own tools in `.zinc/plugins`.
+- `/model` and `/providers` connect other models: OpenRouter, your ChatGPT plan, Anthropic, Ollama, any compatible server, or the Qwen4 of your other computer over ssh. With one of them `zinc` works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
 - `zinc -c` goes on with the last chat in the folder. `zinc -p "fix the failing test"` does one task and prints the answer.
 - Claude Code and Codex can give Zinc work. `zinc mcp-server --help` says how.
 
@@ -67,7 +65,9 @@ A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX
 
 ## Speed
 
-Zinc 1.1.3 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 22 December 2026. The middle of three runs with `zn serve`.
+Zinc 1.1.3 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 22 December 2026. The middle of three runs with `zn serve`, drafting with the MTP head.
+
+<!-- MEASURE: the same five rows for 1.2 (DSpine2), same PC, three runs each by turns with 1.1.3 -->
 
 | | |
 |---|---|
@@ -79,7 +79,9 @@ Zinc 1.1.3 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 22 December 2026. The middl
 
 Quality is the distance to the uncompressed model (KL, lower is better), measured with `zn gate` on 1.1.1: code 0.033, math 0.019, prose 0.123.
 
-The goal is 100 to 140 tok/s, prompts read at 5,000 to 8,000 tok/s and a KL of 0.040. With Discord and a browser open, a build from 13 December made 55 to 66 tok/s. The rest is in [docs/benchmarks](docs/benchmarks.md).
+<!-- MEASURE: zn gate on 1.2 -->
+
+More numbers: [docs/benchmarks](docs/benchmarks.md).
 
 ## What it does
 
@@ -88,7 +90,7 @@ The goal is 100 to 140 tok/s, prompts read at 5,000 to 8,000 tok/s and a KL of 0
 - Images, tool calls, web search, files, a code sandbox (Linux), JSON output.
 - Up to 1M tokens of context, as far as your RAM allows. The longest prompt run so far is 325K.
 - Several conversations at once, each with its own prompt cache.
-- Speculative decoding and a built-in quantizer.
+- Speculative decoding (DSpine2, the MTP head, prompt lookup) and a built-in quantizer.
 
 Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md).
 
