@@ -171,7 +171,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
                 try prefill_dev.finishPending(d, b, c, n, pj);
                 pending = null;
             }
-// one path: the projections and core on the device, no stream round trip and no wait
+            // one path: the projections and core on the device, no stream round trip and no wait
             const was = rprof.to(.ngrams);
             defer _ = rprof.to(was);
             if (!(segs.len == 1 and pleRoundGpu() and !v.long and st.trace == null and st.weight_probe == null and try v.plePathDev(c, st, d, b, p, li, tokens))) {
