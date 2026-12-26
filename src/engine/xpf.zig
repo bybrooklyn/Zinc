@@ -767,14 +767,10 @@ pub const XPf = struct {
 
     /// Page-lock the RAM every span lies in (one range: the experts file).
     fn pin(x: *XPf) void {
-        var lo: usize = std.math.maxInt(usize);
-        var hi: usize = 0;
-        for (x.spans) |sp| for (sp) |s| {
-            lo = @min(lo, @intFromPtr(s.ptr));
-            hi = @max(hi, @intFromPtr(s.ptr) + s.len);
-        };
-        lo = std.mem.alignBackward(usize, lo, std.heap.pageSize());
-        const r = @as([*]const u8, @ptrFromInt(lo))[0 .. hi - lo];
+        var all: std.ArrayList([]const u8) = .empty;
+        defer all.deinit(x.gpu.gpa);
+        for (x.spans) |sp| for (sp) |s| all.append(x.gpu.gpa, s) catch return;
+        const r = @import("xrange.zig").block(x.gpu.gpa, all.items, &.{}) orelse return;
         if (@import("xhost.zig").acquire(r)) x.reg = r;
     }
 
