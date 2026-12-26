@@ -81,8 +81,8 @@ static inline __m512 nearest(const float *mid, const float *lv, __m512 z) {
  * errors it made. x targets, w weights, q values [128][16]; c [128][stride d]; sf: a scale factor a row; er: each
  * row's weighted error. */
 static void feedback(const float *lv, int nl, const float *x, const float *w, const float *c, size_t d, const float *v, const float *sf, const float *fix, const int *st, int *end, float *q, float *er) {
-    static _Thread_local _Alignas(64) float left[M][K][16], val[K][M][16]; /* a path's targets (at slot[state]); its value */
-    static _Thread_local __mmask16 tb[K][M];
+    _Alignas(64) float left[M][K][16], val[K][M][16]; /* a path's targets (at slot[state]); its value */
+    __mmask16 tb[K][M]; /* on the stack: as thread-local data every thread of the program would pay for them */
     _Alignas(64) float t[2][16], inv[2][16], cs[M][16];
     float sl[4][8] = {0}, mid[4][8];
     for (int a = 0; a < 4; a++) {
@@ -177,7 +177,7 @@ float zinc_trellis_group(int bits, const float *t, const float *w, const float *
  * and a first end state come from zinc_tcq4_encode without feedback; tries > 1: also from the end state that the
  * feedback itself picks. codes [16][128] get table entries (0..255), scales [16] the f16 T: w = T (entry - 128). */
 float zinc_trellis4_real(int tries, const float *t, const float *w, const float *c, size_t d, const float *v, float *out, uint8_t *codes, uint16_t *scales) {
-    static _Thread_local float e0[16 * 2048];
+    float e0[16 * K];
     uint8_t nib[16 * K];
     float s = zinc_tcq4_encode(t, t, 0, K, v, nib, scales, e0), lv[32];
     _Alignas(64) float x[K * 16], wt[K * 16], q[K * 16], T[16];

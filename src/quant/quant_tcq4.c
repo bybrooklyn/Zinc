@@ -1,4 +1,6 @@
-/* The 4-bit trellis encoder for quant_tcq4.h's format: tail-biting Viterbi over 64 states, 16 rows x 128 columns a call. */
+/* The 4-bit trellis encoder for quant_tcq4.h's format: tail-biting Viterbi over 64 states, 16 rows x 128 columns a call.
+ * AVX-512 (nothing here without it). */
+#ifdef __AVX512F__
 #include "quant_tcq4.h"
 #include "quant_bp3.h"
 
@@ -113,3 +115,15 @@ float zinc_tcq4_encode(const float *t, const float *w, const float *c, size_t d,
     for (int r = 0; r < 16; r++) s += best[r];
     return s;
 }
+
+/* A row's 128 table entries back to its tile's nibbles: an entry's index holds its own pick (bits 2-4) and P[k - 6] (bit 0). */
+void zinc_tcq4_nibbles(const uint8_t *entries, uint8_t *nib);
+void zinc_tcq4_nibbles(const uint8_t *entries, uint8_t *nib) {
+    uint8_t ix[128];
+    for (int k = 0; k < 128; k++) {
+        ix[k] = 0;
+        for (uint8_t i = 1; i < 32; i++) if (zinc_tcq4_table[i] == entries[k]) ix[k] = i;
+    }
+    for (int k = 0; k < 128; k++) nib[k] = (uint8_t)((ix[k] >> 2) << 1 | (ix[(k + 6) & 127] & 1));
+}
+#endif
