@@ -611,6 +611,224 @@ fn verifyWhole(alloc: std.mem.Allocator, logits: []const f32, params: SamplePara
     return null;
 }
 
+/// measure: ZINC_DICE_TEMP=x: the drafter's temperature is x times the request's. ZINC_DICE_CHECK=1:
+/// each sampled token's surprise (-ln p) against what p expects (its entropy): z must stay near 0.
+/// second: of the drawn guesses that failed, how often q's best other token came.
+pub const measure = struct {
+    var n: u64 = 0;
+    var sum: f64 = 0;
+    var ent: f64 = 0;
+    var vari: f64 = 0;
+    var drawn_n: u64 = 0;
+    var held: u64 = 0;
+    var second: u64 = 0;
+
+    pub fn warmed(p: SampleParams) SampleParams {
+        var x = p;
+        if (std.c.getenv("ZINC_DICE_TEMP")) |v| x.temperature *= std.fmt.parseFloat(f32, std.mem.span(v)) catch 1;
+        return x;
+    }
+
+    pub fn note(alloc: std.mem.Allocator, row: []const f32, params: SampleParams, id: u32, drawn: ?Drawn) !void {
+        if (params.temperature <= 0 or std.c.getenv("ZINC_DICE_CHECK") == null) return;
+        var cands: std.ArrayList(Candidate) = .empty;
+        defer cands.deinit(alloc);
+        const mass: f64 = try weights(alloc, row, params, &cands);
+        if (cands.items.len == 0 or !(mass > 0)) return;
+        var h: f64 = 0;
+        var sq: f64 = 0;
+        var got: f64 = 50; // (a token p does not have: a large surprise)
+        for (cands.items) |c| {
+            const p = c.p / mass;
+            if (!(p > 0)) continue;
+            const l = -@log(p);
+            h += p * l;
+            sq += p * l * l;
+            if (c.id == id) got = l;
+        }
+        n += 1;
+        sum += got;
+        ent += h;
+        vari += @max(0, sq - h * h);
+        if (drawn) |q| {
+            drawn_n += 1;
+            if (q.x == id) held += 1 else {
+                var best: f32 = -1;
+                var b: u32 = 0;
+                for (q.ids, q.w) |i, w| if (i != q.x and w > best) {
+                    best = w;
+                    b = i;
+                };
+                if (best > 0 and b == id) second += 1;
+            }
+        }
+        if (n % 256 == 0) std.debug.print("dice check: {d} tokens, surprise {d:.4}, expected {d:.4}, z {d:.2}; drawn guesses checked {d}, held {d}, then the second choice {d}\n", .{ n, sum / @as(f64, @floatFromInt(n)), ent / @as(f64, @floatFromInt(n)), (sum - ent) / @sqrt(@max(vari, 1e-9)), drawn_n, held, second });
+    }
+};
+
+/// A drafter's own guess: the token x and the distribution q it was drawn from, as weights
+/// over candidate ids.
+pub const Drawn = struct { x: u32, ids: []const u32, w: []const f32 };
+
+/// The drafter's candidates a row.
+pub const own_top = 1024;
+
+/// The drafter's draw from its short row of scores (ids[i] is row i's token, under 0: none) with the random
+/// number r: q is the softmax at the temperature, cut to the top_k best and to the top_p of their mass, in whole
+/// numbers, w = exp * 2^24 cut to an integer (no min_p, penalties or grammar: q may be anything, as long as
+/// verifySampled gets the one drawn from). The kept ids and weights go into qi and qv, best first. Null:
+/// nothing to draw from. The kernel ds2_dice does this on the card; this one is its reference in tests.
+pub fn drawOwn(scores: []const f32, ids: []const i32, params: SampleParams, r: u64, qi: []u32, qv: []f32) ?Drawn {
+    std.debug.assert(params.temperature > 0.0 and ids.len == scores.len and scores.len <= own_top and qi.len >= scores.len and qv.len >= scores.len);
+    var order: [own_top]u32 = undefined;
+    var m: usize = 0;
+    for (scores, ids, 0..) |v, id, i| if (id >= 0 and std.math.isFinite(v)) {
+        order[m] = @intCast(i);
+        m += 1;
+    };
+    if (m == 0) return null;
+    std.mem.sort(u32, order[0..m], scores, struct {
+        fn best(v: []const f32, a: u32, b: u32) bool {
+            return v[a] > v[b] or (v[a] == v[b] and a < b);
+        }
+    }.best);
+    const inv_t = ownInvT(params);
+    const top = scores[order[0]];
+    const k = if (params.top_k == 0) m else @min(m, params.top_k);
+    var w: [own_top]u32 = undefined;
+    var total: u64 = 0;
+    for (order[0..k], w[0..k]) |i, *x| {
+        x.* = @intFromFloat(@exp((scores[i] - top) * inv_t) * 0x1p24);
+        total += x.*;
+    }
+    const lim: u64 = @intFromFloat(@ceil(@as(f64, std.math.clamp(params.top_p, 0, 1)) * @as(f64, @floatFromInt(total))));
+    var cum: u64 = 0;
+    var n: usize = 0;
+    while (n < k and w[n] > 0 and (n == 0 or cum < lim)) : (n += 1) cum += w[n];
+    var left: u64 = @intCast((@as(u128, r) * cum) >> 64);
+    var x: u32 = @intCast(ids[order[0]]);
+    var drawn = false;
+    for (order[0..n], w[0..n], qi[0..n], qv[0..n]) |i, wi, *id, *v| {
+        id.* = @intCast(ids[i]);
+        v.* = @floatFromInt(wi);
+        if (drawn) continue;
+        if (left < wi) {
+            x = id.*;
+            drawn = true;
+        } else left -= wi;
+    }
+    return if (n == 0) null else .{ .x = x, .ids = qi[0..n], .w = qv[0..n] };
+}
+
+/// 1 / temperature as drawOwn and ds2_dice take it (finite, so the best score's weight is 1).
+pub fn ownInvT(params: SampleParams) f32 {
+    return @min(1.0 / params.temperature, 1e30);
+}
+
+/// q's probability of one token, for verifySampled.
+const Guess = struct {
+    id: u32,
+    p: f64,
+    fn less(_: void, a: Guess, b: Guess) bool {
+        return a.id < b.id;
+    }
+    fn at(q: []const Guess, id: u32) f64 {
+        const i = std.sort.binarySearch(Guess, q, id, struct {
+            fn order(key: u32, g: Guess) std.math.Order {
+                return std.math.order(key, g.id);
+            }
+        }.order) orelse return 0;
+        return q[i].p;
+    }
+};
+
+/// Speculative sampling check of a token x drawn from the drafter's distribution q: q is the
+/// weights qv over the candidate ids qi, normalised here by their sum (the drafter draws with
+/// the same numbers). x is accepted with probability min(1, p(x)/q(x)); a rejection draws from
+/// the residual max(0, p - q) normalised, and never returns x. p is the distribution weights()
+/// gives the row. Together the emitted token has p's distribution exactly.
+pub fn verifySampled(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, x: u32, qi: []const u32, qv: []const f32, rnd: std.Random) !u32 {
+    if (logits.len == 0) return error.EmptyLogits;
+    if (params.temperature <= 0.0) return verifyPenalised(alloc, logits, params, x, rnd);
+    std.debug.assert(qi.len == qv.len);
+    var qsum: f64 = 0;
+    for (qv) |v| qsum += v;
+    const q = try alloc.alloc(Guess, qi.len);
+    defer alloc.free(q);
+    for (q, qi, qv) |*g, id, v| g.* = .{ .id = id, .p = v / qsum };
+    std.mem.sort(Guess, q, {}, Guess.less);
+    if (wholeVocab(logits, params)) return verifySampledWhole(logits, params, x, q, rnd);
+
+    var cands: std.ArrayList(Candidate) = .empty;
+    defer cands.deinit(alloc);
+    const mass: f64 = try weights(alloc, logits, params, &cands);
+    if (cands.items.len == 0 or !(mass > 0)) return argmax(logits);
+
+    var px: f64 = 0;
+    for (cands.items) |c| {
+        if (c.id == x) px = c.p / mass;
+    }
+    if (rnd.float(f64) * Guess.at(q, x) < px) return x;
+
+    // residual: weights max(0, p - q) over the kept tokens; p alone if they are all equal
+    var z: f64 = 0;
+    for (cands.items) |c| z += @max(0, c.p / mass - Guess.at(q, c.id));
+    const use_p = !(z > 0);
+    if (use_p) z = 1;
+    var r = rnd.float(f64) * z;
+    var pick = cands.items[0].id;
+    for (cands.items) |c| {
+        const w = if (use_p) c.p / mass else @max(0, c.p / mass - Guess.at(q, c.id));
+        if (!(w > 0)) continue;
+        pick = c.id;
+        r -= w;
+        if (r < 0) return c.id;
+    }
+    return pick;
+}
+
+/// verifySampled when p keeps every token (but what min_p drops): no list and no sort of the
+/// vocabulary. One pass for the mass; a rejection takes one more, the residual in id order
+/// (any order draws from it). q: sorted by id, each id once.
+fn verifySampledWhole(logits: []const f32, params: SampleParams, x: u32, q: []const Guess, rnd: std.Random) u32 {
+    const inv_t = 1.0 / params.temperature;
+    const max_v = scan.max(logits);
+    if (!std.math.isFinite(max_v) or !std.math.isFinite(inv_t)) return argmax(logits);
+    const min_logit = if (params.min_p > 0.0) max_v + @log(params.min_p) / inv_t else -std.math.inf(f32);
+    const W = struct {
+        fn of(v: f32, lo: f32, top: f32, k: f32) f64 {
+            return if (v != -std.math.inf(f32) and v >= lo) @exp((v - top) * k) else 0;
+        }
+    };
+    var mass: f64 = 0;
+    for (logits) |v| mass += W.of(v, min_logit, max_v, inv_t);
+    const px = if (x < logits.len) W.of(logits[x], min_logit, max_v, inv_t) / mass else 0;
+    if (rnd.float(f64) * Guess.at(q, x) < px) return x;
+
+    // the residual's mass is p's (1) less what q covers of it
+    var z: f64 = 1;
+    for (q) |g| {
+        if (g.id < logits.len) z -= @min(g.p, W.of(logits[g.id], min_logit, max_v, inv_t) / mass);
+    }
+    const use_p = !(z > 0);
+    if (use_p) z = 1;
+    var r = rnd.float(f64) * z;
+    var pick = argmax(logits);
+    var next: usize = 0; // q's next id
+    for (logits, 0..) |v, id| {
+        var w = W.of(v, min_logit, max_v, inv_t) / mass;
+        if (next < q.len and q[next].id == id) {
+            if (!use_p) w = @max(0, w - q[next].p);
+            next += 1;
+        }
+        if (!(w > 0)) continue;
+        pick = @intCast(id);
+        r -= w;
+        if (r < 0) break;
+    }
+    return pick;
+}
+
 test "temperature alone: draws and verification without the full sort give its tokens" {
     const a = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(11);
@@ -708,6 +926,112 @@ test "point-mass verification distribution is exact under a uniform sweep" {
         var total: usize = 0;
         for (hist) |h| total += h;
         try std.testing.expectEqual(@as(usize, n), total);
+    }
+}
+
+test "own dice: a token drafted from q and checked against p keeps p's chances" {
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x0d1ce);
+    const rnd = prng.random();
+    const logits = [_]f32{ 1.2, 0.3, -0.5, 2.0, 0.9, -1.1, 1.6, -3.0 };
+    const qv = [_]f32{ 0.05, 0.4, 0.1, 0.02, 0.2, 0.1, 0.1, 0.03 };
+    const qi = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    const cases = [_]SampleParams{
+        .{ .temperature = 1.0, .top_p = 1, .top_k = 0, .min_p = 0 },
+        .{ .temperature = 0.8, .top_p = 1, .top_k = 3, .min_p = 0 },
+        .{ .temperature = 1.0, .top_p = 0.85, .top_k = 0, .min_p = 0.05 },
+        .{ .temperature = 0.9, .top_p = 0.9, .top_k = 5, .min_p = 0 },
+    };
+    const n: usize = 200_000;
+    for (cases) |params| {
+        // p by hand: min_p against the best, then top_k, then top_p over what is left
+        var p: [8]f64 = @splat(0);
+        var mx: f64 = -std.math.inf(f64);
+        for (logits) |v| mx = @max(mx, @as(f64, v));
+        var keep: [8]bool = @splat(false);
+        for (logits, 0..) |v, i| keep[i] = params.min_p <= 0 or @exp((@as(f64, v) - mx) / @as(f64, params.temperature)) >= params.min_p;
+        if (params.top_k > 0) {
+            var order = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7 };
+            std.mem.sort(usize, &order, &logits, struct {
+                fn gt(l: *const [8]f32, x: usize, y: usize) bool {
+                    return l[x] > l[y];
+                }
+            }.gt);
+            var rank: usize = 0;
+            for (order) |i| {
+                if (!keep[i]) continue;
+                rank += 1;
+                if (rank > params.top_k) keep[i] = false;
+            }
+        }
+        var total: f64 = 0;
+        for (logits, 0..) |v, i| if (keep[i]) {
+            p[i] = @exp((@as(f64, v) - mx) / @as(f64, params.temperature));
+            total += p[i];
+        };
+        if (params.top_p < 1) {
+            var order = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7 };
+            std.mem.sort(usize, &order, &p, struct {
+                fn gt(w: *const [8]f64, x: usize, y: usize) bool {
+                    return w[x] > w[y];
+                }
+            }.gt);
+            var cum: f64 = 0;
+            var stop: usize = 0;
+            for (order) |i| {
+                if (p[i] == 0) continue;
+                cum += p[i];
+                stop += 1;
+                if (cum >= params.top_p * total) break;
+            }
+            for (order[stop..]) |i| p[i] = 0;
+        }
+        total = 0;
+        for (p) |w| total += w;
+        for (&p) |*w| w.* /= total;
+
+        var direct: [8]usize = @splat(0);
+        var drafted: [8]usize = @splat(0);
+        var few: [8]usize = @splat(0); // a q over some ids only, as the drafter keeps it
+        const few_i = [_]u32{ 6, 3, 1 };
+        const few_v = [_]f32{ 2.0, 1.0, 1.0 };
+        var qsum: f64 = 0;
+        for (qv) |v| qsum += v;
+        for (0..n) |_| {
+            direct[try sample(a, &logits, params, rnd)] += 1;
+            // the draft: a token from q, then the check against p
+            var u = rnd.float(f64) * qsum;
+            var x: u32 = 7;
+            for (qv, 0..) |v, i| {
+                u -= v;
+                if (u < 0) {
+                    x = @intCast(i);
+                    break;
+                }
+            }
+            drafted[try verifySampled(a, &logits, params, x, &qi, &qv, rnd)] += 1;
+            var sc: [3]f32 = undefined;
+            var fi: [3]i32 = undefined;
+            for (&sc, &fi, few_v, few_i) |*v, *id, w, i| {
+                v.* = @log(w);
+                id.* = @intCast(i);
+            }
+            var di: [3]u32 = undefined;
+            var dv: [3]f32 = undefined;
+            const d = drawOwn(&sc, &fi, .{ .temperature = 1, .top_p = 1, .top_k = 0 }, rnd.int(u64), &di, &dv).?;
+            few[try verifySampled(a, &logits, params, d.x, d.ids, d.w, rnd)] += 1;
+        }
+        for (p, 0..) |pi, i| {
+            for ([_]usize{ direct[i], drafted[i], few[i] }) |c| {
+                const f = @as(f64, @floatFromInt(c)) / @as(f64, @floatFromInt(n));
+                if (pi == 0) {
+                    try std.testing.expectEqual(@as(usize, 0), c);
+                } else {
+                    const bound = 5 * @sqrt(pi * (1 - pi) / @as(f64, @floatFromInt(n)));
+                    try std.testing.expect(@abs(f - pi) <= bound);
+                }
+            }
+        }
     }
 }
 

@@ -1189,9 +1189,15 @@ pub const Scheduler = struct {
     /// sampler.verify on t's row of logits (the allowed ids only, with an output set),
     /// masked and advanced by t's grammar if any (as Session.walk; the row is overwritten).
     pub fn verify(s: *Scheduler, t: *Ticket, row: []f32, draft: ?u32) !u32 {
+        return s.verifyDrawn(t, row, draft, null);
+    }
+
+    /// verify where the drafter drew its guess for this position (spec.Dice): the check is
+    /// against that token and its q, not draft.
+    pub fn verifyDrawn(s: *Scheduler, t: *Ticket, row: []f32, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
         if (t.think) |*k| if (k.forcing()) return s.choose(t, 0); // nothing to sample
         if (t.constraint) |c| if (c.apply(row, null) == 0) return t.stop_id orelse s.model.cfg.eos_token_id;
-        const id = try s.sample(t, row, draft);
+        const id = try s.sample(t, row, draft, drawn);
         try s.sound(row[id]);
         return s.choose(t, id);
     }
@@ -1217,7 +1223,7 @@ pub const Scheduler = struct {
         return got;
     }
 
-    fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32) !u32 {
+    fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
         if (s.slots.settings.output) |o| {
             for (o.ids, o.logits) |id, *l| l.* = row[id];
             const at = if (draft) |id| std.sort.binarySearch(u32, o.ids, id, struct {
@@ -1235,7 +1241,9 @@ pub const Scheduler = struct {
             sampler.restoreRow(mut, saved);
             if (saved.len > 0) s.gpa.free(saved);
         }
-        return sampler.verifyPenalised(s.gpa, row, t.params, draft, t.prng.random());
+        const id = if (drawn) |q| try sampler.verifySampled(s.gpa, row, t.params, q.x, q.ids, q.w, t.prng.random()) else try sampler.verifyPenalised(s.gpa, row, t.params, draft, t.prng.random());
+        try sampler.measure.note(s.gpa, row, t.params, id, drawn);
+        return id;
     }
 
     // park a grow ticket while its tool runs. The scheduler thread

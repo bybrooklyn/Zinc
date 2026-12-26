@@ -1053,7 +1053,9 @@ pub const Session = struct {
         return id;
     }
 
-    fn sampleVerified(self: *Session, alloc: std.mem.Allocator, full: []f32, params: sampler.SampleParams, draft: ?u32) !u32 {
+    /// drawn: the drafter's own guess for this position and its q (spec.Dice), checked in
+    /// place of draft.
+    fn sampleVerified(self: *Session, alloc: std.mem.Allocator, full: []f32, params: sampler.SampleParams, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
         if (self.output) |o| {
             for (o.ids, o.logits) |id, *logit| logit.* = full[id];
             const index = if (draft) |id| std.sort.binarySearch(u32, o.ids, id, struct {
@@ -1065,6 +1067,14 @@ pub const Session = struct {
             return o.ids[try sampler.verifyIds(alloc, o.logits, o.ids, params, self.counts, compact_draft, self.prng.random())];
         }
         // speculative rows live in a scratch buffer the caller owns: penalise in place
+        if (drawn) |q| {
+            const saved = try sampler.penaliseRow(alloc, full, params, self.counts);
+            defer {
+                sampler.restoreRow(full, saved);
+                if (saved.len > 0) alloc.free(saved);
+            }
+            return sampler.verifySampled(alloc, full, params, q.x, q.ids, q.w, self.prng.random());
+        }
         return sampler.verifyC(alloc, full, params, self.counts, draft, self.prng.random());
     }
 
@@ -1150,6 +1160,7 @@ pub const Session = struct {
             const history_len = self.history.items.len;
             try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
             self.history.appendAssumeCapacity(last);
+            var dice: ?*const spec.Dice = null; // the drafter drew this round's guesses here
             var propose_ns: u64 = 0;
             var draft_ns: u64 = 0; // (always timed: Depth reads it)
             if (options.mix) |mx| mx.skip(); // (plan sets it when the mix drafts)
@@ -1166,6 +1177,14 @@ pub const Session = struct {
                 if (want == 0) break :blk 0;
                 const clock = HeadClock.start(self);
                 const t0 = Gpu.now();
+                if (d.dice) |dc| { // (not under a grammar or an output set: their rows are not p)
+                    dc.ask = if (params.temperature > 0 and self.constraint == null and self.output == null) .{ .params = params, .rnd = self.prng.random() } else null;
+                    dc.made = 0;
+                    dice = dc;
+                }
+                defer if (d.dice) |dc| {
+                    dc.ask = null;
+                };
                 const count = options.drafter.propose(options.drafter.ctx, self.history.items, out[0..want]);
                 draft_ns = Gpu.now() - t0;
                 propose_ns = clock.stop(self);
@@ -1230,7 +1249,7 @@ pub const Session = struct {
             tokens[0] = last;
             @memcpy(chain[0 .. k + 1], tokens[0 .. k + 1]);
             const verify_start = Gpu.now();
-            const round = self.verifyRound(alloc, params, stop_id, tokens, k, logits, rows, &snapshot, alt, nodes) catch |e| {
+            const round = self.verifyRound(alloc, params, stop_id, tokens, k, logits, rows, &snapshot, alt, nodes, dice) catch |e| {
                 if (sel) |s| s.abort(&self.st);
                 return e;
             };
@@ -1340,7 +1359,7 @@ pub const Session = struct {
         try verify_dev.runLong(self.model, &self.st, d, run.items);
         self.spec_stats.device_verify_ns += self.decodeElapsed(start);
         var rows: verify_dev.Rows = .{ .m = self.model, .d = d, .n = n + 1, .buf = if (self.greedyRounds(params)) &.{} else logits };
-        const w = try self.walk(alloc, params, stop_id, run.items, &.{}, null, &rows);
+        const w = try self.walk(alloc, params, stop_id, run.items, &.{}, null, &rows, null);
         const consumed = w.position + 1;
         if (self.output == null) try verify_dev.rowTo(d, w.position, self.st.logits);
         if (streams) |x| {
@@ -1437,7 +1456,7 @@ pub const Session = struct {
 
     /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks); long: a
     /// long round's rows, in place of lg and ids.
-    fn walk(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, path: []const u32, lg: []f32, ids: ?[]const u32, long: ?*verify_dev.Rows) !Walk {
+    fn walk(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, path: []const u32, lg: []f32, ids: ?[]const u32, long: ?*verify_dev.Rows, dice: ?*const spec.Dice) !Walk {
         const V = self.model.cfg.vocab_size;
         var w: Walk = .{ .position = 0, .accepted = 0, .next = 0, .ns = 0 };
         w.next = while (true) : (w.position += 1) {
@@ -1447,7 +1466,7 @@ pub const Session = struct {
             const top: ?u32 = if (ids) |g| g[w.position] else if (long) |r| (if (r.buf.len == 0) r.id(w.position) else null) else null;
             const row: []f32 = if (long) |r| (if (r.buf.len > 0) r.row(w.position) else &.{}) else lg[w.position * V ..][0..V];
             if (self.constraint) |c| if (c.apply(row, null) == 0) break stop_id orelse self.model.cfg.eos_token_id;
-            const chosen = top orelse try self.sampleVerified(alloc, row, params, draft);
+            const chosen = top orelse try self.sampleVerified(alloc, row, params, draft, if (dice) |x| x.at(w.position) else null);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             if (self.constraint) |c| c.advance(chosen);
             w.ns += self.decodeElapsed(start);
@@ -1462,7 +1481,7 @@ pub const Session = struct {
     /// position from a live branch's row (both share the prefix), each branch whose draft it
     /// is followed on. Exact at any temperature: the drafts are point masses. b: the second
     /// branch is the one kept (the first on a tie).
-    fn walkTree(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, nodes: []const u32, la: usize, lg: []f32, ids: ?[]const u32) !struct { w: Walk, b: bool } {
+    fn walkTree(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, nodes: []const u32, la: usize, lg: []f32, ids: ?[]const u32, dice: ?*const spec.Dice) !struct { w: Walk, b: bool } {
         const V = self.model.cfg.vocab_size;
         const lb = nodes.len - la;
         var w: Walk = .{ .position = 0, .accepted = 0, .next = 0, .ns = 0 };
@@ -1473,7 +1492,7 @@ pub const Session = struct {
             const db: ?u32 = if (on[1] and p + 1 < lb) nodes[la + p + 1] else null;
             const r = if (on[0]) p else la + p;
             const start = self.st.decodeNow();
-            const chosen = if (ids) |g| g[r] else try self.sampleVerified(alloc, lg[r * V ..][0..V], params, da orelse db);
+            const chosen = if (ids) |g| g[r] else try self.sampleVerified(alloc, lg[r * V ..][0..V], params, da orelse db, if (dice) |x| x.at(p) else null);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             w.ns += self.decodeElapsed(start);
             const next = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };
@@ -1525,13 +1544,14 @@ pub const Session = struct {
         snapshot: *?Snapshot,
         alt: []const u32,
         nodes: []u32,
+        dice: ?*const spec.Dice,
     ) !Round {
         const V = self.model.cfg.vocab_size;
         const W = self.st.streams.len;
         const dev = self.st.dev;
         // a second drafter's branch: both verified in one round (a tree)
         if (dev != null and k_in > 0 and alt.len > 0 and spec.treeAt(params.temperature)) {
-            if (try self.verifyTree(alloc, params, stop_id, tokens, k_in, logits, rows, alt, nodes)) |r| return r;
+            if (try self.verifyTree(alloc, params, stop_id, tokens, k_in, logits, rows, alt, nodes, dice)) |r| return r;
         }
         // no VRAM for a round's buffers: the drafts go unverified, a plain step instead
         const k = if (dev != null and k_in > 0 and !verify_dev.ready(self.model, &self.st, dev.?, k_in + 1)) 0 else k_in;
@@ -1600,7 +1620,7 @@ pub const Session = struct {
         }
 
         const gids = if (dev != null and k > 0 and self.greedyRounds(params)) verify_dev.ids(dev.?) else null;
-        const w = try self.walk(alloc, params, stop_id, tokens[0 .. k + 1], logits, gids, null);
+        const w = try self.walk(alloc, params, stop_id, tokens[0 .. k + 1], logits, gids, null, dice);
         const accepted = w.accepted;
         const position = w.position;
         const sample_ns = w.ns;
@@ -1644,7 +1664,7 @@ pub const Session = struct {
     /// Two branches from the pending token, tokens[0..k+1] and [tokens[0], alt...], in one
     /// device round, walked together (walkTree); the kept one is written back into tokens
     /// and rows. Null: no room for it (the caller verifies the first branch alone).
-    fn verifyTree(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, tokens: []u32, k: usize, logits: []f32, rows: []f32, alt: []const u32, nodes: []u32) !?Round {
+    fn verifyTree(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, tokens: []u32, k: usize, logits: []f32, rows: []f32, alt: []const u32, nodes: []u32, dice: ?*const spec.Dice) !?Round {
         const V = self.model.cfg.vocab_size;
         const W = self.st.streams.len;
         const d = self.st.dev.?;
@@ -1666,7 +1686,7 @@ pub const Session = struct {
         };
         self.spec_stats.device_verify_ns += self.decodeElapsed(start);
         const gids = if (greedy) verify_dev.ids(d) else null;
-        const tw = try self.walkTree(alloc, params, stop_id, nodes[0..n], la, logits, if (gids) |g| g[0..n] else null);
+        const tw = try self.walkTree(alloc, params, stop_id, nodes[0..n], la, logits, if (gids) |g| g[0..n] else null, dice);
         const b_wins = tw.b;
         const w = tw.w;
         const consumed = w.position + 1;
@@ -2281,7 +2301,7 @@ test "point-mass verification samples the filtered distribution of a tiny model 
     var rng = std.Random.DefaultPrng.init(147);
     for (0..trials) |_| {
         baseline[try sampler.sample(gpa, logits, params, rng.random())] += 1;
-        verified[try session.sampleVerified(gpa, batch_logits[0..320], params, second)] += 1;
+        verified[try session.sampleVerified(gpa, batch_logits[0..320], params, second, null)] += 1;
     }
     try testing.expect(verified[second] > trials / 20 and verified[second] < trials / 2);
     for (baseline, verified) |want, got| {
@@ -3024,7 +3044,7 @@ test "walkTree: one sample a position, from the target at temperature > 0" {
     var seen: [3]f64 = @splat(0);
     const trials = 4000;
     for (0..trials) |_| {
-        const t = try s.walkTree(gpa, p, null, &nodes, 3, lg, null);
+        const t = try s.walkTree(gpa, p, null, &nodes, 3, lg, null, null);
         const i: usize = if (t.w.accepted == 0) 2 else @intFromBool(t.b);
         if (t.w.accepted > 0) try testing.expectEqual(2, t.w.accepted); // the sure draft too
         seen[i] += 1;
@@ -3391,7 +3411,7 @@ test "Session verifyRound (host, greedy): accepts the matching draft, cuts back 
     var snapshot: ?Snapshot = null;
     defer if (snapshot) |*sn| sn.deinit();
     const pos0 = s.st.pos;
-    const round = try s.verifyRound(gpa, .{ .temperature = 0 }, null, tokens, k, lg, &.{}, &snapshot, &.{}, &.{});
+    const round = try s.verifyRound(gpa, .{ .temperature = 0 }, null, tokens, k, lg, &.{}, &snapshot, &.{}, &.{}, null);
     try testing.expectEqual(@as(usize, 2), round.consumed); // pending + accepted draft
     try testing.expectEqual(@as(usize, 1), round.accepted);
     try testing.expect(round.verified_draft);

@@ -1,6 +1,22 @@
 //! Speculative decoding: drafts from a drafter, verification in batched rounds, rollback of
 //! rejected tokens, and the adaptive draft depth.
 const debug_env = @import("debug_env");
+/// Own dice: a drafter that draws its guesses (DSpine2, for a request that samples). The
+/// caller sets `ask` before propose (null: the likeliest token, as ever); propose leaves in
+/// `drawn` what it drew at each position. The verifier checks position i against drawn i
+/// (sampler.verifySampled) whatever the round ran there: a draft cut or swapped for another
+/// after its draw must still meet its check, or the choice of drafts (by their tokens) would
+/// bend the reply's chances.
+pub const Dice = struct {
+    ask: ?struct { params: sampler.SampleParams, rnd: std.Random } = null,
+    made: usize = 0, // positions of the last proposal in drawn
+    drawn: [8]?sampler.Drawn = undefined,
+
+    pub fn at(d: *const Dice, i: usize) ?sampler.Drawn {
+        return if (i < d.made) d.drawn[i] else null;
+    }
+};
+
 const HostDepth = @import("host_depth.zig").HostDepth;
 pub const Drafter = struct {
     ctx: *anyopaque,
@@ -26,6 +42,8 @@ pub const Drafter = struct {
     /// The last proposal's confidences (each draft's probability under the drafter), one
     /// a draft; the count written (spec_pick cuts low ones).
     confidence: ?*const fn (ctx: *anyopaque, out: []f32) usize = null,
+    /// It can draw its guesses (null: it does not).
+    dice: ?*Dice = null,
     /// Long rounds (spec_copy) may stand in for this drafter's: accept takes any number of tokens.
     long: bool = false,
     /// After a round: each verified node and the model's top token after it (recycling).

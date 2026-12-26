@@ -47,6 +47,7 @@ pub const Round = struct {
     distinct: ?usize = null, // CPU experts the round read
     conf: [32]f32 = undefined, // the first drafter's confidences (Drafter.confidence)
     n_conf: usize = 0,
+    dice: ?*const spec.Dice = null, // this round's drafter drew its guesses here (walk)
     // this tick
     len: usize = 1,
     k: usize = 0,
@@ -303,6 +304,7 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
     r.sel = null;
     r.distinct = null;
     r.n_conf = 0;
+    r.dice = null;
     r.toks[0] = t.next;
     r.draft_ns = 0;
     const o = r.opts orelse return;
@@ -352,6 +354,16 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
             break :blk lent != null;
         };
         defer if (lent) |l| s.bd.?.giveBack(&ss.st, l) else if (o.drafter.taps and at_card and want > 0) s.bd.?.unhold(&ss.st, held);
+        // a request that samples has a drafter that can draw its guesses (not under a grammar or
+        // an output set: their rows are not p)
+        if (want > 0) if (o.drafter.dice) |dc| {
+            dc.ask = if (t.params.temperature > 0 and t.constraint == null and s.slots.settings.output == null) .{ .params = sampler.measure.warmed(t.params), .rnd = t.prng.random() } else null;
+            dc.made = 0; // (nothing drawn yet: propose may not run)
+            r.dice = dc;
+        };
+        defer if (o.drafter.dice) |dc| {
+            dc.ask = null;
+        };
         if (want > 0) r.proposed = if (at_card) o.drafter.propose(o.drafter.ctx, ss.history.items, out[0..want]) else if (s.drafts.views[t.slot]) |v| v.lookup(ss.history.items, out[0..want]) else 0;
         r.draft_ns = Gpu.now() - t0;
         if (r.proposed > want) return error.InvalidDraftCount;
@@ -737,7 +749,7 @@ fn walk(s: *Scheduler, t: *Ticket, path: []const u32, lg: []f32) !Walk {
     var w: Walk = .{ .pos = 0, .accepted = 0, .next = 0 };
     w.next = while (true) : (w.pos += 1) {
         const draft = if (w.pos + 1 < path.len) path[w.pos + 1] else null;
-        const chosen = try s.verify(t, lg[w.pos * V ..][0..V], draft);
+        const chosen = try s.verifyDrawn(t, lg[w.pos * V ..][0..V], draft, if (t.rd.?.dice) |d| d.at(w.pos) else null);
         if (chosen != draft) break chosen;
         w.accepted += 1;
         if (chosen == s.model.cfg.eos_token_id or chosen == t.stop_id) break chosen;
@@ -757,7 +769,7 @@ fn walkTree(s: *Scheduler, t: *Ticket, nodes: []const u32, la: usize, lg: []f32)
         const da: ?u32 = if (on[0] and p + 1 < la) nodes[p + 1] else null;
         const db: ?u32 = if (on[1] and p + 1 < lb) nodes[la + p + 1] else null;
         const r = if (on[0]) p else la + p;
-        const chosen = try s.verify(t, lg[r * V ..][0..V], da orelse db);
+        const chosen = try s.verifyDrawn(t, lg[r * V ..][0..V], da orelse db, if (t.rd.?.dice) |d| d.at(p) else null);
         const next = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };
         if (!next[0] and !next[1]) break chosen;
         on = next;

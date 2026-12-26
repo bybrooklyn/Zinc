@@ -541,6 +541,61 @@ extern "C" __global__ void __launch_bounds__(256) ds2_argmax(const float *x, con
     if (t == 0) *tok = (unsigned)bi[0], *conf = 1.f / s;
 }
 
+// ds2_argmax for a request that samples (own dice): token s is drawn, not the likeliest. q is the softmax of the
+// candidates' scores at 1 / par[0], cut to the par[1] best (0: all) and to the top par[2] of their mass, in whole
+// numbers: w = (unsigned)(exp * 2^24), so the draw and the check (sampler.verifySampled) hold one distribution
+// exactly. Equal scores keep the candidates' order. par[3 + 2s], par[4 + 2s]: the low and high half of s's random
+// number. out (floats; ids and counts as bits): [1 + s] the token, [1 + B + s] the likeliest's confidence, as
+// ds2_argmax gives it, [2B + 2 + s] how many candidates q has, and each, best first, at [3B + 2 + 2Bj + 2s]: its
+// id, then w. sampler.drawOwn is the same on the processor. Grid 1, 1024 threads (one a candidate, n = 1024).
+extern "C" __global__ void __launch_bounds__(1024) ds2_dice(const float *x, const int *ids, const float *par, float *out, unsigned s) {
+    __shared__ unsigned long long key[1024];
+    __shared__ unsigned wt[1024];
+    const unsigned t = threadIdx.x;
+    const float v = x[t];
+    const bool ok = ids[t] >= 0 && fabsf(v) < INFINITY;
+    const float m = ds2Max(ok ? v : -INFINITY);
+    const float sum = ds2Sum(ok ? __expf(v - m) : 0.f);
+    // score (its bits in an order that sorts) over the place counted down, 0 for no candidate: a bitonic sort
+    const unsigned b = __float_as_uint(v + 0.f); // (-0 sorts as 0)
+    key[t] = ok ? (unsigned long long)((b >> 31) ? ~b : b | 0x80000000u) << 32 | (1023u - t) : 0ull;
+    __syncthreads();
+    for (unsigned k = 2; k <= 1024; k <<= 1)
+        for (unsigned j = k >> 1; j > 0; j >>= 1) {
+            const unsigned o = t ^ j;
+            if (t < o) {
+                const unsigned long long a = key[t], c = key[o];
+                if ((t & k) == 0 ? a < c : a > c) key[t] = c, key[o] = a;
+            }
+            __syncthreads();
+        }
+    const unsigned top = __float_as_uint(par[1]);
+    const unsigned at = 1023u - (unsigned)key[t];
+    wt[t] = key[t] != 0 && (top == 0 || t < top) ? (unsigned)(expf((x[at] - m) * par[0]) * 16777216.f) : 0u;
+    __syncthreads();
+    if (t != 0) return;
+    unsigned long long total = 0, cum = 0;
+    for (unsigned j = 0; j < 1024; j++) total += wt[j];
+    const unsigned long long lim = (unsigned long long)ceil((double)fminf(fmaxf(par[2], 0.f), 1.f) * (double)total);
+    unsigned n = 0;
+    for (; n < 1024 && wt[n] > 0 && (n == 0 || cum < lim); n++) cum += wt[n];
+    const unsigned long long r = (unsigned long long)__float_as_uint(par[4 + 2 * s]) << 32 | __float_as_uint(par[3 + 2 * s]);
+    unsigned long long left = __umul64hi(r, cum);
+    unsigned pick = key[0] != 0 ? (unsigned)ids[1023u - (unsigned)key[0]] : 0u; // (no q: the likeliest)
+    bool drawn = false;
+    for (unsigned j = 0; j < n; j++) {
+        const unsigned id = (unsigned)ids[1023u - (unsigned)key[j]];
+        float *e = out + 3 * DS2_B + 2 + 2 * DS2_B * (size_t)j + 2 * s;
+        e[0] = __uint_as_float(id);
+        e[1] = (float)wt[j];
+        if (!drawn && left < wt[j]) pick = id, drawn = true;
+        if (!drawn) left -= wt[j];
+    }
+    out[1 + s] = __uint_as_float(pick);
+    out[1 + DS2_B + s] = 1.f / sum;
+    out[2 * DS2_B + 2 + s] = __uint_as_float(n);
+}
+
 // ---- the second design ----
 
 // Each of 6 rows' 16 best of its 8192 core logits, their softmax at inverse temperature beta, as ds2_softmax
