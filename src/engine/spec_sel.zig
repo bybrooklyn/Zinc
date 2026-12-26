@@ -91,7 +91,7 @@ pub const Sel = struct {
         var pa: [max_rows]f64 = undefined;
         const np = @min(k, max_rows);
         for (pa[0..np], 0..) |*x, i| x.* = if (i < conf.len and i < own.len) d.confAccept(i, conf[i]) else d.p[@min(i, Depth.max - 1)];
-        var p = s.choose(d, st, prev, root, out[0..k], alt, if (d.probe) k else 0, if (d.probe) alt.len else 0, if (np > 0 and conf.len > 0) pa[0..np] else null);
+        var p = s.choose(d, st, prev, root, out[0..k], alt, if (d.probe or uncut()) k else 0, if (d.probe) alt.len else 0, if (np > 0 and conf.len > 0) pa[0..np] else null);
         if (chaos) |c| p = .{ .ka = c.uintAtMost(usize, k), .kb = c.uintAtMost(usize, alt.len), .guess = -1 };
         s.rounds += 1;
         s.trimmed += @intFromBool(p.ka < k or p.kb < alt.len);
@@ -183,6 +183,11 @@ fn lead(a: []const u32, b: []const u32) usize {
     var i: usize = 0;
     while (i < a.len and i < b.len and a[i] == b[i]) i += 1;
     return i;
+}
+
+/// The log of a round's states (server/round_log.zig) wants every draft verified.
+fn uncut() bool {
+    return std.c.getenv("ZINC_ROUND_LOG_TAPS") != null;
 }
 
 fn env(name: [*:0]const u8, want: []const u8) bool {

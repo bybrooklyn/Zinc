@@ -36,6 +36,10 @@ const gdn = [layers]?usize{ null, null, 34, 34, 38 }; // and whose GDN state (th
 /// Taps: the inputs of layers 20, 24, 28, 32, 36 (the auxiliary states), of GDN layers 34 and 38, and
 /// the final mix (the last layer's id).
 const tap_layers = [_]usize{ 19, 23, 27, 31, 35, 33, 37, 39 };
+const tap_logged = tap_layers ++ [_]usize{ 3, 7, 11, 15 }; // (ZINC_ROUND_LOG_TAPS)
+fn tapLayers() []const usize {
+    return if (std.c.getenv("ZINC_ROUND_LOG_TAPS") != null) &tap_logged else &tap_layers;
+}
 const cand = 1024; // tokens a row the corrector scores
 const core = 8192; // tokens the bridge always scores
 const max_ctx = 2048; // target positions a layer reads
@@ -214,7 +218,7 @@ pub const DSpine2 = struct {
             break :d try designs.of(gpa, json);
         };
         const d = try gpa.create(DSpine2);
-        d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
+        d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, tapLayers(), H), .lm_head = lm_head };
         errdefer d.deinit();
         if (std.c.getenv("ZINC_DS2_FLOAT")) |v| d.float = v[0] == '1';
         d.taps.tail = 3;
@@ -254,7 +258,7 @@ pub const DSpine2 = struct {
         v.* = d.*;
         v.base = d;
         v.bank = d.bank + 2 * (i + 1);
-        v.taps = Taps.init(d.gpa, &tap_layers, H);
+        v.taps = Taps.init(d.gpa, tapLayers(), H);
         v.taps.tail = d.taps.tail;
         v.taps.stay = d.taps.stay;
         v.owned = .empty;

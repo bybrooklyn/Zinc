@@ -857,8 +857,11 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
             s.accepted += consumed - 1;
         }
         // (the head's feed counts in the round's time)
-        if (r.adapted and !r.batched and r.alt_n == 0) @import("round_log.zig").put(.{ .pos = ss.st.pos, .kept = path[0..consumed], .own = r.own[0..@min(r.own.len, r.proposed)], .conf = r.conf[0..r.n_conf], .rows = r.len, .ms = @as(f64, @floatFromInt(Gpu.now() - r.t0)) / 1e6, .draft_ms = @as(f64, @floatFromInt(r.draft_ns)) / 1e6, .log = if (r.sel) |x| &x.log else null });
+        if (r.adapted and !r.batched and r.alt_n == 0) {
+            @import("round_log.zig").put(.{ .pos = ss.st.pos, .kept = path[0..consumed], .own = r.own[0..@min(r.own.len, r.proposed)], .conf = r.conf[0..r.n_conf], .rows = r.len, .ms = @as(f64, @floatFromInt(Gpu.now() - r.t0)) / 1e6, .draft_ms = @as(f64, @floatFromInt(r.draft_ns)) / 1e6, .log = if (r.sel) |x| &x.log else null });
+        }
         if (r.adapted and !r.batched) ss.spec_depth.timed(r.len + if (r.alt_n > 0) r.alt_n + 1 else 0, Gpu.now() - r.t0, r.draft_ns, r.proposed, r.distinct);
+        if (r.adapted and !r.batched and r.alt_n == 0) if (ss.st.taps) |tp| if (s.bd) |*b| @import("round_log.zig").states(s.gpa, b.d.gpu, tp, r.len) catch {};
         if (r.drafted > 0) {
             const own = leading(r.own[0..@min(r.drafted, r.k)], path[1..consumed]);
             if (o.drafter.observe) |ob| ob(o.drafter.ctx, own, r.drafted);

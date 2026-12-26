@@ -5,8 +5,12 @@
 //! A record, little endian: u32 magic, position, drafts made, rows verified, tokens kept, L, k; f32 ms of
 //! the round, ms of the draft; the kept tokens, the drafts (u32), their confidences (f32); rows x L x k
 //! u16 expert ids (bit 15: in VRAM, 0xffff: not seen).
+//! ZINC_ROUND_LOG_TAPS=1: beside it FILE.taps, a record a round in the same order: u32 rows, layers and
+//! width, the layer ids, then rows x layers x width BF16 states (taps.zig), for readings in mid round.
 const std = @import("std");
 const Log = @import("../engine/spec_route.zig").Log;
+const Taps = @import("../engine/taps.zig").Taps;
+const Gpu = @import("../engine/gpu.zig").Gpu;
 
 pub const magic: u32 = 0x31474c52; // "RLG1"
 var file: ?*std.c.FILE = null;
@@ -22,6 +26,40 @@ pub fn put(r: Round) void {
     const f = file orelse return;
     write(f, r);
     if (r.pos % 16 == 0) _ = fflush(f);
+}
+
+/// The round's states as its layers left them; after put, before the next step.
+pub fn states(gpa: std.mem.Allocator, gpu: *Gpu, t: *const Taps, rows: usize) !void {
+    const f = tapFile() orelse return;
+    const T = t.layers.len;
+    const n = if (t.on_dev) rows else 0;
+    out(f, std.mem.sliceAsBytes(&[_]u32{ @intCast(n), @intCast(T), @intCast(t.hidden) }));
+    for (t.layers) |l| out(f, std.mem.sliceAsBytes(&[_]u32{@intCast(l)}));
+    if (n == 0) return;
+    const x = try gpa.alloc(f32, t.hidden);
+    defer gpa.free(x);
+    const b = try gpa.alloc(u16, t.hidden);
+    defer gpa.free(b);
+    for (0..n) |r| for (0..T) |k| {
+        try gpu.get(x, t.devRow(k, r));
+        for (b, x) |*o, v| o.* = @truncate((@as(u32, @bitCast(v)) +| 0x8000) >> 16);
+        out(f, std.mem.sliceAsBytes(b));
+    };
+}
+
+fn tapFile() ?*std.c.FILE {
+    const s = struct {
+        var f: ?*std.c.FILE = null;
+        var tried_: bool = false;
+    };
+    if (!s.tried_) {
+        s.tried_ = true;
+        if (std.c.getenv("ZINC_ROUND_LOG_TAPS") != null) if (std.c.getenv("ZINC_ROUND_LOG")) |p| {
+            var buf: [1024]u8 = undefined;
+            s.f = std.c.fopen(std.fmt.bufPrintSentinel(&buf, "{s}.taps", .{std.mem.span(p)}, 0) catch return null, "ab");
+        };
+    }
+    return s.f;
 }
 
 fn write(f: *std.c.FILE, r: Round) void {
