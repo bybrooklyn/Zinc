@@ -136,11 +136,14 @@ var ring_pos: usize = 0;
 var ring_count: usize = 0;
 var ring_cur: [1024]u8 = undefined;
 var ring_cur_len: usize = 0;
+var ring_cut = false; // ring_cur outgrew its slot: the rest of the line is dropped
+const cut_mark = "[cut]";
 
 fn ringReset() void {
     ring_pos = 0;
     ring_count = 0;
     ring_cur_len = 0;
+    ring_cut = false;
 }
 
 pub fn ringFeed(bytes: []const u8) void {
@@ -156,18 +159,31 @@ fn ringFeedLocked(bytes: []const u8) void {
         if (b == '\n') {
             ringPush(ring_cur[0..ring_cur_len]);
             ring_cur_len = 0;
+            ring_cut = false;
+        } else if (ring_cut) {
+            continue;
         } else if (ring_cur_len < ring_cur.len) {
             ring_cur[ring_cur_len] = b;
             ring_cur_len += 1;
-        }
+        } else cutLong();
     }
 }
 
+/// A line longer than its slot keeps its start, up to the last blank before any path: scrub()
+/// must never get half a path or name, and a home folder's name may hold a blank.
+fn cutLong() void {
+    const room = ring_cur[0 .. ring_cur.len - cut_mark.len];
+    const path = std.mem.indexOfAny(u8, room, "/\\") orelse room.len;
+    const keep = if (std.mem.lastIndexOfAny(u8, room[0..path], " \t")) |i| i + 1 else 0;
+    @memcpy(ring_cur[keep..][0..cut_mark.len], cut_mark);
+    ring_cur_len = keep + cut_mark.len;
+    ring_cut = true;
+}
+
 fn ringPush(line: []const u8) void {
-    // one very long line keeps its ends: the start and the tail carry the facts
-    const n = @min(line.len, ring[0].len);
-    @memcpy(ring[ring_pos][0..n], line[line.len - n ..]);
-    ring_len[ring_pos] = @intCast(n);
+    // (a long line arrives already cut: only its start is kept, by cutLong)
+    @memcpy(ring[ring_pos][0..line.len], line);
+    ring_len[ring_pos] = @intCast(line.len);
     ring_pos = (ring_pos + 1) % keep_lines;
     ring_count = @min(ring_count + 1, keep_lines);
 }
@@ -2089,4 +2105,36 @@ test "telemetry: a blackholed loopback https address times out inside the deadli
         }
     }
     _ = silent.port;
+}
+
+test "telemetry: a long line cut inside the home path sends no part of the name" {
+    const pad: [1024]u8 = @splat(' ');
+    for ([_][]const u8{ "/home/marigold-test", "/home/mari gold-test" }) |home| {
+        ringReset();
+        defer ringReset();
+        // the slot ends four letters into the name (the second: past its blank)
+        ringFeed("zn:");
+        ringFeed(pad[0 .. 1024 - 3 - 11]);
+        ringFeed(home);
+        ringFeed("/model.q4x\n");
+        const raw = try ringText(testing.allocator);
+        defer testing.allocator.free(raw);
+        const out = try scrub(testing.allocator, raw, home, home["/home/".len..], "/nowhere/.zinc");
+        defer testing.allocator.free(out);
+        try testing.expect(std.mem.indexOf(u8, out, "mari") == null);
+        try testing.expect(std.mem.endsWith(u8, out, "[cut]\n"));
+    }
+}
+
+test "telemetry: a long line without a blank keeps only the mark, ended or not" {
+    const long: [1500]u8 = @splat('x');
+    for ([_][]const u8{ "\n", "" }) |end| {
+        ringReset();
+        defer ringReset();
+        ringFeed(&long);
+        ringFeed(end);
+        const text = try ringText(testing.allocator);
+        defer testing.allocator.free(text);
+        try testing.expectEqualStrings("[cut]\n", text);
+    }
 }
