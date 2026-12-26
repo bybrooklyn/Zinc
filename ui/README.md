@@ -1,6 +1,6 @@
 # ui
 
-ZInC's chat UI: llama.cpp's web UI (see NOTICE), stripped to what ZInC keeps and talking to
+Zinc's chat UI: llama.cpp's web UI (see NOTICE), stripped to what Zinc keeps and talking to
 zn's API (docs/29). What changed is in ZINC_CHANGES.md.
 
 One package, `apps/chat`; upstream's Llama UI library (tokens, surfaces, the shadcn
