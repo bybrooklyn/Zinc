@@ -35,6 +35,7 @@ engine.row_bits_gpu_test.test.Metal row bits: a prompt read in pieces on the GPU
 engine.trunk_both_test.test.Metal: the int8 trunk on the GPU and on the processor are apart as one moved by a millionth
 engine.walk.test.the walk on the GPU trunk matches the CPU walk
 engine.xgpu_stop_test.test.Metal: a step on the GPU that breaks off anywhere leaves nothing waiting, and the next one is right
+engine.xgpu_test.test.Metal: experts on the GPU are wired up to the cap of the whole Mac and not past it, and go at once when others need more
 engine.xgpu_test.test.Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it
 engine.xgpu_test.test.Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not
 engine.xmix_test.test.a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as with every expert on the CPU, bit for bit

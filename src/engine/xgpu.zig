@@ -39,7 +39,8 @@ const check = @import("xgpu_check.zig");
 const Ptr = hal.DevPtr;
 const At = [4]u64; // an expert's pieces for the GPU, gate_up data and scales, down data and scales; 0: not here
 const nowhere: At = @splat(0);
-const Room = @import("xroom.zig").Room;
+const xroom = @import("xroom.zig");
+const Room = xroom.Room;
 /// Time a step may spend on wiring experts of the file that came into the tier.
 const wire_ns = 3 * std.time.ns_per_ms;
 /// Wired at once: macOS does it when it is told to (some 30 us an expert), so the time is looked at in between.
@@ -298,6 +299,16 @@ pub const XGpu = struct {
         return @as([*]u32, @ptrFromInt(p))[0..n];
     }
 
+    /// The bytes of experts that may be wired as the whole Mac's memory is now (xroom.cap).
+    fn capNow(x: *const XGpu) u64 {
+        const no_cap = std.math.maxInt(u64);
+        if (xpaged.lab_room.load(.monotonic) > 0) return no_cap; // (the bench that looks for the edge)
+        if (mac_test) |f| return xroom.cap(f(x.bytes), x.bytes, xroom.most_wired);
+        const m = os.macMem() orelse return no_cap; // (the simulator)
+        const percent = if (std.c.getenv("ZINC_XGPU_WIRED")) |v| std.fmt.parseInt(u64, std.mem.span(v), 10) catch xroom.most_wired else xroom.most_wired;
+        return xroom.cap(.{ .total = m.total, .wired = m.wired, .free = m.avail, .pressure = m.pressure }, x.bytes, percent);
+    }
+
     /// Where every expert lies from now on: the one place that knows what they lie in. Before a step, or while
     /// a prompt is read, with nothing sent.
     fn refresh(x: *XGpu, step: bool) void {
@@ -310,8 +321,10 @@ pub const XGpu = struct {
         const budget = x.t.budget.load(.monotonic);
         var allowed: u64 = std.math.maxInt(u64);
         if (x.t.paged.?.room != null) allowed = if (xpaged.lab_room.load(.monotonic) > 0) budget else if (step) x.room.step(budget, trunk, x.waited) else x.room.now(budget, trunk);
+        const most = x.capNow();
+        allowed = @min(allowed, most);
         calm = calm_asked;
-        const let_go = if (x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
+        const let_go = if (x.bytes > most or x.last -| x.pressed < std.time.ns_per_s) x.file.len else most_let; // (short: now, not in pieces)
         if (prof.on) {
             prof.x.allowed = if (allowed == std.math.maxInt(u64)) 0 else allowed;
             prof.x.back = x.room.back;
@@ -335,6 +348,7 @@ pub const XGpu = struct {
         const time: u64 = if (!step) wire_soon_ns else if (x.bytes < @min(allowed, x.t.resident.load(.monotonic)) / 2) wire_all_ns else wire_ns;
         if (x.next >= x.order.len) x.next = 0;
         while (x.bytes < allowed and Gpu.now() - t0 < time) {
+            allowed = @min(allowed, x.capNow()); // (before each piece: others take memory too)
             const from = Gpu.now();
             const new = x.wirePiece(allowed, t0 + time);
             if (new == 0) break;
@@ -760,6 +774,9 @@ pub var no_pages: bool = false;
 
 /// Tests: memory is short, or not.
 pub var short_test: ?bool = null;
+
+/// Tests: the Mac's memory while so many bytes of experts are wired.
+pub var mac_test: ?*const fn (held: u64) xroom.Mac = null;
 
 /// Tests: on, whatever the environment says.
 pub var on_test: ?bool = null;
