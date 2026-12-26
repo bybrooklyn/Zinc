@@ -231,6 +231,8 @@ pub const Gpu = struct {
     replays: u64 = 0,
     rerecords: u64 = 0,
     k_gemm: ?hal.Func = null, // mm_q8q8
+    k_few: [3]?hal.Func = @splat(null), // Metal: mm_q8q8_2, _3 and _4
+    few: ?bool = null, // (ZINC_DEV_MM_ANY=1: mm_q8q8 for these too, to compare)
     k_gemm_tc: ?hal.Func = null, // mm_q8q8_tc
     k_gemm_tc64: ?hal.Func = null, // mm_q8q8_tc64 (Vulkan 64x64 small-row tile)
     k_q4_tc: ?[2]hal.Func = null, // Vulkan direct q4 coop: mm_q4q8_tc, mm_q4q8_tc64
@@ -2130,9 +2132,22 @@ pub const Gpu = struct {
         var cols: u32 = @intCast(cols_n);
         var nn: u32 = @intCast(n);
         var wide: u32 = @intCast(wide_n);
+        const groups = (rows + 7) / 8;
+        if (self.few == null) self.few = std.c.getenv("ZINC_DEV_MM_ANY") == null;
+        // a round's few rows: a kernel for each number of them, with the bits of any
+        if (n == 1 and self.few.?) {
+            var p1 = [_]?*anyopaque{ &pw, &pq, &ps, &py, &rows, &cols };
+            return self.launch((try self.act8Funcs())[1], .{ groups, 1, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        }
+        if (n >= 2 and n <= 4 and self.few.?) {
+            const f = &self.k_few[n - 2];
+            if (f.* == null) f.* = try self.func(([_][*:0]const u8{ "mm_q8q8_2", "mm_q8q8_3", "mm_q8q8_4" })[n - 2]);
+            var pf = [_]?*anyopaque{ &pw, &pq, &ps, &py, &rows, &cols, &wide };
+            return self.launch(f.*.?, .{ groups, 1, 1 }, .{ 256, 1, 1 }, 0, &pf);
+        }
         var pg = [_]?*anyopaque{ &pw, &pq, &ps, &py, &rows, &cols, &nn, &wide };
         if (self.k_gemm == null) self.k_gemm = try self.func("mm_q8q8");
-        return self.launch(self.k_gemm.?, .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, &pg);
+        return self.launch(self.k_gemm.?, .{ groups, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, &pg);
     }
 
     /// mmDevMany where matrices of one layer lie in buffers of their own (Metal), with a step's bits: x goes to
