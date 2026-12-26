@@ -41,6 +41,7 @@ pub const MacMem = extern struct {
     pageins: u64,
     page_size: u64,
     pressure: c_int,
+    wired: u64 = 0, // bytes, of all programs and the kernel (macOS)
 };
 extern "c" fn zinc_mac_mem(out: *MacMem) bool;
 extern "c" fn zinc_sysctl_str(name: [*:0]const u8, out: [*]u8, cap: usize) bool;
