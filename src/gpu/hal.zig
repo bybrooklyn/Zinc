@@ -398,14 +398,14 @@ var jit_announced: std.atomic.Value(bool) = .init(false);
 /// The cc in PTX's `.target sm_NN` directive, or null if there is none.
 pub fn ptxTargetCc(src: []const u8) ?u32 {
     const at = std.mem.indexOf(u8, src, ".target sm_") orelse return null;
-    var cc: u32 = 0;
+    var cc: u64 = 0;
     var digits: usize = 0;
     for (src[at + ".target sm_".len ..]) |ch| {
         if (ch < '0' or ch > '9') break;
-        cc = cc * 10 + (ch - '0');
+        cc = @min(cc * 10 + (ch - '0'), std.math.maxInt(u32)); // saturate: a long digit run must not overflow
         digits += 1;
     }
-    return if (digits != 0) cc else null;
+    return if (digits != 0) @intCast(cc) else null;
 }
 
 /// True when `src` is a PTX module (has `.target sm_NN`). cuModuleLoadData
@@ -1365,6 +1365,12 @@ test "ptxTargetCc and isPtx" {
     try std.testing.expect(isPtx(".target sm_86"));
     try std.testing.expect(!isPtx("no target here"));
     try std.testing.expect(!isPtx(".target sm_x"));
+    // Edges: empty input, digits to the end, and a run too long for u32
+    // (saturates instead of overflowing: that overflowed/panicked before).
+    try std.testing.expectEqual(@as(?u32, null), ptxTargetCc(""));
+    try std.testing.expectEqual(@as(?u32, 120), ptxTargetCc(".target sm_120"));
+    try std.testing.expectEqual(@as(?u32, std.math.maxInt(u32)), ptxTargetCc(".target sm_99999999999999999999999"));
+    try std.testing.expect(!isPtx(""));
 }
 
 test {
