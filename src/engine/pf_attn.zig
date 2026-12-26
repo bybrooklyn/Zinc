@@ -97,6 +97,8 @@ pub const PfAttn = struct {
 
     /// Chunk-layers attended here (tests check the path ran).
     pub var calls: usize = 0;
+    /// Those whose K/V rows the card made for the host, too (kvPrep; tests).
+    pub var prepped: usize = 0;
     /// Prompts shorter than this attend on the CPU (no device K/V to set up; tests lower it).
     pub var min_tokens: usize = 64;
     /// At most this many K/V slots (tests: layers taking turns).
@@ -634,7 +636,7 @@ pub const PfAttn = struct {
 
     pub fn canGpuPrep(x: *const PfAttn) bool {
         return gpuPrepOn() and x.fkv != null and !x.gather and !hal.metal and x.hd <= 256 and x.rot <= x.hd and (!x.nv4 or x.hd % 16 == 0) and
-            (!x.i8 or (hal.vulkan() and x.hd % int8kv.blk == 0)); // (CUDA's k_pf_kvprep makes no int8 rows: the host does)
+            (!x.i8 or x.hd % int8kv.blk == 0);
     }
 
     pub fn nrmIdxQ(x: *const PfAttn) Ptr {
@@ -748,6 +750,7 @@ pub const PfAttn = struct {
         var flags: u32 = @as(u32, @intFromBool(x.cvt != null)) | (@as(u32, @intFromBool(x.nv4)) << 1) | (@as(u32, @intFromBool(x.i8)) << 2);
         var pa = [_]?*anyopaque{ &p_kk, &p_vv, &p_tb, &p_kn, &p_kd, &p_vd, &p_kh, &p_vh, &nkv, &hd, &rot, &eps, &flags };
         try x.gpu.launch(x.fkv.?, .{ @intCast(n), x.nkv, 1 }, .{ @min(256, x.hd), 1, 1 }, 0, &pa);
+        prepped += 1;
         x.have[s] = p0 + n;
         return true;
     }
