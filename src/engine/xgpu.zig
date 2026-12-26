@@ -25,6 +25,7 @@ const prefetch = @import("prefetch.zig");
 const readFile = @import("xahead.zig").readFile;
 const vmem = @import("../sys/vmem.zig");
 const xtier = @import("xtier.zig");
+const routes = @import("spec_route.zig");
 const xpaged = @import("xpaged.zig");
 const filemap = @import("filemap.zig");
 const os = @import("../sys/os.zig");
@@ -108,6 +109,7 @@ pub const XGpu = struct {
     ready: metal.Gate,
 
     pool: ?*Pool = null, // the step's
+    log: ?*routes.Log = null, // and who wants to know what its rows routed to (spec_sel.zig)
     sent: u64 = 0, // layers sent, since the start: a layer's number in both counts
     served: u64 = 0,
     flushed: u64 = 0,
@@ -431,6 +433,7 @@ pub const XGpu = struct {
     /// The step is over, or failed: then what the GPU still waits for is let through and thrown away.
     pub fn end(x: *XGpu) void {
         B.before_wait = null;
+        defer x.log = null;
         if (x.pool) |p| p.calm.store(false, .monotonic);
         if (x.served != x.sent) x.giveUp();
         x.flushed = x.sent;
@@ -636,6 +639,7 @@ pub const XGpu = struct {
                 ng += 1;
             }
         }
+        if (x.log) |g| x.tell(g, li, x.rows[x.served % most_open]);
         const t1 = if (prof.on or x.look_where) x.lookMissing(li, r.e[0..nr]) else 0;
         const t2 = os.monoNs();
         // two tasks an expert: its large half, its small one
@@ -658,6 +662,17 @@ pub const XGpu = struct {
         x.missed += nr;
         x.read_ns += os.monoNs() - t2;
         x.t.noteAt(li, sel[0..ns]); // (counted; what is not in memory is read ahead from now on)
+    }
+
+    /// The experts layer li's n rows chose, for the depth of the next drafts. (Before they count as used.)
+    fn tell(x: *XGpu, g: *routes.Log, li: usize, n: usize) void {
+        var all: [most_places]u32 = undefined;
+        for (0..n) |t| {
+            const chose = words(rowAt(x.owned[0], t, 1 + x.k), 1 + x.k);
+            if (chose[0] != x.k) return;
+            @memcpy(all[t * x.k ..][0..x.k], chose[1..]);
+        }
+        g.put(li, n, all[0 .. n * x.k], x.k);
     }
 
     /// To measure: which of them the drive has to give. When the reads begin.
@@ -747,7 +762,7 @@ pub var short_test: ?bool = null;
 /// Tests: on, whatever the environment says.
 pub var on_test: ?bool = null;
 
-fn asked() bool {
+pub fn asked() bool {
     return on_test orelse if (std.c.getenv("ZINC_XGPU")) |v| v[0] != '0' else false;
 }
 
@@ -762,10 +777,11 @@ pub fn soon(d: *Dev, model: *const Model) void {
 }
 
 /// Before a step's layers: whether they run here (d.xs). `end` when it is over.
-pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool) bool {
+pub fn begin(d: *Dev, model: *const Model, pool: ?*Pool, log: ?*routes.Log) bool {
     if (!made(d, model)) return false;
     check.begin();
     d.xs.?.begin(pool);
+    d.xs.?.log = log;
     return true;
 }
 

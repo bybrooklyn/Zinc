@@ -314,8 +314,8 @@ pub const Verify = struct {
     }
 };
 
-/// Rounds of several tokens on a Mac's GPU: only where they are measured (cli/dev_round_bench.zig) until they are
-/// known to pay.
+/// Rounds of several tokens on a Mac's GPU: only where they are measured (cli/dev_round_bench.zig) or asked for
+/// (metal_drafts.zig) until they are known to pay.
 pub var metal_rounds: bool = false;
 
 /// The made (or grown) buffers for rounds of n tokens.
