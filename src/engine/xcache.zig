@@ -485,33 +485,24 @@ pub const XCache = struct {
     pub fn registerExperts(x: *XCache, bps: []const ?bpx.Layer) void {
         x.hreg_again = false;
         if (x.hreg != null or hal.metal or hal.vulkan() or hal.hip or debug_env.noXreg()) return;
-        var lo: usize = std.math.maxInt(usize);
-        var hi: usize = 0;
-        var sum: usize = 0;
+        var spans: [2]std.ArrayList([]const u8) = @splat(.empty); // the cache's layers, others between them
+        defer for (&spans) |*s| s.deinit(x.gpa);
         for (bps) |ob| {
             const bp = ob orelse continue;
-            if (!bpx.cacheable(bp)) continue;
+            const to = &spans[@intFromBool(!bpx.cacheable(bp))];
             for ([_][]const bpx.XMat{ bp.gu, bp.dn }) |ms| for (ms) |*m| {
                 const tb = m.n_row_tiles * m.n_groups * m.kind.tileBytes();
                 const sb = m.rows * m.n_groups * 2;
-                for ([2][2]usize{ .{ @intFromPtr(m.data), tb }, .{ @intFromPtr(m.scales), sb } }) |a| {
-                    lo = @min(lo, a[0]);
-                    hi = @max(hi, a[0] + a[1]);
-                    sum += a[1];
-                }
+                to.appendSlice(x.gpa, &.{ m.data[0..tb], std.mem.sliceAsBytes(m.scales[0 .. sb / 2]) }) catch return;
             };
         }
-        if (hi <= lo) return;
-        const pg = std.heap.pageSize();
-        lo = std.mem.alignBackward(usize, lo, pg);
-        hi = std.mem.alignForward(usize, hi, pg);
+        if (spans[0].items.len == 0) return;
         x.hreg_again = @import("warm.zig").pinUnsafe();
-        const why: ?[]const u8 = if (x.hreg_again) "the experts are being moved in RAM" else if (hi - lo > sum + sum / 8 + (64 << 20)) "the experts do not lie in one block" else null;
-        if (why) |w| {
-            std.debug.print("zn: experts not registered for fills ({s}); fills use the staging copy\n", .{w});
+        const got = if (x.hreg_again) null else @import("xrange.zig").block(x.gpa, spans[0].items, spans[1].items);
+        const r = got orelse {
+            std.debug.print("zn: experts not registered for fills ({s}); fills use the staging copy\n", .{if (x.hreg_again) "the experts are being moved in RAM" else "the experts do not lie in one block"});
             return;
-        }
-        const r = @as([*]const u8, @ptrFromInt(lo))[0 .. hi - lo];
+        };
         const t0 = Gpu.now();
         if (xhost.acquire(r)) {
             x.hreg = r;

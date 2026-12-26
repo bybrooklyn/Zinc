@@ -655,6 +655,7 @@ test {
     _ = @import("xpf_stage_test.zig");
     _ = @import("xhot.zig");
     _ = @import("xpf_cost.zig");
+    _ = @import("xrange.zig");
     _ = @import("pf_attn_test.zig");
     _ = @import("prefill_vram_test.zig");
     _ = @import("pf_sel_test.zig");
