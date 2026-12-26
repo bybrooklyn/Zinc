@@ -10,6 +10,7 @@ engine.gdn_tree_test.test.a GDN round on the GPU: branches as run alone, the sta
 engine.gpu.test.ZINC_PTX=61 loads the sm_61 kernels
 engine.gpu.test.every Vulkan kernel has its PTX twin's parameter sizes
 engine.long_cost.test.decode: the scan grows with n, the attend does not; keys on the GPU beat the CPU
+engine.metal_drafts_test.test.Metal: drafts from the processor, checked by rounds on the GPU, give the words of plain steps
 engine.mtp.test.chained MTP drafts on the GPU match the host chain, draft by draft
 engine.mtp.test.k_rms_w on the GPU equals math.rmsNorm bit for bit
 engine.mtp_x.test.bitplane head experts: drafts close to the BF16 ones

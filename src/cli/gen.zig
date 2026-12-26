@@ -1,4 +1,5 @@
 const debug_env = @import("debug_env");
+const metal_drafts = @import("../engine/metal_drafts.zig");
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const config = @import("../config.zig");
@@ -460,7 +461,7 @@ pub const Mtp = struct {
     /// With a GPU the head's dense matrices and the shared lm_head run there; its routed
     /// experts go to 4 bits (drafts only: output is still verified). Drafts come from the
     /// draft vocabulary (vocabFor).
-    pub fn load(self: *Mtp, io: std.Io, gpa: std.mem.Allocator, model: *const engine.Model, pool: *engine.Pool, gpu: ?*engine.Gpu, path: []const u8, depth: usize, tok: ?*const bpe.Tokenizer) !engine.spec.Options {
+    pub fn load(self: *Mtp, io: std.Io, gpa: std.mem.Allocator, model: *const engine.Model, pool: *engine.Pool, trunk_gpu: ?*engine.Gpu, path: []const u8, depth: usize, tok: ?*const bpe.Tokenizer) !engine.spec.Options {
         // a package (its mtp component and draft vocabulary), else a safetensors head
         const mount = @import("../zir/mount.zig");
         const pkg = mount.isPackage(io, path);
@@ -472,6 +473,9 @@ pub const Mtp = struct {
             try self.ckpt.?.addFile(io, path);
         }
         const small = !pkg and try engine.mtp_file.mount(&self.ckpt.?);
+        const beside = small and trunk_gpu != null and metal_drafts.asked(); // drafts here, their rounds on the GPU
+        const gpu = if (beside) null else trunk_gpu;
+        if (beside) metal_drafts.open();
         self.head = try engine.Mtp.init(gpa, model, &self.ckpt.?);
         self.head.?.setPool(pool);
         const V = model.cfg.vocab_size;
@@ -502,7 +506,7 @@ pub const Mtp = struct {
         // the depth adapts (spec.Depth) up to --spec N, else 4 (ZINC_SPEC_FIXED=1: N, else 2)
         const adapt = engine.spec.adaptDefault();
         const prior = engine.spec.priorDefault();
-        return .{ .drafter = self.drafter.?.drafter(), .max_draft = if (depth > 0) depth else if (!adapt) 2 else if (gpu == null) 3 else 4, .min_accept = min, .adapt = adapt, .prior = if (prior) &engine.spec.mtp_prior else null };
+        return .{ .drafter = self.drafter.?.drafter(), .max_draft = if (depth > 0) (if (beside) @min(depth, metal_drafts.most) else depth) else if (!adapt) 2 else if (gpu == null) 3 else 4, .min_accept = min, .adapt = adapt, .prior = if (prior) &engine.spec.mtp_prior else null };
     }
 
     /// Where the head ran and, on its device step, where an entry's time went (and a
