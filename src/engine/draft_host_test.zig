@@ -180,5 +180,64 @@ test "a reply's first draft, slow for the prompt's sake, does not end drafting o
     try t.expect(d.pick(3) > 0);
     d.timed(2, 87 * ms, 120 * ms, 1, null);
     try t.expect(d.draft_ms < 7);
-    try t.expect(d.pick(3) > 0);
+    d.timed(1, 62 * ms, 0, 0, null);
+    d.timed(3, 93 * ms, 6 * ms, 2, null);
+    var drafts: usize = 0;
+    for (0..32) |_| drafts += @intFromBool(d.pick(3) > 0);
+    try t.expect(drafts > 24);
+}
+
+/// Tokens a second of `rounds` rounds on a Mac whose rounds of 1.. rows take `ms`; fixed: that depth always.
+fn onMac(ms: [4]f64, take: [3]f64, rounds: usize, fixed: ?usize) f64 {
+    var d: Depth = .{};
+    d.onFilePages();
+    d.seed(&@import("spec.zig").mtp_prior);
+    var prng = std.Random.DefaultPrng.init(3);
+    const r = prng.random();
+    var tokens: f64 = 0;
+    var all: f64 = 0;
+    for (0..rounds) |i| {
+        const k = fixed orelse d.pick(3);
+        var ok: usize = 0;
+        while (ok < k and r.float(f64) < take[ok]) ok += 1;
+        const cold = 1 + 0.4 * @exp(-@as(f64, @floatFromInt(i)) / 4); // (the first rounds after a prompt)
+        const one = ms[k] * cold * (0.9 + 0.2 * r.float(f64));
+        d.timed(k + 1, @intFromFloat(one * 1e6), k * 2_800_000, k, null);
+        d.observe(ok, k);
+        tokens += @floatFromInt(ok + 1);
+        all += one + 2.8 * @as(f64, @floatFromInt(k));
+    }
+    return 1000 * tokens / all;
+}
+
+test "on file pages the depth follows this machine's measured rounds, not the start table" {
+    // a chat of 4,000 tokens: a second draft costs more than it brings; a short one: it pays; one where none does
+    for ([_][4]f64{ .{ 58, 88, 125, 152 }, .{ 62, 79, 93, 158 }, .{ 50, 110, 160, 210 } }, [_][3]f64{ .{ 0.64, 0.54, 0.6 }, .{ 0.63, 0.75, 0.6 }, .{ 0.6, 0.5, 0.5 } }) |ms, take| {
+        var best: f64 = 0;
+        for (0..4) |k| best = @max(best, onMac(ms, take, 4000, k));
+        try t.expect(onMac(ms, take, 4000, null) > 0.95 * best);
+    }
+}
+
+test "on file pages 0, 1 and 2 drafts are timed before one is chosen, and all of them again later" {
+    var d: Depth = .{};
+    d.onFilePages();
+    d.seed(&.{0.7});
+    const ms = std.time.ns_per_ms;
+    for ([_]usize{ 1, 0, 2, 1, 0, 2 }) |want| {
+        const k = d.pick(3);
+        try t.expectEqual(want, k);
+        d.timed(k + 1, ([_]u64{ 62, 79, 93 })[k] * ms, 3 * k * ms, k, null);
+    }
+    var n: [4]usize = @splat(0);
+    for (0..64) |_| n[d.pick(3)] += 1;
+    try t.expect(n[2] > 50 and n[0] >= 2 and n[1] >= 2 and n[3] >= 1);
+    // a drafter with nothing to say does not hold the choice up for ever
+    var e: Depth = .{};
+    e.onFilePages();
+    for (0..20) |_| {
+        _ = e.pick(3);
+        e.timed(1, 60 * ms, 0, 0, null);
+    }
+    try t.expect(e.rounds > 16 and e.pick(0) == 0);
 }
