@@ -92,6 +92,9 @@ pub const Gate = struct {
     }
 };
 
+/// When the last launch was (os.monoNs): what kernels read is wired until a while after.
+pub var launched: std.atomic.Value(u64) = .init(0);
+
 /// Tests: a kernel the library is asked for and does not have.
 pub var missing: ?[]const u8 = null;
 
@@ -321,6 +324,7 @@ pub const Backend = struct {
         return launchNow(f, grid, block, smem, s, params);
     }
     pub fn launchNow(f: Func, grid: [3]u32, block: [3]u32, smem: u32, s: Stream, params: []?*anyopaque) !void {
+        launched.store(@import("../sys/os.zig").monoNs(), .monotonic);
         if (!zinc_mtl_launch(f, grid[0], grid[1], grid[2], block[0], block[1], block[2], smem, s, params.ptr)) return error.GpuLaunchFailed;
     }
 };
