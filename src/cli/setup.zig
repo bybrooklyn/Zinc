@@ -263,7 +263,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         const small = @import("small_head.zig");
         const running = @import("running.zig");
         const busy = running.probe(a, running.servePort(io, a, home)) != null;
-        try small.offer(io, a, ask, .{ .home = home, .data_dir = data_dir, .pkg = pkg_dir, .free_gib = freeDiskGib(home), .busy = busy }, small.makeIt, out);
+        try small.offer(io, a, ask, .{ .home = home, .data_dir = data_dir, .pkg = pkg_dir, .free_gib = freeDiskGib(home), .busy = busy, .ram = @import("../engine/ram_budget.zig").freeRam() }, small.makeIt, out);
     };
     if (!have_pkg and !have_model and !picked_pkg) {
         try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (42 GB)\n");
