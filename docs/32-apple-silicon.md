@@ -351,10 +351,9 @@ late, sometimes more. Fast replies have neither.
 | 55%, the wired sets on the filler's queue too | 0, 0, 0, 0, 1, 0 (another prompt: 1, 0, 0) |
 | 48%, the wired sets on the filler's queue too (the default) | 0 in 14 replies, and in 8 to four other prompts |
 
-- **What follows from it:** the wired sets belong to both queues, and 48% is the default share. Without the change to the
+- **What follows from it:** the wired sets belong to both queues, and 48% was the default share until the steps below. Without the change to the
   queues, 48% was about as fast as 55% (2% slower to 5% faster over five prompts, two or three replies each). With it,
-  55% is about 4% faster on the one prompt tried (24.3 against 23.4 tok/s, three replies each by turns). The default leaves
-  1 GB more to other programs; `ZINC_XGPU_WIRED=55` takes the speed. 48% is the largest share tried that had
+  55% is about 4% faster on the one prompt tried (24.3 against 23.4 tok/s, three replies each by turns). 48% is the largest share tried that had
   no end wait, on this one Mac. No limit that macOS reports lies near it (it recommends up to 12,124 MiB, the device had 7,000 to 7,700).
 - **A reading, not shown:** when the GPU goes from the filler's queue, which had no residency set, to ours, macOS does work
   that grows with what is wired.
@@ -389,6 +388,23 @@ draft head and the same rule for how many words it drafts:
 The whole Mac had at most 8.6 GB wired and at least 4.8 GB free or easily freed; with the processor alone 1.9 GB and 10.9.
 Nothing was swapped out. Two replies are few: the processor's two at 1,000 tokens were 18.3 and 20.2.
 
+**How much wired memory pays.** One quiet Mac, the sum of all programs' wired memory in steps, first up, then down again, one reply of
+400 tokens each way, same texts, nothing swapped (`ZINC_DEV_FULL`, a switch to measure; it also keeps the experts' share of memory
+at its full size). Without the stops: less what waits of over 5 ms for a layer lasted beyond 1.5 ms.
+
+| Wired in all | code, tok/s up / down | without the stops | 1,000 tokens | without | experts from the drive a round | least free |
+|---|---|---|---|---|---|---|
+| 8.25 GB (48%) | 23.1 / 25.5 | 24.3 | 22.7 / 22.7 | 22.9 | 49 / 35 | 5.2 GB |
+| the same, 1.5 GB more file pages | 22.1 / 24.5 | 23.4 | 21.7 / 22.8 | 22.5 | 57 / 39 | 5.6 |
+| 10.0 | 25.1 / 27.8 | 26.8 | 23.6 / 24.3 | 24.5 | 35 / 24 | 3.6 |
+| 11.0 | 24.5 / 26.9 | 27.2 | 23.7 / 22.7 | 24.7 | 35 / 25 | 2.9 |
+| 11.7 | 24.7 / 25.8 | 27.4 | 25.8 / 23.0 | 25.8 | 30 / 19 | 2.3 |
+| 12.4 | 28.2 / 24.3 | 27.6 | 20.3 / 22.7 | 25.5 | 27 / 17 | 1.8, a warning |
+
+From 11 GB on most replies had rounds of 200 to 400 ms. In them one command buffer took 140 to 220 ms on the GPU, with few experts
+read and little wired by Zinc in that round; what macOS or the GPU does then is not known. A thread that sleeps 10 ms woke up no
+later in any step. So 10 GB is the default: 9% faster than 48% on code and 5% on 1,000 tokens.
+
 **What a round costs when hardly anything is read** (eight words over and over; the median of 78 one-row rounds with 4 to 15
 experts missing, none from the drive): 43 ms, 0.9 of it reads. Each kernel by itself, one row: the trunk's matrices 26.7 ms (565
 launches), the experts 6.2 (120), the other 606 small launches 6.2; beside them the n-grams on the processor 1.6 and the gaps
@@ -415,10 +431,10 @@ in threadgroup memory or as halves or floats: nearly every size and number of ro
 when all of this holds, else the processor:
 
 - The chip is a plain M4 and the Mac has 16 GB, as measured. M4 Pro and Max, M5, older chips and other sizes: by hand.
-- 10.5 GB (9.8 GiB, as the line prints it) are free or freed without a loss. In the runs above the free memory went from 12.3 to 4.8 GB,
-  so the GPU path takes up to 7.5, and 3 stay for other programs.
-- What the whole Mac has wired, and 5 GB more, fits into 48%. So the trunk, a chat and some experts have room, and the whole
-  stays below 10 GB.
+- 10.5 GB (9.8 GiB, as the line prints it) are free or freed without a loss. With 48% wired the free memory went from 12.3 to 4.8 GB,
+  so that took 7.5, and 3 stay for other programs. With 58% it takes up to 9; where less is free, the GPU stops wiring at 3 GB free.
+- What the whole Mac has wired, and 5 GB more, fits into 48%, so that the trunk, a chat and some experts have room. The whole
+  ends at 10 GB.
 - macOS does not say that memory is short.
 
 With less than that, another program holding the rest all the time (500 token prompt, 250 written, tok/s by turns; same Mac):

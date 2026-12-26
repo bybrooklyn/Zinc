@@ -6,12 +6,11 @@ const std = @import("std");
 
 /// The whole Mac's memory just now, in bytes: wired by anyone, and free or freed without a loss.
 pub const Mac = struct { total: u64, wired: u64, free: u64, pressure: c_int = 1 };
-/// Percent of a Mac's memory that may be wired, by us and all others together (9.5 of 16 GB: under the 10 that are
-/// fine, since others wire memory between two looks).
-pub const most_wired = 55;
-/// What is taken unless ZINC_XGPU_WIRED asks for more: as fast as the most on a 16 GB Mac, and 1 GB more for the user's
-/// programs (docs/32, section 8).
-pub const usual_wired = 48;
+/// Percent of a Mac's memory that may be wired, by us and all others together: 10 GB of 16. With more the GPU of a 16 GB
+/// Mac stood still for a fifth of a second now and then, which cost what the fewer reads won (docs/32, section 8).
+pub const most_wired = 58;
+/// What is taken unless ZINC_XGPU_WIRED asks for less.
+pub const usual_wired = most_wired;
 /// And this much stays free for the user's programs.
 pub const stays_free: u64 = 3_000_000_000;
 
@@ -218,14 +217,14 @@ pub const Room = struct {
 test "the cap on what is wired counts everyone's, leaves memory free, and gives back when macOS says so" {
     const t = std.testing;
     const G = 1_000_000_000;
-    const total = 100 * G; // (55 of them)
+    const total = 100 * G; // (58 of them)
     // nothing of ours yet: what the system and the trunk hold comes off
-    try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, most_wired));
+    try t.expectEqual(53 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, most_wired));
     // what we hold is in both counts, so the answer does not move while we grow
-    try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 25 * G, .free = 70 * G }, 20 * G, most_wired));
-    // what is usual is less, and the switch cannot go past the most
-    try t.expectEqual(43 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, usual_wired));
-    try t.expectEqual(50 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 100));
+    try t.expectEqual(53 * G, cap(.{ .total = total, .wired = 25 * G, .free = 70 * G }, 20 * G, most_wired));
+    // the switch can ask for less, and cannot go past the most
+    try t.expectEqual(43 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 48));
+    try t.expectEqual(53 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 100));
     // little free: less, though not much is wired; far over: none
     try t.expectEqual(1 * G, cap(.{ .total = total, .wired = 5 * G, .free = 2 * G }, 2 * G, most_wired));
     try t.expectEqual(0, cap(.{ .total = total, .wired = 95 * G, .free = 0 }, 1 * G, most_wired));
