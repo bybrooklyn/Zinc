@@ -208,6 +208,8 @@ First real M0 `quarry preflight` run on this machine measured:
 
 The engine now runs the real checkpoint. Where it went another way than the plan, the measurement decides. Machine: 9700X, DDR5-6000 CL30, RTX 3070 Ti, 30 GB RAM with a busy desktop.
 
+<!-- QUESTION: DDR5-6000 here has no record of a check; on 26 December 2026 the same PC ran at 4800 MT/s. -->
+
 ### C33. Experts: one uniform calibrated format, no pack, no allocation
 
 Built: a bitplane experts file (`Q4ZB`, `bpx.zig`), gate_up 3-bit BP3 and down 4-bit Q4 in 128-weight groups, fitted scales weighted by `zn calib` importance. 12.97 GiB. KL **0.108** nats vs BF16 on `04` (511 positions), 86.5% same top token, ppl 6.357 vs 6.340. Earlier: 3-bit g64 calibrated 0.110, uncalibrated 0.132, 2-bit 0.394, 2/3 mixed 0.312. Per-vector int8 activations: harmless. No rotation, GPTQ, per-expert allocation, QAT or `.qpk` — the old pack pipeline is unused. KL 0.108 misses `04`'s 0.040 target; no gate enforces it.
