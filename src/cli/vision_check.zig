@@ -20,8 +20,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         const v = args[i + 1];
         if (std.mem.eql(u8, args[i], "--model")) model_dir = v else if (std.mem.eql(u8, args[i], "--ref")) ref_dir = v else if (std.mem.eql(u8, args[i], "--grid")) {
             var it = std.mem.splitScalar(u8, v, 'x');
-            gh = try std.fmt.parseInt(usize, it.first(), 10);
-            gw = try std.fmt.parseInt(usize, it.next() orelse return 1, 10);
+            gh = std.fmt.parseInt(usize, it.first(), 10) catch return badGrid(out, v);
+            gw = std.fmt.parseInt(usize, it.next() orelse "", 10) catch return badGrid(out, v);
         } else return badFlag(out, args[i]);
         i += 1;
     }
@@ -88,6 +88,11 @@ fn usage(out: *std.Io.Writer) !u8 {
     return 1;
 }
 
+fn badGrid(out: *std.Io.Writer, v: []const u8) !u8 {
+    try out.print("zn vision-check: --grid wants GHxGW, for example 16x16, not '{s}'\n", .{v});
+    return 1;
+}
+
 fn badFlag(out: *std.Io.Writer, flag: []const u8) !u8 {
     return @import("cli_io.zig").badFlag(out, "vision-check", flag, "usage: zn vision-check --model DIR --ref DIR [--grid GHxGW] [--gpu]\n");
 }
@@ -123,4 +128,14 @@ test "vision-check: a huge grid cannot wrap gh*gw into a small patch count" {
     const code = try run(io, std.testing.allocator, aa, &.{ "--model", md, "--ref", rd, "--grid", grid }, &out.writer);
     try t.expectEqual(@as(u8, 1), code);
     try t.expect(std.mem.indexOf(u8, out.written(), "ref sizes do not match") != null);
+}
+
+test "vision-check: half a grid is refused with a message" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "8", "x8", "axb" }) |g| {
+        var out: std.Io.Writer.Allocating = .init(arena.allocator());
+        try std.testing.expectEqual(@as(u8, 1), try run(std.testing.io, std.testing.allocator, arena.allocator(), &.{ "--grid", g }, &out.writer));
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "--grid wants GHxGW") != null);
+    }
 }
