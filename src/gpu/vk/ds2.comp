@@ -155,3 +155,15 @@ void main() {
     U16_AT(p.ov, to) = toBf(kvAt(p.V + from, t));
 }
 #endif
+
+// h += rms(h) * scale * p + the next layer's context. Grid 7, 512 threads.
+#ifdef K_ds2_writeback
+PC { ptr h, q, ctx; float scale; } p;
+void main() {
+    ptr x = p.h + uint64_t(BID.x * DS2_H) * 4, y = p.q + uint64_t(BID.x * DS2_H) * 4;
+    float s = 0.f;
+    for (uint i = TID.x; i < DS2_H; i += BDIM.x) s += F32_AT(x, i) * F32_AT(x, i);
+    float k = sqrt(ds2Sum(s) / float(DS2_H)) * p.scale;
+    for (uint i = TID.x; i < DS2_H; i += BDIM.x) F32_AT(x, i) += k * F32_AT(y, i) + F32_AT(p.ctx, i);
+}
+#endif

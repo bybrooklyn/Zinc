@@ -464,3 +464,21 @@ test "ds2_embmix: each row's entries' embeddings summed, core words and others, 
         try near(@floatCast(s), got, 1e-6);
     }
 }
+
+test "ds2_writeback: h += rms(h) scale p + ctx, row by row, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(14);
+    const h = try b.normal(&prng, B * H, 2);
+    const p = try b.normal(&prng, B * H, 1);
+    const ctx = try b.normal(&prng, H, 1);
+    const ph = try b.put(h);
+    try b.run("ds2_writeback", .{ B, 1, 1 }, 512, .{ ph, try b.put(p), try b.put(ctx), @as(f32, 0.3) });
+    const got = try b.get(f32, ph, B * H);
+    for (0..B) |r| {
+        var s: f64 = 0;
+        for (h[r * H ..][0..H]) |v| s += @as(f64, v) * v;
+        const k = @sqrt(s / H) * 0.3;
+        for (0..H) |d| try near(@floatCast(h[r * H + d] + (k * p[r * H + d] + ctx[d])), got[r * H + d], 1e-6);
+    }
+}
