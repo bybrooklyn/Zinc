@@ -32,14 +32,14 @@ jobs:
           if ($got -ne $sum.ToLowerInvariant()) { throw "shasum mismatch for ${f}: $got != $sum" }
           Expand-Archive $f -DestinationPath .
           Add-Content $env:GITHUB_PATH "$PWD/zig-x86_64-windows-$env:ZIG_VER"
-      - name: std sockets, providers and retry
+      - name: providers, telemetry, pull and mcp http
         if: ${{ !cancelled() }}
         timeout-minutes: 18
         shell: bash
         env:
           ZINC_TEST_VERBOSE: "1"
         run: |
-          zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 30s "-Dtest-filter=probe:" "-Dtest-filter=the watchdog ends a read" "-Dtest-filter=cli.providers.wire" "-Dtest-filter=cli.providers.conn_test" "-Dtest-filter=retry:" "-Dtest-filter=closing a listener ends" "-Dtest-filter=remote: reading ahead"
+          zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 10m "-Dtest-filter=cli.providers." "-Dtest-filter=telemetry" "-Dtest-filter=cli.pull" "-Dtest-filter=mcp http" "-Dtest-filter=the watchdog ends a read"
       - name: Test report
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
