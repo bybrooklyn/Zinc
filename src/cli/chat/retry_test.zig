@@ -227,7 +227,9 @@ test "retry: a server that restarts is waited for, one that was never there is n
     }
     const t0 = @import("term.zig").nowMs();
     try testing.expectError(error.Server, r.reply(&c, s.sink()));
-    try testing.expect(@import("term.zig").nowMs() - t0 < 1000);
+    // (Windows asks a closed port again for 2 s before it says that nobody is there)
+    const once: i64 = if (@import("builtin").os.tag == .windows) 4000 else 1000;
+    try testing.expect(@import("term.zig").nowMs() - t0 < once);
     r.last.prompt = 10; // it has answered before
     r.port = std.mem.bigToNative(u16, sa.port);
     var script: rig.Script = .{ .fd = fd, .port = r.port, .replies = &.{says("back")}, .a = ar.allocator() };
@@ -453,6 +455,7 @@ test "retry: Esc while the chat is shortened is no fault, and leaves it as it wa
 }
 
 test "retry: Esc ends a hook that does not come to its end; the message is kept for /retry" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no hook runs there
     var g: Rig = undefined;
     try start(&g, &.{ says("hello"), says("again") });
     defer g.deinit();
