@@ -21,7 +21,7 @@ A build for aarch64 Linux is released, too.
 
 ## What ran where
 
-From our own records (these pages, the git log, [benchmarks](benchmarks.md)) up to 25 December 2026. "The real model" is Qwen4-35B-A3B. "Tests" are ours, on a tiny model and on single kernels, against the CPU's reference.
+From our own records (these pages, the git log, [benchmarks](benchmarks.md)) up to 27 December 2026. "The real model" is Qwen4-35B-A3B. "Tests" are ours, on a tiny model and on single kernels, against the CPU's reference.
 
 | | The real model ran | Tests or parts ran | No record of a run |
 |---|---|---|---|
@@ -30,8 +30,8 @@ From our own records (these pages, the git log, [benchmarks](benchmarks.md)) up 
 | HIP | | RTX 3070 Ti through a stand-in for AMD's libraries, 8 December: 111 tests passed, 13 skipped. For three kinds of AMD chips the kernels were compiled | Any AMD chip. What was added on 14 December, on anything |
 | Metal | | M4 MacBook Air, 8 December: 36 of 36 kernels right. Attention, routing and the cache of experts have no Metal kernels yet, so the tiny model ran in single steps, slower than on the CPU | The real model. A Mac runs it on its processor |
 | AVX-512 | Ryzen 9700X, Ryzen 7800X3D | | Intel |
-| AVX2 | The PC with the GTX 1080. The 9700X held to AVX2, 4 cores and 12 GB, 16 December, 66 to 70 tok/s | | The faster kernels of 24 December, on a CPU without AVX-512 |
-| ARM | | M4, 8 December: all kernels right, 711 tests passed. ARM Linux in an emulator, 7 December | The real model on any ARM computer, so on a Mac, too. ARM Linux on real hardware |
+| AVX2 | The PC with the GTX 1080. The 9700X held to AVX2, 4 cores and 12 GB, 16 December, 66 to 70 tok/s | The faster kernels of 24 December, 27 December: 219 tests of the kernels and formats passed on a Xeon held to AVX2 (that build has no AVX-512 instruction in them), and 218 on a Haswell made by an emulator (QEMU), which cannot run one more | Those kernels, and their speed, on a real CPU without AVX-512 |
+| ARM | | M4, 8 December: all kernels right, 711 tests passed. ARM Linux in an emulator (QEMU), 7 December, and on 27 December: the NEON, SDOT and SMMLA kernels right, 3,384 unit tests passed. The file tools could not be tried there, for QEMU has no openat2 | The real model on any ARM computer, so on a Mac, too. ARM Linux on real hardware |
 | Windows | Windows 11 with the Radeon 8060S, `zn serve`, 12 to 15 December | The unit tests on the same PC, 15 December: 1,558 passed, two failed, three failed now and then. The installer on GitHub's computers at each release since 10 December. Under Wine since | CUDA. `zinc`, and its commands in their sandbox |
 | macOS | | The installer on an M4, 10 December, and on GitHub's computers at each release. `zinc` with its commands in the sandbox on a real Mac, 24 December | The real model |
 
