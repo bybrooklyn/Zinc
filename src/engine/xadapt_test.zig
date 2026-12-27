@@ -152,6 +152,27 @@ test "adaptive VRAM on a region that cannot grow: giving up a resident layer kee
     try t.expectEqual(4 * (m.layers.len - 1) / m.layers.len, x.quota);
 }
 
+test "adaptive VRAM on a region that cannot grow, remade: it gives memory back and takes it again, same logits" {
+    const gpu = Gpu.init(t.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (hal.Backend.vmmGranularity() != 0) return error.SkipZigTest; // (Vulkan, or ZINC_NO_VMM=1)
+    var w: Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try offload.upload(gpu, &w.model, .{ .reserve = 0 });
+    xadapt.shrink_fixed = true;
+    defer xadapt.shrink_fixed = false;
+    const base = try gen(&w, gpu, &.{});
+    defer base.deinit();
+    // (gen's cache: 2 slots a layer) budgets in bytes: one slot a layer, then room again
+    const c = &w.model.cfg;
+    const one = w.model.layers.len * xcache.XCache.slotBytes(c.hidden_size, c.moe_inter);
+    const a = try gen(&w, gpu, &.{ .{ .at = 20, .b = one }, .{ .at = 40, .b = 0 }, .{ .at = 60, .b = 1 << 40 } });
+    defer a.deinit();
+    try t.expect(a.held[30] < a.held[10] and a.held[50] < a.held[30] and a.held[80] > a.held[30]);
+    try t.expectEqualSlices(u32, &base.toks, &a.toks);
+}
+
 test "adaptive VRAM: a refused allocation shrinks on the step thread and retries" {
     const gpa = t.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;

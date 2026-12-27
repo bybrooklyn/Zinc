@@ -65,6 +65,14 @@ keeps the size it started with, and the driver may move some of it to the PC's m
 **Allocations.** Each buffer is its own, and a driver may allow as few as 4,096. The real model makes about 1,100 at most at any card
 size (counted from the code, not measured): up to 724 for the weights, about 60 for attention, 41 for experts, the rest scratch.
 
+## A game started while Zinc runs
+
+Zinc gives back the model's layers that live on the card, but not its expert cache: on Vulkan that
+is one fixed piece. `ZINC_VK_SHRINK=1` makes the cache anew, smaller, when the card runs short, and
+at its first size when there is room again; each time it starts empty and fills as you use it. It
+is tested on a small Radeon with a tiny model only, so it is off. To try it: start Zinc with it,
+ask something, start a game, watch `zn status` and the card's memory, then ask again.
+
 ## Drafting: try it on your card
 
 The model's small draft head is left off on AMD: it was measured faster on NVIDIA, and on one Radeon 8060S, by a contributor, where
