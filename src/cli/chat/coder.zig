@@ -49,6 +49,7 @@ const apart = @import("apart.zig");
 const Stay = @import("../../tools/undo.zig").Stay;
 const takeback = @import("takeback.zig");
 const edits_zig = @import("../../tools/edits.zig");
+const moving = @import("moving.zig");
 const js = @import("../../sys/json_fast.zig");
 const Allocator = std.mem.Allocator;
 
@@ -124,6 +125,7 @@ pub const Coder = struct {
     mode: Mode = .manual,
     only: ?[]const []const u8 = null, // -p --allowed-tools (only.zig); null: all
     planning: bool = false, // plan mode: it looks, and changes nothing
+    move: bool = false, // ZINC_MOVE (moving.zig)
     wish: pr_wish.Wish = .{}, // the user asked for a pull request
     always: bool = false, // "always" for a change to a file: no more of those questions in this chat
     own_dirs: []const []const u8 = &.{}, // Zinc's own folders for scratch files (`tmp`, `cache`), links followed
@@ -324,6 +326,7 @@ pub const Coder = struct {
             return .{ .text = "This tool is not allowed in this run. Do without it, and say what you could not do." };
         };
         if (try c.before(a, &x, sink)) |no| return no;
+        if (c.move) if (try moving.before(c, a, x, sink)) |no| return no;
         const h = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, x.name), x.args);
         c.again = if (h == c.last and !std.mem.eql(u8, x.name, "background")) c.again + 1 else 1; // (waiting once more is no mistake)
         c.last = h;
@@ -509,6 +512,7 @@ pub const Coder = struct {
             return .{ .ok = false, .text = "Plan mode is on: no file is changed. Put this change into the plan.", .summary = try std.fmt.allocPrint(a, "Left {s} alone while planning", .{path_}) };
         var path = path_;
         if (c.bare()) if (try c.ground.?.open(c, a, path_, &path, sink)) |no| return no;
+        if (c.move and std.mem.eql(u8, x.name, "edit_file") and moving.asked(o)) return moving.call(c, a, x, path, o, sink, shown);
         const planned = if (std.mem.eql(u8, x.name, "edit_file")) blk: {
             const ch = switch (try changes(a, o)) {
                 .ok => |l| l,
@@ -524,22 +528,31 @@ pub const Coder = struct {
             .no => |r| return r,
         };
         if (c.ground) |g| if (try g.may(c, a, sink)) |no| return no;
-        if (c.mode == .manual and !c.always) {
-            shown.* = true;
-            if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "Create " else "Change ", plan.rel }), plan.diff);
-            switch (try c.question(a, x.name, .{ .path = plan.rel, .always = "changes to files in this project" }, sink)) {
-                .yes => {},
-                .always => c.always = true,
-                .no => |w| if (sink.approve == null) {
-                    if (sink.denied) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "create " else "change ", plan.rel }), "Zinc is set to Manual: it asks before each change.");
-                    return .{ .ok = false, .text = nobody, .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) };
-                } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
-            }
-        }
+        if (try c.allow(a, x.name, plan, null, sink, shown)) |no| return no;
         return if (servers.on(c)) servers.change(c, a, plan, sink, make) else make(c, a, plan, sink);
     }
 
-    fn make(c: *Coder, a: Allocator, plan: Project.Plan, sink: Sink) !Result {
+    /// Manual: the question before a change, `also` with it (a move's other file). Null: go on.
+    pub fn allow(c: *Coder, a: Allocator, name: []const u8, plan: Project.Plan, also: ?Project.Plan, sink: Sink, shown: *bool) !?Result {
+        if (c.mode != .manual or c.always) return null;
+        shown.* = true;
+        const both = if (also) |p| try std.mem.concat(a, u8, &.{ plan.rel, " and ", p.rel }) else plan.rel;
+        if (sink.diff) |f| {
+            try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "Create " else "Change ", plan.rel }), plan.diff);
+            if (also) |p| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Change ", p.rel }), p.diff);
+        }
+        switch (try c.question(a, name, .{ .path = both, .always = "changes to files in this project" }, sink)) {
+            .yes => {},
+            .always => c.always = true,
+            .no => |w| if (sink.approve == null) {
+                if (sink.denied) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "create " else "change ", both }), "Zinc is set to Manual: it asks before each change.");
+                return .{ .ok = false, .text = nobody, .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{both}) };
+            } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{both}) },
+        }
+        return null;
+    }
+
+    pub fn make(c: *Coder, a: Allocator, plan: Project.Plan, sink: Sink) !Result {
         return if (settings.errors() and !c.bare()) check.change(c, a, plan, sink) else c.project.commit(a, plan);
     }
 
@@ -1491,6 +1504,7 @@ test {
     _ = allowed;
     _ = @import("npm_box_test.zig");
     _ = @import("../../tools/held.zig");
+    _ = @import("moving_test.zig");
 }
 
 /// A file's name for the step's line; with the folder that tells it from others of the same name.

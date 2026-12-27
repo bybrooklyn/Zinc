@@ -43,7 +43,8 @@ pub const Project = struct {
 
     /// `to`: its lines were shown from the first up to this one. `long`: the next one is too long
     /// to be shown whole.
-    const Seen = struct { hash: u64, to: usize = 0, long: bool = false, all: bool = true };
+    /// `numbers`: the text whose line numbers it knows (move.zig).
+    pub const Seen = struct { hash: u64, numbers: u64 = 0, to: usize = 0, long: bool = false, all: bool = true };
 
     /// What another conversation has seen of it: a subagent's own, which stands in the place of the
     /// chat's while a call of its runs. One of them does not know what another one read.
@@ -107,7 +108,7 @@ pub const Project = struct {
         p.outputs_n += 1;
     }
 
-    fn wasPrinted(p: *const Project, text: []const u8) bool {
+    pub fn wasPrinted(p: *const Project, text: []const u8) bool {
         for (p.outputs) |s| if (std.mem.indexOf(u8, s, text) != null) return true;
         return false;
     }
@@ -186,6 +187,10 @@ pub const Project = struct {
     /// The model wrote it: all of it, or an edit, which shows no more of the file than it had seen.
     fn wrote(p: *Project, c: Plan) !void {
         var x: Seen = .{ .hash = hash(c.after) };
+        if (c.all) x.numbers = x.hash;
+        if (!c.all) if (p.seen.get(c.rel)) |s| { // (any change: the numbers it read may be off)
+            x.numbers = s.numbers;
+        };
         if (c.before != null and !c.all) {
             x.all = false;
             if (p.seen.get(c.rel)) |s| if (s.hash == hash(c.before.?)) {
@@ -297,6 +302,7 @@ pub const Project = struct {
         if (p.seen.get(rel)) |s| if (s.hash == seen.hash) {
             seen = s;
         };
+        seen.numbers = seen.hash;
         if (total == 0) try p.note(rel, seen);
         if (total == 0) return .{ .text = try std.fmt.allocPrint(a, "{s} is empty.", .{rel}), .summary = rel };
         const first = @max(1, offset);
@@ -453,7 +459,7 @@ pub const Project = struct {
     }
 
     /// The file a change is for, and its text now (null: a new file).
-    fn target(p: *Project, a: Allocator, path: []const u8) !union(enum) { at: struct { []const u8, ?[]const u8, []const u8 }, no: Result } {
+    pub fn target(p: *Project, a: Allocator, path: []const u8) !union(enum) { at: struct { []const u8, ?[]const u8, []const u8 }, no: Result } {
         const rel = p.inside(a, path) catch |e| return .{ .no = try refuse(a, path, e) };
         if (p.gitBound(a, rel) catch |e| return .{ .no = try refuse(a, rel, e) })
             return .{ .no = try fail(a, git_only, .{rel}) };
@@ -511,7 +517,7 @@ pub const Project = struct {
     }
 };
 
-fn hash(s: []const u8) u64 {
+pub fn hash(s: []const u8) u64 {
     return std.hash.Wyhash.hash(0, s);
 }
 
@@ -570,4 +576,5 @@ test {
     if (@import("builtin").os.tag == .linux) _ = @import("undo_test.zig"); // commands run only there
     _ = @import("ignore.zig");
     _ = picture;
+    _ = @import("move_test.zig");
 }

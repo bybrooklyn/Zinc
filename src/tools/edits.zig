@@ -6,7 +6,7 @@ const Allocator = std.mem.Allocator;
 const Outcome = edit.Outcome;
 
 /// The end of a block must say something: a lone brace stands everywhere.
-const until_min = 8;
+pub const until_min = 8;
 const near_max = 40; // lines of `old` looked at
 pub const show_max = 24; // lines shown of the nearest text
 
@@ -16,7 +16,7 @@ const Spot = struct { from: usize, to: usize, loose: bool };
 const Located = union(enum) { one: Spot, many: struct { n: usize, lines: [2]usize }, none, empty };
 
 /// Where `old` stands once: as it is, else as a model usually gets it wrong (edit.zig View).
-fn locate(a: Allocator, text: []const u8, old: []const u8) !Located {
+pub fn locate(a: Allocator, text: []const u8, old: []const u8) !Located {
     if (std.mem.trim(u8, old, " \t\r\n").len == 0) return .empty;
     switch (edit.find(text, old)) {
         .one => |at| return .{ .one = .{ .from = at, .to = at + old.len, .loose = false } },
