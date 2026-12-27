@@ -264,6 +264,8 @@ pub const Chat = struct {
         k.own = c.eng.remote.far() == null;
         if (k.symbol == null) k.symbol = @import("servers.zig").offered(k, std.heap.page_allocator) catch false;
         var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.?, .screen = @import("../../tools/settings.zig").screen() });
+        // (a screen is for the model on this machine: never a provider, never another PC)
+        if (@import("desk_tool.zig").offered(k) and c.eng.remote.far() == null and @import("other_pc.zig").through(c.eng.remote) == null) zincs = @import("desk_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
         c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
         if (c.memory.offered) zincs = @import("memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
@@ -747,6 +749,7 @@ pub const Chat = struct {
         defer if (c.still) |s| s.drop(c.io);
         defer if (!c.leave.mid) journal.done(c);
         defer c.disp.turnOver() catch {}; // (also one that was stopped, or broke)
+        defer if (c.coder != null) @import("desk_tool.zig").turnOver(); // Esc is the user's own again
         c.generate() catch |e| {
             if (c.leave.mid) return e; // its steps are in the journal, for the chat that goes on
             if (c.unfit and new != null and c.convo.msgs.items.len == new.? + 1 and c.shortened == cuts) {

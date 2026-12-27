@@ -527,7 +527,7 @@ pub const Composer = struct {
 
     /// Ctrl+C or Esc since the exchange began.
     fn stopped(ctx: *anyopaque) bool {
-        return of(ctx).stop.load(.acquire);
+        return of(ctx).stop.load(.acquire) or @import("desk_tool.zig").escPressed();
     }
 
     /// A message finished while the exchange runs, for its next step.

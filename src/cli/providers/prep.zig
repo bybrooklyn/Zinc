@@ -87,8 +87,9 @@ pub fn talk(a: Allocator, c: *const Convo, how_: How) !Talk {
                     const j = for (m.calls, 0..) |x, j| {
                         if (x.id.len > 0 and std.mem.eql(u8, x.id, t.call_id)) break j;
                     } else k;
-                    rs[j].text = if (barred(t, how)) left_out else try result(a, m.calls[j], t, try holds(a, how_, gens[i]));
-                    if (how.eyes and !barred(t, how)) rs[j].images = t.images;
+                    const screen = std.mem.eql(u8, m.calls[j].name, "desk"); // the user's screen stays here
+                    rs[j].text = if (screen) "[What was on the user's screen is not sent to a provider.]" else if (barred(t, how)) left_out else try result(a, m.calls[j], t, try holds(a, how_, gens[i]));
+                    if (how.eyes and !screen and !barred(t, how)) rs[j].images = t.images;
                     if (t.step) |x| rs[j].failed = !x.ok;
                     k += 1;
                 }

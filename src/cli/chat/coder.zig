@@ -43,6 +43,7 @@ const pr_wish = @import("pr_wish.zig");
 const plainly = @import("plainly.zig");
 const allowed = @import("allowed.zig");
 const Convo = @import("convo.zig").Convo;
+const desk_tool = @import("desk_tool.zig");
 const undo_watch = @import("../../tools/undo_watch.zig");
 const Behind = @import("behind.zig").Behind;
 const apart = @import("apart.zig");
@@ -75,7 +76,7 @@ const broken_in: Result = .{ .ok = false, .text = "Not run: the user broke in.",
 pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
-pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory", "symbol" };
+pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory", "symbol", "desk" };
 
 const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
@@ -136,6 +137,7 @@ pub const Coder = struct {
     private: bool = false, // and a file of the user's from outside the project
     last: u64 = 0, // the last call, and how often it came in a row
     again: usize = 0,
+    desk: desk_tool.State = .{}, // ZINC_DESK: the user's screen, once they said yes
     ahead: bool = false, // undo has looked through the project once
     waited: i96 = 0, // for the user's answer, in this call
     skills: *Skills = &no_skills,
@@ -196,6 +198,7 @@ pub const Coder = struct {
         c.again = 0;
         c.last = 0;
         c.looks = 0;
+        desk_tool.again(c);
     }
 
     /// Said under a result, once at the fourth and once at the eighth look for one message that changed
@@ -232,6 +235,7 @@ pub const Coder = struct {
 
     /// Another chat.
     pub fn forget(c: *Coder) void {
+        c.desk = .{}; // a new chat asks again
         c.always = false;
         c.web = false;
         c.private = false;
@@ -351,7 +355,7 @@ pub const Coder = struct {
         const more = if (c.helper) "" else try c.news(a);
         if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
-        return .{ .text = r.text, .picture = r.picture, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
+        return .{ .text = r.text, .picture = r.picture, .stop = c.desk.halted, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
     }
 
     /// Under the line, by the name that /config and Shift+Tab use too.
@@ -483,6 +487,7 @@ pub const Coder = struct {
             return ask_zig.run(a, o, sink.ctx, f, &c.wish);
         }
         if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
+        if (std.mem.eql(u8, x.name, desk_tool.name)) return desk_tool.call(c, a, o, sink);
         if (std.mem.eql(u8, x.name, "memory")) return @import("memory_tool.zig").call(c, a, o, sink);
         if (std.mem.eql(u8, x.name, "search")) return if (c.bare()) c.ground.?.search(c, a, o, sink) else blk: {
             const p = c.project;
