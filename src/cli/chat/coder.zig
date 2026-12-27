@@ -898,6 +898,8 @@ pub const Coder = struct {
             .peek = peek,
             .peek_n = peek.begin(),
             .screen = screen,
+            // (one meant to stay is left alone)
+            .stall = if (settings.stall() and !asked and !outside and screen == null) .{ .hint = if (settings.screen()) ": run it with screen and keys" else "" } else null,
         };
         // the way to sudo, for this command and what it starts. It is waited for: its questions come
         // here, and a package manager is not cut off after two minutes
@@ -1027,8 +1029,10 @@ pub const Coder = struct {
     fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result {
         return .{
             .ok = true,
-            .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/{s}. {s}{s}", .{
-                if (asked) "It runs in the background" else "It is still running and goes on in the background",
+            .text = try std.fmt.allocPrint(a, "{s}{s}{s} as job {d}. What it prints: read_file /tmp/{s}. {s}{s}", .{
+                if (j.quiet.text().len > 0) "It does nothing: " else "",
+                j.quiet.text(),
+                if (j.quiet.text().len > 0) ". It goes on in the background" else if (asked) "It runs in the background" else "It is still running and goes on in the background",
                 j.id,
                 if (j.o.cut) |x| x.name else try std.fmt.allocPrint(a, "job-{d}.txt", .{j.id}),
                 if (c.helper) "If you need its result, wait for it with the tool background: nobody tells you when it ends." else if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",

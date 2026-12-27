@@ -22,6 +22,7 @@ const squeeze = @import("squeeze.zig").squeeze;
 const errors = @import("errors.zig");
 const untail = @import("untail.zig");
 const screen_zig = @import("screen.zig");
+const stall_zig = @import("stall.zig");
 
 const head_max = 8 << 10; // of a long output the model sees this much of the start,
 const tail_max = 24 << 10; // and this much of the end, where the errors are
@@ -90,6 +91,8 @@ pub const Options = struct {
     own_crates: bool = false, // without a network cargo has the crates that commands in here fetched, not the user's
     /// Run on a pty, keys pressed, the screen given back as the text (screen.zig; Linux, not `outside`).
     screen: ?screen_zig.Run = null,
+    /// End what waits for a key nobody can press, and tell of what only waits (stall.zig; in the sandbox).
+    stall: ?stall_zig.Stall = null,
 };
 
 /// A new file in the sandbox's /tmp, written from out here: a command may have put a link in its
@@ -830,6 +833,7 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
     var deadline = t0 + @as(i64, o.timeout_s) * 1000;
     var over = false;
     var buf: [65536]u8 = undefined;
+    var watch: stall_zig.Watch = .{};
     defer if (o.log) |l| {
         l.follow(io, out.all.items, ""); // wanted in its last moment
         l.close(io);
@@ -851,6 +855,12 @@ fn pump(a: Allocator, io: std.Io, child: *std.process.Child, out: *Kept, t0: i64
         if (w.box) |b| if (b.broken()) |why| {
             w.said.?.* = why;
             return .stopped;
+        };
+        if (o.stall) |s| if (w.said != null and !over and ms(io) - watch.looked >= stall_zig.look_ms) {
+            if (watch.look(a, io, s, child.id.?, ms(io))) |why| {
+                w.said.?.* = why;
+                return .stopped;
+            }
         };
         if (libc.poll(&fds, fds.len, 50) < 0) continue;
         if (fds[0].fd >= 0 and fds[0].revents != 0) {
@@ -890,6 +900,7 @@ test {
     _ = @import("jobs.zig");
     _ = @import("squeeze.zig");
     _ = screen_zig;
+    _ = stall_zig;
     _ = @import("vt.zig");
     _ = gitbox;
     _ = net_zig;

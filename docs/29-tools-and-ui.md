@@ -820,6 +820,16 @@ left out; colours are named when `screen` says "colors". The program is always e
 pauses asked for and 2 s, never more than 30. Without it a program that draws is only checked for starting.
 The two parameters cost about 100 tokens in the tool list.
 
+### A command that waits (off; `ZINC_STALL=1`, Linux)
+
+A command's stdin is empty, so what still hangs waits for something else. Every second its processes are
+looked at (tools/stall.zig). Processor work (over 50 ms), bytes read or written, a new process and an
+internet socket, listening or connected, leave it alone: a build, a download and a server are not touched,
+and a command started with `background` never is. After 10 s of nothing with one of them waiting on a
+terminal (a tester of its own on a pty, `read < /dev/tty`) it is stopped and the model is told which. After
+30 s of nothing without that it is not ended: it goes to the background early, with what each process does.
+Not for commands outside the sandbox.
+
 ### GitHub (src/cli/chat/github.zig)
 
 - There is no tool for it: the user's own `gh` runs in `run_command`, so no request carries another tool and

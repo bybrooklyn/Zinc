@@ -519,3 +519,17 @@ test "shell: on a screen, keys reach the program one by one and its exit code co
     try testing.expect(std.mem.indexOf(u8, r.text, "|got=q\n") != null and std.mem.indexOf(u8, r.text, "|line=hi\n") != null);
     try testing.expect(std.mem.indexOf(u8, r.text, "Still running") == null);
 }
+
+test "shell: a program that waits for a key from a terminal nobody has is stopped, and told of" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    // its own pty tester: the child waits for a key, the tester for the child
+    const cmd = "command -v python3 >/dev/null || exit 7; python3 -c 'import os,pty\np,f=pty.fork()\nif p==0: os.read(0,1)\nelse: os.read(f,99)'";
+    const r = try shell.run(b.ar.allocator(), io, .{ .root = b.root, .command = cmd, .cache = b.cache, .stall = .{ .tty_ms = 2000 }, .timeout_s = 30 });
+    if (r.code == 7) return error.SkipZigTest;
+    try testing.expectEqual(shell.End.stopped, r.end);
+    try testing.expect(std.mem.indexOf(u8, r.text, "waits for a key from a terminal") != null);
+    try testing.expect(r.ms < 15_000);
+}

@@ -38,6 +38,14 @@ pub fn screen() bool {
     return !std.mem.eql(u8, std.mem.span(v), "0");
 }
 
+/// ZINC_STALL=1: a command that waits for a key nobody can press is stopped, and one that does nothing
+/// goes to the background early (stall.zig; Linux). Off until it is compared on real tasks.
+pub fn stall() bool {
+    if (@import("builtin").os.tag != .linux) return false;
+    const v = @import("../sys/pc.zig").c.getenv("ZINC_STALL") orelse return false;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
+
 /// ZINC_LSP=1: the user's language servers look at what is changed (lsp.zig, chat/servers.zig), 0: they
 /// do not, whatever /config says. Null: that has the say. Off there until it is compared on real tasks.
 pub fn lsp() ?bool {
