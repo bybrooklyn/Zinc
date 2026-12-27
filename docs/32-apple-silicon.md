@@ -209,9 +209,11 @@ find it there. While it is loaded the expert tier is 0.46 GB smaller.
 seen (`docs/reports/22`). SDOT for a token, SMMLA for two rows by two tokens of a prompt; both give the bits of a
 plain loop. `ZINC_TRUNK_ACT8=0`: the float path, which is x86's; `=1` there: the plain loop, slow, to measure a KL.
 
-`ZINC_WARM_WRITE=K` (off, to measure): while a long prompt is read, the experts that written tokens used
+`ZINC_WARM_WRITE=K` (1 on a Mac, 0 elsewhere, where it is not measured): while a long prompt is read, the experts that written tokens used
 (the server's history, xtier_keep.zig) get a say of K times the prompt's own, so that the reply after the
-read finds them in memory. It changes which experts are kept, not what is computed.
+read finds them in memory. It changes which experts are kept, not what is computed. M4 with 16 GB, 27 December,
+150 tokens written after 5K read, `zn serve`, both orders: 13.1 13.4 13.2 tok/s with 0, 15.1 15.3 15.3 15.5 14.9
+with 1; the read 70 to 73 and 73 to 74 tok/s.
 
 ## 5. Speed
 
