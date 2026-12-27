@@ -1705,17 +1705,26 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
         break :blk if (free > keep) @min((free - keep) >> 20, 3072, room) / 256 * 256 else 0;
     });
     if (mb == 0 and nres == 0 and !xcache.keep_empty) return null;
-    const whole: @import("one_piece.zig").Fit = .{ .mb = mb, .nres = nres };
+    const one = @import("one_piece.zig");
+    var whole: one.Fit = .{ .mb = mb, .nres = nres };
     var refused = false; // (by the driver, for its size: once more with what it states)
-    const made = while (true) : (refused = true) {
-        const f = @import("one_piece.zig").fit(whole.mb, whole.nres, @import("one_piece.zig").most(refused), per, model.layers.len);
+    const made = while (true) {
+        const f = one.fit(whole.mb, whole.nres, one.most(refused), per, model.layers.len);
         mb = f.mb;
         nres = f.nres;
         var o = xcache.envOpts();
         o.res_layers = nres;
         o.bits = bpx.widest(model);
         break xcache.XCache.init(gpa, gpu, model.layers.len, c.num_experts, c.hidden_size, c.moe_inter, mb << 20, c.top_k, o) catch |e| {
-            if (!refused and mb << 20 > @import("one_piece.zig").most(true)) continue;
+            if (!refused and mb << 20 > one.most(true)) {
+                refused = true;
+                continue;
+            }
+            // Vulkan's cache is one piece, and the card may have less than it said
+            if (hal.vulkan() and mb > 0) if (one.less(mb) orelse if (nres > 0) @as(u64, 0) else null) |smaller| {
+                whole = .{ .mb = smaller, .nres = nres };
+                continue;
+            };
             std.debug.print("expert cache: {d} MB failed ({s}); none\n", .{ mb, @errorName(e) });
             return null;
         };

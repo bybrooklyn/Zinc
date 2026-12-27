@@ -15,6 +15,19 @@ pub fn fit(mb: u64, nres: usize, limit: u64, per: u64, layers: usize) Fit {
     return .{ .mb = cut, .nres = nres + more };
 }
 
+/// The next size to try when the card refused `mb` MB: three quarters, in 256 MB steps. Null: give up.
+pub fn less(mb: u64) ?u64 {
+    const n = mb * 3 / 4 / 256 * 256;
+    return if (n >= 256) n else null;
+}
+
+test "a refused cache is tried smaller, and it ends" {
+    try std.testing.expectEqual(@as(?u64, 3072), less(4352));
+    try std.testing.expectEqual(@as(?u64, 256), less(512));
+    try std.testing.expectEqual(@as(?u64, null), less(256));
+    try std.testing.expectEqual(@as(?u64, null), less(0));
+}
+
 /// The largest buffer to ask for: at first what the driver is known to insist on, then (`refused`)
 /// what it states. No Vulkan: no limit.
 pub fn most(refused: bool) u64 {

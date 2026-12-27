@@ -56,6 +56,38 @@ Bandwidths: AMD's sheet for the RX 9000 series, Wikipedia's tables for the other
 copies through a buffer of its own; turn it on for games.
 
 AMD's Windows driver takes at most 2 GiB in one piece. Zinc then makes the cache of experts that large and puts whole layers beside it.
+A whole layer holds its rare experts too, so this cache is likely used less well than one piece (not measured).
+
+**One cache in several pieces (designed, not built).** A sparse buffer (`sparseBinding`) is one range of addresses bound to
+several allocations, each within the limit. The kernels would not change, since they add a slot's offset to one address, and
+unbinding pieces would give memory back without emptying the cache. It needs the feature and a queue that binds, both
+asked for at start; `vkQueueBindSparse` in the HAL, with a fence; a region that binds and unbinds pieces; and the made-up
+driver to know all of it. Not known until read on such a card: whether `maxBufferSize` there allows the large buffer. The
+other way, a table of one address a slot, changes the kernels that run most and costs one more read a slot.
+
+**Beside other programs.** The plan counts what the driver says is free. A card that still refuses the cache is asked for three
+quarters of it, and so on. When another program takes video memory later, Zinc can give back whole layers of experts, but the cache
+keeps the size it started with, and the driver may move some of it to the PC's memory, which is slower.
+
+**Allocations.** Each buffer is its own, and a driver may allow as few as 4,096. The real model makes about 1,100 at most at any card
+size (counted from the code, not measured): up to 724 for the weights, about 60 for attention, 41 for experts, the rest scratch.
+
+## A game started while Zinc runs
+
+Zinc gives back the model's layers that live on the card, but not its expert cache: on Vulkan that
+is one fixed piece. `ZINC_VK_SHRINK=1` makes the cache anew, smaller, when the card runs short, and
+at its first size when there is room again; each time it starts empty and fills as you use it. It
+is tested on a small Radeon with a tiny model only, so it is off. To try it: start Zinc with it,
+ask something, start a game, watch `zn status` and the card's memory, then ask again.
+
+## Drafting: try it on your card
+
+The model's small draft head is left off on AMD: it was measured faster on NVIDIA, and on one Radeon 8060S, by a contributor, where
+it helped code and did little for prose (not compared on the same day). To compare on yours, put `"mtp": "on"` into
+`~/.zinc/config.json`, `zn stop`, ask a few things (prose and code, the same words each time), then `"mtp": "off"` and the same again;
+`zn status` gives the last reply's tokens a second.
+With it on, Zinc times its rounds and goes back to plain steps while drafts do not pay; with several chats at once it does not.
+The head takes some 0.5 GiB of the card from the experts.
 
 ## A Radeon in the processor (780M, 890M, 8060S)
 

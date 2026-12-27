@@ -79,6 +79,17 @@ pub const Region = struct {
         }
     }
 
+    /// A fixed region made anew at `size` bytes: what it held is gone. The old one goes first, so a
+    /// refusal leaves it empty. The caller makes sure nothing on the GPU still reads it.
+    pub fn rebuild(r: *Region, size: usize) !void {
+        std.debug.assert(r.fixed);
+        if (r.base != 0) B.free(r.base);
+        r.base, r.mapped, r.slab = .{ 0, 0, @max(1, size) };
+        if (size == 0) return;
+        r.base = try B.allocFor(r.acct, size);
+        r.mapped = 1;
+    }
+
     /// Unmap the top slabs past `n`. Never fails, so an error path can end with it.
     fn shrink(r: *Region, n: usize) void {
         while (r.mapped > n) {

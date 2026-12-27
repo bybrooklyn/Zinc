@@ -38,6 +38,9 @@ pub var active: ?*Adapt = null;
 /// ZINC_MIRROR_BORROW=1: the cache holds the attention mirror's unbuilt room (the mirror takes
 /// it back as the context grows, mirrorGrant) rather than leaving it free from the start.
 pub var borrow = false;
+/// ZINC_VK_SHRINK=1: a region that cannot shrink (Vulkan) is made anew, smaller, when the budget
+/// falls under it, and at its first size when there is room again. Not tried on a card: off.
+pub var shrink_fixed = false;
 /// What the cache leaves free of the unbuilt mirror while borrowing (its next growth).
 pub const borrow_keep: u64 = 64 << 20;
 
@@ -52,6 +55,8 @@ pub const Adapt = struct {
     z: placement.Sizes,
     w: placement.Want,
     nres: usize, // layers [0, nres) resident
+    quota0: usize, // slots a layer it started with: a fixed region takes no more
+    region0: usize, // and its bytes
     max_layers: usize, // the leading layers that can be (up to 4-bit formats)
     ctl: vram.Ctl,
     budget: std.atomic.Value(u64) = .init(none),
@@ -82,13 +87,14 @@ pub const Adapt = struct {
         errdefer gpa.destroy(a);
         var ml: usize = 0;
         while (ml < model.layers.len and bpx.cacheable(model.layers[ml].moe.bp.?)) ml += 1;
-        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
+        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .quota0 = x.quota, .region0 = x.region.bytes(), .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
         const n = nbuf * x.slot_bytes;
         a.sbuf = if (B.allocHostRing(n)) |r| blk: {
             a.pin = r;
             break :blk @as([*]u8, @ptrCast(r.host_ptr.?))[0..n];
         } else |_| try gpa.alloc(u8, n);
         a.ev = B.createEvent();
+        if (libc.getenv("ZINC_VK_SHRINK")) |v| shrink_fixed = !std.mem.eql(u8, std.mem.span(v), "0");
         a.held.store(x.heldBytes(), .monotonic);
         a.st.last_quota = x.quota;
         a.st.last_res = nres;
@@ -186,15 +192,24 @@ pub const Adapt = struct {
         return .{ .held = n, .plans = room + gather + placement.mtp_pending + placement.mtp_want.load(.monotonic) };
     }
 
-    const Target = struct { layers: usize, slots: usize };
+    const Target = struct { layers: usize, slots: usize, region: ?usize = null };
 
     fn target(a: *const Adapt, b0: u64) Target {
         const b = @min(b0, a.cache_max); // a budget set directly (setBudget) too
         var w = a.w;
         w.adaptive = true; // runtime budgets only: 1-7 slots in 64 MB grains (placement.Want)
         const s = policy(a.z, b, w);
-        const layers = if (a.w.xres_layers != null) a.nres else @min(s.layers, a.max_layers);
-        var slots = if (a.w.xcache_mb != null or a.x.region.fixed) a.x.quota else s.slots;
+        const x0 = a.x;
+        // a fixed region (Vulkan) keeps its memory whatever the split says: only what is
+        // left of the budget beside it can hold layers
+        // the fixed region's size under this budget: as it is, smaller, or its first again
+        var region = x0.region.bytes();
+        const remake = shrink_fixed and x0.region.fixed and a.w.xcache_mb == null and policy == &placement.split;
+        if (remake) region = if (b < region) @intCast(b) else if (b >= a.region0) a.region0 else region;
+        const fit = if (x0.region.fixed and policy == &placement.split) besideRegion(b, region, x0.experts * x0.slot_bytes) else s.layers;
+        const layers = if (a.w.xres_layers != null) a.nres else @min(fit, a.max_layers);
+        var slots = if (a.w.xcache_mb != null) x0.quota else if (x0.region.fixed) besideLayers(region, x0.layers - layers, x0.stride, a.quota0) else s.slots;
+        if (remake and region < x0.region.bytes()) region = slots * (x0.layers - layers) * x0.stride;
         // under a cap, a layer being filled sits beside the slots of every layer not yet
         // resident (its own until it is published): fewer slots meanwhile, whole slabs
         if (a.cache_max != none and layers > a.nres and a.nres < a.max_layers and !a.x.region.fixed) {
@@ -203,7 +218,7 @@ pub const Adapt = struct {
             const sb = @max(1, x.region.slab);
             slots = @min(slots, left / sb * sb / @max(1, (x.layers - a.nres) * x.stride));
         }
-        return .{ .layers = layers, .slots = slots };
+        return .{ .layers = layers, .slots = slots, .region = if (remake) region else null };
     }
 
     /// Work toward the budget: shrinks whole, grows a step's worth (all of it when idle).
@@ -234,6 +249,10 @@ pub const Adapt = struct {
             a.st.dropped += 1;
             shrank = true;
         }
+        if (t.region) |r| if (r != x.region.bytes()) {
+            x.rebuild(a.nres, r, t.slots) catch a.refuse();
+            shrank = shrank or r < before;
+        };
         var q = x.quota;
         if (t.slots < q) q = t.slots else if (t.slots > q) {
             const per = @max(1, (x.layers - a.nres) * x.stride);
@@ -280,7 +299,7 @@ pub const Adapt = struct {
         const x = a.x;
         const slots = x.region.bytes();
         const res = x.heldBytes() -| slots;
-        return (if (a.w.xcache_mb != null or x.region.fixed) 0 else slots) + (if (a.w.xres_layers != null) 0 else res) + a.stageBytes();
+        return (if (a.w.xcache_mb != null or (x.region.fixed and !shrink_fixed)) 0 else slots) + (if (a.w.xres_layers != null) 0 else res) + a.stageBytes();
     }
 
     fn stageBytes(a: *const Adapt) u64 {
@@ -503,6 +522,37 @@ pub fn mtpGrant(bytes: u64) bool {
 pub fn keepFor() u64 {
     if (placement.keepSet()) |k| return k;
     return if (hal.displayOn() == false) 256 * MiB else 512 * MiB;
+}
+
+/// Slots a layer that a region of `bytes` holds for `rest` layers, at most `most`.
+fn besideLayers(bytes: u64, rest: usize, stride: usize, most: usize) usize {
+    return @intCast(@min(most, bytes / @max(1, rest * stride)));
+}
+
+test "a region that cannot grow gives each layer fewer slots when more layers need them, and the same again after" {
+    const stride = 1_359_872;
+    const region = 34 * 40 * stride; // 40 slots for 34 layers, beside 6 resident ones
+    try std.testing.expectEqual(@as(usize, 40), besideLayers(region, 34, stride, 40));
+    try std.testing.expectEqual(@as(usize, 38), besideLayers(region, 35, stride, 40)); // one layer given up
+    try std.testing.expectEqual(@as(usize, 40), besideLayers(region, 30, stride, 40)); // never more than it began with
+    try std.testing.expectEqual(@as(usize, 0), besideLayers(0, 40, stride, 40));
+}
+
+/// Resident layers of `per` bytes that `budget` holds beside a region that cannot shrink.
+fn besideRegion(budget: u64, region: u64, per: u64) usize {
+    return @intCast((budget -| region) / @max(1, per));
+}
+
+test "beside a region that cannot shrink, the budget's rest is whole layers" {
+    const per: u64 = 256 * 1_359_872;
+    const region: u64 = 2 << 30;
+    const held = region + 6 * per;
+    try std.testing.expectEqual(@as(usize, 6), besideRegion(held, region, per)); // as it is
+    try std.testing.expectEqual(@as(usize, 5), besideRegion(held - (100 << 20), region, per)); // 100 MB asked back: one layer
+    try std.testing.expectEqual(@as(usize, 12), besideRegion(held + (2 << 30), region, per)); // 2 GiB freed: more, never fewer
+    try std.testing.expectEqual(@as(usize, 0), besideRegion(1 << 30, region, per));
+    // the split for a region that can shrink would have given up every layer at `held`
+    try std.testing.expectEqual(@as(usize, 0), placement.split(placement.qwen4, held, .{ .adaptive = true }).layers);
 }
 
 test {
