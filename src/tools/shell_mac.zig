@@ -96,7 +96,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     return .{ .text = all.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(shell.ms(io) - t0), .connected = connected };
 }
 
-const hint = "It may write in the project and in /tmp, and listen on the usual ports of a development server. For more: " ++ shell.as_user;
+const hint = "It may write in the project and in $TMPDIR (not /tmp), and listen on the usual ports of a development server. For more: " ++ shell.as_user;
 
 fn refused(text: []const u8) bool {
     for ([_][]const u8{ "Operation not permitted", "operation not permitted", "EPERM", "PermissionError", "Permission denied" }) |s| if (std.mem.indexOf(u8, text, s) != null) return true;
