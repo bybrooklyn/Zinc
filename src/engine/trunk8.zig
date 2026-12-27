@@ -8,6 +8,7 @@ const kern = @import("../cpu/kern.zig");
 const mat = @import("mat.zig");
 const Mat = mat.Mat;
 const Pool = @import("pool.zig").Pool;
+const table = @import("pf_table.zig");
 
 pub const max_cols = 16384; // trunk_neon.c's stack buffers
 /// Smaller matrices stay float, in a prompt as in a reply (state.zig sends them to no pool).
@@ -167,6 +168,7 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
     const want = @max(1, @min(m.rows / 8, (pool.threads.len + 1) * 8));
     var job: Job = .{ .k = k, .m = m, .n = n, .x = x, .y = y, .q = @ptrCast(buf[0 .. pairs * qb]), .s = @alignCast(std.mem.bytesAsSlice(f32, buf[pairs * qb ..][0 .. pairs * 4 * ng * @sizeOf(f32)])), .qb = qb, .ng = ng, .chunk = std.mem.alignForward(usize, (m.rows + want - 1) / want, 2) };
     pool.run((pairs + 7) / 8, &job, Job.quant);
+    table.lap(.pack);
     pool.run((m.rows + job.chunk - 1) / job.chunk, &job, Job.work);
     return true;
 }

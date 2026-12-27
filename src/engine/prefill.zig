@@ -19,6 +19,7 @@ const Config = @import("config.zig").Config;
 const now = @import("gpu.zig").Gpu.now;
 const ttft = @import("ttft.zig");
 const qch = @import("qch.zig");
+const table = @import("pf_table.zig");
 
 /// Per-chunk activations, [n][dim] each.
 pub const Chunk = struct {
@@ -166,11 +167,14 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
         const chunk = tokens[done..end];
         const n = chunk.len;
         const p0 = st.pos;
+        table.begin();
+        defer table.end(n, if (st.pool) |pl| pl.threads.len + 1 else 1);
         for (chunk, 0..) |tok, t| {
             st.embed(m.embed, tok, p0 + t, st.x[0..H]);
             for (0..c.hc_count) |s| @memcpy(row(ch.streams, t, H4)[s * H ..][0..H], st.x[0..H]);
         }
         if (st.taps) |tp| try tp.ensure(n);
+        table.lap(.embed);
         try layers(m, st, &ch, chunk, p0);
         if (st.gdn_round) |r| @memcpy(r.final[0 .. n * H4], ch.streams[0 .. n * H4]);
         if (streams) |out| @memcpy(out[done * H4 ..][0 .. n * H4], ch.streams[0 .. n * H4]);
@@ -223,6 +227,7 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
     const layer = &m.layers[li];
     const ls = &st.layers[li];
     if (layer.moe.bp) |bp| if (!st.bf16_experts) @import("xtier.zig").soon(bp, n, c.top_k);
+    table.lap(.ask_drive);
     if (layer.ple) |*p| plePart(c, st, p, &ls.ple.?, ch, chunk);
     pre(c, st, &layer.attn_hc, ch, n, true);
     if (st.taps) |tp| for (0..n) |t| tp.put(li, t, row(ch.xs, t, H), row(ch.streams, t, H * c.hc_count));
@@ -231,12 +236,15 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
         .indexed_attention => try attnPart(c, st, &layer.attn.?, &ls.attn.?, li, ch, n, p0),
     }
     inject(st, H, c.hc_count, ch, n);
+    table.lap(.norms_mix);
     pre(c, st, &layer.mlp_hc, ch, n, true);
     if (li + 1 < m.layers.len and !st.bf16_experts) if (m.layers[li + 1].moe.bp) |bp| @import("pf_next.zig").ask(bp, n, c.top_k);
+    table.lap(.ask_drive);
     const tm = now();
     moe.batch(c, st, &layer.moe, li, &ch.mb, n, ch.xs[0 .. n * H], ch.ys[0 .. n * H]);
     st.prof.moe += now() - tm;
     inject(st, H, c.hc_count, ch, n);
+    table.lap(.norms_mix);
 }
 
 const PreCtx = struct { cfg: *const Config, h: *const hyper.Hyper, ch: *Chunk };
@@ -259,13 +267,17 @@ pub fn pre(cfg: *const Config, st: *State, h: *const hyper.Hyper, ch: *Chunk, n:
             groupRms(row(x.ch.streams, t, W), x.h.norm1p, HH, x.cfg.rms_norm_eps, row(x.ch.normed, t, W));
         }
     }.f);
+    table.lap(.norms_mix);
     if (!with_inject) {
         norm_end = st.decodeNow();
         if (st.decode_profile) |profile| profile.final_norm += norm_end - start;
     }
     st.matmat(h.down, n, ch.normed[0 .. n * H4], ch.rank[0 .. n * R]);
+    table.lap(.matrices);
     hyper.rankAct(hc, ch.rank[0 .. n * R]);
+    table.lap(.norms_mix);
     st.matmat(h.up, n, ch.rank[0 .. n * R], ch.gate[0 .. n * H4]);
+    table.lap(.matrices);
     perToken(st, n, PreCtx{ .cfg = cfg, .h = h, .ch = ch }, struct {
         fn f(x: PreCtx, t: usize) void {
             const HH = x.cfg.hidden_size;
@@ -273,9 +285,12 @@ pub fn pre(cfg: *const Config, st: *State, h: *const hyper.Hyper, ch: *Chunk, n:
             hyper.mix(HH, k, row(x.ch.normed, t, HH * k), row(x.ch.gate, t, HH * k), row(x.ch.xs, t, HH));
         }
     }.f);
+    table.lap(.norms_mix);
     if (with_inject) {
         st.matmat(h.inject.?, n, ch.normed[0 .. n * H4], ch.injs[0 .. n * hc]);
+        table.lap(.matrices);
         hyper.injectAct(hc, ch.injs[0 .. n * hc]);
+        table.lap(.norms_mix);
     }
 }
 
@@ -321,10 +336,13 @@ pub fn plePart(cfg: *const Config, st: *State, p: *const ple.Ple, ps: *ple.PleSt
     const t0 = now();
     ple.gatherChunk(cfg, st, p, ps, chunk, ch.emb[0 .. n * E]);
     st.prof.ple += now() - t0;
+    table.lap(.ngram_rows);
     st.matmats(&.{ p.key, p.value }, n, ch.emb[0 .. n * E], &.{ ch.pkey[0 .. n * H4], ch.pval[0 .. n * H] });
+    table.lap(.matrices);
     const t1 = now();
     ple.coreChunk(cfg, p, ps, st.pool, ch.streams[0 .. n * H4], ch.pkey[0 .. n * H4], ch.pval[0 .. n * H], n, ch.gate[0 .. n * H4]);
     st.prof.ple += now() - t1;
+    table.lap(.ngram_mix);
 }
 
 fn gdnPart(cfg: *const Config, st: *State, li: usize, g: *const gdn.Gdn, gs: *gdn.GdnState, ch: *Chunk, n: usize) void {
@@ -339,6 +357,7 @@ fn gdnPart(cfg: *const Config, st: *State, li: usize, g: *const gdn.Gdn, gs: *gd
     st.matmat(g.z, n, xs, ch.z[0 .. n * vd]);
     st.matmat(g.a, n, xs, ch.ga[0 .. n * nv]);
     st.matmat(g.b, n, xs, ch.gb[0 .. n * nv]);
+    table.lap(.matrices);
     const t0 = now();
     defer st.prof.gdn += now() - t0;
     if (st.gdn_round) |r| {
@@ -350,7 +369,9 @@ fn gdnPart(cfg: *const Config, st: *State, li: usize, g: *const gdn.Gdn, gs: *gd
         break :blk true;
     } else false;
     if (!on_gpu and !@import("gdn_chunk.zig").core(cfg, st.pool, g, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o)) for (0..n) |t| gdn.core(cfg, st.pool, g, gs, row(ch.raw, t, cd), row(ch.z, t, vd), row(ch.ga, t, nv), row(ch.gb, t, nv), st.gdn_qkv[0..cd], row(ch.o, t, vd));
+    table.lap(.gdn);
     st.matmat(g.out, n, ch.o[0 .. n * vd], ch.ys[0 .. n * H]);
+    table.lap(.matrices);
 }
 
 fn attnPart(cfg: *const Config, st: *State, a: *const attn.Attn, as: *attn.AttnState, li: usize, ch: *Chunk, n: usize, p0: usize) !void {
@@ -365,9 +386,12 @@ fn attnPart(cfg: *const Config, st: *State, a: *const attn.Attn, as: *attn.AttnS
     st.matmat(a.k, n, xs, ch.kk[0 .. n * kv_dim]);
     st.matmat(a.v, n, xs, ch.vv[0 .. n * kv_dim]);
     st.matmat(a.idx, n, xs, ch.iq[0 .. n * id]);
+    table.lap(.matrices);
     const t0 = now();
     if (st.gdn_round) |r| host_keep.keepKeys(cfg, r, li, ch.iq, n);
     try attn.chunk(cfg, st, a, as, li, p0, n, ch.qg[0 .. n * 2 * q_dim], ch.kk[0 .. n * kv_dim], ch.vv[0 .. n * kv_dim], ch.iq[0 .. n * id], ch.o[0 .. n * q_dim]);
     st.prof.attn += now() - t0;
+    table.lap(.attend);
     st.matmat(a.o, n, ch.o[0 .. n * q_dim], ch.ys[0 .. n * H]);
+    table.lap(.matrices);
 }

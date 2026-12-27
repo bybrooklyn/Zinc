@@ -9,6 +9,7 @@ const Mat = mat.Mat;
 const matvec = mat.matvec;
 const State = @import("state.zig").State;
 const Pool = @import("pool.zig").Pool;
+const table = @import("pf_table.zig");
 const math = @import("math.zig");
 const expv = @import("expv.zig");
 const dot = math.dot;
@@ -315,7 +316,9 @@ pub fn chunkBy(c: *const Config, st: *State, a: *const Attn, as: *AttnState, li:
 /// groups (token t's first nSel). What attends next is the caller's (n >= 4).
 pub fn chunkSelect(c: *const Config, st: *State, a: *const Attn, as: *AttnState, li: usize, p0: usize, n: usize, qg: []f32, kk: []f32, vv: []const f32, iq: []f32, q: []f32, sel: []u32) !void {
     try chunkPrep(c, st, a, as, p0, n, qg, kk, vv, iq, q, null);
+    table.lap(.attn_keys);
     try chunkSelPart(c, st, as, li, p0, n, iq, sel, 0, n);
+    table.lap(.attn_pick);
 }
 
 /// chunkSelect's first part: the n tokens' norms, rope, cache rows and group keys. With

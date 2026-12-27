@@ -4,6 +4,7 @@ const libc = @import("../sys/pc.zig").c;
 const mat = @import("mat.zig");
 const os = @import("../sys/os.zig");
 const prof = @import("pool_prof.zig");
+const table = @import("pf_table.zig");
 
 /// Time a wait spins before sleeping (~0.5 ms): long enough to bridge a decode layer's
 /// GPU phase, so the next dispatch does not pay a futex wake. A time, not a pause count:
@@ -190,8 +191,9 @@ pub const Pool = struct {
         if (prof.on) _ = prof.row(func); // (the workers look for it)
         const e = self.post(n_tasks, ctx, func, n_tasks - 1);
         self.drain(e);
-        const own = if (prof.on) os.monoNs() else 0;
+        const own = if (prof.on or table.on) os.monoNs() else 0;
         self.wait(@intCast(n_tasks));
+        if (table.on) table.waited(os.monoNs() - own);
         if (prof.on) prof.ran(func, n_tasks, t0, own);
     }
 
@@ -244,6 +246,9 @@ pub const Pool = struct {
 
     /// Take tasks of job `e` until there are none; a task is claimed by moving the counter.
     fn drain(self: *Pool, e: u32) void {
+        var t0: u64 = 0; // (pf_table: this thread's tasks of the job, wall and on a core)
+        var c0: u64 = 0;
+        defer if (t0 != 0) table.tasks(os.monoNs() - t0, table.cpuNow() - c0);
         while (true) {
             const v = self.next.load(.acquire);
             if (@as(u32, @truncate(v >> 32)) != e) return; // another job
@@ -251,6 +256,10 @@ pub const Pool = struct {
             const n = self.n_tasks.load(.acquire); // job e's count if the claim below succeeds
             if (i >= n) return;
             if (self.next.cmpxchgWeak(v, v + 1, .acq_rel, .acquire) != null) continue;
+            if (table.on and t0 == 0) {
+                c0 = table.cpuNow();
+                t0 = os.monoNs();
+            }
             if (prof.on) prof.task(self.func, self.ctx, i) else self.func(self.ctx, i);
             if (self.done.fetchAdd(1, .acq_rel) + 1 == n) self.io.futexWake(u32, &self.done.raw, 1);
         }

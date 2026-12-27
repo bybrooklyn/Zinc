@@ -12,6 +12,7 @@ const bpx = @import("bpx.zig");
 const matvec = mat.matvec;
 const State = @import("state.zig").State;
 const Pool = @import("pool.zig").Pool;
+const table = @import("pf_table.zig");
 const route_trace = @import("route_trace.zig");
 const predict_trace = @import("predict_trace.zig");
 const expv = @import("expv.zig");
@@ -382,6 +383,7 @@ pub fn batch(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const B
     const E = c.num_experts;
     const router_start = st.decodeNow();
     st.matmat(m.router, n, x[0 .. n * H], b.logits[0 .. n * E]);
+    table.lap(.matrices);
     st.timeDecode(.shared_router, router_start);
     batchRouted(c, st, m, li, b, n, x, out);
     const shared_start = st.decodeNow();
@@ -389,11 +391,15 @@ pub fn batch(c: *const Config, st: *State, m: *const Moe, li: usize, b: *const B
     const S = c.shared_inter;
     st.matmat(m.sh_gate, n, x[0 .. n * H], b.sg[0 .. n * S]);
     st.matmat(m.sh_up, n, x[0 .. n * H], b.su[0 .. n * S]);
+    table.lap(.matrices);
     expv.siluAll(b.sg[0 .. n * S]);
     for (b.sg[0 .. n * S], b.su[0 .. n * S]) |*g, u| g.* *= u;
+    table.lap(.norms_mix);
     st.matmat(m.sh_down, n, b.sg[0 .. n * S], b.ys[0 .. n * H]);
     st.matmat(m.sh_scale, n, x[0 .. n * H], b.scale[0..n]);
+    table.lap(.matrices);
     for (0..n) |t| axpy(sigmoid(b.scale[t]), b.ys[t * H ..][0..H], out[t * H ..][0..H]);
+    table.lap(.norms_mix);
 }
 
 /// Route n tokens (logits in b.logits) and group their slots by expert (b.order, b.start).
@@ -702,7 +708,9 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
         @import("xtier.zig").note(bp, sel[0..ns]);
     }
     var per: PerToken = .{ .c = c, .bp = bp, .b = b, .n = n, .x = x, .e_lo = e_lo, .e_hi = e_hi };
+    table.lap(.route);
     per.run(st, PerToken.quant);
+    table.lap(.expert_pack);
     const Job = struct {
         c: *const Config,
         bp: bpx.Layer,
@@ -745,6 +753,7 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
     const whole = ids == null and e_lo == 0 and e_hi == c.num_experts;
     const split = ids == null and (if (st.pool) |pl| (whole and !b.prefill and @import("moe_round.zig").run(c, pl, bp, b, n)) or bpSplit(c, pl, bp, b, n, e_lo, e_hi) else false);
     if (!split) if (st.pool) |pl| pl.run(n_jobs, &job, Job.work) else for (0..n_jobs) |i| Job.work(&job, i);
+    table.lap(.experts);
     per.out = out_ orelse return; // the caller sums slot_y
     var mine: [1024]bool = undefined;
     if (ids) |d| {
@@ -754,6 +763,7 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
         per.zero = true;
     }
     per.run(st, PerToken.sum);
+    table.lap(.expert_sum);
 }
 
 /// Batch rows bpSplit takes (its scratch is sized for them; decode's rounds are smaller).
