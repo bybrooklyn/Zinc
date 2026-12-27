@@ -158,11 +158,11 @@ pub const Saver = struct {
         return !s.stopped and s.pending < s.spill_max and (s.pending == 0 or (bytes <= s.spill_max_bytes and s.spill_bytes <= s.spill_max_bytes - bytes));
     }
 
-    /// The queue takes no more spills now (prefix_cache.zig's idle release waits for room).
-    pub fn full(s: *Saver) bool {
+    /// Whether the queue takes a spill of `bytes` now (prefix_cache.zig's idle release waits for room).
+    pub fn takes(s: *Saver, bytes: u64) bool {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
-        return s.stopped or s.pending >= s.spill_max or (s.pending > 0 and s.spill_bytes >= s.spill_max_bytes);
+        return s.roomFor(bytes);
     }
 
     fn cloneSpill(s: *Saver, snap: *const Snapshot, tokens: []const u32, bytes: u64, prune_shorter: bool) !Spill {
@@ -384,15 +384,18 @@ test "disk saver: spill bounds by count and bytes, including an oversize first s
     const toks = [_]u32{ 1, 2, 3 };
     var s = Saver.init(gpa, testing.io);
     defer s.deinit();
-    s.store = null; // spills still queue; the helper counts them failed, which is fine here
+    // a helper that takes nothing: a real one could be done with the spill before takes() is asked
+    s.thread = try std.Thread.spawn(.{}, struct {
+        fn f() void {}
+    }.f, .{});
     // an oversize first spill always fits (pending == 0)
     s.spill_max_bytes = 10;
     try testing.expect(s.offerSpill(&snap, &toks, 1 << 40, false));
-    try testing.expect(s.full()); // now pending > 0 and bytes over the cap
+    try testing.expect(!s.takes(1)); // now pending > 0 and bytes over the cap
     try testing.expect(!s.offerSpill(&snap, &toks, 1, false));
     s.stop();
     try testing.expect(s.isStopped());
-    try testing.expect(s.full());
+    try testing.expect(!s.takes(1));
     try testing.expect(!s.offerSpill(&snap, &toks, 1, false));
 }
 

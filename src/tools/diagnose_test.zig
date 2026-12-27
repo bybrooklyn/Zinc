@@ -40,6 +40,41 @@ test "plan: C checker runs inside bwrap with only /usr and the workspace visible
     try testing.expect(std.mem.endsWith(u8, p.steps[0].argv[p.steps[0].argv.len - 1], "/a.c"));
 }
 
+test "plan: the C checker has a home folder and no cache, so a cc that is ccache works" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: plans assume bwrap and POSIX tool paths
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const ar = arena_state.allocator();
+    var t = try Tmp.init(ar);
+    defer t.deinit();
+    _ = try t.write(ar, "a.c", "int main(){}\n");
+    var fake = Fake{ .outputs = &.{out(ar, "", "", 0)} };
+    const p = diagnose.plan(ar, testing.io, "a.c", t.dir, .{ .runner = fake.runner() }).?;
+    const joined = try std.mem.join(ar, " ", p.steps[0].argv);
+    const cleared = std.mem.indexOf(u8, joined, "--clearenv").?;
+    try testing.expect(std.mem.indexOf(u8, joined[cleared..], "--setenv HOME /tmp") != null); // --clearenv first, or it goes too
+    try testing.expect(std.mem.indexOf(u8, joined[cleared..], "--setenv CCACHE_DISABLE 1") != null);
+}
+
+test "check: a bwrap that cannot start is no error in the C file; what cc says still is" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: plans assume bwrap and POSIX tool paths
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const ar = arena_state.allocator();
+    var t = try Tmp.init(ar);
+    defer t.deinit();
+    for ([_][]const u8{ "a.c", "a.cpp" }) |f| {
+        _ = try t.write(ar, f, "int main(){}\n");
+        var no_ns = Fake{ .outputs = &.{out(ar, "", "bwrap: setting up uid map: Permission denied\n", 1)} };
+        try testing.expectEqualStrings("", try diagnose.check(ar, testing.io, f, t.dir, .{ .runner = no_ns.runner() }));
+        try testing.expectEqual(@as(usize, 1), no_ns.calls);
+        const said = try std.fmt.allocPrint(ar, "{s}:1:1: error: unknown type name 'in'\n", .{f});
+        var bad = Fake{ .outputs = &.{out(ar, "", said, 1)} };
+        const text = try diagnose.check(ar, testing.io, f, t.dir, .{ .runner = bad.runner() });
+        try testing.expect(std.mem.indexOf(u8, text, "unknown type name") != null);
+    }
+}
+
 fn bwrap_path_count(argv: []const []const u8) usize {
     var n: usize = 0;
     for (argv) |s| {
@@ -594,8 +629,8 @@ test "real cc: #include of an absolute path outside the workspace is not leaked"
     if (text.len == 0) return error.SkipZigTest; // no cc / no bwrap on this box
     try testing.expect(std.mem.indexOf(u8, text, "SECRETLINE") == null);
     // cc stops at the fatal include error, so this is a missing-file error, not
-    // a leak: the sandbox made the outside path invisible.
-    try testing.expect(std.mem.indexOf(u8, text, "No such file or directory") != null);
+    // a leak: the sandbox made the outside path invisible. gcc and clang word it differently.
+    try testing.expect(std.mem.indexOf(u8, text, "No such file or directory") != null or std.mem.indexOf(u8, text, "file not found") != null);
     // a header INSIDE the workspace is still visible and its error reported
     _ = try t.write(ar, "in.h", "int SECRETINSIDE;\n#endif\n");
     _ = try t.write(ar, "bad2.c", "#include \"in.h\"\nint main(void) { return undeclared_var; }\n");

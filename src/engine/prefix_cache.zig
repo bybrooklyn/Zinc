@@ -587,7 +587,7 @@ pub const Cache = struct {
         for (c.entries.items) |e| {
             if (e.filed or e.kind == .pinned) continue;
             if (if (c.chats) |h| h.idle(h.ctx, e) else true) {
-                if (c.saver) |sv| if (sv.full()) return;
+                if (c.saver) |sv| if (!sv.takes(e.bytes)) return;
                 c.spillOut(e, false);
             }
             e.filed = true;

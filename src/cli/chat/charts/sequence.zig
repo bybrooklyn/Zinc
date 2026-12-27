@@ -133,7 +133,7 @@ fn sized(a: Allocator, s: *const Sequence, wide: usize, most: usize, th: *const 
     mid[0] = w[0] / 2;
     for (1..n) |i| mid[i] = mid[i - 1] + (w[i - 1] - w[i - 1] / 2) + w[i] / 2 + 2;
     const words = try a.alloc([]const []const u8, s.steps.items.len);
-    var right: usize = 0;
+    var beside: usize = 0; // what the last one needs to its right (where it stands is known at the end)
     var count: usize = 0;
     for (s.steps.items, words) |st, *l| {
         l.* = &.{};
@@ -144,7 +144,7 @@ fn sized(a: Allocator, s: *const Sequence, wide: usize, most: usize, th: *const 
                 const lo, const hi = .{ @min(x.from, x.to), @max(x.from, x.to) };
                 const need = canvas.widest(l.*) + 3;
                 if (lo == hi) {
-                    if (lo + 1 < n) push(mid, lo + 1, mid[lo] + need + 5) else right = @max(right, mid[lo] + need + 4);
+                    if (lo + 1 < n) push(mid, lo + 1, mid[lo] + need + 5) else beside = @max(beside, need + 4);
                 } else push(mid, hi, mid[lo] + need);
             },
             .note => |x| {
@@ -152,14 +152,14 @@ fn sized(a: Allocator, s: *const Sequence, wide: usize, most: usize, th: *const 
                 const need = canvas.widest(l.*) + 4;
                 if (x.from == x.to) {
                     if (x.from > 0) push(mid, x.from, mid[x.from - 1] + need / 2 + 2) else push(mid, 0, need / 2);
-                    if (x.from + 1 < n) push(mid, x.from + 1, mid[x.from] + need / 2 + 2) else right = @max(right, mid[x.from] + need / 2 + 1);
+                    if (x.from + 1 < n) push(mid, x.from + 1, mid[x.from] + need / 2 + 2) else beside = @max(beside, need / 2 + 1);
                 } else push(mid, x.to, mid[x.from] + need - @min(need, 5));
             },
             .block => |x| l.* = try canvas.wrap(a, if (x.label.len > 0) try std.fmt.allocPrint(a, "{s} {s}", .{ x.word, x.label }) else x.word, @max(most, 24)),
             .end => {},
         }
     }
-    const size = @max(@max(right, mid[n - 1] + (w[n - 1] - w[n - 1] / 2)) + 1, 8);
+    const size = @max(mid[n - 1] + @max(beside, w[n - 1] - w[n - 1] / 2) + 1, 8);
     if (size > wide) return null;
     var high: usize = head;
     for (s.steps.items, words) |st, l| high += switch (st) {

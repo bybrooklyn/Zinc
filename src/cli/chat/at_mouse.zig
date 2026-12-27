@@ -108,6 +108,7 @@ pub fn mouse(b: anytype, m: keys.Mouse) !bool {
     switch (m.what) {
         .menu => try open(b, m.y, m.x),
         .press => {
+            covered(b);
             if (!r.there()) return false;
             b.from = null; // (it marks nothing)
             if (r.at(m.y, m.x)) |i| {
@@ -133,9 +134,15 @@ pub fn hover(b: anytype, y: usize, x: usize) bool {
     return true;
 }
 
+/// The part below has grown over it: a row that nobody sees takes no key and no click.
+pub fn covered(b: anytype) void {
+    if (b.row.there() and b.row.y >= b.dock.rows -| b.dock.h) shut(b);
+}
+
 /// True: the key was for the row. Any other one closes it and goes where it always goes.
 pub fn key(b: anytype, k: keys.Key) !bool {
     const r = &b.row;
+    covered(b);
     if (!r.there()) return false;
     var wb: [3]Word = undefined;
     const n = r.words(&wb).len;
@@ -385,7 +392,9 @@ fn grey(s: *const Screen, i: usize) bool {
     const r = s.rows.items[i];
     const t = s.b.items[r.line..r.to];
     const k = if (t.len > 0 and t[0] == 0x1b) screen.seq(t) else 0;
-    return i > 0 and blank(s, i - 1) and (std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ "took ") or std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ "stopped") or std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ "cut: "));
+    if (i == 0 or !blank(s, i - 1)) return false;
+    inline for (.{ "took ", "stopped", "cut: ", "thinking cut short" }) |x| if (std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ x)) return true;
+    return false;
 }
 
 /// The rows as they are read, without margins.

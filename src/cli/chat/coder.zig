@@ -668,6 +668,7 @@ pub const Coder = struct {
         c.quiet.failed = false;
         const r = try c.shellOnce(a, o, sink);
         if (!c.quiet.failed) return r;
+        c.quiet.failed = false; // (one that waited for its turn is in here twice, and the outer one asks again)
         // it failed for want of what it only has as the user, and changed nothing: once more, as the user
         var q = try o.clone(a);
         try q.put(a, "outside", .{ .bool = true });
@@ -847,7 +848,6 @@ pub const Coder = struct {
         const shown: []const []const u8 = if (outside or c.fenced) &.{} else if (bare_) try c.ground.?.shows(c, a, cmd) else try rules.elsewhere(a, &c.where(false), cmd);
         for (shown) |x| c.private = c.private or places.within(x, c.home);
         var stays: std.ArrayList(Stay) = .empty;
-        const since = c.project.undo.steps.items.len;
         // (in Manual the user has just said yes to the command itself)
         const dotted: ?dots_zig.Watch = if (writes_dots) try .begin(&c.ground.?.house(c).undo, a, try std.mem.concat(a, []const u8, &.{ dots.writes.items, dots.wants.items, dots.others.items })) else null;
         var looks: Looks = .{ .sink = sink, .t0 = @import("term.zig").nowMs() };
@@ -956,6 +956,7 @@ pub const Coder = struct {
             opts.aid = null;
             after_root = try x.close();
         }
+        const own = c.project.undo.steps.items.len; // (what came while it ran is another subagent's)
         if (!reads) {
             if (ran) |r| (if (!known) try takeback.elsewhere(a, cmd, outside, r, &stays)) else |_| {}
             if (dotted) |d| try d.end(&c.ground.?.house(c).undo, a);
@@ -980,13 +981,13 @@ pub const Coder = struct {
         const veil = if (outside or win or c.fenced or good or !quiet.missed(r.text)) "" else try ground_zig.veil(a, &c.where(false), cmd);
         if (!outside and screen == null and quiet.on(c, sink)) {
             c.quiet.note(cmd);
-            const changed = for (c.project.undo.steps.items[since..]) |s| {
+            const changed = for (c.project.undo.steps.items[own..]) |s| {
                 if (s.changes.len + s.stays.len > 0) break true;
             } else false; // (then a second go could do something twice: a commit, a file)
             c.quiet.failed = !changed and !gate.shut and r.end == .exited and r.ms < 120_000 and (astray.len > 0 or (!good and try quiet.wants(a, r.text, cmd, veil.len > 0)));
         }
         if (sink.ran) |f| if (!c.quiet.failed) try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
-        const lost = try @import("missing.zig").tell(a, &c.project.undo, c.tmp, since);
+        const lost = try @import("missing.zig").tell(a, &c.project.undo, c.tmp, own);
         try c.project.printed(r.text);
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);

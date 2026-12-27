@@ -304,7 +304,7 @@ test "a stale pid file is removed; our own process is not a server" {
     defer arena.deinit();
     const a = arena.allocator();
     const data = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    const t: Target = .{ .data = data, .unit = "/nonexistent" };
+    const t: Target = .{ .data = data, .unit = "/dev/null/none" };
     try std.testing.expectEqual(PidState.none, pidState(io, a, t));
     // the pid of a process that has exited (and been reaped): pid_max is far above it
     try tmp.dir.writeFile(io, .{ .sub_path = "serve.pid", .data = "2147483000\n" });

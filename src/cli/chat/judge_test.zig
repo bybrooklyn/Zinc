@@ -311,3 +311,38 @@ test "github: a stand-in gh is read without a question; each comment is asked ab
     const log = try bin.dir.readFileAlloc(io, "log", a, .limited(1 << 16));
     try testing.expectEqualStrings("issue view 1 -R a/b\nissue comment 1 -R a/b -b hi\n", log);
 }
+
+test "quiet: a command that had to wait for another subagent's gets one second go, not two" {
+    const Turn = struct { // the other one's command ends, or its edit comes, while this one stands aside
+        var k: *@import("coder.zig").Coder = undefined;
+        var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+        var edits = false;
+        var waits: usize = 0;
+        fn apart(_: *anyopaque, out: bool) void {
+            if (!out) return;
+            waits += 1;
+            k.project.writing = false;
+            if (edits and waits == 1) _ = k.project.write(ar.allocator(), "other.txt", "of the other one\n") catch unreachable;
+        }
+    };
+    defer Turn.ar.deinit();
+    // (only as the user its number is high)
+    const c1 = "[ $$ -gt 900 ] && echo x >> log || { echo refused by localhost; exit 1; }";
+    for ([_]bool{ false, true }) |edits| {
+        errdefer std.debug.print("edits: {}\n", .{edits});
+        var g: Rig = undefined;
+        var u: User = .{ .a = undefined, .answers = &.{ "allow", "allow", "allow" } };
+        try start(&g, &u, &.{});
+        defer done(&g);
+        const a = g.ar.allocator();
+        Turn.k = &g.k;
+        Turn.edits = edits;
+        Turn.waits = 0;
+        g.k.project.writing = !edits;
+        var s = u.sink();
+        s.apart = Turn.apart;
+        _ = try g.k.call(a, .{ .id = "c", .name = "run_command", .args = "{\"command\":\"" ++ c1 ++ "\"}" }, s);
+        try testing.expect(Turn.waits > 0);
+        try testing.expectEqualStrings("x\n", try g.file("log"));
+    }
+}
