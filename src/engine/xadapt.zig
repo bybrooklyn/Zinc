@@ -193,7 +193,11 @@ pub const Adapt = struct {
         var w = a.w;
         w.adaptive = true; // runtime budgets only: 1-7 slots in 64 MB grains (placement.Want)
         const s = policy(a.z, b, w);
-        const layers = if (a.w.xres_layers != null) a.nres else @min(s.layers, a.max_layers);
+        const x0 = a.x;
+        // a fixed region (Vulkan) keeps its memory whatever the split says: only what is
+        // left of the budget beside it can hold layers
+        const fit = if (x0.region.fixed and policy == &placement.split) besideRegion(b, x0.region.bytes(), x0.experts * x0.slot_bytes) else s.layers;
+        const layers = if (a.w.xres_layers != null) a.nres else @min(fit, a.max_layers);
         var slots = if (a.w.xcache_mb != null or a.x.region.fixed) a.x.quota else s.slots;
         // under a cap, a layer being filled sits beside the slots of every layer not yet
         // resident (its own until it is published): fewer slots meanwhile, whole slabs
@@ -503,6 +507,23 @@ pub fn mtpGrant(bytes: u64) bool {
 pub fn keepFor() u64 {
     if (placement.keepSet()) |k| return k;
     return if (hal.displayOn() == false) 256 * MiB else 512 * MiB;
+}
+
+/// Resident layers of `per` bytes that `budget` holds beside a region that cannot shrink.
+fn besideRegion(budget: u64, region: u64, per: u64) usize {
+    return @intCast((budget -| region) / @max(1, per));
+}
+
+test "beside a region that cannot shrink, the budget's rest is whole layers" {
+    const per: u64 = 256 * 1_359_872;
+    const region: u64 = 2 << 30;
+    const held = region + 6 * per;
+    try std.testing.expectEqual(@as(usize, 6), besideRegion(held, region, per)); // as it is
+    try std.testing.expectEqual(@as(usize, 5), besideRegion(held - (100 << 20), region, per)); // 100 MB asked back: one layer
+    try std.testing.expectEqual(@as(usize, 12), besideRegion(held + (2 << 30), region, per)); // 2 GiB freed: more, never fewer
+    try std.testing.expectEqual(@as(usize, 0), besideRegion(1 << 30, region, per));
+    // the split for a region that can shrink would have given up every layer at `held`
+    try std.testing.expectEqual(@as(usize, 0), placement.split(placement.qwen4, held, .{ .adaptive = true }).layers);
 }
 
 test {
