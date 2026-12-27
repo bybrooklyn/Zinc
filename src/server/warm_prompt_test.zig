@@ -9,6 +9,9 @@ const Scheduler = @import("scheduler.zig").Scheduler;
 const warm_prompt = @import("warm_prompt.zig");
 const ConvStore = @import("../engine/conv_store.zig").Store;
 
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
 const Chat = struct { cache_n: i64 = 0, prompt_n: i64 = 0, content: []const u8 = "" };
 
 /// Starts of three chats an hour apart: three runtime blocks.
@@ -85,6 +88,15 @@ test "a system text that nobody warmed is read once: from the disk after a stop,
 }
 
 test "warm system prompt: every new chat restores it, a restart reads it from disk, replies unchanged" {
+    // a Mac's processor does not warm unless asked (warm_prompt.off), and the wait below would never end
+    const was = if (std.c.getenv("ZINC_WARM")) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer if (was) |v| {
+        _ = setenv("ZINC_WARM", v, 1);
+        std.testing.allocator.free(v);
+    } else {
+        _ = unsetenv("ZINC_WARM");
+    };
+    _ = setenv("ZINC_WARM", "1", 1);
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
