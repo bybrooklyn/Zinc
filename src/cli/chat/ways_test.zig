@@ -80,7 +80,7 @@ const Far = struct {
             g.c.disp.out = &w.interface;
             g.c.log = &w.interface;
             g.c.awake.ask = noAwake; // (macOS' frameworks do not work in a fork, which this is)
-            @import("loop.zig").interactive(&g.c, "/nonexistent/history") catch c._exit(3);
+            @import("loop.zig").interactive(&g.c, "/dev/null/history") catch c._exit(3);
             c._exit(0);
         }
         try t.expect(pid > 0);
