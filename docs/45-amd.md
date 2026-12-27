@@ -91,6 +91,12 @@ against the processor's. That takes some seconds. A driver that crashes, hangs o
 Zinc leaves out the fast matrix kernels, or the card, and says so. AMD's Windows driver 32.0.32029.2010 crashed on some of our
 kernels; they are changed, and this is for the next one. `ZINC_GPU_CHECK=0` leaves it out.
 
+## Drafting with DSpine2
+
+The MTP head drafts on Radeon and Arc cards. DSpine2, which made Qwen4 faster on NVIDIA, runs through Vulkan too, but no real
+AMD or Intel card has run it, so it is off. To try it: `zn pull --drafter`, then start with `ZINC_DS2_VK=1`. The start line says
+`DSpine2 on` or `MTP on`. The same text comes out either way; only the speed differs.
+
 ## When the card stops
 
 A driver that resets the card, or a job that never ends (`ZINC_GPU_TIMEOUT_S`, 30 s), ends the card's use and not your chat: the reply

@@ -375,8 +375,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     filt.facts.model = load.modelName(model_dir);
     filt.facts.model_bytes = ckpt.file_bytes;
     // mtp "auto": a DSpine2 drafter that is already here (it drafts more than the MTP head), else
-    // the head that is, if the plan has room for all of it
-    const ds_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null and gpu_spec.mode != .off and hal.api == .cuda and !hal.hip and !envOn("ZINC_SERIAL");
+    // the head that is, if the plan has room for all of it. On Vulkan only for who asks
+    // (ZINC_DS2_VK=1): not measured on a real AMD or Intel card yet
+    const ds_card = if (hal.vulkan()) envOn("ZINC_DS2_VK") else hal.api == .cuda and !hal.hip;
+    const ds_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null and gpu_spec.mode != .off and ds_card and !envOn("ZINC_SERIAL");
     if (ds_auto) dflash_dir = try @import("pull_drafter.zig").find(io, arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) }));
     const mtp_auto = mtp_path == null and saved.mtp == .auto and dflash_dir == null and spec_n == null and gpu_spec.mode != .off;
     if (mtp_auto) mtp_path = try autoHead(io, arena, home, model_dir, &ckpt);
