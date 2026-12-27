@@ -121,3 +121,37 @@ void main() {
     if (t == 0u) U32_AT(p.cnt, l) = n * 4u + pos - tail;
 }
 #endif
+
+// The target's K and V rows at lst's positions as bf16, [i][2][256], from its int8 rows (256 codes, a float
+// scale per 32) or NVFP4 ones (E2M1 codes, an E4M3 scale per 16, the row's float). Grid (DS2_LIST, 2), 256 threads.
+#ifdef K_ds2_kv
+PC { ptr K, V, ok, ov, lst, cnt; uint eight; } p;
+float e4m3f(uint b) {
+    uint e = (b >> 3) & 15u, m = b & 7u;
+    if (e == 15u && m == 7u) return uintBitsToFloat(0x7fc00000u);
+    float v = e == 0u ? float(m) * 0.001953125f : float(8u + m) * uintBitsToFloat((e + 117u) << 23);
+    return (b & 0x80u) != 0u ? -v : v;
+}
+float e2m1f(uint c) {
+    uint e = (c >> 1) & 3u, mb = c & 1u;
+    uint b = e != 0u ? (e + 126u) << 23 | mb << 22 : mb * (126u << 23);
+    return uintBitsToFloat(b | (c & 8u) << 28);
+}
+float kvAt(ptr r, uint t) {
+    if (p.eight != 0u) return float(int(I8(r + t).v[0])) * F32_AT(r + 256, t / 32u);
+    float a = e2m1f(uint(U8(r + t / 2u).v[0]) >> (4u * (t & 1u)) & 15u) * e4m3f(uint(U8(r + 128u + t / 16u).v[0]));
+    return a * F32_AT(r + 144, 0u);
+}
+uint16_t toBf(float v) {
+    uint u = floatBitsToUint(v);
+    return uint16_t((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+void main() {
+    uint t = TID.x;
+    if (BID.x >= U32_AT(p.cnt, 0u)) return;
+    uint64_t from = uint64_t(U32_AT(p.lst, BID.x) * 2u + BID.y) * (p.eight != 0u ? 288u : 148u);
+    uint to = (BID.x * 2u + BID.y) * 256u + t;
+    U16_AT(p.ok, to) = toBf(kvAt(p.K + from, t));
+    U16_AT(p.ov, to) = toBf(kvAt(p.V + from, t));
+}
+#endif

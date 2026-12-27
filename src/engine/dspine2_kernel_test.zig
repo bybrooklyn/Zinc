@@ -239,3 +239,54 @@ test "ds2_pick: the whole context, or the picked groups before the last 512 toke
         }
     }
 }
+
+fn e4m3(c: u8) f32 {
+    const e: i32 = (c >> 3) & 15;
+    const m: f32 = @floatFromInt(c & 7);
+    const v = if (e == 0) m * 0.001953125 else (8 + m) * std.math.pow(f32, 2, @floatFromInt(e - 10));
+    return if (c & 0x80 != 0) -v else v;
+}
+
+test "ds2_kv: the listed rows of int8 and NVFP4 keys and values as bf16, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(8);
+    const rnd = prng.random();
+    const P = 40;
+    const lst = [_]u32{ 3, 0, 39, 17, 18 };
+    const e2 = [_]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
+    for ([_]bool{ true, false }) |eight| {
+        const rb: usize = if (eight) 288 else 148;
+        var rows: [2][]u8 = undefined;
+        for (&rows) |*r| {
+            r.* = try b.a.allocator().alloc(u8, P * 2 * rb);
+            rnd.bytes(r.*);
+            for (0..P * 2) |i| {
+                const row = r.*[i * rb ..][0..rb];
+                if (eight) {
+                    for (0..8) |g| std.mem.writeInt(u32, row[256 + 4 * g ..][0..4], @bitCast(0.001 + rnd.float(f32) * 0.02), .little);
+                } else {
+                    for (row[128..144]) |*s| s.* = rnd.uintLessThan(u8, 0x77);
+                    std.mem.writeInt(u32, row[144..148], @bitCast(0.5 + rnd.float(f32)), .little);
+                }
+            }
+        }
+        const ok = try b.zeros(lst.len * 2 * 128);
+        const ov = try b.zeros(lst.len * 2 * 128);
+        try b.run("ds2_kv", .{ 2052, 2, 1 }, 256, .{ try b.put(rows[0]), try b.put(rows[1]), ok, ov, try b.put(lst[0..]), try b.put(&[_]u32{lst.len}), @as(u32, @intFromBool(eight)) });
+        for (rows, [_]hal.DevPtr{ ok, ov }) |r, out| {
+            const got: []const u16 = std.mem.bytesAsSlice(u16, std.mem.sliceAsBytes(try b.get(u32, out, lst.len * 256)));
+            for (lst, 0..) |p, i| for (0..2) |g| for (0..256) |d| {
+                const row = r[(p * 2 + g) * rb ..][0..rb];
+                const v: f32 = if (eight)
+                    @as(f32, @floatFromInt(@as(i8, @bitCast(row[d])))) * @as(f32, @bitCast(std.mem.readInt(u32, row[256 + 4 * (d / 32) ..][0..4], .little)))
+                else v: {
+                    const c: u4 = @truncate(row[d / 2] >> @intCast(4 * (d & 1)));
+                    const q = if (c & 8 != 0) -e2[c & 7] else e2[c & 7];
+                    break :v q * e4m3(row[128 + d / 16]) * @as(f32, @bitCast(std.mem.readInt(u32, row[144..148], .little)));
+                };
+                try testing.expectEqual(sf.f32ToBf16(v), got[(i * 2 + g) * 256 + d]);
+            };
+        }
+    }
+}
