@@ -37,8 +37,10 @@ pub const Past = struct {
         return p;
     }
 
+    /// Emptied in place, not taken out: that shifts the array, which Zig's spawn reads with its
+    /// length at startup (sys/child.zig), and the next program zn starts would end zn.
     fn forget() void {
-        _ = @import("../sys/pc.zig").unsetenv(name);
+        _ = @import("../sys/pc.zig").setenv(name, "", 1);
     }
 
     fn leave(p: Past) void {
@@ -170,7 +172,7 @@ const Fake = struct {
 };
 
 test "gpu back: a lost card starts the server again once nobody needs it and the card answers" {
-    defer Past.forget();
+    defer _ = @import("../sys/pc.zig").unsetenv(Past.name);
     defer fallbacks.tries(false);
     const t0: i64 = 1_000_000;
     // lost at +50, a reply until +200: ten quiet seconds after it
@@ -191,7 +193,7 @@ test "gpu back: a lost card starts the server again once nobody needs it and the
 }
 
 test "gpu back: a card that does not answer or is full is asked four times, then left alone" {
-    defer Past.forget();
+    defer _ = @import("../sys/pc.zig").unsetenv(Past.name);
     defer fallbacks.tries(false);
     var a: Fake = .{ .free = &.{ null, 99 } };
     watch(&a, 100, .{});
@@ -204,6 +206,23 @@ test "gpu back: a card that does not answer or is full is asked four times, then
     var c: Fake = .{ .lost_at = std.math.maxInt(i64), .free = &.{100}, .ends = 1_000_100 };
     watch(&c, 100, .{});
     try t.expect(c.started == null and c.asked == 0);
+}
+
+test "gpu back: what is taken out of the environment does not shift it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const S = struct {
+        fn count() usize {
+            var n: usize = 0;
+            while (std.c.environ[n] != null) n += 1;
+            return n;
+        }
+    };
+    defer _ = @import("../sys/pc.zig").unsetenv(Past.name);
+    (Past{ .n = 2, .at = 77 }).leave();
+    const n = S.count();
+    try t.expectEqual(Past{ .n = 2, .at = 77 }, Past.take());
+    try t.expectEqual(n, S.count());
+    try t.expectEqual(Past{}, Past.take()); // and it is gone
 }
 
 test "gpu back: what stands in the environment is read, junk is nothing" {
