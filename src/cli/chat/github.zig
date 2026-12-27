@@ -195,11 +195,40 @@ fn path(a: Allocator, host: []const u8, rest_: []const u8) !?[]const u8 {
     return try std.fmt.allocPrint(a, "{s}/{s}", .{ host, rest });
 }
 
+pub const Own = struct { repo: []const u8, branch: []const u8 };
+
+/// The project's own repository on github.com and the branch it stands on, where a push and a
+/// pull request of that branch can go nowhere else (pr_wish.zig). Null: not surely.
+pub fn ownRepo(a: Allocator, io: std.Io, root: []const u8) !?Own {
+    const g = try Git.read(a, io, root) orelse return null;
+    const b = g.branch;
+    if (b.len == 0 or rules.in("main master trunk develop dev", b)) return null;
+    if (Git.small(a, io, g.common, "refs/remotes/origin/HEAD")) |h| {
+        const t = std.mem.trim(u8, h, " \r\n");
+        if (std.mem.endsWith(u8, t, b) and t.len > b.len and t[t.len - b.len - 1] == '/') return null;
+    }
+    for (g.entries) |e| {
+        if (rules.in("url include includeif", e.section)) return null;
+        if (!eql(u8, e.section, "remote")) continue;
+        if (eql(u8, e.key, "pushdefault")) {
+            if (!eql(u8, e.value, "origin")) return null;
+        } else if (!eql(u8, e.name, "origin") or rules.in("pushurl push mirror", e.key) or (eql(u8, e.key, "gh-resolved") and !eql(u8, e.value, "base"))) return null;
+    }
+    for ([_][]const u8{ "remote", "pushremote" }) |k| if (g.get("branch", b, k)) |v| if (!eql(u8, v, "origin")) return null;
+    // (push.default=upstream would take it there)
+    if (g.get("branch", b, "merge")) |m| if (!has(u8, m, "refs/heads/") or !eql(u8, m["refs/heads/".len..], b)) return null;
+    const repo = try slug(a, g.url("origin") orelse return null) orelse return null;
+    if (!has(u8, repo, "github.com/") or std.mem.count(u8, repo, "/") != 2) return null;
+    for (repo) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "._-/", ch) == null) return null;
+    return .{ .repo = repo, .branch = b };
+}
+
 /// What a repository's config says of its remotes.
 const Git = struct {
     const Entry = struct { section: []const u8, name: []const u8, key: []const u8, value: []const u8 };
     entries: []const Entry,
     branch: []const u8,
+    common: []const u8, // the folder that holds it, also for a worktree
 
     fn get(g: Git, section: []const u8, name: []const u8, key: []const u8) ?[]const u8 {
         for (g.entries) |e| if (eql(u8, e.section, section) and eql(u8, e.name, name) and eql(u8, e.key, key)) return e.value;
@@ -228,7 +257,7 @@ const Git = struct {
             if (small(a, io, own, "HEAD")) |head| {
                 const common = if (small(a, io, own, "commondir")) |c| try std.fs.path.resolve(a, &.{ own, std.mem.trim(u8, c, " \r\n") }) else own;
                 const branch = if (has(u8, head, "ref: refs/heads/")) std.mem.trim(u8, head["ref: refs/heads/".len..], " \r\n") else "";
-                return .{ .entries = try parse(a, small(a, io, common, "config") orelse ""), .branch = branch };
+                return .{ .entries = try parse(a, small(a, io, common, "config") orelse ""), .branch = branch, .common = common };
             }
             dir = std.fs.path.dirname(dir) orelse break;
         }
