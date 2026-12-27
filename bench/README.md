@@ -91,7 +91,7 @@ To compare engines, give both addresses a name, and the same harness: `--system 
 
 ### Harnesses
 
-`zinc` (needs Zinc's own server), `pi`, `pi-bolt`, `pig`, `opencode`, `codex` (its server needs `/v1/responses`), `claude-code` (needs `/v1/messages`), and `mini`, the plainest agent there can be: one tool that runs a command, in a loop. It shows what a harness adds at all.
+`zinc` (needs Zinc's own server), `pi`, `pi-bolt`, `pig`, `opencode`, `flashmind` (one message only: not the part `long`), `codex` (its server needs `/v1/responses`), `claude-code` (needs `/v1/messages`), and `mini`, the plainest agent there can be: one tool that runs a command, in a loop. It shows what a harness adds at all.
 
 The program is looked for by its name; `ZBENCH_PI=/path/to/pi` and so on names another one. Its version goes into the report, and one results folder never mixes two versions.
 
