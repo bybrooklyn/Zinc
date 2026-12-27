@@ -1,0 +1,66 @@
+#version 460
+// DSpine2's pass (dspine2.cuh; dspine2.zig): attention, the GDN reader, the bridge and the tail.
+// The network follows Tencent's sglang_dspine (Apache License 2.0, Copyright Tencent).
+#include "common.glsl"
+#include "exact.glsl"
+#include "ds2.glsl"
+
+// Attention over the keys in slices: block (slice, KV group, row) reads its DS2_KS keys once for the group's 8 query
+// heads, and writes the slice's unnormalised sum exp(s - m) v per head (part [SL][7][16][256]) and (m, sum exp(s - m))
+// (pst [SL][7][16][2]). Grid (DS2_SL, 2, 7), 256 threads. Slices past the row's keys write m = -inf, sum 0.
+#ifdef K_ds2_attn_part
+#define DS2_KS 64u
+PC { ptr q, kb, vb, K, V, part, pst, lst, cnt; } p;
+shared float qs[8][256], sc[64][8], mm[8], ll[8];
+void main() {
+    uint sl = BID.x, g = BID.y, r = BID.z, t = TID.x, w = t >> 5, l = t & 31u;
+    uint n = U32_AT(p.cnt, 0u), nk = n + r + 1u, j0 = sl * DS2_KS, j1 = min(j0 + DS2_KS, nk), cs = j1 > j0 ? j1 - j0 : 0u;
+    for (uint hh = 0u; hh < 8u; hh++) qs[hh][t] = F32_AT(p.q, (r * 16u + g * 8u + hh) * 256u + t) * 0.0625f;
+    barrier();
+    for (uint j = j0 + w; j < j1; j += 8u) {
+        float k8[8];
+        if (j < n) {
+            uint row = p.lst != uint64_t(0) ? U32_AT(p.lst, j) : j;
+            uvec4 u = U32x4(p.K + uint64_t((row * 2u + g) * 256u + l * 8u) * 2).v[0];
+            k8[0] = bf(u.x & 0xffffu), k8[1] = uintBitsToFloat(u.x & 0xffff0000u);
+            k8[2] = bf(u.y & 0xffffu), k8[3] = uintBitsToFloat(u.y & 0xffff0000u);
+            k8[4] = bf(u.z & 0xffffu), k8[5] = uintBitsToFloat(u.z & 0xffff0000u);
+            k8[6] = bf(u.w & 0xffffu), k8[7] = uintBitsToFloat(u.w & 0xffff0000u);
+        } else {
+            uint at = ((j - n) * 2u + g) * 256u + l * 8u;
+            [[unroll]] for (uint i = 0u; i < 8u; i++) k8[i] = F32_AT(p.kb, at + i);
+        }
+        for (uint hh = 0u; hh < 8u; hh++) {
+            float s = qs[hh][l * 8u] * k8[0];
+            [[unroll]] for (uint i = 1u; i < 8u; i++) s += qs[hh][l * 8u + i] * k8[i];
+            s = warpSum(s);
+            if (l == 0u) sc[j - j0][hh] = s;
+        }
+    }
+    barrier();
+    if (t < 8u) {
+        float m = NEG_INF, s = 0.f;
+        for (uint j = 0u; j < cs; j++) m = max(m, sc[j][t]);
+        for (uint j = 0u; j < cs; j++) {
+            float e = exp(sc[j][t] - m);
+            sc[j][t] = e;
+            s += e;
+        }
+        mm[t] = cs != 0u ? m : NEG_INF, ll[t] = s;
+    }
+    barrier();
+    float acc[8];
+    [[unroll]] for (uint hh = 0u; hh < 8u; hh++) acc[hh] = 0.f;
+    for (uint j = j0; j < j1; j++) {
+        float v;
+        if (j < n) {
+            uint row = p.lst != uint64_t(0) ? U32_AT(p.lst, j) : j;
+            v = bf(uint(U16_AT(p.V, (row * 2u + g) * 256u + t)));
+        } else v = F32_AT(p.vb, ((j - n) * 2u + g) * 256u + t);
+        for (uint hh = 0u; hh < 8u; hh++) acc[hh] += sc[j - j0][hh] * v;
+    }
+    uint base = (sl * 7u + r) * 16u + g * 8u;
+    for (uint hh = 0u; hh < 8u; hh++) F32_AT(p.part, (base + hh) * 256u + t) = acc[hh];
+    if (t < 8u) F32_AT(p.pst, (base + t) * 2u) = mm[t], F32_AT(p.pst, (base + t) * 2u + 1u) = ll[t];
+}
+#endif
