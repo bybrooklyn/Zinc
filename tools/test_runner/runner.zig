@@ -140,6 +140,7 @@ fn checkLeaks(s: *Snap, test_name: []const u8) void {
         const str = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, str, '=') orelse continue;
         const name = str[0..eq];
+        if (std.mem.eql(u8, name, "__CF_USER_TEXT_ENCODING")) continue; // macOS sets it when a framework is first loaded
         const old = s.env.find(name);
         const new = str[eq + 1 ..];
         if (old == null) {
@@ -257,10 +258,23 @@ fn selected() []u32 {
     return out.items;
 }
 
+/// The environment as it is now, in a copy of its own. Not the list from the start, which `unsetenv`
+/// moves about, and not libc's own, which `setenv` grows under whoever holds its old length.
+fn environNow(start: std.process.Environ) std.process.Environ {
+    if (!posix) return start;
+    const a = environ_copies.allocator(); // (never freed: a test's thread may still read it)
+    var n: usize = 0;
+    while (std.c.environ[n] != null) n += 1;
+    const list = a.allocSentinel(?[*:0]const u8, n, null) catch return start;
+    for (list, 0..) |*x, i| x.* = (a.dupeSentinel(u8, std.mem.span(std.c.environ[i].?), 0) catch return start).ptr;
+    return .{ .block = .{ .slice = list } };
+}
+var environ_copies: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+
 fn runOne(init: std.process.Init.Minimal, idx: u32) Status {
-    testing.environ = init.environ;
+    testing.environ = environNow(init.environ);
     testing.allocator_instance = .init(std.heap.page_allocator, .{ .canary = 0xc3a701ba, .check_write_after_free = true });
-    testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = init.environ });
+    testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
     testing.log_level = .warn;
     log_err_count = 0;
     cur_reason_len = 0;
