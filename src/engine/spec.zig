@@ -115,6 +115,7 @@ pub const Depth = struct {
     seen: [sizes]u8 = @splat(0),
     draft_ms: f64 = 0,
     rounds: u64 = 0,
+    fixed_times: bool = false, // tests: rounds take given times, not the clock's
     /// A proposal's time does not grow with its depth (a block drafter): draft_ms is a
     /// proposal's, not a draft's.
     fixed_draft: bool = false,
@@ -198,8 +199,11 @@ pub const Depth = struct {
     }
 
     /// A round of `rows` took ns, its drafts draft_ns; distinct: CPU experts read, if known.
-    pub fn timed(d: *Depth, rows: usize, ns: u64, draft_ns: u64, drafted: usize, distinct: ?usize) void {
+    pub fn timed(d: *Depth, rows: usize, took_ns: u64, took_draft_ns: u64, drafted: usize, distinct: ?usize) void {
         if (rows == 0 or rows >= d.ms.len) return;
+        // (tests: 20 ms a plain round, 2 ms a further row, drafts free)
+        const ns = if (d.fixed_times) (18 + 2 * rows) * 1_000_000 else took_ns;
+        const draft_ns = if (d.fixed_times) 0 else took_draft_ns;
         if (drafted > 0) ema(&d.draft_ms, @as(f64, @floatFromInt(draft_ns)) / 1e6 / @as(f64, @floatFromInt(if (d.fixed_draft) 1 else drafted)));
         d.ran[rows] += 1;
         if (d.file) |*f| f.timed(rows, @as(f64, @floatFromInt(ns)) / 1e6, @as(f64, @floatFromInt(draft_ns)) / 1e6, @floatFromInt(distinct orelse 0));

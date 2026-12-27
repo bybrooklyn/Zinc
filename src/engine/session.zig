@@ -2502,6 +2502,10 @@ test "MTP over a draft vocabulary without the likely tokens: greedy output uncha
     var s = try Session.init(gpa, &model, null);
     defer s.deinit();
     s.speculative = .{ .drafter = mtp.drafter.drafter(), .max_draft = 4, .adapt = true };
+    // round times given, not measured: on a loaded machine the clock's decided how often it
+    // drafted, and so whether the two bounds below held
+    s.spec_depth.fixed_times = true;
+    s.spec_sel_tried = true; // and no expert pricing, which drops drafts before Depth sees them
     const got = try s.generate(gpa, &prompt, 160, null, .{});
     defer gpa.free(got);
     try testing.expectEqualSlices(u32, expected, got);
