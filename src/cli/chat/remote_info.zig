@@ -72,7 +72,7 @@ pub const Bar = struct {
         const name = @import("wrap.zig").truncate(&nb, if (who) |x| x.label() else c.info.model, 40);
         if (name.len > 0) w.print("{s}" ++ text.sep, .{name}) catch {};
         b.wn = name.len;
-        if (d.rate > 0) w.print("{d:.0} tok/s" ++ text.sep, .{d.rate}) catch {};
+        if (d.rate > 0) speed(&w, d.rate);
         if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {} else if (d.ctx_used > 0) w.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {};
         if (who) |x| {
             var m: [96]u8 = undefined;
@@ -210,4 +210,20 @@ pub fn model(r: *Remote, c: *Chat) !void {
     try c.note("model     {s}", .{r.model_path});
     try c.note("server    http://127.0.0.1:{d}, {d} chat{s} at once", .{ r.port, r.slots, if (r.slots == 1) "" else "s" });
     try c.note("context   up to {s} tokens, {s}", .{ @import("stats.zig").count(&b, r.n_ctx), if (r.vision) "pictures too" else "no pictures" });
+}
+
+/// "84 tok/s ": three places for the number, so that what stands behind it stays where it is.
+fn speed(w: *std.Io.Writer, a_second: f64) void {
+    const n: u32 = @round(std.math.clamp(a_second, 0, 999));
+    const room: usize = if (n < 10) 2 else if (n < 100) 1 else 0;
+    w.print("{d} tok/s{s}" ++ text.sep, .{ n, "  "[0..room] }) catch {};
+}
+
+test "the speed takes the same room whatever it is, 999 at most" {
+    var b: [64]u8 = undefined;
+    for ([_]struct { f64, []const u8 }{ .{ 7, "7 tok/s     " }, .{ 84.4, "84 tok/s    " }, .{ 117, "117 tok/s   " }, .{ 4000, "999 tok/s   " } }) |c| {
+        var w: std.Io.Writer = .fixed(&b);
+        speed(&w, c[0]);
+        try std.testing.expectEqualStrings(c[1], w.buffered());
+    }
 }

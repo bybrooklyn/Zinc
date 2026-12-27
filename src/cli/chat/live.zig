@@ -46,6 +46,78 @@ pub const Thought = struct {
     }
 };
 
+/// Tokens a second as they come, for the line at the bottom: over the last two and a half seconds of
+/// writing. A pause of more than a second (a tool, a prompt) begins a new stretch, so waiting never
+/// lowers the number: the last one stays until the new stretch is a second long.
+pub const Meter = struct {
+    marks: [32]Mark = undefined, // a tenth of a second or more apart, the oldest first
+    n: usize = 0,
+    total: u64 = 0,
+    last: i64 = 0, // when a token came
+    said: i64 = 0, // when a number was given
+
+    const Mark = struct { at: i64, total: u64 };
+
+    /// `tokens` came at `now` (ms). A number: it is time to show this one.
+    pub fn add(m: *Meter, tokens: usize, now: i64) ?f64 {
+        if (tokens == 0) return null;
+        m.total += tokens;
+        const fresh = m.n == 0 or now - m.last > 1000;
+        m.last = now;
+        if (fresh) {
+            m.marks[0] = .{ .at = now, .total = m.total };
+            m.n = 1;
+            return null;
+        }
+        if (now - m.marks[m.n - 1].at >= 100) {
+            while (m.n > 1 and (now - m.marks[1].at >= 2500 or m.n == m.marks.len)) : (m.n -= 1)
+                std.mem.copyForwards(Mark, m.marks[0 .. m.n - 1], m.marks[1..m.n]);
+            m.marks[m.n] = .{ .at = now, .total = m.total };
+            m.n += 1;
+        }
+        const from = m.marks[0];
+        if (now - from.at < 1000 or now - m.said < 500) return null;
+        const rate = @as(f64, @floatFromInt(m.total - from.total)) * 1000 / @as(f64, @floatFromInt(now - from.at));
+        if (rate < 1) return null;
+        m.said = now;
+        return rate;
+    }
+};
+
+test "speed as it comes: steady, in bursts, a pause in between, a short reply" {
+    const near = std.testing.expectApproxEqAbs;
+    var m: Meter = .{};
+    var t: i64 = 5000;
+    var first: i64 = 0;
+    var shown: f64 = 0;
+    var last: i64 = 0;
+    for (0..1000) |_| { // 100 tok/s for ten seconds
+        if (m.add(1, t)) |r| {
+            if (first == 0) first = t - 5000 else try std.testing.expect(t - last >= 500);
+            last = t;
+            shown = r;
+            try near(100, r, 0.01);
+        }
+        t += 10;
+    }
+    try std.testing.expect(first >= 1000 and first <= 1100 and shown > 0);
+    t += 20_000; // a tool runs
+    var at: ?i64 = null;
+    const from = t;
+    for (0..200) |_| { // 50 tok/s, five tokens at once (drafting)
+        if (m.add(5, t)) |r| {
+            if (at == null) at = t - from;
+            try near(50, r, 0.01); // (the pause is no part of it)
+        }
+        t += 100;
+    }
+    try std.testing.expect(at.? >= 1000 and at.? <= 1100);
+    var short: Meter = .{};
+    for (0..9) |i| try std.testing.expectEqual(null, short.add(3, @intCast(100 + i * 100)));
+    var fast: Meter = .{}; // many tokens a millisecond do not fill the marks
+    for (0..40_000) |i| if (fast.add(1, @intCast(1000 + i / 10))) |r| try near(10_000, r, 100);
+}
+
 pub const State = struct {
     phase: enum { prompt, thinking, tool, writing } = .prompt,
     /// prompt position and length (total 0: unknown, as from a server)
