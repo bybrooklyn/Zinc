@@ -83,6 +83,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     for (left.links) |l| try shell.note(a, &all, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
     if (lost) |w| if (code != 0 or net != null) try shell.note(a, &all, "{s}.", .{w});
     if (!all_gone) try shell.note(a, &all, "{s}.", .{"Some of its processes did not end"});
+    if (said == null and seatbelt.noProcs(all.items)) try shell.note(a, &all, "{s}", .{seatbelt.no_procs});
     // (only under one that failed: beside a result that is right a note is taken for a fault in it)
     if (code != 0 and net != null and roots.refused(all.items)) try shell.note(a, &all, "{s}", .{roots.hint});
     if (code != 0 and said == null and std.mem.indexOf(u8, all.items, seatbelt.watch_error) != null) {
@@ -91,7 +92,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         try shell.note(a, &all, "{s}", .{seatbelt.no_port});
     } else if (code != 0 and said == null and (std.mem.indexOf(u8, all.items, "sandbox_apply: Operation not permitted") != null or std.mem.indexOf(u8, all.items, "error: permissionDenied") != null)) {
         try shell.note(a, &all, "{s}", .{"It locks itself in, and that does not work twice: swift build and swift test take --disable-sandbox --build-system native. " ++ shell.as_user});
-    } else if (code != 0 and said == null and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
+    } else if (code != 0 and said == null and !seatbelt.noProcs(all.items) and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
     return .{ .text = all.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(shell.ms(io) - t0), .connected = connected };
 }
 

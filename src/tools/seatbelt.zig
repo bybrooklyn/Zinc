@@ -216,6 +216,23 @@ pub fn noPort(text: []const u8) bool {
     return false;
 }
 
+/// Under a command that looked for programs: it sees none but its own, and killall even says that
+/// there are none, so a server looks stopped while it runs.
+pub const no_procs = "The sandbox cannot see the computer's other programs: ps, top, pgrep, pkill, killall and lsof find nothing here, also what runs. " ++ @import("shell.zig").as_user;
+
+/// Whether one of those said so (their words on macOS 27). Some leave the exit code at 0, behind a pipe.
+pub fn noProcs(text: []const u8) bool {
+    for ([_][]const u8{
+        "/bin/ps: Operation not permitted",
+        "/usr/bin/top: Operation not permitted",
+        "pgrep: Cannot get process list",
+        "pkill: Cannot get process list",
+        "lsof: can't get PID byte count: Operation not permitted",
+        "No matching processes belonging to you were found",
+    }) |s| if (std.mem.indexOf(u8, text, s) != null) return true;
+    return false;
+}
+
 fn eql(x: []const u8, y: []const u8) bool {
     return std.mem.eql(u8, x, y);
 }
@@ -308,4 +325,13 @@ test "seatbelt: a server on any free port is told from other refusals" {
     // where a program can show it first and fail much later, the place counts and not the rest
     const far: [2000]u8 = @splat('.');
     try std.testing.expect(!noPort("bind: ok\n" ++ far ++ "rm: x: Operation not permitted"));
+}
+
+test "seatbelt: a look for programs that found none is told" {
+    for ([_][]const u8{
+        "bash: /bin/ps: Operation not permitted\n",
+        "sysmon request failed with error: sysmond service not found\npgrep: Cannot get process list\n",
+        "No matching processes belonging to you were found\n",
+    }) |s| try std.testing.expect(noProcs(s));
+    for ([_][]const u8{ "bash: ../made: Operation not permitted", "  PID TTY TIME CMD", "" }) |s| try std.testing.expect(!noProcs(s));
 }

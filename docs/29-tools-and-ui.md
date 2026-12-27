@@ -359,7 +359,8 @@ terminal's process, not in the server.
     settings that make them look themselves; `node --watch` and others run with `outside`, and are told so.
   - It has no way to launchd (mac_procs.zig), and so to no service: no keychain, clipboard, AppleScript,
     `open`, `launchctl`, notifications or windows. As in a container its user has a number and no name:
-    `id -un` says 501. `sudo`, `ps`, `crontab` and `at` do not start in a sandbox at all.
+    `id -un` says 501. `sudo`, `ps`, `top`, `crontab` and `at` do not start in a sandbox at all, and
+    `pgrep`, `pkill`, `killall` and `lsof` find no program but the command's own. The result says so.
   - What a command left running is found by a mark in its profile, also when it began a session of its
     own, and ends with it. When zinc itself is killed by force, the command's session ends at once; only
     a process that began a session of its own would go on then.
