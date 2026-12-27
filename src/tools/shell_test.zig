@@ -259,10 +259,10 @@ test "shell: what the model's own tail or head cut off is there when the command
     const l = try S.run(&b, "(seq 20000; exit 1) | tail -2", 20);
     try testing.expectEqualStrings("[It failed. This is only its end. All 106 KB: read_file /tmp/all-7.txt]\n19999\n20000\n", l.text);
     try testing.expectEqual(@as(usize, 108894), (try b.tmp.dir.statFile(io, "tmp/all-7.txt", .{})).size);
-    // a link that a command plants there leads nowhere
+    // a link that a command plants there leads nowhere (on macOS the command's /tmp is $TMPDIR)
     try b.tmp.dir.writeFile(io, .{ .sub_path = "victim", .data = "TOPSECRET\n" });
     const victim = try b.tmp.dir.realPathFileAlloc(io, "victim", a);
-    const link = try S.run(&b, try std.fmt.allocPrint(a, "(sleep 0.2; ln -sf {s} /tmp/all-7.txt; seq 6; exit 1) | tail -2", .{victim}), 20);
+    const link = try S.run(&b, try std.fmt.allocPrint(a, "(sleep 0.2; ln -sf {s} \"${{TMPDIR:-/tmp}}/all-7.txt\"; seq 6; exit 1) | tail -2", .{victim}), 20);
     try testing.expect(std.mem.indexOf(u8, link.text, "TOPSECRET") == null and std.mem.endsWith(u8, link.text, "5\n6\n"));
 }
 
