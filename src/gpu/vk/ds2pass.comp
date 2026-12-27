@@ -64,3 +64,26 @@ void main() {
     if (t < 8u) F32_AT(p.pst, (base + t) * 2u) = mm[t], F32_AT(p.pst, (base + t) * 2u + 1u) = ll[t];
 }
 #endif
+
+// Joins the slices of ds2_attn_part: one block a (row, head), 256 threads (one per dim). Writes
+// out [7][16][256] gated, stats [7][32] = the sink's share, then tanh(lse / 10).
+#ifdef K_ds2_attn_fin
+#define DS2_SL 33u
+PC { ptr part, pst, sink, qin, out_, stats; } p;
+void main() {
+    uint h = BID.x, r = BID.y, t = TID.x, idx = r * 16u + h;
+    float M = NEG_INF;
+    for (uint sl = 0u; sl < DS2_SL; sl++) M = max(M, F32_AT(p.pst, (sl * 112u + idx) * 2u));
+    float L = 0.f, O = 0.f;
+    for (uint sl = 0u; sl < DS2_SL; sl++) {
+        float m = F32_AT(p.pst, (sl * 112u + idx) * 2u);
+        if (m == NEG_INF) continue;
+        float e = exp(m - M);
+        L += e * F32_AT(p.pst, (sl * 112u + idx) * 2u + 1u);
+        O += e * F32_AT(p.part, (sl * 112u + idx) * 256u + t);
+    }
+    float lse = M + log(L), ps = sigm(F32_AT(p.sink, h) - lse);
+    F32_AT(p.out_, idx * 256u + t) = O / L * (1.f - ps) * sigm(F32_AT(p.qin, r * 8192u + h * 512u + 256u + t));
+    if (t == 0u) F32_AT(p.stats, r * 32u + h) = ps, F32_AT(p.stats, r * 32u + 16u + h) = tanh(0.1f * lse);
+}
+#endif
