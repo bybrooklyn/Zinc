@@ -335,6 +335,15 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
         return;
     }
     if (alone and o.drafter.long and try proposeLong(s, t, room -| 1)) return;
+    // where no long round runs (several chats, the processor, a Mac), copied text fills this one
+    const no_long = !alone or !devSlotted(s, &ss.st) or @import("../gpu/hal.zig").metal;
+    const rows = out[0..engine.Session.fillRows(out.len)];
+    if (!paused and no_long and o.drafter.long and t.constraint == null and ss.copyFill(ss.history.items, rows)) {
+        @memcpy(r.own[0..rows.len], rows);
+        r.k = rows.len; // (not the drafter's: not scored)
+        r.len = rows.len + 1;
+        return;
+    }
     const saved = s.drafts.enter(t.slot);
     defer s.drafts.leave(t.slot, saved);
     if (!paused) {

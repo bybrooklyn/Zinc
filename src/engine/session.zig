@@ -1043,6 +1043,22 @@ pub const Session = struct {
         return if (self.copy) |*c| c else null;
     }
 
+    /// Tests: ZINC_COPY_SHORT on, whatever the environment says.
+    pub var copy_short_test: ?bool = null;
+
+    /// Copied text as the drafts of a usual round (ZINC_COPY_SHORT): out filled, or false.
+    pub fn copyFill(self: *Session, history: []const u32, out: []u32) bool {
+        if (!(copy_short_test orelse debug_env.copyShort()) or out.len == 0) return false;
+        const c = self.longCopy() orelse return false;
+        return c.fill(history, out) catch false;
+    }
+
+    /// How many rows of out copyFill takes: a Mac's GPU computes no more than these at once.
+    pub fn fillRows(n: usize) usize {
+        const drafts = @import("metal_drafts.zig");
+        return if (@import("../gpu/hal.zig").metal) @min(n, drafts.most) else n;
+    }
+
     fn isStop(self: *const Session, token: u32, stop_id: ?u32) bool {
         return token == self.model.cfg.eos_token_id or token == stop_id;
     }
@@ -1188,7 +1204,9 @@ pub const Session = struct {
             var draft_ns: u64 = 0; // (always timed: Depth reads it)
             if (options.mix) |mx| mx.skip(); // (plan sets it when the mix drafts)
             const forced = if (self.constraint) |c| c.forced() else &.{};
-            const proposed = if (forced.len > 0 and out.len > 0) blk: {
+            // where no long round runs, copied text fills this one: not the drafter's to price or score
+            const copied = d.long and (self.st.dev == null or @import("../gpu/hal.zig").metal) and self.constraint == null and gate.paused == 0 and self.copyFill(self.history.items, out[0..fillRows(@min(out.len, options.max_draft))]);
+            const proposed = if (copied) fillRows(@min(out.len, options.max_draft)) else if (forced.len > 0 and out.len > 0) blk: {
                 const n = @min(forced.len, out.len); // the grammar's forced run: drafts that hold
                 @memcpy(out[0..n], forced[0..n]);
                 break :blk n;
@@ -1214,10 +1232,10 @@ pub const Session = struct {
                 break :blk count;
             } else 0;
             var conf_buf: [32]f32 = undefined; // the drafts' confidences, if the drafter has them
-            const conf: []const f32 = if (proposed > 0 and forced.len == 0 and d.confidence != null) conf_buf[0..d.confidence.?(d.ctx, conf_buf[0..@min(conf_buf.len, proposed)])] else &.{};
+            const conf: []const f32 = if (proposed > 0 and forced.len == 0 and !copied and d.confidence != null) conf_buf[0..d.confidence.?(d.ctx, conf_buf[0..@min(conf_buf.len, proposed)])] else &.{};
             gate.paused -|= 1;
             var alt_n: usize = 0;
-            if (tree and out.len > 0) {
+            if (tree and out.len > 0 and !copied) {
                 const a = options.alt.?;
                 const got = @min(a.propose(a.ctx, self.history.items, alt_out[0..out.len]), out.len);
                 while (alt_n < got and alt_out[alt_n] < V) alt_n += 1; // up to an invalid ID
@@ -1243,8 +1261,8 @@ pub const Session = struct {
             // Adaptive rounds already ran it; fixed-depth and mix rounds opt in through
             // ZINC_SPEC_EVICT (on by default, =0 off) on a second Sel that also learns
             // routing for Depth's calibration (its rows end below).
-            var drafted = proposed; // the first drafter's drafts verified (its score's count)
-            const sel = if (forced.len == 0 and self.constraint == null) blk: {
+            var drafted = if (copied) 0 else proposed; // the first drafter's drafts verified (its score's count)
+            const sel = if (forced.len == 0 and !copied and self.constraint == null) blk: {
                 if (options.adapt and options.mix == null) break :blk self.specSel();
                 if (spec_sel.Sel.onSetup()) break :blk self.selFixed(); // fixed-depth and mix rounds
                 break :blk null;
@@ -1303,7 +1321,7 @@ pub const Session = struct {
             }
             // the head's feed is part of a round's time (plain rounds feed it too)
             const feed_ns = Gpu.now() - feed_start;
-            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, proposed, distinct);
+            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, if (copied) 0 else proposed, distinct);
             if (self.st.decode_profile) |profile| {
                 const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
                 timing.total_ns += self.decodeElapsed(round_start);
@@ -2396,6 +2414,31 @@ test "a client stop string ends speculative generation normally, as it does plai
         try testing.expectEqual(want, try s.generateStream(gpa, &prompt, 12, null, .{}, &stop, Stop.on));
         try testing.expectEqual(at, stop.seen);
     }
+}
+
+test "copied text fills the processor's draft rounds, plain decoding's tokens" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    const prompt: [60]u32 = @splat(305); // (the tiny model goes on with 305)
+    var plain = try Session.init(gpa, &model, null);
+    defer plain.deinit();
+    const want = try plain.generate(gpa, &prompt, 24, null, .{});
+    defer gpa.free(want);
+    Session.copy_short_test = true;
+    defer Session.copy_short_test = null;
+    var s = try Session.init(gpa, &model, null);
+    defer s.deinit();
+    var draft: TestDrafter = .{ .continuation = want, .prompt = &prompt, .vocab = @intCast(model.cfg.vocab_size), .mode = .wrong };
+    s.speculative = .{ .drafter = .{ .ctx = &draft, .propose = TestDrafter.propose, .long = true } };
+    const got = try s.generate(gpa, &prompt, 24, null, .{});
+    defer gpa.free(got);
+    try testing.expectEqualSlices(u32, want, got);
+    try testing.expectEqualSlices(u32, plain.history.items, s.history.items);
+    try testing.expect(s.spec_stats.accepted > 0); // (the drafter's own are all wrong)
 }
 
 /// The tiny model's random MTP head; the checkpoint reads the file bytes in `arena`.

@@ -29,6 +29,8 @@ const edit_len = 8;
 const max_edits = 16;
 /// Fewer drafts than this are the usual drafter's.
 pub const least = 10;
+/// A short round is the source's if all its drafts together hold this often, at least.
+const short_hold = 0.8;
 
 pub const Copy = struct {
     gpa: std.mem.Allocator,
@@ -120,6 +122,26 @@ pub const Copy = struct {
         if (n < least) n = 0;
         out.shrinkRetainingCapacity(n);
         return n;
+    }
+
+    /// Where no long round can be had (a Mac's GPU takes four rows; the processor; several chats):
+    /// out filled from a place that held, as the drafts of a usual round. False: the usual
+    /// drafter's turn.
+    pub fn fill(c: *Copy, history: []const u32, out: []u32) !bool {
+        try c.follow(history);
+        if (c.at == null) c.start();
+        var p = c.at orelse return false;
+        if (c.fresh != null or out.len == 0) return false;
+        var hold: f64 = 1;
+        for (out, 0..) |*t, i| {
+            const x = c.expect(p, out[0..i]) orelse return false;
+            if (x.edit) |e| hold *= c.edits[e].chance();
+            hold *= 1 - (1 + c.broke) / (1 + c.broke + c.went + c.run + @as(f64, @floatFromInt(i)));
+            if (hold < short_hold) return false;
+            t.* = x.tok;
+            p = x.next;
+        }
+        return true;
     }
 
     /// A long round of `rows` took ns and kept `accepted` drafts. grew: it also made buffers.
@@ -384,6 +406,25 @@ test "copied text: rounds grow with what held, an edit is learned, new text keep
     // starts that fail ask for longer matches
     for (want.items, 0..) |*x, i| x.* = if (i % 40 < 16) @intCast(i % 40) else 100 + rnd.uintLessThan(u32, 5000);
     try testing.expect((try play(&c, &src, want.items)).long <= 3);
+}
+
+test "short rounds take the source's tokens once a place held, and only then" {
+    var prng = std.Random.DefaultPrng.init(11);
+    var src: [200]u32 = undefined;
+    for (&src) |*x| x.* = 100 + prng.random().uintLessThan(u32, 5000);
+    var c = Copy.init(testing.allocator);
+    defer c.deinit();
+    var h: std.ArrayList(u32) = .empty;
+    defer h.deinit(testing.allocator);
+    try h.appendSlice(testing.allocator, &src);
+    var out: [3]u32 = undefined;
+    try h.appendSlice(testing.allocator, src[0..first_match]);
+    try testing.expect(!try c.fill(h.items, &out)); // a place just found
+    try h.appendSlice(testing.allocator, src[first_match..][0..holds]);
+    try testing.expect(try c.fill(h.items, &out));
+    try testing.expectEqualSlices(u32, src[first_match + holds ..][0..3], &out);
+    try h.append(testing.allocator, 7); // off the source
+    try testing.expect(!try c.fill(h.items, &out));
 }
 
 test "text that repeats itself is drafted past the history's end" {

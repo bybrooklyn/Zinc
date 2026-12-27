@@ -519,6 +519,11 @@ pub fn specFit() bool {
     return read("ZINC_SPEC_FIT", bool, switchedOn);
 }
 
+/// ZINC_COPY_SHORT=1: copied text drafts the usual rounds where no long one can run (spec_copy.fill).
+pub fn copyShort() bool {
+    return read("ZINC_COPY_SHORT", bool, switchedOn);
+}
+
 pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }
