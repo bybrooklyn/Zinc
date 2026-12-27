@@ -59,6 +59,7 @@ Raw results: [the runs behind the README's numbers](reports/runs/README.md), [th
 | 41 | [Expert-prediction lab](research/41-predictor-lab.md) |
 | 43 | [Quantization correction head](research/43-qch.md) |
 | 44 | [Old experiments, December 2026](research/44-old-experiments.md) |
+| 47 | [Candidate: Muse Glimmer 1.5 30B](research/47-candidate-glimmer.md) |
 |  | [Five minutes or an hour in Anthropic's cache](research/prompt-cache-2026-12.md) |
 |  | [OpenUI and generative UI, for Zinc's rich answers](research/openui-2026-12.md) |
 |  | [Web search and page reading for the model, December 2026](research/web-search-2026-12.md) |
