@@ -1855,7 +1855,10 @@ pub const Composer = struct {
     fn pasteText(b: *Composer, t: []const u8) !void {
         try b.key(.paste_begin);
         var p: keys.Parser = .{}; // (ours can stand in the middle of a sequence)
-        for (t) |x| if ((x >= 0x20 and x != 0x7f) or x == '\n' or x == '\r' or x == '\t') if (p.feed(x)) |k| try b.key(k); // (no byte of it is a command)
+        for (t, 0..) |x, i| {
+            if (x == '\n' and i > 0 and t[i - 1] == '\r') continue; // (one line end of two bytes)
+            if ((x >= 0x20 and x != 0x7f) or x == '\n' or x == '\r' or x == '\t') if (p.feed(x)) |k| try b.key(k); // (no byte of it is a command)
+        }
         try b.key(.paste_end);
     }
 
@@ -3734,6 +3737,16 @@ test "chat composer: a paste that does not come sends nothing, and what was type
     try p.begins();
     try x.keys_("\x03"); // the line goes, at once
     try std.testing.expectEqualStrings("", x.line());
+}
+
+test "chat composer: a paste with the line ends of Windows has no empty lines between" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const p: Pasted = .{ .x = &x };
+    try p.begins();
+    try p.comes("a\r\nb\rc\n\nd");
+    try std.testing.expectEqualStrings("a\nb\nc\n\nd", x.line());
 }
 
 test "chat composer: stopped and brought back with fg, the terminal is the chat's again" {
