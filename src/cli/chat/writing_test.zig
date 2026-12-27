@@ -96,3 +96,27 @@ test "writing: the box sends after a pause, takes back at a change, and Enter en
     w.look(&b, 9999);
     try testing.expect(!w.due); // not while a reply runs
 }
+
+test "writing: in a terminal, a long line is read ahead while it stands, and Enter sends it as ever" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const ways = @import("ways_test.zig");
+    var sv: ways.Says = undefined;
+    try sv.start(&.{rig.says("Quite so.")});
+    defer sv.stop();
+    var g: rig.Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    g.r.port = sv.port;
+    g.r.takes_typed = true;
+    var x = try ways.Far.start(&g, "", &.{.{ "ZINC_CHAT_AHEAD", "1" }});
+    defer x.end();
+    try x.says(words);
+    const t0 = nowMs();
+    while (sv.typed.load(.monotonic) == 0) {
+        try testing.expect(nowMs() - t0 < 10_000);
+        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    }
+    try x.says("\r");
+    try x.until("Quite so.");
+    try testing.expectEqual(@as(usize, 1), sv.typed.load(.monotonic));
+}

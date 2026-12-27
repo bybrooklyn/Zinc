@@ -10,13 +10,14 @@ const win = @import("builtin").os.tag == .windows;
 
 /// A server that answers the chat's messages one after the other. What the chat asks besides (it lets its
 /// start be read ahead) takes none of them.
-const Says = struct {
+pub const Says = struct {
     fd: c.fd_t,
     port: u16,
     replies: []const []const u8,
     th: std.Thread = undefined,
+    typed: std.atomic.Value(usize) = .init(0), // messages read ahead as they were typed
 
-    fn start(x: *Says, replies: []const []const u8) !void {
+    pub fn start(x: *Says, replies: []const []const u8) !void {
         const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
         var sa: c.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
         var len: c.socklen_t = @sizeOf(@TypeOf(sa));
@@ -25,7 +26,7 @@ const Says = struct {
         x.th = try std.Thread.spawn(.{}, serve, .{x});
     }
 
-    fn stop(x: *Says) void {
+    pub fn stop(x: *Says) void {
         @import("../../sys/pc.zig").closeListener(x.fd, x.port, x.th);
     }
 
@@ -47,7 +48,9 @@ const Says = struct {
                 if (n >= e + 4 + want) break b[e + 4 .. n];
             } else "";
             const head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
-            const r = if (body.len == 0 or k == x.replies.len or std.mem.indexOf(u8, body, "zinc_read_ahead") != null) "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}" else blk: {
+            const early = std.mem.indexOf(u8, body, "zinc_typed") != null;
+            _ = x.typed.fetchAdd(@intFromBool(early), .monotonic);
+            const r = if (early or body.len == 0 or k == x.replies.len or std.mem.indexOf(u8, body, "zinc_read_ahead") != null) "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}" else blk: {
                 k += 1;
                 break :blk x.replies[k - 1];
             };
@@ -57,13 +60,13 @@ const Says = struct {
     }
 };
 
-const Far = struct {
+pub const Far = struct {
     p: T.Pty,
     pid: c.pid_t,
     all: std.ArrayList(u8) = .empty,
     seen: usize = 0, // what `until` found ended here
 
-    fn start(g: *rig.Rig, answers: []const u8, comptime env: []const [2][*:0]const u8) !Far {
+    pub fn start(g: *rig.Rig, answers: []const u8, comptime env: []const [2][*:0]const u8) !Far {
         const p = T.Pty.open() orelse return error.SkipZigTest;
         var ws: c.winsize = .{ .row = 20, .col = 70, .xpixel = 0, .ypixel = 0 };
         // (as in pty.zig)
@@ -93,14 +96,14 @@ const Far = struct {
         return x;
     }
 
-    fn end(x: *Far) void {
+    pub fn end(x: *Far) void {
         _ = c.kill(x.pid, .KILL);
         _ = c.waitpid(x.pid, null, 0);
         x.p.close();
         x.all.deinit(t.allocator);
     }
 
-    fn says(x: *Far, s: []const u8) !void {
+    pub fn says(x: *Far, s: []const u8) !void {
         try t.expectEqual(@as(isize, @intCast(s.len)), c.write(x.p.m, s.ptr, s.len));
     }
 
@@ -115,7 +118,7 @@ const Far = struct {
     }
 
     /// Reads until `s` comes, behind what was found before.
-    fn until(x: *Far, s: []const u8) !void {
+    pub fn until(x: *Far, s: []const u8) !void {
         const t0 = nowMs();
         while (nowMs() - t0 < 15_000) {
             if (std.mem.indexOfPos(u8, x.all.items, x.seen, s)) |i| {
