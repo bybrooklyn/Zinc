@@ -56,6 +56,14 @@ Bandwidths: AMD's sheet for the RX 9000 series, Wikipedia's tables for the other
 copies through a buffer of its own; turn it on for games.
 
 AMD's Windows driver takes at most 2 GiB in one piece. Zinc then makes the cache of experts that large and puts whole layers beside it.
+A whole layer holds its rare experts too, so this cache is likely used less well than one piece (not measured).
+
+**Beside other programs.** The plan counts what the driver says is free. A card that still refuses the cache is asked for three
+quarters of it, and so on. When another program takes video memory later, Zinc can give back whole layers of experts, but the cache
+keeps the size it started with, and the driver may move some of it to the PC's memory, which is slower.
+
+**Allocations.** Each buffer is its own, and a driver may allow as few as 4,096. The real model makes about 1,100 at most at any card
+size (counted from the code, not measured): up to 724 for the weights, about 60 for attention, 41 for experts, the rest scratch.
 
 ## A Radeon in the processor (780M, 890M, 8060S)
 
