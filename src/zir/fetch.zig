@@ -79,7 +79,7 @@ const Watch = struct {
                 const fd = w.fd.load(.acquire);
                 if (fd >= 0) {
                     w.fired.store(true, .release);
-                    _ = @import("../sys/pc.zig").c.shutdown(fd, 2);
+                    @import("../sys/pc.zig").cut(fd);
                 }
                 w.lock.unlock();
                 if (fd >= 0) return;

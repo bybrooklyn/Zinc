@@ -1067,7 +1067,7 @@ const Watchdog = struct {
         while (!d.done.load(.acquire)) {
             if (nowMs() >= d.deadline) {
                 d.fired.store(true, .release);
-                _ = libc.shutdown(d.fd, 2);
+                @import("../sys/pc.zig").cut(d.fd);
                 return;
             }
             var ts: libc.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };

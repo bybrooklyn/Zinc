@@ -338,7 +338,7 @@ const Dog = struct {
 
     fn end(d: *Dog, why: @TypeOf(d.why.raw)) void {
         d.why.store(why, .release);
-        _ = libc.shutdown(d.fd, 2);
+        pc.cut(d.fd);
     }
 };
 
@@ -411,4 +411,27 @@ test "the end of a reply does not wait for the watchdog's next look" {
         try std.testing.expect(d.why.load(.acquire) == .none);
     }
     try std.testing.expect(least < 8 * std.time.ns_per_ms);
+}
+
+test "wire: the watchdog ends a read that waits on a std socket" {
+    const io = std.testing.io;
+    const lfd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0); // it takes the connection and says nothing
+    defer _ = libc.close(lfd);
+    var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    try std.testing.expectEqual(0, libc.bind(lfd, @ptrCast(&addr), len));
+    try std.testing.expectEqual(0, libc.listen(lfd, 4));
+    try std.testing.expectEqual(0, libc.getsockname(lfd, @ptrCast(&addr), &len));
+    const at = try std.Io.net.IpAddress.parse("127.0.0.1", std.mem.bigToNative(u16, addr.port));
+    const stream = try at.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    const t0 = ms(io);
+    var dog: Dog = .{ .io = io, .fd = pc.fdOf(stream.socket.handle), .quiet_ms = 500, .stop = null, .last = .init(t0) };
+    const th = try std.Thread.spawn(.{}, Dog.run, .{&dog});
+    defer th.join();
+    defer dog.done.set(io);
+    var buf: [64]u8 = undefined;
+    var r = stream.reader(io, &buf);
+    try std.testing.expect(std.meta.isError(r.interface.takeByte()));
+    try std.testing.expect(dog.why.load(.acquire) == .quiet and ms(io) - t0 < 5000);
 }
