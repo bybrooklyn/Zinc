@@ -267,7 +267,7 @@ test "leaving: a plain terminal without a line editor ends at a hangup and at a 
             sd.watchdog_ms = 60_000; // (that one would end it with another code)
             sd.install() catch c._exit(2);
             @import("leaving.zig").watch();
-            @import("loop.zig").interactive(&g.c, "/nonexistent/history") catch c._exit(3);
+            @import("loop.zig").interactive(&g.c, "/dev/null/history") catch c._exit(3);
             c._exit(0);
         }
         try testing.expect(pid > 0);
