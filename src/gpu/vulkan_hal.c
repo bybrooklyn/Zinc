@@ -279,7 +279,7 @@ static bool make_device(void) {
     }
     has_dot = v13 && f13.f[F13_shaderIntegerDotProduct] && !getenv("ZINC_VK_NO_DOT");
     has_sgctl = v13 && f13.f[F13_subgroupSizeControl];
-    sg32 = has_sgctl && sg_min <= 32 && sg_max >= 32 && (sg_stages & SHADER_STAGE_COMPUTE);
+    sg32 = has_sgctl && sg_min <= 32 && sg_max >= 32 && (sg_stages & SHADER_STAGE_COMPUTE) && !getenv("ZINC_VK_NO_SG32"); /* (tests: the driver's own size, 64 on AMD) */
     /* the coop kernels take a subgroup as 32 lanes and use the Vulkan memory model */
     bool f16_ok = false;
     coop_k = coop_ext && fc.f[0] && f12.f[F12_vulkanMemoryModel] && (sg32 || sg_size == 32) && !getenv("ZINC_VK_NO_COOP") ? coop_probe(&f16_ok) : 0;
