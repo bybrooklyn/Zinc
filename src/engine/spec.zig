@@ -484,6 +484,21 @@ test "Depth: deep while drafts hold, plain once they miss, back after" {
     try std.testing.expect(e.usual(16) <= 1);
 }
 
+test "Depth: no draft ever holds: it drops to plain steps, and drafts only to probe" {
+    var d: Depth = .{};
+    var drafted: usize = 0;
+    for (0..160) |_| {
+        const k = d.pick(4);
+        d.timed(k + 1, (10 + k) * std.time.ns_per_ms, k * std.time.ns_per_ms / 2, k, null);
+        if (k > 0) d.observe(0, k);
+        drafted += k;
+    }
+    try std.testing.expect(d.p[0] < 0.1);
+    try std.testing.expectEqual(0, d.usual(4));
+    // after the first ones, rounds draft only as probes (1 in 4 to 64)
+    try std.testing.expect(drafted < 40);
+}
+
 test "Depth: measured argmax-step costs gate drafting - misses back off, repeat prompts draft" {
     // measured shape of the real-model run (n-lookup-2.out): a plain argmax step
     // 15 ms, a round of 2 rows 35 ms. Expected accepted x plain ms must cover the
