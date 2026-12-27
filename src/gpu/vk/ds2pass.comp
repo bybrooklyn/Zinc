@@ -407,3 +407,31 @@ void main() {
     if (t == 0u) U32_AT(p.cnt, r) = 16u;
 }
 #endif
+
+// The bridge's causal attention (8 heads of 64, a distance penalty per head): u [7][512] = what each row's
+// query hn [7][512] hears of the keys and values en [7][1024: k, v] of rows 0 .. its own. Grid 7, 512 threads.
+#ifdef K_ds2_hear
+PC { ptr hn, en, u; } p;
+shared float w[16];
+void main() {
+    uint i = BID.x, t = TID.x, h = t / 64u;
+    float slope = 0.25f * exp2(float(h) / 7.f), q = F32_AT(p.hn, i * 512u + t);
+    float sc[7];
+    float m = NEG_INF;
+    for (uint j = 0u; j <= i; j++) {
+        float s = warpSum(q * F32_AT(p.en, j * 1024u + t));
+        if ((t & 31u) == 0u) w[t / 32u] = s;
+        barrier();
+        sc[j] = (w[2u * h] + w[2u * h + 1u]) * 0.125f - slope * float(i - j);
+        m = max(m, sc[j]);
+        barrier();
+    }
+    float sum = 0.f, a = 0.f;
+    for (uint j = 0u; j <= i; j++) {
+        float pr = exp(sc[j] - m);
+        sum += pr;
+        a += pr * F32_AT(p.en, j * 1024u + 512u + t);
+    }
+    F32_AT(p.u, i * 512u + t) = a / sum;
+}
+#endif
