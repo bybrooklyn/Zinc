@@ -146,3 +146,48 @@ test "ds2_slots: the anchor's row and six slot rows, scaled to the anchor's RMS,
         try near(@floatCast(rms * a + ctx[d]), got[s * H + d], 1e-5);
     };
 }
+
+test "ds2_qk: queries and block keys normed, roped at their positions and scaled, far ones too, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(5);
+    const qin = try b.normal(&prng, B * 8192, 1);
+    const kin = try b.normal(&prng, B * 512, 1);
+    const qw = try b.normal(&prng, 256, 1);
+    const qs = try b.normal(&prng, 16 * 256, 1);
+    const kw = try b.normal(&prng, 256, 1);
+    const pqin = try b.put(qin);
+    const pkin = try b.put(kin);
+    const pqw = try b.put(qw);
+    const pqs = try b.put(qs);
+    const pkw = try b.put(kw);
+    const q = try b.zeros(B * 16 * 256);
+    const k = try b.zeros(B * 2 * 256);
+    const theta: f32 = @log(@as(f32, 1e7));
+    for ([_]u32{ 0, 1000, 300_000 }) |pos| {
+        const at = try b.put(&[_]u32{ 0, pos, 0, 0 });
+        try b.run("ds2_qk", .{ 18, B, 1 }, 256, .{ pqin, pkin, pqw, pqs, pkw, q, k, at, theta });
+        const gq = try b.get(f32, q, B * 16 * 256);
+        const gk = try b.get(f32, k, B * 2 * 256);
+        for (0..B) |r| for (0..18) |h| {
+            const isq = h < 16;
+            const x = if (isq) qin[r * 8192 + h * 512 ..][0..256] else kin[r * 512 + (h - 16) * 256 ..][0..256];
+            const w = if (isq) qw else kw;
+            var ss: f64 = 0;
+            for (x) |v| ss += @as(f64, v) * v;
+            const inv = 1 / @sqrt(ss / 256 + 1e-6);
+            for (0..256) |d| {
+                var v: f64 = x[d] * inv * w[d];
+                if (d < 64) {
+                    const i = d & 31;
+                    const e: f32 = -@as(f32, @floatFromInt(2 * i)) / 64 * theta;
+                    const freq: f32 = @floatCast(@exp(@as(f64, e)));
+                    const ang: f64 = @as(f32, @floatFromInt(pos + r)) * freq;
+                    const u: f64 = x[d ^ 32] * inv * w[d ^ 32];
+                    v = if (d < 32) v * @cos(ang) - u * @sin(ang) else v * @cos(ang) + u * @sin(ang);
+                }
+                if (isq) try near(@floatCast(v * qs[h * 256 + d]), gq[(r * 16 + h) * 256 + d], 1e-5) else try near(@floatCast(v), gk[(r * 2 + h - 16) * 256 + d], 1e-5);
+            }
+        };
+    }
+}

@@ -53,3 +53,31 @@ void main() {
     F32_AT(p.h, s * DS2_H + d) = rms * a + F32_AT(p.ctx0, d);
 }
 #endif
+
+// Queries [7][16][512: 256 q, 256 gate] and the block's keys [7][2][256]: normed (weights 1 + w),
+// roped on their first 64 dims at pos + row, the queries scaled per head. Grid (18, 7), 256 threads.
+#ifdef K_ds2_qk
+PC { ptr qin, kin, qw, qs, kw, q, k, at; float log_theta; } p;
+void main() {
+    uint pos = U32_AT(p.at, 1u), r = BID.y, h = BID.x, t = TID.x;
+    bool isq = h < 16u;
+    ptr x = isq ? p.qin + uint64_t(r * 8192u + h * 512u) * 4 : p.kin + uint64_t(r * 512u + (h - 16u) * 256u) * 4;
+    ptr w = isq ? p.qw : p.kw;
+    float xt = F32_AT(x, t);
+    float inv = inversesqrt(ds2Sum(xt * xt) / 256.f + 1e-6f);
+    float v = xt * inv * F32_AT(w, t);
+    if (t < 64u) {
+        uint i = t & 31u, o = t ^ 32u;
+        // (exp and sine correctly rounded and reduced: the drivers' own lose the angle at long positions)
+        float ang = float(pos + r) * expRn(-float(2u * i) / 64.f * p.log_theta);
+        float n = round(ang * 0.15915493667125702f);
+        precise float rh = ang - n * 6.25f; // exact for n < 2^19
+        vec2 rr = ddAdd(vec2(rh, 0.f), twoProd(-n, 0.03318530693650246f));
+        float red = rr.x + (rr.y - n * 2.430837753308879e-10f), s = sin(red), c = cos(red);
+        float u = F32_AT(x, o) * inv * F32_AT(w, o);
+        v = t < 32u ? v * c - u * s : v * c + u * s;
+    }
+    if (isq) F32_AT(p.q, (r * 16u + h) * 256u + t) = v * F32_AT(p.qs, h * 256u + t);
+    else F32_AT(p.k, (r * 2u + h - 16u) * 256u + t) = v;
+}
+#endif
