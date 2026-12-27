@@ -580,6 +580,8 @@ pub const Model = struct {
 };
 
 test {
+    _ = @import("one_piece.zig"); // its tests ran in no build
+    _ = @import("placement_shared.zig"); // nor did these
     _ = @import("gen_limit.zig");
     _ = @import("ktune.zig");
     _ = @import("xtier.zig");
