@@ -436,3 +436,31 @@ test "ds2_gather: each listed head row (int8, a scale per 64) dotted with its ro
         }
     }
 }
+
+test "ds2_embmix: each row's entries' embeddings summed, core words and others, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(13);
+    const rnd = prng.random();
+    const S = 6;
+    const E = 64; // rows of the whole table
+    const ec = try b.bf16(&prng, 8192 * H, 0.02);
+    const e = try b.bf16(&prng, E * H, 0.02);
+    const idx = try b.a.allocator().alloc(u32, S * 8704);
+    const prob = try b.a.allocator().alloc(f32, S * 8704);
+    const cnt = [S]u32{ 16, 1, 0, 37, 3, 700 };
+    for (idx, prob) |*i, *p| {
+        i.* = if (rnd.boolean()) rnd.uintLessThan(u32, 8192) else 8192 + rnd.uintLessThan(u32, E);
+        p.* = rnd.float(f32) / 16;
+    }
+    const out = try b.zeros(S * H);
+    try b.run("ds2_embmix", .{ S, 1, 1 }, 1024, .{ try b.put(idx), try b.put(prob), try b.put(cnt[0..]), try b.put(ec), try b.put(e), out });
+    for (try b.get(f32, out, S * H), 0..) |got, at| {
+        const r = at / H;
+        var s: f64 = 0;
+        for (idx[r * 8704 ..][0..cnt[r]], prob[r * 8704 ..][0..cnt[r]]) |i, p| {
+            s += @as(f64, p) * bf(if (i < 8192) ec[i * H + at % H] else e[(i - 8192) * H + at % H]);
+        }
+        try near(@floatCast(s), got, 1e-6);
+    }
+}
