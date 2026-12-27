@@ -112,6 +112,20 @@ test "shell: no way to .git, out of the folder, or onto the network" {
     try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "p/.git/hooks/pre-commit", .{}));
 }
 
+test "shell: at the time limit nothing of the command runs on, not even its next step" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    // (the job waited for is ended before the shell that waits, with many others between them:
+    // a shell still running then would go on to the next step)
+    const cmd = "sleep 30 & p=$!; for i in {1..200}; do sleep 30 & done; wait $p; echo late > late";
+    for (0..3) |_| {
+        const r = try shell.run(b.ar.allocator(), io, .{ .root = b.root, .command = cmd, .cache = b.cache, .timeout_s = 1 });
+        try testing.expectEqual(shell.End.timeout, r.end);
+        try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "p/late", .{}));
+    }
+}
+
 test "shell: time runs out, a stop ends it, and nothing stays behind" {
     var b: Box = undefined;
     try b.init();
