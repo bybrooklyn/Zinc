@@ -200,7 +200,7 @@ package: int8 trunk, n-gram table in 4 bits (+0.003 prose, +0.002 code, +0.001 m
 
 **The small draft head** (`~/.zinc/models/mtp-small.safetensors`, 0.48 GB) stands in for a package's full head.
 `zn pull` on a Mac fetches it and leaves the full one out (1.24 GB less), if Hugging Face has exactly the file whose checksum
-is in `small_pull.zig`; else the package comes whole, and `zn setup` offers to make the small head from it
+is in `small_pull.zig`; else the package comes whole, and `zn setup` offers to make the small head from it. With no head where Zinc looks, `zn doctor` and the start of `zn chat` say so
 (`zn mtp-small --model PKG --mtp PKG --out FILE` by hand). gen and serve
 find it there. While it is loaded the expert tier is 0.46 GB smaller.
 

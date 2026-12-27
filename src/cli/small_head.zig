@@ -62,6 +62,38 @@ pub fn makeIt(io: std.Io, a: std.mem.Allocator, pkg: []const u8, dst: []const u8
     return setup.runSelf(io, a, &.{ "mtp-small", "--model", pkg, "--mtp", pkg, "--out", dst }, out);
 }
 
+/// Why a Mac drafts without the head: no file of it where `there` looks, and `zn setup` can
+/// fetch it (the package has no full one) or make it (it has). Null: it is there, or `pkg` is no package.
+pub const Lack = enum { fetch, make };
+
+pub fn lack(io: std.Io, a: std.mem.Allocator, home: []const u8, pkg: []const u8) !?Lack {
+    if (!mount.isPackage(io, pkg) or try there(io, a, home, pkg) != null) return null;
+    return if (hasHead(io, a, pkg)) .make else .fetch;
+}
+
+pub fn lackLine(l: Lack) []const u8 {
+    return switch (l) {
+        .fetch => "No small draft head on this Mac, so replies are slower. `zn setup` offers to download it (0.48 GB).",
+        .make => "No small draft head on this Mac, so replies are slower. `zn setup` offers to make it from the model (0.48 GB on the disk).",
+    };
+}
+
+test "a Mac without the small head is told how to get it, one with it is told nothing" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try @import("../zir/mount_test.zig").HeadPkg.init(true);
+    defer f.deinit();
+    const home = try std.fmt.allocPrint(a, "{s}/no-home", .{f.pkg});
+    try t.expectEqual(Lack.make, (try lack(t.io, a, home, f.pkg)).?);
+    try f.leaveOut();
+    try t.expectEqual(Lack.fetch, (try lack(t.io, a, home, f.pkg)).?);
+    try std.Io.Dir.cwd().writeFile(t.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/" ++ name, .{f.pkg}), .data = "x" });
+    try t.expect(try lack(t.io, a, home, f.pkg) == null);
+    try t.expect(try lack(t.io, a, home, "no-package") == null);
+}
+
 /// The download that a head left out by `zn pull --no-mtp` would be; null: the package has none to fetch.
 fn headBytes(io: std.Io, gpa: std.mem.Allocator, pkg: []const u8) !?u64 {
     var p = @import("../zir/verify.zig").open(io, gpa, pkg) catch return null;
