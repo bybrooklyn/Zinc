@@ -20,8 +20,8 @@ pub const build_dirs = [_][]const u8{ "node_modules", "zig-out", ".zig-cache", "
 /// folder, or a build has left its mark in it.
 const maybe_dirs = [_][]const u8{ "target", "dist", "build", "out", "coverage", "venv" };
 const marks = [_][:0]const u8{ "CACHEDIR.TAG", "pyvenv.cfg", "CMakeCache.txt" }; // cargo and others; Python; CMake
-pub const build_ends = [_][]const u8{ ".o", ".pyc", ".class", ".obj", ".gcda", ".gcno" };
-const maybe_ends = [_][]const u8{ ".a", ".so" }; // a library somebody was given has them too
+pub const build_ends = [_][]const u8{ ".o", ".pyc", ".class", ".gcda", ".gcno" };
+const maybe_ends = [_][]const u8{ ".a", ".so", ".obj" }; // a library somebody was given has them too, and a 3D model
 
 /// Why there is no copy of a file.
 pub const Why = enum {

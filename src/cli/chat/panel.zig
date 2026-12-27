@@ -243,7 +243,7 @@ pub const Panel = struct {
             p.cur[p.tab] = c;
             return was == c;
         }
-        if (p.tab < p.qs.len or row < d.end) return false;
+        if (p.tab < p.qs.len or row != d.end + 1) return false; // (`takes`)
         p.last = max_questions; // "Send"
         return true;
     }
@@ -559,6 +559,10 @@ test "a panel: a click marks, a click on the marked one takes, tabs open, and th
     }
     out.clearRetainingCapacity();
     d = try p.draw(&out.writer, 70, 30, false); // the answers: a click on one goes back to it, one on the last row sends
+    for (d.end..d.end + 8) |y| { // only what the pointer is a hand over sends them, not the keys under it
+        errdefer std.debug.print("row {d}, end {d}\n", .{ y, d.end });
+        try std.testing.expectEqual(p.takes(&d, y, 5), p.click(&d, y, 5));
+    }
     try std.testing.expect(p.click(&d, 5, 5) and !p.click(&d, 3, 5) and p.tab == 1);
     for ([_]isize{ -1, 1, 1, 1, 1, 1 }) |by| p.turn(by);
     try std.testing.expect(p.cur[1] == 3 and p.state == .open);

@@ -9,14 +9,15 @@ pub const Sum = [64]u8;
 
 pub const Head = struct { commit: ?[40]u8 = null, sha256: ?Sum = null };
 
-/// The first answer only: huggingface.co names both, the CDN it sends us on to does not.
+/// The first answer that names something: huggingface.co names both, the CDN it sends us on to does not.
+/// Before it can stand a proxy's own answer (to CONNECT), and those of tries that failed.
 pub fn parse(text: []const u8) Head {
     @setRuntimeSafety(true);
     var h: Head = .{};
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \r");
-        if (line.len == 0) break;
+        if (line.len == 0) if (h.commit != null or h.sha256 != null) break else continue;
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         const v = std.mem.trim(u8, line[colon + 1 ..], " \"");
         // a small file's etag is its git hash: 40 digits, no SHA-256
@@ -97,6 +98,13 @@ test "head: the commit and the SHA-256 of Hugging Face's first answer" {
     try std.testing.expect(s.sha256 == null and s.commit == null);
     try std.testing.expect(parse("").commit == null);
     try std.testing.expect(parse("x-repo-commit: ../../../../../../etc/passwd-and-some-more\n").commit == null);
+    // behind a proxy its own answer comes first, in whatever words it likes; so does that of a try that failed
+    for ([_][]const u8{ "HTTP/1.1 200 Connection established\r\n\r\n", "HTTP/1.1 200 OK\r\nProxy-Agent: x\r\n\r\n", "HTTP/2 503 \r\nretry-after: 1\r\n\r\n" }) |before| {
+        const all = try std.mem.concat(std.testing.allocator, u8, &.{ before, "HTTP/2 302 \r\nx-repo-commit: c93e56b88723044caa5fb44d752795e41f7a0cc8\r\nx-linked-etag: \"" ++ sha ++ "\"\r\n\r\n" });
+        defer std.testing.allocator.free(all);
+        const p = parse(all);
+        try std.testing.expect(p.commit != null and p.sha256 != null);
+    }
 }
 
 test "record: what was checked, the last line about a file counting" {

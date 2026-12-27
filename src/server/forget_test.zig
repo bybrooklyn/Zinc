@@ -23,8 +23,13 @@ const Rig = struct {
     store: kept.Store,
     slots: Slots,
     s: *Scheduler,
+    idle_ns: u64 = 5 * 60 * std.time.ns_per_s,
 
     fn init(r: *Rig, n: usize) !void {
+        return r.initIdle(n, 5 * 60 * std.time.ns_per_s);
+    }
+    fn initIdle(r: *Rig, n: usize, idle_ns: u64) !void {
+        r.idle_ns = idle_ns;
         try r.f.init();
         errdefer r.f.deinit();
         const a = r.f.arena.allocator();
@@ -35,7 +40,7 @@ const Rig = struct {
         r.store.turn = mark;
         r.slots = try Slots.init(testing.allocator, &r.f.model, .{ .max_context = 8192, .conv = &r.store, .turn = mark, .disk = .{ .io = io, .dir = r.dir, .variant = 1 } }, n, std.math.maxInt(usize));
         errdefer r.slots.deinit();
-        r.s = try Scheduler.create(testing.allocator, io, &r.slots, .{ .prefix_every = 64 });
+        r.s = try Scheduler.create(testing.allocator, io, &r.slots, .{ .prefix_every = 64, .conv_idle_ns = r.idle_ns });
         errdefer r.s.destroy();
         try r.s.start();
         r.f.cfg.loaded_model = null;
@@ -201,4 +206,48 @@ test "a chat is deleted while its reply is being written: the reply ends first" 
     th.join();
     try testing.expect(std.mem.startsWith(u8, try r.f.call(r.f.cfg, "GET", try r.f.path("/zinc/conversations/{s}", .{id}), ""), "HTTP/1.1 404"));
     try testing.expectEqual([2]usize{ 0, 0 }, try r.holds(same));
+}
+
+/// Holds the write of an idle chat's state, on the scheduler's thread.
+const Writes = struct {
+    var in: std.atomic.Value(bool) = .init(false);
+    var go: std.atomic.Value(bool) = .init(false);
+    var paused: std.atomic.Value(bool) = .init(false);
+    var s: *Scheduler = undefined;
+    fn hold(_: u64, _: u64) void {
+        if (std.Thread.getCurrentId() != s.tid.load(.acquire)) return;
+        in.store(true, .release);
+        while (!go.load(.acquire)) std.Thread.yield() catch {};
+    }
+    fn pause() void {
+        s.pause();
+        paused.store(true, .release);
+        s.unpause();
+    }
+};
+
+test "nobody touches a chat's state while it is saved for having been idle: a delete waits for the end of it" {
+    var r: Rig = undefined;
+    try r.initIdle(1, 0); // idle at once
+    defer r.deinit();
+    for ([_]*std.atomic.Value(bool){ &Writes.in, &Writes.go, &Writes.paused }) |x| x.store(false, .release);
+    Writes.s = r.s;
+    kept.Store.on_save = Writes.hold;
+    defer kept.Store.on_save = null;
+    defer Writes.go.store(true, .release);
+    const id = try r.chat();
+    _ = try r.turn(id, a_only ++ filler);
+    var waited: usize = 0;
+    while (!Writes.in.load(.acquire) and waited < 3000) : (waited += 1) try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    try testing.expect(Writes.in.load(.acquire));
+    // what forget.states and a prompt's pictures do before they read or free a slot
+    const th = try std.Thread.spawn(.{}, Writes.pause, .{});
+    try std.Io.sleep(io, .fromMilliseconds(200), .awake);
+    const early = Writes.paused.load(.acquire);
+    Writes.go.store(true, .release);
+    th.join();
+    try testing.expect(!early);
+    // and then the chat goes, with what was just written
+    _ = try r.delete(id);
+    try testing.expectEqual([2]usize{ 0, 0 }, try r.holds(a_only));
 }
