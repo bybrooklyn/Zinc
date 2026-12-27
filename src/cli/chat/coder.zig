@@ -39,6 +39,7 @@ const servers = @import("servers.zig");
 const exit_line = @import("exit_line.zig");
 const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
+const pr_wish = @import("pr_wish.zig");
 const plainly = @import("plainly.zig");
 const allowed = @import("allowed.zig");
 const Convo = @import("convo.zig").Convo;
@@ -123,6 +124,7 @@ pub const Coder = struct {
     mode: Mode = .manual,
     only: ?[]const []const u8 = null, // -p --allowed-tools (only.zig); null: all
     planning: bool = false, // plan mode: it looks, and changes nothing
+    wish: pr_wish.Wish = .{}, // the user asked for a pull request
     always: bool = false, // "always" for a change to a file: no more of those questions in this chat
     own_dirs: []const []const u8 = &.{}, // Zinc's own folders for scratch files (`tmp`, `cache`), links followed
     allow_file: []const u8 = "", // where "always" for a command is kept (allowed.zig); "": nowhere
@@ -233,6 +235,7 @@ pub const Coder = struct {
         c.always = false;
         c.web = false;
         c.private = false;
+        c.wish = .{};
         c.outlines.all.clearRetainingCapacity();
         c.quiet.deinit(c.project.gpa);
         if (c.ground) |g| g.forget();
@@ -477,7 +480,7 @@ pub const Coder = struct {
             const f = sink.questions orelse return bad(a, x.name, "nobody is here to answer: decide yourself and say what you chose");
             const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
             defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
-            return ask_zig.run(a, o, sink.ctx, f);
+            return ask_zig.run(a, o, sink.ctx, f, &c.wish);
         }
         if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
         if (std.mem.eql(u8, x.name, "memory")) return @import("memory_tool.zig").call(c, a, o, sink);
@@ -782,7 +785,8 @@ pub const Coder = struct {
             if (v != .run) return .{ .ok = false, .text = "Plan mode is on: with outside only commands that just read run now. Put this one into the plan.", .summary = try std.mem.concat(a, u8, &.{ "Did not run while planning: ", first }) };
         }
         // (in the sandbox the project is read-only then: nothing to ask about)
-        const q = if (look) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
+        const wished = if (look or !outside or screen != null or tool.yes(o, "background")) null else try c.coveredByWish(a, cmd, first, sink);
+        const q = if (look or wished != null) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
         if (root.never.len > 0 or (once_root and q == null)) return .{ .ok = false, .text = if (root.never.len > 0) root.never else nobody, .summary = try std.mem.concat(a, u8, &.{ "Not run: ", first }) };
         if (q) |x| {
             if (sink.approve == null) {
@@ -826,6 +830,7 @@ pub const Coder = struct {
                     if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {};
                 },
                 .no => |w| {
+                    c.wish = .{};
                     if (more.len > 0) c.quiet.refuse(kind, more.len);
                     return .{ .ok = false, .text = w orelse no_again, .summary = "Not run" };
                 },
@@ -876,7 +881,7 @@ pub const Coder = struct {
         var opts: shell_zig.Options = .{
             .root = c.stands(),
             .ground = bare_,
-            .command = try c.withTmp(a, if (cut) |x| x.command else cmd, outside),
+            .command = try pinned(a, wished, try c.withTmp(a, if (cut) |x| x.command else cmd, outside)),
             .cut = cut,
             .outside = outside,
             .path = if (outside) try @import("own_path.zig").of(a, &c.where(false), cmd, reads or known or (root.any and q == null)) else null,
@@ -971,6 +976,10 @@ pub const Coder = struct {
         if (c.tmp) |t| r.text = try scratch.here(a, r.text, t);
         const no_hit = r.end == .exited and try exit_line.noHit(a, cmd, r.code);
         const good = r.end == .exited and (r.code == 0 or no_hit);
+        // one pull request: made, or there already
+        if (wished) |x| if (x.creates and (good or std.mem.indexOf(u8, r.text, "/pull/") != null)) {
+            c.wish = .{};
+        };
         const end = switch (r.end) {
             .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
             .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
@@ -1094,6 +1103,23 @@ pub const Coder = struct {
             try out.print(a, "[Job {d} ended, {s}: {s}. All it printed: read_file /tmp/{s}. {s}:\n{s}]\n", .{ j.id, how, j.name, if (j.o.cut) |x| x.name else j.log.name, if (failed) "What failed" else "The end of it", std.mem.trimEnd(u8, cut[from..], "\n") });
         }
         return out.items;
+    }
+
+    /// Null: the user's wish for a pull request does not cover `cmd`, and it is weighed as usual.
+    fn coveredByWish(c: *Coder, a: Allocator, cmd: []const u8, first: []const u8, sink: Sink) !?pr_wish.Cover {
+        const x = c.chat orelse return null;
+        if (!c.user or c.helper or c.by_plugin or c.bare() or !quiet.on(c, sink) or (c.web and c.private)) return null;
+        if (!try c.wish.stands(a, x.convo.msgs.items, x.pasted)) return null;
+        const got = try pr_wish.covers(a, &c.where(false), cmd) orelse return null;
+        if (c.web and (try @import("../../tools/gitbox.zig").plan(a, c.project.io, c.project.root, &.{})).hooks_inside) return null;
+        // (words that pr_words cannot read: the judge may, and can only say no)
+        if (c.wish.later and (try c.judged(a, cmd, null, first, sink)).told) return null;
+        return got;
+    }
+
+    /// gh is told the repository: it would else take a fork's parent.
+    fn pinned(a: Allocator, wished: ?pr_wish.Cover, cmd: []const u8) ![]const u8 {
+        return if (wished) |x| std.fmt.allocPrint(a, "export GH_REPO={s}\n{s}", .{ x.repo, cmd }) else cmd;
     }
 
     /// A question about a command: why it is asked, and what "always" would cover.
@@ -1455,6 +1481,7 @@ test {
     _ = @import("near.zig");
     _ = hot;
     _ = @import("asks.zig");
+    _ = @import("pr_wish.zig");
     _ = @import("block.zig");
     _ = dots_zig;
     _ = @import("own_home.zig");

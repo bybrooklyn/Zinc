@@ -15,13 +15,14 @@ pub const json =
 /// Shows the questions; the answers in words, or null when the user closed them.
 pub const Asker = *const fn (*anyopaque, Allocator, []const panel.Question) anyerror!?[]const []const u8;
 
-pub fn run(a: Allocator, o: std.json.ObjectMap, ctx: *anyopaque, f: Asker) !project.Result {
+pub fn run(a: Allocator, o: std.json.ObjectMap, ctx: *anyopaque, f: Asker, wish: ?*@import("pr_wish.zig").Wish) !project.Result {
     const qs = parse(a, o) catch return .{ .ok = false, .summary = "Asked nothing", .text = "ask_user takes questions: a list of one to four, each with question and options, and each option with a label." };
     const got = try f(ctx, a, qs) orelse return .{ .ok = true, .summary = "Asked you, no answer", .text = "The user closed the questions without an answer. Go on with the reading you think best and say which it was, or stop if you cannot." };
     var out: std.Io.Writer.Allocating = .init(a);
     var seen: std.Io.Writer.Allocating = .init(a);
     try out.writer.writeAll("The user's answers:\n");
     for (qs, got) |q, x| {
+        if (wish) |w| w.answered(x);
         try out.writer.print("- {s} {s}\n", .{ q.text, x });
         try seen.writer.print("{s}: {s}\n", .{ if (q.head.len > 0) q.head else q.text, x });
     }
@@ -97,13 +98,13 @@ test "chat ask_user: questions in, answers out; what is no question says how" {
     };
     var x: u8 = 0;
     const o = try T.of(a, "{\"questions\":[{\"question\":\"Which one?\",\"header\":\"Kind\",\"options\":[{\"label\":\"A\",\"description\":\"d\"},\"B\"]},{\"question\":\"Why?\",\"options\":[]}]}");
-    const r = try run(a, o, &x, T.first);
+    const r = try run(a, o, &x, T.first, null);
     try std.testing.expectEqualStrings("The user's answers:\n- Which one? A\n- Why? typed\n", r.text);
     try std.testing.expectEqualStrings("Kind: A\nWhy?: typed\n", r.preview);
-    try std.testing.expect(r.ok and (try run(a, o, &x, T.closed)).ok);
-    for ([_][]const u8{ "{}", "{\"questions\":[]}", "{\"questions\":[{}]}", "{\"questions\":\"no\"}" }) |s| try std.testing.expect(!(try run(a, try T.of(a, s), &x, T.first)).ok);
+    try std.testing.expect(r.ok and (try run(a, o, &x, T.closed, null)).ok);
+    for ([_][]const u8{ "{}", "{\"questions\":[]}", "{\"questions\":[{}]}", "{\"questions\":\"no\"}" }) |s| try std.testing.expect(!(try run(a, try T.of(a, s), &x, T.first, null)).ok);
     const t = try T.of(a, "{\"questions\":\"[{\\\"question\\\":\\\"Q?\\\",\\\"options\\\":[\\\"A\\\"]}]\"}");
-    try std.testing.expect((try run(a, t, &x, T.first)).ok);
+    try std.testing.expect((try run(a, t, &x, T.first, null)).ok);
     // a line break in an answer would put the rows under it, and the cursor, in the wrong place
     const odd = try parse(a, try T.of(a, "{\"questions\":[{\"question\":\"Q?\",\"header\":\"a\\nb\",\"options\":[{\"label\":\"Ask\\nfirst\",\"description\":\"x\\ty\"}]}]}"));
     try std.testing.expectEqualStrings("Ask first|x y|a b", try std.mem.join(a, "|", &.{ odd[0].choices[0].label, odd[0].choices[0].note, odd[0].head }));
