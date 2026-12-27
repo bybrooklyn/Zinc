@@ -34,6 +34,8 @@ pub const Two = struct {
         const home = try std.fs.path.join(a, &.{ s.g.undo_dir, ".zinc" });
         try std.Io.Dir.cwd().createDirPath(io, home);
         try s.w.init(t.allocator, io, home);
+        // nothing listens at port 1: not the 8080 of a `zn serve` that the user has running
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ s.w.data, "config.json" }), .data = "{\"port\":1}" });
         s.w.catalogue = "http://127.0.0.1:1/";
         s.w.near = false;
         s.w.root = s.g.k.project.root;
@@ -176,7 +178,11 @@ test "who: back to Zinc's own model when its server is gone meanwhile: it does n
     try s.connect();
     try t.expect(try c.line("hello") and try c.line("/model big") and try c.line("who?"));
     const libc = @import("../../sys/pc.zig").c;
-    _ = libc.shutdown(s.g.s.fd, libc.SHUT.RDWR);
+    if (comptime @import("builtin").os.tag.isDarwin()) {
+        // macOS does not shut a listener: it is closed, and what `deinit` closes is something else
+        _ = libc.close(s.g.s.fd);
+        s.g.s.fd = libc.open("/dev/null", .{});
+    } else _ = libc.shutdown(s.g.s.fd, libc.SHUT.RDWR);
     try t.expect(try c.line("/model zinc"));
     try has(s.g.out.written(), "Qwen4 does not run any more. zn serve starts it, then pick it again.");
     try t.expect(std.mem.indexOf(u8, s.g.out.written(), "Qwen4 answers now") == null);
