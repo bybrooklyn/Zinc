@@ -202,6 +202,7 @@ pub const Dock = struct {
     seen: usize = 0, // of `pend`: whole, and looked at. While a chat is opened megabytes can wait there
     past: std.ArrayList(u8) = .empty, // for the terminal itself: a picture's data
     o: std.ArrayList(u8) = .empty,
+    late: std.ArrayList(u8) = .empty, // of `o`, what a stuck terminal did not take and nothing can draw again
     pen: Pen = .{},
     deep: usize = 0, // pictures begun (`open`)
     new: Rows = .{},
@@ -244,7 +245,10 @@ pub const Dock = struct {
         defer d.unlock();
         d.o.clearRetainingCapacity();
         d.held = false;
-        if (d.far and !term.takes(d.fd, 500)) term.discard(d.fd);
+        if (d.far and !term.takes(d.fd, 500)) {
+            term.discard(d.fd);
+            d.late.clearRetainingCapacity(); // the terminal's own settings must get through
+        }
         if (d.scr == null) d.words();
         if (d.keys) d.print("{s}", .{screen.keys_off});
         if (d.scr != null) {
@@ -257,7 +261,7 @@ pub const Dock = struct {
 
     pub fn free(d: *Dock) void {
         if (d.scr) |*x| x.deinit();
-        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
+        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.late, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
         d.starts.deinit(d.gpa);
     }
 
@@ -1208,6 +1212,10 @@ pub const Dock = struct {
     }
 
     fn send(d: *Dock) void {
+        if (d.late.items.len > 0) { // first, from the byte where it was cut
+            d.o.insertSlice(d.gpa, 0, d.late.items) catch {};
+            d.late.clearRetainingCapacity();
+        }
         var s: []const u8 = d.o.items;
         while (s.len > 0) {
             const n = libc.write(d.fd, s.ptr, s.len);
@@ -1216,6 +1224,8 @@ pub const Dock = struct {
                 if (n < 0 and e == .INTR) continue;
                 if (n < 0 and e == .AGAIN and term.takes(d.fd, 2000)) continue;
                 d.stuck = n < 0 and e == .AGAIN;
+                // (the text in the terminal's own history is kept nowhere else)
+                if (d.stuck and d.scr == null) d.late.appendSlice(d.gpa, s) catch {};
                 return;
             }
             s = s[@intCast(n)..];

@@ -17,6 +17,31 @@ const Master = struct {
         }
         return buf[0..n];
     }
+    /// The other end read all the time, into a pipe the test reads when it likes: macOS keeps only
+    /// 1 KB of a pty, and a write longer than that waits for its reader.
+    const Relay = struct {
+        fds: [2]std.c.fd_t = undefined,
+        done: std.atomic.Value(bool) = .init(false),
+        thread: std.Thread = undefined,
+        fn start(r: *Relay, m: std.c.fd_t) !void {
+            if (std.c.pipe(&r.fds) != 0) return error.Unexpected;
+            r.thread = try std.Thread.spawn(.{}, run, .{ r, m });
+        }
+        fn run(r: *Relay, m: std.c.fd_t) void {
+            var buf: [1024]u8 = undefined;
+            var fds = [_]std.c.pollfd{.{ .fd = m, .events = std.c.POLL.IN, .revents = 0 }};
+            while (!r.done.load(.acquire)) {
+                if (std.c.poll(&fds, 1, 10) <= 0) continue;
+                const n = std.c.read(m, &buf, buf.len);
+                if (n <= 0 or std.c.write(r.fds[1], &buf, @intCast(n)) != n) return;
+            }
+        }
+        fn stop(r: *Relay) void {
+            r.done.store(true, .release);
+            r.thread.join();
+            for (r.fds) |f| _ = std.c.close(f);
+        }
+    };
     fn has(s: []const u8, all: []const []const u8) !void {
         for (all) |x| if (std.mem.indexOf(u8, s, x) == null) {
             std.debug.print("no {f} in {f}\n", .{ std.ascii.hexEscape(x, .lower), std.ascii.hexEscape(s, .lower) });
@@ -37,10 +62,15 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     var raw = try term.Raw.enter(p.s, &sink.writer);
     defer raw.leave(); // always restore, even on an early failure
 
+    var relay: Master.Relay = .{};
+    try relay.start(p.m);
+    defer relay.stop();
+    const from = relay.fds[0]; // what the terminal was sent
+
     var buf: [8192]u8 = undefined;
     var d: Dock = .{ .gpa = std.testing.allocator, .io = std.testing.io, .fd = p.s };
     d.start();
-    try Master.has(Master.read(p.m, &buf), &.{"\x1b[1;16r"}); // 20 rows, 4 of them down here
+    try Master.has(Master.read(from, &buf), &.{"\x1b[1;16r"}); // 20 rows, 4 of them down here
     const T = struct {
         fn draw(x: *Dock, line: []const u8, menu: []const Row) void {
             x.lock();
@@ -50,55 +80,55 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     };
     T.draw(&d, "hi", &.{});
     // the working row and the empty one under it make six: the text moves up two
-    try Master.has(Master.read(p.m, &buf), &.{ "\x1b8\x1bD\x1bD\x1b[2A\x1b7\x1b[1;14r", "Reading", "────────────", "›", " hi", "~/a", "model", "\x1b[18;5H" });
+    try Master.has(Master.read(from, &buf), &.{ "\x1b8\x1bD\x1bD\x1b[2A\x1b7\x1b[1;14r", "Reading", "────────────", "›", " hi", "~/a", "model", "\x1b[18;5H" });
     try d.w.writeAll("Hello \x1b[1mworld\n");
     try d.w.flush();
-    try Master.has(Master.read(p.m, &buf), &.{"\x1b8Hello \x1b[1mworld\r\n\x1b7\x1b[18;5H"});
+    try Master.has(Master.read(from, &buf), &.{"\x1b8Hello \x1b[1mworld\r\n\x1b7\x1b[18;5H"});
     T.draw(&d, "one\ntwo", &.{ .{ .name = "/a", .on = true }, .{ .name = "/b" } });
-    try Master.has(Master.read(p.m, &buf), &.{ "\x1b[4A\x1b7\x1b[1;10r", "two", "/a" });
+    try Master.has(Master.read(from, &buf), &.{ "\x1b[4A\x1b7\x1b[1;10r", "two", "/a" });
     T.draw(&d, "", &.{}); // fewer rows: the text stays where it is
-    const less = Master.read(p.m, &buf);
+    const less = Master.read(from, &buf);
     try Master.has(less, &.{ "\x1b[11;1H\x1b[0m\x1b[K\x1b[12;1H\x1b[0m\x1b[K\x1b[13;1H\x1b[0m\x1b[K\x1b[14;1H\x1b[0m\x1b[K\x1b[1;14r", "\x1b[18;3H" });
     try std.testing.expect(std.mem.indexOf(u8, less, "\x1b7") == null);
     T.draw(&d, "x", &.{}); // a letter costs its place and itself
-    try std.testing.expectEqualStrings("\x1b[18;3H\x1b[mx", Master.read(p.m, &buf));
+    try std.testing.expectEqualStrings("\x1b[18;3H\x1b[mx", Master.read(from, &buf));
     T.draw(&d, "x", &.{}); // the same again: nothing
-    try std.testing.expectEqual(@as(usize, 0), Master.read(p.m, &buf).len);
+    try std.testing.expectEqual(@as(usize, 0), Master.read(from, &buf).len);
     T.draw(&d, "a\x1b]52;c;QQ==\x07\x1b[2Jb", &.{}); // (an old message from a file: its sequences stay out)
-    const odd = Master.read(p.m, &buf);
+    const odd = Master.read(from, &buf);
     try std.testing.expect(std.mem.indexOf(u8, odd, "ab") != null and std.mem.indexOf(u8, odd, "\x1b]") == null and std.mem.indexOf(u8, odd, "\x1b[2J") == null);
     T.draw(&d, "x", &.{});
-    _ = Master.read(p.m, &buf);
+    _ = Master.read(from, &buf);
     d.lock();
     d.clear(); // Ctrl+L: what is on screen goes up into the scrollback first
     d.unlock();
-    const gone = Master.read(p.m, &buf);
+    const gone = Master.read(from, &buf);
     try std.testing.expect(std.mem.count(u8, gone, "\n") == 14 and std.mem.indexOf(u8, gone, "\n\x1b[2J") != null);
     d.lock();
     d.clear(); // nothing new: no rows of blanks
     d.unlock();
-    try std.testing.expect(std.mem.indexOf(u8, Master.read(p.m, &buf), "\n") == null);
+    try std.testing.expect(std.mem.indexOf(u8, Master.read(from, &buf), "\n") == null);
     T.draw(&d, "x", &.{});
-    _ = Master.read(p.m, &buf);
+    _ = Master.read(from, &buf);
     d.rows = 9; // a low window: a menu leaves the line in sight, and shows the chosen one
     var menu: [9]Row = undefined;
     for (&menu, 0..) |*m, i| m.* = .{ .name = ([_][]const u8{ "/m0", "/m1", "/m2", "/m3", "/m4", "/m5", "/m6", "/m7", "/m8" })[i], .on = i == 5 };
     T.draw(&d, "/lin", &menu);
-    const low = Master.read(p.m, &buf);
+    const low = Master.read(from, &buf);
     try Master.has(low, &.{ "/lin", "/m3", "/m5" });
     try std.testing.expect(std.mem.indexOf(u8, low, "/m2") == null and std.mem.indexOf(u8, low, "/m6") == null);
     d.rows = 20;
     T.draw(&d, "x", &.{});
-    _ = Master.read(p.m, &buf);
+    _ = Master.read(from, &buf);
     ws.col = 30; // each of the box's rows is two now
     _ = std.c.ioctl(p.s, @bitCast(@as(c_uint, set)), &ws);
     d.lock();
     try std.testing.expect(d.resize() and !d.resize());
     d.unlock();
-    try Master.has(Master.read(p.m, &buf), &.{"\x1b[6A\r\x1b[J"});
+    try Master.has(Master.read(from, &buf), &.{"\x1b[6A\r\x1b[J"});
     // text that waits as the window changes is written once the old rows are gone
     T.draw(&d, "x", &.{});
-    _ = Master.read(p.m, &buf);
+    _ = Master.read(from, &buf);
     const long: [5000]u8 = @splat('w'); // more than its buffer holds: taken in, and not drawn yet
     try d.w.writeAll(&long);
     ws.col = 40;
@@ -106,10 +136,69 @@ test "chat pty: they keep their place; the text above has the rest, and gets all
     d.lock();
     try std.testing.expect(d.resize());
     d.unlock();
-    const late = Master.read(p.m, &buf);
+    const late = Master.read(from, &buf);
     try std.testing.expect(std.mem.indexOf(u8, late, "\x1b[J").? < std.mem.indexOf(u8, late, "ww").? and !d.fresh and !d.ended);
     d.stop();
-    try Master.has(Master.read(p.m, &buf), &.{"\x1b7\x1b[r\x1b8\r\x1b[J"});
+    try Master.has(Master.read(from, &buf), &.{"\x1b7\x1b[r\x1b8\r\x1b[J"});
+}
+
+test "chat pty: far away and in the terminal's own history, a terminal that stops reading loses no line" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
+    const p = Pty.open() orelse return error.SkipZigTest;
+    defer p.close();
+    var ws: std.c.winsize = .{ .row = 20, .col = 60, .xpixel = 0, .ypixel = 0 };
+    _ = std.c.ioctl(p.s, @bitCast(@as(c_uint, if (@hasDecl(std.c.T, "IOCSWINSZ")) std.c.T.IOCSWINSZ else 0x80087467)), &ws);
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    var raw = try term.Raw.enter(p.s, &sink.writer);
+    defer raw.leave();
+    const Reader = struct {
+        got: std.ArrayList(u8) = .empty,
+        done: std.atomic.Value(bool) = .init(false),
+        fn run(r: *@This(), m: std.c.fd_t) void {
+            var buf: [4096]u8 = undefined;
+            while (true) {
+                const some = Master.read(m, &buf);
+                r.got.appendSlice(std.testing.allocator, some) catch return;
+                if (some.len == 0 and r.done.load(.acquire)) return;
+            }
+        }
+    };
+    var r: Reader = .{};
+    defer r.got.deinit(std.testing.allocator);
+    var d: Dock = .{ .gpa = std.testing.allocator, .io = std.testing.io, .fd = p.s, .far = true };
+    var buf: [4096]u8 = undefined;
+    d.start();
+    _ = Master.read(p.m, &buf);
+    for (0..3000) |i| try d.w.print("row {d:0>4} of a long answer that nobody fetches for a while\n", .{i});
+    try d.w.flush();
+    d.lock();
+    d.drawn_at = 0;
+    d.show(.{ .left = "~/a" }); // nothing is read: it gives up on this one
+    const stuck = d.stuck;
+    d.unlock();
+    const th = try std.Thread.spawn(.{}, Reader.run, .{ &r, p.m });
+    var n: usize = 0;
+    while (n < 100 and (d.stuck or d.late.items.len > 0)) : (n += 1) {
+        _ = term.takes(d.fd, 100);
+        d.lock();
+        d.show(.{ .left = "~/a" });
+        d.unlock();
+    }
+    d.stop();
+    r.done.store(true, .release);
+    th.join();
+    try std.testing.expect(stuck);
+    var rows: usize = 0;
+    var at: usize = 0;
+    var name: [16]u8 = undefined;
+    for (0..3000) |i| {
+        const x = try std.fmt.bufPrint(&name, "row {d:0>4}", .{i});
+        if (std.mem.indexOfPos(u8, r.got.items, at, x)) |k| {
+            at = k;
+            rows += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3000), rows); // each one, in order
 }
 
 test "chat pty: far away the words wait for the picture, a typed letter does not, and the wheel is one picture" {
