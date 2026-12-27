@@ -217,3 +217,27 @@ test "mcp http: the watchdog is gone the moment the answer is there" {
     // (Windows sleeps in ticks of up to 16 ms: a hundred of the short sleeps above are 1.6 s there)
     if (@import("builtin").os.tag != .windows) try std.testing.expect(rpc.now(io) - t0 < 900); // looking every 10 ms took a second
 }
+
+test "mcp http: the watchdog ends a read that waits on a std socket" {
+    const io = std.testing.io;
+    const pc = @import("../sys/pc.zig");
+    const lfd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0); // it takes the connection and says nothing
+    defer _ = libc.close(lfd);
+    var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    try std.testing.expectEqual(0, libc.bind(lfd, @ptrCast(&addr), len));
+    try std.testing.expectEqual(0, libc.listen(lfd, 4));
+    try std.testing.expectEqual(0, libc.getsockname(lfd, @ptrCast(&addr), &len));
+    const at = try std.Io.net.IpAddress.parse("127.0.0.1", std.mem.bigToNative(u16, addr.port));
+    const stream = try at.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    const t0 = rpc.now(io);
+    var d: Dog = .{ .fd = pc.fdOf(stream.socket.handle), .deadline = t0 + 500, .io = io };
+    const th = try std.Thread.spawn(.{}, Dog.run, .{&d});
+    defer th.join();
+    defer d.done.set(io);
+    var buf: [64]u8 = undefined;
+    var r = stream.reader(io, &buf);
+    try std.testing.expect(std.meta.isError(r.interface.takeByte()));
+    try std.testing.expect(d.fired.load(.acquire) and rpc.now(io) - t0 < 5000);
+}
