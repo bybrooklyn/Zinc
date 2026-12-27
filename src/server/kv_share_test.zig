@@ -401,7 +401,7 @@ test "kv share: a subagent-sized request beside a long main turn finishes whole 
     var rig: Rig = undefined;
     try rig.init(gpa, false);
     defer rig.deinit();
-    const env = Env.set(&rig.model, 88);
+    const env = Env.set(&rig.model, 72); // both prompts go in first: in step, 88 need not pause either
     defer env.restore();
     var slots = try Slots.init(gpa, &rig.model, rig.settings(), 3, std.math.maxInt(usize));
     defer slots.deinit();
@@ -412,7 +412,7 @@ test "kv share: a subagent-sized request beside a long main turn finishes whole 
     var ps: [16]u32 = undefined;
     var cs = [_]Client{ greedy(ids(&pm, 24), 40), greedy(ids(&ps, 25), 24) };
     defer for (&cs) |*c| c.got.deinit(gpa);
-    try st.runAll(s, &rig.model, &cs);
+    try runTogether(s, &rig.model, &cs);
     try expectAlone(&rig, &cs);
     try testing.expectEqual(@as(u64, 0), s.mem_waits);
     try testing.expect(s.mem_pauses >= 1);
