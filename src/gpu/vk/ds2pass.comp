@@ -366,3 +366,44 @@ void main() {
     F32_AT(p.out_, 2u * DS2_B + 2u + p.s) = uintBitsToFloat(n);
 }
 #endif
+
+// Each of 6 rows' 16 best of its 8192 core logits, their softmax at inverse temperature beta, as the
+// entries ds2_embmix reads (idx, prob [6][8704], cnt [6]). Of equal logits the lower index. Grid 6, 256 threads.
+#ifdef K_ds2_top16
+PC { ptr x; float beta; ptr idx, prob, cnt; } p;
+shared float bv[8];
+shared uint bi[8];
+void main() {
+    uint r = BID.x, t = TID.x;
+    ptr x = p.x + uint64_t(r * 8192u) * 4, idx = p.idx + uint64_t(r * 8704u) * 4, prob = p.prob + uint64_t(r * 8704u) * 4;
+    float v[32];
+    float top = 0.f, sum = 0.f, mine = 0.f;
+    for (uint j = 0u; j < 32u; j++) v[j] = F32_AT(x, j * 256u + t);
+    for (uint k = 0u; k < 16u; k++) {
+        float m = NEG_INF;
+        uint b = ~0u;
+        for (uint j = 0u; j < 32u; j++)
+            if (v[j] > m) m = v[j], b = j * 256u + t;
+        for (uint o = 16u; o > 0u; o >>= 1u) {
+            float w = subgroupShuffleDown(m, o);
+            uint c = subgroupShuffleDown(b, o);
+            // (only a warp's first lane is read: what the others take from past it does not reach it)
+            if (w > m || (w == m && c < b)) m = w, b = c;
+        }
+        if ((t & 31u) == 0u) bv[t / 32u] = m, bi[t / 32u] = b;
+        barrier();
+        m = bv[0], b = bi[0];
+        for (uint w = 1u; w < 8u; w++)
+            if (bv[w] > m || (bv[w] == m && bi[w] < b)) m = bv[w], b = bi[w];
+        barrier();
+        b &= 8191u; // (in range whatever the logits: NaN ones have no best)
+        if (k == 0u) top = m;
+        float e = exp((m - top) * p.beta);
+        sum += e;
+        if (t == k) mine = e, U32_AT(idx, k) = b;
+        if (b % 256u == t) v[b / 256u] = NEG_INF;
+    }
+    if (t < 16u) F32_AT(prob, t) = mine / sum;
+    if (t == 0u) U32_AT(p.cnt, r) = 16u;
+}
+#endif
