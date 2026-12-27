@@ -159,3 +159,45 @@ test "closing a listener ends a worker that waits in accept again after it was w
     try std.testing.io.sleep(.fromMilliseconds(200), .awake); // it waits in accept by now
     closeListener(sock, std.mem.bigToNative(u16, addr.port), thread);
 }
+
+test "probe: what hangs on a std socket, and what ends it" {
+    if (!windows) return error.SkipZigTest;
+    const std = @import("std");
+    const io = std.testing.io;
+    const lfd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+    defer _ = c.close(lfd);
+    var addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: c.socklen_t = @sizeOf(c.sockaddr.in);
+    try std.testing.expectEqual(0, c.bind(lfd, @ptrCast(&addr), len));
+    try std.testing.expectEqual(0, c.listen(lfd, 4));
+    try std.testing.expectEqual(0, c.getsockname(lfd, @ptrCast(&addr), &len));
+    const at = try std.Io.net.IpAddress.parse("127.0.0.1", std.mem.bigToNative(u16, addr.port));
+    const stream = try at.connect(io, .{ .mode = .stream });
+    std.debug.print("PROBE connected\n", .{});
+    const R = struct {
+        done: std.atomic.Value(bool) = .init(false),
+        what: []const u8 = "",
+        fn run(r: *@This(), s: std.Io.net.Stream, i: std.Io) void {
+            var buf: [64]u8 = undefined;
+            var rd = s.reader(i, &buf);
+            _ = rd.interface.takeByte() catch {
+                r.what = if (rd.err) |e| @errorName(e) else "end";
+            };
+            r.done.store(true, .release);
+        }
+    };
+    var r: R = .{};
+    const th = try std.Thread.spawn(.{}, R.run, .{ &r, stream, io });
+    try io.sleep(.fromMilliseconds(500), .awake);
+    std.debug.print("PROBE read ended by itself: {}\n", .{r.done.load(.acquire)});
+    const rc = c.shutdown(fdOf(stream.socket.handle), 2);
+    const en = if (rc != 0) std.c._errno().* else 0;
+    try io.sleep(.fromMilliseconds(2000), .awake);
+    std.debug.print("PROBE winsock shutdown: rc {d}, errno {d} (128 is not a socket), read ended: {}\n", .{ rc, en, r.done.load(.acquire) });
+    cut(fdOf(stream.socket.handle));
+    try io.sleep(.fromMilliseconds(2000), .awake);
+    std.debug.print("PROBE abort: read ended: {}, {s}\n", .{ r.done.load(.acquire), r.what });
+    th.join();
+    stream.close(io);
+    return error.ProbeShowsItsOutput;
+}

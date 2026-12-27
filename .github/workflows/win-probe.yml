@@ -10,7 +10,7 @@ env:
 jobs:
   test-windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Checkout (SHA-256 repo; actions/checkout cannot fetch it)
         shell: bash # Git Bash, so the ubuntu checkout script runs unchanged
@@ -32,14 +32,14 @@ jobs:
           if ($got -ne $sum.ToLowerInvariant()) { throw "shasum mismatch for ${f}: $got != $sum" }
           Expand-Archive $f -DestinationPath .
           Add-Content $env:GITHUB_PATH "$PWD/zig-x86_64-windows-$env:ZIG_VER"
-      - name: chain, race, retry, coder, conv_http and the new tests
+      - name: std sockets, providers and retry
         if: ${{ !cancelled() }}
-        timeout-minutes: 26
+        timeout-minutes: 18
         shell: bash
         env:
           ZINC_TEST_VERBOSE: "1"
         run: |
-          zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 60s "-Dtest-filter=chain" "-Dtest-filter=race" "-Dtest-filter=retry" "-Dtest-filter=coder" "-Dtest-filter=conv_http" "-Dtest-filter=closing a listener ends" "-Dtest-filter=remote: reading ahead" "-Dtest-filter=the watchdog ends a read"
+          zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 30s "-Dtest-filter=probe:" "-Dtest-filter=the watchdog ends a read" "-Dtest-filter=cli.providers.wire" "-Dtest-filter=cli.providers.conn_test" "-Dtest-filter=retry:" "-Dtest-filter=closing a listener ends" "-Dtest-filter=remote: reading ahead"
       - name: Test report
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
