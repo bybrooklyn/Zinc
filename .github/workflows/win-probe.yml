@@ -10,7 +10,7 @@ env:
 jobs:
   test-windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Checkout (SHA-256 repo; actions/checkout cannot fetch it)
         shell: bash # Git Bash, so the ubuntu checkout script runs unchanged
@@ -32,14 +32,34 @@ jobs:
           if ($got -ne $sum.ToLowerInvariant()) { throw "shasum mismatch for ${f}: $got != $sum" }
           Expand-Archive $f -DestinationPath .
           Add-Content $env:GITHUB_PATH "$PWD/zig-x86_64-windows-$env:ZIG_VER"
-      - name: Unit tier (zig build test)
+      - name: (a) spend, undo, stored exchange, settings
+        if: ${{ !cancelled() }}
+        timeout-minutes: 11
+        shell: bash
         env:
-          ZINC_TEST_VERBOSE: "1" # prints each test name before it runs, so a hang names its test
-        run: zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 10m
+          ZINC_TEST_VERBOSE: "1"
+        run: |
+          rc=0
+          zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 60s "-Dtest-filter=spent:" "-Dtest-filter=undo" "-Dtest-filter=an exchange is stored as one reply" "-Dtest-filter=a settings file that cannot be read" || rc=$?
+          mkdir -p report
+          for f in .zig-cache/tmp/test-*.tsv; do cp "$f" "report/a-$(basename "$f")"; rm "$f"; done
+          exit $rc
+      - name: (b) chain, race, retry, coder, conv_http
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        shell: bash
+        env:
+          ZINC_TEST_VERBOSE: "1"
+        run: |
+          rc=0
+          zig build test -Dcpu=x86_64_v3 --release=fast --summary all --test-timeout 60s "-Dtest-filter=chain" "-Dtest-filter=race" "-Dtest-filter=retry" "-Dtest-filter=coder" "-Dtest-filter=conv_http" || rc=$?
+          mkdir -p report
+          for f in .zig-cache/tmp/test-*.tsv; do cp "$f" "report/b-$(basename "$f")"; rm "$f"; done
+          exit $rc
       - name: Test report
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-test-report
-          path: .zig-cache/tmp/test-*.tsv
+          path: report/*.tsv
           if-no-files-found: warn
