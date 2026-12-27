@@ -360,7 +360,7 @@ test "shell mac: a server on any free port is refused, and that is said with the
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
-    const r = try b.run("perl -MIO::Socket::INET -e 'IO::Socket::INET->new(Listen => 1, LocalAddr => q(127.0.0.1), LocalPort => 0) or die qq(bind: $!)' || true");
+    const r = try b.run("perl -MIO::Socket::INET -e 'IO::Socket::INET->new(Listen => 1, LocalAddr => q(127.0.0.1), LocalPort => 0) or die qq(bind: $!)'"); // (no note beside one that went well)
     errdefer std.debug.print("{s}\n", .{r.text});
     try testing.expect(std.mem.indexOf(u8, r.text, "with outside") != null and std.mem.indexOf(u8, r.text, "in $TMPDIR") == null);
 }
