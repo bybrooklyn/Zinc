@@ -65,6 +65,15 @@ keeps the size it started with, and the driver may move some of it to the PC's m
 **Allocations.** Each buffer is its own, and a driver may allow as few as 4,096. The real model makes about 1,100 at most at any card
 size (counted from the code, not measured): up to 724 for the weights, about 60 for attention, 41 for experts, the rest scratch.
 
+## Drafting: try it on your card
+
+The model's small draft head is left off on AMD: it was measured faster on NVIDIA, and on one Radeon 8060S, by a contributor, where
+it helped code and did little for prose (not compared on the same day). To compare on yours, put `"mtp": "on"` into
+`~/.zinc/config.json`, `zn stop`, ask a few things (prose and code, the same words each time), then `"mtp": "off"` and the same again;
+`zn status` gives the last reply's tokens a second.
+With it on, Zinc times its rounds and goes back to plain steps while drafts do not pay; with several chats at once it does not.
+The head takes some 0.5 GiB of the card from the experts.
+
 ## A Radeon in the processor (780M, 890M, 8060S)
 
 Such a chip uses the PC's own RAM. Zinc counts both as one: the chip holds the experts, there is no second copy in RAM and no cache

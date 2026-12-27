@@ -237,7 +237,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     if (saved.ctx > 0) ctx = @min(saved.ctx, config.Model.max_ctx); // chosen in the wizard (or the admin page); --ctx overrides
     var experts: ?[]const u8 = if (saved.experts().len > 0) try arena.dupe(u8, saved.experts()) else null;
     var spec_n: ?usize = null;
-    var mtp_path: ?[]const u8 = if (saved.mtp == .on) try std.fmt.allocPrint(arena, "{s}/{s}/models/mtp.safetensors", .{ home, config.dataDirName(io, home) }) else null;
+    var mtp_path: ?[]const u8 = null; // --mtp, else by the setting once the model is open
     var dflash_dir: ?[]const u8 = null; // a DSpine2 checkpoint
     var host = saved.host;
     var gpu_spec: gpu_opt.Spec = @import("gpu_saved.zig").spec(&saved);
@@ -378,6 +378,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // the head that is, if the plan has room for all of it
     const ds_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null and gpu_spec.mode != .off and hal.api == .cuda and !hal.hip and !envOn("ZINC_SERIAL");
     if (ds_auto) dflash_dir = try @import("pull_drafter.zig").find(io, arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) }));
+    if (mtp_path == null and saved.mtp == .on and dflash_dir == null and spec_n != 0) mtp_path = try onHead(io, arena, home, model_dir, &ckpt);
     const mtp_auto = mtp_path == null and saved.mtp == .auto and dflash_dir == null and spec_n == null and gpu_spec.mode != .off;
     if (mtp_auto) mtp_path = try autoHead(io, arena, home, model_dir, &ckpt);
     engine.placement.want.mtp = mtp_path != null;
@@ -804,6 +805,15 @@ fn unlinkIfOurs(io: std.Io, path: [:0]const u8) void {
     if (pid == libc.getpid()) _ = libc.unlink(path);
 }
 
+test "mtp on: a package's own head is used, no pulled file needed" {
+    var f = try @import("../zir/mount_test.zig").HeadPkg.init(true);
+    defer f.deinit();
+    const a = f.fx.arena.allocator();
+    var ck = try load.open(std.testing.io, std.testing.allocator, f.pkg);
+    defer ck.deinit();
+    try std.testing.expectEqualStrings(f.pkg, try onHead(std.testing.io, a, f.home, f.pkg, &ck));
+}
+
 test "a pid file naming another server is left alone" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -911,6 +921,11 @@ fn countMcp(reg: *const tools.tool.Registry) usize {
     var n: usize = 0;
     for (reg.list.items) |t| n += @intFromBool(std.mem.startsWith(u8, t.name, "mcp__"));
     return n;
+}
+
+/// "mtp": "on": the head that is here, else the pulled one's path, whose failure to load says so.
+fn onHead(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []const u8, ckpt: *const engine.Checkpoint) ![]const u8 {
+    return try autoHead(io, arena, home, model_dir, ckpt) orelse std.fmt.allocPrint(arena, "{s}/{s}/models/mtp.safetensors", .{ home, config.dataDirName(io, home) });
 }
 
 /// The MTP head already on this machine: the package's own, else the one `zn pull --mtp` made.
