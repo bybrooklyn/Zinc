@@ -21,3 +21,16 @@ void main() {
     if (i < p.n) F32_AT(p.out_, i) = F32_AT(p.x, i) + p.a * F32_AT(p.y, i);
 }
 #endif
+
+// The five layers' raw context: base + the six taps mixed by probs [5][6].
+#ifdef K_ds2_ctx
+PC { ptr taps, base, probs, out_; } p;
+void main() {
+    uint i = GIDX;
+    if (i >= 5u * DS2_H) return;
+    uint l = i / DS2_H, d = i % DS2_H;
+    float a = F32_AT(p.base, d);
+    for (uint j = 0u; j < 6u; j++) a += F32_AT(p.taps, j * DS2_H + d) * F32_AT(p.probs, l * 6u + j);
+    F32_AT(p.out_, i) = a;
+}
+#endif

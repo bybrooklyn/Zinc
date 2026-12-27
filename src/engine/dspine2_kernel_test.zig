@@ -106,3 +106,19 @@ test "ds2_axpy: out = x + a y, on the GPU" {
     try b.run("ds2_axpy", .{ 3, 1, 1 }, 256, .{ try b.put(x), try b.put(y), out, @as(f32, 0.5), @as(u32, 700) });
     for (try b.get(f32, out, 700), x, y) |got, v, w| try near(v + 0.5 * w, got, 1e-6);
 }
+
+test "ds2_ctx: five layers' context is the base and the six taps mixed, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(3);
+    const taps = try b.normal(&prng, 6 * H, 1);
+    const base = try b.normal(&prng, H, 1);
+    const probs = try b.normal(&prng, 30, 0.3);
+    const out = try b.zeros(5 * H);
+    try b.run("ds2_ctx", .{ 5 * H / 256, 1, 1 }, 256, .{ try b.put(taps), try b.put(base), try b.put(probs), out });
+    for (try b.get(f32, out, 5 * H), 0..) |got, i| {
+        var w: f64 = base[i % H];
+        for (0..6) |j| w += @as(f64, taps[j * H + i % H]) * probs[i / H * 6 + j];
+        try near(@floatCast(w), got, 1e-6);
+    }
+}
