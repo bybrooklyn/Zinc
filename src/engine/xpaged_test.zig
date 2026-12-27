@@ -305,3 +305,23 @@ fn greedy(m: *const mz.Model, out: []u32, p: ?*xpaged.Paged) !void {
         }
     }
 }
+
+test "paged tier: beside a long prompt what written tokens used keeps its say (ZINC_WARM_WRITE)" {
+    if (windows) return error.SkipZigTest;
+    const keep = @import("xtier_keep.zig");
+    defer keep.warm_test = null;
+    for ([_]f32{ 0, 1 }) |k| {
+        keep.warm_test = k;
+        var f: Fix = undefined;
+        _ = try paged(&f, 0);
+        defer f.deinit();
+        const t = f.t;
+        t.long = try std.heap.page_allocator.alloc(f32, t.score.len); // (the tier frees it)
+        @memset(t.long, 0);
+        t.long[1] = 8; // written tokens used expert 1
+        for (0..100) |_| t.notePrefill(t.layers[0], 2, 1); // the prompt uses expert 2
+        t.fold();
+        try testing.expectApproxEqAbs(@as(f32, 10), t.score[2], 0.01);
+        try testing.expectApproxEqAbs(10 * k, t.score[1], 0.01);
+    }
+}

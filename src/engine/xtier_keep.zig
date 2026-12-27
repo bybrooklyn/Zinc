@@ -18,6 +18,25 @@ const every_ns: u64 = 120 * std.time.ns_per_s;
 
 var saved_ns: u64 = 0;
 
+/// ZINC_WARM_WRITE=K (docs/32; off): what written tokens used has a say beside a prompt that is read, K times the
+/// prompt's own, so that a long read does not put those experts out of the tier. Tests set `warm_test`.
+pub var warm_test: ?f32 = null;
+var warm_env: ?f32 = null;
+fn warm() f32 {
+    if (warm_test) |k| return k;
+    if (warm_env == null) warm_env = if (std.c.getenv("ZINC_WARM_WRITE")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
+    return warm_env.?;
+}
+
+/// For fold(): what each use in t.long adds to its expert's score, beside a prompt's `say` in all.
+pub fn writeSay(t: *const Tiers, say: f32) f32 {
+    const k = warm();
+    if (!(k > 0 and say > 0)) return 0;
+    var sum: f64 = 0;
+    for (t.long) |v| sum += v;
+    return if (sum > 0) @floatCast(k * say / sum) else 0;
+}
+
 /// `t` counts for the file from now on, and starts from what the last sessions left there.
 pub fn start(t: *Tiers) void {
     if (t.paged == null or t.long.len > 0) return;
