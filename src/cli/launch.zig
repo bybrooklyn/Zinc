@@ -386,6 +386,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
     const lock = try lockOrServer(io, a, home, port, o) orelse return true;
     defer startUnlock(lock);
     if (serverAlive(a, port)) return true;
+    running.waitForOld(io, a, home, port);
     // (else it is found out only when all of the model is loaded)
     if (@import("friendly.zig").portTaken(a, port)) |s| {
         o.because(s);

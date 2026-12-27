@@ -152,6 +152,12 @@ fn give(c: *Chat, w: *Who, by: []const u8) !void {
     c.weigh();
 }
 
+/// One that is just ending still holds its memory.
+fn waitForOld(a: Allocator, w: *Who) void {
+    const home = std.fs.path.dirname(w.data) orelse return;
+    running.waitForOld(w.io, a, home, running.target(w.io, a, home).port);
+}
+
 /// The beginning of a chat that Zinc's own model is to answer.
 pub fn first(c: *Chat, how: How) !void {
     if (c.eng != .remote or how == .no) return;
@@ -159,6 +165,7 @@ pub fn first(c: *Chat, how: How) !void {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
+    waitForOld(a, w);
     const r = try room(a, w.io);
     const else_ = other(w);
     if (r.no.len > 0) {
@@ -201,6 +208,7 @@ pub fn pick(c: *Chat, w: *Who, a: Allocator) !?[]const u8 {
         g.picked = c.eng.remote.far() != null;
         return null;
     }
+    waitForOld(a, w);
     const r = try room(a, w.io);
     if (r.no.len > 0) return try own_start.sentence(a, w.ownName(), r.no);
     try go(c, w, c.eng.remote.far() != null);
