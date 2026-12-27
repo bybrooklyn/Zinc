@@ -72,6 +72,12 @@ cd your-project
 zinc                         # or: zinc "fix the failing test"
 ```
 
+<p align="center">
+  <img alt="zinc is asked for the Doom fire effect in the terminal, writes it in Python and runs it" src="https://raw.githubusercontent.com/bybrooklyn/Zinc/media/agent.gif" width="684">
+</p>
+
+A real session with Qwen4 on the PC above, on 26 December. It runs in real time, with one cut of 73 seconds.
+
 `zinc` reads, searches and edits the files of a project, looks at pictures and runs commands. It is made for this one model and takes 9 MB of RAM itself when it opens.
 
 - **Safe by default.** On Linux and macOS commands run in a sandbox that cannot reach your logins. It asks before it publishes or deletes for good, and before it pushes, unless you told it to. On Windows it runs no commands yet.
