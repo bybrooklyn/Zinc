@@ -204,6 +204,15 @@ pub var beside: std.atomic.Value(u64) = .init(0);
 /// To measure (cli/dev_climb_bench.zig): this many bytes for the experts while macOS says memory is fine. 0: off.
 pub var lab_room: std.atomic.Value(u64) = .init(0);
 
+/// To measure with little memory free: ZINC_DEV_RESERVE in MiB leaves that much free instead of pm.reserve, from
+/// 512 up. Returns what the experts get beyond their usual share.
+fn spared() u64 {
+    const v = std.c.getenv("ZINC_DEV_RESERVE") orelse return 0;
+    const mib: u64 = std.fmt.parseInt(u64, std.mem.span(v), 10) catch return 0;
+    const want: u64 = @max(512, @min(mib, pm.reserve >> 20));
+    return pm.reserve -| (want << 20);
+}
+
 /// pm.tierNow with this Mac's numbers.
 pub fn macRoom(share: u64, window: u64) u64 {
     const more = beside.load(.monotonic);
@@ -213,7 +222,7 @@ pub fn macRoom(share: u64, window: u64) u64 {
         const v = lab_room.load(.monotonic);
         if (v > 0) return v;
     }
-    return pm.tierNow(share -| more, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk + more, window, m.pressure);
+    return pm.tierNow(share -| more, m.avail +| wired.load(.monotonic) +| spared(), @import("ram_budget.zig").mac_trunk + more, window, m.pressure);
 }
 
 test {
