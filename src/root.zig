@@ -46,6 +46,7 @@ pub const sys_dio = @import("sys/dio.zig");
 pub const engine = @import("engine/model.zig");
 pub const desk = @import("desk/desk.zig");
 pub const desk_linux = @import("desk/linux.zig");
+pub const bench_cosine = @import("bench_cosine.zig");
 pub const embed = @import("embed/embed.zig");
 pub const bpe = @import("tok/bpe.zig");
 pub const chat = @import("tok/chat.zig");
@@ -245,7 +246,7 @@ test {
     _ = @import("bench_indexer.zig");
     _ = @import("bench_lowram.zig");
     _ = @import("bench_xq.zig");
-    _ = @import("bench_vision.zig");
+    _ = @import("bench_cosine.zig");
     _ = @import("cli/step_hits.zig");
     _ = @import("cli/step_modes.zig");
     _ = @import("cli/step_rounds.zig");
