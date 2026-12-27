@@ -319,7 +319,10 @@ fn childExitedWithin(pid: libc.pid_t, left_ms: i64) bool {
 /// SIGKILL the child's whole process group (it leads its own group, pgid 0), so
 /// grandchildren a checker spawned die with it. Falls back to killing the child.
 fn killTree(child: *std.process.Child, io: std.Io) void {
-    if (child.id) |pid| _ = libc.kill(-pid, libc.SIG.KILL);
+    if (child.id) |pid| {
+        _ = libc.kill(-pid, libc.SIG.STOP); // (macOS signals one after another)
+        _ = libc.kill(-pid, libc.SIG.KILL);
+    }
     child.kill(io); // terminates the direct child and reaps it; group already signalled
 }
 
