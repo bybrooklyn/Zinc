@@ -2334,6 +2334,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
             break :blk try std.fmt.allocPrint(alloc, "generated {d} tokens (pass --tokenizer tokenizer.json to decode text)" ++ ctl.mark ++ "<|im_end|>", .{gen_ids.len});
         };
         defer alloc.free(raw_out);
+        owes(!gp.no_tools and std.mem.indexOf(u8, raw_out, ctl.mark ++ "<tool_call>") != null);
 
         if (api == .responses) {
             const ns = chat_resp.namespaces(tools_arena.allocator(), req_root orelse .empty) catch &.{};
@@ -2492,6 +2493,7 @@ fn streamLiveResponses(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Sess
     // a trailing second call (in the held-back tail) still ends it; the flag is moot now
     try live.dec.feed(live.filt.rest(), &live, Live.onEvent);
     try live.dec.flush(&live, Live.onEvent);
+    owes(live.em.calls > 0);
     const final = try live.em.finish(.{ .input = prompt.ids.len, .cached = lm.reused_tokens, .output = produced, .reasoning = live.reasoning });
     alloc.free(final);
 }
@@ -2829,6 +2831,7 @@ fn streamLiveAnthropic(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Sess
     try ctx.close();
 
     const stop_reason = if (ctx.saw_tool) "tool_use" else if (reply_truncated or ctx.dec.cut_tool) "max_tokens" else if (ctx.filt.hit != null) "stop_sequence" else "end_turn";
+    owes(ctx.saw_tool);
     var end: std.ArrayList(u8) = .empty;
     defer end.deinit(alloc);
     const u: AntUsage = .{ .u = .{ .input = prompt_ids.len, .cached = lm.reused_tokens, .output = produced } };
@@ -5900,6 +5903,20 @@ test "live emitters: tool_choice none drops the call, single_call ends at the se
         const resp_auto = try socketResponse(alloc, cfg, resp_single);
         defer alloc.free(resp_auto);
         try std.testing.expect(std.mem.count(u8, resp_auto, "\"type\":\"response.function_call_arguments.done\"") <= 1);
+    }
+    { // whichever API it is, streamed or not: whoever got a call comes back with its result, so the server is needed
+        defer owes(false);
+        const resp_all = "{\"input\":\"hi\",\"reasoning\":{\"effort\":\"none\"},\"tool_choice\":\"required\",\"max_output_tokens\":400," ++ resp_tools;
+        const ant_all = head ++ "\"tool_choice\":{\"type\":\"any\"},\"max_tokens\":400," ++ tools[0 .. tools.len - 1];
+        const oai_all = head ++ "\"tool_choice\":\"required\",\"max_tokens\":400," ++ tools[0 .. tools.len - 1];
+        inline for (.{ .{ "/v1/chat/completions", oai_all }, .{ "/v1/messages", ant_all }, .{ "/v1/responses", resp_all } }) |x| inline for (.{ ",\"stream\":true}", "}" }) |end| {
+            owes(false);
+            const got = try socketResponse(alloc, cfg, "POST " ++ x[0] ++ " HTTP/1.1\r\nHost: localhost\r\n\r\n" ++ x[1] ++ end);
+            defer alloc.free(got);
+            errdefer std.debug.print("{s} {s}: {s}\n", .{ x[0], end, got });
+            try std.testing.expect(std.mem.indexOf(u8, got, "read_file") != null);
+            try std.testing.expect(nowMs() < owed_ms.load(.monotonic));
+        };
     }
 }
 
