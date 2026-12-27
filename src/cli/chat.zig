@@ -96,6 +96,8 @@ pub const Opts = struct {
     ascii_only: bool = false,
     /// --local or an engine flag: load the model in this process
     local: bool = false,
+    /// --model, --experts or --mtp: which model; the server is started with it
+    named: bool = false,
     /// --resume [ID]: continue a saved conversation ("": the latest)
     resume_id: ?[]const u8 = null,
     go_on: bool = false, // -c: this folder's last conversation
@@ -199,7 +201,7 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             hit = true;
         };
         if (hit) {
-            if (std.mem.eql(u8, a, "--model") or std.mem.eql(u8, a, "--experts") or std.mem.eql(u8, a, "--mtp")) o.local = true;
+            if (std.mem.eql(u8, a, "--model") or std.mem.eql(u8, a, "--experts") or std.mem.eql(u8, a, "--mtp")) o.named = true;
             continue;
         }
         o.local = true; // the rest configure the engine
@@ -305,7 +307,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const home = @import("../config.zig").homeDir();
-    const o = parseArgs(io, home, args) orelse {
+    var o = parseArgs(io, home, args) orelse {
         const cli_io = @import("cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
         for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
@@ -325,6 +327,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     const out_tty = term.isTty(1);
     const headless = o.via_dash_p; // -p only: --prompt stays a plain one-shot
     const one_shot = o.prompt != null or !in_tty;
+    // one task with a model named loads it in this process, as ever; a chat has its server
+    if (o.named and one_shot) o.local = true;
+    if (o.named and !o.local) try absolute(io, arena, &o);
     if (!one_shot and !out_tty) {
         try stderr.writeAll("zinc: stdout is not a terminal; give --prompt or pipe the message in\n");
         try stderr.flush();
@@ -372,15 +377,15 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         who.small = engine.ram_budget.picked;
     }
     // a chat that goes on has a model of its own
-    var main: ?[]const u8 = if (o.local or (own_first and (have_model or server_up))) null else who.s.d.main;
-    if (!o.local and (o.go_on or o.resume_id != null)) {
+    var main: ?[]const u8 = if (o.local or o.named or (own_first and (have_model or server_up))) null else who.s.d.main;
+    if (!o.local and !o.named and (o.go_on or o.resume_id != null)) {
         const data = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
         var st: Store = .{ .io = io, .dir = try Store.defaultDir(arena, io, home) };
         if (try @import("chat/own_model.zig").asked(arena, io, &st, try std.fmt.allocPrint(arena, "{s}/last.json", .{data}), o.resume_id, o.cwd orelse ".")) |by| {
             if (by.len == 0) main = null else if (who.s.d.pick(by) != null) main = by;
         }
     }
-    if (!o.local and other_pc.on(&who)) {
+    if (!o.local and !o.named and other_pc.on(&who)) {
         // Zinc's own model is on another computer: that way is opened when it is the one that answers
         who.installed = true;
         server_up = false;
@@ -410,6 +415,21 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         },
         .server, .start => {},
     };
+    if (o.named and !o.local) {
+        if (server_up) {
+            const theirs = if (Remote.init(gpa, arena, target.port, target.key)) |r| r.model_path else |_| "";
+            if (o.dir) |d| if (theirs.len > 0 and !sameDir(io, arena, d, theirs)) {
+                try stderr.print("zinc: a server with another model runs ({s}). zn stop, then run this again, or add --local for a chat without tools.\n", .{load.modelName(theirs)});
+                try stderr.flush();
+                return @backingInt(config.ExitCode.usage);
+            };
+            if (o.experts != null or o.mtp != null) {
+                try stderr.writeAll("zinc: a server already runs and keeps its experts and draft head; zn stop, then run this again to use yours.\n");
+                try stderr.flush();
+            }
+        }
+        @import("chat/begin.zig").serve_args = try serveArgs(arena, o);
+    }
     // (with little RAM the server takes a small budget by itself: main.zig, autoLite)
     switch (route(o, in_tty, server_up)) {
         .headless_remote => {
@@ -434,7 +454,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                     },
                 };
                 if (!one_shot) { // the chat stands at once, and the model comes up behind it
-                    ctx.own_start = if (own_first) .ask else .now;
+                    ctx.own_start = if (own_first and !o.named) .ask else .now;
                     return remote(ctx, target, false);
                 }
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
@@ -636,7 +656,7 @@ pub const Ctx = struct {
 
     /// The server's Remote, or an empty one for a chat without it; who else can answer stands in it.
     fn link(x: Ctx, t: running.Target, server_up: bool, root: []const u8) !Remote {
-        const pc = if (x.who) |w| other_pc.on(w) else false;
+        const pc = if (x.who) |w| !x.o.named and other_pc.on(w) else false;
         var r: Remote = if (server_up and !pc) try .init(x.gpa, x.arena, t.port, t.key) else .{ .gpa = x.gpa, .port = 0 };
         r.patience_ms = 90_000;
         const w = x.who orelse return r;
@@ -886,6 +906,31 @@ pub const Ctx = struct {
         return 0;
     }
 };
+
+/// Whether two names are one model's folder.
+fn sameDir(io: std.Io, a: std.mem.Allocator, x: []const u8, y: []const u8) bool {
+    const rx = std.Io.Dir.cwd().realPathFileAlloc(io, x, a) catch x;
+    const ry = std.Io.Dir.cwd().realPathFileAlloc(io, y, a) catch y;
+    return std.mem.eql(u8, std.mem.trimEnd(u8, rx, "/"), std.mem.trimEnd(u8, ry, "/"));
+}
+
+/// The named files as full paths: the server outlives this folder. One that is not there is an error
+/// of the server's, which says it.
+fn absolute(io: std.Io, a: std.mem.Allocator, o: *Opts) !void {
+    for ([_]*?[]const u8{ &o.dir, &o.experts, &o.mtp }) |p| if (p.*) |v| {
+        if (std.mem.eql(u8, v, "none")) continue;
+        p.* = std.Io.Dir.cwd().realPathFileAlloc(io, v, a) catch v;
+    };
+}
+
+/// What `zn serve` is started with for a named model.
+fn serveArgs(a: std.mem.Allocator, o: Opts) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (o.dir) |v| try out.appendSlice(a, &.{ "--model", v });
+    if (o.experts) |v| try out.appendSlice(a, &.{ "--experts", v });
+    if (o.mtp) |v| try out.appendSlice(a, &.{ "--mtp", v });
+    return out.items;
+}
 
 fn whyNot(e: anyerror) []const u8 {
     return switch (e) {
@@ -1442,7 +1487,16 @@ test "chat parseArgs: -p, --resume and engine flags set the expected Opts" {
     try std.testing.expectEqualStrings("", o.resume_id.?);
     try std.testing.expectEqualStrings("go on", o.first.?);
     // engine flags load the model locally; plain string flags do not
-    o = parseArgs(io, home, &.{ "--model", "m" }).?;
+    o = parseArgs(io, home, &.{ "--model", "m", "--experts", "e.q4x", "--mtp", "h" }).?;
+    try std.testing.expect(!o.local and o.named);
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const argv = try serveArgs(ar.allocator(), o);
+    try std.testing.expectEqualStrings("--model m --experts e.q4x --mtp h", try std.mem.join(ar.allocator(), " ", argv));
+    try std.testing.expect(sameDir(io, ar.allocator(), "src/", "./src") and !sameDir(io, ar.allocator(), "src", "docs"));
+    o = parseArgs(io, home, &.{ "--model", "m", "--local" }).?;
+    try std.testing.expect(o.local);
+    o = parseArgs(io, home, &.{ "--model", "m", "--ctx", "99" }).?;
     try std.testing.expect(o.local);
     o = parseArgs(io, home, &.{ "--prompt", "hi" }).?;
     try std.testing.expect(!o.local);
