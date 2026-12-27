@@ -23,5 +23,6 @@ In this order, one at a time. Nothing here starts before Qwen4-35B-A3B is finish
 ## Code
 - [ ] Split `src/engine/` into smaller folders, and put the CPU and GPU kernels under `src/kernels/`.
 - [ ] Go through the settings that are still experiments: keep, make an option, or remove.
-- [ ] Two tests fail on some PCs: `k_inject_rms_q4 equals k_inject_rms_q` (GPU) and `real cc: #include of an absolute path` (unit).
+- [ ] One test fails on some PCs: `k_inject_rms_q4 equals k_inject_rms_q` (GPU).
+- [ ] On ARM Linux (in an emulator) an experts file made in memory and one made with streaming differ by a step in some weights: `end-to-end: fill vs fillStreamed with --rotate`.
 - [ ] One Windows test depends on timing: `Stop while a tool runs keeps its step`.
