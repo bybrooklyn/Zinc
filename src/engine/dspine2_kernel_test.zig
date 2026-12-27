@@ -393,3 +393,46 @@ test "ds2_gdn: the GDN state read by the block, and updated row by row where the
     try gdnCase(&b, true, 3);
     try gdnCase(&b, true, 2);
 }
+
+test "ds2_gather: each listed head row (int8, a scale per 64) dotted with its row, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(12);
+    const rnd = prng.random();
+    const V = 50;
+    const rb = Gpu.q8gRowBytes(H, 6);
+    const lm = try b.a.allocator().alloc(u8, V * rb);
+    rnd.bytes(lm);
+    for (0..V) |v| for (0..32) |g| {
+        const s: f16 = @floatCast(0.001 + rnd.float(f32) * 0.01);
+        std.mem.writeInt(u16, lm[v * rb + H + 2 * g ..][0..2], @bitCast(s), .little);
+    };
+    const S = 3;
+    const n = 24;
+    const x = try b.normal(&prng, S * H, 1);
+    const x2 = try b.normal(&prng, S * H, 1);
+    var ids: [S * n]i32 = undefined;
+    for (&ids) |*id| id.* = if (rnd.uintLessThan(u8, 6) == 0) -1 else rnd.uintLessThan(u8, V);
+    const plm = try b.put(lm);
+    const px = try b.put(x);
+    const px2 = try b.put(x2);
+    const pids = try b.put(ids[0..]);
+    const out = try b.zeros(S * n);
+    for ([_]bool{ false, true }) |two| {
+        try b.run("ds2_gather", .{ n / 8, S, 1 }, 256, .{ px, if (two) px2 else @as(hal.DevPtr, 0), pids, plm, @as(u32, @intCast(rb)), out, @as(u32, n) });
+        for (try b.get(f32, out, S * n), ids, 0..) |got, id, i| {
+            if (id < 0) {
+                try testing.expectEqual(@as(f32, -1e9), got);
+                continue;
+            }
+            const row = lm[@as(usize, @intCast(id)) * rb ..][0..rb];
+            var s: f64 = 0;
+            for (0..H) |d| {
+                const sc: f16 = @bitCast(std.mem.readInt(u16, row[H + 2 * (d / 64) ..][0..2], .little));
+                const v: f64 = @as(f64, x[i / n * H + d]) + if (two) x2[i / n * H + d] else 0;
+                s += v * @as(f64, @floatFromInt(@as(i8, @bitCast(row[d])))) * sc;
+            }
+            try near(@floatCast(s), got, 1e-5);
+        }
+    }
+}

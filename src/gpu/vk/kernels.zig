@@ -110,7 +110,7 @@ pub const list = [_]Kernel{
     .{ .name = "k_xpf_dn_mix_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DMIX", "-DCOOP" } },
 } ++ each("trunk", &.{ "k_topconf", "k_ksum" }) ++
     each("ds2", &.{ "ds2_silu", "ds2_axpy", "ds2_ctx", "ds2_slots", "ds2_qk", "ds2_keep", "ds2_pick", "ds2_kv" }) ++
-    each("ds2pass", &.{ "ds2_attn_part", "ds2_attn_fin", "ds2_gdn" }) ++ each("gemmf", &.{ "mm_q8q8_tcf", "mm_q4q8_tcf", "mm_bf16_tcf", "k_xpf_gu4_res_tcf", "k_xpf_dn_res_tcf", "mm_q8q8_tck" });
+    each("ds2pass", &.{ "ds2_attn_part", "ds2_attn_fin", "ds2_gdn", "ds2_gather" }) ++ each("gemmf", &.{ "mm_q8q8_tcf", "mm_q4q8_tcf", "mm_bf16_tcf", "k_xpf_gu4_res_tcf", "k_xpf_dn_res_tcf", "mm_q8q8_tck" });
 
 /// Kernels of one source with no extra defines.
 fn each(comptime src: []const u8, comptime names: []const []const u8) [names.len]Kernel {

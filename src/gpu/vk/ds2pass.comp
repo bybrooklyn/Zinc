@@ -160,3 +160,30 @@ void main() {
     }
 }
 #endif
+
+// out[r][i] = lm_head[ids[r][i]] . (x[r] + x2[r]), the head's int8 rows (rb bytes: 2048 codes, then an
+// f16 scale per 64). Eight ids a block, 256 threads; id -1 gives -1e9.
+#ifdef K_ds2_gather
+PC { ptr x, x2, ids, lm; uint rb; ptr out_; uint n; } p;
+void main() {
+    uint r = BID.y, t = TID.x;
+    float a[8];
+    for (uint i = 0u; i < 8u; i++) {
+        a[i] = F32_AT(p.x, r * DS2_H + t * 8u + i);
+        if (p.x2 != uint64_t(0)) a[i] += F32_AT(p.x2, r * DS2_H + t * 8u + i);
+    }
+    for (uint j = BID.x * 8u; j < min(p.n, BID.x * 8u + 8u); j++) {
+        int id = I32(p.ids + uint64_t(r * p.n + j) * 4).v[0];
+        float s = 0.f;
+        if (id >= 0) {
+            ptr row = p.lm + uint64_t(uint(id)) * p.rb;
+            uvec2 w = U32x2(row + t * 8u).v[0];
+            for (uint i = 0u; i < 4u; i++)
+                s += a[i] * float(int(w.x << (24u - 8u * i)) >> 24) + a[4u + i] * float(int(w.y << (24u - 8u * i)) >> 24);
+            s *= hf(uint(U16_AT(row + DS2_H, t / 8u)));
+        }
+        s = ds2Sum(s);
+        if (t == 0u) F32_AT(p.out_, r * p.n + j) = id >= 0 ? s : -1e9f;
+    }
+}
+#endif
