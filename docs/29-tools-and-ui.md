@@ -830,11 +830,12 @@ The two parameters cost about 100 tokens in the tool list.
 One more tool, `browser {open?, click?, type?, press?, wait?, picture?, from?}`, when Chromium, Chrome,
 Brave or Edge is installed (none: no tool). It runs headless with a new profile beside Zinc's cache
 folder, deleted with the chat, over `--remote-debugging-pipe`; it ends when the pipe does, so also when
-zn crashes. It loads only http(s) and ws on `localhost`, `127.0.0.1`, `[::1]` (not Zinc's own port) and
+zn crashes. It loads only http(s) and ws on `localhost`, `127.0.0.1`, `[::1]` at a port that `open`
+named (asked once a port, in Auto and Manual; nobody there: refused; never Zinc's own) and
 files of the project by their real place; every other request, redirects and frames too, is failed
-and named in the result, and its proxy is a dead port for all but loopback. No downloads, permission
-prompts, new windows or `confirm` answered with yes. A page may reach other programs on loopback, which
-a sandboxed command may not. A server started by `run_command` inside the sandbox is not reachable:
+and named in the result, and its proxy is a dead port for all but those ports, so WebSockets are held
+to them too (a new port starts the browser anew). No downloads, permission
+prompts, new windows or `confirm` answered with yes. A server started by `run_command` inside the sandbox is not reachable:
 it takes `outside` and `background`. The result is the page's text with `[n]` handles and its errors;
 after an action what changed. A picture only when asked (`screen`, `marks`, `page N`, or an element
 enlarged), in multiples of 32 so that the model gets it pixel for pixel. Plan mode: open and look only.

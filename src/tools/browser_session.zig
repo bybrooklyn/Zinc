@@ -37,7 +37,7 @@ pub const Session = struct {
     /// `rules.root` and strings stay the caller's.
     pub fn start(gpa: Allocator, io: std.Io, exe: []const u8, near: []const u8, rules: policy.Rules, stop: ?*const fn (*anyopaque) bool, stop_ctx: *anyopaque) !*Session {
         const s = try gpa.create(Session);
-        s.* = .{ .gpa = gpa, .io = io, .proc = boot.start(gpa, io, exe, near) catch |e| {
+        s.* = .{ .gpa = gpa, .io = io, .proc = boot.start(gpa, io, exe, near, rules.ports) catch |e| {
             gpa.destroy(s);
             return e;
         }, .rules = rules };
@@ -213,6 +213,13 @@ pub const Session = struct {
 
     /// Null: it is there. Else what the browser says (no server, blocked).
     pub fn open(s: *Session, a: Allocator, url: []const u8) !?[]const u8 {
+        // the same address with another #part would load nothing, and a changed file has to show
+        if (std.mem.indexOfScalar(u8, url, '#') != null) {
+            s.loaded = false;
+            _ = try s.conn.call(a, "Page.navigate", "{\"url\":\"about:blank\"}", true, load_ms);
+            const blank = s.conn.now() + load_ms;
+            while (!s.loaded and s.conn.now() < blank) try s.conn.pump(30);
+        }
         s.forgetRequests();
         s.ctx = null;
         s.loaded = false;
@@ -221,8 +228,6 @@ pub const Session = struct {
             try s.conn.pump(100);
             return try a.dupe(u8, e);
         };
-        // (the same address with another #part loads nothing)
-        if (r.get("loaderId") == null) s.loaded = true;
         const until = s.conn.now() + load_ms;
         while (!s.loaded and s.conn.now() < until) try s.conn.pump(30);
         try s.settle();

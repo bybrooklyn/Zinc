@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 pub const Rules = struct {
     root: []const u8 = "", // the project, links followed; "": no files
     zinc_port: u16 = 0, // Zinc's own server answers the owner there: never for a page
+    ports: []const u16 = &.{}, // the loopback ones that were opened: the rest are other programs'
 };
 
 /// Null: it may load. Else why not.
@@ -27,15 +28,22 @@ pub fn refused(a: Allocator, io: std.Io, r: Rules, url: []const u8) !?[]const u8
 const outside = "not on this computer";
 
 fn net(r: Rules, rest: []const u8, usual: u16) ?[]const u8 {
-    if (!std.mem.startsWith(u8, rest, "//")) return outside;
+    const n = loopback(rest, usual) orelse return outside;
+    if (r.zinc_port != 0 and n == r.zinc_port) return "that is Zinc's own server";
+    return if (std.mem.indexOfScalar(u16, r.ports, n) == null) "another program's port; open it to allow it" else null;
+}
+
+/// The port of an address that means this computer's loopback; `rest` is what follows `http:`.
+fn loopback(rest: []const u8, usual: u16) ?u16 {
+    if (!std.mem.startsWith(u8, rest, "//")) return null;
     const s = rest[2..];
     var host = s[0 .. std.mem.indexOfAny(u8, s, "/?#") orelse s.len];
     // (a browser reads \ as /, so what is behind it is not the host that a plain reading finds)
-    if (std.mem.indexOfAny(u8, host, "\\% ") != null) return outside;
+    if (std.mem.indexOfAny(u8, host, "\\% ") != null) return null;
     if (std.mem.lastIndexOfScalar(u8, host, '@')) |i| host = host[i + 1 ..];
     var port: []const u8 = "";
     if (std.mem.startsWith(u8, host, "[")) {
-        const end = std.mem.indexOfScalar(u8, host, ']') orelse return outside;
+        const end = std.mem.indexOfScalar(u8, host, ']') orelse return null;
         port = host[end + 1 ..];
         host = host[0 .. end + 1];
     } else if (std.mem.indexOfScalar(u8, host, ':')) |i| {
@@ -44,13 +52,18 @@ fn net(r: Rules, rest: []const u8, usual: u16) ?[]const u8 {
     }
     for ([_][]const u8{ "localhost", "127.0.0.1", "[::1]" }) |h| {
         if (std.ascii.eqlIgnoreCase(host, h)) break;
-    } else return outside;
-    var n: u16 = usual;
-    if (port.len > 0) {
-        if (port[0] != ':') return outside;
-        if (port.len > 1) n = std.fmt.parseInt(u16, port[1..], 10) catch return outside;
+    } else return null;
+    if (port.len == 0) return usual;
+    if (port[0] != ':') return null;
+    return if (port.len == 1) usual else std.fmt.parseInt(u16, port[1..], 10) catch null;
+}
+
+/// The loopback port that an http address asks for; null: it is none of those.
+pub fn portOf(url: []const u8) ?u16 {
+    for ([_]struct { []const u8, u16 }{ .{ "http:", 80 }, .{ "https:", 443 }, .{ "ws:", 80 }, .{ "wss:", 443 } }) |x| {
+        if (std.ascii.startsWithIgnoreCase(url, x[0])) return loopback(url[x[0].len..], x[1]);
     }
-    return if (r.zinc_port != 0 and n == r.zinc_port) "that is Zinc's own server" else null;
+    return null;
 }
 
 fn file(a: Allocator, io: std.Io, r: Rules, rest: []const u8) !?[]const u8 {
@@ -73,7 +86,7 @@ test "browser policy: only the three loopback names, however the address is dres
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    const r: Rules = .{ .zinc_port = 8080 };
+    const r: Rules = .{ .zinc_port = 8080, .ports = &.{ 80, 443, 3000, 5173, 8443, 8080 } };
     for ([_][]const u8{
         "http://localhost/",          "http://LOCALHOST:3000/a?b#c", "http://127.0.0.1:5173/x",    "http://[::1]:3000/",
         "https://localhost:8443/",    "ws://localhost:3000/live",    "http://u:p@localhost:3000/", "data:text/html,<p>x",
@@ -91,6 +104,21 @@ test "browser policy: only the three loopback names, however the address is dres
         errdefer std.debug.print("loaded: {s}\n", .{u});
         try std.testing.expect(try refused(a, std.testing.io, r, u) != null);
     }
+}
+
+test "browser policy: only the ports that were opened, and never Zinc's" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const r: Rules = .{ .zinc_port = 8080, .ports = &.{ 3000, 8080 } };
+    try std.testing.expectEqual(null, try refused(a, std.testing.io, r, "ws://127.0.0.1:3000/x"));
+    for ([_][]const u8{ "http://localhost:5432/", "ws://localhost:5432/", "http://[::1]:2375/x", "http://localhost/" }) |u| {
+        try std.testing.expectEqualStrings("another program's port; open it to allow it", (try refused(a, std.testing.io, r, u)).?);
+    }
+    try std.testing.expectEqualStrings("that is Zinc's own server", (try refused(a, std.testing.io, r, "http://localhost:8080/")).?);
+    try std.testing.expectEqual(443, portOf("https://localhost/").?);
+    try std.testing.expectEqual(null, portOf("file:///a"));
+    try std.testing.expectEqual(null, portOf("http://example.com:3000/"));
 }
 
 test "browser policy: files of the project, by their real place" {

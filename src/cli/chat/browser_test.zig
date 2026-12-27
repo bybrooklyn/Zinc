@@ -80,7 +80,7 @@ test "browser: a fake peer is told to fail what leaves this computer, redirects 
         _ = libc.close(fd);
     };
     const gpa = testing.allocator;
-    var s: sess.Session = .{ .gpa = gpa, .io = io, .proc = undefined, .rules = .{ .zinc_port = 8080 } };
+    var s: sess.Session = .{ .gpa = gpa, .io = io, .proc = undefined, .rules = .{ .zinc_port = 8080, .ports = &.{3000} } };
     s.conn = .{ .gpa = gpa, .io = io, .r = -1, .w = to[1], .ctx = &s, .event = sess.Session.handle, .session = "S" };
     var ar: std.heap.ArenaAllocator = .init(gpa);
     defer ar.deinit();
@@ -116,7 +116,7 @@ test "browser: it ends when its pipe closes, as when zn crashes" {
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
     const exe = try boot.find(ar.allocator(), io) orelse return error.SkipZigTest;
-    const r = try boot.start(testing.allocator, io, exe, "");
+    const r = try boot.start(testing.allocator, io, exe, "", &.{});
     defer {
         std.Io.Dir.cwd().deleteTree(io, r.profile) catch {};
         std.Io.Dir.cwd().deleteTree(io, r.short) catch {};
@@ -164,9 +164,20 @@ const page =
     \\</script>
 ;
 
+/// Reaches for the port behind `#` in every way a page has.
+const probe =
+    \\<title>Probe</title><button id=go>Reach</button><p id=out>-</p><script>
+    \\document.querySelector('#go').onclick = () => { const p = location.hash.slice(1), out = document.querySelector('#out');
+    \\  fetch(`http://localhost:${p}/`, {mode:'no-cors'}).then(() => out.textContent = 'fetched', () => out.textContent = 'no fetch');
+    \\  const w = new WebSocket(`ws://127.0.0.1:${p}/ws`); w.onerror = () => document.body.append(' socket ended');
+    \\  new Image().src = `http://[::1]:${p}/i.png`; const f = document.createElement('iframe'); f.src = `http://localhost:${p}/frame`; document.body.append(f); };
+    \\</script>
+;
+
 const Server = struct {
     fd: libc.fd_t,
     port: u16 = 0,
+    hits: std.atomic.Value(u32) = .init(0), // requests that arrived
 
     fn init() !Server {
         const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
@@ -181,23 +192,24 @@ const Server = struct {
         while (true) {
             const c = libc.accept(v.fd, null, null);
             if (c < 0) return;
-            const t = std.Thread.spawn(.{}, one, .{c}) catch continue;
+            const t = std.Thread.spawn(.{}, one, .{ v, c }) catch continue;
             t.detach();
         }
     }
 
     /// (a thread each: the browser opens connections ahead that carry nothing)
-    fn one(c: libc.fd_t) void {
+    fn one(v: *Server, c: libc.fd_t) void {
         defer _ = libc.close(c);
         var fds = [1]libc.pollfd{.{ .fd = c, .events = libc.POLL.IN, .revents = 0 }};
         if (libc.poll(&fds, 1, 2000) <= 0) return;
         var buf: [4096]u8 = undefined;
         const n = libc.read(c, &buf, buf.len);
         if (n <= 0) return;
+        _ = v.hits.fetchAdd(1, .monotonic);
         var words = std.mem.tokenizeScalar(u8, buf[0..@intCast(n)], ' ');
         _ = words.next();
         const path = words.next() orelse return;
-        const body: []const u8 = if (std.mem.eql(u8, path, "/")) page else if (std.mem.eql(u8, path, "/next")) "<title>Second</title><h2>Second page</h2><a href=/>Back</a>" else if (std.mem.eql(u8, path, "/frame")) "<p>Words in a frame</p><button>In frame</button>" else "";
+        const body: []const u8 = if (std.mem.eql(u8, path, "/")) page else if (std.mem.eql(u8, path, "/next")) "<title>Second</title><h2>Second page</h2><a href=/>Back</a>" else if (std.mem.eql(u8, path, "/frame")) "<p>Words in a frame</p><button>In frame</button>" else if (std.mem.eql(u8, path, "/probe")) probe else "";
         var head: [256]u8 = undefined;
         const h = if (std.mem.eql(u8, path, "/away")) "HTTP/1.1 302 Found\r\nLocation: http://example.org/landing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" else std.fmt.bufPrint(&head, "HTTP/1.1 {s}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ if (body.len > 0) "200 OK" else "404 Not Found", body.len }) catch return;
         _ = libc.write(c, h.ptr, h.len);
@@ -239,6 +251,82 @@ const Try = struct {
     }
 };
 
+/// ZINC_PAGE_SAMPLE: the memory of the browser's processes (PSS, shared pages split among them).
+fn memory(a: std.mem.Allocator, group: libc.pid_t, when: []const u8) !void {
+    const dir = std.mem.span(libc.getenv("ZINC_PAGE_SAMPLE") orelse return);
+    if (builtin.os.tag != .linux) return;
+    var proc = try std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true });
+    defer proc.close(io);
+    var it = proc.iterate();
+    var kb: u64 = 0;
+    var n: usize = 0;
+    while (try it.next(io)) |e| {
+        const pid = std.fmt.parseInt(u32, e.name, 10) catch continue;
+        var buf: [4096]u8 = undefined;
+        const stat = std.Io.Dir.cwd().readFile(io, try std.fmt.allocPrint(a, "/proc/{d}/stat", .{pid}), &buf) catch continue;
+        var words = std.mem.tokenizeScalar(u8, stat[(std.mem.lastIndexOfScalar(u8, stat, ')') orelse continue) + 1 ..], ' ');
+        _ = words.next(); // state
+        _ = words.next(); // parent
+        if (try std.fmt.parseInt(libc.pid_t, words.next() orelse continue, 10) != group) continue;
+        const roll = std.Io.Dir.cwd().readFile(io, try std.fmt.allocPrint(a, "/proc/{d}/smaps_rollup", .{pid}), &buf) catch continue;
+        var rest: []const u8 = roll[(std.mem.indexOf(u8, roll, "\nPss:") orelse continue) + 5 ..];
+        rest = std.mem.trimStart(u8, rest, " ");
+        kb += try std.fmt.parseInt(u64, rest[0 .. std.mem.indexOfScalar(u8, rest, ' ') orelse continue], 10);
+        n += 1;
+    }
+    const path = try std.fmt.allocPrint(a, "{s}/memory-{s}.txt", .{ dir, when });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try std.fmt.allocPrint(a, "{s}: {d} MB PSS in {d} processes\n", .{ when, kb / 1024, n }) });
+}
+
+test "browser: a page reaches only the ports that were opened" {
+    if (win or libc.getenv("ZINC_PAGE") != null) return error.SkipZigTest;
+    _ = setenv("ZINC_PAGE", "1", 1);
+    defer _ = unsetenv("ZINC_PAGE");
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    if (g.k.browser == null) return error.SkipZigTest;
+    g.k.mode = .auto;
+    var one = try Server.init(); // the page's own
+    var other = try Server.init(); // another program's
+    var zincs = try Server.init(); // stands for Zinc's
+    var threads: [3]std.Thread = undefined;
+    const all = [_]*Server{ &one, &other, &zincs };
+    for (&threads, all) |*th, v| th.* = try std.Thread.spawn(.{}, Server.serve, .{v});
+    defer for (threads, all) |th, v| @import("../../sys/pc.zig").closeListener(v.fd, v.port, th);
+    g.k.browser.?.zinc_port = zincs.port;
+    const a = g.ar.allocator();
+    var t: Try = .{ .g = &g };
+    const page_at = "{{\"open\":\"localhost:{d}/probe#{d}\"}}";
+
+    g.answers = &.{"n"};
+    _ = try t.has(try std.fmt.allocPrint(a, page_at, .{ one.port, other.port }), &.{"said no"});
+    try testing.expectEqual(0, one.hits.load(.monotonic));
+
+    g.answers = &.{"y"};
+    for ([_]*Server{ &other, &zincs }) |to| {
+        _ = try t.has(try std.fmt.allocPrint(a, page_at, .{ one.port, to.port }), &.{"button \"Reach\""});
+        const why = if (to == &zincs) "that is Zinc's own server" else "another program's port; open it to allow it";
+        const got = try t.has("{\"click\":\"Reach\",\"wait\":\"socket ended\"}", &.{ why, "blocked: ws://127.0.0.1:", "no fetch" });
+        try testing.expect(std.mem.indexOf(u8, got, try std.fmt.allocPrint(a, "blocked: http://localhost:{d}/", .{to.port})) != null);
+        try testing.expectEqual(0, to.hits.load(.monotonic)); // not one byte of a request arrived
+    }
+    // Zinc's own is never asked about
+    g.answers = &.{};
+    _ = try t.has(try std.fmt.allocPrint(a, "{{\"open\":\"localhost:{d}\"}}", .{zincs.port}), &.{ "Not opened", "Zinc's own server" });
+
+    // opened, after one yes, it is reached, from the first page too; and no second question
+    g.answers = &.{"y"};
+    _ = try t.has(try std.fmt.allocPrint(a, "{{\"open\":\"localhost:{d}\"}}", .{other.port}), &.{"Opened"});
+    try testing.expectEqual(0, g.answers.len);
+    const before = other.hits.load(.monotonic);
+    _ = try t.has(try std.fmt.allocPrint(a, page_at, .{ one.port, other.port }), &.{"button \"Reach\""});
+    _ = try t.has("{\"click\":\"Reach\",\"wait\":\"socket ended\"}", &.{"fetched"});
+    // fetch, WebSocket and frame by localhost and 127.0.0.1
+    try testing.expect(other.hits.load(.monotonic) >= before + 3);
+    try testing.expectEqual(0, zincs.hits.load(.monotonic));
+}
+
 test "browser: a real one opens, reads, clicks and pictures a page on this computer" {
     if (win or libc.getenv("ZINC_PAGE") != null) return error.SkipZigTest;
     _ = setenv("ZINC_PAGE", "1", 1);
@@ -253,6 +341,7 @@ test "browser: a real one opens, reads, clicks and pictures a page on this compu
     defer @import("../../sys/pc.zig").closeListener(v.fd, v.port, th);
     const a = g.ar.allocator();
     var t: Try = .{ .g = &g };
+    g.answers = &.{"y"}; // the port, once
 
     const open = try std.fmt.allocPrint(a, "{{\"open\":\"localhost:{d}\"}}", .{v.port});
     const first = try t.has(open, &.{
@@ -281,6 +370,7 @@ test "browser: a real one opens, reads, clicks and pictures a page on this compu
     _ = try t.has("{\"click\":\"Load later\",\"wait\":\"arrived\"}", &.{ "Clicked", "+ arrived" });
     _ = try t.has("{\"wait\":\"never there\"}", &.{"is not on the page after 10 s"});
 
+    try memory(a, g.k.browser.?.s.?.proc.pid, "after open and clicks");
     try t.sized("{\"picture\":\"screen\"}");
     try t.sized("{\"picture\":\"marks\"}");
     try t.sized("{\"picture\":\"page 2\"}");
@@ -288,6 +378,7 @@ test "browser: a real one opens, reads, clicks and pictures a page on this compu
     try t.sized("{\"picture\":\"Add\"}");
     _ = try t.has("{\"picture\":\"page 9\"}", &.{"the page has"});
     _ = try t.has("{\"from\":12}", &.{"Page"});
+    try memory(a, g.k.browser.?.s.?.proc.pid, "after five pictures");
 
     // a handle of a document that is gone hits nothing else
     const n = std.mem.lastIndexOf(u8, first, "] button \"Add\"").?;
@@ -310,7 +401,7 @@ test "browser: a real one opens, reads, clicks and pictures a page on this compu
     _ = try t.has("{\"click\":\"From a file\"}", &.{"Plan mode is on"});
     g.k.planning = false;
     g.k.mode = .manual;
-    g.answers = &.{"deny"};
+    g.answers = &.{"n"};
     _ = try t.has("{}", &.{"said no"});
 
     // gone with the chat: the process and its profile

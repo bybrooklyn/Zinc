@@ -247,6 +247,7 @@ pub const Coder = struct {
         if (c.browser) |b| {
             b.close();
             b.always = false;
+            b.ports.clearRetainingCapacity();
         }
     }
 

@@ -31,16 +31,16 @@ pub fn find(a: Allocator, io: std.Io) !?[]const u8 {
 }
 
 const flags = [_][]const u8{
-    "--headless=new",                                                                           "--remote-debugging-pipe",           "--no-first-run",
-    "--no-default-browser-check",                                                               "--disable-sync",                    "--disable-extensions",
-    "--disable-component-extensions-with-background-pages",                                     "--disable-component-update",        "--disable-background-networking",
-    "--disable-default-apps",                                                                   "--disable-breakpad",                "--disable-crash-reporter",
-    "--no-pings",                                                                               "--disable-domain-reliability",      "--metrics-recording-only",
-    "--password-store=basic",                                                                   "--use-mock-keychain",               "--deny-permission-prompts",
-    "--mute-audio",                                                                             "--hide-scrollbars",                 "--disable-gpu",
-    "--disable-quic",                                                                           "--renderer-process-limit=2",        "--disable-features=Translate,OptimizationHints,MediaRouter",
-    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",                                "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>;localhost;127.0.0.1;[::1]",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1", "about:blank",
+    "--headless=new",                                            "--remote-debugging-pipe",           "--no-first-run",
+    "--no-default-browser-check",                                "--disable-sync",                    "--disable-extensions",
+    "--disable-component-extensions-with-background-pages",      "--disable-component-update",        "--disable-background-networking",
+    "--disable-default-apps",                                    "--disable-breakpad",                "--disable-crash-reporter",
+    "--no-pings",                                                "--disable-domain-reliability",      "--metrics-recording-only",
+    "--password-store=basic",                                    "--use-mock-keychain",               "--deny-permission-prompts",
+    "--mute-audio",                                              "--hide-scrollbars",                 "--disable-gpu",
+    "--disable-quic",                                            "--renderer-process-limit=2",        "--disable-features=Translate,OptimizationHints,MediaRouter",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--proxy-server=http://127.0.0.1:9", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1",
+    "about:blank",
 };
 
 pub const Running = struct {
@@ -96,8 +96,17 @@ fn sweep(a: Allocator, io: std.Io, base: []const u8) !void {
     for (gone.items) |n| d.deleteTree(io, n) catch {};
 }
 
+/// What does not go to the dead proxy: these ports of the loopback names, and no other. So it holds
+/// for WebSockets too, which no request's judge sees before they connect.
+fn bypass(a: Allocator, ports: []const u16) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "--proxy-bypass-list=<-loopback>");
+    for (ports) |p| try out.print(a, ";localhost:{d};127.0.0.1:{d};[::1]:{d}", .{ p, p, p });
+    return out.items;
+}
+
 /// `near`: Zinc's folder that the profile stands beside (never inside: commands write in it); "": in /tmp.
-pub fn start(gpa: Allocator, io: std.Io, exe: []const u8, near: []const u8) !Running {
+pub fn start(gpa: Allocator, io: std.Io, exe: []const u8, near: []const u8, ports: []const u16) !Running {
     if (comptime win) return error.Unsupported;
     var ar: std.heap.ArenaAllocator = .init(gpa);
     defer ar.deinit();
@@ -133,6 +142,7 @@ pub fn start(gpa: Allocator, io: std.Io, exe: []const u8, near: []const u8) !Run
     var argv: std.ArrayList([]const u8) = .empty;
     // 3 and 4 are where it reads and writes
     try argv.appendSlice(a, &.{ "/bin/sh", "-c", "exec \"$0\" \"$@\" 3<&0 4>&1 0</dev/null 1>/dev/null", exe, try std.mem.concat(a, u8, &.{ "--user-data-dir=", profile }) });
+    try argv.append(a, try bypass(a, ports));
     try argv.appendSlice(a, &flags);
     const kept = try gpa.dupe(u8, profile);
     errdefer gpa.free(kept);

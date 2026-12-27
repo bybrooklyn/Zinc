@@ -4,6 +4,7 @@
 //! already (tools/browser_start.zig); none found: no tool. Headless, a new profile that goes with the
 //! chat, no display, no user data. It loads only loopback http and files of the project, and its proxy
 //! is a dead port for all else (tools/browser_policy.zig decides each request, redirects too).
+//! Of this computer's ports it reaches those that `open` named, each after one yes, and never Zinc's.
 //! Text first: what stands on the page with handles (tools/handles.zig), errors before it. A picture
 //! only when asked for, sized so the model gets it pixel for pixel (1024x704, multiples of 32): the
 //! window, with handles drawn on it, the whole page in parts, or one element enlarged. After an action
@@ -45,6 +46,7 @@ pub const State = struct {
     gpa: Allocator,
     exe: []const u8,
     zinc_port: u16 = 0,
+    ports: std.ArrayList(u16) = .empty, // loopback ones the person said yes to
     always: bool = false, // Manual: the user said yes for the chat
     s: ?*Session = null,
     lines: std.heap.ArenaAllocator, // of the last look
@@ -55,6 +57,7 @@ pub const State = struct {
 
     pub fn deinit(k: *State) void {
         k.close();
+        k.ports.deinit(k.gpa);
         k.lines.deinit();
         k.gpa.free(k.exe);
         k.gpa.free(k.shown);
@@ -152,7 +155,20 @@ pub fn call(c: *Coder, a: Allocator, o: Obj, sink: Sink) !Result {
     const x = try Args.of(a, o);
     if (c.planning and x.acts()) return no(a, "Plan mode is on: nothing on the page is clicked or typed. You can open and look. Put this into the plan.", .{});
     if (k.s == null and x.open.len == 0) return no(a, "No page is open: give open, like index.html or http://localhost:3000.", .{});
-    if (c.mode == .manual and !k.always) {
+    var asked = false;
+    if (x.open.len > 0) if (policy.portOf(try address(a, "", x.open))) |port| {
+        if (port != k.zinc_port and std.mem.indexOfScalar(u16, k.ports.items, port) == null) {
+            const ask = try std.fmt.allocPrint(a, "Let the browser reach port {d} on this computer?", .{port});
+            switch (try c.question(a, name, .{ .ask = ask, .why = "This chat has not opened it yet. A page can read and change what is served there.", .cmd = x.open, .always = "" }, sink)) {
+                .yes, .always => {},
+                .no => |w| return if (sink.approve == null) no(a, "Not opened: port {d} needs a yes. {s}", .{ port, coder.nobody }) else no(a, "{s}", .{w orelse "The user said no to that port. Do without it."}),
+            }
+            k.close(); // the ports it may reach are fixed when it starts
+            try k.ports.append(k.gpa, port);
+            asked = true;
+        }
+    };
+    if (c.mode == .manual and !k.always and !asked) {
         const what = if (x.open.len > 0) x.open else k.shown;
         const said = try c.question(a, name, .{ .ask = if (x.acts()) "Use this page in a headless browser?" else "Look at this page in a headless browser?", .why = "Its scripts run, and reach nothing but this computer.", .cmd = what, .always = "the browser in this chat" }, sink);
         switch (said) {
@@ -189,7 +205,7 @@ fn start(c: *Coder, k: *State, a: Allocator, sink: *Sink) !?[]const u8 {
     const io = c.project.io;
     const free = (if (@import("../../sys/os.zig").macMem()) |m| m.avail else shell.available(io)) >> 20;
     if (free > 0 and free < free_mb) return try std.fmt.allocPrint(a, "Not started: only {d} MB of memory are free.", .{free});
-    k.s = Session.start(k.gpa, io, k.exe, c.cache orelse "", .{ .zinc_port = k.zinc_port }, stopped, sink) catch |e| switch (e) {
+    k.s = Session.start(k.gpa, io, k.exe, c.cache orelse "", .{ .zinc_port = k.zinc_port, .ports = k.ports.items }, stopped, sink) catch |e| switch (e) {
         error.OutOfMemory, error.Stopped => return e,
         else => return try std.fmt.allocPrint(a, "The browser ({s}) did not start: {s}.", .{ k.exe, @errorName(e) }),
     };
@@ -203,6 +219,7 @@ fn run(c: *Coder, k: *State, a: Allocator, x: Args, sink: *Sink) !Result {
     s.conn.stop = stopped;
     s.conn.stop_ctx = sink;
     s.rules.root = root; // (of this call: `cd` may have led elsewhere)
+    s.rules.ports = k.ports.items;
 
     // what a page shows and says is not the user's words: as after web_search
     c.web = true;
