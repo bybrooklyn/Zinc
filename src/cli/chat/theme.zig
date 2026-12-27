@@ -172,6 +172,7 @@ pub const Theme = struct {
     code_num: Tone = .of(""),
     code_lit: Tone = .of(kw),
     code_name: Tone = .of(""),
+    code_word: Tone = .of(""), // `a word` in an answer: warm. "" (16 colours, no background): as the text
     bg: ?[3]u8 = null,
     full: bool = false, // 24-bit colour
     pictures: bool = false, // the terminal draws them (pictures.zig)
@@ -199,6 +200,7 @@ pub const Theme = struct {
     pub fn limit(t: *Theme, few: bool) void {
         t.few = few;
         if (!few) return;
+        t.code_word = .{}; // (no soft tone among 16)
         if (t.bg != null) t.inkCode(if (t.warm != 0) .{ "\x1b[1;34m", "\x1b[33m", "\x1b[33m" } else .{ "\x1b[1;94m", "\x1b[93m", "\x1b[33m" });
         t.glow = 0;
         t.line, t.blue = if (t.warm != 0) .{ .of("\x1b[94m"), .of("\x1b[34m") } else .{ .of("\x1b[34m"), .of("\x1b[94m") };
@@ -212,7 +214,7 @@ pub const Theme = struct {
 
     /// What stands here for a tone of `old`, the theme before; null: `e` is none of its tones.
     pub fn now(t: *const Theme, old: *const Theme, e: []const u8) ?[]const u8 {
-        inline for (.{ "user", "add", "del", "add_word", "del_word", "rule", "panel" }) |k| {
+        inline for (.{ "user", "add", "del", "add_word", "del_word", "rule", "panel", "code_word" }) |k| {
             if (@field(old, k).n > 0 and std.mem.eql(u8, @field(old, k).seq(), e)) return @field(t, k).seq();
         }
         // (not with 16 colours: theirs are also what other things are written in)
@@ -255,6 +257,7 @@ pub fn from(bg: Rgb, full: bool) Theme {
         .{ "\x1b[1;38;5;25m", "\x1b[38;5;94m", "\x1b[38;5;130m" }
     else // (not 208: cells.zig takes that one for the live line)
         .{ "\x1b[1;38;5;68m", "\x1b[38;5;179m", "\x1b[38;5;166m" });
+    t.code_word = .of(if (full) if (light) "\x1b[38;2;122;82;48m" else "\x1b[38;2;214;188;150m" else if (light) "\x1b[38;5;95m" else "\x1b[38;5;180m");
     return t;
 }
 
@@ -486,6 +489,36 @@ test "chat theme: the colours of code can be read on every background, 4.5 to 1"
     unknown.limit(true);
     try std.testing.expectEqualStrings("", unknown.code_str.seq());
     try std.testing.expectEqualStrings(kw, unknown.code_kw.seq());
+}
+
+test "chat theme: a code word can be read in both colour depths, and has no tone with 16 colours or no background" {
+    const T = struct {
+        fn light(c: [3]u8) f64 {
+            var s: f64 = 0;
+            for (c, [_]f64{ 0.2126, 0.7152, 0.0722 }) |x, k| {
+                const v = @as(f64, @floatFromInt(x)) / 255;
+                s += k * if (v <= 0.03928) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4);
+            }
+            return s;
+        }
+    };
+    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 40, 42, 54 }, .{ 255, 255, 255 }, .{ 250, 248, 240 } }) |bg| for ([_]bool{ true, false }) |full| {
+        var t = from(bg, full);
+        var it = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, t.code_word.seq(), "m"), ';');
+        var c: [3]u8 = undefined;
+        if (full) {
+            for ([_]usize{ 2, 1, 0 }) |k| c[k] = try std.fmt.parseInt(u8, it.next().?, 10);
+        } else { // the 6x6x6 cube from 16: 0, then 95 and steps of 40
+            const n = try std.fmt.parseInt(u8, it.next().?, 10) - 16;
+            for (&c, [_]u8{ n / 36, n / 6 % 6, n % 6 }) |*o, v| o.* = if (v == 0) 0 else 55 + 40 * v;
+        }
+        const a = T.light(c);
+        const b = T.light(bg);
+        try std.testing.expect((@max(a, b) + 0.05) / (@min(a, b) + 0.05) >= 4.5);
+        t.limit(true);
+        try std.testing.expectEqualStrings("", t.code_word.seq());
+    };
+    try std.testing.expectEqualStrings("", (Theme{}).code_word.seq());
 }
 
 test "chat theme: the line you type in is blue, by the terminal's own background, and with 16 colours the terminal's blue" {

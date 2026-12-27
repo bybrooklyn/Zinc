@@ -21,7 +21,7 @@ const Style = struct {
     bold: bool = false,
     ital: bool = false,
     strike: bool = false,
-    code: bool = false, // between backticks. That alone looks like all the rest
+    code: bool = false, // between backticks: warm (theme.code_word)
     file: bool = false, // a file or folder that a click opens
     cmd: bool = false, // a command that the user is meant to run
     link: bool = false,
@@ -656,7 +656,7 @@ pub const Renderer = struct {
         r.sn = 0;
     }
 
-    /// The code word is whole: blue when a click opens it, bold when it is there to be run.
+    /// The code word is whole: blue when a click opens it, bold when it is there to be run, else warm.
     fn named(r: *Renderer) std.Io.Writer.Error!void {
         if (!r.held) return;
         const s = r.span[0..r.sn];
@@ -667,12 +667,15 @@ pub const Renderer = struct {
         };
         r.st.cmd = !r.cell and !r.st.file and @import("meant.zig").toRun(r.before[0..r.bn], r.cmd_at, s);
         const cmd = r.st.cmd;
-        if (!cmd and !r.st.file) return r.letGo();
+        const word = !cmd and !r.st.file and r.th.code_word.n > 0;
+        if (!cmd and !r.st.file and !word) return r.letGo();
+        r.st.code = word;
         if (r.wn == 0) r.wst = r.st;
         try r.styleToWord();
         try r.letGo();
         r.st.cmd = false;
         r.st.file = false;
+        r.st.code = false;
         if (r.wn == 0) r.wst = r.st;
         try r.styleToWord();
         if (cmd) r.cmd_at = r.bn;
@@ -785,10 +788,11 @@ pub const Renderer = struct {
     }
 
     fn seq(r: *const Renderer, st: Style, buf: []u8) []const u8 {
-        return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
+        return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
             reset,                                     r.base,                            r.line_style,
             if (st.bold or st.cmd) theme.bold else "", if (st.ital) theme.italic else "", if (st.strike) theme.struck else "",
             if (st.link) theme.link else "",           if (st.url) dim else "",           if (st.file) theme.code else "",
+            if (st.code) r.th.code_word.seq() else "",
         }) catch reset;
     }
 
@@ -1079,7 +1083,7 @@ test "a code block is set in, has no bar and no label, and long lines stay insid
     try std.testing.expectEqual(@as(usize, 3), n); // two rows for the long line, the empty line
 }
 
-test "a code word that a click opens is blue, a command that is there to be run is bold, and no other is anything" {
+test "a code word that a click opens is blue, a command that is there to be run is bold, and every other is warm" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const io = std.testing.io;
@@ -1103,8 +1107,13 @@ test "a code word that a click opens is blue, a command that is there to be run 
         }
         // (each further row of a colour begins with it again: only in rows of 60, and no name here is cut)
         try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, got, theme.code));
-        for ([_][]const u8{ theme.bold ++ "npm run", theme.bold ++ "npm test", theme.bold ++ "make -j4" }) |w| try std.testing.expect(std.mem.indexOf(u8, got, w) != null);
-        try std.testing.expect(std.mem.indexOf(u8, got, theme.reset ++ "is_late") == null and std.mem.indexOf(u8, got, "wrong, is_late and ") != null);
+        for ([_][]const u8{ theme.bold ++ "npm run", theme.bold ++ "make -j4" }) |w| try std.testing.expect(std.mem.indexOf(u8, got, w) != null);
+        // warm, and bold only because of its stars
+        for ([_][2][]const u8{ .{ "", "is_late" }, .{ theme.bold, "npm test" } }) |w| {
+            const want = try std.mem.concat(a, u8, &.{ w[0], th.code_word.seq(), w[1], theme.reset });
+            defer a.free(want);
+            try std.testing.expect(std.mem.indexOf(u8, got, want) != null);
+        }
         // the words are the same as without any of it, however they came in
         const plain = try renderAs(a, src, 5, .{ .out = undefined, .width = cols, .th = &th, .flows = flows });
         defer a.free(plain);
