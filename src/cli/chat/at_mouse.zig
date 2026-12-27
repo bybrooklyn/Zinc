@@ -108,6 +108,7 @@ pub fn mouse(b: anytype, m: keys.Mouse) !bool {
     switch (m.what) {
         .menu => try open(b, m.y, m.x),
         .press => {
+            covered(b);
             if (!r.there()) return false;
             b.from = null; // (it marks nothing)
             if (r.at(m.y, m.x)) |i| {
@@ -133,9 +134,15 @@ pub fn hover(b: anytype, y: usize, x: usize) bool {
     return true;
 }
 
+/// The part below has grown over it: a row that nobody sees takes no key and no click.
+pub fn covered(b: anytype) void {
+    if (b.row.there() and b.row.y >= b.dock.rows -| b.dock.h) shut(b);
+}
+
 /// True: the key was for the row. Any other one closes it and goes where it always goes.
 pub fn key(b: anytype, k: keys.Key) !bool {
     const r = &b.row;
+    covered(b);
     if (!r.there()) return false;
     var wb: [3]Word = undefined;
     const n = r.words(&wb).len;
