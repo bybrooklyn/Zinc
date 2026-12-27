@@ -6,23 +6,23 @@
 [![CUDA](https://img.shields.io/badge/CUDA-76B900?logo=nvidia&logoColor=white)](docs/)
 ![Made by queer people](assets/badges/made-by-queer-people.svg)
 
-Zinc runs Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. It comes with a chat page, a chat in the terminal and APIs for other programs. A [coding agent](#the-coding-agent) comes with 1.2.
+Zinc runs Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. It comes with a [coding agent](#the-coding-agent), a chat page, a chat in the terminal and APIs for other programs.
 
-| Zinc 1.1.3 on an RTX 3070 Ti with 8 GB | |
+| Zinc 1.2 on an RTX 3070 Ti with 8 GB | |
 |---|---|
-| A chat with short turns | **87 tok/s** |
-| A reply to 5,000 tokens of code | **88 tok/s** |
-| A reply to 14,500 tokens of code | **103 tok/s** |
-| First word after a new 5,000-token prompt | **2.2 s** |
-| First word after a new 14,500-token prompt | **4.5 s** |
+| A chat with short turns | **92 tok/s** |
+| A reply to 5,000 tokens of code | **86 tok/s** |
+| A reply to 14,500 tokens of code | **109 tok/s** |
+| First word after a new 5,000-token prompt | **2.4 s** |
+| First word after a new 14,500-token prompt | **5.0 s** |
 
-Measured on 22 December 2026 with a Ryzen 9700X and DDR5-6000, the middle of three runs. With other programs on the graphics card it is slower: 55 to 66 tok/s with Discord and a browser open, on a build from 13 December. [All measurements](docs/benchmarks.md)
+Measured on 27 December 2026 with a Ryzen 9700X and DDR5-4800, the middle of five runs. Faster RAM makes it faster. With other programs on the graphics card it is slower: 55 to 66 tok/s with Discord and a browser open, on a build from 13 December. [All measurements](docs/benchmarks.md)
 
 <p align="center">
   <img alt="The same code written at 30 and at 120 tokens a second, side by side" src="https://raw.githubusercontent.com/bybrooklyn/Zinc/media/speed-30-120.gif" width="800">
 </p>
 
-The same code at 30 and at 120 tok/s, in real time. It is drawn to compare, not recorded. 120 is a good run of the coming 1.2 when it writes code, not the average.
+The same code at 30 and at 120 tok/s, in real time. It is drawn to compare, not recorded. 120 is a good run when it writes code, not the average.
 
 ## Install
 
@@ -44,11 +44,12 @@ Then start one of these:
 
 ```sh
 zn serve      # the chat page and the APIs, at http://127.0.0.1:8080
+zinc          # the coding agent, in a project's folder
 zn chat       # a chat in the terminal
 zn claude     # Claude Code on your own model (or codex, pi, hermes, opencode)
 ```
 
-The model is a 42 GB download, and its [refusals are removed](#the-model).
+The model is a 42 GB download, on NVIDIA cards another 1.1 GB for faster writing, and its [refusals are removed](#the-model).
 
 [Quickstart](docs/quickstart.md) · [Build from source](docs/quickstart.md#work-on-zinc) · [Commands and settings](docs/16-cli-and-config.md)
 
@@ -57,7 +58,7 @@ The model is a 42 GB download, and its [refusals are removed](#the-model).
 | Part | Needed |
 |---|---|
 | Graphics card | 8 GB. NVIDIA from the GTX 10 series on, [AMD](docs/45-amd.md) or Intel |
-| RAM | 30 GB. With 16 GB it reads part of the model from the SSD and is slower |
+| RAM | 30 GB. With 16 GB it reads part of the model from the SSD and is slower. A Mac needs 16 GB |
 | Processor | AVX2. AVX-512 is faster |
 | Disk | 45 GB, on an SSD |
 | System | Linux or Windows. [macOS](docs/32-apple-silicon.md) is a preview |
@@ -65,8 +66,6 @@ The model is a 42 GB download, and its [refusals are removed](#the-model).
 It is tested most on Linux with NVIDIA. CUDA on Windows is not validated yet. [What has run where](docs/27-status.md#what-ran-where)
 
 ## The coding agent
-
-**New in 1.2, which is not released yet.** To try it now, [build from source](docs/quickstart.md#work-on-zinc).
 
 ```sh
 cd your-project
@@ -76,11 +75,11 @@ zinc                         # or: zinc "fix the failing test"
 `zinc` reads, searches and edits the files of a project, looks at pictures and runs commands. It is made for this one model and takes 9 MB of RAM itself when it opens.
 
 - **Safe by default.** On Linux and macOS commands run in a sandbox that cannot reach your logins. It asks before it publishes or deletes for good, and before it pushes, unless you told it to. On Windows it runs no commands yet.
-- **Undo.** `/undo` takes back a message and what it did to your files.
-- **Plan mode.** Shift+Tab, and nothing can be changed.
+- **Undo.** `/undo` takes back a message and what it did to your files, `/redo` brings it back.
+- **Plan mode.** Shift+Tab, and nothing can be changed. Once more, and each change asks first.
 - **Subagents and background commands.** Ctrl+B sends a long command to the background.
 - **Your setup works.** Skills, MCP servers and Claude Code's command hooks, and a project's own tools in `.zinc/plugins`.
-- **Other models too.** `/model` connects OpenRouter, your ChatGPT plan, Ollama or any compatible server. `zinc` then works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
+- **Other models too.** `/providers` connects OpenRouter, your ChatGPT plan, Ollama or any compatible server. `zinc` then works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
 - **For scripts.** `zinc -p "fix the failing test"` does one task and prints the answer. `zinc -c` goes on with the last chat. Claude Code and Codex can give it work through `zinc mcp-server`.
 
 In a real session on 24 December it wrote 192 replies at 77 tok/s on average: 92 in short chats, 65 at 85,000 tokens.
