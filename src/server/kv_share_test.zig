@@ -733,7 +733,7 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
     var rig: Rig = undefined;
     try rig.init(gpa, false);
     defer rig.deinit();
-    const env = Env.set(&rig.model, 88);
+    const env = Env.set(&rig.model, 72); // both prompts go in first: in step, 88 never paused either
     defer env.restore();
     for ([_]enum { leaves, times_out }{ .leaves, .times_out }) |mode| {
         var slots = try Slots.init(gpa, &rig.model, rig.settings(), 3, std.math.maxInt(usize));
@@ -753,6 +753,7 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
         const step = struct {
             fn f(x: *Scheduler) void {
                 x.pause();
+                x.owed = 0; // a prefill goes first, whatever the clock says
                 _ = x.tick();
                 x.unpause();
             }
@@ -762,6 +763,12 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
         while (s.waiting() != 1) std.Thread.yield() catch {};
         ts[1] = try std.Thread.spawn(.{}, Client.run, .{ &cs[1], s, &rig.model });
         while (s.waiting() != 2) std.Thread.yield() catch {};
+        // a failure below must end the test, not leave it waiting on a held scheduler
+        var joined = false;
+        defer if (!joined) {
+            s.hold.store(false, .release);
+            for (ts) |t| t.join();
+        };
         // step until one is paused mid-reply with tokens already out
         var paused_at: usize = std.math.maxInt(usize);
         for (0..200_000) |_| {
@@ -785,6 +792,7 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
         const pinged = cs[paused_at].pings.load(.acquire) > before;
         s.hold.store(false, .release);
         for (ts) |t| t.join();
+        joined = true;
         try testing.expect(pinged); // keep-alives went out while paused
         if (mode == .leaves) {
             try testing.expectEqual(@as(?anyerror, error.SocketWriteFailed), cs[paused_at].err);
