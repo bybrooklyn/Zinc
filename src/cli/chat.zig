@@ -596,7 +596,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var c = ctx.chat(.{ .local = &eng });
     defer c.deinit();
     c.info = .{
-        .model = model_dir,
+        .model = if (one_shot) model_dir else load.modelName(std.Io.Dir.cwd().realPathFileAlloc(io, model_dir, arena) catch model_dir),
         .experts = if (load.isPackage(&ckpt)) "from the package" else if (xbytes != null) load.expertsPath(io, arena, o.experts) orelse "?" else "none (BF16)",
         .trunk = if (gpu == null) "CPU" else if (dev != null) "GPU (resident decode)" else "GPU (per-matvec)",
         .mtp = o.mtp != null,
@@ -878,7 +878,12 @@ pub const Ctx = struct {
             if (@import("../server/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../server/settings_api.zig").damaged_text});
             if (x.who) |w| if (w.s.damaged) try c.fail("{s}", .{@import("providers/store.zig").Store.damaged_text});
             if (try x.applyFlagSettings(c)) |code| break :blk code;
-            try x.loadInstructions(c);
+            // no tools: a project's files speak of commands, and the model would act them out
+            c.bare = c.coder == null and (c.eng == .local or x.o.no_tools or !headless_zig.useSavedTools(x.io, x.home));
+            if (c.bare) {
+                try c.setSystemText(c.system_user);
+                try c.note("{s}", .{noTools(c.eng == .local, x.o.no_tools)});
+            } else try x.loadInstructions(c);
             try x.startHooks(c);
             c.before = said.written();
             return null;
@@ -906,6 +911,13 @@ pub const Ctx = struct {
         return 0;
     }
 };
+
+/// What a chat without tools says of itself at its start.
+fn noTools(local: bool, flag: bool) []const u8 {
+    if (flag) return "No tools in this chat (--no-tools): nothing is run or read here.";
+    if (local) return "No tools in this chat: the model runs in this process, so nothing is run or read here. A plain zn chat has them.";
+    return "No tools in this chat (they are off in the settings): nothing is run or read here.";
+}
 
 /// Whether two names are one model's folder.
 fn sameDir(io: std.Io, a: std.mem.Allocator, x: []const u8, y: []const u8) bool {
@@ -1494,6 +1506,7 @@ test "chat parseArgs: -p, --resume and engine flags set the expected Opts" {
     const argv = try serveArgs(ar.allocator(), o);
     try std.testing.expectEqualStrings("--model m --experts e.q4x --mtp h", try std.mem.join(ar.allocator(), " ", argv));
     try std.testing.expect(sameDir(io, ar.allocator(), "src/", "./src") and !sameDir(io, ar.allocator(), "src", "docs"));
+    try std.testing.expect(std.mem.indexOf(u8, noTools(true, false), "No tools") != null and std.mem.indexOf(u8, noTools(false, true), "--no-tools") != null);
     o = parseArgs(io, home, &.{ "--model", "m", "--local" }).?;
     try std.testing.expect(o.local);
     o = parseArgs(io, home, &.{ "--model", "m", "--ctx", "99" }).?;

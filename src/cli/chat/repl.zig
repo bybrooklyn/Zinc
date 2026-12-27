@@ -123,6 +123,8 @@ pub const Chat = struct {
     convo: Convo,
     disp: Display,
     info: Info = .{},
+    /// No tools at all here: the model is told so.
+    bare: bool = false,
     /// The project instructions loaded at session start (instructions.zig); their text
     /// sits in the system prompt after Zinc's own, and /instructions lists the files.
     instructions: InstructionsInfo = .{},
@@ -280,6 +282,8 @@ pub const Chat = struct {
         try c.setSystemText(c.system_user);
     }
 
+    pub const bare_rules = "This chat has no tools: you cannot run commands, read or write files, or look anything up. Never write that you are about to run or check something, and never write a command as if it ran. Answer from what you know and what the user gives you; when something has to be run or read, ask the user to do it and show you.";
+
     /// The system prompt as sent: the user's part, the project tools' rules, the skills, the project
     /// instructions, what is remembered.
     pub fn setSystemText(c: *Chat, user: []const u8) !void {
@@ -305,7 +309,7 @@ pub const Chat = struct {
         // (last, for it is another one in every chat: all before it has been read)
         const notes = if (k == null or !c.memory.on) "" else if (far) c.memory.far else c.convo.notes orelse c.memory.own;
         const at = if (far) "" else c.coder_here; // (the user's own words are the folder's, or this chat's: behind it)
-        const parts = [_][]const u8{ if (at.len > 0) "" else u, own_, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
+        const parts = [_][]const u8{ if (c.bare) bare_rules else "", if (at.len > 0) "" else u, own_, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../tools/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
         var joined: std.ArrayList(u8) = .empty;
         errdefer joined.deinit(a);
         for (parts) |x| if (x.len > 0) {
