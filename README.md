@@ -94,10 +94,10 @@ Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md)
 
 ## Star history
 
-<a href="https://www.star-history.com/#bybrooklyn/Zinc&type=date&legend=top-left">
+<a href="https://github.com/bybrooklyn/Zinc/stargazers">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=bybrooklyn/Zinc&type=date&theme=dark&legend=top-left">
-    <img alt="Star history of bybrooklyn/Zinc" src="https://api.star-history.com/chart?repos=bybrooklyn/Zinc&type=date&legend=top-left" width="600">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bybrooklyn/Zinc/star-chart/dark.svg">
+    <img alt="Stars on GitHub over time" src="https://raw.githubusercontent.com/bybrooklyn/Zinc/star-chart/light.svg">
   </picture>
 </a>
 

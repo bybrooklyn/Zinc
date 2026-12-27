@@ -1,0 +1,32 @@
+# Draws the README's star chart once a day, onto the branch star-chart (one commit, replaced each time).
+name: stars
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: stars
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Draw (only the times are read, no names)
+        run: |
+          mkdir out
+          gh api "repos/$REPO/contents/scripts/star_chart.py?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json" > star_chart.py
+          gh api --paginate "repos/$REPO/stargazers?per_page=100" -H "Accept: application/vnd.github.star+json" --jq '.[].starred_at' > times
+          python3 star_chart.py out < times
+      - name: Push to star-chart
+        run: |
+          cd out
+          git init -q --object-format=sha256 -b star-chart .
+          git add light.svg dark.svg
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "star chart [skip ci]"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c http.extraheader="Authorization: Basic $auth" push -qf "https://github.com/$REPO.git" star-chart
