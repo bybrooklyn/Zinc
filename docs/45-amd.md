@@ -58,6 +58,13 @@ copies through a buffer of its own; turn it on for games.
 AMD's Windows driver takes at most 2 GiB in one piece. Zinc then makes the cache of experts that large and puts whole layers beside it.
 A whole layer holds its rare experts too, so this cache is likely used less well than one piece (not measured).
 
+**One cache in several pieces (designed, not built).** A sparse buffer (`sparseBinding`) is one range of addresses bound to
+several allocations, each within the limit. The kernels would not change, since they add a slot's offset to one address, and
+unbinding pieces would give memory back without emptying the cache. It needs the feature and a queue that binds, both
+asked for at start; `vkQueueBindSparse` in the HAL, with a fence; a region that binds and unbinds pieces; and the made-up
+driver to know all of it. Not known until read on such a card: whether `maxBufferSize` there allows the large buffer. The
+other way, a table of one address a slot, changes the kernels that run most and costs one more read a slot.
+
 **Beside other programs.** The plan counts what the driver says is free. A card that still refuses the cache is asked for three
 quarters of it, and so on. When another program takes video memory later, Zinc can give back whole layers of experts, but the cache
 keeps the size it started with, and the driver may move some of it to the PC's memory, which is slower.
