@@ -384,7 +384,10 @@ test "disk saver: spill bounds by count and bytes, including an oversize first s
     const toks = [_]u32{ 1, 2, 3 };
     var s = Saver.init(gpa, testing.io);
     defer s.deinit();
-    s.store = null; // spills still queue; the helper counts them failed, which is fine here
+    // a helper that takes nothing: a real one could be done with the spill before full() is asked
+    s.thread = try std.Thread.spawn(.{}, struct {
+        fn f() void {}
+    }.f, .{});
     // an oversize first spill always fits (pending == 0)
     s.spill_max_bytes = 10;
     try testing.expect(s.offerSpill(&snap, &toks, 1 << 40, false));
