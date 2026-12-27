@@ -311,8 +311,11 @@ pub const Session = struct {
     /// Where `prompt` starts after reusing this state, its snapshot, the shared prefix
     /// cache or the disk cache (the rest is to prefill); the prompt's new images go into
     /// the state. kept: the state is the last one, or the snapshot's (not rebuilt).
+    /// ZINC_REUSE_LOG set: a line saying where the prompt leaves what was held (counts, ids).
     pub fn reuse(self: *Session, prompt: []const u32) !struct { start: usize, kept: bool, hit: bool = false } {
         const images = self.images;
+        const was = .{ .len = self.history.items.len, .at = lcp(self.history.items, prompt) };
+        const had: ?u32 = if (was.at < was.len) self.history.items[was.at] else null; // history changes below
         var start: usize = 0;
         var kept = true;
         var src: prefix_cache.Source = .slot;
@@ -365,6 +368,7 @@ pub const Session = struct {
                 } else self.forget(); // a file that failed halfway may have touched the state
             }
         }
+        if (std.c.getenv("ZINC_REUSE_LOG") != null) std.debug.print("reuse: held {d} prompt {d} same {d} held_id {?d} prompt_id {?d} start {d} from {s}\n", .{ was.len, prompt.len, was.at, had, if (was.at < prompt.len) prompt[was.at] else null, start, @tagName(src) });
         if (start > 0) self.prefix_reuses += 1;
         self.reused_tokens = start;
         self.reuse_src = if (start == 0) null else src;

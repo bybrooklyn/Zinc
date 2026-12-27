@@ -347,7 +347,7 @@ fn one(t: *Team, j: *Job, m: *Mate, r: *@import("remote.zig").Remote) !Got {
             continue;
         }
         const counted = cv.msgs.items.len + 1;
-        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .searched = rep.searched, .brief = try convo.gist(cv.arena.allocator(), rep.text, rep.calls) });
+        try cv.add(.{ .role = .assistant, .content = rep.text, .reasoning = rep.reasoning, .calls = rep.calls, .by = rep.by, .proof = rep.proof, .searched = rep.searched, .brief = try convo.gist(cv.arena.allocator(), rep.text, rep.reasoning, rep.calls) });
         for (rep.calls, 1..) |y, i| {
             if (rep.doneFor(y.id)) |x| {
                 try cv.add(x);
