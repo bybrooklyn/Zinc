@@ -355,6 +355,7 @@ fn gitDid(u: *Undo, a: Allocator, w: *Watch, r: listing.Repo, staged: bool, stay
             const t = what["checkout: moving from ".len..];
             const to = std.mem.indexOf(u8, t, " to ") orelse continue;
             if (from.len == 0) from = t[0..to];
+            if (std.mem.eql(u8, l[0..hex], id)) continue; // a new branch where it stood: no file came or went with it
             moved = if (std.mem.eql(u8, from, t[to + 4 ..])) null else try std.fmt.allocPrint(a, "checkout: moving from {s} to {s}", .{ from, t[to + 4 ..] });
         } else if (!std.mem.eql(u8, l[0..hex], id)) moved = what; // (a stash resets to the same commit)
     }
