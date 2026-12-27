@@ -44,6 +44,7 @@ worked out from recorded runs, not timed on the model.
 | Refill the card's experts after a long prompt | replay: saves 45 to 60 ms a reply, costs 49 ms | idea only |
 | Draft a tool call from the command in the thinking | replay: 0.4 %; the call leaves the thinking's wording after about 6 tokens | idea only |
 | Coarse and fine experts by the router's rank | worked out: 67 to 84 % of today's bytes, bar 50 %; does not fit a 16 GB Mac | idea only |
+| Let the whole Mac wire 58 % of its memory, not 48 (M4, 16 GB) | with 11 GB free 19.8 against 20.3 tok/s, two turns each; +5 to 9 % only on a Mac with everything closed. A turn swapped out 50 MB | `archive/mac-wired` |
 | Read experts that several rows use only once (Mac) | 0.7 ms of a round of about 100 ms | idea only |
 | DSpine2 as the drafter on a Mac | estimate: 26 against 28.6 tok/s for the small head | idea only |
 | "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
