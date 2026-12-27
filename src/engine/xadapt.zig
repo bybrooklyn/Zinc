@@ -52,6 +52,7 @@ pub const Adapt = struct {
     z: placement.Sizes,
     w: placement.Want,
     nres: usize, // layers [0, nres) resident
+    quota0: usize, // slots a layer it started with: a fixed region takes no more
     max_layers: usize, // the leading layers that can be (up to 4-bit formats)
     ctl: vram.Ctl,
     budget: std.atomic.Value(u64) = .init(none),
@@ -82,7 +83,7 @@ pub const Adapt = struct {
         errdefer gpa.destroy(a);
         var ml: usize = 0;
         while (ml < model.layers.len and bpx.cacheable(model.layers[ml].moe.bp.?)) ml += 1;
-        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
+        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .quota0 = x.quota, .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
         const n = nbuf * x.slot_bytes;
         a.sbuf = if (B.allocHostRing(n)) |r| blk: {
             a.pin = r;
@@ -198,7 +199,7 @@ pub const Adapt = struct {
         // left of the budget beside it can hold layers
         const fit = if (x0.region.fixed and policy == &placement.split) besideRegion(b, x0.region.bytes(), x0.experts * x0.slot_bytes) else s.layers;
         const layers = if (a.w.xres_layers != null) a.nres else @min(fit, a.max_layers);
-        var slots = if (a.w.xcache_mb != null or a.x.region.fixed) a.x.quota else s.slots;
+        var slots = if (a.w.xcache_mb != null) x0.quota else if (x0.region.fixed) besideLayers(x0.region.bytes(), x0.layers - layers, x0.stride, a.quota0) else s.slots;
         // under a cap, a layer being filled sits beside the slots of every layer not yet
         // resident (its own until it is published): fewer slots meanwhile, whole slabs
         if (a.cache_max != none and layers > a.nres and a.nres < a.max_layers and !a.x.region.fixed) {
@@ -507,6 +508,20 @@ pub fn mtpGrant(bytes: u64) bool {
 pub fn keepFor() u64 {
     if (placement.keepSet()) |k| return k;
     return if (hal.displayOn() == false) 256 * MiB else 512 * MiB;
+}
+
+/// Slots a layer that a region of `bytes` holds for `rest` layers, at most `most`.
+fn besideLayers(bytes: u64, rest: usize, stride: usize, most: usize) usize {
+    return @intCast(@min(most, bytes / @max(1, rest * stride)));
+}
+
+test "a region that cannot grow gives each layer fewer slots when more layers need them, and the same again after" {
+    const stride = 1_359_872;
+    const region = 34 * 40 * stride; // 40 slots for 34 layers, beside 6 resident ones
+    try std.testing.expectEqual(@as(usize, 40), besideLayers(region, 34, stride, 40));
+    try std.testing.expectEqual(@as(usize, 38), besideLayers(region, 35, stride, 40)); // one layer given up
+    try std.testing.expectEqual(@as(usize, 40), besideLayers(region, 30, stride, 40)); // never more than it began with
+    try std.testing.expectEqual(@as(usize, 0), besideLayers(0, 40, stride, 40));
 }
 
 /// Resident layers of `per` bytes that `budget` holds beside a region that cannot shrink.
