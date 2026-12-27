@@ -145,6 +145,7 @@ pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
     c.opens_in = .of(s.chat.editor);
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
     c.own_always = eql(u8, s.chat.own, "always");
+    c.aside_note = s.chat.note;
     c.memory.on = s.chat.memory;
 }
 

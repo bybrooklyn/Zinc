@@ -215,6 +215,8 @@ pub const Chat = struct {
     notes_to: ?*std.ArrayList(u8) = null, // a screen that stands says them itself (models.zig)
     /// A message the user finished while the exchange ran (loop.zig), owned by the caller.
     steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("editor.zig").Line } = null,
+    /// chat.note: a message taken up mid-turn says so to the model (convo.aside_note)
+    aside_note: bool = false,
     /// this exchange: when it began, and the calls it ran
     t0: i96 = 0,
     spent0: f64 = 0, // dollars, when the exchange began
@@ -1011,7 +1013,8 @@ pub const Chat = struct {
                 if (e == error.ReplyFailed and c.refill == null) c.refill = try c.gpa.dupe(u8, t); // back into the line
                 return e;
             };
-            if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(if (said.context.len > 0) try std.mem.concat(ar.allocator(), u8, &.{ t, convo_zig.hook_mark, said.context }) else t, true);
+            const with = try std.mem.concat(ar.allocator(), u8, &.{ t, if (said.context.len > 0) convo_zig.hook_mark else "", said.context, if (c.aside_note) convo_zig.aside_note else "" });
+            if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(with, true);
         }
         return c.convo.msgs.items.len > n;
     }

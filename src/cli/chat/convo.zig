@@ -16,6 +16,9 @@ pub const Call = struct { id: []const u8, name: []const u8, args: []const u8 }; 
 pub const ran_mark = "[I ran this in my shell]\n";
 /// After it: what the user's own hooks add to a message (hooks.zig).
 pub const hook_mark = "\n\n[From the user's hooks]\n";
+/// Under a message typed while the model worked, where the setting is on (chat.note). A draft
+/// for a comparison: it is no default before that.
+pub const aside_note = "\n\n[Zinc: this came while you were working. If it needs an answer, give a short one, then carry on with your task. Change course only if it says to stop or changes the task.]";
 /// Before what the program asks when a reply ended without an answer (answerNow).
 /// What Zinc itself has to tell of commands that ended with a closed chat (leaving.zig).
 pub const left_mark = "[Zinc was closed in between.\n";
@@ -103,7 +106,8 @@ pub const Msg = struct {
 
     /// Without what Zinc puts under a message.
     fn typed(s_: []const u8) []const u8 {
-        const s = s_[0 .. std.mem.lastIndexOf(u8, s_, plan_mark) orelse s_.len];
+        const u = if (std.mem.endsWith(u8, s_, aside_note)) s_[0 .. s_.len - aside_note.len] else s_;
+        const s = u[0 .. std.mem.lastIndexOf(u8, u, plan_mark) orelse u.len];
         const t = s[0 .. std.mem.lastIndexOf(u8, s, self_mark) orelse s.len];
         return t[0 .. std.mem.lastIndexOf(u8, t, sudo_mark) orelse t.len];
     }
@@ -944,4 +948,9 @@ test "changedSince: reading is no change, and an earlier exchange does not count
     try std.testing.expect(c.changedSince(0) and !c.changedSince(1) and !c.changedSince(99));
     try c.add(.{ .role = .assistant, .content = "", .calls = &.{.{ .id = "4", .name = "edit_file", .args = "{}" }} });
     try std.testing.expect(c.changedSince(1));
+}
+
+test "mid-turn note: it is not the user's words" {
+    const m: Msg = .{ .role = .user, .content = "and the docs too" ++ aside_note, .aside = true };
+    try std.testing.expectEqualStrings("and the docs too", m.said());
 }
