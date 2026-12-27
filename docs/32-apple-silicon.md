@@ -240,6 +240,18 @@ the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 
 the small draft head (§4) and 17.7 without drafts; a 2,000-word text at 16.8 and 16.3. The GPU against the processor
 is in §8: there a whole reply ran at 21.2 to 26.7 tok/s on the GPU and 18.6 to 22.5 on the processor, five prompts.
 
+**A prompt on the GPU** (`ZINC_PF_SIDE=gpu` with the GPU on: its trunk there, the experts on the processor, one after the
+other). Measured on 25 December: 28 tok/s against 45 on the processor. That build's GPU trunk multiplied float
+activations (`mm_q8`; 129 GMAC/s in a bench), nothing held the GPU's clock up (§8), and neither has been measured
+in a prompt since they changed. Since then the processor reads 70 to 100 tok/s. For a 1,024-token piece the processor's
+10 s are about 3 of experts and n-grams and 7 of trunk (computed from the parts of a 5,042-token run: 101 tok/s).
+To read 20 % faster in turn with the experts, the GPU has to do the trunk's matrices at about 450 GMAC/s; with trunk
+and experts at work at once (not built), about 300 (both computed; 1 s a piece for the GPU's other kernels is a guess).
+`ZINC_METAL_PFMM=1` (off, not measured on a Mac) puts a prompt's int8 multiplies on simdgroup matrices: int8 weights
+and int8 tokens held as halves, each block of 64 columns summed exactly in float, then scaled, so the numbers are
+`mm_q8q8`'s but for the order of the sums. `zn metal-check --trunk` times the processor and both kernels at the
+trunk's shapes without a model.
+
 How often the SSD is read: 8 to 15 experts a token by the use counts of real chats on the PC with the best
 possible choice, 21 to 46 in a replay of two synthetic traces with this tier's policy (their tail is fatter than the
 model's). A long prompt costs more than its arithmetic: each chunk of it uses nearly every expert, so the 6.5 GB that are not kept
