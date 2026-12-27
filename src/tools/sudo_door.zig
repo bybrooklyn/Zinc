@@ -379,6 +379,6 @@ test "sudo door: a sudo of the command's own shell is told from one of a script 
     var env: std.process.Environ.Map = .init(a);
     try env.put("PATH", try std.fmt.allocPrint(a, "{s}:/usr/bin:/bin", .{top}));
     try env.put(env_name, try std.fmt.allocPrint(a, "secret:{s}/s", .{top}));
-    const r = try std.process.run(a, io, .{ .argv = &.{ "/bin/bash", "-c", lead ++ "eval \"$1\"", "bash", "sudo a; ./script; echo x | sudo d; (sudo e); echo \"$(sudo f)\"; env sudo g; wc -c < s-own" }, .environ_map = &env, .cwd = .{ .path = top } });
+    const r = try std.process.run(a, io, .{ .argv = &.{ "/bin/bash", "-c", lead ++ "eval \"$1\"", "bash", "sudo a; ./script; echo x | sudo d; (sudo e); echo \"$(sudo f)\"; env sudo g; wc -c < s-own | tr -d ' '" }, .environ_map = &env, .cwd = .{ .path = top } });
     try std.testing.expectEqualStrings("a 0123\nb none\n0\nc none\nd 0123\ne 0123\nf 0123\ng none\n0\n", r.stdout);
 }
