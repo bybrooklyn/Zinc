@@ -370,8 +370,8 @@ test "viewAdviceChecked: unaligned view over a hole still advises every page" {
     const pg = std.heap.pageSize();
     const m = try std.posix.mmap(null, 5 * pg, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
     defer std.posix.munmap(m);
-    std.posix.munmap(m[pg .. 2 * pg]);
-    std.posix.munmap(m[3 * pg .. 4 * pg]);
+    std.posix.munmap(@alignCast(m[pg .. 2 * pg])); // pg is only known at run time on ARM Linux
+    std.posix.munmap(@alignCast(m[3 * pg .. 4 * pg]));
     const saved = random_views;
     defer random_views = saved;
     random_views = true;
