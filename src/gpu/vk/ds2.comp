@@ -1,0 +1,14 @@
+#version 460
+// DSpine2's rows and lists (dspine2.cuh; dspine2.zig). The network follows Tencent's sglang_dspine
+// (Apache License 2.0, Copyright Tencent). Second design only.
+#include "common.glsl"
+#include "exact.glsl"
+#include "ds2.glsl"
+
+#ifdef K_ds2_silu
+PC { ptr x; uint n; } p;
+void main() {
+    uint i = GIDX;
+    if (i < p.n) F32_AT(p.x, i) = siluf(F32_AT(p.x, i));
+}
+#endif

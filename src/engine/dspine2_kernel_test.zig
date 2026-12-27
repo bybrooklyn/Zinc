@@ -1,0 +1,97 @@
+//! DSpine2's row, list and pass kernels against plain loops on the processor (dspine2_test.zig has the others).
+const std = @import("std");
+const testing = std.testing;
+const hal = @import("../gpu/hal.zig");
+const sf = @import("../pack/safetensors.zig");
+const Gpu = @import("gpu.zig").Gpu;
+const t = @import("dspine2_test.zig");
+const card = t.card;
+const near = t.near;
+
+const H = 2048;
+const B = 7;
+
+/// Buffers that live as long as a test, and a launch with the arguments as they stand.
+const Bench = struct {
+    gpu: *Gpu,
+    a: std.heap.ArenaAllocator,
+    held: std.ArrayList(hal.DevPtr) = .empty,
+
+    fn init() !Bench {
+        return .{ .gpu = try card(), .a = .init(testing.allocator) };
+    }
+
+    fn deinit(b: *Bench) void {
+        for (b.held.items) |p| b.gpu.freeDev(p);
+        b.held.deinit(testing.allocator);
+        b.a.deinit();
+        b.gpu.deinit();
+    }
+
+    fn zeros(b: *Bench, floats: usize) !hal.DevPtr {
+        const p = try b.gpu.allocF32(floats);
+        try b.held.append(testing.allocator, p);
+        return p;
+    }
+
+    fn put(b: *Bench, x: anytype) !hal.DevPtr {
+        const bytes = std.mem.sliceAsBytes(x);
+        const p = try b.zeros((bytes.len + 3) / 4);
+        try hal.Backend.upload(p, bytes, b.gpu.stream);
+        try hal.Backend.syncStream(b.gpu.stream);
+        return p;
+    }
+
+    fn run(b: *Bench, name: [*:0]const u8, grid: [3]u32, block: u32, args: anytype) !void {
+        var vals: [args.len][8]u8 align(8) = undefined;
+        var p: [args.len]?*anyopaque = undefined;
+        inline for (args, 0..) |x, i| {
+            var v = x;
+            const bytes = std.mem.asBytes(&v);
+            @memcpy(vals[i][0..bytes.len], bytes);
+            p[i] = &vals[i];
+        }
+        try b.gpu.launch(try b.gpu.func(name), grid, .{ block, 1, 1 }, 0, &p);
+    }
+
+    fn get(b: *Bench, comptime T: type, p: hal.DevPtr, n: usize) ![]T {
+        const out = try b.a.allocator().alloc(T, n);
+        try b.gpu.get(@as([]f32, @ptrCast(out)), p);
+        return out;
+    }
+
+    /// n normal floats.
+    fn normal(b: *Bench, prng: *std.Random.DefaultPrng, n: usize, scale: f32) ![]f32 {
+        const x = try b.a.allocator().alloc(f32, n);
+        for (x) |*v| v.* = prng.random().floatNorm(f32) * scale;
+        return x;
+    }
+
+    fn bf16(b: *Bench, prng: *std.Random.DefaultPrng, n: usize, scale: f32) ![]u16 {
+        const x = try b.a.allocator().alloc(u16, n);
+        for (x) |*v| v.* = sf.f32ToBf16(prng.random().floatNorm(f32) * scale);
+        return x;
+    }
+};
+
+fn bf(v: u16) f32 {
+    return @bitCast(@as(u32, v) << 16);
+}
+
+fn sig(x: f64) f64 {
+    return 1 / (1 + @exp(-x));
+}
+
+fn silu(x: f64) f64 {
+    return x * sig(x);
+}
+
+test "ds2_silu: x = silu(x) up to n, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(1);
+    const x = try b.normal(&prng, 1000, 4);
+    const p = try b.put(x);
+    try b.run("ds2_silu", .{ 4, 1, 1 }, 256, .{ p, @as(u32, 900) });
+    for (try b.get(f32, p, 1000), x, 0..) |got, v, i| try near(if (i < 900) @floatCast(silu(v)) else v, got, 1e-6);
+}
