@@ -89,3 +89,35 @@ void main() {
     for (uint i = TID.x; i < p.kb; i += 256u) U32_AT(p.out_, BID.x * p.kb + i) = U32_AT(p.sel, BID.x * p.kb + i);
 }
 #endif
+
+// The target positions each of the 5 layers reads: lst [5][DS2_LIST], cnt [5] (dspine2.cuh). A block a layer, 512 threads.
+#ifdef K_ds2_pick
+PC { ptr kept, at; uint kb, rows; ptr lst, cnt; } p;
+shared uint mask[16];
+void main() {
+    uint l = BID.x, t = TID.x, from = U32_AT(p.at, 0u), pos = U32_AT(p.at, 1u);
+    ptr lst = p.lst + uint64_t(l) * DS2_LIST * 4;
+    if (U32_AT(p.at, 3u) == 0u || pos <= 2048u) {
+        for (uint q = from + t; q < pos; q += 512u) U32_AT(lst, q - from) = q;
+        if (t == 0u) U32_AT(p.cnt, l) = pos - from;
+        return;
+    }
+    uint tail = (pos - 512u) & ~3u;
+    uint g = t < p.kb ? U32_AT(p.kept, (l * p.rows + U32_AT(p.at, 2u)) * p.kb + t) : ~0u;
+    bool ok = g < tail / 4u;
+    uvec4 ballot = subgroupBallot(ok);
+    if ((t & 31u) == 0u) mask[t / 32u] = (gl_SubgroupInvocationID & 32u) != 0u ? ballot.y : ballot.x;
+    barrier();
+    uint before = bitCount(mask[t / 32u] & ((1u << (t & 31u)) - 1u)), n = 0u;
+    for (uint w = 0u; w < 16u; w++) {
+        uint c = bitCount(mask[w]);
+        if (w < t / 32u) before += c;
+        n += c;
+    }
+    n = min(n, 384u);
+    if (ok && before < n)
+        for (uint i = 0u; i < 4u; i++) U32_AT(lst, before * 4u + i) = g * 4u + i;
+    for (uint q = tail + t; q < pos; q += 512u) U32_AT(lst, n * 4u + q - tail) = q;
+    if (t == 0u) U32_AT(p.cnt, l) = n * 4u + pos - tail;
+}
+#endif

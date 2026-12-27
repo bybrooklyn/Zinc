@@ -201,3 +201,41 @@ test "ds2_keep: the picked groups of each row as they are, on the GPU" {
     try b.run("ds2_keep", .{ 3, 1, 1 }, 256, .{ try b.put(sel[0..]), out, @as(u32, 512) });
     try testing.expectEqualSlices(u32, &sel, try b.get(u32, out, sel.len));
 }
+
+test "ds2_pick: the whole context, or the picked groups before the last 512 tokens and those, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(7);
+    const rows = 4;
+    const kb = 512;
+    const list = 2052;
+    const kept = try b.a.allocator().alloc(u32, 5 * rows * kb);
+    for (kept) |*v| v.* = prng.random().uintLessThan(u32, 3000);
+    for (0..kb) |i| kept[(0 * rows + 1) * kb + i] = @intCast(i * 5); // a layer of ascending picks, more than fit
+    const pkept = try b.put(kept);
+    const lst = try b.zeros(5 * list);
+    const cnt = try b.zeros(5);
+    for ([_][4]u32{ .{ 0, 700, 1, 1 }, .{ 0, 2048, 1, 1 }, .{ 7000 - 2048, 7000, 1, 0 }, .{ 7000 - 2048, 7000, 1, 1 }, .{ 9999 - 2048, 9999, 3, 1 } }) |at| {
+        try b.run("ds2_pick", .{ 5, 1, 1 }, 512, .{ pkept, try b.put(at[0..]), @as(u32, kb), @as(u32, rows), lst, cnt });
+        const got = try b.get(u32, lst, 5 * list);
+        const n = try b.get(u32, cnt, 5);
+        const from, const pos, const row, const picked = .{ at[0], at[1], at[2], at[3] };
+        for (0..5) |l| {
+            var want: std.ArrayList(u32) = .empty;
+            const al = b.a.allocator();
+            var start = from;
+            if (picked != 0 and pos > 2048) {
+                start = (pos - 512) & ~@as(u32, 3);
+                var groups: u32 = 0;
+                for (kept[(l * rows + row) * kb ..][0..kb]) |g| {
+                    if (g >= start / 4 or groups == 384) continue;
+                    groups += 1;
+                    for (0..4) |i| try want.append(al, g * 4 + @as(u32, @intCast(i)));
+                }
+            }
+            for (start..pos) |p| try want.append(al, @intCast(p));
+            try testing.expectEqual(want.items.len, n[l]);
+            try testing.expectEqualSlices(u32, want.items, got[l * list ..][0..n[l]]);
+        }
+    }
+}
