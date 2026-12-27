@@ -38,12 +38,12 @@ fn sendTurn(f: *Fixture, cfg: http.ServerConfig, id: []const u8, content: []cons
     return .{ .text = m.object.get("content").?.string, .cache_n = stats(m).get("cache_n").?.integer };
 }
 
-const Rig = struct {
+pub const Rig = struct {
     sl: Slots,
     sched: *Scheduler,
     saved: struct { avail: @TypeOf(engine.kv_room.avail), margin: u64, after: usize },
 
-    fn init(r: *Rig, f: *Fixture, slots: usize) !void {
+    pub fn init(r: *Rig, f: *Fixture, slots: usize) !void {
         r.saved = .{ .avail = engine.kv_room.avail, .margin = engine.kv_room.margin, .after = engine.kv_room.nvfp4_after };
         engine.kv_room.avail = plentyRam; // the 4G scope's cap would refuse drafts
         engine.kv_room.margin = 0;
@@ -53,21 +53,21 @@ const Rig = struct {
         r.sched.cache.min_len = 8;
         try r.sched.start();
     }
-    fn deinit(r: *Rig) void {
+    pub fn deinit(r: *Rig) void {
         r.sched.destroy();
         r.sl.deinit();
         engine.kv_room.avail = r.saved.avail;
         engine.kv_room.margin = r.saved.margin;
         engine.kv_room.nvfp4_after = r.saved.after;
     }
-    fn cfg(r: *Rig, f: *Fixture) http.ServerConfig {
+    pub fn cfg(r: *Rig, f: *Fixture) http.ServerConfig {
         var c = f.cfg;
         c.loaded_model = null;
         c.slots = &r.sl;
         c.scheduler = r.sched;
         return c;
     }
-    fn cfgFiles(r: *Rig, f: *Fixture, rt: *const tools_mod.Runtime, vis: ?*const engine.vision.Vision, cache: ?*engine.vision_input.Cache) http.ServerConfig {
+    pub fn cfgFiles(r: *Rig, f: *Fixture, rt: *const tools_mod.Runtime, vis: ?*const engine.vision.Vision, cache: ?*engine.vision_input.Cache) http.ServerConfig {
         var c = r.cfg(f);
         c.tools = rt;
         c.vision = vis;

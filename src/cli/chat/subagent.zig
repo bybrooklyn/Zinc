@@ -211,6 +211,7 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     const a = j.arena.allocator();
     var r = c.eng.remote.*;
     r.ahead = null;
+    r.writing = null;
     r.hour = false;
     r.once = true;
     r.conv_id = ""; // its own (these pointed into the other's buffers)

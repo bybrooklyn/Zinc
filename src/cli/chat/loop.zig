@@ -83,6 +83,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu, .flat = if (c.coder) |k| k.ground != null else false }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
     b.far = term.far();
+    b.writing.on = writing_zig.wanted();
     b.tty = &raw;
     if (std.fs.path.dirname(hist_path)) |d| if (std.fs.path.join(c.gpa, &.{ d, "commands.json" })) |p| {
         defer c.gpa.free(p);
@@ -258,6 +259,8 @@ test "the time left of a long prompt" {
     try t.expectEqual(@as(?u64, null), left(1000, .{ 100, 4800 }));
 }
 
+const writing_zig = @import("writing.zig");
+
 pub const Composer = struct {
     c: *Chat,
     dock: Dock,
@@ -333,6 +336,7 @@ pub const Composer = struct {
     click_at: i64 = 0,
     said: [200]u8 = undefined, // under the line until the next key
     said_n: usize = 0,
+    writing: writing_zig.Writing = .{}, // the server reads the message as it is written
 
     const Look = struct {
         key: under_zig.Key,
@@ -517,9 +521,14 @@ pub const Composer = struct {
                 b.since = term.nowMs();
                 b.quiet = b.since;
                 b.asked = x == .line and cmds.parse(x.line.shown) == null;
+                if (x == .line) b.writing.sent(b);
                 return x;
             }
             if (b.eof) return null;
+            if (b.writing.due) {
+                b.writing.send(b);
+                continue;
+            }
             b.cond.waitUncancelable(b.c.io, &b.dock.mu);
         }
         return null;
@@ -691,7 +700,7 @@ pub const Composer = struct {
             const beat = b.rhythm();
             const due = b.dock.due() orelse long;
             const idle = still.wait(b.atRest(), b.nap(), beat);
-            const soon: i32 = if (b.clicked != null) @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250)) else long;
+            const soon: i32 = @min(b.writing.in(term.nowMs()), if (b.clicked != null) @as(i32, @intCast(std.math.clamp(b.open_at - term.nowMs(), 0, 250))) else long);
             b.dock.unlock();
             const wait: i32 = if (fresh) 0 else @min(due, soon, b.slideIn(), if (b.patience()) |ms| @min(@as(i32, @intCast(std.math.clamp(fed + ms - term.nowMs(), 0, ms))), if (b.pasting()) idle else due) else idle);
             var n: usize = 0;
@@ -749,6 +758,7 @@ pub const Composer = struct {
                 b.cond.signal(b.c.io);
             };
             b.owed();
+            b.writing.look(b, term.nowMs());
             if (resized or b.asking() or b.pane() != shows) at_mouse.shut(b) else at_mouse.covered(b);
             if (b.pane() != shows) { // what goes on is another's now
                 fresh = true;
@@ -838,7 +848,7 @@ pub const Composer = struct {
         return if (!b.ed.parser.pending()) null else if (b.far) 100 else 40;
     }
 
-    fn pasting(b: *const Composer) bool {
+    pub fn pasting(b: *const Composer) bool {
         return b.ed.pasting or if (b.panel) |p| p.pasting else false;
     }
 

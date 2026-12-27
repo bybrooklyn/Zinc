@@ -45,6 +45,8 @@ pub const Ticket = struct {
     /// ends at the next chunk once `preempt` is set (a real request came in).
     spec: bool = false,
     preempt: ?*const std.atomic.Value(bool) = null,
+    /// A draft of text not sent: where it begins in `prompt` (0: not one).
+    typed: usize = 0,
     /// Its chat (conv_store.chatKey; 0: not known): what is kept of it goes when that is deleted.
     chat: u32 = 0,
     background: bool = false, // it runs while nothing else does

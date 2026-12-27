@@ -169,7 +169,7 @@ pub const Scheduler = struct {
         const s: *Scheduler = @ptrCast(@alignCast(ctx));
         const store = s.slots.settings.conv orelse return false;
         for (s.slots.sessions) |*x| if (x.*) |*ss| {
-            if (ss.aside == .no and ss.st.spans.items.len == 0 and s.within(e, ss.history.items, store.min_tokens)) return true;
+            if (ss.unsent == 0 and ss.aside == .no and ss.st.spans.items.len == 0 and s.within(e, ss.history.items, store.min_tokens)) return true;
         };
         for (s.active.items) |t| {
             if (!t.once and !t.spec and t.images.len == 0 and s.within(e, t.prompt, store.min_tokens)) return true;
@@ -191,9 +191,10 @@ pub const Scheduler = struct {
         if (e.base) return true;
         if (e.aside) return false;
         for (s.slots.sessions) |*x| if (x.*) |*ss| {
-            const chat = ss.history.items;
+            // (one with text not sent is not filed: what stands before that text is written here)
+            const chat = ss.history.items[0..if (ss.unsent > 0) @min(ss.unsent, ss.history.items.len) else ss.history.items.len];
             if (ss.aside != .no or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) continue;
-            if (ss.st.spans.items.len > 0) return !s.cache.extended(e);
+            if (ss.st.spans.items.len > 0 or ss.unsent > 0) return !s.cache.extended(e);
             const said = prefix_cache.lastSaid(chat, turn);
             if (e.len > said) continue;
             for (s.cache.entries.items) |y| {
@@ -773,6 +774,7 @@ pub const Scheduler = struct {
         const t_look = ttft.now();
         const part = s.near(t.prompt); // before reuse replaces this slot's state
         const r = try ss.reuse(t.prompt);
+        ss.unsent = t.typed;
         ttft.add(.lookup, t_look);
         s.cache.claim(t.prompt, t.chat);
         ttft.note(t.prompt.len - r.start, r.start, 0, "");

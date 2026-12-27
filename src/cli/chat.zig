@@ -1413,6 +1413,7 @@ test {
     _ = @import("chat/history.zig");
     _ = @import("chat/dock.zig");
     _ = @import("chat/loop.zig");
+    _ = @import("chat/writing.zig");
     _ = @import("chat/theme.zig");
     _ = @import("chat/highlight.zig");
     _ = @import("chat/render.zig");

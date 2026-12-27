@@ -1761,6 +1761,23 @@ and its prefill; the send reuses both. An image also lands in the workspace, as 
 is no "[Attached image …]" note in the prompt any more. A paste over 2500 characters becomes a
 file attachment in the UI, so it is documents-first too.
 
+### In `zn chat` (ZINC_CHAT_AHEAD=1, off by default)
+
+The terminal sends the request the send will make, with the message as far as it is written
+(cut at its last space) and the header `X-Zinc-Typed`: the server renders it as the send will,
+and prefills it as a draft up to one token before the message's end (`server/typed.zig`,
+`cli/chat/writing.zig`). From 200 bytes on, after 400 ms without keys, again after 200 more;
+never for `/` and `!` lines, lines with pictures, while a reply runs, to a provider or another
+computer. A change before what was sent, Enter and leaving end it. The server must say
+`zinc_typed` in `/props`; such a request takes no seat.
+
+Text that was typed and deleted: stays in the server's RAM or VRAM (the slot's state) until
+that slot's next request or its eviction, and is in no log. Nothing past the message's start is
+written to the drive: no disk cache, no conversation file, no spilled prefix entry
+(`Session.unsent`). The price: a chat whose slot holds a draft is not filed when it is pushed
+out; its prefix entries from before the message stay. (Text still in the box when the chat is
+left is kept for the next time, as without this.)
+
 ## Site icons
 - When `fetch_url` reads an HTML page, zn takes that page's icon from the HTML it already has
   (`<link rel="icon">` / `shortcut icon` / `apple-touch-icon`, the smallest sensible at most

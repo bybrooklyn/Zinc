@@ -103,6 +103,9 @@ pub const Session = struct {
     decode_profile: ?*model_zig.DecodeProfile = null,
     prefix_reuses: u64 = 0,
     reused_tokens: usize = 0,
+    /// The state holds text its user has not sent (a typed draft), from this token on: nothing
+    /// past it is written to the drive (0: none).
+    unsent: usize = 0,
     /// The prompt tokens that fit when the last generateStream refused for memory
     /// (kv_room.last_fit on this thread; the scheduler's lane sets it from its ticket).
     /// HTTP reads this, never the global: another thread's decide() may have reset it.
@@ -219,6 +222,7 @@ pub const Session = struct {
         if (self.snap) |*sn| sn.release(); // and its KV pages with them
         self.img_hashes.clearRetainingCapacity();
         self.reused_tokens = 0;
+        self.unsent = 0;
         self.unfile();
     }
 
@@ -242,7 +246,7 @@ pub const Session = struct {
     /// Whether saveConv has a state to file.
     pub fn convPending(self: *const Session) bool {
         const cs = self.conv orelse return false;
-        if (self.aside == .over) return false;
+        if (self.aside == .over or self.unsent > 0) return false;
         const sn = if (self.snap) |*x| x else return false;
         const n = self.snap_tokens.items.len;
         return n >= cs.min_tokens and n != self.conv_saved and n == sn.pos and sn.spans_len == 0 and !sn.kv_f32;
@@ -437,6 +441,7 @@ pub const Session = struct {
     fn savesInside(self: *const Session) bool {
         const pc = self.prefixes orelse return false;
         const g = self.model.cfg.idx_group;
+        if (self.unsent > 0) return false;
         if (pc.every == 0 or pc.every % g != 0 or pc.wide_every % g != 0 or self.st.kv_codec != self.kv_base) return false;
         return if (std.c.getenv("ZINC_PF_MARKS")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
     }
@@ -506,6 +511,7 @@ pub const Session = struct {
     /// File the state as the end of prompt[0..pos] (not one kv_room switched to NVFP4).
     pub fn share(self: *Session, prompt: []const u32, kind: prefix_cache.Kind) void {
         if (self.st.kv_codec != self.kv_base) return;
+        if (self.unsent > 0 and self.st.pos > self.unsent) return; // (entries go to the drive)
         const pc = self.prefixes.?;
         self.say(pc, prompt, self.st.pos);
         defer pc.aside, pc.base = .{ false, false };
@@ -650,7 +656,7 @@ pub const Session = struct {
         try self.snap_tokens.appendSlice(self.gpa, prompt);
         self.unfile();
         // only after real work: a routine turn that added a little should not rewrite 300 MB
-        if (self.disk) |d| if (prompt.len - start >= 1024) {
+        if (self.disk) |d| if (self.unsent == 0 and prompt.len - start >= 1024) {
             if (d.saver) |sv| sv.offer(&self.st, prompt, d.dir, d.variant) else disk_cache.save(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch {};
         };
     }

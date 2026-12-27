@@ -126,6 +126,7 @@ pub const Btw = struct {
         r.conv_id = "";
         r.resumed_conv_id = null;
         r.ahead = null;
+        r.writing = null;
         r.once = true;
         r.keep = null;
         r.max_tokens = 500;

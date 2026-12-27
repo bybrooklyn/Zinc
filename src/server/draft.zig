@@ -133,6 +133,31 @@ pub fn cutAtWhitespace(text: []const u8) ?[]const u8 {
     return if (i == 0) null else text[0..i];
 }
 
+/// How much of a prompt a draft prefills: the message's end (<|im_end|>) is not there yet,
+/// and the last token may still merge with the next key.
+pub fn words(ids: []const u32, end_id: u32) ?usize {
+    var n = ids.len;
+    while (n > 0 and ids[n - 1] != end_id) n -= 1;
+    return if (n == 0) null else n -| 2;
+}
+
+/// Submit a draft's ticket and wait for its end. True: the client left.
+pub fn run(sched: *@import("scheduler.zig").Scheduler, t: *lane.Ticket, fd: libc.fd_t) bool {
+    sched.queue.submit(sched.queue.ctx, t);
+    var gone = false;
+    while (true) {
+        t.take();
+        const d = t.done;
+        t.lock.unlock();
+        if (d) return gone;
+        if (!gone and (shutdown.requested() or std.meta.isError(http.checkConnection(fd)))) {
+            gone = true;
+            t.cancel.store(true, .release);
+        }
+        std.Io.sleep(sched.queue.io, .fromMilliseconds(1), .awake) catch {};
+    }
+}
+
 pub fn serve(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: libc.fd_t, id: []const u8) void {
     serveOr(gpa, cfg, req, fd, id) catch |e| skipped(fd, @errorName(e));
 }
@@ -187,14 +212,8 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     var vis = try http.withImagesHook(a, cfg, tok, &hp, &sched.preempt);
     defer if (vis) |*v| v.deinit(a);
 
-    // the message's end (<|im_end|>) is not there yet, and the last token may still merge
-    // with the next key: leave the user turn's close and one token out
     const end_id = tok.special_to_id.get("<|im_end|>") orelse return skipped(fd, "no im_end");
-    var n = hp.ids.len;
-    while (n > 0 and hp.ids[n - 1] != end_id) n -= 1;
-    if (n == 0) return skipped(fd, "no user turn");
-    n -= 1; // the <|im_end|>
-    n -|= 1; // the last token
+    const n = words(hp.ids, end_id) orelse return skipped(fd, "no user turn");
     if (n == 0 or n >= sched.slots.settings.max_context) return skipped(fd, "short");
     const ids = hp.ids[0..n];
 
@@ -211,20 +230,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
         };
         unlock();
     }
-    sched.queue.submit(sched.queue.ctx, &t);
-    var gone = false;
-    while (true) {
-        t.take();
-        const d = t.done;
-        t.lock.unlock();
-        if (d) break;
-        if (!gone and (shutdown.requested() or std.meta.isError(http.checkConnection(fd)))) {
-            gone = true;
-            t.cancel.store(true, .release);
-        }
-        std.Io.sleep(sched.queue.io, .fromMilliseconds(1), .awake) catch {};
-    }
-    if (gone) return;
+    if (run(sched, &t, fd)) return;
     if (t.err) |e| return skipped(fd, switch (e) {
         error.Busy => "busy",
         error.NoRoom => "no room",

@@ -10,12 +10,12 @@ const tools = @import("../tools/tools.zig");
 const agent_test = @import("agent_test.zig");
 const files_test = @import("../tools/files_test.zig");
 
-fn request(alloc: std.mem.Allocator, path: []const u8, extra: []const u8, body: []const u8) ![]u8 {
+pub fn request(alloc: std.mem.Allocator, path: []const u8, extra: []const u8, body: []const u8) ![]u8 {
     return std.fmt.allocPrint(alloc, "POST {s} HTTP/1.1\r\nHost: localhost\r\n{s}Content-Length: {d}\r\n\r\n{s}", .{ path, extra, body.len, body });
 }
 
 /// Send `req` on a socket pair, read the reply; `on_data` sees it as it grows.
-fn exchange(cfg: http.ServerConfig, req: []const u8, ctx: anytype, comptime on_data: fn (@TypeOf(ctx), []const u8) void) ![]u8 {
+pub fn exchange(cfg: http.ServerConfig, req: []const u8, ctx: anytype, comptime on_data: fn (@TypeOf(ctx), []const u8) void) ![]u8 {
     var fds: [2]libc.fd_t = undefined;
     _ = libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds);
     _ = libc.write(fds[1], req.ptr, req.len);

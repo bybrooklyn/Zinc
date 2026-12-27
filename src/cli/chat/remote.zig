@@ -114,6 +114,10 @@ pub const Remote = struct {
 
     /// The request that `early` sent, until its answer is in.
     ahead: ?*Ahead = null,
+    /// The request that `typed` sent: the message as far as it is written.
+    writing: ?*Ahead = null,
+    /// The server takes one (/props "zinc_typed").
+    takes_typed: bool = false,
 
     // how far the last one of them is, for who draws (it may be gone by then)
     var ahead_at: std.atomic.Value(usize) = .init(0);
@@ -136,6 +140,17 @@ pub const Remote = struct {
         of: std.atomic.Value(usize) = .init(0),
 
         const pages = std.heap.page_allocator;
+
+        /// Send `all` (of `pages`, and its own from now on).
+        fn go(port: u16, all: []u8) !*Ahead {
+            errdefer pages.free(all);
+            const x = try pages.create(Ahead);
+            errdefer pages.destroy(x);
+            x.* = .{ .port = port, .body = all };
+            const th = try std.Thread.spawn(.{}, run, .{x});
+            if (sys_pc.windows) x.thread = th else th.detach();
+            return x;
+        }
 
         fn run(x: *Ahead) void {
             defer x.drop();
@@ -202,22 +217,47 @@ pub const Remote = struct {
         r.keep = convo; // (the same request as the next one, but for the words)
         defer r.keep = null;
         const before = try r.fields(a, convo);
-        const all = try wire.whole(Ahead.pages, r.port, r.key, try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", before[1..] }), convo);
-        errdefer Ahead.pages.free(all);
+        const all = try wire.whole(Ahead.pages, r.port, r.key, "", try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_read_ahead\":true,", before[1..] }), convo);
         if (other_pc.through(r) != null and all.len > 1 << 20) return Ahead.pages.free(all); // (pictures: a slow line has it twice)
-        const x = try Ahead.pages.create(Ahead);
-        errdefer Ahead.pages.destroy(x);
-        x.* = .{ .port = r.port, .body = all };
         ahead_of.store(0, .monotonic);
         ahead_on.store(true, .release);
         errdefer ahead_on.store(false, .release);
-        const th = try std.Thread.spawn(.{}, Ahead.run, .{x});
-        if (sys_pc.windows) x.thread = th else th.detach();
-        r.ahead = x;
+        r.ahead = try Ahead.go(r.port, all);
+    }
+
+    /// Whether `typed` may send now: Zinc's own server on this computer, with nothing else of
+    /// this chat on its way. Nothing unsent goes anywhere else.
+    pub fn mayType(r: *const Remote) bool {
+        if (!r.takes_typed or !r.tools or r.port == 0 or r.far() != null or other_pc.through(r) != null) return false;
+        return if (r.ahead) |x| x.done.load(.acquire) else true;
+    }
+
+    /// The server reads the next message as far as it is written (`words`, a start of it), in the
+    /// request that will carry it. It stays here and there only in memory.
+    pub fn typed(r: *Remote, convo: *Convo, words: []const u8) !void {
+        r.hushTyped();
+        var arena: std.heap.ArenaAllocator = .init(r.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        // (not `add`: that keeps a copy for as long as the chat is)
+        try convo.msgs.append(convo.arena.allocator(), .{ .role = .user, .content = words });
+        defer _ = convo.pop();
+        r.keep = convo;
+        defer r.keep = null;
+        const before = try r.fields(a, convo);
+        const all = try wire.whole(Ahead.pages, r.port, r.key, "X-Zinc-Typed: 1\r\n", try std.mem.concat(a, u8, &.{ "{\"n_predict\":0,\"zinc_typed\":true,", before[1..] }), convo);
+        r.writing = try Ahead.go(r.port, all);
+    }
+
+    /// What `typed` sent is wanted no more.
+    pub fn hushTyped(r: *Remote) void {
+        if (r.writing) |x| x.end();
+        r.writing = null;
     }
 
     /// Up to `ms` for it to finish (the message needs the same work done), then it ends.
     pub fn settle(r: *Remote, ms: usize, sink: ?turn.Sink) void {
+        r.hushTyped();
         const x = r.ahead orelse return;
         var t: usize = 0;
         var hush: ?pulse.Hush = if (sink != null and other_pc.through(r) == null) .{ .port = r.port, .name = r.name(), .sink = sink.? } else null;
@@ -350,6 +390,7 @@ pub const Remote = struct {
         };
         r.slots = @intCast(int(o.get("total_slots")) orelse 0);
         r.background = if (o.get("zinc_background")) |x| x == .bool and x.bool else false;
+        r.takes_typed = if (o.get("zinc_typed")) |x| x == .bool and x.bool else false;
         if (o.get("modalities")) |m| if (m == .object) if (m.object.get("vision")) |x| {
             r.vision = x == .bool and x.bool;
         };
@@ -442,6 +483,7 @@ pub const Remote = struct {
     /// turn with the context-limit error: say so once and chat without the tools.
     pub fn reply(r: *Remote, convo: *const Convo, sink: turn.Sink) !turn.Reply {
         r.wrong.kind = null;
+        r.hushTyped();
         if (r.far()) |c| return r.elsewhere(c, convo, sink);
         if (r.port == 0) if (r.who) |w| if (other_pc.on(w) and !try other_pc.join(w, r, sink)) return r.fail("{s} /model zinc tries again.", .{w.why});
         const pc = other_pc.through(r);
@@ -1398,6 +1440,10 @@ test "remote: reading ahead never holds the chat, though nobody at the other end
     try r.early(&c); // one at a time
     r.settle(0, null);
     try std.testing.expect(r.ahead == null and now() - t0 < 5000);
+    try r.typed(&c, long); // nor the text being written: Enter and a change end it at once
+    try std.testing.expect(r.writing != null);
+    r.hushTyped();
+    try std.testing.expect(r.writing == null and now() - t0 < 5000);
     try std.testing.expectEqual(@as(usize, 1), c.msgs.items.len);
 }
 

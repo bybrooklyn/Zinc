@@ -57,6 +57,8 @@ pub const Request = struct {
     /// AGENTS.md/CLAUDE.md project instructions are in the prompt: the turn
     /// starts tainted (the injection gate in loop.zig).
     project_instructions: bool = false,
+    /// The message is still being typed (typed.zig): prefill it, run nothing.
+    typed: bool = false,
 };
 
 /// Whether this /v1/chat/completions request runs zn's tools: only on an explicit opt-in
@@ -157,7 +159,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
                 o.next_source = o.cites.base;
             };
         }
-        if (req.mode == .harness) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
+        if (req.mode == .harness and !req.typed) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
         const sub = try a.create(tools.tool.Registry);
         sub.* = .{ .gpa = a };
         const opt: turn_mode.ApiTools = if (req.mode == .harness) .all else blk: {
@@ -179,7 +181,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     // keyed on the turn mode (turn_mode.features), never on the conversation id:
     // /v1 turns each took one of the 4 shells for 10 min while harness turns fell
     // back to one-shot. API turns stay faithful to the client (one-shot runs).
-    if (turn_mode.features(.{ .mode = req.mode }).builtin_tools and req.mode == .harness and hasTool(list, "run_code") and env.reg.find("run_code") != null) {
+    if (!req.typed and turn_mode.features(.{ .mode = req.mode }).builtin_tools and req.mode == .harness and hasTool(list, "run_code") and env.reg.find("run_code") != null) {
         if (rt.env.warm) |pool| if (rt.env.store) |store| if (store.workspace(a, conv)) |work| pool.prepare(conv, work, .{}) else |_| {};
     }
     o.harness_warm = turn_mode.features(.{ .mode = req.mode }).builtin_tools and req.mode == .harness;
@@ -193,6 +195,14 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         prompt.ids = ids;
     }
     if (root.get("zinc_read_ahead")) |v| if (v == .bool and v.bool) try beforeWords(alloc, tok, &prompt.ids);
+    if (req.typed) { // (a draft's images: under the preempt flag, as draft.zig)
+        const sched = cfg.scheduler orelse return o;
+        var seen = try http.withImagesHook(alloc, cfg, tok, &prompt, &sched.preempt);
+        defer if (seen) |*v| v.deinit(alloc);
+        const mark = if (req.conversation.len > 0) http.chatMark(req.conversation) else 0;
+        @import("typed.zig").read(cfg, tok, prompt.ids, if (seen) |v| v.images else &.{}, try wordsAt(alloc, tok, prompt.ids) orelse 0, mark, req.fd orelse return o);
+        return o;
+    }
     var looks: Looking = .{ .sink = sink };
     var vis = try http.withImagesFit(alloc, cfg, tok, &prompt, if (sink.tick != null) .{ .ctx = @ptrCast(&looks), .f = Looking.layer } else null);
     defer if (vis) |*v| v.deinit(alloc);
@@ -232,13 +242,17 @@ pub fn runs(a: std.mem.Allocator, root: std.json.ObjectMap, reg: *const tools.to
     return none;
 }
 
+fn wordsAt(alloc: std.mem.Allocator, tok: *const bpe.Tokenizer, ids: []const u32) !?usize {
+    const head = try tok.encode(alloc, "<|im_start|>user\n");
+    defer alloc.free(head);
+    return (std.mem.lastIndexOf(u32, ids, head) orelse return null) + head.len;
+}
+
 /// "zinc_read_ahead": the prompt up to where the last user message's words begin. `zn chat`
 /// sends it while the user reads or types: whatever they write then goes on from there.
 fn beforeWords(alloc: std.mem.Allocator, tok: *const bpe.Tokenizer, ids: *[]u32) !void {
-    const head = try tok.encode(alloc, "<|im_start|>user\n");
-    defer alloc.free(head);
-    const at = std.mem.lastIndexOf(u32, ids.*, head) orelse return;
-    const cut = try alloc.dupe(u32, ids.*[0 .. at + head.len]);
+    const n = try wordsAt(alloc, tok, ids.*) orelse return;
+    const cut = try alloc.dupe(u32, ids.*[0..n]);
     alloc.free(ids.*);
     ids.* = cut;
 }
@@ -820,8 +834,10 @@ pub fn serve(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, 
     const mode = modeOf(alloc, req);
     var out: Out = .{ .zinc_events = opt == .all, .alloc = alloc, .fd = fd, .stream = stream, .usage = gp.include_usage, .timings = gp.include_usage or gp.timings_per_token, .raw = gp.raw_reasoning };
     // headers go out with the first event: a request refused before that gets its 4xx
-    var o = chatTurn(alloc, cfg, .{ .body = body, .conversation = conv, .fd = fd, .tools_opt = opt, .mode = mode, .think_auto = thinkOptIn(alloc, req) }, out.sink()) catch |e| return http.reportChatFailure(fd, .openai, e, out.headers, http.frontFit());
+    const typed = @import("typed.zig").is(req);
+    var o = chatTurn(alloc, cfg, .{ .body = body, .conversation = conv, .fd = fd, .tools_opt = opt, .mode = mode, .think_auto = thinkOptIn(alloc, req), .typed = typed }, out.sink()) catch |e| return http.reportChatFailure(fd, .openai, e, out.headers, http.frontFit());
     defer o.deinit();
+    if (typed) return; // (answered)
     http.owes(o.client_calls.len > 0);
     (if (stream) out.end(&o) else out.reply(&o)) catch {};
 }

@@ -1757,6 +1757,7 @@ fn props(alloc: std.mem.Allocator, cfg: ServerConfig, full_path: bool) !Response
         .commit = @import("build_info").commit, // zn eval keys its history on these two
         .grammar = cfg.grammar,
         .zinc_background = cfg.scheduler != null,
+        .zinc_typed = cfg.scheduler != null and cfg.tools != null, // typed.zig
         .total_slots = if (cfg.slots) |sl| sl.sessions.len else @as(usize, @intFromBool(cfg.loaded_model != null)),
         .default_generation_settings = .{
             .n_ctx = contextSize(cfg),
@@ -3152,7 +3153,8 @@ pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) v
     defer eof_means_gone = false;
     // generation is one at a time; everything else answers at once
     const api = chatApi(req_buf.items);
-    const locked = cfg.io != null and (api != null or conv_turn.route(req_buf.items) != null);
+    // (a draft takes no seat: a real request never waits behind one, it ends it)
+    const locked = cfg.io != null and (api != null or conv_turn.route(req_buf.items) != null) and !(cfg.scheduler != null and api != null and @import("typed.zig").is(req_buf.items));
     if (locked) switch (waitForModel(cfg, cfd)) {
         .locked => {},
         .gone => return,
@@ -3549,6 +3551,8 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
     };
     if (api) |a| if (paramError(objectOf(doc))) |e| return reportChatFailure(fd, a, e, false, null);
     if (api == .openai and hasModel(cfg) and cfg.tokenizer != null and verdict(cfg, req, fd) == .ok and agent.wantsTurn(cfg, turn)) return agent.serve(alloc, cfg, req, fd);
+    // (it took no seat: a draft that cannot be read as one is not answered in another way)
+    if (api != null and @import("typed.zig").is(req)) return sendHttp(fd, "200 OK", "application/json", "{\"status\":\"skipped\"}");
     if (api != null and hasModel(cfg) and cfg.tokenizer != null and verdict(cfg, req, fd) == .ok and agent_api.wantsWith(t_arena.allocator(), cfg, turn, doc, api.?)) return agent_api.serve(alloc, cfg, req, fd, api.?);
     if (api != null and hasModel(cfg) and cfg.tokenizer != null and
         verdict(cfg, req, fd) == .ok and streamOf(doc))
@@ -5117,6 +5121,7 @@ test {
     _ = @import("conv_api.zig");
     _ = @import("conv_turn.zig");
     _ = @import("draft.zig");
+    _ = @import("typed.zig");
     _ = @import("compact.zig");
     _ = @import("compact_ledger.zig");
     _ = @import("compact_run.zig");
