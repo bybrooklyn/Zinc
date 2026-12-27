@@ -392,7 +392,9 @@ fn grey(s: *const Screen, i: usize) bool {
     const r = s.rows.items[i];
     const t = s.b.items[r.line..r.to];
     const k = if (t.len > 0 and t[0] == 0x1b) screen.seq(t) else 0;
-    return i > 0 and blank(s, i - 1) and (std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ "took ") or std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ "stopped") or std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ "cut: "));
+    if (i == 0 or !blank(s, i - 1)) return false;
+    inline for (.{ "took ", "stopped", "cut: ", "thinking cut short" }) |x| if (std.mem.startsWith(u8, t[k..], "  " ++ theme.dim ++ x)) return true;
+    return false;
 }
 
 /// The rows as they are read, without margins.

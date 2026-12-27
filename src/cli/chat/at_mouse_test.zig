@@ -212,3 +212,23 @@ test "a right click: a row that the part below covers is gone, and Enter sends t
     try eq("", s.x.line());
     try t.expect(b.waiting.any());
 }
+
+test "a right click: Copy takes an answer whose thinking was cut short as it was written" {
+    var s: Stand = .{};
+    try s.init();
+    defer s.deinit();
+    const d = &s.x.c.disp;
+    const k = d.sink();
+    for ([_][]const u8{ "took 1m 26s", "stopped", "cut: the context is full", "thinking cut short" }) |end| {
+        errdefer std.debug.print("{s}\n", .{end});
+        d.begin();
+        try k.text(k.ctx, "It is **late**.");
+        try d.end();
+        d.keep(.{ .text = "It is **late**.", .tokens = 5 });
+        try d.finished(end);
+        try s.stands();
+        try eq("It is **late**.", (try s.right("It is late", 5)).of.copy);
+        try s.do(.escape);
+        s.from = s.x.b.dock.scr.?.rows.items.len;
+    }
+}
