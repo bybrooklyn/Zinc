@@ -274,7 +274,7 @@ fn sampleInnerAlloc(alloc: std.mem.Allocator, logits: []const f32, params: Sampl
         if (try drawWhole(alloc, logits, params, x, &cands)) |id| return id;
     }
     cands.clearRetainingCapacity();
-    return drawSorted(alloc, logits, params, rnd, u, &cands);
+    return drawSorted(alloc, logits, null, params, rnd, u, &cands);
 }
 
 fn wholeVocab(logits: []const f32, params: SampleParams) bool {
@@ -322,12 +322,13 @@ pub fn sampleSorted(alloc: std.mem.Allocator, logits: []const f32, params: Sampl
     if (params.temperature <= 0.0) return argmax(logits);
     var cands: std.ArrayList(Candidate) = .empty;
     defer cands.deinit(alloc);
-    return drawSorted(alloc, logits, params, rnd, null, &cands);
+    return drawSorted(alloc, logits, null, params, rnd, null, &cands);
 }
 
-fn drawSorted(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, rnd: std.Random, u: ?f32, cands: *std.ArrayList(Candidate)) !u32 {
+fn drawSorted(alloc: std.mem.Allocator, logits: []const f32, ids: ?[]const u32, params: SampleParams, rnd: std.Random, u: ?f32, cands: *std.ArrayList(Candidate)) !u32 {
     const mass = try weights(alloc, logits, params, cands);
-    if (cands.items.len == 0) return argmax(logits);
+    if (cands.items.len == 0) return idAt(ids, argmax(logits));
+    for (cands.items) |*c| c.id = idAt(ids, c.id);
 
     var r = (u orelse rnd.float(f32)) * mass;
     for (cands.items) |c| {
@@ -544,23 +545,24 @@ pub fn verifyPenalised(alloc: std.mem.Allocator, logits: []const f32, params: Sa
 fn verifyInner(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, proposal: ?u32, rnd: std.Random) !u32 {
     if (logits.len == 0) return error.EmptyLogits;
     if (proposal == null or params.temperature <= 0.0) return sample(alloc, logits, params, rnd);
-    return verifyAt(alloc, logits, params, proposal, rnd.float(f64));
+    return verifyAt(alloc, logits, null, params, proposal, rnd.float(f64));
 }
 
-fn verifyAt(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, proposal: ?u32, u: f64) !u32 {
+fn verifyAt(alloc: std.mem.Allocator, logits: []const f32, ids: ?[]const u32, params: SampleParams, proposal: ?u32, u: f64) !u32 {
     if (logits.len == 0) return error.EmptyLogits;
     std.debug.assert(proposal != null and params.temperature > 0.0); // verifyInner guards both
 
     var cands: std.ArrayList(Candidate) = .empty;
     defer cands.deinit(alloc);
-    if (wholeVocab(logits, params)) {
+    if (ids == null and wholeVocab(logits, params)) {
         if (try verifyWhole(alloc, logits, params, proposal.?, u, &cands)) |id| return id;
         cands.clearRetainingCapacity();
     }
     _ = try weights(alloc, logits, params, &cands);
     var proposed_mass: f64 = 0;
     var residual_mass: f64 = 0;
-    var fallback = argmax(logits);
+    var fallback = idAt(ids, argmax(logits));
+    for (cands.items) |*c| c.id = idAt(ids, c.id);
     for (cands.items) |c| {
         if (c.id == proposal.?) {
             proposed_mass = c.p;
@@ -693,6 +695,29 @@ const Guess = struct {
 /// the residual max(0, p - q) normalised, and never returns x. p is the distribution weights()
 /// gives the row. Together the emitted token has p's distribution exactly.
 pub fn verifySampled(alloc: std.mem.Allocator, logits: []const f32, params: SampleParams, x: u32, qi: []const u32, qv: []const f32, rnd: std.Random) !u32 {
+    return sampledOn(alloc, logits, null, params, x, qi, qv, rnd);
+}
+
+/// verify, or verifySampled where the draft was drawn, on a row cut to its best logits (at least
+/// params.top_k of them, or all it has): logits[i] is token ids[i]'s, ids ascending. The whole row's token from
+/// the same random numbers: the top_k best and their order are all weights() reads. For a temperature over 0,
+/// top_k 1 .. 1024 and no penalties.
+pub fn verifyTop(alloc: std.mem.Allocator, logits: []const f32, ids: []const u32, params: SampleParams, proposal: ?u32, drawn: ?Drawn, rnd: std.Random) !u32 {
+    std.debug.assert(params.temperature > 0 and params.top_k >= 1 and params.top_k <= 1024 and !params.hasPenalties() and ids.len == logits.len);
+    if (logits.len == 0) return error.EmptyLogits;
+    if (drawn) |q| return sampledOn(alloc, logits, ids, params, q.x, q.ids, q.w, rnd);
+    if (proposal) |p| return verifyAt(alloc, logits, ids, params, p, rnd.float(f64));
+    var cands: std.ArrayList(Candidate) = .empty;
+    defer cands.deinit(alloc);
+    return drawSorted(alloc, logits, ids, params, rnd, null, &cands);
+}
+
+/// The token of a row's entry i (ids: a cut row's, verifyTop).
+fn idAt(ids: ?[]const u32, i: u32) u32 {
+    return if (ids) |m| m[i] else i;
+}
+
+fn sampledOn(alloc: std.mem.Allocator, logits: []const f32, ids: ?[]const u32, params: SampleParams, x: u32, qi: []const u32, qv: []const f32, rnd: std.Random) !u32 {
     if (logits.len == 0) return error.EmptyLogits;
     if (params.temperature <= 0.0) return verifyPenalised(alloc, logits, params, x, rnd);
     std.debug.assert(qi.len == qv.len);
@@ -702,12 +727,13 @@ pub fn verifySampled(alloc: std.mem.Allocator, logits: []const f32, params: Samp
     defer alloc.free(q);
     for (q, qi, qv) |*g, id, v| g.* = .{ .id = id, .p = v / qsum };
     std.mem.sort(Guess, q, {}, Guess.less);
-    if (wholeVocab(logits, params)) return verifySampledWhole(logits, params, x, q, rnd);
+    if (ids == null and wholeVocab(logits, params)) return verifySampledWhole(logits, params, x, q, rnd);
 
     var cands: std.ArrayList(Candidate) = .empty;
     defer cands.deinit(alloc);
     const mass: f64 = try weights(alloc, logits, params, &cands);
-    if (cands.items.len == 0 or !(mass > 0)) return argmax(logits);
+    if (cands.items.len == 0 or !(mass > 0)) return idAt(ids, argmax(logits));
+    for (cands.items) |*c| c.id = idAt(ids, c.id);
 
     var px: f64 = 0;
     for (cands.items) |c| {
@@ -1359,4 +1385,48 @@ test "no_dash: a banned token is never picked, the row is whole again after, and
     try std.testing.expectEqual(@as(u32, 1), argmax(&few));
     try c.add(gpa, 6); // a tool call begins
     try std.testing.expectEqual(@as(u32, 1), argmaxPenalised(&row, .{ .no_dash = true }, &c));
+}
+
+test "a row cut to its best logits gives the whole row's tokens from the same random numbers" {
+    const a = std.testing.allocator;
+    const V = 3000;
+    var prng = std.Random.DefaultPrng.init(5);
+    const rnd = prng.random();
+    const row = try a.alloc(f32, V);
+    defer a.free(row);
+    var trials: usize = 0;
+    for ([_]u32{ 1, 2, 20, 64 }) |k| for ([_]f32{ 0.3, 0.95, 1 }) |top_p| for ([_]f32{ 0, 0.2 }) |min_p| {
+        const params: SampleParams = .{ .temperature = 1, .top_k = k, .top_p = top_p, .min_p = min_p };
+        for (0..40) |round| {
+            // steps of a quarter: ties at the top and at the k-th
+            for (row) |*v| v.* = @round(rnd.floatNorm(f32) * 4) / 4;
+            if (round == 0) @memset(row[3..], -std.math.inf(f32)); // fewer than k
+            var order: [V]u32 = undefined;
+            var m: usize = 0;
+            for (row, 0..) |v, id| if (v != -std.math.inf(f32)) {
+                order[m] = @intCast(id);
+                m += 1;
+            };
+            std.mem.sort(u32, order[0..m], row, struct {
+                fn better(r: []f32, x: u32, y: u32) bool {
+                    return r[x] > r[y] or (r[x] == r[y] and x < y);
+                }
+            }.better);
+            const n = @min(m, k);
+            std.mem.sort(u32, order[0..n], {}, std.sort.asc(u32));
+            var cut: [64]f32 = undefined;
+            for (order[0..n], cut[0..n]) |id, *v| v.* = row[id];
+            // a draft among the best, one far off, none; then a drawn one
+            const q: Drawn = .{ .x = order[rnd.uintLessThan(usize, n)], .ids = &.{ 1, 2, order[0] }, .w = &.{ 3, 2, 5 } };
+            const drawn: Drawn = .{ .x = if (round % 2 == 0) order[0] else 1, .ids = q.ids, .w = q.w };
+            for ([_]?u32{ q.x, 0, null }) |draft| for ([_]?Drawn{ null, drawn }) |d| {
+                var one = std.Random.DefaultPrng.init(trials);
+                var two = std.Random.DefaultPrng.init(trials);
+                trials += 1;
+                const want = if (d) |g| try verifySampled(a, row, params, g.x, g.ids, g.w, one.random()) else try verifyPenalised(a, row, params, draft, one.random());
+                try std.testing.expectEqual(want, try verifyTop(a, cut[0..n], order[0..n], params, draft, d, two.random()));
+                try std.testing.expectEqual(one.random().int(u64), two.random().int(u64));
+            };
+        }
+    };
 }

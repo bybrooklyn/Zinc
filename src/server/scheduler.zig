@@ -1219,12 +1219,13 @@ pub const Scheduler = struct {
             t.truncated = true;
             return t.stop_id orelse eos;
         } else id;
+        if (std.c.getenv("ZINC_PICK_DUMP") != null) std.debug.print("T {d} {d}\n", .{ t.slot, got }); // TEMP
         try t.counts.add(s.gpa, got);
         if (t.constraint) |c| c.advance(got);
         return got;
     }
 
-    fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
+    pub fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
         if (s.slots.settings.output) |o| {
             for (o.ids, o.logits) |id, *l| l.* = row[id];
             const at = if (draft) |id| std.sort.binarySearch(u32, o.ids, id, struct {

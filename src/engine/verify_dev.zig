@@ -45,6 +45,10 @@ pub const Verify = struct {
     ple: []?PleSave,
     logits: Ptr = 0, // [cap][V]
     ids: Ptr = 0, // [cap] each row's argmax (Dev.greedy_rounds)
+    top_k: u32 = 0, // the last run's Dev.top_k
+    top: Ptr = 0, // [cap][top_k][2] each row's best logits and their ids
+    top_part: Ptr = 0, // their first stage
+    host_top: []f32 = &.{},
     am_part: Ptr = 0, // [cap][argmax_split][2] its first stage
     host_ids: []u32 = &.{},
     proj: Ptr = 0, // [cap][2 q | k | v | idx] attention projections
@@ -103,6 +107,9 @@ pub const Verify = struct {
         v.ids = try v.alloc(d, lrows);
         v.am_part = try v.alloc(d, lrows * round_dev.argmax_split * 2);
         v.host_ids = try a.alloc(u32, cap);
+        v.top = try v.alloc(d, lrows * round_dev.top_most * 2);
+        v.top_part = try v.alloc(d, lrows * round_dev.argmax_split * round_dev.top_most * 2);
+        v.host_top = try a.alloc(f32, cap * round_dev.top_most * 2);
         const pw = 2 * c.num_heads * c.head_dim + 2 * c.num_kv_heads * c.head_dim + (c.idx_heads + 1) * c.idx_head_dim;
         v.proj = try v.alloc(d, cap * pw);
         v.hproj = try a.alloc(f32, cap * pw);
@@ -538,6 +545,13 @@ pub const Rows = struct {
 pub fn ids(d: *const Dev) []const u32 {
     const v = cur(d);
     return v.host_ids[0..v.n];
+}
+
+/// After a run with Dev.top_k: position i's best logits and their ids ([K][2], round_dev.top).
+pub fn best(d: *const Dev, i: usize) []const f32 {
+    const v = cur(d);
+    std.debug.assert(v.top_k > 0 and i < v.n);
+    return v.host_top[i * v.top_k * 2 ..][0 .. v.top_k * 2];
 }
 
 /// After a greedy run: position i's full row (the rows stay in VRAM).
