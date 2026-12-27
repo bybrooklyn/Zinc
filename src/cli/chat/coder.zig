@@ -1002,7 +1002,7 @@ pub const Coder = struct {
     /// What `screen` and `keys` ask for; null: an ordinary command.
     fn screenOf(_: *const Coder, a: Allocator, o: std.json.ObjectMap) !?screen_zig.Run {
         if (!settings.screen()) return null;
-        const size = tool.str(o, "screen") orelse if (tool.yes(o, "screen")) "" else null;
+        const size: ?[]const u8 = tool.str(o, "screen") orelse if (tool.yes(o, "screen")) "" else null;
         const keys = tool.str(o, "keys") orelse "";
         if (keys.len == 0 and (size == null or std.mem.eql(u8, size.?, "false"))) return null;
         return try screen_zig.parse(a, size orelse "", keys);

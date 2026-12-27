@@ -456,14 +456,38 @@ pub const Screen = struct {
 
     /// The rows with something on them, as "row|text"; a row left out is blank. With
     /// `colours`, what is not in the default colour is named after the row, by column.
+    /// A screen without one character is said to be that, with a picture of its colours if
+    /// they differ.
     pub fn render(s: *const Screen, a: std.mem.Allocator, out: *std.ArrayList(u8), colours: bool) !void {
-        var any = false;
+        var ink = false;
+        var first: ?Color = null;
+        var mixed = false;
+        var unseen: usize = 0; // blanks given a text colour: nothing of it shows
+        var painted: usize = 0; // blanks with a background
+        for (0..s.rows) |y| for (s.line(@intCast(y)), 0..) |c, x| {
+            if (c.len > 0) ink = true;
+            const g = ground(c.pen);
+            if (first == null) first = g else if (first.? != g) mixed = true;
+            if (c.len == 0 and !c.wide_rest) {
+                const row = s.line(@intCast(y));
+                // (a space inside highlighted words is not a thing drawn)
+                const worded = (x > 0 and row[x - 1].len > 0 and ground(row[x - 1].pen) == g) or (x + 1 < row.len and row[x + 1].len > 0 and ground(row[x + 1].pen) == g);
+                if (g != 0) painted += @intFromBool(!worded) else if (c.pen.fg != 0) unseen += 1;
+                if (g != 0 and c.pen.fg != 0 and !c.pen.inverse) unseen += 1;
+            }
+        };
+        if (!ink) {
+            if (mixed) return s.picture(a, out);
+            try out.appendSlice(a, "(the screen is empty: no character on it");
+            if (first.? != 0) try out.print(a, ", every cell {s}", .{hues[hue(first.?)].name});
+            if (unseen > 0) try out.print(a, "; {d} cells have a text colour, which a space does not show", .{unseen});
+            return out.appendSlice(a, ")\n");
+        }
         for (0..s.rows) |y| {
             const row = s.line(@intCast(y));
             var end: usize = row.len;
             while (end > 0 and row[end - 1].len == 0 and !row[end - 1].wide_rest and !(colours and styled(row[end - 1].pen, false))) end -= 1;
             if (end == 0) continue;
-            any = true;
             try out.print(a, "{d:>2}|", .{y + 1});
             for (row[0..end]) |c| {
                 if (c.wide_rest) continue;
@@ -473,9 +497,76 @@ pub const Screen = struct {
             if (colours) try spans(a, out, row[0..end]);
             try out.append(a, '\n');
         }
-        if (!any) try out.appendSlice(a, "(the screen is blank)\n");
+        if (!mixed or painted == 0) return;
+        // a few words on a painted screen: what is painted is the thing to see
+        if (painted * 4 >= @as(usize, s.cols) * s.rows) return s.picture(a, out);
+        if (!colours) try out.print(a, "({d} blank cells have a background colour: add colors to see where)\n", .{painted});
+    }
+
+    /// A letter a cell for its background, of a big screen every second one.
+    fn picture(s: *const Screen, a: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+        const dx: usize = if (s.cols > 80) 3 else if (s.cols > 40) 2 else 1;
+        const dy: usize = if (s.rows > 30) 2 else 1;
+        var used: [hues.len]bool = @splat(false);
+        var rows: std.ArrayList(u8) = .empty;
+        defer rows.deinit(a);
+        var y: usize = 0;
+        while (y < s.rows) : (y += dy) {
+            var x: usize = 0;
+            while (x < s.cols) : (x += dx) {
+                const h = hue(ground(s.line(@intCast(y))[x].pen));
+                used[h] = true;
+                try rows.append(a, hues[h].letter);
+            }
+            try rows.append(a, '\n');
+        }
+        try out.appendSlice(a, "(background colours; a letter here is ");
+        try out.print(a, "{d}x{d} cells:", .{ dx, dy });
+        for (hues, used) |h, u| if (u) try out.print(a, " {c} {s}", .{ h.letter, h.name });
+        try out.appendSlice(a, ")\n");
+        try out.appendSlice(a, rows.items);
     }
 };
+
+/// What a blank cell shows.
+fn ground(p: Pen) Color {
+    if (!p.inverse) return p.bg;
+    return if (p.fg != 0) p.fg else palette | 7;
+}
+
+const hues = [_]struct { letter: u8, name: []const u8 }{
+    .{ .letter = '.', .name = "uncoloured" }, .{ .letter = 'k', .name = "black" },   .{ .letter = 'a', .name = "grey" },
+    .{ .letter = 'w', .name = "white" },      .{ .letter = 'r', .name = "red" },     .{ .letter = 'o', .name = "orange" },
+    .{ .letter = 'y', .name = "yellow" },     .{ .letter = 'g', .name = "green" },   .{ .letter = 'c', .name = "cyan" },
+    .{ .letter = 'b', .name = "blue" },       .{ .letter = 'm', .name = "magenta" },
+};
+
+/// Which of `hues`.
+fn hue(c: Color) usize {
+    if (c == 0) return 0;
+    const v = c & 0xffffff;
+    var rgb: [3]u32 = undefined;
+    if (c >= direct) {
+        rgb = .{ v >> 16, v >> 8 & 255, v & 255 };
+    } else if (v < 16) { // the terminal's own sixteen, by name
+        return ([_]usize{ 1, 4, 7, 6, 9, 10, 8, 3 })[v & 7];
+    } else if (v < 232) {
+        const levels = [_]u32{ 0, 95, 135, 175, 215, 255 };
+        rgb = .{ levels[(v - 16) / 36], levels[(v - 16) / 6 % 6], levels[(v - 16) % 6] };
+    } else rgb = @splat(8 + (v - 232) * 10);
+    const r, const g, const b = rgb;
+    const hi = @max(r, g, b);
+    const lo = @min(r, g, b);
+    if (hi < 50) return 1;
+    if (hi - lo < hi / 4) return if (hi > 200) 3 else 2;
+    if (hi == r) {
+        if (b > g and b - lo > (hi - lo) / 2) return 10;
+        const part = (g -| lo) * 100 / (hi - lo);
+        return if (part < 25) 4 else if (part < 70) 5 else 6;
+    }
+    if (hi == g) return if (b * 4 > g * 3) 8 else 7;
+    return if (g * 4 > b * 3) 8 else if (r * 4 > b * 3) 10 else 9;
+}
 
 /// Whether a cell's colours show: on a blank one only the background does.
 fn styled(p: Pen, ink: bool) bool {

@@ -189,7 +189,7 @@ pub fn play(a: Allocator, io: std.Io, r: Run, master: i32, pid: linux.pid_t, goi
                 last_wait = r.steps[next].do == .wait;
                 next += 1;
             } else if (!last_wait) { // time to draw what the last key did
-                until = t + if (r.steps.len == 0) unkeyed_ms else settle_ms;
+                until = t + @as(i64, if (r.steps.len == 0) unkeyed_ms else settle_ms);
                 last_wait = true;
             } else break;
         }

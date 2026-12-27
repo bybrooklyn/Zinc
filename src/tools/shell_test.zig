@@ -533,3 +533,87 @@ test "shell: a program that waits for a key from a terminal nobody has is stoppe
     try testing.expect(std.mem.indexOf(u8, r.text, "waits for a key from a terminal") != null);
     try testing.expect(r.ms < 15_000);
 }
+
+// Three programs a model wrote and called working, cut to what was wrong with each.
+fn seen(b: *Box, file: []const u8, program: []const u8) ![]const u8 {
+    try b.tmp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(b.ar.allocator(), &.{ "p", file }), .data = program });
+    const r = try onScreen(b, try std.fmt.allocPrint(b.ar.allocator(), "command -v python3 >/dev/null || exit 7; python3 {s}", .{file}), "80x24", "");
+    if (r.code == 7) return error.SkipZigTest;
+    return r.text;
+}
+
+test "shell: on a screen, a fire that colours the text of spaces is told to be empty" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    // raw mode and bare line feeds besides, as written
+    const got = try seen(&b, "fire.py",
+        \\import sys, time, tty, shutil
+        \\tty.setraw(0)
+        \\w, h = shutil.get_terminal_size()
+        \\while True:
+        \\    sys.stdout.write("\x1b[H" + "\n".join("\x1b[38;2;255;90;0m" + " " * w for _ in range(h)))
+        \\    sys.stdout.flush()
+        \\    time.sleep(0.03)
+    );
+    try testing.expect(std.mem.startsWith(u8, got, "(the screen is empty: no character on it; "));
+    try testing.expect(std.mem.indexOf(u8, got, " cells have a text colour, which a space does not show)\n") != null);
+}
+
+test "shell: on a screen, a curses fire that gives colours as text colours is told to be empty and black" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const got = try seen(&b, "fire.py",
+        \\import curses, time
+        \\def main(s):
+        \\    curses.use_default_colors()
+        \\    curses.init_pair(1, 196, 0)
+        \\    s.nodelay(True)
+        \\    h, w = s.getmaxyx()
+        \\    while s.getch() != ord("q"):
+        \\        for y in range(h):
+        \\            for x in range(w):
+        \\                try: s.addstr(y, x, " ", curses.color_pair(1))
+        \\                except curses.error: pass
+        \\        s.refresh()
+        \\        time.sleep(0.03)
+        \\curses.wrapper(main)
+    );
+    try testing.expect(std.mem.startsWith(u8, got, "(the screen is empty: no character on it, every cell black"));
+}
+
+test "shell: on a screen, a snake that dies on its first move shows it" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const got = try seen(&b, "snake.py",
+        \\import curses
+        \\def main(s):
+        \\    curses.curs_set(0)
+        \\    snake, (dr, dc) = [(10, 10), (10, 11), (10, 12)], (0, 1)
+        \\    head = (snake[0][0] + dr, snake[0][1] + dc)
+        \\    s.border()
+        \\    s.addstr(0, 2, " Score: 0 ")
+        \\    if head in snake:
+        \\        s.addstr(12, 26, " GAME OVER - press any key ", curses.A_REVERSE)
+        \\    s.refresh()
+        \\    s.getch()
+        \\curses.wrapper(main)
+    );
+    try testing.expect(std.mem.indexOf(u8, got, " GAME OVER - press any key ") != null);
+    try testing.expect(std.mem.indexOf(u8, got, "┌─ Score: 0 ─") != null);
+}
+
+// by hand: ZN_SCREEN_FILE=prog.py [ZN_SCREEN_KEYS=...] prints what a model would read of it
+test "shell: on a screen, a file of one's own" {
+    const at = std.c.getenv("ZN_SCREEN_FILE") orelse return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const program = try std.Io.Dir.cwd().readFileAlloc(io, std.mem.span(at), b.ar.allocator(), .limited(1 << 20));
+    try b.tmp.dir.writeFile(io, .{ .sub_path = "p/own.py", .data = program });
+    const keys = if (std.c.getenv("ZN_SCREEN_KEYS")) |k| std.mem.span(k) else "";
+    const r = try onScreen(&b, "python3 own.py", "80x24", keys);
+    std.debug.print("===== {s} keys=\"{s}\" exit {d} {d} ms\n{s}=====\n", .{ std.mem.span(at), keys, r.code, r.ms, r.text });
+}

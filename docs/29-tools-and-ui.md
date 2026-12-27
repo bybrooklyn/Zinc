@@ -816,7 +816,9 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 `run_command` gets `screen` ("80x24") and `keys` ("1s right right 500ms | q"): the program runs on a pty of
 that size, in the same sandbox and by the same rules, the keys are pressed with their pauses, and the screen
 comes back as text, at each `|` and at the end (tools/screen.zig, tools/vt.zig). Rows with nothing on them are
-left out; colours are named when `screen` says "colors". The program is always ended: after 5 s, or the
+left out; colours are named when `screen` says "colors". A screen without a character is said to be empty
+(a text colour on spaces shows nothing, a mistake models make and take for success); one that is only
+background colour, or a quarter of it with a few words, comes as a picture of one letter a cell or two. The program is always ended: after 5 s, or the
 pauses asked for and 2 s, never more than 30. Without it a program that draws is only checked for starting.
 The two parameters cost about 100 tokens in the tool list.
 

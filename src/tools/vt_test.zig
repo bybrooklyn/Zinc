@@ -24,7 +24,7 @@ test "vt: text, moves, erase" {
     try expect(10, 4, "abc\x1b[2J\x1b[3;2Hx", " 3| x\n");
     try expect(10, 4, "abcdef\x1b[4D\x1b[2P", " 1|abef\n");
     try expect(10, 4, "\x1b]0;a title\x07ok", " 1|ok\n");
-    try expect(10, 4, "", "(the screen is blank)\n");
+    try expect(10, 4, "", "(the screen is empty: no character on it)\n");
 }
 
 // A full row ends with the cursor still on it, so a bare line feed (raw mode: no return is
@@ -52,10 +52,19 @@ test "vt: wide characters and line drawing" {
 
 test "vt: colours are named only when asked, and coloured blanks are a row then" {
     const in = "\x1b[31mab\x1b[0m c\r\n\x1b[48;5;208m   \x1b[0m";
-    try expect(10, 3, in, " 1|ab c\n");
-    const got = try shown(10, 3, in, true);
+    try expect(20, 3, in, " 1|ab c\n(3 blank cells have a background colour: add colors to see where)\n");
+    const got = try shown(20, 3, in, true);
     defer testing.allocator.free(got);
     try testing.expectEqualStrings(" 1|ab c  {1-2 red}\n 2|     {1-3 on color208}\n", got);
+}
+
+test "vt: a screen without a character is said to be empty, or its colours are drawn" {
+    // painted all over but for two words: both are shown
+    try expect(4, 2, "\x1b[44m\x1b[2Jhi\x1b[41m  ", " 1|hi\n(background colours; a letter here is 1x1 cells: r red b blue)\nbbrr\nbbbb\n");
+    // a text colour on spaces shows nothing
+    try expect(4, 2, "\x1b[38;2;255;90;0m        ", "(the screen is empty: no character on it; 8 cells have a text colour, which a space does not show)\n");
+    try expect(4, 2, "\x1b[31;40m\x1b[2J", "(the screen is empty: no character on it, every cell black)\n");
+    try expect(4, 2, "\x1b[48;2;200;0;0m    \x1b[48;2;255;220;60m  ", "(background colours; a letter here is 1x1 cells: . uncoloured r red y yellow)\nrrrr\nyy..\n");
 }
 
 test "vt: a program that asks where the cursor is gets an answer" {
