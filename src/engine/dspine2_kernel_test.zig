@@ -523,3 +523,32 @@ test "ds2_topk: the ids over the cut the histogram finds, and the special ones l
         }
     }
 }
+
+test "ds2_argmax: the best candidate's id (of equal ones the lowest) and its probability, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(16);
+    const rnd = prng.random();
+    const n = 1024;
+    const x = try b.a.allocator().alloc(f32, n);
+    const ids = try b.a.allocator().alloc(i32, n);
+    const tok = try b.zeros(1);
+    const conf = try b.zeros(1);
+    for (0..8) |_| {
+        for (x, ids, 0..) |*v, *id, i| {
+            v.* = @round(rnd.floatNorm(f32) * 8) / 4;
+            id.* = if (rnd.uintLessThan(u8, 8) == 0) -1 else @intCast(5 + 3 * ((i * 389) % n));
+        }
+        try b.run("ds2_argmax", .{ 1, 1, 1 }, 256, .{ try b.put(x), try b.put(ids), @as(u32, n), tok, conf });
+        var best: ?usize = null;
+        for (x, ids, 0..) |v, id, i| if (id >= 0 and (best == null or v > x[best.?] or (v == x[best.?] and id < ids[best.?]))) {
+            best = i;
+        };
+        var s: f64 = 0;
+        for (x, ids) |v, id| if (id >= 0) {
+            s += @exp(v - x[best.?]);
+        };
+        try testing.expectEqual(@as(u32, @intCast(ids[best.?])), (try b.get(u32, tok, 1))[0]);
+        try near(@floatCast(1 / s), (try b.get(f32, conf, 1))[0], 1e-5);
+    }
+}

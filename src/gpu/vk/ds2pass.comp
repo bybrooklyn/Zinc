@@ -253,3 +253,31 @@ void main() {
     }
 }
 #endif
+
+// tok[0] = the id of the best of n scores; its probability among them in *conf. 256 threads.
+#ifdef K_ds2_argmax
+PC { ptr x, ids; uint n; ptr tok, conf; } p;
+shared float bv[256];
+shared int bi[256];
+void main() {
+    uint t = TID.x;
+    float v = NEG_INF;
+    int b = 0;
+    for (uint j = t; j < p.n; j += 256u) {
+        int id = I32(p.ids + uint64_t(j) * 4).v[0];
+        if (id >= 0 && F32_AT(p.x, j) > v) v = F32_AT(p.x, j), b = id;
+    }
+    bv[t] = v, bi[t] = b;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (t < s && (bv[t + s] > bv[t] || (bv[t + s] == bv[t] && bi[t + s] < bi[t]))) bv[t] = bv[t + s], bi[t] = bi[t + s];
+        barrier();
+    }
+    float m = bv[0];
+    float s = 0.f;
+    for (uint j = t; j < p.n; j += 256u)
+        if (I32(p.ids + uint64_t(j) * 4).v[0] >= 0) s += exp(F32_AT(p.x, j) - m);
+    s = ds2Sum(s);
+    if (t == 0u) U32_AT(p.tok, 0u) = uint(bi[0]), F32_AT(p.conf, 0u) = 1.f / s;
+}
+#endif
