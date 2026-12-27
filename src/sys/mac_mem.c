@@ -16,7 +16,9 @@ typedef struct {
  * /Applications/Zen.app/.../plugin-container.app/...). All of an iPhone simulator's processes are
  * one, though each has a path and an app of its own. false: no app, the process's own name counts. */
 bool zinc_app_of(const char *path, char *out) {
-    if (strstr(path, "/CoreSimulator/") || strstr(path, ".simruntime/") || strstr(path, "/Simulator.app/")) {
+    /* (its renderer and Metal host live outside those folders, in CoreSimulator.framework and beside it) */
+    static const char *const sim[] = { "/CoreSimulator/", "/CoreSimulator.framework/", ".simruntime/", "/Simulator.app/", "/SimRenderServer", "/SimMetalHost" };
+    for (size_t i = 0; i < sizeof sim / sizeof *sim; i++) if (strstr(path, sim[i])) {
         memcpy(out, "iPhone Simulator", sizeof "iPhone Simulator");
         return true;
     }

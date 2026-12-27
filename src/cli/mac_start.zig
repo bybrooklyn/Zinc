@@ -140,6 +140,8 @@ test "a process counts for its app; a simulator's are one" {
         .{ "/Library/Developer/x/iOS.simruntime/Contents/Resources/RuntimeRoot/usr/libexec/backboardd", sim },
         .{ "/Users/a/Library/Developer/CoreSimulator/Devices/1/data/Containers/Bundle/Application/2/My.app/My", sim },
         .{ "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator", sim },
+        .{ "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/SimRenderServer.xpc/Contents/MacOS/SimRenderServer", sim },
+        .{ "/Applications/Xcode.app/Contents/Developer/Library/PrivateFrameworks/SimulatorKit.framework/Resources/SimMetalHost", sim },
         .{ "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)", "Google Chrome" },
         .{ "/Applications/Xcode.app/Contents/Developer/usr/bin/clang", "Xcode" },
     }) |c| {
