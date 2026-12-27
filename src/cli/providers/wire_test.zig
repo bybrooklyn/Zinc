@@ -77,14 +77,16 @@ test "wire: what is too old, outlived a sleep or was not read to its end is not 
     _ = try s.ask();
     pool.used_ms = was;
     try t.expectEqual(@as(usize, 2), s.came());
+    // a minute more than it has slept so far: a computer that did sleep has a figure of its own
     const Sleep = struct {
-        fn f(_: std.Io) i64 {
-            return 60_000;
+        var real: *const fn (std.Io) i64 = undefined;
+        fn f(x: std.Io) i64 {
+            return real(x) + 60_000;
         }
     };
-    const real = wire.slept;
+    Sleep.real = wire.slept;
     wire.slept = Sleep.f;
-    defer wire.slept = real;
+    defer wire.slept = Sleep.real;
     _ = try s.ask();
     try t.expectEqual(@as(usize, 3), s.came());
     // the last word came, the end of the transfer does not: a moment is waited for it, once
