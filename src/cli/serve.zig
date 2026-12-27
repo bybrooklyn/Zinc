@@ -528,6 +528,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     defer if (adapt) |a| {
         hal.oom_hook = null;
         @import("../engine/xpf.zig").planner = null;
+        @import("../engine/xpf.zig").planner_keep = null;
         @import("../engine/attn_dev.zig").grant = null;
         a.destroy();
     };
@@ -941,6 +942,7 @@ fn startAdapt(gpa: std.mem.Allocator, dev: ?*engine.devstep.Dev, model: *const e
     engine.xadapt.active = a;
     hal.oom_hook = engine.xadapt.oomHook;
     @import("../engine/xpf.zig").planner = engine.xadapt.xpfGrant;
+    @import("../engine/xpf.zig").planner_keep = engine.xadapt.ringKeep;
     if (mirrorBorrow()) {
         engine.xadapt.borrow = true;
         @import("../engine/attn_dev.zig").grant = engine.xadapt.mirrorGrant;

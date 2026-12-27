@@ -36,3 +36,20 @@ test "a slice of 4096 tokens is read in one pass wherever the lent lm_head makes
         try testing.expect(pd.choose(.{ .k = k }, &c, realRoom(1300)).per < 4096);
     }
 }
+
+test "a chunk without the lent lm_head is planned only where the ring's planner grants it" {
+    const was = pd.plan_xb;
+    defer pd.plan_xb = was;
+    pd.plan_xb = null;
+    const c = realShape();
+    // 2150 MB: enough by attention's 300 MB, but serve's planner keeps 512 for the desktop and refused
+    // the ring, and the lm_head was lent after all, attention sized for a ring that never came
+    var r = realRoom(2150);
+    try testing.expectEqual(pd.Plan{ .per = 4096, .stream = true, .lend = false }, pd.choose(.{ .k = .{} }, &c, r));
+    r.spare = 512 << 20;
+    try testing.expectEqual(pd.Plan{ .per = 4096, .stream = true, .lend = true }, pd.choose(.{ .k = .{} }, &c, r));
+    // half a layer's ring stands beside the buffers in the lent VRAM: nothing more from the driver
+    r = realRoom(1500);
+    r.spare = 512 << 20;
+    try testing.expectEqual(pd.Plan{ .per = 4096, .stream = true, .lend = true }, pd.choose(.{ .k = .{} }, &c, r));
+}
