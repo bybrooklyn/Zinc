@@ -1185,6 +1185,7 @@ pub const ReqGenParams = struct {
     no_tools: bool = false, // tool_choice none: no call reaches the client
     single_call: bool = false, // parallel_tool_calls:false / disable_parallel_tool_use:true
     once: bool = false, // zinc_once: nobody goes on with this chat once it is answered (docs/28)
+    background: bool = false, // zinc_background: held while any other request is answered
     chat: u32 = 0, // whose words these are (chatMark)
 };
 
@@ -1309,6 +1310,7 @@ pub fn genParams(root: ?std.json.ObjectMap, default_max: usize, default_sample: 
         out.chat = chatMark(v.string);
     };
     if (obj.get("zinc_once")) |v| out.once = v == .bool and v.bool;
+    if (obj.get("zinc_background")) |v| out.background = v == .bool and v.bool;
     if (obj.get("zinc_no_dash")) |v| out.sample.no_dash = v == .bool and v.bool; // tok/dash.zig
     if (obj.get("presence_penalty")) |v| if (v != .null) {
         const f: f32 = switch (v) {
@@ -1754,6 +1756,7 @@ fn props(alloc: std.mem.Allocator, cfg: ServerConfig, full_path: bool) !Response
         .model_path = if (full_path) cfg.model_path orelse "" else std.fs.path.basename(cfg.model_path orelse ""),
         .commit = @import("build_info").commit, // zn eval keys its history on these two
         .grammar = cfg.grammar,
+        .zinc_background = cfg.scheduler != null,
         .total_slots = if (cfg.slots) |sl| sl.sessions.len else @as(usize, @intFromBool(cfg.loaded_model != null)),
         .default_generation_settings = .{
             .n_ctx = contextSize(cfg),
@@ -2305,8 +2308,10 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
             lm.generation_usage = &measurements;
             defer lm.generation_usage = null;
             lm.once = gp.once;
+            lm.background = gp.background;
             lm.chat = gp.chat;
             defer lm.once = false;
+            defer lm.background = false;
             lm.guard_repeat = feats.repeat_guard;
             lm.guard_skip = repeat_guard.toolSpan(tok);
             defer lm.guard_repeat = false;
@@ -3628,8 +3633,10 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
         lm.think = if (think) |*b| b else null;
         defer lm.think = null;
         lm.once = gp.once;
+        lm.background = gp.background;
         lm.chat = gp.chat;
         defer lm.once = false;
+        defer lm.background = false;
         lm.guard_repeat = feats.repeat_guard; // a looping reply ends with finish length
         lm.guard_skip = repeat_guard.toolSpan(tok); // a tool call's body is never cut
         defer lm.guard_repeat = false;

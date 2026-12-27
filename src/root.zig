@@ -181,6 +181,10 @@ test {
     _ = @import("engine/xtier3.zig"); // its tests ran in no build
     _ = @import("engine/skinny_test.zig");
     _ = @import("cli/chat/begin_test.zig"); // named here so that a filter finds its tests
+    _ = @import("cli/chat/audit.zig");
+    _ = @import("cli/chat/audit_ask.zig");
+    _ = @import("cli/chat/audit_proof.zig");
+    _ = @import("cli/chat/audit_count.zig");
     _ = @import("engine/pf_cut.zig");
     _ = @import("engine/pf_side.zig");
     _ = @import("tools/sandbox_files.zig"); // its tests ran in no build

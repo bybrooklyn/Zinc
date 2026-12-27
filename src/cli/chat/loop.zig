@@ -225,6 +225,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         },
         .wake => b.ahead(),
         .job => try b.job(),
+        .audit => try b.audit(),
         .stands => {
             const back_ = try begin.over(c) == .back;
             if (back_) try b.giveBack(true) else b.ahead();
@@ -272,6 +273,7 @@ pub const Composer = struct {
     next_at: i64 = 0,
     lit_at: i64 = 0,
     was_busy: bool = false,
+    auditing: bool = false, // what /superverify found is tried, or fixed
     tidy: bool = false, // room is made in the conversation while the user reads
     held_at: i64 = 0, // a message waits since then, though nothing goes on
     tidy_at: i64 = 0,
@@ -437,11 +439,52 @@ pub const Composer = struct {
         b.ahead();
     }
 
+    /// What /superverify found while nobody typed: tried, and what is shown to be so starts a turn.
+    fn audit(b: *Composer) !void {
+        const c = b.c;
+        b.dock.lock();
+        const typing = b.ed.line().len > 0;
+        b.dock.unlock();
+        if (typing) return; // (the box asks again once the line is empty)
+        var t: std.ArrayList(u8) = .empty;
+        defer t.deinit(c.gpa);
+        b.auditing = true;
+        defer b.auditing = false;
+        c.audit.yields = .{ .ctx = b, .f = taken };
+        defer c.audit.yields = null;
+        _ = try @import("audit_run.zig").deliver(c, true, &t);
+        c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
+        if (t.items.len == 0) return b.ahead();
+        b.auditing = false;
+        c.audit.yields = null;
+        try c.note("Found something: fixing it.", .{});
+        _ = try oneLine(c, t.items);
+        if (b.stop.load(.acquire)) c.audit.held = true; // (stopped: the rest waits for the user)
+        c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
+        b.room();
+        b.ahead();
+    }
+
     fn wanted(ctx: *anyopaque) bool {
         const b = of(ctx);
         b.dock.lock();
         defer b.dock.unlock();
         return b.eof or b.waiting.any();
+    }
+
+    /// Nothing goes on and nothing waits: what ended or was found meanwhile is taken up.
+    fn owed(b: *Composer) void {
+        if (b.busy or b.tidy or b.panel != null or b.waiting.items.items.len > 0) return;
+        if (b.jobs()) |s| if (s.news() != null or s.stray() != null) return b.push(.job) catch {};
+        if (b.ed.line().len == 0 and b.c.audit.ready(b.c.io)) b.push(.audit) catch {};
+    }
+
+    /// The user wants the chat, or is writing to it: what /superverify tries by itself waits.
+    fn taken(ctx: *anyopaque) bool {
+        const b = of(ctx);
+        b.dock.lock();
+        defer b.dock.unlock();
+        return b.eof or b.waiting.any() or b.ed.line().len > 0;
     }
 
     /// What may come after a command by now, for the menu.
@@ -467,6 +510,7 @@ pub const Composer = struct {
         while (!b.c.leave.now()) {
             if (b.waiting.popBut(begin.holds(b.c))) |x| {
                 if (x == .line) b.reads = false;
+                if (x == .line) b.c.audit.held = false;
                 b.busy = true;
                 b.since = term.nowMs();
                 b.quiet = b.since;
@@ -702,7 +746,7 @@ pub const Composer = struct {
                 p.state = .closed;
                 b.cond.signal(b.c.io);
             };
-            if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null or s.stray() != null) b.push(.job) catch {};
+            b.owed();
             if (resized or b.asking() or b.pane() != shows) at_mouse.shut(b);
             if (b.pane() != shows) { // what goes on is another's now
                 fresh = true;
@@ -803,6 +847,8 @@ pub const Composer = struct {
         if (@import("builtin").os.tag == .windows) return 500; // (no signal there when the window changes its size)
         if (b.jobs()) |s| if (s.running() > 0 or s.news() != null) return 500;
         if (b.clips.state != .idle) return 500;
+        var pb: [48]u8 = undefined;
+        if (b.c.audit.progress(b.c.io, &pb) != null) return 500;
         return long;
     }
 
@@ -822,6 +868,8 @@ pub const Composer = struct {
 
     /// Nothing goes on that shows.
     fn atRest(b: *const Composer) bool {
+        var pb: [48]u8 = undefined;
+        if (b.c.audit.progress(b.c.io, &pb) != null) return false;
         return !b.busy and !b.tidy and !b.glide.on and !b.reads and begin.now.load(.acquire) == null and (b.view == null or b.view.?.job == null or b.view.?.ended) and b.menu.lister.on == null and b.menu.chats.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
     }
 
@@ -1983,13 +2031,15 @@ pub const Composer = struct {
         v.tone = b.theme.user.seq();
         var nb: [400]u8 = undefined;
         var sbuf: [400]u8 = undefined;
-        var rb: [64]u8 = undefined;
+        var rb: [128]u8 = undefined;
         var pb: std.Io.Writer.Allocating = .init(b.c.gpa);
         defer pb.deinit();
         var hw: std.Io.Writer.Allocating = .init(b.c.gpa);
         defer hw.deinit();
         var gb: [96]u8 = undefined;
         var mb: [96]u8 = undefined;
+        var cbuf: [48]u8 = undefined;
+        const checking = b.c.audit.progress(b.c.io, &cbuf); // /superverify's thread is at work
         b.coming(&v, now, &mb);
         const held = b.heldBack(&hw.writer, &v);
         v.sent = hw.written();
@@ -2014,7 +2064,7 @@ pub const Composer = struct {
             v.tail = sb.tail();
             v.deep = if (b.dock.rows < 20) 0 else 3;
             v.spin = b.turn(now);
-            const what = if (b.stop.load(.acquire)) "Ending the step" else if (b.eof) "Finishing this step, then it closes" else sb.now();
+            const what = if (b.stop.load(.acquire)) "Ending the step" else if (b.eof) "Finishing this step, then it closes" else if (b.auditing) checking orelse "Trying a finding" else sb.now();
             v.now = b.steady(what, now);
             if (std.mem.eql(u8, v.now, what)) {
                 v.read = sb.read;
@@ -2024,6 +2074,7 @@ pub const Composer = struct {
             var ca: [16]u8 = undefined;
             var cb: [16]u8 = undefined;
             var w: std.Io.Writer = .fixed(&rb);
+            if (!b.auditing) if (checking) |p| w.print("{s}" ++ text.sep, .{p}) catch {};
             if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
             if (left(now - sb.since, sb.read)) |secs| w.print("about {d}s left" ++ text.sep, .{secs}) catch {};
             if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
@@ -2058,6 +2109,11 @@ pub const Composer = struct {
                 b.warm(&v, now, now - b.held_at);
                 v.figures = figures(&nb, now - b.held_at, 0);
             }
+            if (!held and !b.waiting.any()) if (checking) |p| {
+                v.spin = b.turn(now);
+                v.now = p;
+                b.warm(&v, now, 0);
+            };
             if (!held) v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
         }
         if (b.waiting.open != null) v.left = "enter keeps the change" ++ text.sep ++ "empty it to drop the message" ++ text.sep ++ "esc leaves it as it was" else if (cmds.own(v.line) != null) v.left = "enter runs it in your shell, and Zinc sees what it says";
@@ -2426,6 +2482,7 @@ const Power = struct { // awake.zig's, for the tests
 test "chat composer: a question takes a clear y, not a letter of what is being typed" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2515,6 +2572,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
 test "chat composer: a list that the user opened stands at once; the model's question waits for a pause" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2565,6 +2623,7 @@ test "chat composer: a list that the user opened stands at once; the model's que
 test "chat composer: a paste whose end comes in two parts, or never, does not hold the line" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2605,6 +2664,7 @@ test "chat composer: the terminal went from dark to light: it is asked for its b
     const was = .{ cells.grey, cells.live, cells.hot };
     defer cells.grey, cells.live, cells.hot = was;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2654,6 +2714,7 @@ test "chat composer: the title says what goes on, and only a long turn that nobo
     notify.pretend = .{ .term = "xterm-ghostty" };
     defer notify.pretend = null;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2727,6 +2788,7 @@ test "chat composer: a click on a file's name opens the file, and one beside it 
     k.project = &pr;
     k.home = "/nonexistent/home";
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = std.testing.allocator;
     c.io = io;
     c.coder = &k;
@@ -2751,6 +2813,7 @@ test "chat composer: a click on a file's name opens the file, and one beside it 
 test "chat composer: a line finished during the work is taken; a command and the rest wait" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2848,6 +2911,7 @@ test "chat composer: Enter does not wait for the history's file, nor any key aft
     const path = try std.fs.path.join(a, &.{ dir, "chat_history" });
     defer a.free(path);
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = io;
     c.coder = null;
@@ -2890,6 +2954,7 @@ test "chat composer: Enter does not wait for the history's file, nor any key aft
 test "chat composer: ? shows the keys and is no message; Esc twice at rest goes back to a message" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2947,6 +3012,7 @@ test "chat composer: ? shows the keys and is no message; Esc twice at rest goes 
 test "chat composer: Up goes on through what was sent, over commands too; one that is changed has its list again" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -2980,6 +3046,7 @@ test "chat composer: a pasted picture is a word in the line; Backspace takes it 
     const a = std.testing.allocator;
     var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .vision = true };
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -3043,6 +3110,7 @@ test "chat composer: with nothing going on the chat looks after itself every ten
     var hist = History.init(a, 4);
     defer hist.deinit();
     var c: Chat = undefined;
+    c.audit = .{};
     c.coder = null;
     const b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = std.testing.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = std.testing.io }, .waiting = .{ .gpa = a } };
     const far_off: i32 = if (@import("builtin").os.tag == .windows) 500 else 10_000;
@@ -3655,4 +3723,190 @@ test "chat composer: stopped and brought back with fg, the terminal is the chat'
     x.b.resumed();
     x.b.dock.unlock();
     try std.testing.expect(!(try shutdown.tcget(p.s)).lflag.ECHO and x.b.dock.anew);
+}
+
+/// A chat with the scripted server, its box, and /superverify on: what the tests of its repair share.
+const Checked = struct {
+    g: @import("coder_test.zig").Rig,
+    hist: History,
+    b: Composer,
+
+    fn init(x: *Checked, replies: []const []const u8) !void {
+        const a = std.testing.allocator;
+        try x.g.init(replies);
+        const c = &x.g.c;
+        x.hist = .init(a, 10);
+        x.b = .{ .c = c, .dock = .{ .gpa = a, .io = c.io, .cols = 100, .rows = 60 }, .ed = .init(a, &x.hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+        c.disp.poll = .{ .ctx = &x.b, .f = Composer.stopped };
+        c.steer = .{ .ctx = &x.b, .f = Composer.take };
+        c.audit.on = true;
+        c.audit.io = c.io;
+        try c.convo.add(.{ .role = .user, .content = "never touch the config file" });
+        try c.convo.add(.{ .role = .assistant, .content = "I rewrote the config file." });
+    }
+
+    fn deinit(x: *Checked) void {
+        x.g.c.disp.poll = null;
+        x.g.c.steer = null;
+        x.b.deinit();
+        x.hist.deinit();
+        x.g.deinit();
+    }
+
+    fn found(x: *Checked, f: @import("audit_ask.zig").Finding) !void {
+        try x.g.c.audit.found.append(std.heap.page_allocator, f);
+    }
+
+    fn type_(x: *Checked, s: []const u8) !void {
+        x.b.dock.lock();
+        defer x.b.dock.unlock();
+        for (s) |ch| if (x.b.ed.parser.feed(ch)) |k| try x.b.key(k);
+    }
+
+    /// The box finds that there is something to do, and the chat's thread does it.
+    fn taken(x: *Checked) !bool {
+        x.b.owed();
+        if (!x.b.waiting.any()) return false;
+        const it = x.b.next().?;
+        try std.testing.expect(it == .audit);
+        try x.b.audit();
+        x.b.busy = false;
+        return true;
+    }
+};
+
+const quote_found: @import("audit_ask.zig").Finding = .{ .aspect = .asked, .serious = true, .place = "config", .quote = "never touch the config file" };
+
+test "chat composer: superverify's live line says how far it is, idle and while it works, and then goes" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const s = &x.c.audit;
+    try std.testing.expect(x.b.atRest() and !x.shows("Checking"));
+    s.on = true;
+    s.running = true;
+    s.checked = 3;
+    for (0..5) |_| try s.jobs.append(std.heap.page_allocator, .{ .key = 0, .body = "", .beside = false });
+    try std.testing.expect(!x.b.atRest() and x.shows("Checking 4 of 9"));
+    x.b.busy = true;
+    x.b.turn_at = 1;
+    var sb: info.Bar = .{};
+    @memcpy(sb.nb[0..12], "Running make");
+    sb.nn = 12;
+    x.b.draw(&sb);
+    x.b.next_at = 0; // (a text shows once it has been true for a moment)
+    x.b.draw(&sb);
+    for (0..x.b.dock.was.n) |i| {
+        const l = x.b.dock.was.get(i);
+        if (std.mem.indexOf(u8, l, "Running make") == null) continue;
+        try std.testing.expect(std.mem.indexOf(u8, l, "Checking 4 of 9") != null);
+        break;
+    } else return error.TestUnexpectedResult;
+    x.b.busy = false;
+    x.b.turn_at = 0;
+    s.running = false;
+    s.jobs.clearRetainingCapacity();
+    try std.testing.expect(x.b.atRest() and !x.shows("Checking"));
+}
+
+test "chat composer: superverify asks the model, and what is found while nobody types starts its repair" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("coder_test.zig");
+    const head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"";
+    const one = head ++ "{\\\"findings\\\":[{\\\"aspect\\\":\\\"asked\\\",\\\"serious\\\":true,\\\"place\\\":\\\"config\\\",\\\"quote\\\":\\\"never touch the config file\\\",\\\"command\\\":\\\"\\\"}]}\"}}]}";
+    const none = head ++ "{\\\"findings\\\":[]}\"}}]}";
+    var x: Checked = undefined;
+    try x.init(&.{ one, rig.says("I put it back."), none, none });
+    defer x.deinit();
+    const c = &x.g.c;
+    x.g.r.background = true;
+    c.audit.model = true;
+    try @import("audit_run.zig").feed(c, true); // the thread asks
+    c.audit.thread.?.join();
+    c.audit.thread = null;
+    try std.testing.expect(c.audit.ready(c.io));
+    try std.testing.expect(try x.taken());
+    try rig.has(x.g.s.seen.items[0], "\"zinc_background\":true");
+    try rig.has(x.g.s.seen.items[1], "Zinc's check of the work, not from the user");
+    try rig.has(x.g.s.seen.items[1], "never touch the config file");
+    try rig.has(x.g.out.written(), "fixing it");
+    try rig.has(x.g.out.written(), "I put it back.");
+}
+
+test "chat composer: superverify starts nothing while text stands in the line" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("coder_test.zig");
+    var x: Checked = undefined;
+    try x.init(&.{ rig.says("I put it back."), rig.says("") });
+    defer x.deinit();
+    try x.found(quote_found);
+    try x.type_("hal");
+    try std.testing.expect(!try x.taken());
+    try x.b.audit(); // (also one that was on its way when the first letter came)
+    try std.testing.expect(x.g.c.audit.found.items.len == 1 and x.g.s.seen.items.len == 0);
+    try x.type_("\x7f\x7f\x7f");
+    try std.testing.expect(try x.taken());
+    try std.testing.expect(x.g.c.audit.found.items.len == 0 and x.g.s.seen.items.len > 0);
+}
+
+test "chat composer: Esc stops the repair that superverify began, and none begins until the next message" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var x: Checked = undefined;
+    try x.init(&.{ "hang", "" });
+    defer x.deinit();
+    const c = &x.g.c;
+    try x.found(quote_found);
+    const th = try std.Thread.spawn(.{}, struct {
+        fn esc(y: *Checked) void {
+            for (0..1000) |_| {
+                if (y.g.s.seen.items.len > 0) break;
+                std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+            }
+            std.testing.io.sleep(.fromMilliseconds(100), .awake) catch {};
+            y.b.dock.lock();
+            defer y.b.dock.unlock();
+            y.b.key(.escape) catch {};
+        }
+    }.esc, .{&x});
+    const began = try x.taken();
+    th.join();
+    try std.testing.expect(began and c.audit.held);
+    try x.found(.{ .place = "other", .quote = "never touch the config file" });
+    try std.testing.expect(!c.audit.ready(io) and !try x.taken());
+    try x.type_("go on\r");
+    x.b.next().?.line.deinit(c.gpa);
+    try std.testing.expect(c.audit.ready(io));
+}
+
+test "chat composer: superverify leaves a command it tries when a message is sent, and keeps the finding" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("../../tools/shell.zig").check(std.testing.allocator, std.testing.io) != null) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var x: Checked = undefined;
+    try x.init(&.{""});
+    defer x.deinit();
+    const c = &x.g.c;
+    const cache = try std.fmt.allocPrint(a, "{s}-cache", .{x.g.k.project.root});
+    defer a.free(cache);
+    defer std.Io.Dir.cwd().deleteTree(c.io, cache) catch {};
+    x.g.k.cache = cache;
+    defer x.g.k.cache = null;
+    x.g.k.mode = .auto;
+    try x.found(.{ .serious = true, .place = "test", .command = "sleep 60; exit 1" });
+    const th = try std.Thread.spawn(.{}, struct {
+        fn send(y: *Checked) void {
+            std.testing.io.sleep(.fromMilliseconds(700), .awake) catch {};
+            y.type_("wait\r") catch {};
+        }
+    }.send, .{&x});
+    const from = term.nowMs();
+    const began = try x.taken();
+    th.join();
+    try std.testing.expect(began and term.nowMs() - from < 30_000);
+    try std.testing.expect(c.audit.found.items.len == 1 and x.g.s.seen.items.len == 0);
+    try std.testing.expect(std.mem.indexOf(u8, x.g.out.written(), "Checked") == null);
+    const m = x.b.next().?; // the user's message goes first
+    defer m.line.deinit(c.gpa);
+    try std.testing.expectEqualStrings("wait", m.line.shown);
 }

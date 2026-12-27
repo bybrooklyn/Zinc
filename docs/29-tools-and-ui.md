@@ -1102,6 +1102,25 @@ all of it off (also in `/config`).
   same project, where it stays after the file is gone.
 - The notes go to whichever model answers, a provider's too, like the rest of the prompt.
 
+### Superverify (src/cli/chat/audit*.zig)
+
+`/superverify` checks the chat's work until it is typed again, newest turn first. While it asks the model a
+line says "Checking 4 of 9". What is found while nobody types starts its own repair turn, in the chat's mode
+and with its approvals; Esc stops it, and none starts again until the next message.
+
+- A plain pass, no model: "done" or "tested" with no command after the last change to code, or a test or build
+  that failed last. These are leads, not faults.
+- The model pass is off (`superverify.model` in settings.json) until its false alarms are counted:
+  `/superverify count` (`count model` asks the model too) writes `audit-count.jsonl` beside the stored chats; mark
+  each line's `right` and count again. It runs on Zinc's own model only, held by the server while anything else
+  is answered (`zinc_background`), except for a strong lead in the turn that goes on.
+- A finding goes on only when it is shown: a command that fails in a copy of the project (Linux, the sandbox,
+  no network, Auto mode), or the user's own sentence, quoted. A failing command is run again after the fix,
+  two rounds at most.
+- The copy is without `.git`, build output and caches, up to 1 GB and 50,000 files (above that nothing is run,
+  and it says so), and is removed. A failure counts only if the command passed on the files as they were before
+  the chat (the undo copies), or is about a file the chat made. Where that state is not known, it is dropped.
+
 ### Subagents (src/cli/chat/subagent.zig, sub_model.zig, mates.zig, pages.zig)
 
 The model hands a long read or a wide search to a subagent with the `task` tool: a conversation of its own with

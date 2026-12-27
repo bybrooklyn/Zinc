@@ -15,6 +15,8 @@ pub const Settings = struct {
     thinking: []const u8 = "auto",
     tools: struct { enabled: bool = true, mode: []const u8 = "auto" } = .{},
     theme: []const u8 = "system",
+    /// /superverify. model: its questions to the model, off until its false alarms are counted.
+    superverify: struct { model: bool = false } = .{},
     /// Zinc's system prompt (sys_prompt.zig): text "" is the built-in one; api: also for
     /// /v1/chat/completions (before the client's own system messages).
     prompt: struct {
@@ -26,7 +28,7 @@ pub const Settings = struct {
         api: bool = false,
     } = .{},
     /// `zn chat`'s own (cli/chat/prefs.zig): thinking on screen: lines, line or all.
-    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own", editor: []const u8 = "auto", own: []const u8 = "ask", memory: bool = true, lsp: bool = false } = .{},
+    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own", editor: []const u8 = "auto", own: []const u8 = "ask", memory: bool = true, lsp: bool = false, note: bool = false } = .{},
 };
 
 const thinking_values = [_][]const u8{ "auto", "off", "low", "medium", "high", "xhigh" };
@@ -163,6 +165,7 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                 if (t.object.get("awake")) |x| s.chat.awake = if (x == .bool) x.bool else return try bad(a, "chat.awake: a boolean");
                 if (t.object.get("memory")) |x| s.chat.memory = if (x == .bool) x.bool else return try bad(a, "chat.memory: a boolean");
                 if (t.object.get("lsp")) |x| s.chat.lsp = if (x == .bool) x.bool else return try bad(a, "chat.lsp: a boolean");
+                if (t.object.get("note")) |x| s.chat.note = if (x == .bool) x.bool else return try bad(a, "chat.note: a boolean");
                 if (t.object.get("own")) |x| s.chat.own = if (x == .string and (std.mem.eql(u8, x.string, "ask") or std.mem.eql(u8, x.string, "always"))) x.string else return try bad(a, "chat.own: ask|always");
                 if (t.object.get("editor")) |x| s.chat.editor = if (x == .string and x.string.len < 32) x.string else return try bad(a, "chat.editor: auto, code, cursor, zed, sublime or system");
             };
@@ -173,6 +176,9 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                 inline for (.{ "text", "personality", "custom", "verbosity" }) |k| if (p.object.get(k)) |x| {
                     @field(s.prompt, k) = if (x == .string) x.string else return try bad(a, "prompt." ++ k ++ ": a string");
                 };
+            };
+            if (o.get("superverify")) |t| if (t != .object) return try bad(a, "superverify: an object") else {
+                if (t.object.get("model")) |x| s.superverify.model = if (x == .bool) x.bool else return try bad(a, "superverify.model: a boolean");
             };
             if (!valid(s)) return try bad(a, "thinking: auto|off|low|medium|high|xhigh; tools.mode: auto|manual; chat.thinking: lines|line|all; prompt.personality: neutral|friendly|technical|professional|custom; prompt.verbosity: concise|balanced|detailed");
             const out = try std.json.Stringify.valueAlloc(a, s, .{ .whitespace = .indent_2 });

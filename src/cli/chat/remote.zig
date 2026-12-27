@@ -34,6 +34,7 @@ pub const Remote = struct {
     vision: bool = false,
     model_path: []const u8 = "",
     slots: usize = 0,
+    background: bool = false, // the server can hold a request while others are answered
     last: turn.Stats = .{},
     /// Opt in to Zinc's tools (zinc_tools); off for a turn the server's context proved too small for.
     tools: bool = true,
@@ -348,6 +349,7 @@ pub const Remote = struct {
             r.model_path = m.string;
         };
         r.slots = @intCast(int(o.get("total_slots")) orelse 0);
+        r.background = if (o.get("zinc_background")) |x| x == .bool and x.bool else false;
         if (o.get("modalities")) |m| if (m == .object) if (m.object.get("vision")) |x| {
             r.vision = x == .bool and x.bool;
         };
