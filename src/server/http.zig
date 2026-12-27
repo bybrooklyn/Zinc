@@ -5759,6 +5759,8 @@ test "keepalive review: a prefill chunk before admission still notices a client 
     // lane's ping hook ran before admission: the buffered hook must still check
     // the connection (main's behaviour) even though it sends no bytes pre-admission.
     defer resetEarlyHeaders();
+    eof_means_gone = true; // as connection() sets it; macOS' poll says nothing of a hangup when asked for nothing
+    defer eof_means_gone = false;
     noteAdmitted(false);
     var fds: [2]libc.fd_t = undefined;
     try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));
@@ -5772,6 +5774,8 @@ test "keepalive review: a tool-loop step tick still notices a client that left" 
     // Out.tick runs pre-admission on the ping path: checkConnection must not be
     // skipped just because tickJson sends nothing yet.
     defer resetEarlyHeaders();
+    eof_means_gone = true; // as connection() sets it; macOS' poll says nothing of a hangup when asked for nothing
+    defer eof_means_gone = false;
     noteAdmitted(false);
     var fds: [2]libc.fd_t = undefined;
     try std.testing.expectEqual(0, libc.socketpair(libc.AF.UNIX, libc.SOCK.STREAM, 0, &fds));

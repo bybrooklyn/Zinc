@@ -148,7 +148,8 @@ test "a hook's command: what it says, its limit, and that the user can break in"
             return x.dupe([]const u8, &.{ "/bin/sh", "-c", cmd });
         }
     }.f;
-    if (apart.can()) { // the answer of a hook counts then, too, and Esc ends it
+    // (on macOS this program itself stands between, and a test program is not zn)
+    if (apart.can() and !@import("builtin").os.tag.isDarwin()) { // the answer of a hook counts then, too, and Esc ends it
         apart.active.store(true, .release);
         defer apart.active.store(false, .release);
         const r = try run(a, io, .{ .argv = try sh(a, "echo no >&2; exit 2"), .cwd = "/", .limit_s = 5, .says = "x" });
