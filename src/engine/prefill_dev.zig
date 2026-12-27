@@ -1278,9 +1278,23 @@ pub const Plan = struct { per: usize, stream: bool = true, lend: bool = false };
 /// calibrated by the shares it ran): the experts streamed at the GPU share it would pick, or
 /// all on the CPU; routing uniform (the plan comes before any chunk's).
 fn layerMs(xs: ?*const xpf.XPf, c: anytype, n: usize, stream: bool) f64 {
+    return layerMsAt(Rates.of(xs), c, n, stream);
+}
+
+/// The streamer's rates, and how many of a layer's experts the cache holds.
+pub const Rates = struct {
+    k: xc.Cost,
+    held: f32 = 0,
+
+    fn of(xs: ?*const xpf.XPf) Rates {
+        return if (xs) |x| .{ .k = x.rates(), .held = x.heldMean() } else .{ .k = xc.Cost.fromEnv() };
+    }
+};
+
+fn layerMsAt(r: Rates, c: anytype, n: usize, stream: bool) f64 {
     const E = c.num_experts;
     if (E > 1024 or n == 0) return 0;
-    const k = if (xs) |x| x.rates() else xc.Cost.fromEnv();
+    const k = r.k;
     const s = xc.Shape.of(E, c.top_k, c.hidden_size, c.moe_inter, expertBytes(c));
     var u: [1024]f32 = undefined;
     var id: [1024]u16 = undefined;
@@ -1288,15 +1302,24 @@ fn layerMs(xs: ?*const xpf.XPf, c: anytype, n: usize, stream: bool) f64 {
     for (id[0..E], 0..) |*v, e| v.* = @intCast(e);
     if (!stream) return xc.layerMs(k, s, u[0..E], n, 0, 0, 0);
     const pe = @max(1, @min(E, if (xpf.Opts.fromEnv()) |o| o.piece else 32));
-    const held = if (xs) |x| x.heldMean() else 0; // a cache at the plan's streamer: its held experts off the copy term
+    const held = r.held; // a cache at the plan's streamer: its held experts off the copy term
     const eg = xc.pick(k, s, u[0..E], id[0..E], n, pe, .id, held);
     return xc.layerMs(k, s, u[0..E], n, eg, xc.runsOf(id[0..E], eg, pe), xc.heldShare(held, eg));
 }
 
+/// What a prompt's every pass after the first costs a layer beside layerMs: the same 4,096 tokens took 500 to
+/// 600 ms longer as 3,072 + 1,024 (40 layers, 3070 Ti), of which layerMs knows 30 to 110.
+const pass_ms: f64 = 10;
+
 /// Modelled ms of a prompt of n_tok in chunks of per, every layer.
 fn promptMs(xs: ?*const xpf.XPf, c: anytype, n_tok: usize, per: usize, layers: usize, stream: bool) f64 {
-    var ms = @as(f64, @floatFromInt(n_tok / per)) * layerMs(xs, c, per, stream);
-    if (n_tok % per > 0) ms += layerMs(xs, c, n_tok % per, stream);
+    return promptMsAt(Rates.of(xs), c, n_tok, per, layers, stream);
+}
+
+fn promptMsAt(r: Rates, c: anytype, n_tok: usize, per: usize, layers: usize, stream: bool) f64 {
+    var ms = @as(f64, @floatFromInt(n_tok / per)) * layerMsAt(r, c, per, stream);
+    if (n_tok % per > 0) ms += layerMsAt(r, c, n_tok % per, stream);
+    ms += pass_ms * @as(f64, @floatFromInt((n_tok -| 1) / per));
     return ms * @as(f64, @floatFromInt(layers));
 }
 
@@ -1316,7 +1339,7 @@ fn nearPays(x: *const xpf.XPf, c: anytype, n: usize) bool {
 
 /// The model's streamed expert bytes when its formats are not BP3/Q4 (xpf.Opts.q46), set by
 /// chunkPlan for its shape (hidden, inter, bytes); null: BP3/Q4.
-var plan_xb: ?[3]usize = null;
+pub var plan_xb: ?[3]usize = null;
 
 /// Bytes of a routed expert in the streamed formats (BP3 gate_up, Q4 down, their scales).
 fn expertBytes(c: anytype) usize {
@@ -1372,31 +1395,61 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
     const cache = if (hal.oom_hook != null) if (@import("xadapt.zig").active) |a| a.x.heldBytes() else 0 else 0;
     const held_scr = d.gpu.bcap + d.gpu.bcap / 16 + 4 * d.scr_cap;
     const free = @import("placement.zig").avail(d.gpu) + d.pf.cap * buf + held_scr + held + held_sel + cache;
-    const layers = m.layers.len;
-    const n_res = resCount(m, d);
-    const need_ring = n_res < layers;
+    const r: Room = .{
+        .free = free,
+        .tok = tok,
+        .n_tok = n_tok,
+        .per = per,
+        .cap = st.pos + n_tok + st.pf_ahead,
+        .n_attn = n_attn,
+        .layers = m.layers.len,
+        .n_res = resCount(m, d),
+        .head = if (can_lend) head else 0,
+        .stream_from = if (can_stream) opts.?.min_tokens else null,
+    };
+    const best = choose(Rates.of(d.xpf), c, r);
+    if (ttft.on()) std.debug.print("  plan: {d} MB = free {d} + chunk buffers {d} + scratch {d} + k/v {d} + keys {d} + expert cache {d}; chunks of {d}{s}{s}, cpu x{d:.2}\n", .{ free >> 20, @import("placement.zig").avail(d.gpu) >> 20, d.pf.cap * buf >> 20, held_scr >> 20, held >> 20, held_sel >> 20, cache >> 20, best.per, if (best.stream) ", streamed" else "", if (best.lend) ", lm_head lent" else "", if (d.xpf) |x| x.cpu_k else 1 });
+    return best;
+}
+
+/// What a plan is chosen from (chunkPlan reads it off the card and the state).
+pub const Room = struct {
+    free: u64, // with what prefill holds and the cache gives back
+    tok: usize, // bytes of buffers a token of the chunk
+    n_tok: usize,
+    per: usize, // the caller's chunk
+    cap: usize, // tokens of the conversation once the prompt is read
+    n_attn: usize,
+    layers: usize,
+    n_res: usize = 0,
+    head: usize = 0, // bytes the lm_head can lend
+    stream_from: ?usize = 256, // null: no streaming
+};
+
+pub fn choose(k: Rates, c: anytype, r: Room) Plan {
+    const need_ring = r.n_res < r.layers;
     // (none fits: the caller's chunk, the streamer and attention asking for themselves)
-    var best: Plan = .{ .per = per, .stream = can_stream };
+    var best: Plan = .{ .per = r.per, .stream = r.stream_from != null };
     var best_ms = std.math.inf(f64);
     const cands = [_]usize{ 4096, 3072, 2048, 1536, 1024, 768 };
     for ([_]bool{ true, false }) |stream| {
-        if (stream and !can_stream) continue;
+        if (stream and r.stream_from == null) continue;
         for ([_]bool{ false, true }) |lend| {
-            if (lend and !(stream and can_lend and need_ring)) continue;
-            const lent: usize = if (lend) head else 0;
+            if (lend and !(stream and r.head > 0 and need_ring)) continue;
+            const lent: usize = if (lend) r.head else 0;
             for (0..cands.len + 1) |i| {
-                const cand = if (i < cands.len) cands[i] else per; // (the caller's last)
-                if (i < cands.len and cand <= per) continue;
+                const cand = if (i < cands.len) cands[i] else r.per; // (the caller's last)
+                if (i < cands.len and cand <= r.per) continue;
                 // attention at its least (a slot of K/V: layers take turns sending theirs up)
-                const kv = PfAttn.slotBytes(c, 1, n_attn, st.pos + n_tok + st.pf_ahead, cand);
-                const sel = PfSel.bytes(c, n_attn, st.pos + n_tok + st.pf_ahead, cand);
-                const xp = if (stream and cand >= opts.?.min_tokens) streamDriverBytesRes(c, cand, lent, need_ring, false) else 0;
+                const kv = PfAttn.slotBytes(c, 1, r.n_attn, r.cap, cand);
+                const sel = PfSel.bytes(c, r.n_attn, r.cap, cand);
+                const xp = if (stream and cand >= r.stream_from.?) streamDriverBytesRes(c, cand, lent, need_ring, false) else 0;
                 // (attention leaves 300 MB free; 50 MB of slack)
-                if (cand * tok + xp + kv + sel + (350 << 20) > free) continue;
-                const n = @min(cand, n_tok);
-                const eff_layers = if (stream) layers - n_res else layers;
-                var ms = promptMs(d.xpf, c, n_tok, n, eff_layers, stream);
-                if (lend) ms += lend_ms_per_gb * @as(f64, @floatFromInt(head)) / 1e9;
+                if (cand * r.tok + xp + kv + sel + (350 << 20) > r.free) continue;
+                const n = @min(cand, r.n_tok);
+                const eff_layers = if (stream) r.layers - r.n_res else r.layers;
+                var ms = promptMsAt(k, c, r.n_tok, n, eff_layers, stream);
+                if (lend) ms += lend_ms_per_gb * @as(f64, @floatFromInt(r.head)) / 1e9;
                 if (ms < best_ms) {
                     best_ms = ms;
                     best = .{ .per = n, .stream = stream, .lend = lend };
