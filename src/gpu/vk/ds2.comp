@@ -167,3 +167,22 @@ void main() {
     for (uint i = TID.x; i < DS2_H; i += BDIM.x) F32_AT(x, i) += k * F32_AT(y, i) + F32_AT(p.ctx, i);
 }
 #endif
+
+// One token of the tail, before its first product: cat [4096] = the row's normed state h, then the normed
+// embedding of *tok. 512 threads.
+#ifdef K_ds2_tail_e
+PC { ptr tok, h, e, enw, cat; } p;
+void main() {
+    uint t = TID.x;
+    ptr er = p.e + uint64_t(U32_AT(p.tok, 0u)) * DS2_H * 2;
+    float x[4];
+    float s = 0.f;
+    for (uint i = 0u; i < 4u; i++) x[i] = bf(uint(U16_AT(er, t + i * 512u))), s += x[i] * x[i];
+    s = inversesqrt(ds2Sum(s) / float(DS2_H) + 1e-6f);
+    for (uint i = 0u; i < 4u; i++) {
+        uint d = t + i * 512u;
+        F32_AT(p.cat, d) = F32_AT(p.h, d);
+        F32_AT(p.cat, DS2_H + d) = x[i] * s * F32_AT(p.enw, d);
+    }
+}
+#endif

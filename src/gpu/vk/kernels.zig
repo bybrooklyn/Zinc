@@ -108,8 +108,7 @@ pub const list = [_]Kernel{
     .{ .name = "k_xpf_dn_res_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DRES", "-DCOOP" } },
     .{ .name = "k_xpf_gu_mix_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_gu", "-DMIX", "-DCOOP" } },
     .{ .name = "k_xpf_dn_mix_tc", .src = "prefill", .defs = &.{ "-DK_k_xpf_dn", "-DMIX", "-DCOOP" } },
-} ++ each("trunk", &.{ "k_topconf", "k_ksum" }) ++
-    each("ds2", &.{ "ds2_silu", "ds2_axpy", "ds2_ctx", "ds2_slots", "ds2_qk", "ds2_keep", "ds2_pick", "ds2_kv", "ds2_writeback" }) ++
+} ++ each("trunk", &.{ "k_topconf", "k_ksum" }) ++ each("ds2", &.{ "ds2_silu", "ds2_axpy", "ds2_ctx", "ds2_slots", "ds2_qk", "ds2_keep", "ds2_pick", "ds2_kv", "ds2_writeback", "ds2_tail_e" }) ++
     each("ds2pass", &.{ "ds2_attn_part", "ds2_attn_fin", "ds2_gdn", "ds2_gather", "ds2_embmix", "ds2_topk", "ds2_argmax", "ds2_dice", "ds2_top16", "ds2_hear" }) ++ each("gemmf", &.{ "mm_q8q8_tcf", "mm_q4q8_tcf", "mm_bf16_tcf", "k_xpf_gu4_res_tcf", "k_xpf_dn_res_tcf", "mm_q8q8_tck" });
 
 /// Kernels of one source with no extra defines.
