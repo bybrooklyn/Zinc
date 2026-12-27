@@ -384,7 +384,7 @@ test "disk saver: spill bounds by count and bytes, including an oversize first s
     const toks = [_]u32{ 1, 2, 3 };
     var s = Saver.init(gpa, testing.io);
     defer s.deinit();
-    // a helper that takes nothing: a real one could be done with the spill before full() is asked
+    // a helper that takes nothing: a real one could be done with the spill before takes() is asked
     s.thread = try std.Thread.spawn(.{}, struct {
         fn f() void {}
     }.f, .{});
