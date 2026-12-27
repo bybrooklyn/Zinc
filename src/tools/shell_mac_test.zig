@@ -380,3 +380,28 @@ test "shell mac: what it costs" {
     if (c.getenv("ZINC_TEST_TIMES") != null) std.debug.print("{d} ms a command\n", .{sum / 10});
     try testing.expect(sum < 10_000);
 }
+
+test "shell mac: the pages of a file that a process has mapped are counted as such, its own memory is not" {
+    if (!mac) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const n = 64 << 20;
+    const me = std.c.getpid();
+    const f = try tmp.dir.createFile(io, "pages", .{ .read = true });
+    defer f.close(io);
+    try f.setLength(io, n);
+    const before = procs.filePages(me);
+    const m = try std.posix.mmap(null, n, .{ .READ = true }, .{ .TYPE = .SHARED }, f.handle, 0);
+    defer std.posix.munmap(m);
+    var sum: u8 = 0;
+    var i: usize = 0;
+    while (i < n) : (i += std.heap.pageSize()) sum +%= @as(*volatile u8, &m[i]).*;
+    try testing.expectEqual(@as(u8, 0), sum);
+    const mapped = procs.filePages(me);
+    try testing.expect(mapped > before + n / 2);
+    const own = try testing.allocator.alloc(u8, n);
+    defer testing.allocator.free(own);
+    @memset(own, 1);
+    std.mem.doNotOptimizeAway(own.ptr);
+    try testing.expect(procs.filePages(me) < mapped + n / 2);
+}
