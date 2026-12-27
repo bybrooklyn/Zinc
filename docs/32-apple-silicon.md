@@ -405,6 +405,11 @@ From 11 GB on most replies had rounds of 200 to 400 ms. In them one command buff
 read and little wired by Zinc in that round; what macOS or the GPU does then is not known. A thread that sleeps 10 ms woke up no
 later in any step. So 10 GB is the default: 9% faster than 48% on code and 5% on 1,000 tokens.
 
+Those runs had a quiet Mac. Where other programs hold memory, macOS warned before the free memory was low by its own count
+(at 8.6 GB free, the GPU by hand with 48%). So the share above 48% is wired only while 4 GB stay free, not 3: at the 10.5 GB
+the choice below asks for, nothing more is taken than with 48%, and the whole 10 GB from about 12 GB free on. Computed
+from the rule; not measured.
+
 **What a round costs when hardly anything is read** (eight words over and over; the median of 78 one-row rounds with 4 to 15
 experts missing, none from the drive): 43 ms, 0.9 of it reads. Each kernel by itself, one row: the trunk's matrices 26.7 ms (565
 launches), the experts 6.2 (120), the other 606 small launches 6.2; beside them the n-grams on the processor 1.6 and the gaps
@@ -432,9 +437,10 @@ when all of this holds, else the processor:
 
 - The chip is a plain M4 and the Mac has 16 GB, as measured. M4 Pro and Max, M5, older chips and other sizes: by hand.
 - 10.5 GB (9.8 GiB, as the line prints it) are free or freed without a loss. With 48% wired the free memory went from 12.3 to 4.8 GB,
-  so that took 7.5, and 3 stay for other programs. With 58% it takes up to 9; where less is free, the GPU stops wiring at 3 GB free.
-- What the whole Mac has wired, and 5 GB more, fits into 48%, so that the trunk, a chat and some experts have room. The whole
-  ends at 10 GB.
+  so that took 7.5, and 3 stay for other programs. With 58% it takes up to 9; where less is free, the GPU stops wiring
+  earlier (above).
+- What the whole Mac has wired, and 6.7 GB more, fits into 58% (10 GB), so that the trunk (2.4), a chat (1.1) and 3.2 of
+  experts have room: the same limit on others' wired memory as 48% and 5 GB were.
 - macOS does not say that memory is short.
 
 With less than that, another program holding the rest all the time (500 token prompt, 250 written, tok/s by turns; same Mac):

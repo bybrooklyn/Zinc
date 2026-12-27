@@ -10,14 +10,16 @@ const takes_most: u64 = 9_000_000_000;
 const takes_least: u64 = 7_500_000_000;
 /// So much has to be free: the least, and what stays for the user's programs.
 pub const free_needed: u64 = takes_least + xroom.stays_free;
-/// What it takes of so much: xroom.cap stops where only `stays_free` is left.
+/// What it takes of so much, as xroom.cap stops: with `stays_free` left up to the sure share, beyond it with more left.
 fn takes(free: u64) u64 {
-    return std.math.clamp(free -| xroom.stays_free, wires_least, takes_most);
+    const sure = @min(free -| xroom.stays_free, takes_least);
+    return std.math.clamp(free -| xroom.stays_free_above, @max(sure, wires_least), takes_most);
 }
 /// What the GPU wires before many experts: the trunk 2.4 GB, a chat's K/V and buffers 1.1, 1.5 of experts.
 const wires_least: u64 = 5_000_000_000;
-/// Percent of the Mac that this and what others hold has to fit into.
-const fits_in = 48;
+/// What the GPU has to have room for beside what others wired, within xroom.usual_wired: that, and 1.7 GB more of
+/// experts. With less it would copy most of them for each word, which was not measured.
+const wants_wired: u64 = wires_least + 1_700_000_000;
 /// The Macs it was measured on: this chip (not its Pro or Max), with this much memory.
 const chip = "Apple M4";
 const ram = [2]u64{ 15 << 30, 17 << 30 };
@@ -40,7 +42,7 @@ fn no(m: Mac) ?Why {
     if (m.total < ram[0] or m.total > ram[1]) return .memory;
     if (m.pressure >= 2) return .pressed;
     if (m.free < free_needed) return .little_free;
-    if (m.wired + wires_least > m.total / 100 * fits_in) return .much_wired;
+    if (m.wired + wants_wired > m.total / 100 * xroom.usual_wired) return .much_wired;
     return null;
 }
 
@@ -98,8 +100,10 @@ test "where the GPU is chosen, enough stays free and the whole Mac wires less th
             if (!pick(m, .auto).gpu) continue;
             try t.expect(m.free - takes(m.free) >= xroom.stays_free);
             try t.expect(takes(m.free) >= takes_least);
-            // the experts end at the usual share of the whole Mac; the rest of ours fits below it
-            try t.expect(@max(m.wired + wires_least, m.total / 100 * xroom.usual_wired) < 10_000_000_000);
+            // what the GPU wires ends at the cap, which leaves the user theirs and the GPU at least what it needs
+            const held = xroom.cap(.{ .total = m.total, .wired = m.wired, .free = m.free }, 0, xroom.usual_wired);
+            try t.expect(m.free - held >= xroom.stays_free and m.wired + held <= 10_000_000_000);
+            try t.expect(held >= wires_least);
         }
     }
 }
@@ -123,7 +127,7 @@ test "one line says which and why" {
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try say(pick(air, .auto), air, &w);
-    try t.expectEqualStrings("zn: this Mac's GPU writes the answers: 11.5 GB of memory is free and it takes up to 8.4 (--gpu off: the processor, slower)\n", w.buffered());
+    try t.expectEqualStrings("zn: this Mac's GPU writes the answers: 11.5 GB of memory is free and it takes up to 7.7 (--gpu off: the processor, slower)\n", w.buffered());
     var m = air;
     m.free = 8_000_000_000;
     w = .fixed(&buf);

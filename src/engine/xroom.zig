@@ -11,8 +11,12 @@ pub const Mac = struct { total: u64, wired: u64, free: u64, pressure: c_int = 1 
 pub const most_wired = 58;
 /// What is taken unless ZINC_XGPU_WIRED asks for less.
 pub const usual_wired = most_wired;
+/// Up to this share is taken while `stays_free` stays free, the rest of it only while `stays_free_above` does: where
+/// memory is short macOS warned early, so there nothing more is taken than before.
+pub const sure_wired = 48;
 /// And this much stays free for the user's programs.
 pub const stays_free: u64 = 3_000_000_000;
+pub const stays_free_above: u64 = 4_000_000_000;
 
 /// To measure how a Mac runs with more, nothing else open (ZINC_DEV_FULL=GB): the whole Mac may wire `wired` bytes.
 /// At the first sign of trouble everything goes back, and stays so (xgpu.look).
@@ -76,7 +80,11 @@ pub fn lab() ?Lab {
 pub fn cap(m: Mac, held: u64, percent: u64) u64 {
     if (m.pressure >= 4) return 0;
     if (lab()) |l| return @min((held + l.wired) -| m.wired, (held + m.free) -| Lab.free);
-    return @min((held + m.total / 100 * @min(percent, most_wired)) -| m.wired, (held + m.free) -| stays_free);
+    const sure = under(m, held, @min(percent, sure_wired), stays_free);
+    return @max(sure, under(m, held, @min(percent, most_wired), stays_free_above));
+}
+fn under(m: Mac, held: u64, percent: u64, leave: u64) u64 {
+    return @min((held + m.total / 100 * percent) -| m.wired, (held + m.free) -| leave);
 }
 
 /// macOS counts what was wired or let go of some time later. So what we did lately is kept here, each amount with
@@ -227,6 +235,10 @@ test "the cap on what is wired counts everyone's, leaves memory free, and gives 
     try t.expectEqual(53 * G, cap(.{ .total = total, .wired = 5 * G, .free = 90 * G }, 0, 100));
     // little free: less, though not much is wired; far over: none
     try t.expectEqual(1 * G, cap(.{ .total = total, .wired = 5 * G, .free = 2 * G }, 2 * G, most_wired));
+    // above the sure share only what leaves 4 GB free; never less than the sure share gave
+    try t.expectEqual(43 * G, cap(.{ .total = total, .wired = 5 * G, .free = 46 * G }, 0, most_wired));
+    try t.expectEqual(46 * G, cap(.{ .total = total, .wired = 5 * G, .free = 50 * G }, 0, most_wired));
+    try t.expectEqual(37 * G, cap(.{ .total = total, .wired = 5 * G, .free = 40 * G }, 0, most_wired));
     try t.expectEqual(0, cap(.{ .total = total, .wired = 95 * G, .free = 0 }, 1 * G, most_wired));
     // the critical level; a warning: half, once a second
     try t.expectEqual(0, cap(.{ .total = total, .wired = 13 * G, .free = 50 * G, .pressure = 4 }, 8 * G, most_wired));
@@ -283,10 +295,10 @@ test "what was just given back keeps nothing wired when memory is short" {
     b.see(40 * G, 20 * s, s);
     // macOS still counts the 10 that went
     var m: Mac = .{ .total = 100 * G, .wired = 58 * G, .free = 30 * G };
-    try t.expectEqual(47 * G, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
-    try t.expectEqual(37 * G, b.grow(m, 40 * G, most_wired, 20 * s + 1, s));
+    try t.expectEqual(50 * G, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
+    try t.expectEqual(40 * G, b.grow(m, 40 * G, most_wired, 20 * s + 1, s));
     m.pressure = 2;
-    try t.expectEqual(37 * G, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
+    try t.expectEqual(40 * G, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
     m.pressure = 4;
     try t.expectEqual(0, b.keep(m, 40 * G, most_wired, 20 * s + 1, s));
     try t.expectEqual(0, b.grow(m, 40 * G, most_wired, 20 * s + 1, s));
@@ -294,7 +306,7 @@ test "what was just given back keeps nothing wired when memory is short" {
     b.woke(30 * s);
     b.see(10 * G, 30 * s, s);
     m = .{ .total = 100 * G, .wired = 5 * G, .free = 90 * G };
-    try t.expectEqual(50 * G, b.grow(m, 10 * G, most_wired, 30 * s + 1, s));
+    try t.expectEqual(53 * G, b.grow(m, 10 * G, most_wired, 30 * s + 1, s));
 }
 
 test "the wired experts grow while no word waits for the drive, and go back when words do" {
