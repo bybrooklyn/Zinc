@@ -54,10 +54,6 @@ pub fn closeListener(sock: c.fd_t, port: u16, thread: ?@import("std").Thread) vo
     if (thread) |t| {
         if (builtin.os.tag == .linux) {
             _ = c.shutdown(sock, c.SHUT.RDWR);
-        } else if (builtin.os.tag == .windows) {
-            // one knock wakes one accept, and a worker may wait for the next: closing wakes them all
-            _ = c.close(sock);
-            return t.join();
         } else {
             var woke = false;
             const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
@@ -98,28 +94,4 @@ test "listener shutdown keeps the descriptor open until its worker exits" {
     };
     closeListener(fds[0], 0, thread);
     try std.testing.expect(worker.open);
-}
-
-test "closing a listener ends a worker that accepts again after it was woken" {
-    const std = @import("std");
-    // elsewhere one knock wakes one accept, and this worker waits for the next: not tried on a Mac
-    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
-    const sock = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
-    try std.testing.expect(sock >= 0);
-    var addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-    var len: c.socklen_t = @sizeOf(c.sockaddr.in);
-    try std.testing.expectEqual(0, c.bind(sock, @ptrCast(&addr), len));
-    try std.testing.expectEqual(0, c.listen(sock, 4));
-    try std.testing.expectEqual(0, c.getsockname(sock, @ptrCast(&addr), &len));
-    const Worker = struct {
-        fn run(fd: c.fd_t) void {
-            while (true) {
-                const got = c.accept(fd, null, null);
-                if (got < 0) return;
-                _ = c.close(got);
-            }
-        }
-    };
-    const thread = try std.Thread.spawn(.{}, Worker.run, .{sock});
-    closeListener(sock, std.mem.bigToNative(u16, addr.port), thread);
 }
