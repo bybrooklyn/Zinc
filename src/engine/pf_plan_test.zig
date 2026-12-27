@@ -53,3 +53,43 @@ test "a chunk without the lent lm_head is planned only where the ring's planner 
     r.spare = 512 << 20;
     try testing.expectEqual(pd.Plan{ .per = 4096, .stream = true, .lend = true }, pd.choose(.{ .k = .{} }, &c, r));
 }
+
+test "what is kept from a longer slice is planned at its full size, and the lm_head lent beside it" {
+    const was = pd.plan_xb;
+    defer pd.plan_xb = was;
+    pd.plan_xb = null;
+    const c = realShape();
+    const mb = 1 << 20;
+    const lend = struct {
+        fn of(n: usize) pd.Plan {
+            return .{ .per = n, .stream = true, .lend = true };
+        }
+    }.of;
+    // a 5,020-token prompt's last 924: counted at their own size the ring seemed to fit, was refused
+    // (its buffers are the 4,096 slice's), and every expert ran on the CPU
+    var r = realRoom(2035);
+    r.n_tok = 924;
+    r.cap = 5020;
+    r.spare = 512 * mb;
+    r.copy_kept = true;
+    try testing.expect(!pd.choose(.{ .k = .{} }, &c, r).lend);
+    r.kept = .{ .buf = 4096, .stream = 4096, .kv_n = 4096, .kv = 235 * mb, .sel_n = 4096, .sel = 44 * mb };
+    try testing.expectEqual(lend(924), pd.choose(.{ .k = .{} }, &c, r));
+    // the last 2,640 of a long one, more K/V held
+    r.n_tok = 2640;
+    r.cap = 27000;
+    r.free = 2042 * mb;
+    r.kept.kv = 567 * mb;
+    r.kept.sel = 109 * mb;
+    try testing.expectEqual(lend(2640), pd.choose(.{ .k = .{} }, &c, r));
+    // a new prompt after it: the streamer alone is kept
+    r = realRoom(1935);
+    r.n_tok = 2273;
+    r.spare = 512 * mb;
+    try testing.expect(!pd.choose(.{ .k = .{} }, &c, r).lend);
+    r.kept.stream = 4096;
+    try testing.expectEqual(lend(2273), pd.choose(.{ .k = .{} }, &c, r));
+    // room for all of it: nothing lent
+    r.free = 2600 * mb;
+    try testing.expectEqual(pd.Plan{ .per = 2273, .stream = true, .lend = false }, pd.choose(.{ .k = .{} }, &c, r));
+}
