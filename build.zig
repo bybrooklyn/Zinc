@@ -274,6 +274,18 @@ pub fn build(b: *std.Build) void {
     vision_run.addPassthruArgs();
     b.step("bench-vision", "Time the vision tower at real shapes on random weights (CPU, or --gpu)").dependOn(&vision_run.step);
 
+    const desk_try = b.addExecutable(.{
+        .name = "desk-try",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/desk/try.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "zinc", .module = lib }},
+        }),
+    });
+    b.step("desk-try", "Build the computer-use tool alone, for a virtual KWin (ZINC_DESK)").dependOn(&b.addInstallArtifact(desk_try, .{}).step);
+
     const pages_bench = b.addExecutable(.{
         .name = "bench-kv-pages",
         .root_module = b.createModule(.{

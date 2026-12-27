@@ -106,11 +106,16 @@ pub fn scaled(a: Allocator, rgb: image.Rgb, w: usize, h: usize) ![]const u8 {
 /// Red, green and blue planes as a PNG; each pixel as its difference to the ones around it
 /// (Paeth), which packs photos and screens alike.
 pub fn png(a: Allocator, planes: []const u8, w: usize, h: usize) ![]const u8 {
+    return pngAt(a, planes, w, h, .level_4);
+}
+
+/// png at another effort: level_1 for a picture that stays on this machine.
+pub fn pngAt(a: Allocator, planes: []const u8, w: usize, h: usize, level: std.compress.flate.Compress.Options) ![]const u8 {
     var z: std.Io.Writer.Allocating = try .initCapacity(a, 1 << 16);
     defer z.deinit();
     const window = try a.alloc(u8, std.compress.flate.max_window_len);
     defer a.free(window);
-    var c = try std.compress.flate.Compress.init(&z.writer, window, .zlib, .level_4);
+    var c = try std.compress.flate.Compress.init(&z.writer, window, .zlib, level);
     const row = try a.alloc(u8, 1 + 3 * w);
     defer a.free(row);
     row[0] = 4;
