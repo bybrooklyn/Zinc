@@ -216,3 +216,40 @@ void main() {
     }
 }
 #endif
+
+// The ids of (about) each row's K best of x [n][V], in no order: a 2048-bin histogram under the row's
+// maximum finds the cut. ids [n][K], -1 past the last; extra: the last 128 are extra .. extra + 127. Grid n, 1024 threads.
+#ifdef K_ds2_topk
+PC { ptr x; uint V, K; float width; ptr ids; int extra; } p;
+shared uint bin[2048], at, cut;
+void main() {
+    uint t = TID.x, K = p.K, V = p.V;
+    ptr x = p.x + uint64_t(BID.x) * V * 4, ids = p.ids + uint64_t(BID.x * K) * 4;
+    if (p.extra != 0) {
+        K -= 128u;
+        if (t < 128u) I32(ids + uint64_t(K + t) * 4).v[0] = p.extra + int(t);
+    }
+    bin[t] = 0u, bin[1024u + t] = 0u;
+    for (uint j = t; j < K; j += 1024u) I32(ids + uint64_t(j) * 4).v[0] = -1;
+    float m = NEG_INF;
+    for (uint j = t; j < V; j += 1024u) m = max(m, F32_AT(x, j));
+    m = ds2Max(m);
+    float q = 2048.f / p.width;
+    for (uint j = t; j < V; j += 1024u) {
+        precise float b = (m - F32_AT(x, j)) * q;
+        if (b < 2048.f) atomicAdd(bin[uint(b)], 1u);
+    }
+    barrier();
+    if (t == 0u) {
+        uint n = 0u, b = 0u;
+        while (b < 2048u && n + bin[b] <= K) n += bin[b++];
+        cut = b, at = 0u;
+    }
+    barrier();
+    float lim = float(cut);
+    for (uint j = t; j < V; j += 1024u) {
+        precise float b = (m - F32_AT(x, j)) * q;
+        if (b < lim) I32(ids + uint64_t(atomicAdd(at, 1u)) * 4).v[0] = int(j);
+    }
+}
+#endif

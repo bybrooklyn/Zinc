@@ -482,3 +482,44 @@ test "ds2_writeback: h += rms(h) scale p + ctx, row by row, on the GPU" {
         for (0..H) |d| try near(@floatCast(h[r * H + d] + (k * p[r * H + d] + ctx[d])), got[r * H + d], 1e-6);
     }
 }
+
+test "ds2_topk: the ids over the cut the histogram finds, and the special ones last, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(15);
+    const n = 3;
+    const V = 9000;
+    const K = 512;
+    const x = try b.normal(&prng, n * V, 3);
+    for (x[2 * V ..]) |*v| v.* = @round(v.*); // many equal ones
+    const px = try b.put(x);
+    const ids = try b.zeros(n * K);
+    for ([_]i32{ 0, 100_000 }) |extra| {
+        try b.run("ds2_topk", .{ n, 1, 1 }, 1024, .{ px, @as(u32, V), @as(u32, K), @as(f32, 32), ids, extra });
+        const got: []const i32 = @ptrCast(try b.get(u32, ids, n * K));
+        const own: usize = if (extra == 0) K else K - 128;
+        for (0..n) |r| {
+            const row = x[r * V ..][0..V];
+            var m = row[0];
+            for (row) |v| m = @max(m, v);
+            var bins: [2048]u32 = @splat(0);
+            for (row) |v| {
+                const at = (m - v) * (2048.0 / 32.0);
+                if (at < 2048) bins[@intFromFloat(at)] += 1;
+            }
+            var total: usize = 0;
+            var cut: usize = 0;
+            while (cut < 2048 and total + bins[cut] <= own) : (cut += 1) total += bins[cut];
+            const list = try b.a.allocator().dupe(i32, got[r * K ..][0..own]);
+            std.mem.sort(i32, list, {}, std.sort.asc(i32));
+            var i: usize = own - total;
+            for (list[0..i]) |v| try testing.expectEqual(@as(i32, -1), v);
+            for (row, 0..) |v, j| if ((m - v) * (2048.0 / 32.0) < @as(f32, @floatFromInt(cut))) {
+                try testing.expectEqual(@as(i32, @intCast(j)), list[i]);
+                i += 1;
+            };
+            try testing.expectEqual(own, i);
+            if (extra != 0) for (got[r * K + own ..][0..128], 0..) |v, j| try testing.expectEqual(extra + @as(i32, @intCast(j)), v);
+        }
+    }
+}
