@@ -49,6 +49,7 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     var why: []const u8 = "";
     const ok = try launch.ensureServerOpts(io, a, home, t.port, serve_args, out, .{
         .exe_override = o.exe_override,
+        .own = true,
         .timeout_s = o.timeout_s,
         .poll_ms = o.poll_ms,
         .why = &why,

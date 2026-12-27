@@ -335,6 +335,8 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u1
 /// Test seam for autostart's fake server: exe override, timeout, poll interval.
 pub const EnsureOpts = struct {
     exe_override: ?[]const u8 = null,
+    /// A chat starts it by itself: it ends when unused (server/unused.zig).
+    own: bool = false,
     timeout_s: u64 = start_timeout_s,
     poll_ms: u64 = 250,
     /// Is told how far it is, in place of the lines here, and can end it (chat/loading.zig).
@@ -400,7 +402,8 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
             break :exe_blk try a.dupe(u8, got);
         };
         const scoped = attempt == 0 and systemdWanted(io, a);
-        const argv = try serveSpawnArgv(a, exe, port, serve_args, scoped);
+        const mine = if (o.own) try std.mem.concat(a, []const u8, &.{ serve_args, &.{"--own"} }) else serve_args;
+        const argv = try serveSpawnArgv(a, exe, port, mine, scoped);
         const log_path = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) });
         if (attempt > 0) try out.print("\nzn: systemd scope unusable; retrying plain (no 22G cap)\n", .{});
         const loading = try std.fmt.allocPrintSentinel(a, "{s}/{s}/serve.loading", .{ home, config.dataDirName(io, home) }, 0);

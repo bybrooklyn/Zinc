@@ -45,7 +45,7 @@ pub const Begin = struct {
         var b: [256]u8 = undefined;
         var none: std.Io.Writer.Discarding = .init(&b); // (its words are for a start without a chat)
         var why: []const u8 = "";
-        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, serve_args, &none.writer, .{ .exe_override = exe, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
+        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, serve_args, &none.writer, .{ .exe_override = exe, .own = true, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
         g.why = std.heap.page_allocator.dupe(u8, why) catch "";
         if (ok) g.warm(&ar);
         g.state.store(if (ok and !g.load.quit.load(.acquire)) .up else .failed, .release);
@@ -282,7 +282,7 @@ pub fn plainly(c: *Chat, how: How) !void {
     const a = ar.allocator();
     const home = std.fs.path.dirname(w.data) orelse return;
     var why: []const u8 = "";
-    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, serve_args, c.disp.out, .{ .exe_override = exe, .why = &why }) and try w.look(r)) {
+    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, serve_args, c.disp.out, .{ .exe_override = exe, .own = true, .why = &why }) and try w.look(r)) {
         w.fit(r, null);
         return c.changed();
     }

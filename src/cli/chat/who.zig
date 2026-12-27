@@ -192,6 +192,7 @@ pub const Who = struct {
         if (other_pc.on(w)) return other_pc.look(w, r);
         const t = running.target(w.io, a, std.fs.path.dirname(w.data) orelse return false);
         if (running.probe(a, t.port) == null) return false;
+        @import("here.zig").at(w.io, t.port);
         const x = Remote.init(r.gpa, a, t.port, t.key) catch return false;
         r.port = x.port;
         r.key = x.key;

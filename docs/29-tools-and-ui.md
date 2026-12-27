@@ -219,7 +219,7 @@ Without one, and with Zinc's own model as the one that answers, the server comes
   `/model` can give it to another model. Esc takes it back into the line, and the loading goes on.
 - When it does not start, the server's own reason is said and the last model is offered. With "No" the message is in
   the line again.
-- Who leaves while it loads ends the server, unless "always" was chosen. One that stands stays, and gives most of its
+- Who leaves while it loads ends the server, unless "always" was chosen. One that stands stays while a chat is open or requests come, ends 30 minutes after that ([docs/16](16-cli-and-config.md), `server_idle_min`), and gives most of its
   memory back after 15 minutes without a request ([docs/42](42-low-ram-and-idle.md), `ZINC_IDLE_RELEASE_MIN`).
 - Picked with `/model` in a running chat it loads the same way. The model from before answers until it stands, unless
   another one is picked meanwhile.

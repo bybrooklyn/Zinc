@@ -30,7 +30,7 @@ The rest is for work on Zinc itself: `compile`, `quant`, `calib`, `calib-gen`, `
 
 ## `zinc -p`
 
-With a server running it uses that; else it starts one, which stays for the next task (`zn stop` ends it). A connected provider's model answers where Zinc's own is not on the computer. It has the tools of the chat and nobody to ask, so what would ask is refused and named at the end.
+With a server running it uses that; else it starts one, which stays for the next task and ends when unused (`server_idle_min`; `zn stop` ends it at once). A connected provider's model answers where Zinc's own is not on the computer. It has the tools of the chat and nobody to ask, so what would ask is refused and named at the end.
 
 | Flag | Effect |
 |---|---|
@@ -127,6 +127,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ram_mib`, `vram_mib` | `0` | Plan with no more than this. `0`: with what is free. |
 | `vram_keep_mib`, `expert_cache_max_mib` | `null` | As `--vram-keep` and `--expert-cache-max`. |
 | `gen_timeout`, `gen_idle` | 3600, 300 | As the flags. |
+| `server_idle_min` | 30 | A server that `zinc` or `zn chat` started ends after so many minutes with no open chat and no request; `0`: never. A `zn serve` you started stays until you stop it. |
 | `gpu_restart` | `true` | `false`: a server that lost the card does not start itself again. |
 | `mac_gpu` | `"auto"` | On a Mac, who writes the answers: `"on"` the GPU, `"off"` the processor; `"auto"`: by the chip and the free memory ([docs/32](32-apple-silicon.md)). `device_mode` does not count there. |
 | `embed_model`, `rag_dir` | none | As the flags. |
