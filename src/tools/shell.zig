@@ -283,9 +283,27 @@ fn killAll(io: std.Io, child: *std.process.Child) void {
     _ = libc.kill(pid, .STOP);
     var info: linux.siginfo_t = undefined;
     while (linux.errno(linux.waitid(.PID, pid, &info, linux.W.EXITED | linux.W.STOPPED | linux.W.NOWAIT, null)) == .INTR) {}
+    // the box's first process: it is gone only when all in the box are
+    const box = firstChild(io, pid);
+    defer if (box >= 0) {
+        _ = libc.close(box);
+    };
     @import("warm.zig").Pool.killChildrenOf(pid);
     _ = libc.kill(-pid, .KILL);
     child.kill(io);
+    // no result before that (a program's thread can have started what the walk above does not list)
+    var gone = [1]libc.pollfd{.{ .fd = box, .events = linux.POLL.IN, .revents = 0 }};
+    while (box >= 0 and libc.poll(&gone, 1, 5000) < 0 and libc.errno(-1) == .INTR) {}
+}
+
+/// A pidfd of pid's first child, or -1.
+fn firstChild(io: std.Io, pid: libc.pid_t) i32 {
+    var path: [64]u8 = undefined;
+    var buf: [256]u8 = undefined;
+    const p = std.fmt.bufPrint(&path, "/proc/{d}/task/{d}/children", .{ pid, pid }) catch return -1;
+    var it = std.mem.tokenizeScalar(u8, std.Io.Dir.cwd().readFile(io, p, &buf) catch return -1, ' ');
+    const rc = linux.pidfd_open(std.fmt.parseInt(i32, it.next() orelse return -1, 10) catch return -1, 0);
+    return if (linux.errno(rc) == .SUCCESS) @intCast(rc) else -1;
 }
 
 pub fn note(a: Allocator, text: *std.ArrayList(u8), comptime fmt: []const u8, v: anytype) !void {
