@@ -209,6 +209,10 @@ find it there. While it is loaded the expert tier is 0.46 GB smaller.
 seen (`docs/reports/22`). SDOT for a token, SMMLA for two rows by two tokens of a prompt; both give the bits of a
 plain loop. `ZINC_TRUNK_ACT8=0`: the float path, which is x86's; `=1` there: the plain loop, slow, to measure a KL.
 
+`ZINC_WARM_WRITE=K` (off, to measure): while a long prompt is read, the experts that written tokens used
+(the server's history, xtier_keep.zig) get a say of K times the prompt's own, so that the reply after the
+read finds them in memory. It changes which experts are kept, not what is computed.
+
 ## 5. Speed
 
 Bytes a token: the int8 trunk ~2.4 GB (all of it is read each token, lm_head included) plus
