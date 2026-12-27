@@ -21,7 +21,7 @@ const Style = struct {
     bold: bool = false,
     ital: bool = false,
     strike: bool = false,
-    code: bool = false, // between backticks. That alone looks like all the rest
+    code: bool = false, // between backticks. Alone it looks like all the rest, but for a trial (theme.code_word)
     file: bool = false, // a file or folder that a click opens
     cmd: bool = false, // a command that the user is meant to run
     link: bool = false,
@@ -667,12 +667,15 @@ pub const Renderer = struct {
         };
         r.st.cmd = !r.cell and !r.st.file and @import("meant.zig").toRun(r.before[0..r.bn], r.cmd_at, s);
         const cmd = r.st.cmd;
-        if (!cmd and !r.st.file) return r.letGo();
+        const word = !cmd and !r.st.file and r.th.code_word.n > 0;
+        if (!cmd and !r.st.file and !word) return r.letGo();
+        r.st.code = word;
         if (r.wn == 0) r.wst = r.st;
         try r.styleToWord();
         try r.letGo();
         r.st.cmd = false;
         r.st.file = false;
+        r.st.code = false;
         if (r.wn == 0) r.wst = r.st;
         try r.styleToWord();
         if (cmd) r.cmd_at = r.bn;
@@ -785,10 +788,11 @@ pub const Renderer = struct {
     }
 
     fn seq(r: *const Renderer, st: Style, buf: []u8) []const u8 {
-        return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
+        return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
             reset,                                     r.base,                            r.line_style,
             if (st.bold or st.cmd) theme.bold else "", if (st.ital) theme.italic else "", if (st.strike) theme.struck else "",
             if (st.link) theme.link else "",           if (st.url) dim else "",           if (st.file) theme.code else "",
+            if (st.code) r.th.code_word.seq() else "",
         }) catch reset;
     }
 
@@ -1122,6 +1126,18 @@ test "a code word that a click opens is blue, a command that is there to be run 
     const l = try renderAs(a, long, 7, .{ .out = undefined, .width = 1000, .files = &at });
     defer a.free(l);
     try std.testing.expect(std.mem.indexOf(u8, l, &@as([700]u8, @splat('z'))) != null);
+}
+
+test "a code word in the trial colour: the same words, and none in another word" {
+    const a = std.testing.allocator;
+    var th = theme.from(.{ 0, 0, 0 }, true);
+    th.code_word = .of(theme.warn);
+    for ([_]bool{ false, true }) |flows| {
+        const got = try renderAs(a, "a `is_late` b\n\n| h |\n|---|\n| `c` |\n", 3, .{ .out = undefined, .width = 40, .th = &th, .flows = flows });
+        defer a.free(got);
+        try std.testing.expect(std.mem.indexOf(u8, got, theme.warn ++ "is_late" ++ theme.reset ++ " b") != null);
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, got, theme.warn));
+    }
 }
 
 test "the first line of prose has the mark in its margin, code and tables have none" {

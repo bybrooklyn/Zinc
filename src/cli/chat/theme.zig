@@ -172,6 +172,7 @@ pub const Theme = struct {
     code_num: Tone = .of(""),
     code_lit: Tone = .of(kw),
     code_name: Tone = .of(""),
+    code_word: Tone = .of(""), // `a word` in an answer; a trial (`inkWord`), "": as all the rest
     bg: ?[3]u8 = null,
     full: bool = false, // 24-bit colour
     pictures: bool = false, // the terminal draws them (pictures.zig)
@@ -199,9 +200,24 @@ pub const Theme = struct {
     pub fn limit(t: *Theme, few: bool) void {
         t.few = few;
         if (!few) return;
+        t.code_word = .{}; // (no soft colour among 16)
         if (t.bg != null) t.inkCode(if (t.warm != 0) .{ "\x1b[1;34m", "\x1b[33m", "\x1b[33m" } else .{ "\x1b[1;94m", "\x1b[93m", "\x1b[33m" });
         t.glow = 0;
         t.line, t.blue = if (t.warm != 0) .{ .of("\x1b[94m"), .of("\x1b[34m") } else .{ .of("\x1b[34m"), .of("\x1b[94m") };
+    }
+
+    /// The trial, by ZINC_CODEWORD: 1 grey-blue, 2 warm, 3 no hue, only less bright than the text.
+    fn inkWord(t: *Theme, which: []const u8) void {
+        if (which.len != 1 or which[0] < '1' or which[0] > '3') return;
+        const light = t.warm != 0;
+        const c: [3][]const u8 = if (t.full) if (light)
+            .{ "\x1b[38;2;72;92;126m", "\x1b[38;2;122;82;48m", "\x1b[38;2;78;78;78m" }
+        else
+            .{ "\x1b[38;2;160;180;208m", "\x1b[38;2;214;188;150m", "\x1b[38;2;188;188;188m" } else if (light)
+            .{ "\x1b[38;5;60m", "\x1b[38;5;95m", "\x1b[38;5;239m" }
+        else
+            .{ "\x1b[38;5;110m", "\x1b[38;5;180m", "\x1b[38;5;250m" };
+        t.code_word = .of(c[which[0] - '1']);
     }
 
     /// Keywords, strings, and numbers with the words like them.
@@ -212,7 +228,7 @@ pub const Theme = struct {
 
     /// What stands here for a tone of `old`, the theme before; null: `e` is none of its tones.
     pub fn now(t: *const Theme, old: *const Theme, e: []const u8) ?[]const u8 {
-        inline for (.{ "user", "add", "del", "add_word", "del_word", "rule", "panel" }) |k| {
+        inline for (.{ "user", "add", "del", "add_word", "del_word", "rule", "panel", "code_word" }) |k| {
             if (@field(old, k).n > 0 and std.mem.eql(u8, @field(old, k).seq(), e)) return @field(t, k).seq();
         }
         // (not with 16 colours: theirs are also what other things are written in)
@@ -255,6 +271,7 @@ pub fn from(bg: Rgb, full: bool) Theme {
         .{ "\x1b[1;38;5;25m", "\x1b[38;5;94m", "\x1b[38;5;130m" }
     else // (not 208: cells.zig takes that one for the live line)
         .{ "\x1b[1;38;5;68m", "\x1b[38;5;179m", "\x1b[38;5;166m" });
+    t.inkWord(env("ZINC_CODEWORD"));
     return t;
 }
 
@@ -486,6 +503,34 @@ test "chat theme: the colours of code can be read on every background, 4.5 to 1"
     unknown.limit(true);
     try std.testing.expectEqualStrings("", unknown.code_str.seq());
     try std.testing.expectEqualStrings(kw, unknown.code_kw.seq());
+}
+
+test "chat theme: the trial colours of a code word can be read, and there is none unasked or with 16 colours" {
+    const T = struct {
+        fn light(c: [3]u8) f64 {
+            var s: f64 = 0;
+            for (c, [_]f64{ 0.2126, 0.7152, 0.0722 }) |x, k| {
+                const v = @as(f64, @floatFromInt(x)) / 255;
+                s += k * if (v <= 0.03928) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4);
+            }
+            return s;
+        }
+    };
+    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 40, 42, 54 }, .{ 255, 255, 255 }, .{ 250, 248, 240 } }) |bg| for ([_][]const u8{ "1", "2", "3" }) |which| {
+        var t = from(bg, true);
+        t.inkWord(which);
+        var it = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, t.code_word.seq(), "m"), ';');
+        var c: [3]u8 = undefined;
+        for ([_]usize{ 2, 1, 0 }) |k| c[k] = try std.fmt.parseInt(u8, it.next().?, 10);
+        const a = T.light(c);
+        const b = T.light(bg);
+        try std.testing.expect((@max(a, b) + 0.05) / (@min(a, b) + 0.05) >= 4.5);
+        t.limit(true);
+        try std.testing.expectEqualStrings("", t.code_word.seq());
+    };
+    var t = from(.{ 0, 0, 0 }, false);
+    for ([_][]const u8{ "", "0", "4", "12" }) |which| t.inkWord(which);
+    try std.testing.expectEqualStrings("", (Theme{}).code_word.seq());
 }
 
 test "chat theme: the line you type in is blue, by the terminal's own background, and with 16 colours the terminal's blue" {
