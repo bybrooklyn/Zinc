@@ -107,7 +107,7 @@ pub const ExitCode = enum(u8) {
 };
 
 pub const Model = struct {
-    pub const repo_id = "OBLITERATUS/Qwen4-35B-A3B-OBLITERATED";
+    pub const repo_id = "Qwen/Qwen4-35B-A3B";
     pub const hidden: u32 = 2048;
     pub const layers: u32 = 40;
     pub const gdn_layers: u32 = 30;

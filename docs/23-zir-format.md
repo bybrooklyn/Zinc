@@ -331,20 +331,21 @@ stay file-mapped rather than copied.
 shards are simply not fetched; `default` then matches `lite`'s footprint apart from PLE).
 
 **Build commands** (for the night runner; they read the real 104 GiB checkpoint and are
-not run by tests). Revision `f0e908ccd78b6138c1282bf95c45c3750c72a148` is the upstream commit
-the raw directory's files record ambiguously (see Provenance), so it is passed explicitly:
+not run by tests). Revision `c93e56b88723044caa5fb44d752795e41f7a0cc8` is the commit of
+`Qwen/Qwen4-35B-A3B` to build from, passed explicitly (see Provenance). The v1.0 package was
+built from `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` at `f0e908ccd78b6138c1282bf95c45c3750c72a148`:
 
 ```sh
 # default: q8g32 PLE with 1% hot rows BF16 (the builder's default), vision, MTP
 zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts-mix128k.q4x \
   --out ~/zir-pkg/default --mtp ~/.zinc/models/mtp.safetensors \
   --ple-codec q8g32 \
-  --repo OBLITERATUS/Qwen4-35B-A3B-OBLITERATED --revision f0e908ccd78b6138c1282bf95c45c3750c72a148
+  --repo Qwen/Qwen4-35B-A3B --revision c93e56b88723044caa5fb44d752795e41f7a0cc8
 # lite: q4g32 PLE with 1% hot rows BF16, no vision, MTP
 zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts-mix128k.q4x \
   --out ~/zir-pkg/lite --mtp ~/.zinc/models/mtp.safetensors \
   --no-vision --ple-codec q4g32 \
-  --repo OBLITERATUS/Qwen4-35B-A3B-OBLITERATED --revision f0e908ccd78b6138c1282bf95c45c3750c72a148
+  --repo Qwen/Qwen4-35B-A3B --revision c93e56b88723044caa5fb44d752795e41f7a0cc8
 ```
 
 No `--ple-hot` flag: the CLI default is `hot.auto` (1% of rows BF16, `ple.hot1`), which is

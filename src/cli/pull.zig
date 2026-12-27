@@ -136,14 +136,52 @@ pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: 
 /// How many transfers one shard gets before the pull gives up (each resumes where the last stopped).
 pub const shard_tries = 5;
 
+/// Whether `dir` has shards of a checkpoint that the index at `next` does not name, such as the
+/// default before Qwen's own. Going on would replace its index and fetch a whole second model.
+fn holdsAnother(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, next: []const u8) !bool {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    const raw = cwd.readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/model.safetensors.index.json", .{dir}), a, .limited(32 * 1024 * 1024)) catch return false;
+    const old = parseShardIndex(a, raw) catch return false;
+    const new = try parseShardIndex(a, try cwd.readFileAlloc(io, next, a, .limited(32 * 1024 * 1024)));
+    for (old) |o| {
+        for (new) |n| {
+            if (std.mem.eql(u8, o, n)) break;
+        } else {
+            cwd.access(io, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, o }), .{}) catch continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 /// executePull's download, from any URL prefix (the tests serve a fake repo on loopback).
 pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
     try std.Io.Dir.cwd().createDirPath(io, dir);
-    for ([_][]const u8{ "config.json", "model.safetensors.index.json" }) |f| {
-        const dest = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, f });
-        defer alloc.free(dest);
-        if (!try curl(io, alloc, base, f, dest, &.{"-s"})) return error.DownloadFailed;
+    // the index first, under another name: nothing is replaced before it is checked
+    const idx_path = try std.fmt.allocPrint(alloc, "{s}/model.safetensors.index.json", .{dir});
+    defer alloc.free(idx_path);
+    const next = try std.fmt.allocPrint(alloc, "{s}.next", .{idx_path});
+    defer alloc.free(next);
+    defer std.Io.Dir.cwd().deleteFile(io, next) catch {};
+    if (!try curl(io, alloc, base, "model.safetensors.index.json", next, &.{"-s"})) return error.DownloadFailed;
+    if (try holdsAnother(io, alloc, dir, next)) {
+        try out.print(
+            \\zn pull: {s} holds another model's checkpoint. Nothing was changed.
+            \\  zinc and zn serve go on using it. To finish or repair the former default:
+            \\    zn pull --repo OBLITERATUS/Qwen4-35B-A3B-OBLITERATED --out '{s}' --run
+            \\  For {s}, give --out an empty folder (about 112 GB).
+            \\
+        , .{ dir, dir, default_repo });
+        try out.flush();
+        return error.OtherCheckpoint;
     }
+    try std.Io.Dir.cwd().rename(next, std.Io.Dir.cwd(), idx_path, io);
+    const cfg_path = try std.fmt.allocPrint(alloc, "{s}/config.json", .{dir});
+    defer alloc.free(cfg_path);
+    if (!try curl(io, alloc, base, "config.json", cfg_path, &.{"-s"})) return error.DownloadFailed;
     // not every repo has one
     const gen_dest = try std.fmt.allocPrint(alloc, "{s}/generation_config.json", .{dir});
     defer alloc.free(gen_dest);
@@ -153,8 +191,6 @@ pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []c
     if (!try curl(io, alloc, base, "tokenizer.json", tok_dest, &.{"-s"}) and
         !try curl(io, alloc, base, "tokenizer-compat/tokenizer.json", tok_dest, &.{"-s"})) return error.DownloadFailed;
 
-    const idx_path = try std.fmt.allocPrint(alloc, "{s}/model.safetensors.index.json", .{dir});
-    defer alloc.free(idx_path);
     const idx_raw = try std.Io.Dir.cwd().readFileAlloc(io, idx_path, alloc, .limited(32 * 1024 * 1024));
     defer alloc.free(idx_raw);
     const shards = try parseShardIndex(alloc, idx_raw);
