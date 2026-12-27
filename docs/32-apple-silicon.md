@@ -432,6 +432,26 @@ What the two give in whole answers was not measured by turns. A dead end: int8 p
 in threadgroup memory or as halves or floats: nearly every size and number of rows was slower than the kernels there are (4096 x
 2048 with four rows: 54 GB/s of weights at best, against 73).
 
+**What else was looked at in a round, not built** (computed from the code and the numbers above, 27 December). None of the
+three is worth more than about 2%, which this Mac cannot measure.
+
+- The one n-gram layer: the GPU waits while the processor gathers its rows and runs it. The gathering could run beside the
+  first two layers and the two small products be queued before the wait: one trip less, about 0.5 ms of 43. More only with
+  a kernel for the whole layer, whose `exp` would have to give the processor's bits.
+- The GDN's second pass: keeping the state after every row writes about 60 MB a row, more than redoing the row. Writing it
+  once, after the first row (which is always kept) or after the last, pays only in the rounds that keep one row, or all;
+  in the others it is a write added. With about a third of rounds in each it comes out near zero.
+- The small launches: the chains are serial (norm, down, rank, up, mix), and what was independent already runs side by
+  side. Fewer launches need fused kernels, as CUDA's, for the hyper-connections' matrices: more work than 1 to 3 ms.
+
+**Little free memory** (computed, from the experts' use counts of real chats, best possible choice of what is kept). The
+experts' share is what is free less 2.55 GiB of trunk, 1.5 kept free and the window beyond its first half GiB: 6.4 GiB at
+12.3 GB free, 3.8 at 9, 1.5 at 6.5. That keeps 95, 84 and 57% of the uses; with the window, a token waits for about 10 experts
+from the drive at 12.3 GB and 30 at 9 (about 1 ms each, as measured), which is most of the 25 to 30 ms a token that 9 GB
+costs. The trunk cannot shrink without loss. A window of 512 MiB would be a wash at 9 GB and a few percent better at 6.5;
+2 GiB, as the GPU path takes, is worse under 10 GB. Keeping 0.75 GiB free in place of 1.5 would give about 5% more hits at
+9 GB, at the risk of the pressure macOS reports early. Both can be tried: `ZINC_DEV_WINDOW` and `ZINC_DEV_RESERVE` (MiB).
+
 **Which of the two writes the answers** is decided when a model starts (`mac_pick.zig`), and one line says it. The GPU does
 when all of this holds, else the processor:
 
