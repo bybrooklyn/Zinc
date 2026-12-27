@@ -48,7 +48,7 @@ zn chat       # a chat in the terminal
 zn claude     # Claude Code on your own model (or codex, pi, hermes, opencode)
 ```
 
-The model is a 42 GB download, and its [refusals are removed](#the-model).
+The model is a 42 GB download: [Qwen's Qwen4-35B-A3B](#the-model).
 
 [Quickstart](docs/quickstart.md) · [Build from source](docs/quickstart.md#work-on-zinc) · [Commands and settings](docs/16-cli-and-config.md)
 
@@ -100,7 +100,7 @@ Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md)
 
 ## The model
 
-**The default model has its refusals removed.** It is [OBLITERATUS's version](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) of Qwen's Qwen4-35B-A3B.
+**The default model is Qwen's own [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B).**
 
 The original is 112 GB, Zinc's version 42 GB. What every token needs stays on the graphics card, the experts run on the processor, and a 22 GB table is read from the SSD as it goes.
 
