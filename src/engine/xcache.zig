@@ -736,7 +736,8 @@ pub const XCache = struct {
         const class_of = try a.alloc(u8, n);
         const num = try a.alloc(?u32, n);
         const phys = try x.gpa.alloc(u32, n);
-        errdefer x.gpa.free(phys);
+        var phys_owned = true; // until installed below, as in setQuotas
+        errdefer if (phys_owned) x.gpa.free(phys);
         const from = try x.s.resizeTwo(x.gpa, sp.q[0], sp.q[1]);
         defer x.gpa.free(from);
         // from here on s has the new layout: nothing returns before phys agrees with it
@@ -774,6 +775,7 @@ pub const XCache = struct {
         }
         x.gpa.free(x.phys);
         x.phys = phys;
+        phys_owned = false;
         x.quota = quota;
         @memcpy(w.room, q);
         if (failed) |e| return e;
