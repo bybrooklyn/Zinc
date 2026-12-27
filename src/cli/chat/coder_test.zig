@@ -1539,3 +1539,15 @@ test "hooks chat: Esc while a hook runs hangs up and answers nothing" {
     try testing.expect(rep.stats.interrupted);
     try testing.expectEqual(@as(usize, 1), g.s.seen.items.len);
 }
+
+test "ZINC_SCREEN: run_command gets screen and keys, and the list is still JSON" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const with = coder.toolsJson(.{ .run = true, .screen = true });
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), with, .{});
+    if (@import("builtin").os.tag == .windows) return;
+    for ([_][]const u8{ "\"screen\":{", "\"keys\":{" }) |p| {
+        try testing.expect(std.mem.indexOf(u8, with, p) != null);
+        try testing.expect(std.mem.indexOf(u8, coder.toolsJson(.{ .run = true }), p) == null);
+    }
+}

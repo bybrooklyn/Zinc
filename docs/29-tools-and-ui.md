@@ -811,6 +811,15 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   themselves. git's outputs, the largest part of what went well (9%), are text that was asked for: trailers, dates and
   index lines are 1 to 3% of them, so nothing is done there.
 
+### A screen (off; `ZINC_SCREEN=1`, Linux)
+
+`run_command` gets `screen` ("80x24") and `keys` ("1s right right 500ms | q"): the program runs on a pty of
+that size, in the same sandbox and by the same rules, the keys are pressed with their pauses, and the screen
+comes back as text, at each `|` and at the end (tools/screen.zig, tools/vt.zig). Rows with nothing on them are
+left out; colours are named when `screen` says "colors". The program is always ended: after 5 s, or the
+pauses asked for and 2 s, never more than 30. Without it a program that draws is only checked for starting.
+The two parameters cost about 100 tokens in the tool list.
+
 ### GitHub (src/cli/chat/github.zig)
 
 - There is no tool for it: the user's own `gh` runs in `run_command`, so no request carries another tool and

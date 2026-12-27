@@ -21,6 +21,7 @@ const Allocator = std.mem.Allocator;
 const squeeze = @import("squeeze.zig").squeeze;
 const errors = @import("errors.zig");
 const untail = @import("untail.zig");
+const screen_zig = @import("screen.zig");
 
 const head_max = 8 << 10; // of a long output the model sees this much of the start,
 const tail_max = 24 << 10; // and this much of the end, where the errors are
@@ -87,6 +88,8 @@ pub const Options = struct {
     mem_mb: u32 = 0, // what all of it may take together; 0: half of what is free
     cores: u32 = 0, // 0: all
     own_crates: bool = false, // without a network cargo has the crates that commands in here fetched, not the user's
+    /// Run on a pty, keys pressed, the screen given back as the text (screen.zig; Linux, not `outside`).
+    screen: ?screen_zig.Run = null,
 };
 
 /// A new file in the sandbox's /tmp, written from out here: a command may have put a link in its
@@ -235,21 +238,41 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     try pass.appendSlice(a, open.files.items);
     const t0 = ms(io);
     keepOwn();
+    const pty: ?screen_zig.Pty = if (o.screen) |x| try .open(x) else null;
+    defer if (pty) |x| {
+        _ = libc.close(x.master);
+    };
+    const tty: ?std.process.SpawnOptions.StdIo = if (pty) |x| .{ .file = .{ .handle = x.slave, .flags = .{ .nonblocking = false } } } else null;
     // (a group of its own: a terminal that goes away ends the group in front of it, the step goes on)
-    var child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore, .inherit_files = pass.items, .pgid = if (leaves) null else 0 }) catch |e| {
+    const spawned = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = tty orelse .ignore, .stdout = tty orelse .pipe, .stderr = tty orelse .ignore, .inherit_files = pass.items, .pgid = if (leaves) null else 0 });
+    if (pty) |x| _ = libc.close(x.slave);
+    var child = spawned catch |e| {
         if (join) |j| j.drop();
         return e;
     };
     const net = if (join) |j| j.start(o.net == .open) else null;
     var out: Kept = .{};
     var said: ?[]const u8 = null; // why it was ended here
-    const end = pump(a, io, &child, &out, t0, o, .{ .net = net, .box = &box, .said = &said }) catch |e| {
+    var seen: std.ArrayList(u8) = .empty; // the screen's frames, when it has one
+    var running = false; // still so when the keys were done: ended, and no failure
+    const played: anyerror!End = if (o.screen) |x|
+        if (screen_zig.play(a, io, x, pty.?.master, child.id.?, Going{ .o = &o, .net = net, .box = &box, .said = &said }, &seen)) |how| switch (how) {
+            .exited => .exited,
+            .stopped => .stopped,
+            .ended => ended: {
+                running = true;
+                break :ended .exited;
+            },
+        } else |e| e
+    else
+        pump(a, io, &child, &out, t0, o, .{ .net = net, .box = &box, .said = &said });
+    const end = played catch |e| {
         killAll(io, &child);
         if (net) |n| _ = n.stop(a) catch {};
         return e;
     };
-    var code: i32 = 128 + 9;
-    if (end != .exited) killAll(io, &child) else switch (try child.wait(io)) {
+    var code: i32 = if (running) 0 else 128 + 9;
+    if (end != .exited or running) killAll(io, &child) else switch (try child.wait(io)) {
         .exited => |c| code = c,
         .signal => |s| code = 128 + @as(i32, @intCast(@backingInt(s))),
         else => {},
@@ -267,13 +290,32 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         _ = try run(a, io, .{ .root = o.root, .command = fix.items, .cache = o.cache, .held = o.held });
     }
     var text: std.ArrayList(u8) = .empty;
-    try text.appendSlice(a, try out.said(a, io, o, code != 0));
+    try text.appendSlice(a, if (o.screen != null) seen.items else try out.said(a, io, o, code != 0));
+    if (running) try note(a, &text, "Still running after that; it has been ended.", .{});
     if (said) |w| try note(a, &text, "Stopped: {s}.", .{w});
     if (left.gone) |w| try note(a, &text, "{s}.", .{w});
     for (left.links) |l| try note(a, &text, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
     if (lost) |w| if (code != 0 or net != null) try note(a, &text, "{s}.", .{w});
     return .{ .text = text.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(ms(io) - t0), .connected = connected };
 }
+
+/// What `pump` looks at between reads, for a program on a screen.
+const Going = struct {
+    o: *const Options,
+    net: ?*net_zig.Net,
+    box: *const gitbox.Box,
+    said: *?[]const u8,
+
+    pub fn on(g: Going) bool {
+        if (g.o.stop) |f| if (f(g.o.stop_ctx)) return false;
+        if (g.net) |n| if (n.waiting()) |host| n.allow(if (g.o.may) |f| f(g.o.may_ctx, host) else false);
+        if (g.box.broken()) |why| {
+            g.said.* = why;
+            return false;
+        }
+        return true;
+    }
+};
 
 /// The sandbox and all in it. bwrap's inner process ends with the outer one, but only once it has asked
 /// for that: stopped in its first moments it would run the command to its end, seen by nobody. So it is
@@ -478,8 +520,12 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
         for ([_][]const u8{ "no_proxy", "NO_PROXY" }) |k| try v.appendSlice(a, &.{ "--setenv", k, "localhost,127.0.0.1,::1" });
         try v.appendSlice(a, &.{ "--setenv", "NODE_USE_ENV_PROXY", "1" });
     }
+    if (o.screen != null) {
+        // a real terminal there, its own: /dev/tty and ctrl-c work as they do for a person
+        try v.appendSlice(a, &.{ "--setenv", "TERM", "xterm-256color", "--unsetenv", "NO_COLOR", "--", "/usr/bin/setsid", "-c", "-w" });
+    } else try v.append(a, "--");
     // one pipe for both streams keeps their lines in order
-    try v.appendSlice(a, &.{ "--", "/usr/bin/bash", "-c", run_line, "bash", o.command });
+    try v.appendSlice(a, &.{ "/usr/bin/bash", "-c", run_line, "bash", o.command });
     return v.items;
 }
 
@@ -843,6 +889,8 @@ test {
     _ = @import("shell_mac_test.zig");
     _ = @import("jobs.zig");
     _ = @import("squeeze.zig");
+    _ = screen_zig;
+    _ = @import("vt.zig");
     _ = gitbox;
     _ = net_zig;
 }

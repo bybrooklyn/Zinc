@@ -489,3 +489,33 @@ const Env = struct {
 
     const names = [_][:0]const u8{ "HOME", "PATH" };
 };
+
+fn onScreen(b: *Box, cmd: []const u8, size: []const u8, keys: []const u8) !shell.Out {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const screen = try @import("screen.zig").parse(b.ar.allocator(), size, keys);
+    return shell.run(b.ar.allocator(), io, .{ .root = b.root, .command = cmd, .cache = b.cache, .screen = screen });
+}
+
+test "shell: on a screen, a program that writes bare line feeds in raw mode shows what it did" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const r = try onScreen(&b, "stty -opost; printf '\\e[2J\\e[H'; for i in 1 2 3; do printf '##########\\n'; done; sleep 60", "10x8", "");
+    try testing.expectEqualStrings(
+        " 1|##########\n 2|         #\n 3|#########\n 4|         #\n 5|#########\n[Still running after that; it has been ended.]\n",
+        r.text,
+    );
+    try testing.expectEqual(@as(i32, 0), r.code);
+}
+
+test "shell: on a screen, keys reach the program one by one and its exit code comes back" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const r = try onScreen(&b, "echo ready > /dev/tty; read -rsn3 a; printf '%q\\n' \"$a\"; read -rsn1 k; echo got=$k; read -r l; echo line=$l; exit 3", "40x10", "up | q hi enter");
+    try testing.expectEqual(@as(i32, 3), r.code);
+    try testing.expect(std.mem.indexOf(u8, r.text, "-- after up:\n") != null);
+    try testing.expect(std.mem.indexOf(u8, r.text, "$'\\E[A'\n") != null);
+    try testing.expect(std.mem.indexOf(u8, r.text, "|got=q\n") != null and std.mem.indexOf(u8, r.text, "|line=hi\n") != null);
+    try testing.expect(std.mem.indexOf(u8, r.text, "Still running") == null);
+}

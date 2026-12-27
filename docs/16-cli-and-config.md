@@ -171,6 +171,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ZINC_WIN_COMMANDS` | `1`: `zinc` runs commands on Windows, for trial ([docs/34](34-windows.md)). |
 | `ZINC_DIAG` | `0`: no check of a file after an edit. |
 | `ZINC_ERRORS`, `ZINC_OUTLINE` | Two trials of the agent's tools, off ([docs/29](29-tools-and-ui.md)). |
+| `ZINC_SCREEN` | `1`: `run_command` can run a program on a screen, press keys and read it back ([docs/29](29-tools-and-ui.md)). Off. |
 | `ZINC_TELEMETRY` | `0`: off, whatever is saved. |
 | `ZINC_NO_SCOPE`, `ZINC_NO_FLOOR` | Set: do not start again inside a `systemd-run --user` scope; no memory floor for the experts. |
 | `ZINC_VERBOSE` | `1` (or `--verbose` on `serve` and `chat`): the startup log as every `zn: ...` line the loaders print. Default: a header, one aligned row a stage, warnings marked `!`, a ready line. One line per generating request goes to stderr either way (time, route, client, prompt tokens and cached, tokens out, tok/s, tools, finish). Color and the check mark only on a terminal; `NO_COLOR`, pipes, `--no-color` and `--ascii-only` give plain ASCII. |
