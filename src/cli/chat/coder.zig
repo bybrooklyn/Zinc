@@ -136,6 +136,7 @@ pub const Coder = struct {
     private: bool = false, // and a file of the user's from outside the project
     last: u64 = 0, // the last call, and how often it came in a row
     again: usize = 0,
+    cuts: @import("reread.zig").Cuts = .{},
     ahead: bool = false, // undo has looked through the project once
     waited: i96 = 0, // for the user's answer, in this call
     skills: *Skills = &no_skills,
@@ -558,7 +559,7 @@ pub const Coder = struct {
         const list = try several(a, o.get("paths")) orelse try several(a, o.get("path")) orelse &.{};
         if (list.len < 2) {
             const at = part(if (list.len == 1) list[0].string else tool.str(o, "path") orelse tool.str(o, "paths") orelse return bad(a, "read_file", "path is missing"));
-            return c.readOne(a, at.path, count(o, "offset", at.from), count(o, "limit", at.lines));
+            return @import("reread.zig").answer(c, a, try c.readOne(a, at.path, count(o, "offset", at.from), count(o, "limit", at.lines)));
         }
         var text: std.ArrayList(u8) = .empty;
         var names: std.ArrayList(u8) = .empty;
@@ -1470,6 +1471,7 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 test {
     _ = @import("coder_test.zig");
     _ = @import("import_hint.zig");
+    _ = @import("friction_test.zig");
     _ = @import("own_tmp.zig");
     _ = @import("memory_tool.zig");
     _ = github;

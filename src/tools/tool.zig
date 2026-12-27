@@ -16,6 +16,8 @@ pub const Result = struct {
     text: []const u8, // for the model
     ok: bool = true,
     summary: []const u8 = "", // one line for the UI
+    /// read_file: the whole file's hash, when not all of it is in `text` (chat/reread.zig).
+    version: u64 = 0,
     sources: []const Source = &.{},
     /// fetch_url: the page's links, for hosts.zig.
     links: []const []const u8 = &.{},
