@@ -104,7 +104,9 @@ pub fn run(c: *const Config, pool: *Pool, bp: bpx.Layer, b: *const Batch, n: usi
     if (na == 0) return true;
     const threads = pool.threads.len + 1;
     // about two tasks a thread at least, and never fewer than two a expert while there are few: the cores are not alike
-    const parts = std.math.clamp((2 * threads + na - 1) / na, 1, 8);
+    // ZINC_ROUND_PARTS=N: N for any count of experts; finer pieces leave less of a wait for the last
+    const forced = @import("debug_env").roundParts();
+    const parts = if (forced > 0) @min(forced, 16) else std.math.clamp((2 * threads + na - 1) / na, 1, 8);
     var j: Job = .{ .c = c, .bp = bp, .b = b, .list = list[0..na], .parts = parts };
     pool.runThen(na * parts, parts, &j, Job.gateUp, Job.down);
     return true;

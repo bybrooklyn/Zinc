@@ -18,6 +18,7 @@ const busy: i32 = -2; // owner: being filled; slot_of: chosen, not landed
 pub const Opts = struct {
     policy: Policy = .lfu,
     fills: usize = 3, // admissions a token (3 staged behind the lm_head)
+    per_token: bool = false, // `fills` for each token the last round wrote, not for each round
     empty_fills: usize = 0, // extra admissions a token into empty slots (fast cold-cache warmup)
     half: f32 = 64, // lfu: tokens for a count to halve
     weighted: bool = false, // lfu: a use counts its router weight (lookupW), not 1
@@ -57,6 +58,7 @@ pub const Slots = struct {
     clock: u64 = 0,
     token: u32 = 0,
     fills_left: usize = 0,
+    wrote: usize = 1, // tokens written since the last beginToken
     pending: [max_fills]Fill = undefined,
     n_pending: usize = 0,
     flying: [max_fills]Fill = undefined, // uploading, their slots still busy (launch)
@@ -168,7 +170,8 @@ pub const Slots = struct {
     }
 
     pub fn beginToken(s: *Slots) void {
-        s.fills_left = s.o.fills;
+        s.fills_left = s.o.fills * if (s.o.per_token) std.math.clamp(s.wrote, 1, 16) else 1;
+        s.wrote = 0;
         s.drop(); // left by a failed step
         if (s.token % @max(1, s.o.every) == 0) s.n_cand = 0;
         s.token +%= 1;
@@ -389,6 +392,29 @@ pub const Slots = struct {
         s.n_pending = 0;
     }
 };
+
+test "per_token: a round that wrote 4 tokens takes in 4 times a step's" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ false, true }) |on| {
+        var s = try Slots.init(gpa, 64, &.{32}, .{ .fills = 3, .empty_fills = 32, .half = std.math.inf(f32), .per_token = on });
+        defer s.deinit(gpa);
+        s.beginToken(); // the slots fill up
+        for (0..32) |e| _ = s.missed(0, e);
+        s.endToken();
+        s.land();
+        for ([_]usize{ 1, 4, 0 }, [_]usize{ 3, 12, 3 }) |wrote, want| {
+            s.wrote = wrote;
+            s.beginToken();
+            for (32..64) |e| for (0..8 * (wrote + 1)) |_| {
+                _ = s.lookup(0, @intCast(e));
+            };
+            for (32..64) |e| _ = s.missed(0, e);
+            s.endToken();
+            try std.testing.expectEqual(if (on) want else 3, s.n_pending);
+            s.land();
+        }
+    }
+}
 
 test "empty_fills: burst into empty slots does not starve evictions in full layers" {
     const gpa = std.testing.allocator;

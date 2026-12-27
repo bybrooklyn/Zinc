@@ -165,6 +165,7 @@ pub const Depth = struct {
 
     /// The drafts' confidences of a round that accepted `accepted` of them.
     pub fn observeConf(d: *Depth, conf: []const f32, accepted: usize) void {
+        if (d.fitted()) |f| f.observeConf(conf, accepted);
         for (conf[0..@min(conf.len, accepted + 1)], 0..) |c, i| {
             const b = bin(c);
             d.cal_n[b] = @min(d.cal_n[b] + 1, 50);
@@ -176,8 +177,13 @@ pub const Depth = struct {
     /// drafter's trimmed positions are never seen: toward the confidence itself).
     pub fn confAccept(d: *const Depth, i: usize, c: f32) f64 {
         const b = bin(c);
-        const to = if (d.fixed_draft or d.file != null) c else d.p[@min(i, max - 1)];
+        const to = if (d.fitted()) |f| f.accept(c) else if (d.fixed_draft or d.file != null) c else d.p[@min(i, max - 1)];
         return (d.cal_n[b] * d.cal[b] + 4 * to) / (d.cal_n[b] + 4);
+    }
+
+    /// What all chats' rounds with a block drafter taught (ZINC_SPEC_FIT).
+    pub fn fitted(d: *const Depth) ?*@import("spec_fit.zig").Fit {
+        return if (d.fixed_draft) @import("spec_fit.zig").get() else null;
     }
 
     fn bin(c: f32) usize {
@@ -207,6 +213,7 @@ pub const Depth = struct {
         if (drafted > 0) ema(&d.draft_ms, @as(f64, @floatFromInt(draft_ns)) / 1e6 / @as(f64, @floatFromInt(if (d.fixed_draft) 1 else drafted)));
         d.ran[rows] += 1;
         if (d.file) |*f| f.timed(rows, @as(f64, @floatFromInt(ns)) / 1e6, @as(f64, @floatFromInt(draft_ns)) / 1e6, @floatFromInt(distinct orelse 0));
+        if (d.fitted()) |f| if (distinct) |x| f.timed(rows, @as(f64, @floatFromInt(ns)) / 1e6, x);
         d.seen[rows] +|= 1;
         if (d.seen[rows] <= 1) return;
         const ms = @as(f64, @floatFromInt(ns)) / 1e6;
