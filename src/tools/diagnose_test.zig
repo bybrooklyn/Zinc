@@ -699,3 +699,20 @@ test "an error keeps its own text as its key when it names the project's folder"
     const two = try diagnose.keyOf(a, "In file /home/u/p/b.h:12: error: y", "a.c", "/home/u/p");
     try std.testing.expect(!std.mem.eql(u8, one, two));
 }
+
+test "quick: shell scripts are parsed, a run gets 300 ms, and only with it" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var t = testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(testing.io, ".", a);
+    try t.dir.writeFile(testing.io, .{ .sub_path = "run.sh", .data = "if true; then\n" });
+    try testing.expect(diagnose.plan(a, testing.io, "run.sh", dir, .{}) == null);
+    const p = diagnose.plan(a, testing.io, "run.sh", dir, .{ .quick = true }).?;
+    try testing.expectEqual(@as(u32, 300), p.steps[0].timeout_ms);
+    var hook: diagnose.Hook = .{};
+    const said = try hook.finish(a, testing.io, "run.sh", dir, .{ .quick = true });
+    try testing.expect(std.mem.indexOf(u8, said, "syntax error") != null);
+}

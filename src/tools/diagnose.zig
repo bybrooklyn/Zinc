@@ -47,6 +47,7 @@ const sandbox = @import("sandbox.zig");
 pub const max_lines_default = 20;
 pub const max_bytes_default = 2048;
 pub const timeout_ms_default: u32 = 2000;
+const quick_ms: u32 = 300; // a checker run with `Options.quick`
 pub const slow_timeout_ms_default: u32 = 20_000;
 const output_cap = 1 << 20;
 const line_cap = 300;
@@ -58,7 +59,7 @@ pub const Record = struct {
     key: []const u8,
 };
 
-pub const Kind = enum { zig, python, js, ts, rust, go, cc, cpp, json, yaml, toml, other };
+pub const Kind = enum { zig, python, js, ts, rust, go, cc, cpp, json, yaml, toml, shell, other };
 
 pub fn kindOf(path: []const u8) Kind {
     const ext = std.fs.path.extension(path);
@@ -74,6 +75,7 @@ pub fn kindOf(path: []const u8) Kind {
     if (eql(e, "json")) return .json;
     if (eql(e, "yaml") or eql(e, "yml")) return .yaml;
     if (eql(e, "toml")) return .toml;
+    if (eql(e, "sh") or eql(e, "bash")) return .shell;
     return .other;
 }
 
@@ -114,6 +116,9 @@ pub const Runner = struct {
 
 pub const Options = struct {
     enabled: bool = true,
+    /// ZINC_CHECK: a run is given 300 ms, shell scripts are parsed too, and a checker that was
+    /// too slow is not spoken of.
+    quick: bool = false,
     include_warnings: bool = false,
     /// Run the exec-capable checkers (cargo, tsc, go vet). They can execute
     /// project code (build.rs, plugins, vet passes), so `real_runner`, which starts them
@@ -430,22 +435,23 @@ pub fn plan(a: std.mem.Allocator, io: std.Io, path: []const u8, project_root: []
     // Directory of the file as given (for tsconfig/Cargo.toml upward search).
     const dir_of_file = dirName(a, root, path) catch return null;
     const slow_to = opts.slow_timeout_ms;
+    const to = if (opts.quick) @min(opts.timeout_ms, quick_ms) else opts.timeout_ms;
     const exec = opts.allow_exec and !runner.is_real;
     switch (kindOf(path)) {
         .zig => if (p.zig) return mkPlan(a, &.{
-            .{ .argv = &.{ "zig", "ast-check", file_arg }, .timeout_ms = opts.timeout_ms },
+            .{ .argv = &.{ "zig", "ast-check", file_arg }, .timeout_ms = to },
         }, null),
         .python => if (p.python3) {
             var steps: std.ArrayList(Step) = .empty;
             // -I -S -B with cwd=/ (in runAll): isolated mode drops the project dir
             // and user site, -S drops site imports entirely (tomllib is stdlib),
             // -B never writes bytecode. File path is argv[1], absolute.
-            steps.append(a, .{ .argv = &.{ "python3", "-I", "-S", "-B", "-c", py_compile_script, file_arg }, .timeout_ms = opts.timeout_ms, .cwd = "/" }) catch return null;
-            if (p.ruff) steps.append(a, .{ .argv = &.{ "ruff", "check", "--select", "E9,F", "--no-cache", "--output-format=concise", file_arg }, .timeout_ms = opts.timeout_ms, .cwd = "/" }) catch return null;
+            steps.append(a, .{ .argv = &.{ "python3", "-I", "-S", "-B", "-c", py_compile_script, file_arg }, .timeout_ms = to, .cwd = "/" }) catch return null;
+            if (p.ruff) steps.append(a, .{ .argv = &.{ "ruff", "check", "--select", "E9,F", "--no-cache", "--output-format=concise", file_arg }, .timeout_ms = to, .cwd = "/" }) catch return null;
             return mkPlan(a, steps.items, null);
         },
         .js => if (p.node) return mkPlan(a, &.{
-            .{ .argv = &.{ "node", "--check", file_arg }, .timeout_ms = opts.timeout_ms },
+            .{ .argv = &.{ "node", "--check", file_arg }, .timeout_ms = to },
         }, null),
         .ts => {
             // tsc can run project code (plugins): slow path only, behind approval/sandbox.
@@ -501,15 +507,19 @@ pub fn plan(a: std.mem.Allocator, io: std.Io, path: []const u8, project_root: []
             argv.appendSlice(a, &.{
                 "--bind", root_abs, root_abs, "--remount-ro", root_abs, "--remount-ro", "/", "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--chdir", root_abs, "--", cc_abs, "-fsyntax-only", "-x", xflag, file_arg,
             }) catch return null;
-            return mkPlan(a, &.{.{ .argv = argv.items, .timeout_ms = opts.timeout_ms }}, null);
+            return mkPlan(a, &.{.{ .argv = argv.items, .timeout_ms = to }}, null);
         },
         .yaml => if (p.python3 and hasYaml(a, io, runner)) return mkPlan(a, &.{
             // -I -B (not -S): an installed PyYAML lives in site-packages; cwd=/
             // still keeps project-local yaml.py off sys.path[0].
-            .{ .argv = &.{ "python3", "-I", "-B", "-c", yaml_script, file_arg }, .timeout_ms = opts.timeout_ms, .cwd = "/" },
+            .{ .argv = &.{ "python3", "-I", "-B", "-c", yaml_script, file_arg }, .timeout_ms = to, .cwd = "/" },
         }, null),
         .toml => if (p.python3) return mkPlan(a, &.{
-            .{ .argv = &.{ "python3", "-I", "-S", "-B", "-c", toml_script, file_arg }, .timeout_ms = opts.timeout_ms, .cwd = "/" },
+            .{ .argv = &.{ "python3", "-I", "-S", "-B", "-c", toml_script, file_arg }, .timeout_ms = to, .cwd = "/" },
+        }, null),
+        // (parses only: nothing of the script runs)
+        .shell => if (opts.quick) return mkPlan(a, &.{
+            .{ .argv = &.{ "bash", "-n", file_arg }, .timeout_ms = to, .cwd = "/" },
         }, null),
         .json, .other => {},
     }
@@ -614,6 +624,7 @@ pub fn isHeader(kind: Kind, line_in: []const u8, include_warnings: bool) bool {
             return false;
         },
         .js => return false, // handled as one block by parseRecords
+        .shell => return false, // one block, as js
         .other => return false,
         .python => {
             if (std.mem.indexOf(u8, line, "<string>") != null) return false;
@@ -694,8 +705,8 @@ pub fn parseRecords(a: std.mem.Allocator, kind: Kind, stdout: []const u8, stderr
         // (and the probe source line under it) so the file's error is counted once.
         if (kind == .python and std.mem.indexOf(u8, line, "<string>") != null) continue;
         const header = isHeader(kind, line, opts.include_warnings);
-        if (kind == .js and cur.items.len == 0 and !cur_done) {
-            // node --check prints one block; every line belongs to it
+        if ((kind == .js or kind == .shell) and cur.items.len == 0 and !cur_done) {
+            // node --check and bash -n print one block; every line belongs to it
             try cur.append(a, try cleanLine(a, root, line));
             continue;
         }
@@ -817,7 +828,7 @@ pub const Hook = struct {
             try fresh.append(ar, rec);
         }
         if (fresh.items.len == 0) {
-            if (r.note) |n| return a.dupe(u8, n);
+            if (r.note) |n| if (!opts.quick) return a.dupe(u8, n);
             return "";
         }
         var out: std.ArrayList(u8) = .empty;

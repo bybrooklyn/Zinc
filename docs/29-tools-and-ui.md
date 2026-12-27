@@ -1586,6 +1586,8 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   `startMcp` at serve boot starts every enabled server (a dead one restarts on its next call).
 - Post-edit diagnostics (`src/tools/diagnose.zig`, research/harness.md idea 1), called by
   `Project.commit` for `zn chat`'s file tools unless `ZINC_ERRORS=1` (above). It runs outside the sandbox.
+  With `ZINC_CHECK=1` (off) a checker run gets 300 ms instead of 2 s, one that was slower is not spoken of,
+  and a shell script is parsed too (`bash -n`).
   Design: after the model edits a file, a fast deterministic checker for its language runs and a
   capped summary of NEW errors is appended to the edit's tool result, so the model fixes its own
   mistakes at once.
