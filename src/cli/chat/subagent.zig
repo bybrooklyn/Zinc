@@ -556,8 +556,11 @@ const Quiet = struct {
         q.change = &.{};
     }
     fn denied(ctx: *anyopaque, what: []const u8, why: []const u8) anyerror!void {
-        const to = &of(ctx).t.to;
-        return to.denied.?(to.ctx, what, why);
+        const q = of(ctx);
+        const mine = !q.held; // (a hook of the server's call says no while a reply streams)
+        if (mine) q.lock();
+        defer if (mine) q.unlock();
+        return q.t.to.denied.?(q.t.to.ctx, what, why);
     }
     fn ran(ctx: *anyopaque, cmd: []const u8, how: []const u8, code: ?i32) anyerror!void {
         const to = &of(ctx).t.to;

@@ -21,8 +21,7 @@ pub fn redactHeaders(a: std.mem.Allocator, req: []const u8) ![]u8 {
         for (secret_headers) |h| {
             if (line.len >= h.len and std.ascii.eqlIgnoreCase(line[0..h.len], h)) {
                 try out.appendSlice(a, line[0..h.len]);
-                try out.appendSlice(a, " REDACTED\r\n");
-                if (!std.mem.endsWith(u8, line, "\r\n")) out.items[out.items.len - 2] = '\n';
+                try out.appendSlice(a, if (std.mem.endsWith(u8, line, "\r\n")) " REDACTED\r\n" else if (std.mem.endsWith(u8, line, "\n")) " REDACTED\n" else " REDACTED\n");
                 break;
             }
         } else {
@@ -202,4 +201,27 @@ test "capture never overwrites an existing pair" {
     try std.testing.expect(idx != 0);
     const kept = try std.Io.Dir.cwd().readFileAlloc(io, existing, aa, .unlimited);
     try std.testing.expectEqualStrings("ORIGINAL", kept);
+}
+
+test "redaction edge cases: empty input, LF-only, case-insensitive names, non-string secrets" {
+    const a = std.testing.allocator;
+    const empty = try redactHeaders(a, "");
+    defer a.free(empty);
+    try std.testing.expectEqualStrings("", empty);
+    const lf = try redactHeaders(a, "AUTHORIZATION: Bearer s\nX-Api-Key: t\nplain line\n");
+    defer a.free(lf);
+    try std.testing.expect(std.mem.indexOf(u8, lf, "s\n") == null and std.mem.indexOf(u8, lf, "t\n") == null);
+    try std.testing.expect(std.mem.indexOf(u8, lf, "AUTHORIZATION: REDACTED\nX-Api-Key: REDACTED\nplain line\n") != null);
+    const no_nl = try redactHeaders(a, "Authorization: Bearer s");
+    defer a.free(no_nl);
+    try std.testing.expectEqualStrings("Authorization: REDACTED\n", no_nl);
+    // non-JSON, non-object and secret-keyed numbers all pass through unchanged
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    try std.testing.expectEqualStrings("not json", try redactBody(aa, "not json"));
+    try std.testing.expectEqualStrings("[1,2]", try redactBody(aa, "[1,2]"));
+    const num = try redactBody(aa, "{\"token\":42,\"API_KEY\":\"x\"}");
+    try std.testing.expect(std.mem.indexOf(u8, num, "\"token\":42") != null);
+    try std.testing.expect(std.mem.indexOf(u8, num, "\"x\"") == null and std.mem.indexOf(u8, num, "REDACTED") != null);
 }

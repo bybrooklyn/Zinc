@@ -17,6 +17,7 @@ const Picture = @import("../../tools/picture.zig").Picture;
 const Call = @import("convo.zig").Call;
 const Sink = @import("turn.zig").Sink;
 const ask_zig = @import("ask.zig");
+const github = @import("github.zig");
 const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const ground_zig = @import("ground.zig");
@@ -390,6 +391,16 @@ pub const Coder = struct {
 
     /// The user's PreToolUse hooks. An answer: the call does not run. They may change a command.
     pub fn before(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+        return c.vet(a, x, sink, true);
+    }
+
+    /// `before` for a call that the server runs. It comes while a reply streams, outside the
+    /// subagents' lock: `waited` is then another call's, and is left alone.
+    pub fn beforeTheirs(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+        return c.vet(a, x, sink, false);
+    }
+
+    fn vet(c: *Coder, a: Allocator, x: *Call, sink: Sink, ours: bool) !?Answer {
         const h = c.hooks orelse return null;
         if (!h.any(.PreToolUse)) return null;
         const y = try c.asCommand(a, x.*);
@@ -400,7 +411,7 @@ pub const Coder = struct {
         try more.put(a, "tool_use_id", .{ .string = x.id });
         const s = h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName(), sink) catch |e| return if (e == error.Interrupted) .{ .text = "Not run: the user broke in.", .stop = true } else e;
         var no = s.deny;
-        if (no == null) if (s.ask) |why| switch (try c.question(a, x.name, .{ .why = why, .always = "" }, sink)) {
+        if (no == null) if (s.ask) |why| switch (try if (ours) c.question(a, x.name, .{ .why = why, .always = "" }, sink) else answerTo(a, x.name, .{ .why = why, .always = "" }, sink)) {
             .no => |w| no = w orelse if (sink.approve == null) try std.fmt.allocPrint(a, "it wants the user asked first, and nobody is here ({s})", .{why}) else "The user said no.",
             else => {},
         };
@@ -786,16 +797,17 @@ pub const Coder = struct {
             if (auto and kind.len > 0 and c.quiet.refused(kind)) return .{ .ok = false, .text = no_again, .summary = "Not run" };
             const more = if (auto and outside and !agreed and kind.len > 0) try quiet.alike(c, a, h.title, if (h.title.len == 0) kind else "") else &.{};
             const title = if (auto and (more.len > 0 or h.title.len == 0)) try quiet.many(a, h.title, if (h.title.len == 0) kind else "", more.len + 1) else h.title;
+            const gh: github.Note = if (!agreed) try github.note(a, &hot_at, try std.mem.concat(a, []const u8, &.{ &.{cmd}, more })) else .{};
             const every = if (more.len > 0) try plainly.of(a, try std.mem.join(a, "\n", try std.mem.concat(a, []const u8, &.{ &.{cmd}, more }))) else shown;
             switch (if (agreed) .yes else try c.question(a, "run_command", .{
                 .ask = if (root.any) "Run this as root?" else title,
-                .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason,
+                .why = try gh.after(a, if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason),
                 .yes = if (root.any) "Yes" else "",
                 .no = if (root.any) "No" else "",
                 .then = if (once_root) "sudo asks for your password then" else "",
                 .always = try std.mem.join(a, ", ", x.keys),
                 .logins = outside and !root.any,
-                .cmd = every,
+                .cmd = if (gh.files.len > 0) try std.mem.concat(a, u8, &.{ every, try plainly.of(a, gh.files) }) else every,
                 .hot = h.words,
             }, sink)) {
                 .yes => if (auto) try c.quiet.agree(c.project.gpa, kind, c.web),
@@ -867,7 +879,7 @@ pub const Coder = struct {
             .may = Gate.may,
             .may_ctx = &gate,
             .out = if (settings.errors()) .errors else .usual,
-            .terse = settings.terse(),
+            .terse = settings.terse() or github.isLog(cmd),
             .timeout_s = limit_s,
             .stop = sink.stop,
             .stop_ctx = sink.ctx,
@@ -964,9 +976,10 @@ pub const Coder = struct {
         try c.project.printed(r.text);
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
+        const hub = github.told(all, r.text, !good, outside);
         return .{
             .ok = good,
-            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}{s}[{s}]{s}{s}{s}{s}{s}{s}{s}", .{ hub.head, r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root, hub.tail }),
             .summary = try std.mem.concat(a, u8, &.{ "Ran ", first }),
             .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
@@ -1079,7 +1092,7 @@ pub const Coder = struct {
         }
         const r = try rules.outside(a, if (outside) &out else &in, cmd);
         if (outside) c.private = c.private or r.home;
-        if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }), .each = r.rights };
+        if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }), .each = r.rights or r.anew };
         const keys: []const []const u8 = if (r.v == .ask or !r.whole) &.{} else if (r.keys.len == 0) &.{rules.only_reads} else r.keys;
         const said = calm and keys.len > 0 and for (keys) |k| { // yes to the same kind, earlier in this chat
             if (!c.quiet.holds(k, c.web)) break false;
@@ -1199,10 +1212,14 @@ pub const Coder = struct {
 
     /// `args`: an asks.zig `Say`: why, what "always" covers ("": it is not offered), the command, ...
     pub fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
-        const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
+        defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
+        return answerTo(a, name, args, sink);
+    }
+
+    fn answerTo(a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
+        const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
         const d = try f(sink.ctx, if (args.always.len == 0) once else name, try std.json.Stringify.valueAlloc(a, args, .{}), @import("turn.zig").ours);
-        c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
         if (std.mem.eql(u8, d, "allow")) return .yes;
         if (std.mem.eql(u8, d, "always")) return if (args.always.len > 0) .always else .yes;
         const words = if (std.mem.startsWith(u8, d, "deny:")) std.mem.trim(u8, d[5..], " \t\r\n") else "";
@@ -1401,6 +1418,7 @@ test {
     _ = @import("coder_test.zig");
     _ = @import("own_tmp.zig");
     _ = @import("memory_tool.zig");
+    _ = github;
     _ = exit_line;
     _ = check;
     _ = @import("find_test.zig");

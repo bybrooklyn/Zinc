@@ -98,8 +98,9 @@ pub fn selfExe(buf: []u8) ?[:0]const u8 {
         const len = std.mem.indexOfScalar(u8, buf, 0) orelse return null;
         return buf[0..len :0];
     }
+    if (buf.len == 0) return null;
     const n = std.c.readlink("/proc/self/exe", buf.ptr, buf.len - 1);
-    if (n <= 0) return null;
+    if (n <= 0 or n >= buf.len - 1) return null; // a truncated path names no executable
     buf[@intCast(n)] = 0;
     return buf[0..@intCast(n) :0];
 }
@@ -254,4 +255,14 @@ test "procArgs reads our own argv on macOS" {
 
 test {
     _ = @import("mac_mem_test.zig");
+}
+
+test "selfExe and cmdline refuse buffers that do not fit" {
+    var e: [0]u8 = undefined;
+    try std.testing.expect(selfExe(&e) == null);
+    try std.testing.expect(cmdline(&e) == null);
+    var tiny: [4]u8 = undefined;
+    try std.testing.expect(selfExe(&tiny) == null);
+    var one: [1]u8 = undefined;
+    try std.testing.expect(cmdline(&one) == null);
 }

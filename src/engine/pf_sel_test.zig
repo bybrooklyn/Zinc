@@ -73,3 +73,23 @@ test "GPU prefill selection is selectChunk's: real and tiny shapes, ties, sub-ba
     }
     try testing.expect(!gpu.failed);
 }
+
+test "PfSel.bytes: group capacity rounds up to 64s; empty prompt still sizes iq/sel" {
+    const c = cfg(4, 128, 512); // kb=512, gsz=4, D=128, ih=4
+    const G = std.mem.alignForward(usize, 0 / 4 + 1, 64); // 64
+    // cap=0: keys for G groups, sub-batch clamped to at least 64 rows of scores
+    const tb: usize = 64;
+    try testing.expectEqual(
+        @as(u64, 1 * G * 128 * 4 + 0 + tb * G * 4 + 0),
+        PfSel.bytes(&c, 1, 0, 0),
+    );
+    // cap grows G by whole 64-group blocks: cap 252..255 all give G=64 (63+1),
+    // cap 256 gives G=128 (64+1 rounded up)
+    try testing.expectEqual(@as(u64, 64), std.mem.alignForward(usize, 255 / 4 + 1, 64));
+    const b255 = PfSel.bytes(&c, 1, 255, 0);
+    const b256 = PfSel.bytes(&c, 1, 256, 0);
+    try testing.expect(b256 > b255);
+    // n_attn scales the key store linearly
+    const G1000 = std.mem.alignForward(usize, 1000 / 4 + 1, 64);
+    try testing.expectEqual(2 * @as(u64, G1000 * 128 * 4), PfSel.bytes(&c, 3, 1000, 0) - PfSel.bytes(&c, 1, 1000, 0));
+}

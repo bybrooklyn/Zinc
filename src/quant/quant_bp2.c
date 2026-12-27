@@ -48,8 +48,10 @@ void quarry_bp2_quantize_matrix(const float *w, size_t rows, size_t cols, bool t
                     quarry_bp2_set_code(&mat, r, c, (uint8_t)(qi + 1));
                 }
             } else {
-                /* Symmetric 4-level: {-1.5, -0.5, +0.5, +1.5} encoded as {0, 1, 2, 3}, zp = 1.5 */
-                float s = (amax > 1e-8f) ? (amax / 1.5f) : 1.0f;
+                /* Symmetric 4-level: {-1.5, -0.5, +0.5, +1.5} encoded as {0, 1, 2, 3}, zp = 1.5.
+                 * A zero group stores scale 0 (not 1.0): with inv 0 every code is zp=1.5 -> 2,
+                 * which would dequantise to +0.5*scale instead of 0. */
+                float s = (amax > 1e-8f) ? (amax / 1.5f) : 0.0f;
                 scales_f16[si] = quarry_f32_to_f16(s);
                 if (zeros_f16) zeros_f16[si] = quarry_f32_to_f16(1.5f);
                 float inv = (amax > 1e-8f) ? (1.0f / s) : 0.0f;

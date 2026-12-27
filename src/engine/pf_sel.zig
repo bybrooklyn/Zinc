@@ -54,7 +54,10 @@ pub const PfSel = struct {
     }
 
     fn subBatch(c: *const Config, cap: usize, n: usize) usize {
-        return std.math.clamp(s_bytes / (4 * groupsCap(c, cap)) / 64 * 64, 64, std.mem.alignForward(usize, n, 64));
+        // the cap is floored at 64 too: an empty chunk (n=0) would otherwise clamp
+        // with min > max, and bytes() must promise VRAM for the 64-row floor
+        const hi = @max(64, std.mem.alignForward(usize, n, 64));
+        return std.math.clamp(s_bytes / (4 * groupsCap(c, cap)) / 64 * 64, 64, hi);
     }
 
     /// VRAM for `cap` tokens of context in chunks of n.

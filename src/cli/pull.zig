@@ -327,3 +327,25 @@ test {
     _ = @import("pull_test.zig");
     _ = @import("pull_sums.zig");
 }
+
+test "shardComplete: a truncated or header-lying file is incomplete, the same file whole is not" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // a safetensors file of `n` F32 values with `payload` bytes behind its header
+    const Case = struct { n: u8, payload: usize, whole: bool };
+    for ([_]Case{ .{ .n = 2, .payload = 8, .whole = true }, .{ .n = 2, .payload = 7, .whole = false }, .{ .n = 99, .payload = 8, .whole = false } }) |x| {
+        const hdr = try std.fmt.allocPrint(a, "{{\"a\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[0,{d}]}}}}", .{ x.n, @as(u32, x.n) * 4 });
+        var len: [8]u8 = undefined;
+        std.mem.writeInt(u64, &len, hdr.len, .little);
+        const data = try std.mem.concat(a, u8, &.{ &len, hdr, "12345678"[0..x.payload] });
+        try tmp.dir.writeFile(io, .{ .sub_path = "shard", .data = data });
+        const path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/shard", .{tmp.sub_path});
+        try std.testing.expectEqual(x.whole, shardComplete(io, gpa, path));
+    }
+    try std.testing.expect(!shardComplete(io, gpa, "no-such.safetensors"));
+}

@@ -140,6 +140,17 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         if (req.mode == .harness) {
             if (root.get("zinc_rounds")) |v| env.rounds = v == .bool and v.bool;
             if (env.rounds) env.max_steps = rt.max_rounds;
+            if (root.get("zinc_hooks")) |v| if (v == .array) for (v.array.items) |x| if (x == .string) {
+                env.hooks.before = env.hooks.before or std.mem.eql(u8, x.string, "before");
+                env.hooks.after = env.hooks.after or std.mem.eql(u8, x.string, "after");
+            };
+            // a search ahead of its call would leave before a hook could say no
+            if (env.hooks.before) {
+                const own = try a.create(tools.tool.Env);
+                own.* = rt.env;
+                own.prefetch = null;
+                env.tenv = own;
+            }
             // the pages the client keeps have their numbers already
             if (root.get("zinc_next_source")) |v| if (v == .integer and v.integer > 0 and v.integer < 1 << 20) {
                 o.cites.base = @intCast(v.integer);

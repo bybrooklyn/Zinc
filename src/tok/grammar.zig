@@ -512,6 +512,7 @@ fn str(g: *const Grammar, f: *Frame, b: u8) Res {
     return .consumed;
 }
 
+// At most 16 integer digits, 16 fraction digits and 3 of an exponent: a looping model stops there.
 fn num(f: *Frame, b: u8) Res {
     const int = f.u == 1;
     const d = isDigit(b);

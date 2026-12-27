@@ -1,8 +1,8 @@
 //! The user's Claude Code hooks, run as they are: ~/.claude/settings.json at once, a project's
 //! .claude/settings.json and settings.local.json (code from a repository) once /hooks add says
 //! so. A command gets JSON on stdin and answers with its exit code or JSON, in the format of
-//! code.claude.com/docs/en/hooks. Only `type: command`. The web's and MCP's tools run on the
-//! server: no hook sees them.
+//! code.claude.com/docs/en/hooks. Only `type: command`. Where the web's and MCP's tools run on
+//! Zinc's server, it asks the chat around each call (remote.zig, `tool_hook`).
 const std = @import("std");
 const allowed = @import("allowed.zig");
 const hook_run = @import("hook_run.zig");
@@ -13,7 +13,7 @@ const Value = std.json.Value;
 const Obj = std.json.ObjectMap;
 const win = @import("builtin").os.tag == .windows;
 
-pub const Event = enum { SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop };
+pub const Event = enum { SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, PreCompact, Stop };
 
 pub const Hook = struct {
     event: Event,
@@ -208,7 +208,7 @@ fn take(a: Allocator, s: *Said, e: Event, x: Hook, code: u32, out: []const u8, e
                 s.command = c;
             };
         };
-    } else if (code == 0 and out.len > 0 and (e == .UserPromptSubmit or e == .SessionStart)) s.context = try joined(a, s.context, cut(out));
+    } else if (code == 0 and out.len > 0 and (e == .UserPromptSubmit or e == .SessionStart or e == .PreCompact)) s.context = try joined(a, s.context, cut(out));
     if (code == 2) why = why orelse if (err.len > 0) cut(err) else "a hook said no";
     if (why) |w| s.deny = s.deny orelse w;
     if (code != 0 and code != 2) s.warn = try joined(a, s.warn, try std.fmt.allocPrint(a, "a {t} hook failed (exit {d}): {s}{s}{s}", .{ e, code, short(x.command), if (err.len > 0) "\n" else "", err[0..@min(err.len, 300)] }));

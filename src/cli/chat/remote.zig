@@ -41,6 +41,8 @@ pub const Remote = struct {
     project: []const u8 = "",
     /// And which of the server's own it may add (only.zig).
     adds: []const u8 = coder.keep,
+    /// Whose hooks the server asks about, around the tools that it runs itself.
+    around: ?*coder.Coder = null,
     /// Web or MCP text came into this chat.
     web: bool = false,
     /// That, or a private file: from then on pages of hosts nobody named are asked about
@@ -409,6 +411,11 @@ pub const Remote = struct {
         if (r.no_calls) try w.writeAll("\"tool_choice\":\"none\",");
         if (r.keep != null and r.tools) try w.print("\"zinc_rounds\":true,\"zinc_next_source\":{d},", .{r.sources + 1});
         try w.writeAll("\"zinc_no_dash\":true,");
+        if (r.tools) if (r.around) |k| if (k.hooks) |h| {
+            const before = h.any(.PreToolUse);
+            const after = h.any(.PostToolUse) or h.any(.PostToolUseFailure);
+            if (before or after) try w.print("\"zinc_hooks\":[{s}{s}{s}],", .{ if (before) "\"before\"" else "", if (before and after) "," else "", if (after) "\"after\"" else "" });
+        };
         if (r.seed) |s| try w.print("\"seed\":{d},", .{@as(i64, @bitCast(s))});
         // send only the sampling fields the user set (given bits): per-turn defaults are the server's
         {
@@ -555,11 +562,11 @@ pub const Remote = struct {
     }
 
     /// POST /zinc/tools/approve {conversation,id,decision} (docs/29).
-    pub fn approve(r: *Remote, id: []const u8, conv: []const u8, decision: []const u8) !void {
+    pub fn approve(r: *Remote, id: []const u8, conv: []const u8, decision: []const u8, note: []const u8) !void {
         var arena_state = std.heap.ArenaAllocator.init(r.gpa);
         defer arena_state.deinit();
         const a = arena_state.allocator();
-        const payload = try std.json.Stringify.valueAlloc(a, .{ .conversation = conv, .id = id, .decision = decision }, .{});
+        const payload = try std.json.Stringify.valueAlloc(a, .{ .conversation = conv, .id = id, .decision = decision, .note = note }, .{});
         const fd = hc.connect(r.port, 10) orelse return r.fail("the server stopped answering", .{});
         defer _ = libc.close(fd);
         try hc.send(a, fd, "POST", r.port, "/zinc/tools/approve", r.key, payload);
@@ -591,6 +598,7 @@ const Stream = struct {
     calls: std.ArrayList(Part) = .empty,
     ends: std.ArrayList(End) = .empty, // the server's own steps of this round, as they were shown
     beside: std.ArrayList(convo_zig.Msg) = .empty, // results of such calls that stand among `calls`
+    stopped: std.ArrayList(struct { id: []const u8, sum: []const u8, why: []const u8 }) = .empty, // by a hook
     head: bool = false,
     status: u16 = 0,
 
@@ -686,7 +694,7 @@ const Stream = struct {
                 const done = try s.event(pending.items[from..end]);
                 _ = s.ev.reset(.{ .retain_with_limit = 64 << 10 });
                 from = end + 2;
-                if (done) return;
+                if (done or s.stats.interrupted) return;
             }
             pending.replaceRangeAssumeCapacity(0, from, &.{});
         }
@@ -798,8 +806,11 @@ const Stream = struct {
         if (std.mem.eql(u8, typ, "tool_end")) {
             const ok = if (o.get("ok")) |b| b == .bool and b.bool else true;
             const ms: i64 = if (o.get("ms")) |m| if (m == .integer) m.integer else 0 else 0;
-            const sum = if (mcpOf(a, o)) |m| try steps.mcpDone(a, m, o.get("args") orelse .null) else str(o.get("summary")) orelse "";
-            const show = str(o.get("preview")) orelse "";
+            const stopped = for (s.stopped.items) |x| {
+                if (std.mem.eql(u8, x.id, str(o.get("id")) orelse "")) break x;
+            } else null; // (a hook's: the line says so, as for the terminal's own tools)
+            const sum = if (stopped) |x| x.sum else if (mcpOf(a, o)) |m| try steps.mcpDone(a, m, o.get("args") orelse .null) else str(o.get("summary")) orelse "";
+            const show = if (stopped) |x| x.why else str(o.get("preview")) orelse "";
             if (s.sink.tool) |f| try f(s.sink.ctx, json, sum, show, ok, ms);
             if (o.get("sources")) |l| if (l == .array) for (l.array.items) |x| if (x == .object) {
                 const n = @min(int(x.object.get("n")) orelse 0, 1 << 20);
@@ -832,6 +843,7 @@ const Stream = struct {
             s.stats.truncated = true;
             return;
         }
+        if (std.mem.eql(u8, typ, "tool_hook")) return s.hook(o);
         if (std.mem.eql(u8, typ, "tool_approval")) {
             const id = str(o.get("id")) orelse return;
             const conv = str(o.get("conversation")) orelse "";
@@ -843,8 +855,38 @@ const Stream = struct {
                 if (s.sink.denied) |f| try f(s.sink.ctx, try std.fmt.allocPrint(s.a, "{s} {s}", .{ str(o.get("name")) orelse "tool", args[0..@min(args.len, 300)] }), "It could carry something out, and nobody is here to allow it.");
                 break :blk "deny";
             };
-            try s.r.approve(id, conv, decision);
+            try s.r.approve(id, conv, decision, "");
         }
+    }
+
+    /// The server asks the user's hooks about a call of its own, before or after it.
+    fn hook(s: *Stream, o: std.json.ObjectMap) !void {
+        const id = str(o.get("id")) orelse return;
+        const conv = str(o.get("conversation")) orelse "";
+        // no hooks to ask here: an empty deny, which the server takes as "could not be asked"
+        const k = s.r.around orelse return s.r.approve(id, conv, "deny", "");
+        const x: Call = .{ .id = str(o.get("call")) orelse "", .name = str(o.get("name")) orelse return s.r.approve(id, conv, "deny", ""), .args = try std.json.Stringify.valueAlloc(s.a, o.get("args") orelse .null, .{}) };
+        if (std.mem.eql(u8, str(o.get("stage")) orelse "", "after")) {
+            const text = str(o.get("text")) orelse "";
+            const ok = if (o.get("ok")) |b| b == .bool and b.bool else true;
+            const all = try k.after(s.a, x, text, ok, s.sink);
+            if (s.sink.stop(s.sink.ctx)) return s.hangUp(); // Esc: nothing goes back, and the turn ends
+            return s.r.approve(id, conv, "allow", all[@min(text.len, all.len)..]);
+        }
+        var y = x;
+        var quiet = s.sink;
+        quiet.tool = null; // (the server's tool_end draws the line)
+        const said = try k.beforeTheirs(s.a, &y, quiet);
+        if (s.sink.stop(s.sink.ctx) or (said != null and said.?.stop)) return s.hangUp();
+        const no = said orelse return s.r.approve(id, conv, "allow", "");
+        if (no.step) |st| try s.stopped.append(s.a, .{ .id = try s.a.dupe(u8, x.id), .sum = st.sum, .why = st.show });
+        return s.r.approve(id, conv, "deny", no.text);
+    }
+
+    /// The user broke in while a hook ran. The reply is left as it is: `run` hangs up, and the
+    /// server, which waits for the answer, sees that and frees the turn.
+    fn hangUp(s: *Stream) void {
+        s.stats.interrupted = true;
     }
 
     /// The server ran calls of the model's, and this is all that they gave. The words since the last

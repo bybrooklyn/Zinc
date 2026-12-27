@@ -201,3 +201,40 @@ test "OwnedBp2 frees in reverse order, so a bump allocator reclaims it" {
     m.deinit();
     try std.testing.expectEqual(@as(usize, 0), fba.end_index);
 }
+
+test "BP2 zero matrix: scales 1.0, codes zp, gemv is exactly zero; with_zeros mirrors zp" {
+    const alloc = std.testing.allocator;
+    // A zero group must dequantise to 0 and gemv must be exactly 0 -- pinned
+    // bit-exactly through the oracle, not just "small". The ternary path stores
+    // scale 1.0 with code 1 (=zp); the 4-level path must store scale 0 (its
+    // zero-group code is 2, which at scale 1.0 would read back as +0.5).small".
+    for ([_]bool{ true, false }) |ternary| {
+        for ([_]bool{ false, true }) |with_zeros| {
+            var m = try OwnedBp2.init(alloc, 5, 130, ternary, with_zeros);
+            defer m.deinit();
+            const w = try alloc.alloc(f32, 5 * 130);
+            defer alloc.free(w);
+            @memset(w, 0);
+            m.quantizeFrom(w);
+            // Used scales: f16(1.0) ternary, f16(0) 4-level; stored zeros are f16(zp).
+            const want_zp: u16 = @bitCast(@as(f16, if (ternary) @as(f32, 1.0) else @as(f32, 1.5)));
+            try std.testing.expectEqual(if (ternary) @as(u16, 0x3c00) else @as(u16, 0), m.scales[0]);
+            if (m.zeros) |z| try std.testing.expectEqual(want_zp, z[0]);
+            const ng = numGroups(130);
+            const aq = try alloc.alignedAlloc(i8, .@"64", ng * 128);
+            defer alloc.free(aq);
+            const sa = try alloc.alloc(i32, ng);
+            defer alloc.free(sa);
+            @memset(aq, 7);
+            @memset(aq[130..], 0); // padded tail: sum_a must match aq
+            sa[0] = 7 * 128;
+            sa[1] = 7 * 2; // cols 128,129 only; cols 130..255 are padding
+            var y: [5]f32 = @splat(0);
+            quarry_gemv_bp2_oracle(&m.mat, aq.ptr, sa.ptr, 0.5, &y);
+            for (y) |v| try std.testing.expectEqual(@as(f32, 0), v);
+            var y2: [5]f32 = @splat(0);
+            quarry_gemv_bp2_avx512(&m.mat, aq.ptr, sa.ptr, 0.5, &y2);
+            for (y2) |v| try std.testing.expectEqual(@as(f32, 0), v);
+        }
+    }
+}

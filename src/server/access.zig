@@ -638,3 +638,25 @@ test "a proxied request needs the key, whatever its peer or Host" {
         };
     }
 }
+
+test "toolsVerdict: a keyless Tailscale peer may chat plain but not run Zinc tools or harness mode" {
+    ownForTest();
+    defer ownReset();
+    const plain = "POST /v1/chat/completions HTTP/1.1\r\n\r\n{}";
+    const zinc = "POST /v1/chat/completions HTTP/1.1\r\n\r\n{\"zinc_tools\":true}";
+    const harness = "POST /v1/chat/completions HTTP/1.1\r\nX-Zinc-Mode: harness\r\n\r\n{}";
+    for ([_][]const u8{ plain, zinc, harness }) |r| {
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .loopback, r));
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict(null, .loopback, r));
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict(null, .other, r));
+    }
+    // http.zig only consults toolsVerdict for harness/all turns; its contract
+    // here: a Tailscale peer is allowed only when keyed.
+    try std.testing.expectEqual(Verdict.no_key, toolsVerdict(null, .tailscale, plain));
+    try std.testing.expectEqual(Verdict.unauthorized, toolsVerdict("k", .tailscale, plain));
+    const keyed = "POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer k\r\n\r\n{}";
+    try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .tailscale, keyed));
+    // a forwarded Tailscale request counts as .other: ordinary check() applies the key
+    const fwd = "POST /v1/chat/completions HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n{}";
+    try std.testing.expectEqual(Verdict.ok, toolsVerdict(null, .tailscale, fwd));
+}

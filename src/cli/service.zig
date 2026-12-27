@@ -254,3 +254,14 @@ test "unit text: restart policy, journal, escaping" {
     try unitText(&w, .{ .exe = "zn", .env_file = "e" });
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "ExecStart=\"zn\" serve --port 8080\n") != null);
 }
+
+test "service: help exits 0, an unknown command or flag does not" {
+    if (!supported(@import("builtin").os.tag)) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const []const u8{ &.{"--help"}, &.{ "install", "--help" }, &.{"bogus"}, &.{ "install", "--bogus", "1" }, &.{ "install", "--port", "x" } }, [_]u8{ 0, 0, 1, 1, 1 }) |args, code| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(code, try run(std.testing.io, a, args, &out.writer));
+    }
+}

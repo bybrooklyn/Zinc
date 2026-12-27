@@ -8,6 +8,7 @@ const px = @import("ple_extract.zig");
 const po = @import("ple_out.zig");
 const hot_zig = @import("ple_hot.zig");
 const rowq = @import("../quant/rowq.zig");
+const dio_page = @import("../sys/dio.zig").page;
 const Fixture = @import("ple_cache_test.zig").Fixture;
 
 test "direct PLE reads: same gathers as the mapping at 8, 1, 0 ways" {
@@ -48,5 +49,47 @@ test "direct PLE reads: same gathers as the mapping at 8, 1, 0 ways" {
             try testing.expectEqualSlices(f32, want, got);
             try testing.expect(d.reads.load(.monotonic) > 0 and d.fails.load(.monotonic) == 0);
         }
+    }
+}
+
+test "direct reads refuse a short, pending or wrong-width file" {
+    const gpa = testing.allocator;
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const p = f.ple0();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = px.Src.of(p);
+    const total = p.shards.len * p.rows_per_shard;
+    const name = try std.fmt.allocPrint(a, "{s}/{s}/bad", .{ testing.TmpDir.parent_dir_path, tmp.sub_path });
+    // empty file: no header page
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "empty", .data = &.{} });
+    const en = try std.fmt.allocPrint(a, "{s}/{s}/empty", .{ testing.TmpDir.parent_dir_path, tmp.sub_path });
+    try testing.expectError(error.Mismatch, ple.Direct.open(try a.dupeSentinel(u8, en, 0)));
+    // a valid extract, then three ways to ruin it
+    const h = px.headerFor(src, pf.fingerprint(p), .q8g32, &.{});
+    _ = try po.toFile(testing.io, src, h, name, total, .{});
+    const good = try tmp.dir.readFileAlloc(testing.io, "bad", a, .unlimited);
+    const variants = [_]struct { sub: []const u8, bytes: []const u8 }{
+        .{ .sub = "short", .bytes = good[0 .. good.len - pf.header_size] },
+        .{ .sub = "dirty", .bytes = blk: {
+            const b = try a.dupe(u8, good);
+            b[@offsetOf(pf.Header, "pending")] = 5;
+            break :blk b;
+        } },
+        .{ .sub = "wide", .bytes = blk: {
+            const b = try a.dupe(u8, good);
+            std.mem.writeInt(u64, b[@offsetOf(pf.Header, "row_bytes")..][0..8], dio_page + 1, .little);
+            break :blk b;
+        } },
+    };
+    for (variants) |v| {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = v.sub, .data = v.bytes });
+        const vp = try std.fmt.allocPrint(a, "{s}/{s}/{s}", .{ testing.TmpDir.parent_dir_path, tmp.sub_path, v.sub });
+        try testing.expectError(error.Mismatch, ple.Direct.open(try a.dupeSentinel(u8, vp, 0)));
     }
 }

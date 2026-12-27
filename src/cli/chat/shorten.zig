@@ -58,8 +58,29 @@ pub fn soon(c: *Chat) bool {
 
 pub const Until = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
 
+/// The user's PreCompact hooks: what to keep above all, theirs added. A no of theirs ends it.
+fn hooked(c: *Chat, a: std.mem.Allocator, focus: []const u8, until: ?Until, manual: bool) ![]const u8 {
+    if (!c.hooks.any(.PreCompact)) return focus;
+    c.hookLog();
+    const trigger = if (manual) "manual" else "auto";
+    var more: std.json.ObjectMap = .empty;
+    try more.put(a, "trigger", .{ .string = trigger });
+    try more.put(a, "custom_instructions", .{ .string = if (manual) focus else "" });
+    const sink: turn.Sink = if (until) |u| .{ .ctx = u.ctx, .thinking = silent, .text = silent, .stop = u.f } else c.sink();
+    const said = c.hooks.fire(a, c.io, .PreCompact, trigger, more, if (c.coder) |k| k.modeName() else "default", sink) catch |e| return if (e == error.Interrupted) stopped(c, until) else e;
+    if (c.disp.docked and until == null) c.disp.doing("");
+    if (said.warn.len > 0) try c.note("{s}", .{said.warn});
+    if (said.deny) |why| {
+        if (until == null) try c.note("A hook stopped the shortening: {s}", .{why});
+        return error.ReplyFailed;
+    }
+    if (said.context.len == 0) return focus;
+    return std.mem.concat(a, u8, &.{ focus, if (focus.len > 0) "\n" else "", said.context });
+}
+
 /// `until`: it may be given up, without a word, once this says so. `focus`: what to keep above all, in the user's words.
-pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
+/// `manual`: the user asked for it (/compact).
+pub fn run(c: *Chat, focus: []const u8, until: ?Until, manual: bool) !void {
     if (c.eng != .remote) return c.note("/compact works with a running server (`zn serve`)", .{});
     const r = c.eng.remote;
     const msgs = c.convo.msgs.items;
@@ -67,7 +88,9 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until) !void {
     const was = r.last.context;
     const mid = msgs[msgs.len - 1].role != .assistant; // in the middle of an exchange
     const from = if (mid) c.lastExchange() orelse msgs.len else msgs.len; // it goes on in the new one
-    const sum = try ask(c, focus, until);
+    var hooks_arena = std.heap.ArenaAllocator.init(c.gpa);
+    defer hooks_arena.deinit();
+    const sum = try ask(c, try hooked(c, hooks_arena.allocator(), focus, until, manual), until);
     defer c.gpa.free(sum);
     if (c.leave.now()) return error.ReplyFailed; // another terminal may be waiting for this very one
 

@@ -188,7 +188,7 @@ fn kernels(gpa: std.mem.Allocator, m: *const engine.Model, st: *engine.State, d:
 
 fn rowName(n: usize) []const u8 {
     const names = [_][]const u8{ "", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
-    return names[n];
+    return names[@min(n, names.len - 1)];
 }
 
 /// Two-branch trees (gpu_attn's mirror): ms a round, kept to the first branch's end.
@@ -291,6 +291,7 @@ fn expertPass(gpa: std.mem.Allocator, m: *const engine.Model, st: *engine.State,
 }
 
 fn median(x: []Med) Med {
+    if (x.len == 0) return .{ .wall = 0, .expert = 0, .gpu = 0, .trips = 0, .distinct = 0, .gpu_uses = 0 };
     var r: Med = undefined;
     inline for (comptime std.meta.fieldNames(Med)) |f| {
         var v: [256]f64 = undefined;
@@ -304,4 +305,24 @@ fn median(x: []Med) Med {
 
 fn ms(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / 1e6;
+}
+
+test "median, ms and rowName: per-field upper median, empty is zero, names clamp at 9" {
+    const mk = struct {
+        fn f(v: f64) Med {
+            return .{ .wall = v, .expert = v * 2, .gpu = v * 3, .trips = v * 4, .distinct = v * 5, .gpu_uses = v * 6 };
+        }
+    }.f;
+    var odd = [_]Med{ mk(30), mk(10), mk(20) };
+    try std.testing.expectEqual(mk(20), median(&odd));
+    var even = [_]Med{ mk(40), mk(10), mk(30), mk(20) };
+    try std.testing.expectEqual(mk(30), median(&even)); // v[n/2]: the upper median
+    var one = [_]Med{mk(7)};
+    try std.testing.expectEqual(mk(7), median(&one));
+    try std.testing.expectEqual(@as(f64, 0), median(&.{}).wall);
+    try std.testing.expectEqual(@as(f64, 0), ms(0));
+    try std.testing.expectEqual(@as(f64, 1.5), ms(1_500_000));
+    try std.testing.expectEqualStrings("", rowName(0));
+    try std.testing.expectEqualStrings("9", rowName(9));
+    try std.testing.expectEqualStrings("9", rowName(100));
 }

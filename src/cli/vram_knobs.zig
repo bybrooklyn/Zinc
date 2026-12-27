@@ -79,9 +79,11 @@ pub fn fromEnvFile(text: []const u8) Knobs {
     while (it.next()) |line0| {
         const line = std.mem.trim(u8, line0, " \t\r");
         const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
-        const v = std.mem.trim(u8, line[eq + 1 ..], "\"'");
-        if (std.mem.eql(u8, line[0..eq], "ZINC_VRAM_KEEP_MB")) k.keep = parse(v);
-        if (std.mem.eql(u8, line[0..eq], "ZINC_XCACHE_MAX_MB")) k.cache_max = parse(v);
+        // systemd allows blanks around the name and the value
+        const name = std.mem.trimEnd(u8, line[0..eq], " \t");
+        const v = std.mem.trim(u8, std.mem.trim(u8, line[eq + 1 ..], " \t"), "\"'");
+        if (std.mem.eql(u8, name, "ZINC_VRAM_KEEP_MB")) k.keep = parse(v);
+        if (std.mem.eql(u8, name, "ZINC_XCACHE_MAX_MB")) k.cache_max = parse(v);
     }
     return k;
 }
@@ -111,4 +113,8 @@ test "vram knobs: flag over environment over config.json; unset stays unset" {
     try t.expectEqual(From.env, resolveFrom(.{}, cfg).keep.?);
     const f = fromEnvFile("ZINC_API_KEY=x\nZINC_XCACHE_MAX_MB=\"512\"\n# ZINC_VRAM_KEEP_MB=9\n");
     try t.expectEqual(Knobs{ .cache_max = 512 * MiB }, f);
+}
+
+test "vram knobs: blanks around the name and the value in the env file" {
+    try t.expectEqual(Knobs{ .keep = 3072 * MiB, .cache_max = 512 * MiB }, fromEnvFile(" ZINC_VRAM_KEEP_MB = 3072\nZINC_XCACHE_MAX_MB =\t'512'\r\n"));
 }

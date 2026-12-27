@@ -632,3 +632,45 @@ test "audit-isa: partial AVX-512 picks avx2, neither set falls back to the x86 t
     for ([_]std.Target.x86.Feature{ .avx512f, .avx512bw, .avx512vnni, .gfni, .avx512vbmi, .avx2, .f16c, .ssse3 }) |feat| h.removeFeature(@backingInt(feat));
     try t.expect(kern.x86.pickForTest(h).?.isa == .x86);
 }
+
+test "AVX2 bp2/bp3 gemv past the LUT size falls back to the oracle" {
+    // gemv_avx2.c: n_groups > LUT_MAX_NG (64) routes to the oracle. 65 groups is the
+    // smallest such matrix; the LUT path would overflow its stack tables instead.
+    if (@import("builtin").cpu.arch != .x86_64 or !kern.x86.avx2_ok) return;
+    const bp2 = @import("../quant/bp2.zig");
+    var prng = std.Random.DefaultPrng.init(65);
+    const rnd = prng.random();
+    const rows, const cols = .{ 17, 65 * 128 };
+    const ng: usize = 65;
+    const nrt = (rows + 7) / 8;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const aq = try a.alignedAlloc(i8, .@"64", cols);
+    for (aq) |*v| v.* = rnd.intRangeAtMost(i8, -127, 127);
+    const sum = try a.alloc(i32, cols / 64);
+    const sc = try a.alloc(f32, cols / 64);
+    for (sum, sc, 0..) |*s, *c, g| {
+        s.* = 0;
+        for (aq[g * 64 ..][0..64]) |v| s.* += v;
+        c.* = 0.013;
+    }
+    const data = try a.alignedAlloc(u8, .@"64", nrt * ng * bp2.tile_bytes + 64);
+    rnd.bytes(data);
+    const scl = try a.alloc(u16, nrt * ng * 8);
+    for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast((rnd.float(f32) - 0.3) * 0.03)));
+    const bp3 = @import("../quant/bp3.zig");
+    var want: [17]f32 = undefined;
+    var got: [17]f32 = undefined;
+    const m3: bp3.Bp3Matrix = .{ .rows = rows, .cols = cols, .n_groups = ng, .n_row_tiles = nrt, .planes = data.ptr, .scales_f16 = scl.ptr, .zeros_f16 = null };
+    bp3.quarry_gemv_bp3_oracle(&m3, aq.ptr, sum.ptr, sc.ptr, &want);
+    kern.x86.quarry_gemv_bp3_avx2(&m3, aq.ptr, sum.ptr, sc.ptr, &got);
+    try same(&want, &got);
+    const m2: bp2.Bp2Matrix = .{ .rows = rows, .cols = cols, .n_groups = ng, .n_row_tiles = nrt, .ternary = false, .planes = data.ptr, .scales_f16 = scl.ptr, .zeros_f16 = null };
+    const bp2g_avx2 = struct {
+        extern "c" fn zinc_gemv_bp2g_avx2(*const bp2.Bp2Matrix, [*]const i8, [*]const i32, [*]const f32, [*]f32) void;
+    }.zinc_gemv_bp2g_avx2;
+    xmat.zinc_gemv_bp2g_oracle(&m2, aq.ptr, sum.ptr, sc.ptr, &want);
+    bp2g_avx2(&m2, aq.ptr, sum.ptr, sc.ptr, &got);
+    try same(&want, &got);
+}

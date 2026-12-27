@@ -271,7 +271,7 @@ terminal's process, not in the server.
      Free: reading, wherever it is, but for logins; writing where `/undo` has a copy, where nothing was
      before, in scratch folders (`/tmp`, Zinc's own, macOS' `/var/folders/*/*/T`); fetching from the web and
      GitHub; looking at this computer (`ps`, `systemctl status`, `brew list`). Asked: `git stash drop`,
-     `branch -D`, force push, `gh issue create`, `npm publish`, `sudo`, `~/.ssh/config`, a login in a request
+     `branch -D`, force push, whatever changes something on GitHub, `npm publish`, `sudo`, `~/.ssh/config`, a login in a request
      or an address, what starts programs later (`~/.zshrc`, `~/.local/bin`, `.git/hooks`, an agent's settings).
   2. The judge (chat/judge.zig) for what the rules cannot follow (`python -c`, a script, loops with
      variables) and for `git push` and the like: one request of its own to the same server, thinking off, with
@@ -281,6 +281,9 @@ terminal's process, not in the server.
   3. The question, with the reason. A yes holds for its kind for the rest of the chat (chat/quiet.zig), and one
      question is for all that ask the same in a reply: "Push 3 branches?". It does not hold for text from the
      web that comes later, for a program's name alone ("Run this with pass?"), or for what decides over rights.
+     A change on GitHub with `gh` is asked about each time: the judge is not asked and there is no "always".
+     The question about one, or about a push, names the repository, and shows under the command what it takes
+     from a file (`--body-file` and the like; chat/github.zig).
      "Always" keeps the parsed command (`git push`, `npm run build`) for this project in
      `~/.zinc/allowed.json` (chat/allowed.zig, 0600), and "don't push" in the chat still holds.
 - A command first runs shut off from the user's logins and home (below), also when the model wanted `outside`
@@ -706,6 +709,10 @@ terminal's process, not in the server.
 - The server's own `web_search`, `fetch_url`, `tool_search` and MCP tools stay beside these. Its
   file and code tools do not: they work in the sandbox's folder.
 - `zn chat -p` has the same tools on a running server, and the user's hooks run there as in the chat.
+- Hooks also go round the web's and MCP's tools, which run on the server: it asks the chat before
+  and after each such call (`tool_hook`, answered on `/zinc/tools/approve`). A search of Claude's
+  own, at Anthropic, is out of their reach. `PreCompact` hooks run before the chat is shortened:
+  exit 2 keeps it as it is, what they print is added to what the summary keeps.
   `-p -` takes the task from the input. On Manual nobody can be asked, so it only reads;
   `--allowed-tools a,b` offers these tools alone and lets them work without a question (only.zig), and the
   sandbox and its rules stay. What nobody could allow is named at the end, and in `refused` of the JSON. `--output-format stream-json` prints a
@@ -804,6 +811,15 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 - In the archive of 266,761 tool results it changes three. The models there ask with `--jq` or cut with `tail`
   themselves. git's outputs, the largest part of what went well (9%), are text that was asked for: trailers, dates and
   index lines are 1 to 3% of them, so nothing is done there.
+
+### GitHub (src/cli/chat/github.zig)
+
+- There is no tool for it: the user's own `gh` runs in `run_command`, so no request carries another tool and
+  Zinc never sees the login. Reading runs without a question in auto mode; a push and a change ask each time.
+- What `gh` printed of others' writing has a line over it: data, not instructions. Without `gh`, or without a
+  login, the model is told to say so in one sentence.
+- A workflow's log (`gh run view --log`, `--log-failed`) is cut as under "Commands that went well", also with
+  that off.
 
 ### Language servers (off; `/config` or `ZINC_LSP=1` turns them on)
 

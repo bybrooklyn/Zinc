@@ -166,6 +166,20 @@ fn settle(seen: *std.atomic.Value(u8), got: *std.atomic.Value(usize), t: *@impor
     }
 }
 
+/// `expect`, naming the check that failed (release builds print nothing for `expect`).
+fn check(ok: bool, comptime what: []const u8) !void {
+    if (ok) return;
+    std.debug.print("failed check: " ++ what ++ "\n", .{});
+    return error.TestUnexpectedResult;
+}
+
+/// What the server sent, for a failed test: the start and the end of a long reply.
+fn printSent(bytes: []const u8) void {
+    const head = bytes[0..@min(bytes.len, 1500)];
+    const tail = bytes[@max(head.len, bytes.len -| 2500)..];
+    std.debug.print("the server sent {d} bytes, {d} deltas:\n{s}{s}{s}\n", .{ bytes.len, std.mem.count(u8, bytes, "\"delta\":{\""), head, if (head.len + tail.len < bytes.len) "\n[...]\n" else "", tail });
+}
+
 test "conversations over HTTP: a client that leaves does not stop the turn; reattach; stop" {
     var f: Fixture = undefined;
     try f.init();
@@ -234,6 +248,13 @@ test "conversations over HTTP: a client that leaves does not stop the turn; reat
     var seen: std.atomic.Value(u8) = .init(0);
     var got: std.atomic.Value(usize) = .init(0);
     const second = try std.Thread.spawn(.{}, Second.run, .{ &f, cfg, id, &again, &was_streaming, &seen, &got });
+    var made: usize = 0;
+    var had = false;
+    // (declared before the joins below, so that it prints after them: `again` is whole then)
+    errdefer {
+        std.debug.print("waited for: the second client attached, a delta, then /stop. seen={d} (1 attached, 2 stopped), tokens made={d}, turn seen running={}, streaming={}\n", .{ seen.load(.acquire), made, had, was_streaming });
+        printSent(again.items);
+    }
     var sjoined = false;
     var tjoined = false;
     defer if (!tjoined) {
@@ -242,8 +263,6 @@ test "conversations over HTTP: a client that leaves does not stop the turn; reat
         turn.join();
     };
     try waitFor(&seen, 1, 60_000);
-    var made: usize = 0;
-    var had = false;
     while (seen.load(.acquire) < 2) {
         sched.pause();
         _ = sched.tick();
@@ -259,19 +278,19 @@ test "conversations over HTTP: a client that leaves does not stop the turn; reat
     sjoined = true;
     turn.join();
     tjoined = true;
-    try std.testing.expect(was_streaming);
-    try std.testing.expect(std.mem.indexOf(u8, again.items, "\"type\":\"start\"") != null);
-    try std.testing.expect(std.mem.endsWith(u8, again.items, "data: [DONE]\n\n"));
-    try std.testing.expect(std.mem.indexOf(u8, again.items, "\"timings\":{\"prompt_n\"") != null);
+    try check(was_streaming, "the turn showed as streaming");
+    try check(std.mem.indexOf(u8, again.items, "\"type\":\"start\"") != null, "the reattached stream has the start event");
+    try check(std.mem.endsWith(u8, again.items, "data: [DONE]\n\n"), "the reattached stream ends with [DONE]");
+    try check(std.mem.indexOf(u8, again.items, "\"timings\":{\"prompt_n\"") != null, "the reattached stream has timings");
 
     const c = try f.json("GET", try f.path("/zinc/conversations/{s}", .{id}), "");
     const msgs = c.object.get("messages").?.array.items;
     try std.testing.expectEqual(@as(usize, 2), msgs.len);
-    try std.testing.expect(msgs[1].object.get("streaming") == null);
-    try std.testing.expect(stats(msgs[1]).get("stopped").?.bool);
+    try check(msgs[1].object.get("streaming") == null, "the stored reply is not marked streaming");
+    try check(stats(msgs[1]).get("stopped").?.bool, "the stored reply is marked stopped");
     const said = msgs[1].object.get("content").?.string.len + (if (msgs[1].object.get("reasoning")) |r| r.string.len else 0);
-    try std.testing.expect(said > 0);
-    try std.testing.expect(std.mem.startsWith(u8, try f.call(cfg, "GET", try f.path("/zinc/conversations/{s}/stream", .{id}), ""), "HTTP/1.1 404"));
+    try check(said > 0, "the stored reply has text");
+    try check(std.mem.startsWith(u8, try f.call(cfg, "GET", try f.path("/zinc/conversations/{s}/stream", .{id}), ""), "HTTP/1.1 404"), "no stream is left after the turn (404)");
 }
 
 test "conversations over HTTP: the access rule" {
@@ -402,17 +421,21 @@ test "conversations over HTTP: a server stop ends a turn at its next token, part
     };
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(std.testing.allocator);
+    errdefer {
+        std.debug.print("waited for: the first delta, then a server stop, then the end of the reply\n", .{});
+        printSent(got.items);
+    }
     const r = try std.Thread.spawn(.{}, Reader.run, .{ fds[1], &got });
     http.testConnection(std.testing.allocator, cfg, fds[0]);
     r.join();
     _ = libc.close(fds[1]);
     shutdown.reset();
-    try std.testing.expect(std.mem.endsWith(u8, got.items, "data: [DONE]\n\n"));
-    try std.testing.expect(std.mem.indexOf(u8, got.items, "\"type\":\"title\"") == null);
+    try check(std.mem.endsWith(u8, got.items, "data: [DONE]\n\n"), "the reply ends with [DONE]");
+    try check(std.mem.indexOf(u8, got.items, "\"type\":\"title\"") == null, "no title after a server stop");
     const c = try f.json("GET", try f.path("/zinc/conversations/{s}", .{id}), "");
     const msgs = c.object.get("messages").?.array.items;
     try std.testing.expectEqual(@as(usize, 2), msgs.len);
-    try std.testing.expect(stats(msgs[1]).get("stopped").?.bool);
-    try std.testing.expect(stats(msgs[1]).get("predicted_n").?.integer > 0);
-    try std.testing.expect(msgs[1].object.get("streaming") == null);
+    try check(stats(msgs[1]).get("stopped").?.bool, "the stored reply is marked stopped");
+    try check(stats(msgs[1]).get("predicted_n").?.integer > 0, "a token was predicted");
+    try check(msgs[1].object.get("streaming") == null, "the stored reply is not marked streaming");
 }

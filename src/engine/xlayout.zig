@@ -87,8 +87,11 @@ pub const Header = extern struct {
         @setRuntimeSafety(true);
         if (h.version != 4 or h.layers != layers or table.len != layers * experts * 2) return null;
         var p: Plan = .{};
+        var owned = true; // the caller takes them only with the plan
         const gu = a.alloc(Kind, layers * experts) catch return null;
+        defer if (owned) a.free(gu);
         const dn = a.alloc(Kind, layers * experts) catch return null;
+        defer if (owned) a.free(dn);
         p.gu_e = gu;
         p.dn_e = dn;
         for (0..layers) |li| for (0..experts) |e| {
@@ -103,7 +106,9 @@ pub const Header = extern struct {
         };
         const has_tcq = p.trellis(layers, experts);
         const has_table = std.mem.indexOfNone(u8, &h.tcq_table, &.{0}) != null;
-        return if (has_tcq == has_table) p else null;
+        if (has_tcq != has_table) return null;
+        owned = false;
+        return p;
     }
 
     /// The kind table for the file [layers][experts][2]u8 (expert 0's entry is kinds[]).
@@ -304,4 +309,89 @@ test "a plan with tcq3 writes a version 3 header with the codebook; v1/v2 must n
     var v3 = Header.make(7, v2, null);
     v3.version = 3; // version 3 without a tcq3 layer
     try std.testing.expect(v3.plan() == null);
+}
+
+test "version 4: the kind table round-trips every expert's formats, bad tables refuse" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const layers = 2;
+    const experts = 3;
+    var gu_e: [layers * experts]Kind = .{ .bp3, .bp2, .q8, .tcq3, .bp3, .q4 };
+    var dn_e: [layers * experts]Kind = .{ .q4, .bp3, .q8, .bp2, .tcq3, .q4 };
+    var l: Layout = .{ .layers = layers, .experts = experts, .hidden = 256, .inter = 128 };
+    l.plan.gu_e = &gu_e;
+    l.plan.dn_e = &dn_e;
+    for (0..layers) |li| {
+        l.plan.gu[li] = gu_e[li * experts];
+        l.plan.dn[li] = dn_e[li * experts];
+    }
+    const h = Header.make(7, l, 42);
+    try std.testing.expectEqual(@as(u32, 4), h.version);
+    try std.testing.expectEqual(@as(u32, 1), h.rot);
+    try std.testing.expectEqual(@as(u64, 42), h.rot_seed);
+    try std.testing.expect(h.plan() == null); // v4's table is not in the header
+    for (0..layers) |li| { // kinds[] names expert 0
+        try std.testing.expectEqual(gu_e[li * experts].code(), h.kinds[li][0]);
+        try std.testing.expectEqual(dn_e[li * experts].code(), h.kinds[li][1]);
+    }
+    try std.testing.expect(std.mem.indexOfNone(u8, &h.tcq_table, &.{0}) != null); // tcq3 somewhere: codebook carried
+    const table = try a.alloc(u8, layers * experts * 2);
+    defer a.free(table);
+    Header.writeKindTable(l, table);
+    for (0..layers) |li| {
+        for (0..experts) |e| {
+            try std.testing.expectEqual(gu_e[li * experts + e].code(), table[(li * experts + e) * 2]);
+            try std.testing.expectEqual(dn_e[li * experts + e].code(), table[(li * experts + e) * 2 + 1]);
+        }
+    }
+    const p = Header.planFromTable(&h, aa, table, layers, experts).?;
+    try std.testing.expectEqualSlices(Kind, &gu_e, p.gu_e);
+    try std.testing.expectEqualSlices(Kind, &dn_e, p.dn_e);
+    for (0..layers) |li| {
+        try std.testing.expectEqual(gu_e[li * experts], p.gu[li]);
+        try std.testing.expectEqual(dn_e[li * experts], p.dn[li]);
+        try std.testing.expectEqual(gu_e[li * experts + 1], p.guKindE(li, 1, experts));
+        try std.testing.expectEqual(dn_e[li * experts + 2], p.dnKindE(li, 2, experts));
+    }
+    // refusals (the testing allocator watches these: nothing may leak on the way out)
+    try std.testing.expect(Header.planFromTable(&h, a, table, layers + 1, experts) == null);
+    try std.testing.expect(Header.planFromTable(&h, a, table[0 .. table.len - 1], layers, experts) == null);
+    var hv = h;
+    hv.version = 3;
+    try std.testing.expect(Header.planFromTable(&hv, a, table, layers, experts) == null);
+    var bad1 = try a.dupe(u8, table);
+    defer a.free(bad1);
+    bad1[2] = 5; // a code this build does not know
+    try std.testing.expect(Header.planFromTable(&h, a, bad1, layers, experts) == null);
+    var bad2 = try a.dupe(u8, table);
+    defer a.free(bad2);
+    bad2[0] = Kind.bp2.code(); // expert 0 disagrees with kinds[]
+    try std.testing.expect(Header.planFromTable(&h, a, bad2, layers, experts) == null);
+    // tcq3 in the table needs the header's codebook, and vice versa
+    var gu0: [layers * experts]Kind = @splat(.bp3);
+    var dn0: [layers * experts]Kind = @splat(.q4);
+    var plain = l;
+    plain.plan.gu_e = &gu0;
+    plain.plan.dn_e = &dn0;
+    for (0..layers) |li| {
+        plain.plan.gu[li] = .bp3;
+        plain.plan.dn[li] = .q4;
+    }
+    const hp = Header.make(7, plain, null);
+    try std.testing.expectEqual(@as(u32, 4), hp.version);
+    try std.testing.expect(std.mem.allEqual(u8, &hp.tcq_table, 0));
+    const plain_table = try a.alloc(u8, layers * experts * 2);
+    defer a.free(plain_table);
+    Header.writeKindTable(plain, plain_table);
+    try std.testing.expect(Header.planFromTable(&hp, a, table, layers, experts) == null);
+    try std.testing.expect(Header.planFromTable(&h, a, plain_table, layers, experts) == null);
+    const pp = Header.planFromTable(&hp, aa, plain_table, layers, experts).?;
+    try std.testing.expectEqualSlices(Kind, &gu0, pp.gu_e);
+    // out of memory on either allocation: null, and the first slice is not leaked
+    var fa = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    try std.testing.expect(Header.planFromTable(&h, fa.allocator(), table, layers, experts) == null);
+    fa = .init(a, .{ .fail_index = 1 });
+    try std.testing.expect(Header.planFromTable(&h, fa.allocator(), table, layers, experts) == null);
 }

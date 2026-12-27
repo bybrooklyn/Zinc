@@ -151,7 +151,8 @@ pub fn pastedUrls(text: []const u8, out: [][]const u8) []const []const u8 {
         while (end > 0 and std.mem.indexOfScalar(u8, ".,;:!?)]}", rest[end - 1]) != null) end -= 1;
         const u = rest[0..end];
         i = at + @max(end, 4);
-        if (u.len <= "https://".len) continue;
+        const scheme = if (std.mem.startsWith(u8, u, "https://")) "https://" else "http://";
+        if (u.len <= scheme.len) continue;
         var dup = false;
         for (out[0..n]) |x| dup = dup or std.mem.eql(u8, x, u);
         if (!dup) {
@@ -215,4 +216,12 @@ test "a pasted address for a client that keeps the rounds: a call and its result
         try input(a, env, &o, &v.object, "c", &.{}, sink);
         try std.testing.expectEqual(@as(usize, 1), T.fetched);
     }
+}
+
+test "pasted links: a short http one counts, a bare scheme does not" {
+    var out: [4][]const u8 = undefined;
+    const got = pastedUrls("http://a http:// https:// https://b", &out);
+    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expectEqualStrings("http://a", got[0]);
+    try std.testing.expectEqualStrings("https://b", got[1]);
 }

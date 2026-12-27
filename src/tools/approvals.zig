@@ -6,7 +6,8 @@ const os = @import("../sys/os.zig");
 
 pub const Decision = enum { pending, allow, deny, always };
 
-pub const Pending = struct { conversation: []const u8, name: []const u8, decision: Decision = .pending };
+/// `note`: words that came with the decision (a hook's, zn chat).
+pub const Pending = struct { conversation: []const u8, name: []const u8, decision: Decision = .pending, note: []u8 = &.{} };
 
 var lock: std.atomic.Mutex = .unlocked;
 var pending: std.StringHashMapUnmanaged(*Pending) = .empty;
@@ -92,12 +93,27 @@ pub fn drop(id: []const u8, p: *Pending) void {
     take();
     _ = pending.remove(id);
     lock.unlock();
+    gpa.free(p.note);
     gpa.destroy(p);
 }
 
 /// Wait for a registered call's decision; past `timeout_ms` it is denied. Frees `p`.
 pub fn waitOn(p: *Pending, id: []const u8, timeout_ms: u64, c: Checks) !Decision {
     defer drop(id, p);
+    return until(p, timeout_ms, c);
+}
+
+/// As `waitOn`, with the words that came, copied into `a`.
+pub fn waitNote(p: *Pending, id: []const u8, timeout_ms: u64, c: Checks, a: std.mem.Allocator, note: *[]const u8) !Decision {
+    defer drop(id, p);
+    const d = try until(p, timeout_ms, c);
+    take();
+    defer lock.unlock();
+    note.* = try a.dupe(u8, p.note);
+    return d;
+}
+
+fn until(p: *Pending, timeout_ms: u64, c: Checks) !Decision {
     const t0 = os.monoNs();
     var last_tick: u64 = 0; // the first pass ticks at once, as before
     while (true) {
@@ -125,10 +141,18 @@ pub fn wait(id: []const u8, conversation: []const u8, name: []const u8, timeout_
 /// Decide `id` (from the approve endpoint). False: no such call is waiting (or it belongs
 /// to another conversation).
 pub fn decide(id: []const u8, conversation: ?[]const u8, d: Decision) bool {
+    return decideWith(id, conversation, d, "");
+}
+
+pub fn decideWith(id: []const u8, conversation: ?[]const u8, d: Decision, note: []const u8) bool {
     take();
     defer lock.unlock();
     const p = pending.get(id) orelse return false;
     if (conversation) |c| if (c.len > 0 and !std.mem.eql(u8, c, p.conversation)) return false;
+    if (note.len > 0) {
+        gpa.free(p.note);
+        p.note = gpa.dupe(u8, note) catch &.{};
+    }
     p.decision = d;
     return true;
 }
@@ -195,4 +219,25 @@ test "a waiting call gets its decision; always is remembered" {
     try std.testing.expect(decide("tw", "c", .allow));
     try std.testing.expectEqual(Decision.allow, try waitOn(p, "tw", 0, .{}));
     try std.testing.expect(!decide("tw", "c", .allow)); // gone after
+}
+
+test "decide belongs to its conversation; empty conversation decides any" {
+    const p = try register("tconv", "cA", "n");
+    try std.testing.expect(!decide("tconv", "cB", .allow)); // another conversation's call
+    try std.testing.expectEqual(Decision.pending, p.decision);
+    try std.testing.expect(decide("tconv", null, .allow)); // no conversation: any may answer
+    try std.testing.expectEqual(Decision.allow, try waitOn(p, "tconv", 0, .{}));
+    const q = try register("tconv2", "cA", "n");
+    try std.testing.expect(decide("tconv2", "", .deny)); // empty: any may answer
+    try std.testing.expectEqual(Decision.deny, try waitOn(q, "tconv2", 0, .{}));
+    try std.testing.expect(!decide("never-registered", null, .allow));
+}
+
+test "hooks server: words come with a decision" {
+    const p = try register("t-note", "c", "mcp__a__b");
+    try std.testing.expect(decideWith("t-note", "c", .deny, "why"));
+    var note: []const u8 = "";
+    try std.testing.expectEqual(Decision.deny, try waitNote(p, "t-note", 1000, .{}, std.testing.allocator, &note));
+    defer std.testing.allocator.free(note);
+    try std.testing.expectEqualStrings("why", note);
 }

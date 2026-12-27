@@ -292,9 +292,11 @@ pub fn summarize(a: std.mem.Allocator, res: std.json.ObjectMap) ![]u8 {
     var w: std.Io.Writer.Allocating = .init(a);
     defer w.deinit();
     const content = res.get("content");
-    if (content != null and content.? == .array) for (content.?.array.items, 0..) |b, i| {
+    var first = true; // not by index: a skipped first block must not leave a newline
+    if (content != null and content.? == .array) for (content.?.array.items) |b| {
         if (b != .object) continue;
-        if (i > 0) try w.writer.writeByte('\n');
+        if (!first) try w.writer.writeByte('\n');
+        first = false;
         const o = b.object;
         const ty = str(o, "type") orelse "";
         if (std.mem.eql(u8, ty, "text")) {
@@ -321,4 +323,12 @@ test {
     _ = @import("mcp_slim.zig");
     _ = Http;
     _ = @import("mcp_test.zig");
+}
+
+test "a tool result: a skipped block leaves no leading newline" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"content\":[7,{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"b\"}]}", .{});
+    try std.testing.expectEqualStrings("a\nb", try summarize(a, v.object));
 }

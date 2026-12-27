@@ -139,3 +139,46 @@ test "prefill's chunked indexer gives the same logits as attention token by toke
     }
     try check(gpa, &model, pool, null, &tokens, 64); // and close to step by step
 }
+
+test "prefill edges: empty is null, one token steps, an out-of-range token refuses before touching state" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, tiny.config);
+    defer model.deinit();
+    const vocab: u32 = @intCast(model.cfg.vocab_size);
+    var st = try model_zig.State.init(gpa, &model);
+    defer st.deinit();
+    // empty: no logits, no position consumed
+    try testing.expect((try model.prefill(&st, &.{}, true, null)) == null);
+    try testing.expect((try model.prefill(&st, &.{}, false, null)) == null);
+    try testing.expectEqual(@as(usize, 0), st.pos);
+    // one token: the step path's logits, identical on a fresh state
+    var one = try model_zig.State.init(gpa, &model);
+    defer one.deinit();
+    try expectClose((try model.step(&one, 5, true)).?, (try model.prefill(&st, &.{5}, true, null)).?);
+    try testing.expectEqual(@as(usize, 1), st.pos);
+    // out of range, first or later: refused, and the state is untouched (checked before running)
+    for ([_][]const u32{ &.{ vocab, 1, 2 }, &.{ 1, 2, vocab } }) |toks| {
+        var s = try model_zig.State.init(gpa, &model);
+        defer s.deinit();
+        s.prefill_chunk = 2;
+        try testing.expectError(error.TokenOutOfRange, model.prefill(&s, toks, true, null));
+        try testing.expectEqual(@as(usize, 0), s.pos);
+    }
+    // last valid id is in range
+    var s2 = try model_zig.State.init(gpa, &model);
+    defer s2.deinit();
+    _ = (try model.prefill(&s2, &.{ vocab - 1, 0 }, true, null)).?;
+    try testing.expectEqual(@as(usize, 2), s2.pos);
+    // want_logits=false still advances, and the next token's logits match stepping them all
+    var a = try model_zig.State.init(gpa, &model);
+    defer a.deinit();
+    var b = try model_zig.State.init(gpa, &model);
+    defer b.deinit();
+    _ = (try model.step(&a, 3, false));
+    _ = (try model.step(&a, 4, false));
+    try testing.expect((try model.prefill(&b, &.{ 3, 4 }, false, null)) == null);
+    try expectClose((try model.step(&a, 9, true)).?, (try model.step(&b, 9, true)).?);
+}
