@@ -32,7 +32,6 @@ pub const sys_pc = @import("sys/pc.zig");
 pub const mem = @import("mem/mem.zig");
 pub const gpu = @import("gpu/hal.zig");
 pub const gpu_pool = @import("gpu/pool.zig");
-pub const gpu_kernels = @import("gpu/kernels.zig");
 pub const router = @import("sched/router.zig");
 pub const expert_cache = @import("sched/expert_cache.zig");
 pub const trace = @import("trace/trace.zig");
