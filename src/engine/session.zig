@@ -18,6 +18,7 @@ const Constraint = @import("../tok/grammar_constraint.zig").Constraint;
 const Tokenizer = @import("../tok/bpe.zig").Tokenizer;
 const constrained = @import("constrained.zig");
 const prefix_cache = @import("prefix_cache.zig");
+const pf_cut = @import("pf_cut.zig");
 const pf_marks = @import("pf_marks.zig");
 const PrefixCache = prefix_cache.Cache;
 const kv_room = @import("kv_room.zig");
@@ -385,7 +386,7 @@ pub const Session = struct {
         var at = start;
         const fixed = self.marks(prompt, start, part);
         const img: ?usize = if (self.images.len > 0) self.images[0].start else null;
-        var in: Inside = .{ .ss = self, .prompt = prompt, .img = img };
+        var in: Inside = .{ .ss = self, .prompt = prompt, .img = img, .fixed = fixed };
         self.st.pf_want = in.want();
         defer self.st.pf_want = null;
         while (true) {
@@ -405,6 +406,7 @@ pub const Session = struct {
         ss: *Session,
         prompt: []const u32,
         img: ?usize,
+        fixed: [3]usize = @splat(0), // marks: those that need no cut (onTheWay) are saved here, too
 
         /// Null where they cannot be: the caller cuts the prompt at them (nextCut).
         pub fn want(x: *Inside) ?pf_marks.Want {
@@ -413,7 +415,11 @@ pub const Session = struct {
 
         fn next(p: *anyopaque, from: usize) usize {
             const x: *Inside = @ptrCast(@alignCast(p));
-            return x.ss.prefixes.?.nextPeriodic(from, x.prompt.len, x.img);
+            var best = x.ss.prefixes.?.nextPeriodic(from, x.prompt.len, x.img);
+            for (x.fixed) |m| if (m > from and onTheWay(m, x.prompt.len) and (best == 0 or m < best)) {
+                best = m;
+            };
+            return best;
         }
 
         fn put(p: *anyopaque, snap: Snapshot) void {
@@ -421,7 +427,7 @@ pub const Session = struct {
             const pc = x.ss.prefixes.?;
             x.ss.say(pc, x.prompt, snap.pos);
             defer pc.aside, pc.base = .{ false, false };
-            pc.adopt(snap, x.prompt[0..snap.pos], .periodic) catch {};
+            pc.adopt(snap, x.prompt[0..snap.pos], if (isFixed(x.fixed, snap.pos)) .marked else .periodic) catch {};
         }
     };
 
@@ -439,10 +445,16 @@ pub const Session = struct {
     pub fn nextCut(self: *const Session, prompt: []const u32, from: usize, fixed: [3]usize, img: ?usize) usize {
         if (!self.savesInside()) return self.nextMark(prompt, from, fixed, img);
         var best = self.prefixes.?.nextEnd(from, prompt.len, img);
-        for (fixed) |m| if (m > from and (best == 0 or m < best)) {
+        for (fixed) |m| if (m > from and !onTheWay(m, prompt.len) and (best == 0 or m < best)) {
             best = m;
         };
         return best;
+    }
+
+    /// Whether a mark needs no cut: between the blocks the cadence's points stand between too, and with
+    /// no end so short behind it that its tokens would be summed one by one (pf_cut.zig).
+    fn onTheWay(m: usize, end: usize) bool {
+        return m % pf_cut.block == 0 and end - m > pf_cut.short;
     }
 
     fn isFixed(fixed: [3]usize, at: usize) bool {
@@ -468,12 +480,20 @@ pub const Session = struct {
         return @max(lcp(self.history.items, prompt), lcp(self.snap_tokens.items, prompt));
     }
 
+    const long_read = 1024;
+
     /// Where prompt[from..] leaves prefix-cache entries, ascending (0: unused): the system
     /// turns' ends (turn) and `part`, where it parts from another conversation.
     pub fn marks(self: *const Session, prompt: []const u32, from: usize, part: usize) [3]usize {
         const pc = self.prefixes orelse return @splat(0);
         const tm = if (self.turn) |t| prefix_cache.turnMarks(prompt, t) else [2]usize{ 0, 0 };
         var m = [3]usize{ part, tm[0], tm[1] };
+        // a long prompt is not cut where it parts: the few tokens behind would stream every expert once
+        // more. The point stands up to a block or two before, and is saved on the way.
+        if (prompt.len - @min(from, prompt.len) >= long_read and self.savesInside() and part < prompt.len) {
+            m[0] = part - part % pf_cut.block;
+            if (!onTheWay(m[0], prompt.len)) m[0] -|= pf_cut.block;
+        }
         for (&m) |*x| {
             const img = self.images.len > 0 and self.images[0].start < x.*;
             if (x.* <= from or x.* < pc.min_len or x.* >= prompt.len or img) x.* = 0;
@@ -3122,6 +3142,27 @@ test "Session prefix geometry: lcp, near, marks and nextMark placement" {
     s.images = &imgs;
     try testing.expectEqual([3]usize{ 0, 0, 0 }, s.marks(&prompt, 0, 5));
     s.images = &.{};
+    // a long prompt: where it parts, down to a block, and no cut for it; a turn's end is a cut still
+    s.kv_base = s.st.kv_codec;
+    cache.every = 1024;
+    s.turn = 9;
+    var long: [2273]u32 = @splat(1);
+    long[0], long[70] = .{ 9, 9 };
+    try testing.expectEqual([3]usize{ 70, 70, 1984 }, s.marks(&long, 0, 2000));
+    try testing.expectEqual(@as(usize, 70), s.nextCut(&long, 0, s.marks(&long, 0, 2000), null));
+    try testing.expectEqual(@as(usize, 0), s.nextCut(&long, 70, s.marks(&long, 0, 2000), null));
+    try testing.expectEqual(@as(usize, 2240), s.marks(&long, 70, 2257)[2]);
+    // fewer tokens behind it than a chunk may end in: a block before
+    try testing.expectEqual(@as(usize, 2176), s.marks(long[0..2250], 70, 2245)[2]);
+    // a short one is cut there, as before
+    try testing.expectEqual(@as(usize, 2257), s.marks(&long, 1984, 2257)[2]);
+    var in: Session.Inside = .{ .ss = &s, .prompt = &long, .img = null, .fixed = s.marks(&long, 70, 2000) };
+    const w = in.want().?;
+    try testing.expectEqual(@as(usize, 1024), w.next(w.ctx, 70));
+    try testing.expectEqual(@as(usize, 1984), w.next(w.ctx, 1024));
+    try testing.expectEqual(@as(usize, 2048), w.next(w.ctx, 1984));
+    s.turn = null;
+    cache.every = 4;
     // periodic marks at multiples of `every`, short of the end and the first image
     try testing.expectEqual(@as(usize, 4), s.nextMark(&prompt, 0, .{ 0, 0, 0 }, null));
     try testing.expectEqual(@as(usize, 8), s.nextMark(&prompt, 4, .{ 0, 0, 0 }, null));
