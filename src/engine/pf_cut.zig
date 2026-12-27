@@ -7,6 +7,23 @@ const std = @import("std");
 pub const block = 64;
 pub const short = @import("devstep.zig").gdn_seq_max;
 
+/// A piece's tokens where the processor reads: ZINC_PREFILL_CHUNK (which the GPU's prefill takes
+/// too, prefill_dev.zig), else the caller's.
+pub fn pinned(per: usize) usize {
+    const v = std.c.getenv("ZINC_PREFILL_CHUNK") orelse return per;
+    return parse(std.mem.span(v), per);
+}
+
+fn parse(v: []const u8, per: usize) usize {
+    return @max(1, std.fmt.parseInt(usize, v, 10) catch per);
+}
+
+test "a pinned piece: a number, else the caller's" {
+    try std.testing.expectEqual(@as(usize, 2048), parse("2048", 512));
+    try std.testing.expectEqual(@as(usize, 512), parse("x", 512));
+    try std.testing.expectEqual(@as(usize, 1), parse("0", 512));
+}
+
 /// The next chunk's tokens with `left` to go, `per` at most.
 pub fn next(left: usize, per: usize) usize {
     if (left <= per) return left;

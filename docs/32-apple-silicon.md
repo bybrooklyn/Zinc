@@ -173,8 +173,9 @@ most in serve after a prompt of 2,966 tokens; the program itself 0.25 GB; the sa
 - **Threads**: the pool (one thread a core, the slow ones too: every part ran faster so, §7) and serve's step thread ask macOS for the class
   `USER_INITIATED` (`gov/prio.zig`): the fast cores, one step below what the user touches. Its helpers run
   in the default class, what can wait in `UTILITY`. A thread that sleeps costs nothing in any class.
-- **Prompts** go through the model 1,024 tokens at a time (512 elsewhere): every chunk uses nearly every expert, so
-  those that are not kept are read once a chunk. The web page's own instructions are not read ahead at the
+- **Prompts** go through the model in pieces, 512 tokens at a time in `zn serve` (its slots' setting, which overrides
+  the Mac's 1,024 of `zn gen`): every piece uses nearly every expert, so those that are not kept are read once a piece.
+  `ZINC_PREFILL_CHUNK` sets the piece; past 1,024 the restart points cut it unless `ZINC_PREFIX_EVERY` is as large. The web page's own instructions are not read ahead at the
   start on the processor (`warm_prompt.zig`): the first message would wait behind them.
 - No copy into RAM and no `mlock` on a Mac: both make memory that macOS cannot drop.
 - **GPU**: buffers in use are wired. The trunk, the K/V and scratch are 3.5 GB of wired memory at 16 GB,
@@ -214,6 +215,13 @@ plain loop. `ZINC_TRUNK_ACT8=0`: the float path, which is x86's; `=1` there: the
 read finds them in memory. It changes which experts are kept, not what is computed. M4 with 16 GB, 27 December,
 150 tokens written after 5K read, `zn serve`, both orders: 13.1 13.4 13.2 tok/s with 0, 15.1 15.3 15.3 15.5 14.9
 with 1; the read 70 to 73 and 73 to 74 tok/s.
+
+`ZINC_PF_NEXT` (on by default on a Mac; `0` off): a prompt is read on the processor in pieces, layer by layer, and each
+layer's experts that are not in memory are asked of the drive when the layer starts (xahead.zig, 4 readers). This asks for the
+next layer's too while this one's experts are computed, inside the window, so it has a whole layer's time. Only where two
+layers fit the window and macOS reports no memory pressure. M4 with 16 GB, 27 December, `zn serve`, 4,080 tokens, off on on
+off: 74.2 and 72.2 tok/s without, 78.5 and 77.9 with (+6.8 %); the experts' threads waited 32.6 % of the prompt's time
+without, 26.8 % with; the same answer in all four. `ZINC_PF_PROF=1` prints that wait, a line a prompt.
 
 ## 5. Speed
 
