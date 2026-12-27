@@ -859,7 +859,7 @@ pub const Chat = struct {
     fn generate(c: *Chat) !void {
         var n: usize = 1;
         var room = true;
-        c.disp.metered = !(c.eng == .remote and (c.eng.remote.who != null or c.eng.remote.far() != null));
+        c.disp.metered = !(c.eng == .remote and c.eng.remote.far() != null);
         defer c.step_level = null;
         c.awake.hold();
         defer c.awake.let();

@@ -103,6 +103,7 @@ pub const Display = struct {
     call_n: usize = 0, // of them, in the call being written
     meter: live.Meter = .{},
     metered: bool = false, // Zinc's own model answers: `rate` follows what it writes
+    clock: *const fn () i64 = @import("term.zig").nowMs, // when a piece came
     crew: @import("crew.zig").Crew = .{}, // its subagents
     done_buf: [96]u8 = undefined,
     t0: std.Io.Timestamp = undefined,
@@ -1373,7 +1374,7 @@ pub const Display = struct {
         defer d.lock.unlock(d.io);
         if (tokens < d.call_n) d.call_n = 0; // the next call
         d.chunks += tokens - d.call_n;
-        d.flowed(tokens - d.call_n, @import("term.zig").nowMs());
+        d.flowed(tokens - d.call_n, d.clock());
         d.call_n = tokens;
         var b: [320]u8 = undefined;
         const cmd = std.mem.eql(u8, name, "run_command");
@@ -1394,7 +1395,7 @@ pub const Display = struct {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.st.hear();
-        d.flowed(tokens -| d.chunks, @import("term.zig").nowMs());
+        d.flowed(tokens -| d.chunks, d.clock());
         d.chunks = tokens;
     }
 
@@ -1414,7 +1415,7 @@ pub const Display = struct {
         if (bytes.len > 0) { // (also thinking that is shown as it comes)
             d.lock.lockUncancelable(d.io);
             defer d.lock.unlock(d.io);
-            d.flowed(1, @import("term.zig").nowMs());
+            d.flowed(1, d.clock());
         }
         if (d.think == .done) return;
         d.think_n += @intFromBool(bytes.len > 0); // (empty: it has begun to think and shows nothing yet)
@@ -1449,7 +1450,7 @@ pub const Display = struct {
             defer d.lock.unlock(d.io);
             d.st.hear();
             d.chunks += 1;
-            d.flowed(1, d.st.heard);
+            d.flowed(1, d.clock());
         }
         if (!d.open) {
             try d.gap(.text);
