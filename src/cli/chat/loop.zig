@@ -257,7 +257,7 @@ test "the time left of a long prompt" {
     try t.expectEqual(@as(?u64, null), left(1000, .{ 100, 4800 }));
 }
 
-const Composer = struct {
+pub const Composer = struct {
     c: *Chat,
     dock: Dock,
     ed: ed_zig.Editor,
@@ -366,7 +366,7 @@ const Composer = struct {
         }
     };
 
-    fn deinit(b: *Composer) void {
+    pub fn deinit(b: *Composer) void {
         if (b.view) |l| if (l.one == null) l.pane.destroy();
         b.start.deinit(b.c.io);
         b.waiting.deinit();
@@ -1961,7 +1961,7 @@ const Composer = struct {
         return true;
     }
 
-    fn draw(b: *Composer, sb: *info.Bar) void {
+    pub fn draw(b: *Composer, sb: *info.Bar) void {
         const now = term.nowMs();
         if (b.panel != null and now >= b.typing) b.stand(now);
         b.dock.turnTo(if (b.pane()) |p| &p.sheet else null);
