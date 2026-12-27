@@ -1232,13 +1232,21 @@ fn fitting(b: []u8, s: []const u8, width: usize) []const u8 {
     if (text.width(r) <= width) return r;
     if (std.mem.indexOf(u8, r, " tok/s")) |i| {
         const from = if (std.mem.lastIndexOf(u8, r[0..i], text.sep)) |k| k + text.sep.len else 0;
-        const to = @min(r.len, i + " tok/s".len + text.sep.len);
+        var to = @min(r.len, i + " tok/s".len + text.sep.len);
+        while (to < r.len and r[to] == ' ') to += 1; // (the places a short number leaves, remote_info.zig)
         std.mem.copyForwards(u8, r[from..], r[to..]);
         r = r[0 .. r.len - (to - from)];
         if (std.mem.endsWith(u8, r, text.sep)) r = r[0 .. r.len - text.sep.len];
     }
     while (text.width(r) > width) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else r[0..0];
     return r;
+}
+
+test "in a narrower window the speed goes first, with the places it left" {
+    var b: [64]u8 = undefined;
+    const all = "Qwen4   84 tok/s    17K of 1M";
+    try std.testing.expectEqualStrings(all, fitting(&b, all, all.len));
+    try std.testing.expectEqualStrings("Qwen4   17K of 1M", fitting(&b, all, all.len - 1));
 }
 
 /// `s` without the spaces that stand past `width`.
