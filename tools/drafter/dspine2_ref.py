@@ -3,13 +3,14 @@
 (models/qwen4_dspine2.py: commit 3408a47 for the second design, 63d70e5 for the first; Apache License 2.0, Copyright
 Tencent) and apart from the engine's Zig and CUDA code. It makes inputs up (seeded), and what comes out, for the engine's
 own test: ZINC_DS2_CASE=OUT zig build test-gpu -Dtest-filter=DSpine2.
+Without the real files dspine2_made_up.py makes a drafter and a target of random weights.
 DRAFTER and TARGET: folders of safetensors (the target's embedding table and head alone are read). CPU, under 3 GB, a minute.
 Two answers a case: with float weights as Tencent has them, and with int8 ones as the engine keeps them (a scale per 64,
 max / 127) and, in the first design, without the bridge's words under 1e-4; the test compares with the second."""
 import json, os, struct, sys
 import numpy as np
 
-H, B, V = 2048, 7, 248320
+H, B = 2048, 7
 f32 = np.float32
 
 
@@ -77,6 +78,7 @@ class Net:
         s.hn = "lm_head.weight"
         s.ef, s.hf = St(f"{target}/{idx[s.en]}"), St(f"{target}/{idx[s.hn]}")
         s.quant, s.w = quant, {}
+        s.V = s.hf.raw(s.hn)[1][0]
 
     def W(s, name, scale=None):  # a weight matrix, int8 like the engine's when quant
         k = (name, scale is not None)
@@ -262,7 +264,7 @@ class Net:
             if li < 4 and s.old: h = s.bridge(li, h, ea)
         hn = rms(h, c["norm.weight"]).astype(f32)
         # the shortlist: the ids over a cut found in 2,048 bins under each row's best, as ds2_topk
-        n = V if wide else 96000
+        n = s.V if wide else 96000
         lg = np.empty((B, n), f32)
         for a in range(0, n, 8192):
             w = s.hf.rows(s.hn, a, min(n, a + 8192))
@@ -327,6 +329,7 @@ if __name__ == "__main__":
         c, d, ex = made_up(n, seed, pos, anchor, nb), f"{out}/{i}", {}
         os.makedirs(d, exist_ok=True)
         for name, quant in (("int8", True), ("float", False)):
+            wide = wide or n.V < 248320  # (no special tokens past the common words)
             toks, conf, gap, hn = (n if quant else Net(drafter, target, False)).forward(c, wide)
             print(i, name, toks, [round(x, 4) for x in conf], "gap", [round(x, 3) for x in gap], flush=True)
             ex[name] = dict(tokens=toks, conf=conf, gap=gap); hn.astype(f32).tofile(f"{d}/hn-{name}.f32")
