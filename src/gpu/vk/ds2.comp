@@ -12,3 +12,12 @@ void main() {
     if (i < p.n) F32_AT(p.x, i) = siluf(F32_AT(p.x, i));
 }
 #endif
+
+// out = x + a * y
+#ifdef K_ds2_axpy
+PC { ptr x, y, out_; float a; uint n; } p;
+void main() {
+    uint i = GIDX;
+    if (i < p.n) F32_AT(p.out_, i) = F32_AT(p.x, i) + p.a * F32_AT(p.y, i);
+}
+#endif

@@ -95,3 +95,14 @@ test "ds2_silu: x = silu(x) up to n, on the GPU" {
     try b.run("ds2_silu", .{ 4, 1, 1 }, 256, .{ p, @as(u32, 900) });
     for (try b.get(f32, p, 1000), x, 0..) |got, v, i| try near(if (i < 900) @floatCast(silu(v)) else v, got, 1e-6);
 }
+
+test "ds2_axpy: out = x + a y, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(2);
+    const x = try b.normal(&prng, 700, 1);
+    const y = try b.normal(&prng, 700, 1);
+    const out = try b.zeros(700);
+    try b.run("ds2_axpy", .{ 3, 1, 1 }, 256, .{ try b.put(x), try b.put(y), out, @as(f32, 0.5), @as(u32, 700) });
+    for (try b.get(f32, out, 700), x, y) |got, v, w| try near(v + 0.5 * w, got, 1e-6);
+}
