@@ -18,6 +18,12 @@ Zinc runs Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. It comes with
 
 Measured on 22 December 2026 with a Ryzen 9700X and DDR5-6000, the middle of three runs. With other programs on the graphics card it is slower: 55 to 66 tok/s with Discord and a browser open, on a build from 13 December. [All measurements](docs/benchmarks.md)
 
+<p align="center">
+  <img alt="The same code written at 30 and at 120 tokens a second, side by side" src="https://raw.githubusercontent.com/bybrooklyn/Zinc/media/speed-30-120.gif" width="800">
+</p>
+
+The same code at 30 and at 120 tok/s, in real time. It is drawn to compare, not recorded. 120 is a good run of the coming 1.2 when it writes code, not the average.
+
 ## Install
 
 Linux and macOS (Apple silicon), in a terminal:
