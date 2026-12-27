@@ -8,6 +8,7 @@ const Gpu = @import("gpu.zig").Gpu;
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
 const Dev = @import("devstep.zig").Dev;
+const split = @import("pf_split.zig");
 
 pub const Side = enum { cpu, gpu };
 var known: ?Side = null; // this run's (one model a process)
@@ -19,6 +20,7 @@ pub const Aside = struct {
     dev: ?*Dev,
 
     pub fn back(a: Aside, st: *State) void {
+        split.end();
         st.gpu = a.gpu;
         st.trunk = a.trunk;
         st.dev = a.dev;
@@ -39,6 +41,7 @@ pub fn aside(m: *const Model, st: *State) ?Aside {
     st.gpu = null;
     st.trunk = null;
     st.dev = null;
+    split.begin(a.gpu orelse return a);
     return a;
 }
 

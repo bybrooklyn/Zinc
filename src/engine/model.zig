@@ -523,6 +523,7 @@ pub const Model = struct {
         }
         const lg = st.logits[0..self.lm_head.rows]; // an MTP head's draft vocabulary: fewer
         st.matvec(self.lm_head, x, lg);
+        @import("pf_split.zig").keep(lg);
         return lg;
     }
 

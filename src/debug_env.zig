@@ -557,6 +557,11 @@ pub fn metalPfmm() bool {
     return read("ZINC_METAL_PFMM", bool, switchedOn);
 }
 
+/// A Mac's processor reading a prompt shares the large matrices with the GPU (pf_split.zig).
+pub fn metalPfsplit() bool {
+    return read("ZINC_METAL_PFSPLIT", bool, switchedOn);
+}
+
 /// ZINC_NUDGE=1: each written token's input on the CPU moved by the last bit, to see how far rounding alone
 /// carries a text (against what another engine changes).
 pub fn nudge() bool {

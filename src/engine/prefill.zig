@@ -156,6 +156,9 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
     var waits = @import("pf_wait.zig").Prompt.begin();
     defer waits.end(tokens.len, if (st.pool) |pl| pl.threads.len + 1 else 1);
     var done: usize = 0;
+    defer if (done >= 1000) {
+        @import("pf_split.zig").long_read = true;
+    };
     while (done < tokens.len) {
         if (warming) warm.advance(done);
         if (comptime hal.metal) if (side) |a| if (a.trunk) |d| if (tokens.len - done <= @max(per, xgpu.soon_tokens)) xgpu.soon(d, m); // (it writes on the GPU)

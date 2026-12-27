@@ -9,6 +9,7 @@ const mat = @import("mat.zig");
 const Mat = mat.Mat;
 const Pool = @import("pool.zig").Pool;
 const table = @import("pf_table.zig");
+const split = @import("pf_split.zig");
 
 pub const max_cols = 16384; // trunk_neon.c's stack buffers
 /// Smaller matrices stay float, in a prompt as in a reply (state.zig sends them to no pool).
@@ -112,6 +113,7 @@ pub fn matvec(pool: *Pool, m: Mat, x: []const f32, ids: ?[]const u32, y: []f32) 
 pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
     const k = takes(m) orelse return false;
     if (n == 0) return true;
+    table.lap(.matrices); // (the matrix before's rows, where two come in a row)
     const ng = m.cols / 64;
     const pairs = (n + 1) / 2;
     // every token's int8 values (in pairs for mm) and scales, once for all rows
@@ -128,6 +130,7 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
         qb: usize,
         ng: usize,
         chunk: usize,
+        first: usize = 0, // the rows before are another's (pf_split.zig)
 
         fn quant(p: *anyopaque, i: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
@@ -149,7 +152,7 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
 
         fn work(p: *anyopaque, i: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
-            const r0 = i * j.chunk;
+            const r0 = j.first + i * j.chunk;
             const rows = @min(j.m.rows, r0 + j.chunk) - r0;
             const st = j.m.rowBytes();
             const w = j.m.data.ptr + r0 * st;
@@ -167,9 +170,14 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
     };
     const want = @max(1, @min(m.rows / 8, (pool.threads.len + 1) * 8));
     var job: Job = .{ .k = k, .m = m, .n = n, .x = x, .y = y, .q = @ptrCast(buf[0 .. pairs * qb]), .s = @alignCast(std.mem.bytesAsSlice(f32, buf[pairs * qb ..][0 .. pairs * 4 * ng * @sizeOf(f32)])), .qb = qb, .ng = ng, .chunk = std.mem.alignForward(usize, (m.rows + want - 1) / want, 2) };
+    job.first = split.send(m, n, x);
     pool.run((pairs + 7) / 8, &job, Job.quant);
     table.lap(.pack);
-    pool.run((m.rows + job.chunk - 1) / job.chunk, &job, Job.work);
+    pool.run((m.rows - job.first + job.chunk - 1) / job.chunk, &job, Job.work);
+    if (job.first > 0) split.take(y, m.rows, job.first, n) catch { // the GPU failed: its rows here
+        job.first = 0;
+        pool.run((m.rows + job.chunk - 1) / job.chunk, &job, Job.work);
+    };
     return true;
 }
 

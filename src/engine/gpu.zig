@@ -2170,6 +2170,26 @@ pub const Gpu = struct {
     }
 
     /// The tokens of the last quantRows times int8 rows, token t's outputs at y + t * wide.
+    /// y[t] = the first `rows` rows of m times x[t], in y as [n][rows], sent and not waited for
+    /// (pf_split.zig). False: m is not here as int8 per 64.
+    pub fn mmFirstRows(self: *Gpu, m: Mat, rows: usize, n: usize, x: hal.DevPtr, y: hal.DevPtr) !bool {
+        if (comptime !hal.metal) return false;
+        const h = self.findHit(m) orelse return false;
+        if (!h.q8 or h.fact or h.gl != 6 or !self.act8 or m.cols % 64 != 0) return false;
+        try self.quantRows(x, m.cols, n, false);
+        var pw = h.dev;
+        var pq = self.bq;
+        var ps = self.bs;
+        var py = y;
+        var nr: u32 = @intCast(rows);
+        var cols: u32 = @intCast(m.cols);
+        var nn: u32 = @intCast(n);
+        var wide: u32 = nr;
+        var p = [_]?*anyopaque{ &pw, &pq, &ps, &py, &nr, &cols, &nn, &wide };
+        try self.launch(try self.func("mm_q8q8m"), .{ @intCast((n + 63) / 64), @intCast((rows + 63) / 64), 1 }, .{ 128, 1, 1 }, 0, &p);
+        return true;
+    }
+
     fn mmMetal(self: *Gpu, w: hal.DevPtr, rows_n: usize, cols_n: usize, n: usize, y: hal.DevPtr, wide_n: usize) !void {
         var pw = w;
         var pq = self.bq;
