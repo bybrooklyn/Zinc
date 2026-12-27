@@ -7,21 +7,27 @@
 [![Contributions welcome, AI too, DCO](https://img.shields.io/badge/contributions-welcome%2C%20AI%20too%2C%20DCO-brightgreen)](CONTRIBUTING.md)
 ![Made by queer people](assets/badges/made-by-queer-people.svg)
 
-Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. One program, written in Zig and C, for CUDA, Vulkan, HIP and Metal. So far the model has run on three NVIDIA cards and one AMD chip, and not yet with HIP or on a Mac ([what ran where](docs/27-status.md#what-ran-where)).
+Zinc runs Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. It comes with a chat page, a chat in the terminal and APIs for other programs. A [coding agent](#the-coding-agent) comes with 1.2.
 
-The original model is 112 GB. Zinc's version is a 42 GB download. What every token needs stays on the GPU, the experts run on the CPU, and a 22 GB table is read from the SSD as it goes.
+| Zinc 1.1.3 on an RTX 3070 Ti with 8 GB | |
+|---|---|
+| A chat with short turns | **87 tok/s** |
+| A reply to 5,000 tokens of code | **88 tok/s** |
+| A reply to 14,500 tokens of code | **103 tok/s** |
+| First word after a new 5,000-token prompt | **2.2 s** |
+| First word after a new 14,500-token prompt | **4.5 s** |
 
-**The default model has its refusals removed.** It is [OBLITERATUS's version](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) of Qwen's.
+Measured on 22 December 2026 with a Ryzen 9700X and DDR5-6000, the middle of three runs. With other programs on the graphics card it is slower: 55 to 66 tok/s with Discord and a browser open, on a build from 13 December. [All measurements](docs/benchmarks.md)
 
 ## Install
 
-Linux and macOS (Apple Silicon):
+Linux and macOS (Apple silicon), in a terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.sh | bash
 ```
 
-On a Mac this line is the way to install it. The program is not notarized by Apple, and macOS rejects a copy that a browser downloaded.
+On a Mac, use this line and not a browser download: macOS blocks that one, because the program is not notarized.
 
 Windows, in PowerShell:
 
@@ -29,68 +35,73 @@ Windows, in PowerShell:
 irm https://raw.githubusercontent.com/bybrooklyn/Zinc/main/install.ps1 | iex
 ```
 
-Then:
+Then start one of these:
 
 ```sh
-zinc          # the coding agent, in the folder you are in
-zn serve      # chat UI and APIs at http://127.0.0.1:8080
-zn claude     # or codex, pi, hermes, opencode
+zn serve      # the chat page and the APIs, at http://127.0.0.1:8080
+zn chat       # a chat in the terminal
+zn claude     # Claude Code on your own model (or codex, pi, hermes, opencode)
 ```
 
-From source: [quickstart](docs/quickstart.md). Commands, flags and settings: [docs/16](docs/16-cli-and-config.md). What works on which system: [docs/27](docs/27-status.md).
+The model is a 42 GB download, and its [refusals are removed](#the-model).
 
-**Needs:** Linux or Windows, a CPU with AVX2 (AVX-512 is faster), an NVIDIA (GTX 10-series or newer), AMD ([what to expect](docs/45-amd.md)) or Intel GPU with 8 GB, 30 GB of RAM, and 45 GB of disk. With 16 GB of RAM it reads part of the model from the SSD and is slower. Workspace file tools need Linux 5.6 or newer. CUDA on Windows is not validated yet. [macOS](docs/32-apple-silicon.md) is a preview.
+[Quickstart](docs/quickstart.md) · [Build from source](docs/quickstart.md#work-on-zinc) · [Commands and settings](docs/16-cli-and-config.md)
+
+## What you need
+
+| Part | Needed |
+|---|---|
+| Graphics card | 8 GB. NVIDIA from the GTX 10 series on, [AMD](docs/45-amd.md) or Intel |
+| RAM | 30 GB. With 16 GB it reads part of the model from the SSD and is slower |
+| Processor | AVX2. AVX-512 is faster |
+| Disk | 45 GB, on an SSD |
+| System | Linux or Windows. [macOS](docs/32-apple-silicon.md) is a preview |
+
+It is tested most on Linux with NVIDIA. CUDA on Windows is not validated yet. [What has run where](docs/27-status.md#what-ran-where)
 
 ## The coding agent
+
+**New in 1.2, which is not released yet.** To try it now, [build from source](docs/quickstart.md#work-on-zinc).
 
 ```sh
 cd your-project
 zinc                         # or: zinc "fix the failing test"
 ```
 
-`zinc` is a coding agent in the terminal, made for this one model. It reads, searches and edits the project's files, looks at pictures and runs commands. It uses the running server and starts one when there is none. The agent itself takes 9 MB of RAM when it opens. The server and the model need the rest.
+`zinc` reads, searches and edits the files of a project, looks at pictures and runs commands. It is made for this one model and takes 9 MB of RAM itself when it opens.
 
-- On Linux and macOS, commands run in a sandbox. They can change the project and use the web. They cannot reach your logins. It asks before it publishes or deletes for good. It asks before it pushes, too, unless you told it to. On Windows it runs no commands yet.
-- `/undo` takes back a message and what it did to your files, including what its commands did.
-- Shift+Tab switches to plan mode, where nothing can be changed.
-- Subagents take a piece of the work and bring back the answer.
-- Skills, MCP servers and Claude Code's command hooks work as they are.
-- Ctrl+B sends a long command to the background. Zinc is told when it ends.
-- A project can bring its own tools and rules in `.zinc/plugins`.
-- `/model` connects other models, too: OpenRouter, your ChatGPT plan, Ollama, any compatible server. One can answer in place of Qwen4, or help it when it is stuck. With one of them `zinc` works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
-- `zinc -c` goes on with the last chat in the folder. `zinc -p "fix the failing test"` does one task and prints the answer.
-- Claude Code and Codex can give Zinc work. `zinc mcp-server --help` says how.
+- **Safe by default.** On Linux and macOS commands run in a sandbox that cannot reach your logins. It asks before it publishes or deletes for good, and before it pushes, unless you told it to. On Windows it runs no commands yet.
+- **Undo.** `/undo` takes back a message and what it did to your files.
+- **Plan mode.** Shift+Tab, and nothing can be changed.
+- **Subagents and background commands.** Ctrl+B sends a long command to the background.
+- **Your setup works.** Skills, MCP servers and Claude Code's command hooks, and a project's own tools in `.zinc/plugins`.
+- **Other models too.** `/model` connects OpenRouter, your ChatGPT plan, Ollama or any compatible server. `zinc` then works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
+- **For scripts.** `zinc -p "fix the failing test"` does one task and prints the answer. `zinc -c` goes on with the last chat. Claude Code and Codex can give it work through `zinc mcp-server`.
 
-A real session on 24 December ran 192 replies at 77 tok/s on average, on the RTX 3070 Ti below with Tencent's [DSpine2 drafter](docs/16-cli-and-config.md#zn-serve): 92 in short chats, 65 at 85,000 tokens.
+In a real session on 24 December it wrote 192 replies at 77 tok/s on average: 92 in short chats, 65 at 85,000 tokens.
 
-[How it works](docs/29-tools-and-ui.md), [commands and keys](docs/29-tools-and-ui.md#commands-and-keys)
+[How it works](docs/29-tools-and-ui.md) · [Commands and keys](docs/29-tools-and-ui.md#commands-and-keys)
 
-## Speed
+## What else it does
 
-Zinc 1.1.3 on an RTX 3070 Ti 8 GB and a Ryzen 9700X, 22 December 2026. The middle of three runs with `zn serve`.
-
-| | |
-|---|---|
-| A chat with short turns | 87 tok/s |
-| A reply to 5,000 tokens of code | 88 tok/s |
-| A reply to 14,500 tokens of code | 103 tok/s |
-| First word after a new 5,000-token prompt | 2.2 s |
-| First word after a new 14,500-token prompt | 4.5 s |
-
-Quality is the distance to the uncompressed model (KL, lower is better), measured with `zn gate` on 1.1.1: code 0.033, math 0.019, prose 0.123.
-
-The goal is 100 to 140 tok/s, prompts read at 5,000 to 8,000 tok/s and a KL of 0.040. With Discord and a browser open, a build from 13 December made 55 to 66 tok/s. The rest is in [docs/benchmarks](docs/benchmarks.md).
-
-## What it does
-
-- [The coding agent](#the-coding-agent), `zinc`.
-- Chat UI (a fork of llama.cpp's) and OpenAI, Anthropic and Responses APIs.
-- Images, tool calls, web search, files, a code sandbox (Linux), JSON output.
+- A chat page in the browser, a fork of llama.cpp's.
+- OpenAI, Anthropic and Responses APIs, with images, tool calls and JSON output.
+- Web search, files and a code sandbox (Linux).
 - Up to 1M tokens of context, as far as your RAM allows. The longest prompt run so far is 325K.
 - Several conversations at once, each with its own prompt cache.
 - Speculative decoding and a built-in quantizer.
 
-Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md).
+Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md)
+
+## The model
+
+**The default model has its refusals removed.** It is [OBLITERATUS's version](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) of Qwen's Qwen4-35B-A3B.
+
+The original is 112 GB, Zinc's version 42 GB. What every token needs stays on the graphics card, the experts run on the processor, and a 22 GB table is read from the SSD as it goes.
+
+Quality is the distance to the uncompressed model (KL, lower is better): code 0.033, math 0.019, prose 0.123, measured on 1.1.1.
+
+Zinc is written in Zig and C, for CUDA, Vulkan, HIP and Metal. HIP has not run the model yet.
 
 ## Star history
 
