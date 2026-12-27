@@ -38,6 +38,17 @@ pub const Job = struct {
 pub const Prompt = struct {
     t0: u64 = 0,
     read: u64 = 0,
+    last: u64 = 0,
+    longest: u64 = 0, // a piece is what Esc waits for
+    pieces: usize = 0,
+
+    pub fn piece(p: *Prompt) void {
+        if (p.t0 == 0) return;
+        const t = Gpu.now();
+        p.longest = @max(p.longest, t - p.last);
+        p.last = t;
+        p.pieces += 1;
+    }
 
     pub fn begin() Prompt {
         if (comptime builtin.os.tag == .windows) return .{};
@@ -45,7 +56,8 @@ pub const Prompt = struct {
         on = true;
         wall.store(0, .monotonic);
         cpu.store(0, .monotonic);
-        return .{ .t0 = Gpu.now(), .read = readSoFar() };
+        const t = Gpu.now();
+        return .{ .t0 = t, .last = t, .read = readSoFar() };
     }
 
     pub fn end(p: Prompt, tokens: usize, threads: usize) void {
@@ -53,7 +65,7 @@ pub const Prompt = struct {
         on = false;
         const all = Gpu.now() - p.t0;
         const waited = (wall.load(.monotonic) -| cpu.load(.monotonic)) / @max(threads, 1);
-        std.debug.print("zn: prompt of {d} tokens: {d:.1} s, experts {d:.1} s of thread time, waited {d:.1} s a thread ({d:.1} % of the prompt), {d} MB asked of the drive\n", .{ tokens, s(all), s(wall.load(.monotonic)), s(waited), s(waited) * 100 / @max(s(all), 1e-9), (readSoFar() - p.read) >> 20 });
+        std.debug.print("zn: prompt of {d} tokens: {d:.1} s in {d} pieces, the longest {d:.1} s, experts {d:.1} s of thread time, waited {d:.1} s a thread ({d:.1} % of the prompt), {d} MB asked of the drive\n", .{ tokens, s(all), p.pieces, s(p.longest), s(wall.load(.monotonic)), s(waited), s(waited) * 100 / @max(s(all), 1e-9), (readSoFar() - p.read) >> 20 });
     }
 };
 

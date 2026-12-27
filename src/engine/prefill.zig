@@ -104,7 +104,7 @@ pub const Sink = struct {
 /// Feed `tokens` into st; afterwards st.x holds the last token's final mix, as after `step`.
 /// `streams`, if set, gets each token's final HC streams ([n][hidden * hc_count]); `sink`
 /// gets them a chunk at a time.
-pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits: ?[]f32, streams: ?[]f32, sink: ?Sink) !void {
+pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, logits: ?[]f32, streams: ?[]f32, sink: ?Sink) !void {
     const t_chunk = ttft.now();
     defer ttft.add(.chunks, t_chunk);
     const pstart = st.prof;
@@ -116,7 +116,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     defer rt.prefill = was;
     // the trunk resident on the GPU when there is one (calibration, per-token logits and
     // a streams buffer use the host path)
-    if (st.gdn_round != null and per < tokens.len) return error.RoundChunked; // one pass
+    if (st.gdn_round != null and per_asked < tokens.len) return error.RoundChunked; // one pass
     const side = @import("pf_side.zig").aside(m, st); // (a Mac whose processor reads faster)
     defer if (side) |a| a.back(st);
     if (st.trunk) |d| {
@@ -130,7 +130,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
             }
             if (profile) |timing| timing.device_calls += 1;
             const pos0 = st.pos;
-            if (@import("prefill_dev.zig").run(m, st, d, tokens, per, sink)) |_| return else |e| {
+            if (@import("prefill_dev.zig").run(m, st, d, tokens, per_asked, sink)) |_| return else |e| {
                 // no VRAM even for small chunks, before any ran: the host path (per-matvec GPU)
                 if (e != error.NoVramForPrefill or st.pos != pos0) return e;
                 std.debug.print("zn: prefill: no VRAM for the GPU-resident trunk's buffers; the host path instead\n", .{});
@@ -140,6 +140,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     const c = &m.cfg;
     const H = c.hidden_size;
     const H4 = H * c.hc_count;
+    const per = if (st.gdn_round == null) @import("pf_cut.zig").pinned(per_asked) else per_asked;
     if (st.decode_profile) |profile| profile.host_calls += 1;
     var arena = std.heap.ArenaAllocator.init(st.allocator);
     defer arena.deinit();
@@ -151,7 +152,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
     var warm: @import("ple_warm.zig").Warm = undefined;
     const warming = warm.begin(m, st, tokens, per);
     defer if (warming) warm.stop();
-    const waits = @import("pf_wait.zig").Prompt.begin();
+    var waits = @import("pf_wait.zig").Prompt.begin();
     defer waits.end(tokens.len, if (st.pool) |pl| pl.threads.len + 1 else 1);
     var done: usize = 0;
     while (done < tokens.len) {
@@ -195,6 +196,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
         st.pos = p0 + n;
         done += n;
         if (st.pf_want) |w| if (done < tokens.len and w.next(w.ctx, st.pos - 1) == st.pos) savePoint(st, w);
+        waits.piece();
         if (st.chunk_hook) |h| try h.f(h.ctx);
     }
 }
