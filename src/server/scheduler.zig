@@ -445,11 +445,13 @@ pub const Scheduler = struct {
             const t = s.active.items[i];
             if (t.cancel.load(.acquire)) s.finish(t) else i += 1;
         }
+        s.holdBackground();
         var pre: ?*Ticket = null;
         var decoding: usize = 0;
         var real: u32 = 0;
         for (s.active.items) |t| {
             if (t.parkedGrow()) continue; // slot released for the tool run
+            if (t.yielded) continue;
             if (!t.spec) real += 1;
             if (t.replay.len > 0 or t.fed < t.prompt.len or (t.grow_mode and t.growPending()) or (t.exact and !t.ended)) {
                 // an exact retry has fed == prompt.len but still needs its first
@@ -476,6 +478,44 @@ pub const Scheduler = struct {
     fn realActive(s: *Scheduler) bool {
         for (s.active.items) |t| if (!t.spec) return true;
         return false;
+    }
+
+    /// Background requests wait while another one is answered. They end where they would keep
+    /// one from its slot or its memory: who asked asks again.
+    fn holdBackground(s: *Scheduler) void {
+        var front = false;
+        var short = false;
+        var any = false;
+        for (s.active.items) |t| {
+            if (t.background) any = true else if (!t.spec and !t.parkedGrow()) {
+                front = true;
+                short = short or t.mem_paused;
+            }
+        }
+        if (!any) return;
+        {
+            s.lock.lockUncancelable(s.io);
+            defer s.lock.unlock(s.io);
+            for (s.incoming.items) |t| if (!t.background and !t.spec) {
+                front = true;
+                short = short or s.waitedLong(t);
+            };
+        }
+        short = short or (front and s.slots.sessions.len < 2);
+        const at = now(s.io);
+        var i: usize = 0;
+        while (i < s.active.items.len) {
+            const t = s.active.items[i];
+            if (t.background and short) {
+                t.truncated = true;
+                s.finish(t);
+                continue;
+            }
+            i += 1;
+            if (!t.background) continue;
+            t.yielded = front;
+            if (front) s.memPing(t, at);
+        }
     }
 
     /// Publishes the non-spec, non-parked active count for /zinc/stats.
@@ -1620,6 +1660,7 @@ test {
     _ = @import("scheduler_test.zig");
     _ = @import("defer_sched_test.zig");
     _ = @import("once_sched_test.zig");
+    _ = @import("background_sched_test.zig");
     _ = @import("last_point_sched_test.zig");
     _ = @import("grow_points_test.zig");
     _ = @import("stop_sched_test.zig");

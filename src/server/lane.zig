@@ -47,6 +47,8 @@ pub const Ticket = struct {
     preempt: ?*const std.atomic.Value(bool) = null,
     /// Its chat (conv_store.chatKey; 0: not known): what is kept of it goes when that is deleted.
     chat: u32 = 0,
+    background: bool = false, // it runs while nothing else does
+    yielded: bool = false, // (the scheduler's: held just now, no rounds)
     // shared, under lock
     lock: std.atomic.Mutex = .unlocked,
     out: std.ArrayList(u32) = .empty, // tokens not yet taken (the scheduler's gpa)
@@ -142,7 +144,7 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
     if (prompt.len >= s.max_context) return error.ContextTooLong;
     const hook = s.st.chunk_hook;
     s.read_at = 0;
-    var t: Ticket = .{ .prompt = prompt, .images = s.images, .max_tokens = max_tokens, .stop_id = stop_id, .params = params, .prng = s.prng, .constraint = s.constraint, .watch = .{ .tok = s.stops.tok, .filt = .{ .stops = s.stops.list } }, .guard_repeat = s.guard_repeat and s.constraint == null, .guard_skip = s.guard_skip, .think = s.cap, .once = s.once, .chat = s.chat };
+    var t: Ticket = .{ .prompt = prompt, .images = s.images, .max_tokens = max_tokens, .stop_id = stop_id, .params = params, .prng = s.prng, .constraint = s.constraint, .watch = .{ .tok = s.stops.tok, .filt = .{ .stops = s.stops.list } }, .guard_repeat = s.guard_repeat and s.constraint == null, .guard_skip = s.guard_skip, .think = s.cap, .once = s.once, .chat = s.chat, .background = s.background };
     defer t.out.deinit(q.gpa);
     q.submit(q.ctx, &t);
     var got: std.ArrayList(u32) = .empty;

@@ -156,6 +156,7 @@ pub const Session = struct {
     /// The request says that nobody goes on with its chat once it is answered ("zinc_once":
     /// a subagent, a check). The scheduler's slot sessions hold `aside` instead.
     once: bool = false,
+    background: bool = false, // "zinc_background": lane.Ticket.background
     /// And of which chat it is (conv_store.chatKey; 0: not known). A slot has it in its State.
     chat: u32 = 0,
     /// The chat held was asked so: `going` between its tool calls, `over` once it has its

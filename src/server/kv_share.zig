@@ -33,7 +33,7 @@ fn chargeBut(s: *Scheduler, slot: usize, own: ?*const Ticket, paused: ?*const Ti
     };
     var res: u64 = 0;
     for (s.active.items) |t| {
-        if (t.spec or t.slot_released or t.slot == slot or t.mem_paused or t == paused) continue; // own, or paused: it holds no forward window
+        if (t.spec or t.slot_released or t.slot == slot or t.mem_paused or t.yielded or t == paused) continue; // own, or paused: it holds no forward window
         const ss = &(s.slots.sessions[t.slot] orelse continue);
         // to its next check, at least the first window (it was admitted with; checked is 1
         // until its first token's recheck)
@@ -67,7 +67,7 @@ pub fn peersLive(s: *Scheduler, slot: usize) bool {
 /// paused forever: its own growth drives the freeing check it faces.
 pub fn peerProgressing(s: *Scheduler, t: *const Ticket) bool {
     for (s.active.items) |x| {
-        if (x == t or x.spec or x.slot_released or x.mem_paused or x.cancel.load(.acquire)) continue;
+        if (x == t or x.spec or x.slot_released or x.mem_paused or x.yielded or x.cancel.load(.acquire)) continue;
         if (x.fed < x.prompt.len or x.grow_mode and x.growPending()) return true;
         if (!x.grow_mode or x.ended) return true;
     }
@@ -104,7 +104,7 @@ fn wholeFits(s: *Scheduler, t: *const Ticket, paused: ?*const Ticket, over: usiz
 pub fn older(s: *Scheduler, t: *const Ticket) bool {
     for (s.active.items) |x| {
         if (x == t) return false;
-        if (!x.spec and !x.slot_released) return true;
+        if (!x.spec and !x.slot_released and !x.background) return true; // (a background one is last in line)
     }
     return false;
 }
@@ -198,7 +198,7 @@ fn anyPaused(s: *Scheduler) bool {
 pub fn allPaused(s: *Scheduler) bool {
     var any = false;
     for (s.active.items) |t| {
-        if (t.spec or t.slot_released or t.cancel.load(.acquire)) continue;
+        if (t.spec or t.slot_released or t.background or t.cancel.load(.acquire)) continue;
         any = true;
         if (!t.mem_paused) return false;
     }
