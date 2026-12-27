@@ -775,6 +775,7 @@ fn runAgentAlive(io: std.Io, alloc: std.mem.Allocator, agent: Agent, port: u16, 
         argv[i + 1] = z.ptr;
     }
     argv[passthru.items.len + 1] = null;
+    @import("chat/here.zig").beside(io, port); // a server that a chat started stays while the agent does
     if (win) { // no fork/exec: spawn the agent and wait for it
         var child = std.process.spawn(io, .{ .argv = blk: {
             var av = try alloc.alloc([]const u8, passthru.items.len + 1);

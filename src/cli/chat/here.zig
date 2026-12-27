@@ -16,6 +16,38 @@ pub fn at(io: std.Io, p: u16) void {
     t.detach();
 }
 
+/// For a program that is about to take this process's place (`zn claude`): the server hears from
+/// a small helper for as long as it runs. Windows: we stay as its parent.
+pub fn beside(io: std.Io, p: u16) void {
+    if (@import("builtin").os.tag == .windows) return at(io, p);
+    if (@import("builtin").is_test) return;
+    helper(p, every_s * 1000);
+}
+
+/// A fork that asks while this process lives, exec or not: then it is the helper's parent no more,
+/// so another program with the same number cannot be taken for it.
+pub fn helper(p: u16, every_ms: u32) void {
+    const c = std.c;
+    const program = c.getpid();
+    if (c.fork() != 0) return; // (no helper: as before)
+    _ = c.setsid(); // the program's Ctrl+C is not for us
+    const none = c.open("/dev/null", .{ .ACCMODE = .RDWR }); // and its pipes are not ours to hold
+    for (0..3) |fd| _ = c.dup2(none, @intCast(fd));
+    var fd: c.fd_t = 3;
+    while (fd < 1024) : (fd += 1) _ = c.close(fd);
+    const step = 200;
+    var waited: u32 = every_ms;
+    while (c.getppid() == program) : (waited += step) {
+        if (waited >= every_ms) {
+            ask(p);
+            waited = 0;
+        }
+        const ts: c.timespec = .{ .sec = 0, .nsec = step * std.time.ns_per_ms };
+        _ = c.nanosleep(&ts, null);
+    }
+    c._exit(0);
+}
+
 fn run(io: std.Io) void {
     while (true) {
         ask(port.load(.acquire));
