@@ -215,6 +215,9 @@ read finds them in memory. It changes which experts are kept, not what is comput
 150 tokens written after 5K read, `zn serve`, both orders: 13.1 13.4 13.2 tok/s with 0, 15.1 15.3 15.3 15.5 14.9
 with 1; the read 70 to 73 and 73 to 74 tok/s.
 
+A prompt read on the processor asks the drive for a layer's experts that are not in memory when the layer starts
+(xahead.zig, 4 readers). `ZINC_PF_PROF=1` prints how long the threads on experts waited, a line a prompt.
+
 ## 5. Speed
 
 Bytes a token: the int8 trunk ~2.4 GB (all of it is read each token, lm_head included) plus
