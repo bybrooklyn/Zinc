@@ -92,6 +92,15 @@ The goal is 100 to 140 tok/s, prompts read at 5,000 to 8,000 tok/s and a KL of 0
 
 Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md).
 
+## Star history
+
+<a href="https://www.star-history.com/#bybrooklyn/Zinc&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=bybrooklyn/Zinc&type=date&theme=dark&legend=top-left">
+    <img alt="Star history of bybrooklyn/Zinc" src="https://api.star-history.com/chart?repos=bybrooklyn/Zinc&type=date&legend=top-left" width="600">
+  </picture>
+</a>
+
 ## More
 
 [Quickstart](docs/quickstart.md) · [Docs](docs/README.md) · [Contributing](CONTRIBUTING.md) (AI-assisted work is welcome, under the DCO) · [Sponsor](https://github.com/sponsors/bybrooklyn)
