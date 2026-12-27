@@ -1,3 +1,4 @@
+#pragma once
 // The 4-bit trellis (F 14, src/quant/quant_tcq4.h) in Q4's tiles, to signed levels: zp is 0 and the integer dots equal
 // the CPU's (dot - 128 sum) exactly. No table in memory: level index k (5 bits) is -level[k ^ 31], and the 16 positive
 // levels sit in four registers that prmt indexes, 4 columns at a time.

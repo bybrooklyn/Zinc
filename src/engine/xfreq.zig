@@ -114,7 +114,8 @@ fn seed(x: *XCache, layers: []const ?bpx.Layer) !void {
             var best: ?usize = null;
             for (0..E) |e| {
                 const i = l * E + e;
-                if (s.slot_of[i] >= 0 or s.cnt[i] <= 0 or (s.classOf(i) == 1) != (sl >= s.mid[l])) continue;
+                const r = s.range(l, s.classOf(i));
+                if (s.slot_of[i] >= 0 or s.cnt[i] <= 0 or sl < r[0] or sl >= r[1]) continue;
                 if (best == null or s.cnt[i] > s.cnt[best.?]) best = i;
             }
             const i = best orelse continue; // (none left of this slot's size)
