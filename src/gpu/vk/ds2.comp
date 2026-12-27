@@ -1,0 +1,188 @@
+#version 460
+// DSpine2's rows and lists (dspine2.cuh; dspine2.zig). The network follows Tencent's sglang_dspine
+// (Apache License 2.0, Copyright Tencent). Second design only.
+#include "common.glsl"
+#include "exact.glsl"
+#include "ds2.glsl"
+
+#ifdef K_ds2_silu
+PC { ptr x; uint n; } p;
+void main() {
+    uint i = GIDX;
+    if (i < p.n) F32_AT(p.x, i) = siluf(F32_AT(p.x, i));
+}
+#endif
+
+// out = x + a * y
+#ifdef K_ds2_axpy
+PC { ptr x, y, out_; float a; uint n; } p;
+void main() {
+    uint i = GIDX;
+    if (i < p.n) F32_AT(p.out_, i) = F32_AT(p.x, i) + p.a * F32_AT(p.y, i);
+}
+#endif
+
+// The five layers' raw context: base + the six taps mixed by probs [5][6].
+#ifdef K_ds2_ctx
+PC { ptr taps, base, probs, out_; } p;
+void main() {
+    uint i = GIDX;
+    if (i >= 5u * DS2_H) return;
+    uint l = i / DS2_H, d = i % DS2_H;
+    float a = F32_AT(p.base, d);
+    for (uint j = 0u; j < 6u; j++) a += F32_AT(p.taps, j * DS2_H + d) * F32_AT(p.probs, l * 6u + j);
+    F32_AT(p.out_, i) = a;
+}
+#endif
+
+// The seven rows that enter layer 0: the anchor's embedding + the MTP-like delta, then six slots
+// (their learned embedding + lat[s] up[s], scaled to the anchor's RMS); ctx0 on every row.
+#ifdef K_ds2_slots
+PC { ptr ea, md, lat, up, slot, ctx0, h; } p;
+void main() {
+    uint s = BID.y, d = GIDX;
+    if (s == 0u) {
+        F32_AT(p.h, d) = F32_AT(p.ea, d) + F32_AT(p.md, d) + F32_AT(p.ctx0, d);
+        return;
+    }
+    float e = 0.f;
+    for (uint i = TID.x; i < DS2_H; i += BDIM.x) e += F32_AT(p.ea, i) * F32_AT(p.ea, i);
+    float rms = sqrt(max(ds2Sum(e) / float(DS2_H), 1e-6f));
+    float a = F32_AT(p.slot, (s - 1u) * DS2_H + d);
+    for (uint r = 0u; r < 512u; r++) a += F32_AT(p.lat, (s - 1u) * 512u + r) * bf(uint(U16_AT(p.up, ((s - 1u) * 512u + r) * DS2_H + d)));
+    F32_AT(p.h, s * DS2_H + d) = rms * a + F32_AT(p.ctx0, d);
+}
+#endif
+
+// Queries [7][16][512: 256 q, 256 gate] and the block's keys [7][2][256]: normed (weights 1 + w),
+// roped on their first 64 dims at pos + row, the queries scaled per head. Grid (18, 7), 256 threads.
+#ifdef K_ds2_qk
+PC { ptr qin, kin, qw, qs, kw, q, k, at; float log_theta; } p;
+void main() {
+    uint pos = U32_AT(p.at, 1u), r = BID.y, h = BID.x, t = TID.x;
+    bool isq = h < 16u;
+    ptr x = isq ? p.qin + uint64_t(r * 8192u + h * 512u) * 4 : p.kin + uint64_t(r * 512u + (h - 16u) * 256u) * 4;
+    ptr w = isq ? p.qw : p.kw;
+    float xt = F32_AT(x, t);
+    float inv = inversesqrt(ds2Sum(xt * xt) / 256.f + 1e-6f);
+    float v = xt * inv * F32_AT(w, t);
+    if (t < 64u) {
+        uint i = t & 31u, o = t ^ 32u;
+        // (exp and sine correctly rounded and reduced: the drivers' own lose the angle at long positions)
+        float ang = float(pos + r) * expRn(-float(2u * i) / 64.f * p.log_theta);
+        float n = round(ang * 0.15915493667125702f);
+        precise float rh = ang - n * 6.25f; // exact for n < 2^19
+        vec2 rr = ddAdd(vec2(rh, 0.f), twoProd(-n, 0.03318530693650246f));
+        float red = rr.x + (rr.y - n * 2.430837753308879e-10f), s = sin(red), c = cos(red);
+        float u = F32_AT(x, o) * inv * F32_AT(w, o);
+        v = t < 32u ? v * c - u * s : v * c + u * s;
+    }
+    if (isq) F32_AT(p.q, (r * 16u + h) * 256u + t) = v * F32_AT(p.qs, h * 256u + t);
+    else F32_AT(p.k, (r * 2u + h - 16u) * 256u + t) = v;
+}
+#endif
+
+// The groups of 4 tokens (sel, kb a row) that rows of the target's attention picked, kept for the drafter.
+#ifdef K_ds2_keep
+PC { ptr sel, out_; uint kb; } p;
+void main() {
+    for (uint i = TID.x; i < p.kb; i += 256u) U32_AT(p.out_, BID.x * p.kb + i) = U32_AT(p.sel, BID.x * p.kb + i);
+}
+#endif
+
+// The target positions each of the 5 layers reads: lst [5][DS2_LIST], cnt [5] (dspine2.cuh). A block a layer, 512 threads.
+#ifdef K_ds2_pick
+PC { ptr kept, at; uint kb, rows; ptr lst, cnt; } p;
+shared uint mask[16];
+void main() {
+    uint l = BID.x, t = TID.x, from = U32_AT(p.at, 0u), pos = U32_AT(p.at, 1u);
+    ptr lst = p.lst + uint64_t(l) * DS2_LIST * 4;
+    if (U32_AT(p.at, 3u) == 0u || pos <= 2048u) {
+        for (uint q = from + t; q < pos; q += 512u) U32_AT(lst, q - from) = q;
+        if (t == 0u) U32_AT(p.cnt, l) = pos - from;
+        return;
+    }
+    uint tail = (pos - 512u) & ~3u;
+    uint g = t < p.kb ? U32_AT(p.kept, (l * p.rows + U32_AT(p.at, 2u)) * p.kb + t) : ~0u;
+    bool ok = g < tail / 4u;
+    uvec4 ballot = subgroupBallot(ok);
+    if ((t & 31u) == 0u) mask[t / 32u] = (gl_SubgroupInvocationID & 32u) != 0u ? ballot.y : ballot.x;
+    barrier();
+    uint before = bitCount(mask[t / 32u] & ((1u << (t & 31u)) - 1u)), n = 0u;
+    for (uint w = 0u; w < 16u; w++) {
+        uint c = bitCount(mask[w]);
+        if (w < t / 32u) before += c;
+        n += c;
+    }
+    n = min(n, 384u);
+    if (ok && before < n)
+        for (uint i = 0u; i < 4u; i++) U32_AT(lst, before * 4u + i) = g * 4u + i;
+    for (uint q = tail + t; q < pos; q += 512u) U32_AT(lst, n * 4u + q - tail) = q;
+    if (t == 0u) U32_AT(p.cnt, l) = n * 4u + pos - tail;
+}
+#endif
+
+// The target's K and V rows at lst's positions as bf16, [i][2][256], from its int8 rows (256 codes, a float
+// scale per 32) or NVFP4 ones (E2M1 codes, an E4M3 scale per 16, the row's float). Grid (DS2_LIST, 2), 256 threads.
+#ifdef K_ds2_kv
+PC { ptr K, V, ok, ov, lst, cnt; uint eight; } p;
+float e4m3f(uint b) {
+    uint e = (b >> 3) & 15u, m = b & 7u;
+    if (e == 15u && m == 7u) return uintBitsToFloat(0x7fc00000u);
+    float v = e == 0u ? float(m) * 0.001953125f : float(8u + m) * uintBitsToFloat((e + 117u) << 23);
+    return (b & 0x80u) != 0u ? -v : v;
+}
+float e2m1f(uint c) {
+    uint e = (c >> 1) & 3u, mb = c & 1u;
+    uint b = e != 0u ? (e + 126u) << 23 | mb << 22 : mb * (126u << 23);
+    return uintBitsToFloat(b | (c & 8u) << 28);
+}
+float kvAt(ptr r, uint t) {
+    if (p.eight != 0u) return float(int(I8(r + t).v[0])) * F32_AT(r + 256, t / 32u);
+    float a = e2m1f(uint(U8(r + t / 2u).v[0]) >> (4u * (t & 1u)) & 15u) * e4m3f(uint(U8(r + 128u + t / 16u).v[0]));
+    return a * F32_AT(r + 144, 0u);
+}
+uint16_t toBf(float v) {
+    uint u = floatBitsToUint(v);
+    return uint16_t((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+void main() {
+    uint t = TID.x;
+    if (BID.x >= U32_AT(p.cnt, 0u)) return;
+    uint64_t from = uint64_t(U32_AT(p.lst, BID.x) * 2u + BID.y) * (p.eight != 0u ? 288u : 148u);
+    uint to = (BID.x * 2u + BID.y) * 256u + t;
+    U16_AT(p.ok, to) = toBf(kvAt(p.K + from, t));
+    U16_AT(p.ov, to) = toBf(kvAt(p.V + from, t));
+}
+#endif
+
+// h += rms(h) * scale * p + the next layer's context. Grid 7, 512 threads.
+#ifdef K_ds2_writeback
+PC { ptr h, q, ctx; float scale; } p;
+void main() {
+    ptr x = p.h + uint64_t(BID.x * DS2_H) * 4, y = p.q + uint64_t(BID.x * DS2_H) * 4;
+    float s = 0.f;
+    for (uint i = TID.x; i < DS2_H; i += BDIM.x) s += F32_AT(x, i) * F32_AT(x, i);
+    float k = sqrt(ds2Sum(s) / float(DS2_H)) * p.scale;
+    for (uint i = TID.x; i < DS2_H; i += BDIM.x) F32_AT(x, i) += k * F32_AT(y, i) + F32_AT(p.ctx, i);
+}
+#endif
+
+// One token of the tail, before its first product: cat [4096] = the row's normed state h, then the normed
+// embedding of *tok. 512 threads.
+#ifdef K_ds2_tail_e
+PC { ptr tok, h, e, enw, cat; } p;
+void main() {
+    uint t = TID.x;
+    ptr er = p.e + uint64_t(U32_AT(p.tok, 0u)) * DS2_H * 2;
+    float x[4];
+    float s = 0.f;
+    for (uint i = 0u; i < 4u; i++) x[i] = bf(uint(U16_AT(er, t + i * 512u))), s += x[i] * x[i];
+    s = inversesqrt(ds2Sum(s) / float(DS2_H) + 1e-6f);
+    for (uint i = 0u; i < 4u; i++) {
+        uint d = t + i * 512u;
+        F32_AT(p.cat, d) = F32_AT(p.h, d);
+        F32_AT(p.cat, DS2_H + d) = x[i] * s * F32_AT(p.enw, d);
+    }
+}
+#endif

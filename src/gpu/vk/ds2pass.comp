@@ -1,0 +1,437 @@
+#version 460
+// DSpine2's pass (dspine2.cuh; dspine2.zig): attention, the GDN reader, the bridge and the tail.
+// The network follows Tencent's sglang_dspine (Apache License 2.0, Copyright Tencent).
+#include "common.glsl"
+#include "exact.glsl"
+#include "ds2.glsl"
+
+// Attention over the keys in slices: block (slice, KV group, row) reads its DS2_KS keys once for the group's 8 query
+// heads, and writes the slice's unnormalised sum exp(s - m) v per head (part [SL][7][16][256]) and (m, sum exp(s - m))
+// (pst [SL][7][16][2]). Grid (DS2_SL, 2, 7), 256 threads. Slices past the row's keys write m = -inf, sum 0.
+#ifdef K_ds2_attn_part
+#define DS2_KS 64u
+PC { ptr q, kb, vb, K, V, part, pst, lst, cnt; } p;
+shared float qs[8][256], sc[64][8], mm[8], ll[8];
+void main() {
+    uint sl = BID.x, g = BID.y, r = BID.z, t = TID.x, w = t >> 5, l = t & 31u;
+    uint n = U32_AT(p.cnt, 0u), nk = n + r + 1u, j0 = sl * DS2_KS, j1 = min(j0 + DS2_KS, nk), cs = j1 > j0 ? j1 - j0 : 0u;
+    for (uint hh = 0u; hh < 8u; hh++) qs[hh][t] = F32_AT(p.q, (r * 16u + g * 8u + hh) * 256u + t) * 0.0625f;
+    barrier();
+    for (uint j = j0 + w; j < j1; j += 8u) {
+        float k8[8];
+        if (j < n) {
+            uint row = p.lst != uint64_t(0) ? U32_AT(p.lst, j) : j;
+            uvec4 u = U32x4(p.K + uint64_t((row * 2u + g) * 256u + l * 8u) * 2).v[0];
+            k8[0] = bf(u.x & 0xffffu), k8[1] = uintBitsToFloat(u.x & 0xffff0000u);
+            k8[2] = bf(u.y & 0xffffu), k8[3] = uintBitsToFloat(u.y & 0xffff0000u);
+            k8[4] = bf(u.z & 0xffffu), k8[5] = uintBitsToFloat(u.z & 0xffff0000u);
+            k8[6] = bf(u.w & 0xffffu), k8[7] = uintBitsToFloat(u.w & 0xffff0000u);
+        } else {
+            uint at = ((j - n) * 2u + g) * 256u + l * 8u;
+            [[unroll]] for (uint i = 0u; i < 8u; i++) k8[i] = F32_AT(p.kb, at + i);
+        }
+        for (uint hh = 0u; hh < 8u; hh++) {
+            float s = qs[hh][l * 8u] * k8[0];
+            [[unroll]] for (uint i = 1u; i < 8u; i++) s += qs[hh][l * 8u + i] * k8[i];
+            s = warpSum(s);
+            if (l == 0u) sc[j - j0][hh] = s;
+        }
+    }
+    barrier();
+    if (t < 8u) {
+        float m = NEG_INF, s = 0.f;
+        for (uint j = 0u; j < cs; j++) m = max(m, sc[j][t]);
+        for (uint j = 0u; j < cs; j++) {
+            float e = exp(sc[j][t] - m);
+            sc[j][t] = e;
+            s += e;
+        }
+        mm[t] = cs != 0u ? m : NEG_INF, ll[t] = s;
+    }
+    barrier();
+    float acc[8];
+    [[unroll]] for (uint hh = 0u; hh < 8u; hh++) acc[hh] = 0.f;
+    for (uint j = j0; j < j1; j++) {
+        float v;
+        if (j < n) {
+            uint row = p.lst != uint64_t(0) ? U32_AT(p.lst, j) : j;
+            v = bf(uint(U16_AT(p.V, (row * 2u + g) * 256u + t)));
+        } else v = F32_AT(p.vb, ((j - n) * 2u + g) * 256u + t);
+        for (uint hh = 0u; hh < 8u; hh++) acc[hh] += sc[j - j0][hh] * v;
+    }
+    uint base = (sl * 7u + r) * 16u + g * 8u;
+    for (uint hh = 0u; hh < 8u; hh++) F32_AT(p.part, (base + hh) * 256u + t) = acc[hh];
+    if (t < 8u) F32_AT(p.pst, (base + t) * 2u) = mm[t], F32_AT(p.pst, (base + t) * 2u + 1u) = ll[t];
+}
+#endif
+
+// Joins the slices of ds2_attn_part: one block a (row, head), 256 threads (one per dim). Writes
+// out [7][16][256] gated, stats [7][32] = the sink's share, then tanh(lse / 10).
+#ifdef K_ds2_attn_fin
+#define DS2_SL 33u
+PC { ptr part, pst, sink, qin, out_, stats; } p;
+void main() {
+    uint h = BID.x, r = BID.y, t = TID.x, idx = r * 16u + h;
+    float M = NEG_INF;
+    for (uint sl = 0u; sl < DS2_SL; sl++) M = max(M, F32_AT(p.pst, (sl * 112u + idx) * 2u));
+    float L = 0.f, O = 0.f;
+    for (uint sl = 0u; sl < DS2_SL; sl++) {
+        float m = F32_AT(p.pst, (sl * 112u + idx) * 2u);
+        if (m == NEG_INF) continue;
+        float e = exp(m - M);
+        L += e * F32_AT(p.pst, (sl * 112u + idx) * 2u + 1u);
+        O += e * F32_AT(p.part, (sl * 112u + idx) * 256u + t);
+    }
+    float lse = M + log(L), ps = sigm(F32_AT(p.sink, h) - lse);
+    F32_AT(p.out_, idx * 256u + t) = O / L * (1.f - ps) * sigm(F32_AT(p.qin, r * 8192u + h * 512u + 256u + t));
+    if (t == 0u) F32_AT(p.stats, r * 32u + h) = ps, F32_AT(p.stats, r * 32u + 16u + h) = tanh(0.1f * lse);
+}
+#endif
+
+// The target's GDN state read by the block, one value head h a block (grid 32, 128 threads).
+// q [7][2048]; z [7][zs]; bnd [3][bs] the projections (q, then k and v if wy) of the target's last three
+// inputs, of which the last nb exist. cw [cols][4] conv taps. wy: the block's own k, v, a, b ([7][10304])
+// update the state row by row, written as the rows' deltas.
+#ifdef K_ds2_gdn
+PC { ptr S, q, kv, z; uint zs; ptr bnd; uint bs, nb; ptr cw, dt, alog, nw, out_; uint wy; } p;
+shared float qs[7][128], ks[7][128];
+float softplus(float x) {
+    if (x > 20.f) return x;
+    float u = exp(x);
+    if (u >= 0.5f) return log(1.f + u);
+    float a = u / (2.f + u), a2 = a * a; // log1p(u) = 2 atanh(u / (2 + u))
+    return 2.f * a * (1.f + a2 * (0.33333334f + a2 * (0.2f + a2 * (0.14285715f + a2 * 0.11111111f))));
+}
+void main() {
+    uint h = BID.x, hk = h / 2u, d = TID.x;
+    bool wy = p.wy != 0u;
+    float scale = 0.08838834764831845f;
+    float v[7];
+    for (uint s = 0u; s < (wy ? 3u : 1u); s++) { // q, k, v: a 4-tap conv over time, silu; q and k to unit length
+        uint col = (s == 2u ? 4096u + h * 128u : s * 2048u + hk * 128u) + d;
+        ptr src = s == 0u ? p.q + uint64_t(hk * 128u + d) * 4 : p.kv + uint64_t((s == 1u ? hk * 128u : 2048u + h * 128u) + d) * 4;
+        uint st = s == 0u ? 2048u : 10304u;
+        float w[4];
+        for (uint i = 0u; i < 4u; i++) w[i] = bf(uint(U16_AT(p.cw, col * 4u + i)));
+        float x[10];
+        for (uint i = 0u; i < 3u; i++) x[i] = i + p.nb >= 3u ? F32_AT(p.bnd, i * p.bs + col) : 0.f;
+        for (uint i = 0u; i < DS2_B; i++) x[3u + i] = F32_AT(src, i * st);
+        for (uint i = 0u; i < DS2_B; i++) {
+            float c = siluf(w[0] * x[i] + w[1] * x[i + 1u] + w[2] * x[i + 2u] + w[3] * x[i + 3u]);
+            if (s == 2u) {
+                v[i] = c;
+                continue;
+            }
+            float u = c * inversesqrt(ds2Sum(c * c) + 1e-6f);
+            if (s == 0u) qs[i][d] = u;
+            else ks[i][d] = u;
+        }
+    }
+    barrier();
+    float rq[7], rk[7];
+    for (uint i = 0u; i < DS2_B; i++) rq[i] = 0.f, rk[i] = 0.f;
+    for (uint k = 0u; k < 128u; k++) {
+        float s = F32_AT(p.S, h * 16384u + k * 128u + d);
+        for (uint i = 0u; i < DS2_B; i++) rq[i] += qs[i][k] * s;
+        if (wy)
+            for (uint i = 0u; i < DS2_B; i++) rk[i] += ks[i][k] * s;
+    }
+    float cg[7], dl[7];
+    float cum = 0.f;
+    for (uint i = 0u; i < DS2_B; i++) {
+        float o = rq[i] * scale;
+        if (wy) {
+            float xa = F32_AT(p.kv, i * 10304u + 10240u + h) + F32_AT(p.dt, h);
+            cum -= exp(F32_AT(p.alog, h)) * softplus(xa);
+            cg[i] = cum;
+            float beta = sigm(F32_AT(p.kv, i * 10304u + 10272u + h));
+            o *= exp(cum);
+            float r = v[i] - exp(cum) * rk[i];
+            for (uint j = 0u; j < i; j++) {
+                float e = exp(cum - cg[j]);
+                r -= ds2Sum(ks[i][d] * ks[j][d]) * e * dl[j];
+                o += scale * ds2Sum(qs[i][d] * ks[j][d]) * e * dl[j];
+            }
+            dl[i] = beta * r;
+            o += scale * ds2Sum(qs[i][d] * ks[i][d]) * dl[i];
+        }
+        float inv = inversesqrt(ds2Sum(o * o) / 128.f + 1e-6f);
+        F32_AT(p.out_, i * 4096u + h * 128u + d) = o * inv * F32_AT(p.nw, d) * sigm(F32_AT(p.z, i * p.zs + h * 128u + d));
+    }
+}
+#endif
+
+// out[r][i] = lm_head[ids[r][i]] . (x[r] + x2[r]), the head's int8 rows (rb bytes: 2048 codes, then an
+// f16 scale per 64). Eight ids a block, 256 threads; id -1 gives -1e9.
+#ifdef K_ds2_gather
+PC { ptr x, x2, ids, lm; uint rb; ptr out_; uint n; } p;
+void main() {
+    uint r = BID.y, t = TID.x;
+    float a[8];
+    for (uint i = 0u; i < 8u; i++) {
+        a[i] = F32_AT(p.x, r * DS2_H + t * 8u + i);
+        if (p.x2 != uint64_t(0)) a[i] += F32_AT(p.x2, r * DS2_H + t * 8u + i);
+    }
+    for (uint j = BID.x * 8u; j < min(p.n, BID.x * 8u + 8u); j++) {
+        int id = I32(p.ids + uint64_t(r * p.n + j) * 4).v[0];
+        float s = 0.f;
+        if (id >= 0) {
+            ptr row = p.lm + uint64_t(uint(id)) * p.rb;
+            uvec2 w = U32x2(row + t * 8u).v[0];
+            for (uint i = 0u; i < 4u; i++)
+                s += a[i] * float(int(w.x << (24u - 8u * i)) >> 24) + a[4u + i] * float(int(w.y << (24u - 8u * i)) >> 24);
+            s *= hf(uint(U16_AT(row + DS2_H, t / 8u)));
+        }
+        s = ds2Sum(s);
+        if (t == 0u) F32_AT(p.out_, r * p.n + j) = id >= 0 ? s : -1e9f;
+    }
+}
+#endif
+
+// The rows' predicted embeddings: the sum of their entries' rows (idx, prob, cnt), core tokens from ec
+// ([8192][2048] bf16) and the others from the whole table e. Grid 6, 1024 threads. The four quarters of
+// the entries go two at a time: all four at once are over the 32 KB some drivers give.
+#ifdef K_ds2_embmix
+PC { ptr idx, prob, cnt, ec, e, out_; } p;
+shared float part[2][2048];
+void main() {
+    uint r = BID.x, t = TID.x & 255u, q = TID.x >> 8, n = U32_AT(p.cnt, r);
+    for (uint half_ = 0u; half_ < 2u; half_++) {
+        if ((q >> 1) == half_) {
+            float a[8];
+            for (uint i = 0u; i < 8u; i++) a[i] = 0.f;
+            for (uint j = q; j < n; j += 4u) {
+                uint i = U32_AT(p.idx, r * 8704u + j);
+                float pr = F32_AT(p.prob, r * 8704u + j);
+                ptr row = i < 8192u ? p.ec + uint64_t(i) * DS2_H * 2 : p.e + uint64_t(i - 8192u) * DS2_H * 2;
+                uvec4 w = U32x4(row + t * 16u).v[0];
+                for (uint c = 0u; c < 4u; c++) a[2u * c] += pr * bf(w[c] & 0xffffu), a[2u * c + 1u] += pr * uintBitsToFloat(w[c] & 0xffff0000u);
+            }
+            for (uint i = 0u; i < 8u; i++) part[q & 1u][t * 8u + i] = a[i];
+        }
+        barrier();
+        for (uint d = TID.x; d < DS2_H; d += 1024u)
+            F32_AT(p.out_, r * DS2_H + d) = half_ == 0u ? part[0][d] + part[1][d] : F32_AT(p.out_, r * DS2_H + d) + part[0][d] + part[1][d];
+        barrier();
+    }
+}
+#endif
+
+// The ids of (about) each row's K best of x [n][V], in no order: a 2048-bin histogram under the row's
+// maximum finds the cut. ids [n][K], -1 past the last; extra: the last 128 are extra .. extra + 127. Grid n, 1024 threads.
+#ifdef K_ds2_topk
+PC { ptr x; uint V, K; float width; ptr ids; int extra; } p;
+shared uint bin[2048], at, cut;
+void main() {
+    uint t = TID.x, K = p.K, V = p.V;
+    ptr x = p.x + uint64_t(BID.x) * V * 4, ids = p.ids + uint64_t(BID.x * K) * 4;
+    if (p.extra != 0) {
+        K -= 128u;
+        if (t < 128u) I32(ids + uint64_t(K + t) * 4).v[0] = p.extra + int(t);
+    }
+    bin[t] = 0u, bin[1024u + t] = 0u;
+    for (uint j = t; j < K; j += 1024u) I32(ids + uint64_t(j) * 4).v[0] = -1;
+    float m = NEG_INF;
+    for (uint j = t; j < V; j += 1024u) m = max(m, F32_AT(x, j));
+    m = ds2Max(m);
+    float q = 2048.f / p.width;
+    for (uint j = t; j < V; j += 1024u) {
+        precise float b = (m - F32_AT(x, j)) * q;
+        if (b < 2048.f) atomicAdd(bin[uint(b)], 1u);
+    }
+    barrier();
+    if (t == 0u) {
+        uint n = 0u, b = 0u;
+        while (b < 2048u && n + bin[b] <= K) n += bin[b++];
+        cut = b, at = 0u;
+    }
+    barrier();
+    float lim = float(cut);
+    for (uint j = t; j < V; j += 1024u) {
+        precise float b = (m - F32_AT(x, j)) * q;
+        if (b < lim) I32(ids + uint64_t(atomicAdd(at, 1u)) * 4).v[0] = int(j);
+    }
+}
+#endif
+
+// tok[0] = the id of the best of n scores; its probability among them in *conf. 256 threads.
+#ifdef K_ds2_argmax
+PC { ptr x, ids; uint n; ptr tok, conf; } p;
+shared float bv[256];
+shared int bi[256];
+void main() {
+    uint t = TID.x;
+    float v = NEG_INF;
+    int b = 0;
+    for (uint j = t; j < p.n; j += 256u) {
+        int id = I32(p.ids + uint64_t(j) * 4).v[0];
+        if (id >= 0 && F32_AT(p.x, j) > v) v = F32_AT(p.x, j), b = id;
+    }
+    bv[t] = v, bi[t] = b;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (t < s && (bv[t + s] > bv[t] || (bv[t + s] == bv[t] && bi[t + s] < bi[t]))) bv[t] = bv[t + s], bi[t] = bi[t + s];
+        barrier();
+    }
+    float m = bv[0];
+    float s = 0.f;
+    for (uint j = t; j < p.n; j += 256u)
+        if (I32(p.ids + uint64_t(j) * 4).v[0] >= 0) s += exp(F32_AT(p.x, j) - m);
+    s = ds2Sum(s);
+    if (t == 0u) U32_AT(p.tok, 0u) = uint(bi[0]), F32_AT(p.conf, 0u) = 1.f / s;
+}
+#endif
+
+// ds2_argmax for a request that samples: token s is drawn (dspine2.cuh has the numbers' layout;
+// sampler.drawOwn is the same on the processor). Grid 1, 1024 threads, one a candidate. Its one product
+// in f64 is done in whole numbers: not every card here has f64.
+#ifdef K_ds2_dice
+PC { ptr x, ids, par, out_; uint s; } p;
+shared uint64_t key[1024];
+shared uint wt[1024];
+// ceil((double)top_p * (double)total), top_p in [0, 1], total < 2^34
+uint64_t share(float top, uint64_t total) {
+    if (!(top > 0.f)) return uint64_t(0);
+    if (top >= 1.f) return total;
+    uint bits = floatBitsToUint(top), ex = bits >> 23;
+    uint64_t prod = uint64_t(ex != 0u ? (bits & 0x7fffffu) | 0x800000u : bits) * total; // < 2^58
+    if (prod == uint64_t(0)) return prod;
+    int msb = int(prod >> 32) != 0 ? 32 + findMSB(uint(prod >> 32)) : findMSB(uint(prod));
+    if (msb > 52) { // to 53 bits, ties to even, as the f64 product rounds
+        int sh = msb - 52;
+        uint64_t rem = prod & ((uint64_t(1) << sh) - uint64_t(1)), half_ = uint64_t(1) << (sh - 1), q = prod >> sh;
+        if (rem > half_ || (rem == half_ && (q & uint64_t(1)) != uint64_t(0))) q++;
+        prod = q << sh;
+    }
+    int down = 150 - int(max(ex, 1u));
+    if (down >= 64) return uint64_t(1);
+    uint64_t low = prod & ((uint64_t(1) << down) - uint64_t(1));
+    return (prod >> down) + uint64_t(low != uint64_t(0) ? 1 : 0);
+}
+// the high half of a * b
+uint64_t mulHi(uint64_t a, uint64_t b) {
+    uint a0 = uint(a), a1 = uint(a >> 32), b0 = uint(b), b1 = uint(b >> 32), h00, l00, h01, l01, h10, l10, h11, l11;
+    umulExtended(a0, b0, h00, l00);
+    umulExtended(a0, b1, h01, l01);
+    umulExtended(a1, b0, h10, l10);
+    umulExtended(a1, b1, h11, l11);
+    uint64_t mid = uint64_t(h00) + uint64_t(l01) + uint64_t(l10);
+    return (uint64_t(h11) << 32 | uint64_t(l11)) + uint64_t(h01) + uint64_t(h10) + (mid >> 32);
+}
+float xAt(uint j) { return F32_AT(p.x, j); }
+int idAt(uint j) { return I32(p.ids + uint64_t(j) * 4).v[0]; }
+void main() {
+    uint t = TID.x;
+    float v = xAt(t);
+    bool ok = idAt(t) >= 0 && abs(v) < uintBitsToFloat(0x7f800000u);
+    float m = ds2Max(ok ? v : NEG_INF);
+    float sum = ds2Sum(ok ? exp(v - m) : 0.f);
+    // score (its bits in an order that sorts) over the place counted down, 0 for no candidate: a bitonic sort
+    uint b = v == 0.f ? 0u : floatBitsToUint(v); // (-0 sorts as 0)
+    key[t] = ok ? uint64_t((b >> 31) != 0u ? ~b : b | 0x80000000u) << 32 | uint64_t(1023u - t) : uint64_t(0);
+    barrier();
+    for (uint k = 2u; k <= 1024u; k <<= 1u)
+        for (uint j = k >> 1; j > 0u; j >>= 1u) {
+            uint o = t ^ j;
+            if (t < o) {
+                uint64_t a = key[t], c = key[o];
+                if ((t & k) == 0u ? a < c : a > c) key[t] = c, key[o] = a;
+            }
+            barrier();
+        }
+    uint top = floatBitsToUint(F32_AT(p.par, 1u));
+    uint at = 1023u - uint(key[t]);
+    wt[t] = key[t] != uint64_t(0) && (top == 0u || t < top) ? uint(expRn((xAt(at) - m) * F32_AT(p.par, 0u)) * 16777216.f) : 0u;
+    barrier();
+    if (t != 0u) return;
+    uint64_t total = uint64_t(0), cum = uint64_t(0);
+    for (uint j = 0u; j < 1024u; j++) total += uint64_t(wt[j]);
+    uint64_t lim = share(F32_AT(p.par, 2u), total);
+    uint n = 0u;
+    for (; n < 1024u && wt[n] > 0u && (n == 0u || cum < lim); n++) cum += uint64_t(wt[n]);
+    uint64_t r = uint64_t(floatBitsToUint(F32_AT(p.par, 4u + 2u * p.s))) << 32 | uint64_t(floatBitsToUint(F32_AT(p.par, 3u + 2u * p.s)));
+    uint64_t left = mulHi(r, cum);
+    uint pick = key[0] != uint64_t(0) ? uint(idAt(1023u - uint(key[0]))) : 0u; // (no q: the likeliest)
+    bool drawn = false;
+    for (uint j = 0u; j < n; j++) {
+        uint id = uint(idAt(1023u - uint(key[j])));
+        uint e = 3u * DS2_B + 2u + 2u * DS2_B * j + 2u * p.s;
+        F32_AT(p.out_, e) = uintBitsToFloat(id);
+        F32_AT(p.out_, e + 1u) = float(wt[j]);
+        if (!drawn && left < uint64_t(wt[j])) pick = id, drawn = true;
+        if (!drawn) left -= uint64_t(wt[j]);
+    }
+    F32_AT(p.out_, 1u + p.s) = uintBitsToFloat(pick);
+    F32_AT(p.out_, 1u + DS2_B + p.s) = 1.f / sum;
+    F32_AT(p.out_, 2u * DS2_B + 2u + p.s) = uintBitsToFloat(n);
+}
+#endif
+
+// Each of 6 rows' 16 best of its 8192 core logits, their softmax at inverse temperature beta, as the
+// entries ds2_embmix reads (idx, prob [6][8704], cnt [6]). Of equal logits the lower index. Grid 6, 256 threads.
+#ifdef K_ds2_top16
+PC { ptr x; float beta; ptr idx, prob, cnt; } p;
+shared float bv[8];
+shared uint bi[8];
+void main() {
+    uint r = BID.x, t = TID.x;
+    ptr x = p.x + uint64_t(r * 8192u) * 4, idx = p.idx + uint64_t(r * 8704u) * 4, prob = p.prob + uint64_t(r * 8704u) * 4;
+    float v[32];
+    float top = 0.f, sum = 0.f, mine = 0.f;
+    for (uint j = 0u; j < 32u; j++) v[j] = F32_AT(x, j * 256u + t);
+    for (uint k = 0u; k < 16u; k++) {
+        float m = NEG_INF;
+        uint b = ~0u;
+        for (uint j = 0u; j < 32u; j++)
+            if (v[j] > m) m = v[j], b = j * 256u + t;
+        for (uint o = 16u; o > 0u; o >>= 1u) {
+            float w = subgroupShuffleDown(m, o);
+            uint c = subgroupShuffleDown(b, o);
+            // (only a warp's first lane is read: what the others take from past it does not reach it)
+            if (w > m || (w == m && c < b)) m = w, b = c;
+        }
+        if ((t & 31u) == 0u) bv[t / 32u] = m, bi[t / 32u] = b;
+        barrier();
+        m = bv[0], b = bi[0];
+        for (uint w = 1u; w < 8u; w++)
+            if (bv[w] > m || (bv[w] == m && bi[w] < b)) m = bv[w], b = bi[w];
+        barrier();
+        b &= 8191u; // (in range whatever the logits: NaN ones have no best)
+        if (k == 0u) top = m;
+        float e = exp((m - top) * p.beta);
+        sum += e;
+        if (t == k) mine = e, U32_AT(idx, k) = b;
+        if (b % 256u == t) v[b / 256u] = NEG_INF;
+    }
+    if (t < 16u) F32_AT(prob, t) = mine / sum;
+    if (t == 0u) U32_AT(p.cnt, r) = 16u;
+}
+#endif
+
+// The bridge's causal attention (8 heads of 64, a distance penalty per head): u [7][512] = what each row's
+// query hn [7][512] hears of the keys and values en [7][1024: k, v] of rows 0 .. its own. Grid 7, 512 threads.
+#ifdef K_ds2_hear
+PC { ptr hn, en, u; } p;
+shared float w[16];
+void main() {
+    uint i = BID.x, t = TID.x, h = t / 64u;
+    float slope = 0.25f * exp2(float(h) / 7.f), q = F32_AT(p.hn, i * 512u + t);
+    float sc[7];
+    float m = NEG_INF;
+    for (uint j = 0u; j <= i; j++) {
+        float s = warpSum(q * F32_AT(p.en, j * 1024u + t));
+        if ((t & 31u) == 0u) w[t / 32u] = s;
+        barrier();
+        sc[j] = (w[2u * h] + w[2u * h + 1u]) * 0.125f - slope * float(i - j);
+        m = max(m, sc[j]);
+        barrier();
+    }
+    float sum = 0.f, a = 0.f;
+    for (uint j = 0u; j <= i; j++) {
+        float pr = exp(sc[j] - m);
+        sum += pr;
+        a += pr * F32_AT(p.en, j * 1024u + 512u + t);
+    }
+    F32_AT(p.u, i * 512u + t) = a / sum;
+}
+#endif

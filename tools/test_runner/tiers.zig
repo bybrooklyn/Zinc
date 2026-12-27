@@ -60,6 +60,7 @@ const gpu = [_][]const u8{
     "gpu.hip_test.",
     "engine.skinny_test.",
     "engine.dspine2_test.",
+    "engine.dspine2_kernel_test.",
     "engine.round_x_test.",
     "engine.chain_test.",
     "engine.xwrap_test.",

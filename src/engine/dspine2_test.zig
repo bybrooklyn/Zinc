@@ -13,8 +13,9 @@ const sampler = @import("../tok/sampler.zig");
 
 const H = 2048;
 
-fn cuda() !*Gpu {
-    if (hal.metal or hal.hip or hal.vulkan()) return testkit.skip("DSpine2 is CUDA only", .{});
+/// CUDA's card, or Vulkan's.
+pub fn card() !*Gpu {
+    if (hal.metal or hal.hip) return testkit.skip("DSpine2 runs on CUDA and Vulkan", .{});
     return Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
 }
 
@@ -26,12 +27,12 @@ fn up(gpu: *Gpu, x: anytype) !hal.DevPtr {
     return p;
 }
 
-fn near(want: f32, got: f32, tol: f32) !void {
+pub fn near(want: f32, got: f32, tol: f32) !void {
     try testing.expectApproxEqAbs(want, got, tol * (1 + @abs(want)));
 }
 
 test "ds2_top16: each row's 16 best core logits and their softmax, the lower index of equal ones, on the GPU" {
-    const gpu = try cuda();
+    const gpu = try card();
     defer gpu.deinit();
     var ar = std.heap.ArenaAllocator.init(testing.allocator);
     defer ar.deinit();
@@ -78,7 +79,7 @@ test "ds2_top16: each row's 16 best core logits and their softmax, the lower ind
 }
 
 test "ds2_hear: a row hears the rows up to its own, 8 heads with a distance penalty each, on the GPU" {
-    const gpu = try cuda();
+    const gpu = try card();
     defer gpu.deinit();
     var prng = std.Random.DefaultPrng.init(7);
     var q: [7 * 512]f32 = undefined;
@@ -215,7 +216,7 @@ fn attnCase(gpu: *Gpu, a: std.mem.Allocator, n: usize, use_lst: bool) !void {
 }
 
 test "ds2_attn_part and ds2_attn_fin: each row's heads over the shared keys and its own, the old formula, on the GPU" {
-    const gpu = try cuda();
+    const gpu = try card();
     defer gpu.deinit();
     var ar = std.heap.ArenaAllocator.init(testing.allocator);
     defer ar.deinit();
@@ -226,7 +227,7 @@ test "ds2_attn_part and ds2_attn_fin: each row's heads over the shared keys and 
 }
 
 test "ds2_tail_e: the tail's input is the row's state and the last token's normed embedding, on the GPU" {
-    const gpu = try cuda();
+    const gpu = try card();
     defer gpu.deinit();
     var ar = std.heap.ArenaAllocator.init(testing.allocator);
     defer ar.deinit();
@@ -264,7 +265,7 @@ test "ds2_tail_e: the tail's input is the row's state and the last token's norme
 }
 
 test "ds2_dice: the draws and their q are sampler.drawOwn's for the same random numbers, on the GPU" {
-    const gpu = try cuda();
+    const gpu = try card();
     defer gpu.deinit();
     var ar = std.heap.ArenaAllocator.init(testing.allocator);
     defer ar.deinit();
@@ -344,7 +345,7 @@ test "a pass of a real DSpine2 checkpoint drafts what another implementation dra
     const root = std.mem.span(std.c.getenv("ZINC_DS2_CASE") orelse return testkit.skip("set ZINC_DS2_CASE to a folder of cases", .{}));
     const io = testing.io;
     const gpa = testing.allocator;
-    const gpu = try cuda();
+    const gpu = try card();
     defer gpu.deinit();
     var ar = std.heap.ArenaAllocator.init(gpa);
     defer ar.deinit();
