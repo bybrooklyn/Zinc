@@ -1022,6 +1022,7 @@ pub const Chat = struct {
             defer c.gpa.free(t);
             try c.pasted.note(c.gpa, l.pastes);
             try c.disp.said(l.shown);
+            if (c.coder) |k| k.dropKept();
             var ar: std.heap.ArenaAllocator = .init(c.gpa);
             defer ar.deinit();
             const said = c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t }) catch |e| {

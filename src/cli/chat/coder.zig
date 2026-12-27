@@ -197,6 +197,7 @@ pub const Coder = struct {
         c.again = 0;
         c.last = 0;
         c.looks = 0;
+        c.dropKept();
     }
 
     /// Said under a result, once at the fourth and once at the eighth look for one message that changed
@@ -252,6 +253,12 @@ pub const Coder = struct {
     /// A project whose files this chat changes, with its account for /undo; `name` stands before its
     /// paths for the user ("~/utils/").
     pub const Own = struct { p: *Project, name: []const u8 = "", notes: bool = false }; // notes: what it remembers
+
+    /// A held write_file is for this exchange alone.
+    pub fn dropKept(c: *Coder) void {
+        @import("../../tools/kept.zig").drop(c.project);
+        if (c.ground) |g| for (g.rooms.items) |x| @import("../../tools/kept.zig").drop(x.project);
+    }
 
     fn notes(c: *const Coder) ?*Project {
         return if (c.memory) |m| m.p else null;
@@ -324,6 +331,8 @@ pub const Coder = struct {
             if (sink.denied) |f| try f(sink.ctx, x.name, "It is not among --allowed-tools.");
             return .{ .text = "This tool is not allowed in this run. Do without it, and say what you could not do." };
         };
+        c.project.keeps = c.chat != null and !c.bare() and !c.helper; // (zn chat alone: it drops the text)
+        if (c.project.keeps) try c.unkeep(a, &x); // first: hooks are to see what is written
         if (try c.before(a, &x, sink)) |no| return no;
         const h = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, x.name), x.args);
         c.again = if (h == c.last and !std.mem.eql(u8, x.name, "background")) c.again + 1 else 1; // (waiting once more is no mistake)
@@ -517,7 +526,7 @@ pub const Coder = struct {
             };
             break :blk try c.project.planEdits(a, path, ch);
         } else if (std.mem.eql(u8, x.name, "write_file"))
-            try c.project.planWrite(a, path, tool.str(o, "content") orelse return bad(a, x.name, "content is missing"))
+            try c.project.planWrite(a, path, tool.str(o, "content") orelse return c.noContent(a, path))
         else
             return bad(a, x.name, "there is no such tool");
         const plan = switch (planned) {
@@ -538,6 +547,31 @@ pub const Coder = struct {
             }
         }
         return if (servers.on(c)) servers.change(c, a, plan, sink, make) else make(c, a, plan, sink);
+    }
+
+    /// A write_file with the path alone gets the text that was held for it (tools/kept.zig).
+    fn unkeep(c: *Coder, a: Allocator, x: *Call) !void {
+        if (c.project.kept == null or c.planning or !std.mem.eql(u8, x.name, "write_file")) return;
+        var v = js.parse(a, x.args) catch return;
+        if (v != .object or v.object.get("content") != null) return;
+        switch (try c.project.keptFor(a, tool.str(v.object, "path") orelse return)) {
+            .text => |t| {
+                try v.object.put(a, "content", .{ .string = t });
+                x.args = try js.text(a, v);
+            },
+            else => {},
+        }
+    }
+
+    fn noContent(c: *Coder, a: Allocator, path: []const u8) !Result {
+        if (c.project.keeps) switch (try c.project.keptFor(a, path)) {
+            .unread => |rel| {
+                const why = try std.fmt.allocPrint(a, "Not written yet: read all of {s} first, then write_file with only the path.", .{rel});
+                return .{ .ok = false, .text = why, .summary = try std.fmt.allocPrint(a, "Not changed: {s} is to be read first", .{rel}) };
+            },
+            else => {},
+        };
+        return bad(a, "write_file", "content is missing");
     }
 
     fn make(c: *Coder, a: Allocator, plan: Project.Plan, sink: Sink) !Result {

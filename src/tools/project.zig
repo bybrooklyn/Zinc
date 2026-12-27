@@ -12,6 +12,7 @@ const edits = @import("edits.zig");
 const diagnose = @import("diagnose.zig");
 const settings = @import("settings.zig");
 const picture = @import("picture.zig");
+const kept_zig = @import("kept.zig");
 const undo_zig = @import("undo.zig");
 const undo_apply = @import("undo_apply.zig");
 const Allocator = std.mem.Allocator;
@@ -37,6 +38,8 @@ pub const Project = struct {
     name: []const u8 = "", // what the model calls the file it reads, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
     mine: bool = false, // the sandbox's /tmp: no file in it is the user's
+    keeps: bool = false, // a refused write_file's text is held (kept.zig): the chat's own calls
+    kept: ?kept_zig.Kept = null,
     writing: bool = false, // a command that may change files runs (chat/apart.zig)
     runner: ?*const diagnose.Runner = null, // for tests: in place of the checkers
     undo: undo_zig.Undo,
@@ -89,6 +92,7 @@ pub const Project = struct {
     }
 
     pub fn deinit(p: *Project) void {
+        kept_zig.drop(p);
         var it = p.seen.keyIterator();
         while (it.next()) |k| p.gpa.free(k.*);
         p.seen.deinit(p.gpa);
@@ -185,6 +189,7 @@ pub const Project = struct {
 
     /// The model wrote it: all of it, or an edit, which shows no more of the file than it had seen.
     fn wrote(p: *Project, c: Plan) !void {
+        if (p.kept) |k| if (std.mem.eql(u8, k.rel, c.rel)) kept_zig.drop(p);
         var x: Seen = .{ .hash = hash(c.after) };
         if (c.before != null and !c.all) {
             x.all = false;
@@ -422,9 +427,15 @@ pub const Project = struct {
             .at => |t| t,
             .no => |r| return .{ .no = r },
         };
+        if (p.kept) |k| if (std.mem.eql(u8, k.rel, rel)) kept_zig.drop(p); // (a new text takes its place)
         if (if (p.mine) null else before) |b| {
             const known = p.wasPrinted(b);
-            const was = p.seen.get(rel) orelse if (known) Seen{ .hash = 0 } else return no(fail(a, "{s} exists, and is not yours. For a script of your own take another name, or /tmp. To change this file use edit_file, or read it first and then write all of it.", .{rel}));
+            const was = p.seen.get(rel) orelse if (known) Seen{ .hash = 0 } else {
+                const not_yours = "{s} exists, and is not yours. For a script of your own take another name, or /tmp. ";
+                if (!p.keeps) return no(fail(a, not_yours ++ "To change this file use edit_file, or read it first and then write all of it.", .{rel}));
+                try kept_zig.set(p, rel, text_);
+                return no(fail(a, not_yours ++ "To change it use edit_file; to replace it, read all of it, then write_file with only the path writes the text you just sent.", .{rel}));
+            };
             if (was.hash != hash(b) and !known) return no(fail(a, "{s} changed since you read it: read it again.", .{rel}));
             if (!was.all and !known and b.len > 0) return no(partly(a, rel, was, std.mem.count(u8, b, "\n") + @intFromBool(b[b.len - 1] != '\n')));
             if (!std.unicode.utf8ValidateSlice(b)) return no(fail(a, "{s} is not UTF-8 text, and what you saw of it has \u{fffd} for some letters: written whole it would lose them. Change it with edit_file, which leaves the rest as it is.", .{rel}));
@@ -443,6 +454,21 @@ pub const Project = struct {
         };
         const lines = std.mem.count(u8, text, "\n") + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
         return p.planned(a, rel, at, before, text, try std.fmt.allocPrint(a, "{s} {s}, {d} line{s}{s}.", .{ if (before == null) "Created" else "Wrote", rel, lines, if (lines == 1) "" else "s", kept }));
+    }
+
+    /// For a write_file without `content`: the text of the refused one, once the file it was for
+    /// has been read, all of it, and is still as it was read. It is given once.
+    pub fn keptFor(p: *Project, a: Allocator, path: []const u8) !union(enum) { none, unread: []const u8, text: []const u8 } {
+        const k = p.kept orelse return .none;
+        const rel = p.inside(a, path) catch return .none;
+        if (!std.mem.eql(u8, k.rel, rel)) return .none;
+        const now = p.load(a, rel) catch |e| if (e == error.OutOfMemory) return e else return .none;
+        // (there was no entry when it was refused: this one is from a read after that)
+        const s = p.seen.get(rel);
+        if (s == null or !s.?.all or s.?.hash != hash(now)) return .{ .unread = try a.dupe(u8, rel) };
+        const text = try a.dupe(u8, k.text);
+        kept_zig.drop(p);
+        return .{ .text = text };
     }
 
     /// Why a file of which the model knows a part is not written whole: the rest would be gone.

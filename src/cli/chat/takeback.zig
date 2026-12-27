@@ -163,6 +163,7 @@ fn cutTo(c: *Chat, at: usize) void {
 fn begin(c: *Chat, what: []const u8) void {
     c.whole.store(true, .release);
     c.disp.doing(what);
+    if (c.coder) |k| k.dropKept();
 }
 
 fn end(c: *Chat) void {
