@@ -12,6 +12,26 @@ typedef struct {
     uint64_t wired; /* bytes no one can take back, of all programs and the kernel */
 } ZincMacMem;
 
+/* The app that a program's path belongs to, in out (32 bytes): the outermost .app ("Zen" for
+ * /Applications/Zen.app/.../plugin-container.app/...). All of an iPhone simulator's processes are
+ * one, though each has a path and an app of its own. false: no app, the process's own name counts. */
+bool zinc_app_of(const char *path, char *out) {
+    /* (its renderer and Metal host live outside those folders, in CoreSimulator.framework and beside it) */
+    static const char *const sim[] = { "/CoreSimulator/", "/CoreSimulator.framework/", ".simruntime/", "/Simulator.app/", "/SimRenderServer", "/SimMetalHost" };
+    for (size_t i = 0; i < sizeof sim / sizeof *sim; i++) if (strstr(path, sim[i])) {
+        memcpy(out, "iPhone Simulator", sizeof "iPhone Simulator");
+        return true;
+    }
+    const char *e = strstr(path, ".app/");
+    if (!e) return false;
+    const char *s = e;
+    while (s > path && s[-1] != '/') s--;
+    size_t n = (size_t)(e - s) < 31 ? (size_t)(e - s) : 31;
+    memcpy(out, s, n);
+    out[n] = 0;
+    return n > 0;
+}
+
 #if defined(__APPLE__)
 #include <libproc.h>
 #include <mach/mach.h>
@@ -102,20 +122,14 @@ long zinc_mac_proc_args(int pid, char *out, size_t cap) {
     return len;
 }
 
-/* up to cap processes we may inspect: pid, resident bytes, name (32 bytes each); returns the count */
-/* the app that a program is part of ("Zen" for /Applications/Zen.app/.../plugin-container), else its own name */
 static void app_name(int pid, char out[32]) {
     char p[PROC_PIDPATHINFO_MAXSIZE];
-    char *e = proc_pidpath(pid, p, sizeof p) > 0 ? strstr(p, ".app/") : 0;
-    if (e) {
-        *e = 0;
-        const char *s = strrchr(p, '/');
-        strlcpy(out, s ? s + 1 : p, 32);
-        if (out[0]) return;
-    }
+    if (proc_pidpath(pid, p, sizeof p) > 0 && zinc_app_of(p, out)) return;
     if (proc_name(pid, out, 32) <= 0) strlcpy(out, "?", 32);
 }
 
+/* up to cap processes we may inspect: pid, bytes, name (32 bytes each); returns the count. The bytes
+ * are the footprint where macOS gives it: resident counts shared pages again in every process. */
 int zinc_mac_procs(int *pid, uint64_t *rss, char (*name)[32], int cap) {
     int n = proc_listallpids(0, 0);
     if (n <= 0) return 0;
@@ -129,9 +143,9 @@ int zinc_mac_procs(int *pid, uint64_t *rss, char (*name)[32], int cap) {
         if (proc_pidinfo(all[i], PROC_PIDTASKINFO, 0, &ti, sizeof ti) != (int)sizeof ti) continue;
         pid[k] = all[i];
         rss[k] = ti.pti_resident_size;
-        /* what is squeezed or swapped out is taken all the same: Activity Monitor's "Memory" */
+        /* Activity Monitor's "Memory": what is squeezed or swapped out counts too */
         struct rusage_info_v2 ru;
-        if (proc_pid_rusage(all[i], RUSAGE_INFO_V2, (rusage_info_t *)&ru) == 0 && ru.ri_phys_footprint > rss[k]) rss[k] = ru.ri_phys_footprint;
+        if (proc_pid_rusage(all[i], RUSAGE_INFO_V2, (rusage_info_t *)&ru) == 0 && ru.ri_phys_footprint > 0) rss[k] = ru.ri_phys_footprint;
         app_name(all[i], name[k]);
         k++;
     }

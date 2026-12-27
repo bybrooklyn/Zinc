@@ -362,6 +362,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .piped = piped_in, .stdout = stdout, .stderr = stderr };
     var target = running.target(io, arena, home);
     var server_up = !o.local and running.probe(arena, target.port) != null;
+    if (!o.local) @import("chat/here.zig").at(io, target.port);
     // the models of others that the user connected (/providers)
     var who: Who = undefined;
     if (!o.local) {
@@ -392,6 +393,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         if (main == null) switch (try other_pc.begin(&who, if (term.isTty(2)) stderr else null, one_shot)) {
             .up => {
                 target.port = who.tunnel.?.here;
+                @import("chat/here.zig").at(io, target.port);
                 target.key = null;
                 server_up = true;
             },
@@ -460,7 +462,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
                     if (have_model) {
-                        try stderr.writeAll("zinc: starting Zinc's server. It stays for the next task; zn stop ends it.\n");
+                        try stderr.writeAll("zinc: starting Zinc's server. It stays for the next task and ends when unused.\n");
                         try stderr.flush();
                     }
                     var why: []const u8 = "";

@@ -218,6 +218,52 @@ pub fn pidState(io: std.Io, a: std.mem.Allocator, t: Target) PidState {
     return .{ .stale = pid };
 }
 
+/// The pid file names a server that runs and does not answer: one on its way out, saving its
+/// conversations. A few seconds for it to go, before anybody judges the free memory.
+pub fn waitForOld(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16) void {
+    const t = target(io, a, home);
+    for (0..80) |_| {
+        if (pidState(io, a, t) != .live or probe(a, port) != null) return;
+        std.Io.sleep(io, .fromMilliseconds(100), .awake) catch return;
+    }
+}
+
+test "a server on its way out is waited for, until it has gone" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no fork
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, ".zinc");
+    // its command line is `zn serve`, and it ends after a second
+    try tmp.dir.writeFile(io, .{ .sub_path = "serve", .data = "sleep 1\n" });
+    const dir = try a.dupeSentinel(u8, home, 0);
+    const argv = [_:null]?[*:0]const u8{ "zn", "serve" };
+    const pid = libc.fork();
+    if (pid == 0) {
+        _ = std.c.chdir(dir);
+        _ = std.c.execve("/bin/sh", &argv, @ptrCast(std.c.environ));
+        std.c._exit(127);
+    }
+    const Reap = struct {
+        fn run(p: libc.pid_t) void {
+            var st: c_int = 0;
+            _ = std.c.waitpid(p, &st, 0);
+        }
+    };
+    const th = try std.Thread.spawn(.{}, Reap.run, .{pid});
+    defer th.join();
+    try tmp.dir.writeFile(io, .{ .sub_path = ".zinc/serve.pid", .data = try std.fmt.allocPrint(a, "{d}\n", .{pid}) });
+    try std.Io.sleep(io, .fromMilliseconds(100), .awake);
+    const t0 = std.Io.Clock.awake.now(io);
+    waitForOld(io, a, home, try @import("serve_stop_test.zig").freePort());
+    const ms = @divTrunc(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds, std.time.ns_per_ms);
+    try std.testing.expect(ms > 500 and ms < 7000);
+}
+
 // --- the systemd user service ---
 
 pub fn serviceInstalled(io: std.Io, t: Target) bool {

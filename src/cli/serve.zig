@@ -254,6 +254,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var compact_at: ?usize = null; // --compact-at: tokens; 0 off
     var gen_timeout_s: ?u64 = null; // --gen-timeout
     var gen_idle_s: ?u64 = null; // --gen-idle
+    var own = false;
     var embed_model_dir: ?[]const u8 = if (libc.getenv("ZINC_EMBED_MODEL")) |v| (if (std.mem.span(v).len > 0) std.mem.span(v) else null) else @import("running.zig").configStr(io, arena, home, "embed_model");
     var rag_dir: ?[]const u8 = if (libc.getenv("ZINC_RAG_DIR")) |v| (if (std.mem.span(v).len > 0) std.mem.span(v) else null) else @import("running.zig").configStr(io, arena, home, "rag_dir");
     var api_key: ?[]const u8 = if (libc.getenv("ZINC_API_KEY")) |k| std.mem.span(k) else null;
@@ -275,6 +276,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         }
         if (std.mem.eql(u8, a, "--tool-grammar")) { // constrain tool calls under tool_choice auto too
             @import("../tok/grammar_req.zig").auto_tools = true;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "--own")) { // a chat started it (launch.zig): it ends when unused
+            own = true;
             continue;
         }
         if (std.mem.eql(u8, a, "--no-tools")) {
@@ -725,6 +730,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         .conv_store = cstore,
         .compact = .{ .at = compact_at orelse @import("../server/compact.zig").defaultAt(fit), .provisional = compact_at == null },
         .gen_limit = genLimit(io, arena, home, gen_timeout_s, gen_idle_s),
+        .quit_after_ms = if (own) @import("../server/unused.zig").afterMs(@import("running.zig").configSecs(io, arena, home, "server_idle_min")) else 0,
         .embed_lazy = if (embed_lazy) |*l| l else null,
         .rag_dir = rag_dir,
         .home = home,
@@ -1052,7 +1058,7 @@ test "serve takes the shared-card VRAM flags (a bad value is named)" {
     var err: std.Io.Writer.Allocating = .init(ar.allocator());
     defer err.deinit();
     // known flags with good values: the next one is the unknown
-    try std.testing.expectEqual(@as(u8, 1), try run(std.testing.io, std.testing.allocator, ar.allocator(), &.{ "--vram-keep", "3G", "--expert-cache-max", "1024", "--bogus" }, &out.writer, &err.writer));
+    try std.testing.expectEqual(@as(u8, 1), try run(std.testing.io, std.testing.allocator, ar.allocator(), &.{ "--own", "--vram-keep", "3G", "--expert-cache-max", "1024", "--bogus" }, &out.writer, &err.writer));
     try std.testing.expect(std.mem.indexOf(u8, err.written(), "unknown flag '--bogus'") != null);
     err.clearRetainingCapacity();
     _ = try run(std.testing.io, std.testing.allocator, ar.allocator(), &.{ "--vram-keep", "lots" }, &out.writer, &err.writer);

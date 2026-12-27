@@ -111,9 +111,47 @@ fn decide(cmd: []const u8, args: []const []const u8, total: u64, avail: u64, ask
 
 /// "Firefox 3.1 GB, Slack 1.2 GB": what could be closed, each with all of its processes.
 pub fn biggest(a: std.mem.Allocator, io: std.Io) ![]const u8 {
+    const total = if (os.macMem()) |m| m.total else std.math.maxInt(u64);
+    return named(a, @import("perf_env.zig").topApps(a, io, 3), total);
+}
+
+/// Never more than the Mac has: what is swapped out counts too, and can add up past it.
+fn named(a: std.mem.Allocator, top: []const @import("perf_env.zig").Proc, total: u64) ![]const u8 {
     var w: std.Io.Writer.Allocating = .init(a);
-    for (@import("perf_env.zig").topApps(a, io, 3), 0..) |p, i| try w.writer.print("{s}{s} {d:.1} GB", .{ if (i > 0) ", " else "", p.name, @as(f64, @floatFromInt(p.rss_mib)) / 1024 });
+    for (top, 0..) |p, i| try w.writer.print("{s}{s} {d:.1} GB", .{ if (i > 0) ", " else "", p.name, gib(@min(p.rss_mib << 20, total)) });
     return w.written();
+}
+
+test "the biggest are named with no more than the Mac has" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const s = try named(ar.allocator(), &.{ .{ .name = "iPhone Simulator", .rss_mib = 40 << 10 }, .{ .name = "Zen", .rss_mib = 1536 } }, 16 << 30);
+    try t.expectEqualStrings("iPhone Simulator 16.0 GB, Zen 1.5 GB", s);
+}
+
+extern fn zinc_app_of(path: [*:0]const u8, out: *[32]u8) bool;
+
+test "a process counts for its app; a simulator's are one" {
+    const t = std.testing;
+    const sim = "iPhone Simulator";
+    for ([_][2][:0]const u8{
+        .{ "/Library/Developer/CoreSimulator/Volumes/iOS_1/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 18.0.simruntime/Contents/Resources/RuntimeRoot/Applications/MobileCal.app/MobileCal", sim },
+        .{ "/Library/Developer/x/iOS.simruntime/Contents/Resources/RuntimeRoot/usr/libexec/backboardd", sim },
+        .{ "/Users/a/Library/Developer/CoreSimulator/Devices/1/data/Containers/Bundle/Application/2/My.app/My", sim },
+        .{ "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator", sim },
+        .{ "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/SimRenderServer.xpc/Contents/MacOS/SimRenderServer", sim },
+        .{ "/Applications/Xcode.app/Contents/Developer/Library/PrivateFrameworks/SimulatorKit.framework/Resources/SimMetalHost", sim },
+        .{ "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)", "Google Chrome" },
+        .{ "/Applications/Xcode.app/Contents/Developer/usr/bin/clang", "Xcode" },
+    }) |c| {
+        var out: [32]u8 = undefined;
+        try t.expect(zinc_app_of(c[0], &out));
+        try t.expectEqualStrings(c[1], std.mem.sliceTo(&out, 0));
+    }
+    var out: [32]u8 = undefined;
+    try t.expect(!zinc_app_of("/usr/sbin/cfprefsd", &out));
+    try t.expect(!zinc_app_of("/.app/x", &out));
 }
 
 fn gib(b: u64) f64 {

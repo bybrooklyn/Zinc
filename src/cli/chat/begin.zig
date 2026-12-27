@@ -45,7 +45,7 @@ pub const Begin = struct {
         var b: [256]u8 = undefined;
         var none: std.Io.Writer.Discarding = .init(&b); // (its words are for a start without a chat)
         var why: []const u8 = "";
-        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, serve_args, &none.writer, .{ .exe_override = exe, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
+        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, serve_args, &none.writer, .{ .exe_override = exe, .own = true, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
         g.why = std.heap.page_allocator.dupe(u8, why) catch "";
         if (ok) g.warm(&ar);
         g.state.store(if (ok and !g.load.quit.load(.acquire)) .up else .failed, .release);
@@ -152,6 +152,12 @@ fn give(c: *Chat, w: *Who, by: []const u8) !void {
     c.weigh();
 }
 
+/// One that is just ending still holds its memory.
+fn waitForOld(a: Allocator, w: *Who) void {
+    const home = std.fs.path.dirname(w.data) orelse return;
+    running.waitForOld(w.io, a, home, running.target(w.io, a, home).port);
+}
+
 /// The beginning of a chat that Zinc's own model is to answer.
 pub fn first(c: *Chat, how: How) !void {
     if (c.eng != .remote or how == .no) return;
@@ -159,6 +165,7 @@ pub fn first(c: *Chat, how: How) !void {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
+    waitForOld(a, w);
     const r = try room(a, w.io);
     const else_ = other(w);
     if (r.no.len > 0) {
@@ -201,6 +208,7 @@ pub fn pick(c: *Chat, w: *Who, a: Allocator) !?[]const u8 {
         g.picked = c.eng.remote.far() != null;
         return null;
     }
+    waitForOld(a, w);
     const r = try room(a, w.io);
     if (r.no.len > 0) return try own_start.sentence(a, w.ownName(), r.no);
     try go(c, w, c.eng.remote.far() != null);
@@ -282,7 +290,7 @@ pub fn plainly(c: *Chat, how: How) !void {
     const a = ar.allocator();
     const home = std.fs.path.dirname(w.data) orelse return;
     var why: []const u8 = "";
-    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, serve_args, c.disp.out, .{ .exe_override = exe, .why = &why }) and try w.look(r)) {
+    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, serve_args, c.disp.out, .{ .exe_override = exe, .own = true, .why = &why }) and try w.look(r)) {
         w.fit(r, null);
         return c.changed();
     }

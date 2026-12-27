@@ -174,6 +174,8 @@ pub const ServerConfig = struct {
     machine: []const u8 = "",
     /// Conversation compaction (compact.zig); `at` 0 turns it off.
     compact: @import("compact.zig").Opts = .{},
+    /// Ends serve() after so long without a request (unused.zig); 0: never.
+    quit_after_ms: u64 = 0,
     /// Each generation's time caps (--gen-timeout, --gen-idle): sessionFor sets them.
     gen_limit: engine.gen_limit.Limit = .secs(engine.gen_limit.default_timeout_s, engine.gen_limit.default_idle_s),
     /// Optional CPU embedding encoder (direct or lazy on first /v1/embeddings or hybrid RAG call).
@@ -2899,10 +2901,17 @@ pub fn serve(alloc: std.mem.Allocator, cfg: ServerConfig, out: *std.Io.Writer) !
     zstats.readyTable(if (engine.placement.current) |p| engine.placement.planned(p) else .{}, out) catch {};
     try out.flush();
 
+    var unused: @import("unused.zig").Unused = .start(cfg.quit_after_ms, nowMs());
     // Ctrl+C wakes the poll through the self-pipe (sys/shutdown.zig)
     var fds = [_]libc.pollfd{ .{ .fd = sock, .events = libc.POLL.IN, .revents = 0 }, .{ .fd = shutdown.fd(), .events = libc.POLL.IN, .revents = 0 }, .{ .fd = extra orelse -1, .events = libc.POLL.IN, .revents = 0 } };
     while (!shutdown.requested()) {
-        if (libc.poll(&fds, fds.len, 1000) <= 0) continue;
+        if (libc.poll(&fds, fds.len, 1000) <= 0) {
+            if (!unused.over(nowMs(), !nobody())) continue;
+            out.print("zn serve: no chat and no request for {d} min, stopping\n", .{cfg.quit_after_ms / std.time.ms_per_min}) catch {};
+            out.flush() catch {};
+            break;
+        }
+        _ = unused.over(nowMs(), true);
         for ([_]usize{ 0, 2 }) |k| {
             if (fds[k].revents == 0) continue;
             // CLOEXEC: a restart (exec) must not inherit the sockets
@@ -5114,6 +5123,8 @@ test {
     _ = @import("settings_api.zig");
     _ = @import("mcp_secrets.zig");
     _ = @import("idle_api_test.zig");
+    _ = @import("unused.zig");
+    _ = @import("unused_test.zig");
     _ = @import("conv_api.zig");
     _ = @import("conv_turn.zig");
     _ = @import("draft.zig");
