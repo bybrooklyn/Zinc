@@ -703,7 +703,7 @@ const Composer = struct {
                 b.cond.signal(b.c.io);
             };
             if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null or s.stray() != null) b.push(.job) catch {};
-            if (resized or b.asking() or b.pane() != shows) at_mouse.shut(b);
+            if (resized or b.asking() or b.pane() != shows) at_mouse.shut(b) else at_mouse.covered(b);
             if (b.pane() != shows) { // what goes on is another's now
                 fresh = true;
                 b.dock.marked();
@@ -1119,6 +1119,7 @@ const Composer = struct {
     /// The chat again.
     fn closeView(b: *Composer) void {
         const l = b.view orelse return;
+        at_mouse.shut(b); // (it can stand on the text that goes now)
         b.view = null;
         b.dock.turnTo(null);
         b.from = null; // (a mark that was begun in the other text)
@@ -1495,16 +1496,17 @@ const Composer = struct {
     }
 
     /// Another text over the box (page.zig).
-    fn leaf(ctx: *anyopaque, x: ?screen.Screen) ?screen.Screen {
+    pub fn leaf(ctx: *anyopaque, x: ?screen.Screen) ?screen.Screen {
         const b = of(ctx);
         b.dock.lock();
         defer b.dock.unlock();
+        at_mouse.shut(b);
         b.clicked = null; // (places in the old one)
         b.from = null;
         return b.dock.swap(x);
     }
 
-    fn hold(ctx: *anyopaque, on: bool) void {
+    pub fn hold(ctx: *anyopaque, on: bool) void {
         const b = of(ctx);
         if (on or !b.far) return b.dock.hold(on);
         b.dock.lock(); // (far away only this box's thread writes)
@@ -3627,6 +3629,37 @@ test "chat composer: clicks on a job whose text shows already open it anew, and 
     for (0..4) |_| for ([_]@FieldType(keys.Mouse, "what"){ .press, .release }) |w| try x.b.mouse(.{ .what = w, .x = 5, .y = @intCast(y) });
     try std.testing.expect(x.b.view != null and x.b.view.?.key.job);
     x.b.closeView();
+}
+
+test "chat composer: the row of a right click goes with the job's text it stands on" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    var g: @import("coder_test.zig").Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    var s: jobs_zig.Jobs = .{ .gpa = a, .io = x.c.io };
+    defer s.deinit();
+    x.c.coder = &g.k;
+    defer x.c.coder = null;
+    g.k.jobs = &s;
+    defer g.k.jobs = null;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    const j = try ar.allocator().create(jobs_zig.Job);
+    j.* = .{ .ar = undefined, .io = x.c.io, .name = "make", .id = 1, .o = .{ .root = "", .command = "make", .cache = "" }, .ask = null, .ask_ctx = &g, .from = 0, .joined = true };
+    try std.testing.expectEqual(0, std.c.pipe(&j.over));
+    j.ar = ar;
+    try s.list.append(a, j);
+    try x.b.openView(.{ .job = true, .id = 1 });
+    try x.b.view.?.pane.command("curl https://a.example/file");
+    x.b.dock.stale = true;
+    _ = x.shows("");
+    try x.b.mouse(.{ .what = .menu, .x = 14, .y = 0 });
+    try std.testing.expect(x.b.row.there());
+    x.b.closeView(); // (its text is freed: the row must not write into it afterwards)
+    try std.testing.expect(!x.b.row.there() and x.b.row.on == null);
 }
 
 test "chat composer: stopped and brought back with fg, the terminal is the chat's again" {

@@ -496,6 +496,7 @@ pub const Dock = struct {
         if (x != null) new.old.appendSlice(d.gpa, now.old.items) catch {}; // (the themes since then)
         now.top = null;
         now.mark = null;
+        now.lay = null; // (its words are not the text's own: whoever laid it there frees them)
         if (new.width != d.cols) new.resize(d.cols) catch {};
         // what the window shows is known: only what differs is written
         std.mem.swap(@TypeOf(new.drawn), &new.drawn, &now.drawn);

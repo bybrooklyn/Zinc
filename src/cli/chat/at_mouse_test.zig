@@ -166,3 +166,49 @@ test "a right click opens one row: Copy takes what is under it, as it was writte
     try s.do(.look);
     try eq(answer, b.row.of.copy);
 }
+
+test "a right click: /clear closes the row, and /undo brings the old text back without it" {
+    var s: Stand = .{};
+    try s.init();
+    defer s.deinit();
+    const b = &s.x.b;
+    const d = &s.x.c.disp;
+    d.turn = .{ .ctx = b, .f = @TypeOf(b.*).leaf, .hold = @TypeOf(b.*).hold };
+    try d.said("hello there");
+    try s.stands();
+    _ = try s.right("hello", 5);
+    try t.expect(b.row.there());
+    var p = (try @import("page.zig").Page.aside(d)).?; // (what /clear does; it waited for the turn)
+    // the words of the row are the row's: the text that is put away must not go on pointing at them
+    const kept = p.scr.lay != null;
+    try p.back();
+    try t.expect(!kept);
+    try t.expect(!b.row.there() and b.dock.scr.?.lay == null);
+}
+
+test "a right click: a row that the part below covers is gone, and Enter sends the message" {
+    var s: Stand = .{};
+    try s.init();
+    defer s.deinit();
+    const b = &s.x.b;
+    const d = &s.x.c.disp;
+    b.dock.rows = 24;
+    const k = d.sink();
+    d.begin();
+    for (0..40) |_| try k.text(k.ctx, "- a line of the answer\n");
+    try d.end();
+    try s.stands();
+    try s.x.keys_("a draft");
+    _ = s.x.shows("");
+    b.dock.lock();
+    try b.mouse(.{ .what = .menu, .y = @intCast(b.dock.rows - b.dock.h - 2), .x = 5 });
+    b.dock.unlock();
+    try t.expect(b.row.there());
+    d.crew.start();
+    for ([_][]const u8{ "Audit the site", "Audit the codecs", "Audit the docs" }) |n| d.crew.begin(d.crew.add(n));
+    for (0..3) |_| _ = s.x.shows("");
+    try t.expect(b.row.y >= b.dock.rows - b.dock.h or !b.row.there()); // (else this tests nothing)
+    try s.do(.enter);
+    try eq("", s.x.line());
+    try t.expect(b.waiting.any());
+}
