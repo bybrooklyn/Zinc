@@ -291,6 +291,7 @@ pub const Composer = struct {
     hand: hand_zig.Hand = .{},
     row: at_mouse.Row = .{}, // Copy, Info, Open
     clips: far_clip.Clips = .{ .gpa = undefined }, // the terminal's clipboard
+    behind: std.ArrayList(keys.Key) = .empty, // typed while a paste is on its way: it comes behind it
     turn_at: i64 = 0, // since when it works; 0: it does not
     eof: bool = false,
     stop: std.atomic.Value(bool) = .init(false),
@@ -376,6 +377,7 @@ pub const Composer = struct {
         if (b.kept) |l| l.deinit(b.c.gpa);
         b.early.deinit(b.c.gpa);
         if (b.clips.on) b.clips.deinit();
+        b.behind.deinit(b.c.gpa);
         if (b.row.ar) |*x| x.deinit();
         b.ed.deinit();
     }
@@ -917,6 +919,12 @@ pub const Composer = struct {
             b.came = term.nowMs();
             return;
         }
+        // a paste of the terminal's own comes packet by packet: what is typed meanwhile waits for it, Enter above all
+        if (b.clips.pasted and b.clips.state != .idle) switch (k) {
+            .mouse => {},
+            .escape, .interrupt => try b.catchUp(false),
+            else => return b.behind.append(b.c.gpa, k),
+        };
         if (k != .mouse) b.bar.trouble = false; // (the user is there)
         if (k != .mouse and try at_mouse.key(b, k)) return;
         if (b.pasting()) switch (k) { // what is pasted is text, whatever bytes are in it
@@ -1816,8 +1824,9 @@ pub const Composer = struct {
                 return;
             },
             .no => |why| {
-                b.say(why);
                 if (b.clips.on and !b.clips.events) b.dock.raw(far_clip.events_off);
+                try b.catchUp(false);
+                b.say(why);
             },
             .text => |t| try b.pasteText(t),
             .picture => |x| {
@@ -1828,6 +1837,19 @@ pub const Composer = struct {
             },
         }
         b.clips.clear();
+        try b.catchUp(true);
+    }
+
+    /// The keys that were typed behind a paste. Not `whole`: it did not come, and Enter would send the
+    /// message without it.
+    fn catchUp(b: *Composer, whole: bool) anyerror!void {
+        var l = b.behind;
+        b.behind = .empty;
+        defer l.deinit(b.c.gpa);
+        const was = b.clips.state;
+        b.clips.state = .idle; // (they do not wait again)
+        for (l.items) |k| if (whole or k != .enter) try b.key(k);
+        if (b.clips.state == .idle) b.clips.state = was;
     }
 
     fn pasteText(b: *Composer, t: []const u8) !void {
@@ -3660,6 +3682,58 @@ test "chat composer: the row of a right click goes with the job's text it stands
     try std.testing.expect(x.b.row.there());
     x.b.closeView(); // (its text is freed: the row must not write into it afterwards)
     try std.testing.expect(!x.b.row.there() and x.b.row.on == null);
+}
+
+/// What a terminal with a clipboard of its own sends for Cmd+V: the list, then the text that was asked for.
+const Pasted = struct {
+    x: *Typed,
+
+    fn begins(p: Pasted) !void {
+        p.x.b.clips = .{ .gpa = std.testing.allocator, .on = true, .events = true };
+        p.x.b.ed.parser.clips = &p.x.b.clips;
+        try p.x.keys_("\x1b]5522;type=read:status=OK:pw=b25jZQ==\x1b\\\x1b]5522;type=read:status=DATA:mime=Lg==;dGV4dC9wbGFpbg==\x1b\\\x1b]5522;type=read:status=DONE\x1b\\");
+        try std.testing.expect(p.x.b.clips.state == .data);
+    }
+
+    fn comes(p: Pasted, what: []const u8) !void {
+        var w: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer w.deinit();
+        const n = p.x.b.clips.n;
+        try w.writer.print("\x1b]5522;type=read:status=OK:id=z{d}\x1b\\\x1b]5522;type=read:status=DATA:id=z{d};{b64}\x1b\\\x1b]5522;type=read:status=DONE:id=z{d}\x1b\\", .{ n, n, what, n });
+        try p.x.keys_(w.written());
+    }
+};
+
+test "chat composer: what is typed behind a paste that is still on its way stays behind it, Enter too" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const p: Pasted = .{ .x = &x };
+    try x.keys_("explain this: ");
+    try p.begins();
+    try x.keys_(" please\r");
+    try std.testing.expect(!x.b.waiting.any());
+    try p.comes("the text");
+    const m = x.b.waiting.pop() orelse return error.TestNotSent;
+    defer m.line.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("explain this: the text please", m.line.shown);
+    try std.testing.expectEqualStrings("", x.line());
+}
+
+test "chat composer: a paste that does not come sends nothing, and what was typed is there; Esc and Ctrl+C do not wait for it" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const p: Pasted = .{ .x = &x };
+    try x.keys_("explain this:");
+    try p.begins();
+    try x.keys_(" ok\r");
+    try x.b.clipped(.{ .no = x.b.clips.late(std.math.maxInt(i64)).? });
+    try std.testing.expect(!x.b.waiting.any());
+    try std.testing.expectEqualStrings("explain this: ok", x.line());
+    try p.begins();
+    try x.keys_("\x03"); // the line goes, at once
+    try std.testing.expectEqualStrings("", x.line());
 }
 
 test "chat composer: stopped and brought back with fg, the terminal is the chat's again" {
