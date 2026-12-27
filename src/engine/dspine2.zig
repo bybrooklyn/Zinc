@@ -9,8 +9,8 @@
 //! The target has consumed positions 0..p-1 and sampled the anchor (position p). The pass reads the KV
 //! mirror's rows below p (past 2048 tokens the ones the target's own attention picked at p-1, and the last
 //! 512), the GDN states after p-1 and the taps of the last three positions (taps.zig); nothing is kept
-//! between proposals. CUDA only; the weights are int8 in VRAM, the target's embedding
-//! table a page-locked host copy the kernels read single rows of.
+//! between proposals. CUDA and Vulkan (the second design only there); the weights are int8 in VRAM, the
+//! target's embedding table a page-locked host copy the kernels read single rows of.
 const std = @import("std");
 const Mat = @import("mat.zig").Mat;
 const Checkpoint = @import("checkpoint.zig").Checkpoint;
@@ -24,6 +24,7 @@ const KvCodec = @import("state.zig").KvCodec;
 const spec = @import("spec.zig");
 const sampler = @import("../tok/sampler.zig");
 const designs = @import("dspine2_design.zig");
+const diag = @import("diag.zig");
 const mv_spec = @import("mv_spec.zig");
 const Ptr = hal.DevPtr;
 
@@ -140,6 +141,12 @@ const Kernels = struct {
 };
 const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn_part", "ds2_attn_part" }, .{ "attn_fin", "ds2_attn_fin" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "dice", "ds2_dice" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
 
+/// The kernels of the first design alone (CUDA's; the second runs on Vulkan too).
+fn firstOnly(comptime name: []const u8) bool {
+    for ([_][]const u8{ "ds2_lat", "ds2_gate", "ds2_top2", "ds2_softmax", "ds2_spine", "ds2_tail_in", "ds2_tail_attn" }) |x| if (std.mem.eql(u8, x, name)) return true;
+    return false;
+}
+
 /// What a pass reads of the target (all in VRAM but the token).
 const early = 3; // tokens before a look at their probabilities
 /// The graphs of a pass that draws its guesses (ds2_dice in place of ds2_argmax), this far past the
@@ -230,12 +237,18 @@ pub const DSpine2 = struct {
             defer gpa.free(json);
             break :d try designs.of(gpa, json);
         };
+        if (hal.vulkan() and design == .clusters) {
+            diag.set("this DSpine2 is Tencent's first design, which runs on NVIDIA only", .{});
+            return error.UnsupportedDFlash;
+        }
         const d = try gpa.create(DSpine2);
         d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
         errdefer d.deinit();
         d.taps.tail = 3;
         d.taps.stay = true;
-        inline for (kernel_names) |n| @field(d.kn, n[0]) = try gpu.func(n[1]);
+        inline for (kernel_names) |n| if (!(comptime firstOnly(n[1])) or !hal.vulkan()) {
+            @field(d.kn, n[0]) = try gpu.func(n[1]);
+        };
         try d.ckpt.addFile(io, try std.fs.path.join(d.arena.allocator(), &.{ dir, "model.safetensors" }));
         const was = gpu.weights;
         gpu.weights = .mtp; // the ledger's account for drafters, as the plan counts it
