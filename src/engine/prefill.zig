@@ -230,6 +230,7 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
     }
     inject(st, H, c.hc_count, ch, n);
     pre(c, st, &layer.mlp_hc, ch, n, true);
+    if (li + 1 < m.layers.len and !st.bf16_experts) if (m.layers[li + 1].moe.bp) |bp| @import("pf_next.zig").ask(bp, n, c.top_k);
     const tm = now();
     moe.batch(c, st, &layer.moe, li, &ch.mb, n, ch.xs[0 .. n * H], ch.ys[0 .. n * H]);
     st.prof.moe += now() - tm;

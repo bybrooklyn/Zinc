@@ -215,8 +215,10 @@ read finds them in memory. It changes which experts are kept, not what is comput
 150 tokens written after 5K read, `zn serve`, both orders: 13.1 13.4 13.2 tok/s with 0, 15.1 15.3 15.3 15.5 14.9
 with 1; the read 70 to 73 and 73 to 74 tok/s.
 
-A prompt read on the processor asks the drive for a layer's experts that are not in memory when the layer starts
-(xahead.zig, 4 readers). `ZINC_PF_PROF=1` prints how long the threads on experts waited, a line a prompt.
+`ZINC_PF_NEXT=1` (off, not measured on a Mac): a prompt is read on the processor in pieces of 1024 tokens, layer by layer, and
+each layer's experts that are not in memory are already asked of the drive when the layer starts (xahead.zig, 4 readers). This
+asks for the next layer's too while this one's experts are computed, inside the window, so it has a whole layer's time. Only
+where two layers fit the window and macOS reports no memory pressure. `ZINC_PF_PROF=1` prints how long the threads waited.
 
 ## 5. Speed
 

@@ -153,6 +153,38 @@ test "paged tier: what is about to be used is read by other threads, once, and i
     try testing.expectEqual((t.layers[0].gu.len + 2) * size, t.ahead.?.read.load(.monotonic));
 }
 
+test "paged tier: the next layer is read ahead only when asked for, and only where two layers fit the window" {
+    if (windows) return error.SkipZigTest;
+    const next = @import("pf_next.zig");
+    var f: Fix = undefined;
+    const p = try paged(&f, 0);
+    defer f.deinit();
+    const t = f.t;
+    t.ahead = @import("xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
+    xtier.current = t;
+    defer xtier.current = null;
+    const l = f.model.layers[1].moe.bp.?;
+    var bytes: u64 = 0;
+    for (t.expert_bytes[l.gu.len..][0..l.gu.len]) |b| bytes += b;
+    defer next.forced = null;
+    next.forced = false;
+    next.ask(l, 1000, 4);
+    next.forced = true;
+    next.ask(l, 1, 4); // too short a piece to use the whole layer
+    const was = p.cap;
+    p.cap = bytes; // two of them do not fit
+    next.ask(l, 1000, 4);
+    try testing.expectEqual(@as(u64, 0), p.cold.load(.monotonic));
+    p.cap = was;
+    next.ask(l, 1000, 4);
+    try testing.expectEqual(bytes, p.cold.load(.monotonic));
+    for (0..10_000) |_| {
+        if (t.ahead.?.read.load(.monotonic) >= bytes) break;
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try testing.expectEqual(bytes, t.ahead.?.read.load(.monotonic));
+}
+
 test "paged tier: a prompt's experts are taken in memory first, and the result is the same" {
     if (windows) return error.SkipZigTest;
     var f: Fix = undefined;
