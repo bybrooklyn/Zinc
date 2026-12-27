@@ -24,3 +24,27 @@ holds 3-4 experts a layer, which serve 14-22% of expert uses (KL 0.108 vs 0.102)
 shows above the page-fault noise of a loaded desktop. It turns on by itself when VRAM is free
 (`ZINC_XCACHE_MB` sets the size, 0 turns it off); with the desktop's 2.7 GB freed it would hold
 ~15 a layer, about half the expert work.
+
+## Dropped or parked features (archive)
+
+Nothing is thrown away. What was built stands on a branch `archive/NAME`; its last commit says why it
+is not in. Look at one with `git fetch origin archive/NAME && git log -5 FETCH_HEAD`. "Replay" means
+worked out from recorded runs, not timed on the model.
+
+| Feature | What was found | Where |
+|---|---|---|
+| Move or copy lines by naming them (`ZINC_MOVE`) | replay, 253 runs: 0.4 to 1.2 % of the time, bar 2 %; about 120 more tokens in each chat. Parked: one test on splitting a large file is owed | `archive/move-tool` |
+| Read experts ahead into the L3 cache | built with a bench, not decided: still one arm of the next speed run | `archive/l3-ahead` |
+| Work on the round's time: replays, `bench step repeat`, fill patterns | the useful parts are in; the rest is measuring | `archive/pcspeed` |
+| Reference windows read in the ways `serve` may read them (`ZINC_KLD_FEED`) | a measuring tool, not for users | `archive/kld-feed`, `archive/speed-kl` |
+| Fill the expert cache between requests | finished, never landed | `archive/warmstart` |
+| The drafter gets its memory later | finished, never landed | `archive/late-draft` |
+| Short prompts on a way of their own | finished, never landed | `archive/short-turn` |
+| Place experts on the card by the drafts' next tokens | replay: +1.4 % at best, and the replay is kind. In the first pack of small gains, to be measured together | idea only |
+| Refill the card's experts after a long prompt | replay: saves 45 to 60 ms a reply, costs 49 ms | idea only |
+| Draft a tool call from the command in the thinking | replay: 0.4 %; the call leaves the thinking's wording after about 6 tokens | idea only |
+| Coarse and fine experts by the router's rank | worked out: 67 to 84 % of today's bytes, bar 50 %; does not fit a 16 GB Mac | idea only |
+| Read experts that several rows use only once (Mac) | 0.7 ms of a round of about 100 ms | idea only |
+| DSpine2 as the drafter on a Mac | estimate: 26 against 28.6 tok/s for the small head | idea only |
+| "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
+| A rule for bulk edits by `sed` in the instructions | no gain in 6 of 6 runs | removed |
