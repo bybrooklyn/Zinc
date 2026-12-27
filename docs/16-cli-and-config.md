@@ -173,6 +173,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ZINC_DIAG` | `0`: no check of a file after an edit. |
 | `ZINC_ERRORS`, `ZINC_OUTLINE` | Two trials of the agent's tools, off ([docs/29](29-tools-and-ui.md)). |
 | `ZINC_SCREEN` | `1`: `run_command` can run a program on a screen, press keys and read it back ([docs/29](29-tools-and-ui.md)). Off. |
+| `ZINC_PAGE` | `1`: the tool `browser`: the model looks at a web page it built in an installed Chromium-family browser, headless ([docs/29](29-tools-and-ui.md)). Off. |
 | `ZINC_STALL` | `1`: stop a command that waits for a key nobody can press, background one that only waits ([docs/29](29-tools-and-ui.md)). Off. |
 | `ZINC_CHECK` | `1`: the check after a change gets 300 ms a run and also parses shell scripts (`bash -n`). Off. |
 | `ZINC_TELEMETRY` | `0`: off, whatever is saved. |

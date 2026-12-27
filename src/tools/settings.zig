@@ -38,6 +38,13 @@ pub fn screen() bool {
     return !std.mem.eql(u8, std.mem.span(v), "0");
 }
 
+/// ZINC_PAGE=1: the tool `browser`, to look at web pages the model built (chat/browser.zig). Off
+/// until it is compared on real tasks.
+pub fn page() bool {
+    const v = @import("../sys/pc.zig").c.getenv("ZINC_PAGE") orelse return false;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
+
 /// ZINC_STALL=1: a command that waits for a key nobody can press is stopped, and one that does nothing
 /// goes to the background early (stall.zig; Linux). Off until it is compared on real tasks.
 pub fn stall() bool {

@@ -36,6 +36,7 @@ const plugins_zig = @import("plugins.zig");
 const places = @import("places.zig");
 const check = @import("check.zig");
 const servers = @import("servers.zig");
+const browser_zig = @import("browser.zig");
 const exit_line = @import("exit_line.zig");
 const settings = @import("../../tools/settings.zig");
 const judge = @import("judge.zig");
@@ -157,6 +158,7 @@ pub const Coder = struct {
     looks: u32 = 0, // calls for this message that changed nothing (`enough`)
     helper: bool = false, // a subagent's call runs: what the chat was promised is not for it
     pages: ?*@import("pages.zig").Pages = null, // and the web pages that this one opens
+    browser: ?*browser_zig.State = null, // ZINC_PAGE: the model's own look at a page
     outlines: @import("../../tools/outline.zig").Given = .{ .least = 0 },
     sink: ?Sink = null, // of the running call
     sudo: sudo_zig.Sudo = .{}, // root for its commands, while the user lets it
@@ -177,6 +179,7 @@ pub const Coder = struct {
         c.behind.deinit(c.project.gpa);
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
         c.checks.deinit(c.project.gpa);
+        if (c.browser) |b| b.deinit();
         c.servers.deinit(c.project.gpa);
         c.outlines.deinit(c.project.gpa);
         c.quiet.deinit(c.project.gpa);
@@ -241,6 +244,10 @@ pub const Coder = struct {
         if (c.ground) |g| g.forget();
         c.sudo.end();
         c.sudo.told = false;
+        if (c.browser) |b| {
+            b.close();
+            b.always = false;
+        }
     }
 
     /// The call works on the ground itself, in no project.
@@ -492,6 +499,7 @@ pub const Coder = struct {
         };
         if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
         if (std.mem.eql(u8, x.name, servers.name)) return servers.ask(c, a, o, sink);
+        if (c.browser != null and std.mem.eql(u8, x.name, browser_zig.name)) return browser_zig.call(c, a, o, sink);
         if (c.plugins.tool(x.name)) |t| {
             return switch (try ofPlugin(a, t, o)) {
                 .run => |q| {
@@ -1468,6 +1476,11 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 
 test {
     _ = @import("coder_test.zig");
+    _ = @import("browser.zig");
+    _ = @import("../../tools/browser_cdp.zig");
+    _ = @import("../../tools/browser_policy.zig");
+    _ = @import("../../tools/browser_session.zig");
+    _ = @import("../../tools/handles.zig");
     _ = @import("own_tmp.zig");
     _ = @import("memory_tool.zig");
     _ = github;

@@ -826,6 +826,20 @@ background colour, or a quarter of it with a few words, comes as a picture of on
 pauses asked for and 2 s, never more than 30. Without it a program that draws is only checked for starting.
 The two parameters cost about 100 tokens in the tool list.
 
+### A web page it built (off; `ZINC_PAGE=1`, Linux and macOS)
+One more tool, `browser {open?, click?, type?, press?, wait?, picture?, from?}`, when Chromium, Chrome,
+Brave or Edge is installed (none: no tool). It runs headless with a new profile beside Zinc's cache
+folder, deleted with the chat, over `--remote-debugging-pipe`; it ends when the pipe does, so also when
+zn crashes. It loads only http(s) and ws on `localhost`, `127.0.0.1`, `[::1]` (not Zinc's own port) and
+files of the project by their real place; every other request, redirects and frames too, is failed
+and named in the result, and its proxy is a dead port for all but loopback. No downloads, permission
+prompts, new windows or `confirm` answered with yes. A page may reach other programs on loopback, which
+a sandboxed command may not. A server started by `run_command` inside the sandbox is not reachable:
+it takes `outside` and `background`. The result is the page's text with `[n]` handles and its errors;
+after an action what changed. A picture only when asked (`screen`, `marks`, `page N`, or an element
+enlarged), in multiples of 32 so that the model gets it pixel for pixel. Plan mode: open and look only.
+Manual: asks. Subagents have none. Page text counts as text from the web, as after `web_search`.
+
 ### A command that waits (off; `ZINC_STALL=1`, Linux)
 
 A command's stdin is empty, so what still hangs waits for something else. Every second its processes are

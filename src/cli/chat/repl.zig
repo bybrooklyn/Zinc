@@ -264,6 +264,12 @@ pub const Chat = struct {
         k.own = c.eng.remote.far() == null;
         if (k.symbol == null) k.symbol = @import("servers.zig").offered(k, std.heap.page_allocator) catch false;
         var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.?, .screen = @import("../../tools/settings.zig").screen() });
+        // ZINC_PAGE; a plugin's tool of that name goes first
+        if (k.browser == null and k.plugins.tool(@import("browser.zig").name) == null) k.browser = @import("browser.zig").new(c.gpa, c.io) catch null;
+        if (k.browser) |b| {
+            b.zinc_port = if (c.eng == .remote) c.eng.remote.port else 0;
+            zincs = @import("browser.zig").with(std.heap.page_allocator, zincs) catch zincs;
+        }
         c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
         if (c.memory.offered) zincs = @import("memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
