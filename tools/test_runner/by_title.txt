@@ -33,6 +33,7 @@ engine.round_metal_test.test.Metal: rounds of 2, 3 and 5 rows on the GPU give th
 engine.row_bits_gpu_test.test.Metal row bits: a matrix times one row or several on the GPU
 engine.row_bits_gpu_test.test.Metal row bits: a prompt read in pieces on the GPU, and in single steps
 engine.trunk_both_test.test.Metal: the int8 trunk on the GPU and on the processor are apart as one moved by a millionth
+engine.trunk_both_test.test.Metal: a prompt on the GPU through mm_q8q8m is within rounding of one through mm_q8q8
 engine.walk.test.the walk on the GPU trunk matches the CPU walk
 engine.xgpu_stop_test.test.Metal: a step on the GPU that breaks off anywhere leaves nothing waiting, and the next one is right
 engine.xgpu_test.test.Metal: experts on the GPU are wired up to the cap of the whole Mac and not past it, and go at once when others need more

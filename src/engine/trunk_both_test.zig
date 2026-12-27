@@ -86,6 +86,62 @@ test "Metal: the int8 trunk on the GPU and on the processor are apart as one mov
     try testing.expect(!gpu.failed);
 }
 
+test "Metal: a prompt on the GPU through mm_q8q8m is within rounding of one through mm_q8q8" {
+    if (comptime !hal.metal) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const gpu_mod = @import("gpu.zig");
+    const was = gpu_mod.mtl_pfmm;
+    defer gpu_mod.mtl_pfmm = was;
+    const oracle: trunk8.Kernels = .{ .dot = trunk8.plain };
+    trunk8.forced = @as(?*const trunk8.Kernels, &oracle);
+    defer trunk8.forced = null;
+    const least = trunk8.min_size;
+    trunk8.min_size = 0;
+    defer trunk8.min_size = least;
+    const alone = state.par_threshold;
+    state.par_threshold = 0;
+    defer state.par_threshold = alone;
+    const pool = try @import("pool.zig").Pool.create(gpa, testing.io, 2);
+    defer pool.destroy();
+    dt.Wide.real_heads = true;
+    defer dt.Wide.real_heads = false;
+    var w: dt.Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    const m = &w.model;
+    try pack(arena.allocator(), m);
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    _ = try mz.offload.upload(gpu, m, .{ .q8 = false, .reserve = 0 });
+    const dev = try mz.devstep.Dev.init(gpa, gpu, m);
+    defer dev.deinit();
+    var toks: [100]u32 = undefined;
+    for (&toks, 0..) |*t, i| t.* = @intCast((i * 37 + 11) % m.cfg.vocab_size);
+    const Way = enum { cpu, old, new };
+    var said: [3][]f32 = undefined;
+    for ([_]Way{ .cpu, .old, .new }, &said) |way, *out| {
+        gpu_mod.mtl_pfmm = way == .new;
+        const calls = gpu_mod.mtl_pfmm_calls;
+        var st = try mz.State.init(gpa, m);
+        defer st.deinit();
+        if (way == .cpu) st.pool = pool else { // (with a pool a GPU state measures which side reads: pf_side.zig)
+            st.gpu = gpu;
+            st.trunk = dev;
+        }
+        st.prefill_chunk = 70; // (a piece that ends inside a tile, and one of 30 on mm_q8q8)
+        out.* = try arena.allocator().dupe(f32, (try m.prefill(&st, &toks, true, null)).?);
+        try testing.expectEqual(way == .new, gpu_mod.mtl_pfmm_calls > calls);
+    }
+    // as far from the processor's as the GPU's own kernel is (an int8 input over a half is a step of 127 apart)
+    const old = apart(said[0], said[1]);
+    const new = apart(said[0], said[2]);
+    std.debug.print("apart from the processor: mm_q8q8 {e}, mm_q8q8m {e}; from each other {e}\n", .{ old, new, apart(said[1], said[2]) });
+    try testing.expect(new < 1e-5 + 2 * old);
+    try testing.expect(!gpu.failed);
+}
+
 fn apart(a: []const f32, b: []const f32) f32 {
     var big: f32 = 0;
     var off: f32 = 0;

@@ -83,11 +83,13 @@ fn tapeSteps(io: std.Io, a: std.mem.Allocator, record: bool, path: []const u8, o
     return if (tape.wrong == 0) 0 else 1;
 }
 
-/// `zn metal-check [--bench]`: --bench times the expert phase on the GPU and the CPU (metal_bench.zig).
+/// `zn metal-check [--bench | --trunk]`: --bench times the expert phase on the GPU and the CPU (metal_bench.zig),
+/// --trunk a prompt's trunk matrices (metal_bench_trunk.zig).
 pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
     const taped = args.len == 2 and (std.mem.eql(u8, args[0], "--record") or std.mem.eql(u8, args[0], "--play"));
-    for (args) |arg| if (!taped and !std.mem.eql(u8, arg, "--bench")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench]\n");
+    for (args) |arg| if (!taped and !std.mem.eql(u8, arg, "--bench") and !std.mem.eql(u8, arg, "--trunk")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench | --trunk]\n");
     const bench = args.len > 0 and std.mem.eql(u8, args[0], "--bench");
+    const trunk_bench = args.len > 0 and std.mem.eql(u8, args[0], "--trunk");
     if (!hal.metal) {
         try out.writeAll("zn metal-check: Metal is only on macOS\n");
         try out.flush();
@@ -108,6 +110,10 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
         try out.flush();
         return 1;
     };
+    if (trunk_bench) {
+        try @import("metal_bench_trunk.zig").run(io, a, mod, out);
+        return 0;
+    }
     if (bench) {
         try @import("metal_bench.zig").run(io, a, mod, out);
         try @import("metal_bench_attn.zig").run(a, mod, out);
@@ -334,6 +340,7 @@ fn q8s(c: *Ctx) !void {
         @memcpy(fone[t * R ..][0..R], try c.down(f32, dy, R));
     }
     try c.report("mm_q8q8, row bits", one, many, 0);
+    try @import("metal_check_pfmm.zig").check(c, dw, C, R);
     inline for (.{ "mm_q8q8_2", "mm_q8q8_3", "mm_q8q8_4" }, 2..) |name, n| if (n <= N) {
         try c.poison(dyn, N * R * 4);
         try c.run(name, .{ (R * 32 + 255) / 256, 1, 1 }, .{ 256, 1, 1 }, 0, .{ dw, dqn, dsn, dyn, @as(u32, R), @as(u32, C), @as(u32, R) });
@@ -408,7 +415,7 @@ test "metal-check: an unknown flag names the flag, shows usage, exits nonzero" {
     const code = try run(std.testing.io, std.testing.allocator, &.{"--bogus"}, &out.writer);
     try std.testing.expectEqual(@as(u8, 1), code);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "zn metal-check: unknown flag '--bogus'\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn metal-check [--bench]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn metal-check [--bench | --trunk]\n") != null);
 }
 
 test {

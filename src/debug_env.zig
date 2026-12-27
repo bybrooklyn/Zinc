@@ -552,6 +552,11 @@ pub fn metalGemm() bool {
     return read("ZINC_METAL_GEMM", bool, switchedOn);
 }
 
+/// ZINC_METAL_PFMM=1: a prompt's int8 multiplies on simdgroup matrices with int8 tokens (mm_q8q8m).
+pub fn metalPfmm() bool {
+    return read("ZINC_METAL_PFMM", bool, switchedOn);
+}
+
 /// ZINC_NUDGE=1: each written token's input on the CPU moved by the last bit, to see how far rounding alone
 /// carries a text (against what another engine changes).
 pub fn nudge() bool {
