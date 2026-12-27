@@ -402,3 +402,49 @@ test "conv budget: a tenth of the free space, within 0.5 and 20 GiB, followed as
     try e.saveKeep(&sn, base[0..16]);
     try testing.expectEqual(5 * g, e.budget);
 }
+
+test "checkpoints: the idle release drops nothing that the writer has no room for yet" {
+    var t: T = undefined;
+    try t.init();
+    defer t.deinit();
+    var store = t.store();
+    var sv = @import("disk_saver.zig").Saver.init(testing.allocator, testing.io);
+    defer sv.deinit();
+    defer sv.stop();
+    sv.store = &store;
+    var c = cache(0);
+    defer c.deinit();
+    c.spill = &store;
+    c.saver = &sv;
+    c.cost.tps = 1; // (whatever the drive here does, a file is read back sooner than read anew)
+    const base = prompt(null);
+    var other = base;
+    for (&other) |*x| x.* = (x.* + 1) % 250;
+    for ([_]*const [100]u32{ &base, &other }) |p| {
+        var st = try model_zig.State.init(testing.allocator, &t.model);
+        defer st.deinit();
+        _ = try t.model.prefill(&st, p[0..48], false, null);
+        try c.put(&st, p[0..48]);
+    }
+    const bytes = c.entries.items[0].bytes;
+    try testing.expectEqual(@as(usize, 2), c.entries.items.len);
+    sv.spill_max_bytes = bytes + bytes / 2; // room for one of them at a time, though it is not full
+    const Gate = struct {
+        var hold: std.atomic.Value(bool) = .init(true);
+        fn f(_: *anyopaque, _: u64, _: u64) void {
+            while (hold.load(.acquire)) std.Thread.yield() catch {};
+        }
+    };
+    Gate.hold.store(true, .release);
+    sv.on_spill = .{ .ctx = &c, .f = Gate.f };
+    {
+        defer Gate.hold.store(false, .release);
+        c.releaseIdle();
+        try testing.expectEqual(@as(usize, 2), c.entries.items.len);
+    }
+    sv.wait();
+    c.releaseIdle(); // the next sweep: now there is room for the other one
+    sv.wait();
+    try testing.expectEqual(@as(usize, 0), c.entries.items.len);
+    for ([_]*const [100]u32{ &base, &other }) |p| try testing.expectEqual(@as(u64, 48), (store.match(p, .bf16) orelse return error.NoMatch).n);
+}
