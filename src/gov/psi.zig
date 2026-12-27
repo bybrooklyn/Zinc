@@ -46,7 +46,7 @@ pub fn meminfo(text: []const u8) ?Mem {
     };
 }
 
-pub const Vm = struct { pswpin: u64 = 0, pswpout: u64 = 0, majflt: u64 = 0 };
+pub const Vm = struct { pswpin: u64 = 0, pswpout: u64 = 0, majflt: u64 = 0, compressed: u64 = 0, decompressed: u64 = 0 };
 
 pub fn vmstat(text: []const u8) Vm {
     return .{

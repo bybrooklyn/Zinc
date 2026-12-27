@@ -13,6 +13,9 @@ pub const Sample = struct {
     full10: f32 = 0,
     trigger: bool = false, // the PSI trigger fired since the last poll
     swapin: f32 = 0, // pages a second
+    /// macOS only (0 elsewhere): pages a second written to swap, and put into the compressor more than taken out.
+    swapout: f32 = 0,
+    squeeze: f32 = 0,
     cg_high: u64 = 0, // memory.events increments since the last poll
     cg_max: u64 = 0,
     regrow: u64 = 0, // bytes the next rung down would take back
@@ -31,6 +34,7 @@ pub const Config = struct {
     crit_full: f32 = 10,
     tight_swapin: f32 = 256, // 1 MB/s
     crit_swapin: f32 = 2560, // 10 MB/s
+    tight_squeeze: f32 = 4096, // 64 MB/s of 16 KB pages (a guess, not measured)
     calm_ms: u64 = 30_000,
     step_ms: u64 = 10_000, // between rungs when tight
     crit_step_ms: u64 = 2_000, // when critical
@@ -41,10 +45,10 @@ pub const Config = struct {
 pub fn raw(c: Config, s: Sample) u2 {
     const stalls = !s.exact or s.avail < c.target;
     if (s.cg_max > 0 or s.avail < c.target / 2) return 3;
-    if (stalls and (s.trigger or s.full10 > c.crit_full or s.swapin > c.crit_swapin)) return 3;
+    if (stalls and (s.trigger or s.full10 > c.crit_full or s.swapin > c.crit_swapin or s.swapout > c.crit_swapin)) return 3;
     if (s.avail < c.target or s.cg_high > 0) return 2;
-    if (stalls and (s.some10 > c.tight_some or s.swapin > c.tight_swapin)) return 2;
-    if (s.avail >= c.target + c.green and (s.exact or (s.some10 < 1 and s.swapin < 10))) return 0;
+    if (stalls and (s.some10 > c.tight_some or s.swapin > c.tight_swapin or s.swapout > c.tight_swapin or s.squeeze > c.tight_squeeze)) return 2;
+    if (s.avail >= c.target + c.green and (s.exact or (s.some10 < 1 and s.swapin < 10 and s.swapout < 10 and s.squeeze < c.tight_squeeze / 8))) return 0;
     return 1;
 }
 
@@ -53,7 +57,8 @@ pub fn cause(c: Config, s: Sample) []const u8 {
     if (s.avail < c.target) return "little RAM free";
     if (s.trigger) return "programs waited for memory";
     if (s.full10 > c.crit_full or s.some10 > c.tight_some) return "memory stalls";
-    if (s.swapin > c.tight_swapin) return "swapping";
+    if (s.swapin > c.tight_swapin or s.swapout > c.tight_swapin) return "swapping";
+    if (s.squeeze > c.tight_squeeze) return "memory is being compressed";
     if (s.cg_max > 0 or s.cg_high > 0) return "zn's own memory limit";
     return "memory is free again";
 }
@@ -187,4 +192,24 @@ test "with an exact avail, stalls and swap-in count only under the target" {
     try t.expectEqual(@as(u2, 3), raw(c, s));
     try t.expectEqual(@as(u2, 2), raw(c, .{ .now_ms = 0, .avail = 3 * G, .exact = true }));
     try t.expectEqual(@as(u2, 3), raw(c, .{ .now_ms = 0, .avail = 7 * G, .exact = true, .cg_max = 1 })); // our own limit
+}
+
+test "a Mac with a loaded model and 5 GB available is calm; what macOS says is not" {
+    // the sample of 26 Dec: 0.8 GB free and 4.6 GB of file pages, pressure 1. Our own clean pages
+    // (over 5 GB, most of them wired and so not in this figure) must not come off it
+    const c: Config = .{ .target = G, .green = G / 4 };
+    const calm: Sample = .{ .now_ms = 0, .avail = 5 * G + G * 2 / 5 };
+    try t.expectEqual(@as(u2, 0), raw(c, calm));
+    var l: Ladder = .{ .rungs = 4 };
+    var now: u64 = 0;
+    while (now < 300_000) : (now += 2000) try t.expectEqual(Action.none, run(&l, c, .{ .now_ms = now, .avail = calm.avail }));
+    try t.expectEqual(@as(u2, 3), raw(c, .{ .now_ms = 0, .avail = 0 })); // what was seen: "0 MB free"
+    var s = calm;
+    s.swapout = 300;
+    try t.expectEqual(@as(u2, 2), raw(c, s));
+    s.swapout = 0;
+    s.squeeze = 5000;
+    try t.expectEqual(@as(u2, 2), raw(c, s));
+    s.squeeze = 1000;
+    try t.expectEqual(@as(u2, 1), raw(c, s));
 }

@@ -279,9 +279,13 @@ pub const Governor = struct {
         g.prev = r;
         const unlocked = if (g.xl) |*l| !l.locked.load(.acquire) else false;
         // unlocked or floored experts count as available, but a request needs them,
-        // and the warm start's experts copy will take its share
-        const held = (if (unlocked or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0) + @import("../engine/warm.zig").pendingBytes() + @import("../sys/os.zig").macClean();
-        const s: ladder.Sample = .{ .now_ms = now, .avail = r.mem.avail -| held, .some10 = r.p.some10, .full10 = r.p.full10, .trigger = trigger, .swapin = x.swapin, .cg_high = x.cg_high, .cg_max = x.cg_max, .exact = g.xl != null or g.o.copied, .regrow = g.regrow() };
+        // and the warm start's experts copy will take its share. Nothing else comes off: what macOS
+        // counts as available has none of the pages the GPU has wired, so taking our own off again
+        // left "0 MB free" beside 5 GB and every cache was given up within minutes
+        const experts: u64 = if (unlocked or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0;
+        const warm = @import("../engine/warm.zig").pendingBytes();
+        const mac = @import("../sys/os.zig").darwin;
+        const s: ladder.Sample = .{ .now_ms = now, .avail = r.mem.avail -| (experts + warm), .some10 = r.p.some10, .full10 = r.p.full10, .trigger = trigger, .swapin = x.swapin, .swapout = if (mac) x.swapout else 0, .squeeze = if (mac) x.squeeze else 0, .cg_high = x.cg_high, .cg_max = x.cg_max, .exact = g.xl != null or g.o.copied, .regrow = g.regrow() };
         const a = g.lad.step(g.cfg, s);
         g.level.store(@backingInt(g.lad.level), .monotonic);
         // released (idle, paused): the caches are at 0 and wake restores them as they were
@@ -291,7 +295,7 @@ pub const Governor = struct {
             g.apply(a);
             g.lad.applied(a, now);
             g.gate.store(0, .release);
-            if (!@import("builtin").is_test) std.debug.print("zn: RAM {s}: {s} ({s}; {d} MB free, swap in {d:.0} out {d:.0} pages/s)\n", .{ if (a == .shrink) "given back" else "taken again", @tagName(rung), ladder.cause(g.cfg, s), s.avail >> 20, x.swapin, x.swapout });
+            if (!@import("builtin").is_test) std.debug.print("zn: RAM {s}: {s} ({s}; {d} MB available less {d} MB of experts and {d} MB still to be copied; swap in {d:.0} out {d:.0}, compressed {d:.0} pages/s)\n", .{ if (a == .shrink) "given back" else "taken again", @tagName(rung), ladder.cause(g.cfg, s), r.mem.avail >> 20, experts >> 20, warm >> 20, x.swapin, x.swapout, x.squeeze });
         }
         if (g.xl) |*l| if (!unlocked and ladder.unlockIdle(g.cfg, g.lad.level, now -| g.idle_since.load(.monotonic)) and g.tryGate()) {
             g.unpin(); // or the kernel cannot take a page of them
@@ -316,7 +320,9 @@ pub const Governor = struct {
         return switch (g.rungs[g.lad.rung - 1]) {
             .ple_half => total / 2,
             .ple_min => total * 3 / ways,
-            .tier => g.o.tier_budget / 2, // the hottest half comes back
+            // the hottest half comes back; on a Mac as pages of the file, which stay available (and its
+            // own tick takes only what is free)
+            .tier => if (@import("../sys/os.zig").darwin) 0 else g.o.tier_budget / 2,
             .slots => 0, // slots refill as conversations come
         };
     }

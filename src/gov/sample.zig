@@ -13,7 +13,7 @@ pub const Reading = struct {
     has_cg: bool = false,
 };
 
-pub const Rates = struct { swapin: f32 = 0, swapout: f32 = 0, majflt: f32 = 0, cg_high: u64 = 0, cg_max: u64 = 0 };
+pub const Rates = struct { swapin: f32 = 0, swapout: f32 = 0, majflt: f32 = 0, squeeze: f32 = 0, cg_high: u64 = 0, cg_max: u64 = 0 };
 
 pub const Reader = struct {
     io: std.Io,
@@ -43,7 +43,8 @@ pub const Reader = struct {
         var out: Reading = .{ .ms = ms };
         if (r.root.len == 0) if (@import("../sys/os.zig").macMem()) |m| {
             out.mem = .{ .total = m.total, .avail = m.avail, .swap_total = m.swap_total, .swap_free = m.swap_total -| m.swap_used };
-            out.vm = .{ .pswpin = m.swapins, .pswpout = m.swapouts, .majflt = m.pageins };
+            const z = @import("../sys/os.zig").macCompressor();
+            out.vm = .{ .pswpin = m.swapins, .pswpout = m.swapouts, .majflt = m.pageins, .compressed = z[0], .decompressed = z[1] };
             if (@import("../sys/os.zig").darwin) out.p = pressurePsi(m.pressure); // no PSI or cgroup there, but three levels
             return out;
         };
@@ -87,6 +88,7 @@ pub fn rates(prev: Reading, cur: Reading) Rates {
         .swapin = @as(f32, @floatFromInt(cur.vm.pswpin -| prev.vm.pswpin)) / dt,
         .swapout = @as(f32, @floatFromInt(cur.vm.pswpout -| prev.vm.pswpout)) / dt,
         .majflt = @as(f32, @floatFromInt(cur.vm.majflt -| prev.vm.majflt)) / dt,
+        .squeeze = @as(f32, @floatFromInt((cur.vm.compressed -| prev.vm.compressed) -| (cur.vm.decompressed -| prev.vm.decompressed))) / dt,
         .cg_high = cur.ev.high -| prev.ev.high,
         .cg_max = (cur.ev.max -| prev.ev.max) + (cur.ev.oom -| prev.ev.oom),
     };

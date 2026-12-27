@@ -44,6 +44,14 @@ pub const MacMem = extern struct {
     wired: u64 = 0, // bytes, of all programs and the kernel (macOS)
 };
 extern "c" fn zinc_mac_mem(out: *MacMem) bool;
+extern "c" fn zinc_mac_vm(out: *[4]u64) bool;
+
+/// Pages since boot put into macOS's compressor and taken out of it; zeros elsewhere.
+pub fn macCompressor() [2]u64 {
+    var v: [4]u64 = @splat(0);
+    if (darwin) _ = zinc_mac_vm(&v);
+    return .{ v[0], v[1] };
+}
 extern "c" fn zinc_sysctl_str(name: [*:0]const u8, out: [*]u8, cap: usize) bool;
 extern "c" fn zinc_sysctl_int(name: [*:0]const u8) c_longlong;
 
