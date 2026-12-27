@@ -281,3 +281,88 @@ void main() {
     if (t == 0u) U32_AT(p.tok, 0u) = uint(bi[0]), F32_AT(p.conf, 0u) = 1.f / s;
 }
 #endif
+
+// ds2_argmax for a request that samples: token s is drawn (dspine2.cuh has the numbers' layout;
+// sampler.drawOwn is the same on the processor). Grid 1, 1024 threads, one a candidate. Its one product
+// in f64 is done in whole numbers: not every card here has f64.
+#ifdef K_ds2_dice
+PC { ptr x, ids, par, out_; uint s; } p;
+shared uint64_t key[1024];
+shared uint wt[1024];
+// ceil((double)top_p * (double)total), top_p in [0, 1], total < 2^34
+uint64_t share(float top, uint64_t total) {
+    if (!(top > 0.f)) return uint64_t(0);
+    if (top >= 1.f) return total;
+    uint bits = floatBitsToUint(top), ex = bits >> 23;
+    uint64_t prod = uint64_t(ex != 0u ? (bits & 0x7fffffu) | 0x800000u : bits) * total; // < 2^58
+    if (prod == uint64_t(0)) return prod;
+    int msb = int(prod >> 32) != 0 ? 32 + findMSB(uint(prod >> 32)) : findMSB(uint(prod));
+    if (msb > 52) { // to 53 bits, ties to even, as the f64 product rounds
+        int sh = msb - 52;
+        uint64_t rem = prod & ((uint64_t(1) << sh) - uint64_t(1)), half_ = uint64_t(1) << (sh - 1), q = prod >> sh;
+        if (rem > half_ || (rem == half_ && (q & uint64_t(1)) != uint64_t(0))) q++;
+        prod = q << sh;
+    }
+    int down = 150 - int(max(ex, 1u));
+    if (down >= 64) return uint64_t(1);
+    uint64_t low = prod & ((uint64_t(1) << down) - uint64_t(1));
+    return (prod >> down) + uint64_t(low != uint64_t(0) ? 1 : 0);
+}
+// the high half of a * b
+uint64_t mulHi(uint64_t a, uint64_t b) {
+    uint a0 = uint(a), a1 = uint(a >> 32), b0 = uint(b), b1 = uint(b >> 32), h00, l00, h01, l01, h10, l10, h11, l11;
+    umulExtended(a0, b0, h00, l00);
+    umulExtended(a0, b1, h01, l01);
+    umulExtended(a1, b0, h10, l10);
+    umulExtended(a1, b1, h11, l11);
+    uint64_t mid = uint64_t(h00) + uint64_t(l01) + uint64_t(l10);
+    return (uint64_t(h11) << 32 | uint64_t(l11)) + uint64_t(h01) + uint64_t(h10) + (mid >> 32);
+}
+float xAt(uint j) { return F32_AT(p.x, j); }
+int idAt(uint j) { return I32(p.ids + uint64_t(j) * 4).v[0]; }
+void main() {
+    uint t = TID.x;
+    float v = xAt(t);
+    bool ok = idAt(t) >= 0 && abs(v) < uintBitsToFloat(0x7f800000u);
+    float m = ds2Max(ok ? v : NEG_INF);
+    float sum = ds2Sum(ok ? exp(v - m) : 0.f);
+    // score (its bits in an order that sorts) over the place counted down, 0 for no candidate: a bitonic sort
+    uint b = v == 0.f ? 0u : floatBitsToUint(v); // (-0 sorts as 0)
+    key[t] = ok ? uint64_t((b >> 31) != 0u ? ~b : b | 0x80000000u) << 32 | uint64_t(1023u - t) : uint64_t(0);
+    barrier();
+    for (uint k = 2u; k <= 1024u; k <<= 1u)
+        for (uint j = k >> 1; j > 0u; j >>= 1u) {
+            uint o = t ^ j;
+            if (t < o) {
+                uint64_t a = key[t], c = key[o];
+                if ((t & k) == 0u ? a < c : a > c) key[t] = c, key[o] = a;
+            }
+            barrier();
+        }
+    uint top = floatBitsToUint(F32_AT(p.par, 1u));
+    uint at = 1023u - uint(key[t]);
+    wt[t] = key[t] != uint64_t(0) && (top == 0u || t < top) ? uint(expRn((xAt(at) - m) * F32_AT(p.par, 0u)) * 16777216.f) : 0u;
+    barrier();
+    if (t != 0u) return;
+    uint64_t total = uint64_t(0), cum = uint64_t(0);
+    for (uint j = 0u; j < 1024u; j++) total += uint64_t(wt[j]);
+    uint64_t lim = share(F32_AT(p.par, 2u), total);
+    uint n = 0u;
+    for (; n < 1024u && wt[n] > 0u && (n == 0u || cum < lim); n++) cum += uint64_t(wt[n]);
+    uint64_t r = uint64_t(floatBitsToUint(F32_AT(p.par, 4u + 2u * p.s))) << 32 | uint64_t(floatBitsToUint(F32_AT(p.par, 3u + 2u * p.s)));
+    uint64_t left = mulHi(r, cum);
+    uint pick = key[0] != uint64_t(0) ? uint(idAt(1023u - uint(key[0]))) : 0u; // (no q: the likeliest)
+    bool drawn = false;
+    for (uint j = 0u; j < n; j++) {
+        uint id = uint(idAt(1023u - uint(key[j])));
+        uint e = 3u * DS2_B + 2u + 2u * DS2_B * j + 2u * p.s;
+        F32_AT(p.out_, e) = uintBitsToFloat(id);
+        F32_AT(p.out_, e + 1u) = float(wt[j]);
+        if (!drawn && left < uint64_t(wt[j])) pick = id, drawn = true;
+        if (!drawn) left -= uint64_t(wt[j]);
+    }
+    F32_AT(p.out_, 1u + p.s) = uintBitsToFloat(pick);
+    F32_AT(p.out_, 1u + DS2_B + p.s) = 1.f / sum;
+    F32_AT(p.out_, 2u * DS2_B + 2u + p.s) = uintBitsToFloat(n);
+}
+#endif
