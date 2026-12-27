@@ -465,11 +465,16 @@ pub fn mirrorGrant(bytes: u64, keep: u64) void {
 /// ring borrows the band, the cache stays); if that is short of its least, the cache gives
 /// the rest back first. The governor regrows the cache after the calm.
 pub fn xpfGrant(min: u64, want: u64) u64 {
-    const keep = if (active) |a| a.ctl.cfg.headroom else 512 * MiB;
+    const keep = ringKeep();
     const avail = (if (B.memInfo()) |m| m.free else 0) -| keep;
     if (avail >= min) return @min(want, avail);
     if (oomHook(min - avail)) return (if (B.memInfo()) |m| m.free else 0) -| keep;
     return avail;
+}
+
+/// xpf.planner_keep: the free VRAM xpfGrant leaves.
+pub fn ringKeep() u64 {
+    return if (active) |a| a.ctl.cfg.headroom else 512 * MiB;
 }
 
 /// mtp_x.room: the MTP head's experts want `bytes` free past keep; the cache gives back the

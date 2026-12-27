@@ -516,7 +516,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     }
     // (leaving the expert ring its least: fewer K/V slots, not CPU experts)
     const n_res = resCount(m, d);
-    const leave = if (xpf.Opts.fromEnv()) |o| (if (plan.stream and @min(tokens.len, per) >= o.min_tokens and !d.xpf_off) streamDriverBytesRes(c, @min(tokens.len, per), if (lent) |l| l.host.len else 0, n_res < m.layers.len, false) else 0) else 0;
+    const leave = if (xpf.Opts.fromEnv()) |o| (if (plan.stream and @min(tokens.len, per) >= o.min_tokens and !d.xpf_off) streamDriverBytesRes(c, @min(tokens.len, per), if (lent) |l| l.host.len else 0, n_res < m.layers.len, false) + xpf.spare() - (300 << 20) else 0) else 0;
     // decode's expert cache (serve) gives back what attention's K/V (with the reserve it sizes
     // its slots by), the selection's keys and the ring have yet to take: not a kept copy (D5)
     if (hal.oom_hook) |h| if (tokens.len >= 1024) {
@@ -1406,6 +1406,7 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
         .n_res = resCount(m, d),
         .head = if (can_lend) head else 0,
         .stream_from = if (can_stream) opts.?.min_tokens else null,
+        .spare = xpf.spare(),
     };
     const best = choose(Rates.of(d.xpf), c, r);
     if (ttft.on()) std.debug.print("  plan: {d} MB = free {d} + chunk buffers {d} + scratch {d} + k/v {d} + keys {d} + expert cache {d}; chunks of {d}{s}{s}, cpu x{d:.2}\n", .{ free >> 20, @import("placement.zig").avail(d.gpu) >> 20, d.pf.cap * buf >> 20, held_scr >> 20, held >> 20, held_sel >> 20, cache >> 20, best.per, if (best.stream) ", streamed" else "", if (best.lend) ", lm_head lent" else "", if (d.xpf) |x| x.cpu_k else 1 });
@@ -1424,6 +1425,7 @@ pub const Room = struct {
     n_res: usize = 0,
     head: usize = 0, // bytes the lm_head can lend
     stream_from: ?usize = 256, // null: no streaming
+    spare: u64 = 300 << 20, // what the ring's grant leaves free (xpf.spare)
 };
 
 pub fn choose(k: Rates, c: anytype, r: Room) Plan {
@@ -1444,8 +1446,8 @@ pub fn choose(k: Rates, c: anytype, r: Room) Plan {
                 const kv = PfAttn.slotBytes(c, 1, r.n_attn, r.cap, cand);
                 const sel = PfSel.bytes(c, r.n_attn, r.cap, cand);
                 const xp = if (stream and cand >= r.stream_from.?) streamDriverBytesRes(c, cand, lent, need_ring, false) else 0;
-                // (attention leaves 300 MB free; 50 MB of slack)
-                if (cand * r.tok + xp + kv + sel + (350 << 20) > r.free) continue;
+                // (attention leaves 300 MB free, the driver's ring its planner's keep; 50 MB of slack)
+                if (cand * r.tok + xp + kv + sel + (if (xp > 0) r.spare else 300 << 20) + (50 << 20) > r.free) continue;
                 const n = @min(cand, r.n_tok);
                 const eff_layers = if (stream) r.layers - r.n_res else r.layers;
                 var ms = promptMsAt(k, c, r.n_tok, n, eff_layers, stream);
@@ -1484,7 +1486,8 @@ fn streamDriverBytesRes(c: anytype, n: usize, lent: usize, with_ring: bool, with
     const gu_b: usize = if (2 * I <= H) 0 else 8 * I;
     const act = n * (H + H / 16 + c.top_k * (gu_b + I + I / 16 + 4 * H + 16));
     const res: u64 = if (with_reserve) (300 << 20) else 0;
-    if (ring + act + 8 * 256 <= lent) return 0;
+    // (acquire takes a ring of half a layer in the lent VRAM, beside the work buffers or alone)
+    if ((if (with_ring) ring / 2 else 0) + act + 8 * 256 <= lent) return 0;
     if (with_ring and ring / 2 <= lent) return act + res;
     return ring + act + res;
 }
@@ -1616,11 +1619,12 @@ test "the plan's yardstick at the real shape: streaming pays at any chunk; a len
     try testing.expect(promptMs(null, c, 11089, 3072, 40, true) < promptMs(null, c, 11089, 1024, 40, true));
     try testing.expect(promptMs(null, c, 11089, 1024, 40, true) < promptMs(null, c, 11089, 4096, 40, false));
     // the bf16 lm_head (1017 MB) holds a layer's ring and its buffers at 2048; with gu aliased
-    // into yk, int8's 500 MB holds both at 2048 and holds the ring at 4096
+    // into yk, int8's 500 MB holds both at 2048, and at 4096 a ring of half a layer beside them
     try testing.expectEqual(@as(u64, 0), streamDriverBytes(c, 2048, 1017 << 20));
     try testing.expectEqual(@as(u64, 0), streamDriverBytes(c, 2048, 500 << 20));
     const ring = 256 * expertBytes(c);
-    try testing.expectEqual(streamDriverBytes(c, 4096, 0) - ring, streamDriverBytes(c, 4096, 500 << 20));
+    try testing.expectEqual(@as(u64, 0), streamDriverBytes(c, 4096, 500 << 20));
+    try testing.expectEqual(streamDriverBytes(c, 4096, 0) - ring, streamDriverBytes(c, 4096, 300 << 20));
 }
 
 test "chunkPlan/leave keep exactly one 300MB reserve (PR75 e7c391ee double-count fix)" {
