@@ -84,6 +84,46 @@ pub fn nearest(a: Allocator, text: []const u8, old: []const u8) !?[2]usize {
     return .{ from + 1, @min(all.len, from + n) };
 }
 
+/// Where `old`'s longest line almost stands, when none of its lines does word for word: one such
+/// place and no second as good, or null. One pass over the file.
+pub fn alike(a: Allocator, text: []const u8, old: []const u8) !?[2]usize {
+    const want = try edit.split(a, std.mem.trim(u8, old, "\r\n"));
+    const n = @min(want.len, near_max);
+    var w: []const u8 = "";
+    var k: usize = 0;
+    for (want[0..n], 0..) |l, i| {
+        const t = std.mem.trim(u8, l, " \t");
+        if (t.len > w.len) {
+            w = t;
+            k = i;
+        }
+    }
+    if (w.len < 12) return null;
+    const all = try edit.split(a, text);
+    var best: usize = 0;
+    var at: usize = 0;
+    var twice = false;
+    for (all, 0..) |l, i| {
+        const t = std.mem.trim(u8, l, " \t");
+        const short = @min(t.len, w.len);
+        const long = @max(t.len, w.len);
+        if (short * 5 < long * 4) continue;
+        var head: usize = 0;
+        while (head < short and t[head] == w[head]) head += 1;
+        var end: usize = 0;
+        while (end < short - head and t[t.len - 1 - end] == w[w.len - 1 - end]) end += 1;
+        const score = (head + end) * 100 / long;
+        if (score > best) {
+            best = score;
+            at = i;
+            twice = false;
+        } else if (score == best) twice = true;
+    }
+    if (best < 80 or twice) return null;
+    const from = at -| k;
+    return .{ from + 1, @min(all.len, from + n) };
+}
+
 /// Those lines as they stand, each cut at 240 bytes, at most `show_max` of them.
 pub fn lines(a: Allocator, text: []const u8, at: [2]usize) ![]const u8 {
     const all = try edit.split(a, text);
@@ -131,4 +171,17 @@ test "nearest: the lines of the file that old is nearest to" {
     try std.testing.expect((try nearest(a, src, "completely different text")) == null);
     // a lone brace says nothing
     try std.testing.expect((try nearest(a, src, "}")) == null);
+}
+
+test "alike: a line that differs by a sign is found; two as near, or nothing near, are not" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const src = "function next(start) {\n  let candidate = step(start);\n  if (candidate >= start) {\n    return candidate;\n  }\n}\n";
+    try std.testing.expect((try nearest(a, src, "if (candidate > start) {")) == null);
+    try std.testing.expectEqual([2]usize{ 3, 3 }, (try alike(a, src, "if (candidate > start) {")).?);
+    try std.testing.expectEqual([2]usize{ 2, 3 }, (try alike(a, src, "let candidate = stepp(start);\n  if (candidate > start) {")).?);
+    try std.testing.expect((try alike(a, "  total = total + a;\n  total = total + b;\n", "total = total + c;")) == null);
+    try std.testing.expect((try alike(a, src, "while (queue.length > 0) {")) == null);
+    try std.testing.expect((try alike(a, src, "}")) == null);
 }

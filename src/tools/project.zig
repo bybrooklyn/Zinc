@@ -395,7 +395,7 @@ pub const Project = struct {
             .until_many => |m| try std.fmt.allocPrint(a, "until stands {d} times after old in {s} (lines {d} and {d}{s}): add lines to it so that it stands once.", .{ m.n, rel, m.lines[0], m.lines[1], if (m.n > 2) ", ..." else "" }),
             .many => |m| try std.fmt.allocPrint(a, "old stands {d} times in {s} (lines {d} and {d}{s}): add lines around it so that it stands once.", .{ m.n, rel, m.lines[0], m.lines[1], if (m.n > 2) ", ..." else "" }),
             .missing => |l| blk: {
-                if (try edits.nearest(a, text, c.old)) |at| break :blk try std.fmt.allocPrint(a, "old was not found in {s}. The nearest text is lines {d}-{d}:\n{s}Copy from that exactly.", .{ rel, at[0], at[1], try edits.lines(a, text, at) });
+                if (try edits.nearest(a, text, c.old) orelse try edits.alike(a, text, c.old)) |at| break :blk try std.fmt.allocPrint(a, "old was not found in {s}. The nearest text is lines {d}-{d}:\n{s}Copy from that exactly.", .{ rel, at[0], at[1], try edits.lines(a, text, at) });
                 break :blk if (l) |n|
                     try std.fmt.allocPrint(a, "old was not found in {s}. Its first line stands at line {d}, but the text differs: read from there and copy it exactly.", .{ rel, n })
                 else
