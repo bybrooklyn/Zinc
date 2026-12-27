@@ -52,6 +52,35 @@ fn greedy(prompt: []const u32, max: usize) Client {
     return .{ .prompt = prompt, .max = max, .params = .{ .temperature = 0, .given = 1 } };
 }
 
+/// st.runAll, but every prompt is in before any reply goes on: the scheduler shares its
+/// time between prefills and decoding by the clock, and on a loaded machine one reply
+/// could be over before another began, so nothing had to pause.
+fn runTogether(s: *Scheduler, m: *const engine.Model, cs: []Client) !void {
+    var ts: [3]std.Thread = undefined;
+    var n: usize = 0;
+    defer for (ts[0..n]) |t| t.join();
+    defer s.hold.store(false, .release);
+    s.hold.store(true, .release);
+    s.pause(); // a tick under way ends first
+    s.unpause();
+    for (cs) |*c| {
+        ts[n] = try std.Thread.spawn(.{}, Client.run, .{ c, s, m });
+        n += 1;
+        while (s.waiting() < n) {
+            if (@atomicLoad(bool, &c.over, .acquire)) return c.err orelse error.RefusedBeforeTheQueue;
+            std.Thread.yield() catch {};
+        }
+    }
+    for (0..10_000) |_| {
+        s.owed = 0; // a prefill goes first
+        _ = s.tick();
+        for (s.active.items) |t| {
+            if (t.fed < t.prompt.len) break;
+        } else if (s.waiting() == 0) return;
+    }
+    return error.PromptsNotIn;
+}
+
 /// Each client's reply equals its reply alone (nothing cut, nothing refused).
 fn expectAlone(rig: *Rig, cs: []const Client) !void {
     for (cs) |*c| {
@@ -324,7 +353,7 @@ test "kv share: three long replies over a small share all finish whole: the youn
     var pc: [16]u32 = undefined;
     var cs = [_]Client{ greedy(ids(&pa, 21), 24), greedy(ids(&pb, 22), 24), greedy(ids(&pc, 23), 24) };
     defer for (&cs) |*c| c.got.deinit(gpa);
-    try st.runAll(s, &rig.model, &cs);
+    try runTogether(s, &rig.model, &cs);
     try expectAlone(&rig, &cs); // whole: no finish length for the youngest (or any)
     try testing.expectEqual(@as(u64, 0), s.mem_waits);
     try testing.expect(s.mem_pauses >= 1); // the youngest paused instead of being cut
