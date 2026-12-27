@@ -34,3 +34,22 @@ void main() {
     F32_AT(p.out_, i) = a;
 }
 #endif
+
+// The seven rows that enter layer 0: the anchor's embedding + the MTP-like delta, then six slots
+// (their learned embedding + lat[s] up[s], scaled to the anchor's RMS); ctx0 on every row.
+#ifdef K_ds2_slots
+PC { ptr ea, md, lat, up, slot, ctx0, h; } p;
+void main() {
+    uint s = BID.y, d = GIDX;
+    if (s == 0u) {
+        F32_AT(p.h, d) = F32_AT(p.ea, d) + F32_AT(p.md, d) + F32_AT(p.ctx0, d);
+        return;
+    }
+    float e = 0.f;
+    for (uint i = TID.x; i < DS2_H; i += BDIM.x) e += F32_AT(p.ea, i) * F32_AT(p.ea, i);
+    float rms = sqrt(max(ds2Sum(e) / float(DS2_H), 1e-6f));
+    float a = F32_AT(p.slot, (s - 1u) * DS2_H + d);
+    for (uint r = 0u; r < 512u; r++) a += F32_AT(p.lat, (s - 1u) * 512u + r) * bf(uint(U16_AT(p.up, ((s - 1u) * 512u + r) * DS2_H + d)));
+    F32_AT(p.h, s * DS2_H + d) = rms * a + F32_AT(p.ctx0, d);
+}
+#endif

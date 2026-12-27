@@ -122,3 +122,27 @@ test "ds2_ctx: five layers' context is the base and the six taps mixed, on the G
         try near(@floatCast(w), got, 1e-6);
     }
 }
+
+test "ds2_slots: the anchor's row and six slot rows, scaled to the anchor's RMS, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var prng = std.Random.DefaultPrng.init(4);
+    const ea = try b.normal(&prng, H, 0.02);
+    const md = try b.normal(&prng, H, 0.02);
+    const lat = try b.normal(&prng, 6 * 512, 0.1);
+    const up = try b.bf16(&prng, 6 * 512 * H, 0.05);
+    const slot = try b.normal(&prng, 6 * H, 1);
+    const ctx = try b.normal(&prng, H, 0.1);
+    const out = try b.zeros(B * H);
+    try b.run("ds2_slots", .{ H / 256, B, 1 }, 256, .{ try b.put(ea), try b.put(md), try b.put(lat), try b.put(up), try b.put(slot), try b.put(ctx), out });
+    const got = try b.get(f32, out, B * H);
+    var e: f64 = 0;
+    for (ea) |v| e += @as(f64, v) * v;
+    const rms = @sqrt(e / H);
+    for (0..H) |d| try near(ea[d] + md[d] + ctx[d], got[d], 1e-6);
+    for (1..B) |s| for (0..H) |d| {
+        var a: f64 = slot[(s - 1) * H + d];
+        for (0..512) |r| a += @as(f64, lat[(s - 1) * 512 + r]) * bf(up[((s - 1) * 512 + r) * H + d]);
+        try near(@floatCast(rms * a + ctx[d]), got[s * H + d], 1e-5);
+    };
+}
