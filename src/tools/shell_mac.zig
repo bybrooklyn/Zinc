@@ -312,7 +312,7 @@ fn pump(a: Allocator, io: std.Io, child: procs.Child, out: *shell.Kept, t0: i64,
         if (!over and procs.ended(child.pid)) {
             // what it left running goes with it, and lets go of the pipe
             over = true;
-            if (w.mark) |m| _ = procs.end(m, child.pid, 2000) else _ = c.kill(-child.pid, .KILL);
+            if (w.mark) |m| _ = procs.end(m, child.pid, 2000) else procs.endGroup(child.pid);
             deadline = @min(deadline, shell.ms(io) + 2000);
         }
         if (over and fds[0].fd < 0) return .exited;
@@ -327,12 +327,12 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     const child = try procs.start(a, &.{ "/bin/bash", "-c", try shell.Aid.line(&o, a), "bash", o.command }, &env, o.root, false);
     var out: shell.Kept = .{};
     const end = pump(a, io, child, &out, t0, o, .{}) catch |e| {
-        _ = c.kill(-child.pid, .KILL);
+        procs.endGroup(child.pid);
         _ = procs.reap(child.pid);
         child.close();
         return e;
     };
-    if (end != .exited) _ = c.kill(-child.pid, .KILL); // its session: our own child's number
+    if (end != .exited) procs.endGroup(child.pid); // its session: our own child's number
     const code = procs.reap(child.pid);
     child.close();
     return .{ .text = try out.said(a, io, o, code != 0), .code = if (end == .exited) code else 128 + 9, .end = end, .ms = @intCast(shell.ms(io) - t0) };

@@ -104,8 +104,12 @@ fn gone(pid: std.c.pid_t) ?u32 {
     return if (std.c.W.IFEXITED(s)) std.c.W.EXITSTATUS(s) else 128 + (s & 0x7f);
 }
 
+/// Its group gets `s`, all of it stopped meanwhile: macOS signals one after another, and a shell
+/// still running when its job died could go on to the next step.
 fn end(pid: std.c.pid_t, s: std.c.SIG) void {
+    _ = std.c.kill(-pid, .STOP);
     _ = std.c.kill(-pid, s);
+    if (s != .KILL) _ = std.c.kill(-pid, .CONT);
 }
 
 fn ms(io: std.Io) i64 {

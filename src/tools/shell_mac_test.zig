@@ -172,6 +172,29 @@ test "shell mac: when zinc itself is gone, so is what it ran" {
     _ = c.close(x.out);
 }
 
+test "shell mac: nor does it go on to the command's next step when zinc is gone" {
+    if (!mac) return error.SkipZigTest;
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = std.process.Environ.Map.init(a);
+    try env.put("PATH", "/usr/bin:/bin");
+    // (many jobs started after the one waited for: they are signalled before it and before the shell)
+    const cmd = procs.lifeline ++ "sleep 30 & p=$!; for i in {1..200}; do sleep 30 & done; echo up; wait $p; echo late > late";
+    for (0..3) |_| {
+        const x = try procs.start(a, &.{ "/bin/bash", "-c", cmd, "bash" }, &env, try tmp.dir.realPathFileAlloc(testing.io, ".", a), true);
+        var b: [16]u8 = undefined;
+        try testing.expectEqualStrings("up\n", b[0..@intCast(@max(0, c.read(x.out, &b, b.len)))]);
+        _ = c.close(x.life);
+        try testing.expectEqual(@as(isize, 0), c.read(x.out, &b, b.len));
+        _ = procs.reap(x.pid);
+        _ = c.close(x.out);
+        try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "late", .{}));
+    }
+}
+
 extern "c" fn sandbox_check(pid: c.pid_t, op: ?[*:0]const u8, kind: c_int, ...) c_int;
 
 test "shell mac: no keychain, Apple events, clipboard, launchd or other programs' services" {
