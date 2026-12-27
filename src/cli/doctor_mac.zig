@@ -12,6 +12,13 @@ fn gib(b: u64) f64 {
     return @as(f64, @floatFromInt(b)) / (1 << 30);
 }
 
+/// The draft head that a Mac writes faster with (small_head.zig), if it is not where Zinc looks.
+pub fn head(r: anytype, io: std.Io, a: std.mem.Allocator, home: []const u8, model_dir: []const u8) !void {
+    const small = @import("small_head.zig");
+    const l = try small.lack(io, a, home, model_dir) orelse return;
+    try r.line(.warn, "draft head", "{s}", .{small.lackLine(l)});
+}
+
 /// r: doctor.zig's Report (line, fix).
 pub fn machine(r: anytype) !void {
     var buf: [128]u8 = undefined;

@@ -181,7 +181,16 @@ pub fn first(c: *Chat, how: How) !void {
             prefs.save(a, c, "{\"chat\":{\"own\":\"always\"}}") catch try c.note("That could not be saved, so it is asked again the next time.", .{});
         }
     };
+    if (comptime @import("builtin").os.tag == .macos) try headNote(c, a, w);
     try go(c, w, false);
+}
+
+/// A Mac without the draft head writes slower, and nothing else would say why.
+fn headNote(c: *Chat, a: Allocator, w: *Who) !void {
+    const small = @import("../small_head.zig");
+    const home = std.fs.path.dirname(w.data) orelse return;
+    const pkg = try std.fmt.allocPrint(a, "{s}/models/zir", .{w.data});
+    if (try small.lack(w.io, a, home, pkg)) |l| try c.note("{s}", .{small.lackLine(l)});
 }
 
 /// It was picked in a chat (models.zig). Null: it is on its way; else why it is not.

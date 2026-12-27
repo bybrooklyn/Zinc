@@ -125,6 +125,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
 
     try r.section("Files");
     try files(io, gpa, a, &r, model_dir, experts, p, deep);
+    if (mac) try @import("doctor_mac.zig").head(&r, io, a, home, model_dir);
 
     try r.section("Config");
     try savedConfig(io, a, &r, home, data);
