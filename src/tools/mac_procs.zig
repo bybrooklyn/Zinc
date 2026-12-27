@@ -79,6 +79,13 @@ pub fn memory(m: *const Mark) u64 {
     return sum;
 }
 
+/// What of a process's memory in RAM is pages of files (a model server's: its model), which macOS
+/// counts as free although it is in use. 0 where macOS does not say.
+pub fn filePages(pid: c.pid_t) u64 {
+    var r: Rusage = undefined;
+    return if (proc_pid_rusage(pid, 0, &r) == 0) r.resident -| r.footprint else 0;
+}
+
 /// All of it ends. They are stopped first, so that none can start another meanwhile. False:
 /// some still ran after `ms`.
 pub fn end(m: *const Mark, root: c.pid_t, ms: u32) bool {

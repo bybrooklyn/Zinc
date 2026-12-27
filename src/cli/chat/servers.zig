@@ -359,6 +359,7 @@ fn modelMb(a: Allocator, io: std.Io, port: u16) u64 {
     const h = running.probe(a, port) orelse return 0;
     const pid = h.get("pid") orelse return 0;
     if (pid != .integer or pid.integer <= 0 or pid.integer > std.math.maxInt(i32) or !running.alive(@intCast(pid.integer))) return 0; // on another computer
+    if (comptime @import("builtin").os.tag == .macos) return @import("../../tools/mac_procs.zig").filePages(@intCast(pid.integer)) >> 20;
     var b: [4096]u8 = undefined;
     const path = std.fmt.allocPrint(a, "/proc/{d}/status", .{pid.integer}) catch return 0;
     const s = std.Io.Dir.cwd().readFile(io, path, &b) catch return 0;
