@@ -88,6 +88,29 @@ pub fn cancelWaits(t: @import("std").Thread, grace_ms: u32) void {
     while (k32.WaitForSingleObject(t.getHandle(), ms) == 0x102) : (ms = 5) _ = k32.CancelSynchronousIo(t.getHandle()); // 0x102: not yet
 }
 
+/// From another thread: end what waits on a socket of std.Io.net, which gets `fd` by `fdOf`.
+pub fn cut(fd: c.fd_t) void {
+    if (!windows) {
+        _ = c.shutdown(fd, 2);
+        return;
+    }
+    // std's sockets are not Winsock's, so its shutdown does not know them: the connection is aborted
+    // in the driver, which completes what waits. (The handle is asynchronous: the event says when.)
+    const w = @import("std").os.windows;
+    const k32 = struct {
+        extern "kernel32" fn CreateEventW(sa: ?*anyopaque, manual: c_int, set: c_int, name: ?[*:0]const u16) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn WaitForSingleObject(h: *anyopaque, ms: u32) callconv(.winapi) u32;
+        extern "kernel32" fn CloseHandle(h: *anyopaque) callconv(.winapi) c_int;
+    };
+    const done = k32.CreateEventW(null, 1, 0, null) orelse return;
+    defer _ = k32.CloseHandle(done);
+    var iosb: w.IO_STATUS_BLOCK = undefined;
+    const how: w.AFD.PARTIAL_DISCONNECT_INFO = .{ .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true }, .Timeout = -1 };
+    const h: w.HANDLE = @ptrFromInt(@as(usize, @intCast(fd)));
+    const rc = w.ntdll.NtDeviceIoControlFile(h, done, null, null, &iosb, w.IOCTL.AFD.PARTIAL_DISCONNECT, &how, @sizeOf(@TypeOf(how)), null, 0);
+    if (rc == .PENDING) _ = k32.WaitForSingleObject(done, 0xffff_ffff);
+}
+
 test "listener shutdown keeps the descriptor open until its worker exits" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const std = @import("std");
