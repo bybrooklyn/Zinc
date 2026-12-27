@@ -146,6 +146,7 @@ pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
     var new: usize = 0;
     var numbers = false; // (a piece of a file whose place nobody said has none)
     var edge = true; // blank lines around a hunk say nothing
+    var open: [2]code.State = @splat(.{}); // what went and what came: a string or comment over lines
     const first = @intFromBool(lines.len > 0 and isHead(lines[0]));
     for (lines, marks, 0..) |l, m, i| {
         if (i >= first and i - first == k.most) {
@@ -160,6 +161,7 @@ pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
             if (std.mem.indexOf(u8, l, " +")) |p| new = std.fmt.parseInt(usize, l[p + 2 .. std.mem.indexOfScalarPos(u8, l, p, ',') orelse l.len], 10) catch old; // (after another change it is further on)
             numbers = old > 0;
             edge = true;
+            open = @splat(.{});
             if (i > 0) try w.writeByte('\n');
             continue;
         }
@@ -175,7 +177,7 @@ pub fn renderHunk(w: *std.Io.Writer, hunk: []const u8, k: Look) !void {
             if (next == lines.len or isHead(lines[next])) continue;
         }
         edge = false;
-        try hunkLine(w, l, if (numbers) n else 0, sign, m, k);
+        try hunkLine(w, l, if (numbers) n else 0, sign, m, k, &open);
     }
 }
 
@@ -209,7 +211,15 @@ fn words(a: std.mem.Allocator, lines: []const []const u8, marks: [][]const chang
     }
 }
 
-fn hunkLine(w: *std.Io.Writer, l: []const u8, n: usize, sign: u8, marks: []const change.Range, k: Look) !void {
+/// `l`, which is not drawn in colours, may open a string or a comment or end one.
+fn follow(l: []const u8, st: *code.State, lang: code.Lang) void {
+    var it: code.Iterator = .{ .line = l, .lang = lang, .state = st.* };
+    while (it.next()) |_| {}
+    st.* = it.state;
+    st.endLine();
+}
+
+fn hunkLine(w: *std.Io.Writer, l: []const u8, n: usize, sign: u8, marks: []const change.Range, k: Look, open: *[2]code.State) !void {
     const c = k.color;
     const off = if (c) theme.reset else "";
     const plain = sign != '-' and sign != '+';
@@ -224,10 +234,17 @@ fn hunkLine(w: *std.Io.Writer, l: []const u8, n: usize, sign: u8, marks: []const
     try w.writeAll(hue);
     if (n > 0) try w.print("{d: >4} ", .{n});
     try w.print("{c} ", .{if (plain) ' ' else sign});
+    // [0]: the file as it was, [1]: as it is. A line that stays is in both.
+    const side: usize = @intFromBool(sign != '-');
+    const hued = !plain and tone.len > 0;
+    if (l.len > 1) {
+        if (plain) follow(l[1..], &open[0], k.lang);
+        if (!hued) follow(l[1..], &open[side], k.lang);
+    }
     if (l.len < 2) return w.print("{s}\n", .{off});
     const body = l[1..];
     // the code itself: keywords, and on a tone in the terminal's own colour
-    var it: code.Iterator = .{ .line = body, .lang = if (plain or tone.len == 0) .none else k.lang };
+    var it: code.Iterator = .{ .line = body, .lang = if (hued) k.lang else .none, .th = k.th, .state = if (hued) open[side] else .{} };
     var at: usize = 0;
     var col = gutter;
     const own = if (tone.len > 0) theme.reset else "";
@@ -258,6 +275,10 @@ fn hunkLine(w: *std.Io.Writer, l: []const u8, n: usize, sign: u8, marks: []const
             i = j;
         }
         at += p.s.len;
+    }
+    if (hued) {
+        open[side] = it.state;
+        open[side].endLine();
     }
     try w.print("{s}\n", .{off});
 }
@@ -313,8 +334,10 @@ test "a change on its tone: the words that changed are brighter, keywords bold, 
             return std.mem.concat(al, u8, &.{ theme.reset, tone, x });
         }
     }.f;
-    for ([_][2][]const u8{ .{ th.del_word.seq(), "30" }, .{ th.add_word.seq(), "14" }, .{ th.add.seq(), theme.kw ++ "return" } }) |x| {
-        const want = try lit(a, x[0], x[1]);
+    for ([_][3][]const u8{ .{ th.del_word.seq(), th.code_num.seq(), "30" }, .{ th.add_word.seq(), th.code_num.seq(), "14" }, .{ th.add.seq(), th.code_kw.seq(), "return" } }) |x| {
+        const head = try lit(a, x[0], x[1]);
+        defer a.free(head);
+        const want = try std.mem.concat(a, u8, &.{ head, x[2] });
         defer a.free(want);
         try std.testing.expect(std.mem.indexOf(u8, s, want) != null);
     }

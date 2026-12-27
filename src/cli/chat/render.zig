@@ -69,6 +69,7 @@ pub const Renderer = struct {
     fence_sp: usize = 0,
     lang: [32]u8 = undefined,
     langn: usize = 0,
+    hl: code.State = .{}, // what of it is open: a string, a comment
     codebuf: [1024]u8 = undefined,
     cbn: usize = 0,
     ccol: ?usize = null, // columns of the code row drawn so far
@@ -388,6 +389,7 @@ pub const Renderer = struct {
 
     fn openFence(r: *Renderer) !void {
         try r.space(true);
+        r.hl = .{};
         r.picture = std.ascii.eqlIgnoreCase(r.lang[0..r.langn], "mermaid");
     }
 
@@ -419,7 +421,7 @@ pub const Renderer = struct {
     fn codeLine(r: *Renderer, line: []const u8, ends: bool) !void {
         if (r.picture) return r.pictureLine(line, ends);
         if (r.ccol == null) try r.codeRow();
-        var it: code.Iterator = .{ .line = line, .lang = .of(r.lang[0..r.langn]) };
+        var it: code.Iterator = .{ .line = line, .lang = .of(r.lang[0..r.langn]), .th = r.th, .state = r.hl };
         const wide = r.room() -| 2;
         while (it.next()) |p| {
             try r.out.writeAll(p.style);
@@ -439,7 +441,9 @@ pub const Renderer = struct {
             }
             if (p.style.len > 0) try r.out.writeAll(reset);
         }
+        r.hl = it.state;
         if (!ends) return;
+        r.hl.endLine();
         try r.out.writeAll(reset ++ "\n");
         r.ccol = null;
     }
