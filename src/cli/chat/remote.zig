@@ -3,6 +3,7 @@
 const std = @import("std");
 const steps = @import("tools.zig");
 const libc = @import("../../sys/pc.zig").c;
+const sys_pc = @import("../../sys/pc.zig");
 const hc = @import("../hclient.zig");
 const sampler = @import("../../tok/sampler.zig");
 const turn = @import("turn.zig");
@@ -126,6 +127,7 @@ pub const Remote = struct {
         gone: std.atomic.Value(bool) = .init(false), // nobody waits for it any more
         done: std.atomic.Value(bool) = .init(false),
         holders: std.atomic.Value(u8) = .init(2),
+        thread: ?std.Thread = null, // Windows only: `end` cancels what it waits for
         /// tokens read, of how many (0: not said yet)
         at: std.atomic.Value(usize) = .init(0),
         of: std.atomic.Value(usize) = .init(0),
@@ -162,8 +164,13 @@ pub const Remote = struct {
         /// The server sees its end at once; its thread, wherever it stands, goes by itself.
         fn end(x: *Ahead) void {
             x.gone.store(true, .seq_cst);
-            const fd = x.fd.load(.seq_cst);
-            if (fd >= 0) _ = libc.shutdown(fd, libc.SHUT.RDWR);
+            if (x.thread) |t| { // Windows: a shutdown would wait for the thread's own recv or send
+                sys_pc.cancelWaits(t, 0);
+                t.join();
+            } else {
+                const fd = x.fd.load(.seq_cst);
+                if (fd >= 0) _ = libc.shutdown(fd, libc.SHUT.RDWR);
+            }
             x.drop();
         }
 
@@ -202,7 +209,7 @@ pub const Remote = struct {
         ahead_on.store(true, .release);
         errdefer ahead_on.store(false, .release);
         const th = try std.Thread.spawn(.{}, Ahead.run, .{x});
-        th.detach();
+        if (sys_pc.windows) x.thread = th else th.detach();
         r.ahead = x;
     }
 
@@ -1326,7 +1333,6 @@ test "a reply that mentions event: zinc is still text" {
 }
 
 test "remote: reading ahead never holds the chat, though nobody at the other end takes a byte" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const lfd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
     defer _ = libc.close(lfd);
     var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
@@ -1349,4 +1355,23 @@ test "remote: reading ahead never holds the chat, though nobody at the other end
     r.settle(0, null);
     try std.testing.expect(r.ahead == null and now() - t0 < 5000);
     try std.testing.expectEqual(@as(usize, 1), c.msgs.items.len);
+}
+
+test "remote: reading ahead ends at once while it waits for a reply that does not come" {
+    const lfd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(lfd);
+    var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try std.testing.expectEqual(@as(c_int, 0), libc.bind(lfd, @ptrCast(&addr), @sizeOf(libc.sockaddr.in)));
+    try std.testing.expectEqual(@as(c_int, 0), libc.listen(lfd, 4));
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    _ = libc.getsockname(lfd, @ptrCast(&addr), &len);
+    var r: Remote = .{ .gpa = std.testing.allocator, .port = std.mem.bigToNative(u16, addr.port) };
+    var c = Convo.init(std.testing.allocator);
+    defer c.deinit();
+    try c.add(.{ .role = .user, .content = "hi" });
+    try r.early(&c); // the request is small: it goes out whole, and the thread waits in recv
+    try std.testing.io.sleep(.fromMilliseconds(300), .awake);
+    const t0 = @import("term.zig").nowMs();
+    r.settle(0, null);
+    try std.testing.expect(r.ahead == null and @import("term.zig").nowMs() - t0 < 5000);
 }
