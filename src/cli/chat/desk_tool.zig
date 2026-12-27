@@ -19,6 +19,7 @@ const consent = .{ .ask = "Let Zinc use your screen, mouse and keyboard in this 
 
 pub const State = struct {
     allowed: bool = false, // for this chat
+    denied: bool = false, // a no holds until their next message
     halted: bool = false, // the user stopped it: the reply ends
 };
 
@@ -40,6 +41,7 @@ pub fn with(a: Allocator, tools: []const u8) ![]const u8 {
 
 pub fn again(c: *Coder) void {
     c.desk.halted = false;
+    c.desk.denied = false;
     if (live) |l| l.desk.again();
 }
 
@@ -94,10 +96,14 @@ pub fn call(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !tool.Re
         else => return no("do is a list of steps, each a string."),
     }
     var ask: Ask = .{ .c = c, .a = a, .sink = sink };
+    if (c.desk.denied) return no("The user did not allow the screen to be used. Do not ask again now.");
     if (!c.desk.allowed) {
         switch (try c.question(a, name, consent, sink)) {
             .yes, .always => c.desk.allowed = true,
-            else => return no("The user did not allow the screen to be used."),
+            else => {
+                c.desk.denied = true;
+                return no("The user did not allow the screen to be used.");
+            },
         }
     }
     while (!busy.tryLock()) std.atomic.spinLoopHint();
