@@ -81,3 +81,11 @@ void main() {
     else F32_AT(p.k, (r * 2u + h - 16u) * 256u + t) = v;
 }
 #endif
+
+// The groups of 4 tokens (sel, kb a row) that rows of the target's attention picked, kept for the drafter.
+#ifdef K_ds2_keep
+PC { ptr sel, out_; uint kb; } p;
+void main() {
+    for (uint i = TID.x; i < p.kb; i += 256u) U32_AT(p.out_, BID.x * p.kb + i) = U32_AT(p.sel, BID.x * p.kb + i);
+}
+#endif

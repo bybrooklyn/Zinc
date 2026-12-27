@@ -191,3 +191,13 @@ test "ds2_qk: queries and block keys normed, roped at their positions and scaled
         };
     }
 }
+
+test "ds2_keep: the picked groups of each row as they are, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    var sel: [3 * 512]u32 = undefined;
+    for (&sel, 0..) |*v, i| v.* = @intCast(i * 7 + 1);
+    const out = try b.zeros(sel.len);
+    try b.run("ds2_keep", .{ 3, 1, 1 }, 256, .{ try b.put(sel[0..]), out, @as(u32, 512) });
+    try testing.expectEqualSlices(u32, &sel, try b.get(u32, out, sel.len));
+}
