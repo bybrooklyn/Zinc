@@ -3,6 +3,7 @@
 //! and its output goes into a file that the model can read.
 const std = @import("std");
 const shell = @import("shell.zig");
+const stall = @import("stall.zig");
 const Allocator = std.mem.Allocator;
 const Flag = std.atomic.Value(bool);
 const win = @import("builtin").os.tag == .windows;
@@ -21,6 +22,7 @@ pub const Job = struct {
     ask: ?*const fn (*anyopaque, []const u8) bool, // may it reach this host? Only while somebody waits
     ask_ctx: *anyopaque,
     got: anyerror!shell.Out = error.Unfinished,
+    quiet: stall.Told = .{}, // that it only waits, and for what
     log: shell.Log = .{},
     over: if (win) void else [2]std.c.fd_t = undefined, // a byte once it ended (Windows looks at `done`)
     done: Flag = .init(false),
@@ -165,6 +167,10 @@ pub const Jobs = struct {
         j.o.stop_ctx = j;
         j.o.timeout_s = 24 * 3600; // `wait` has the limit
         j.o.log = &j.log;
+        if (j.o.stall) |*x| {
+            x.told = &j.quiet;
+            x.hint = try a.dupe(u8, x.hint);
+        }
         if (comptime !win) if (std.c.pipe(&j.over) != 0) return error.SystemResources;
         errdefer if (comptime !win) for (j.over) |fd| {
             _ = std.c.close(fd);
@@ -196,9 +202,10 @@ pub const Jobs = struct {
             if (w.stop) |f| if (f(w.ctx)) j.halt.store(true, .release);
             if (j.halt.load(.acquire) or asking) continue;
             const key = if (w.leave) |l| l.swap(false, .acq_rel) else false;
-            if (!key and now < end) continue;
+            const idle = j.quiet.idle.load(.acquire); // it does nothing (stall.zig)
+            if (!key and !idle and now < end) continue;
             if (try s.leave(j)) return false;
-            if (key) continue; // no room for it: it stays here
+            if (key or now < end) continue; // no room for it: it stays here
             j.late = true;
             j.halt.store(true, .release);
         }

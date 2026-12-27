@@ -10,6 +10,7 @@ const files = @import("files.zig");
 const edit = @import("edit.zig");
 const edits = @import("edits.zig");
 const diagnose = @import("diagnose.zig");
+const settings = @import("settings.zig");
 const picture = @import("picture.zig");
 const undo_zig = @import("undo.zig");
 const undo_apply = @import("undo_apply.zig");
@@ -474,7 +475,7 @@ pub const Project = struct {
     pub fn commit(p: *Project, a: Allocator, c: Plan) !Result {
         const abs = try std.fs.path.join(a, &.{ p.root, c.rel });
         var hook: diagnose.Hook = .{};
-        const opts: diagnose.Options = .{ .enabled = p.own_check, .runner = p.runner };
+        const opts: diagnose.Options = .{ .enabled = p.own_check, .runner = p.runner, .quick = settings.check() };
         if (c.before != null) hook.snapshot(a, p.io, abs, p.root, opts);
         // after the checker, which can take seconds: the user may have saved the file meanwhile
         const now: ?[]const u8 = p.load(a, c.rel) catch |e| if (e == error.FileNotFound) null else return refuse(a, c.rel, e);

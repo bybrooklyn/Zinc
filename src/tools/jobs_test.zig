@@ -114,3 +114,31 @@ test "jobs: the end of a command rings, once" {
     }
     try testing.expectEqual(@as(u32, 1), T.rung.load(.acquire));
 }
+
+test "jobs: one that does nothing goes to the background early and says what it waits for; work and servers do not" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    var s: jobs.Jobs = .{ .gpa = testing.allocator, .io = io };
+    defer s.deinit();
+    var o = try options(&b, "sleep 30");
+    o.stall = .{ .tty_ms = 1500, .idle_ms = 1500 };
+    const j = try s.start("sleep", o);
+    try testing.expect(!try s.wait(j, .{ .limit_s = 25 }));
+    try testing.expect(std.mem.indexOf(u8, j.quiet.text(), "`sleep 30` sleeps") != null);
+    try testing.expect(!j.done.load(.acquire)); // not ended
+    j.halt.store(true, .release);
+    // busy, and listening with nothing to do
+    for ([_][]const u8{
+        "end=$((SECONDS+4)); while [ $SECONDS -lt $end ]; do :; done",
+        "command -v python3 >/dev/null || exit 0; python3 -c 'import socket,time; s=socket.socket(); s.bind((\"127.0.0.1\",0)); s.listen(); time.sleep(4)'",
+    }) |cmd| {
+        var x = try options(&b, cmd);
+        x.stall = .{ .tty_ms = 1500, .idle_ms = 1500 };
+        const k = try s.start("x", x);
+        defer k.drop();
+        try testing.expect(try s.wait(k, .{ .limit_s = 25 }));
+        try testing.expectEqual(@as(i32, 0), (try k.got).code);
+    }
+}

@@ -1539,3 +1539,34 @@ test "hooks chat: Esc while a hook runs hangs up and answers nothing" {
     try testing.expect(rep.stats.interrupted);
     try testing.expectEqual(@as(usize, 1), g.s.seen.items.len);
 }
+
+test "ZINC_SCREEN: run_command gets screen and keys, and the list is still JSON" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const with = coder.toolsJson(.{ .run = true, .screen = true });
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), with, .{});
+    if (@import("builtin").os.tag == .windows) return;
+    for ([_][]const u8{ "\"screen\":{", "\"keys\":{" }) |p| {
+        try testing.expect(std.mem.indexOf(u8, with, p) != null);
+        try testing.expect(std.mem.indexOf(u8, coder.toolsJson(.{ .run = true }), p) == null);
+    }
+}
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "coder: with ZINC_SCREEN a command's screen is its result" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    if (libc.getenv("ZINC_SCREEN") != null) return error.SkipZigTest; // the caller's own stays
+    _ = setenv("ZINC_SCREEN", "1", 1);
+    defer _ = unsetenv("ZINC_SCREEN");
+    var g: Rig = undefined;
+    const cmd = "{\\\"command\\\":\\\"echo ready; read -r name; echo hello $name\\\",\\\"screen\\\":\\\"40x6\\\",\\\"keys\\\":\\\"Ada enter\\\"}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", cmd }}), says("ok") });
+    defer g.deinit();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.undo_dir});
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "1|ready\\n 2|Ada\\n 3|hello Ada\\n[exit 0]");
+}

@@ -9,6 +9,7 @@ const Mode = settings.Mode;
 const Result = @import("../../tools/tool.zig").Result;
 const tool = @import("../../tools/tool.zig");
 const shell_zig = @import("../../tools/shell.zig");
+const screen_zig = @import("../../tools/screen.zig");
 const outcome = @import("../../tools/outcome.zig");
 const untail = @import("../../tools/untail.zig");
 const Jobs = @import("../../tools/jobs.zig").Jobs;
@@ -54,17 +55,17 @@ const Allocator = std.mem.Allocator;
 /// `run`: where the sandbox works (shell.zig); `user`: somebody is there to ask (ask.zig);
 /// `skill`: there are skills to load; `far`: a provider's model reads them; `symbol`: the user has a
 /// language server for this project (servers.zig).
-pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false, symbol: bool = false }) []const u8 {
+pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false, symbol: bool = false, screen: bool = false }) []const u8 {
     const all = comptime blk: {
-        @setEvalBranchQuota(20_000);
-        var out: [32][]const u8 = undefined;
+        @setEvalBranchQuota(40_000);
+        var out: [64][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
-            const w: @TypeOf(with) = @bitCast(@as(u5, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ run_json ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            const w: @TypeOf(with) = @bitCast(@as(u6, i));
+            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ (if (w.screen and !win) run_screen_json else run_json) ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
-    return all[@as(u5, @bitCast(with))];
+    return all[@as(u6, @bitCast(with))];
 }
 
 const mac = @import("builtin").os.tag == .macos;
@@ -86,6 +87,12 @@ const run_json = if (win) win_json else
 const win_json =
     \\{"type":"function","function":{"name":"run_command","description":"Run a PowerShell command in the project's folder: build, test, git, anything search cannot do. You get all it prints: cut nothing off a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. No network, and nothing of the user's outside the project. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it as the user, with their logins and network: git push, gh, installs, downloads, changing another folder"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
 ;
+
+/// ZINC_SCREEN: two more of run_command's parameters.
+const run_screen_json = run_json[0 .. run_json.len - run_end.len] ++
+    \\,"screen":{"type":"string","description":"80x24: run it on a terminal of that size and get back the screen as text (rows left out are blank), then end it. Add colors to have them named"},"keys":{"type":"string","description":"with screen, in order: pauses (500ms), enter esc tab up down left right space ctrl-c, or text to type; | shows the screen there. Without keys it is read after 1s"}
+++ run_end;
+const run_end = "},\"required\":[\"command\"]}}}";
 
 const background_json =
     \\{"type":"function","function":{"name":"background","description":"Wait for a command that runs in the background, or stop it. Only when there is nothing else to do: you are told when it ends.","parameters":{"type":"object","properties":{"job":{"type":"integer"},"do":{"type":"string","enum":["wait","stop"]},"timeout":{"type":"integer","description":"seconds to wait, 600 if not given"}},"required":["job"]}}}
@@ -678,6 +685,8 @@ pub const Coder = struct {
         const cmd = if (win) typed else try ground_zig.straight(a, typed, c.home);
         const bare_ = c.bare();
         const asked_out = tool.yes(o, "outside");
+        const screen = c.screenOf(a, o) catch return bad(a, "run_command", "keys has too many words");
+        if (screen != null and (asked_out or tool.yes(o, "background"))) return bad(a, "run_command", "screen works in a command that you wait for, inside the sandbox: leave out outside and background");
         // `sudo`: whether this kind of call can have it, and what stands in the command
         if (c.sudo.broken()) c.sudo.end();
         var root: sudo_zig.Seen = .{ .a = a, .on = c.sudo.on != null, .web = c.web };
@@ -858,6 +867,8 @@ pub const Coder = struct {
         if (looks.told) if (sink.tool_start) |f| try f(sink.ctx, gate.doing);
         // its own `| tail -20` hides what failed: all of it is kept beside the pipe
         const cut = if (win or outside or c.tmp == null) null else try untail.of(a, cmd, try std.fmt.allocPrint(a, "all-{d}.txt", .{shell_zig.spills.fetchAdd(1, .monotonic) + 1}));
+        // (approved to run outside by what it is: a screen is made only inside)
+        if (screen != null and outside) return bad(a, "run_command", "this command runs outside the sandbox, where there is no screen");
         const asked = tool.yes(o, "background");
         // (whoever sits there waits no longer: after this it goes on in the background)
         const limit_s = c.limit(@min(count(o, "timeout", c.waits_s), if (c.jobs != null and c.tmp != null) c.waits_s else 1800));
@@ -886,6 +897,9 @@ pub const Coder = struct {
             .held = c.held,
             .peek = peek,
             .peek_n = peek.begin(),
+            .screen = screen,
+            // (one meant to stay is left alone)
+            .stall = if (settings.stall() and !asked and !outside and screen == null) .{ .hint = if (settings.screen()) ": run it with screen and keys" else "" } else null,
         };
         // the way to sudo, for this command and what it starts. It is waited for: its questions come
         // here, and a package manager is not cut off after two minutes
@@ -912,7 +926,7 @@ pub const Coder = struct {
         if (installs) opts.timeout_s = @max(limit_s, c.limit(600)); // it does not go on in the background
         const began = std.Io.Clock.real.now(c.project.io).nanoseconds;
         var late = false;
-        const ran = if (if (installs or rooting) null else c.jobs) |s| blk: {
+        const ran = if (if (installs or rooting or screen != null) null else c.jobs) |s| blk: {
             const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
             // (one meant for the background still gets a moment: most mistakes show at once)
             apart.wait(sink, true);
@@ -964,7 +978,7 @@ pub const Coder = struct {
         const astray = if (outside or look or (bare_ and r.code != 0)) "" else try @import("own_home.zig").tell(a, c.project.io, cmd, cache, c.home, shown, began);
         // (a note only where it failed for that: beside a result that is right it is taken for a fault in it)
         const veil = if (outside or win or c.fenced or good or !quiet.missed(r.text)) "" else try ground_zig.veil(a, &c.where(false), cmd);
-        if (!outside and quiet.on(c, sink)) {
+        if (!outside and screen == null and quiet.on(c, sink)) {
             c.quiet.note(cmd);
             const changed = for (c.project.undo.steps.items[since..]) |s| {
                 if (s.changes.len + s.stays.len > 0) break true;
@@ -983,6 +997,15 @@ pub const Coder = struct {
             .summary = try std.mem.concat(a, u8, &.{ "Ran ", first }),
             .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
+    }
+
+    /// What `screen` and `keys` ask for; null: an ordinary command.
+    fn screenOf(_: *const Coder, a: Allocator, o: std.json.ObjectMap) !?screen_zig.Run {
+        if (!settings.screen()) return null;
+        const size: ?[]const u8 = tool.str(o, "screen") orelse if (tool.yes(o, "screen")) "" else null;
+        const keys = tool.str(o, "keys") orelse "";
+        if (keys.len == 0 and (size == null or std.mem.eql(u8, size.?, "false"))) return null;
+        return try screen_zig.parse(a, size orelse "", keys);
     }
 
     /// Before a command the project is looked through, for /undo: told when it takes a while.
@@ -1006,8 +1029,10 @@ pub const Coder = struct {
     fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result {
         return .{
             .ok = true,
-            .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/{s}. {s}{s}", .{
-                if (asked) "It runs in the background" else "It is still running and goes on in the background",
+            .text = try std.fmt.allocPrint(a, "{s}{s}{s} as job {d}. What it prints: read_file /tmp/{s}. {s}{s}", .{
+                if (j.quiet.text().len > 0) "It does nothing: " else "",
+                j.quiet.text(),
+                if (j.quiet.text().len > 0) ". It goes on in the background" else if (asked) "It runs in the background" else "It is still running and goes on in the background",
                 j.id,
                 if (j.o.cut) |x| x.name else try std.fmt.allocPrint(a, "job-{d}.txt", .{j.id}),
                 if (c.helper) "If you need its result, wait for it with the tool background: nobody tells you when it ends." else if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",

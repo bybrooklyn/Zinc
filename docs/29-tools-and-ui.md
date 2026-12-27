@@ -812,6 +812,27 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   themselves. git's outputs, the largest part of what went well (9%), are text that was asked for: trailers, dates and
   index lines are 1 to 3% of them, so nothing is done there.
 
+### A screen (off; `ZINC_SCREEN=1`, Linux)
+
+`run_command` gets `screen` ("80x24") and `keys` ("1s right right 500ms | q"): the program runs on a pty of
+that size, in the same sandbox and by the same rules, the keys are pressed with their pauses, and the screen
+comes back as text, at each `|` and at the end (tools/screen.zig, tools/vt.zig). Rows with nothing on them are
+left out; colours are named when `screen` says "colors". A screen without a character is said to be empty
+(a text colour on spaces shows nothing, a mistake models make and take for success); one that is only
+background colour, or a quarter of it with a few words, comes as a picture of one letter a cell or two. The program is always ended: after 5 s, or the
+pauses asked for and 2 s, never more than 30. Without it a program that draws is only checked for starting.
+The two parameters cost about 100 tokens in the tool list.
+
+### A command that waits (off; `ZINC_STALL=1`, Linux)
+
+A command's stdin is empty, so what still hangs waits for something else. Every second its processes are
+looked at (tools/stall.zig). Processor work (over 50 ms), bytes read or written, a new process and an
+internet socket, listening or connected, leave it alone: a build, a download and a server are not touched,
+and a command started with `background` never is. After 10 s of nothing with one of them waiting on a
+terminal (a tester of its own on a pty, `read < /dev/tty`) it is stopped and the model is told which. After
+30 s of nothing without that it is not ended: it goes to the background early, with what each process does.
+Not for commands outside the sandbox.
+
 ### GitHub (src/cli/chat/github.zig)
 
 - There is no tool for it: the user's own `gh` runs in `run_command`, so no request carries another tool and
@@ -1568,6 +1589,8 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   `startMcp` at serve boot starts every enabled server (a dead one restarts on its next call).
 - Post-edit diagnostics (`src/tools/diagnose.zig`, research/harness.md idea 1), called by
   `Project.commit` for `zn chat`'s file tools unless `ZINC_ERRORS=1` (above). It runs outside the sandbox.
+  With `ZINC_CHECK=1` (off) a checker run gets 300 ms instead of 2 s, one that was slower is not spoken of,
+  and a shell script is parsed too (`bash -n`).
   Design: after the model edits a file, a fast deterministic checker for its language runs and a
   capped summary of NEW errors is appended to the edit's tool result, so the model fixes its own
   mistakes at once.
