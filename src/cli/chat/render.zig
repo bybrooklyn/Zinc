@@ -21,7 +21,7 @@ const Style = struct {
     bold: bool = false,
     ital: bool = false,
     strike: bool = false,
-    code: bool = false, // between backticks. Alone it looks like all the rest, but for a trial (theme.code_word)
+    code: bool = false, // between backticks: warm (theme.code_word)
     file: bool = false, // a file or folder that a click opens
     cmd: bool = false, // a command that the user is meant to run
     link: bool = false,
@@ -656,7 +656,7 @@ pub const Renderer = struct {
         r.sn = 0;
     }
 
-    /// The code word is whole: blue when a click opens it, bold when it is there to be run.
+    /// The code word is whole: blue when a click opens it, bold when it is there to be run, else warm.
     fn named(r: *Renderer) std.Io.Writer.Error!void {
         if (!r.held) return;
         const s = r.span[0..r.sn];
@@ -1083,7 +1083,7 @@ test "a code block is set in, has no bar and no label, and long lines stay insid
     try std.testing.expectEqual(@as(usize, 3), n); // two rows for the long line, the empty line
 }
 
-test "a code word that a click opens is blue, a command that is there to be run is bold, and no other is anything" {
+test "a code word that a click opens is blue, a command that is there to be run is bold, and every other is warm" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const io = std.testing.io;
@@ -1107,8 +1107,13 @@ test "a code word that a click opens is blue, a command that is there to be run 
         }
         // (each further row of a colour begins with it again: only in rows of 60, and no name here is cut)
         try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, got, theme.code));
-        for ([_][]const u8{ theme.bold ++ "npm run", theme.bold ++ "npm test", theme.bold ++ "make -j4" }) |w| try std.testing.expect(std.mem.indexOf(u8, got, w) != null);
-        try std.testing.expect(std.mem.indexOf(u8, got, theme.reset ++ "is_late") == null and std.mem.indexOf(u8, got, "wrong, is_late and ") != null);
+        for ([_][]const u8{ theme.bold ++ "npm run", theme.bold ++ "make -j4" }) |w| try std.testing.expect(std.mem.indexOf(u8, got, w) != null);
+        // warm, and bold only because of its stars
+        for ([_][2][]const u8{ .{ "", "is_late" }, .{ theme.bold, "npm test" } }) |w| {
+            const want = try std.mem.concat(a, u8, &.{ w[0], th.code_word.seq(), w[1], theme.reset });
+            defer a.free(want);
+            try std.testing.expect(std.mem.indexOf(u8, got, want) != null);
+        }
         // the words are the same as without any of it, however they came in
         const plain = try renderAs(a, src, 5, .{ .out = undefined, .width = cols, .th = &th, .flows = flows });
         defer a.free(plain);
@@ -1126,18 +1131,6 @@ test "a code word that a click opens is blue, a command that is there to be run 
     const l = try renderAs(a, long, 7, .{ .out = undefined, .width = 1000, .files = &at });
     defer a.free(l);
     try std.testing.expect(std.mem.indexOf(u8, l, &@as([700]u8, @splat('z'))) != null);
-}
-
-test "a code word in the trial colour: the same words, and none in another word" {
-    const a = std.testing.allocator;
-    var th = theme.from(.{ 0, 0, 0 }, true);
-    th.code_word = .of(theme.warn);
-    for ([_]bool{ false, true }) |flows| {
-        const got = try renderAs(a, "a `is_late` b\n\n| h |\n|---|\n| `c` |\n", 3, .{ .out = undefined, .width = 40, .th = &th, .flows = flows });
-        defer a.free(got);
-        try std.testing.expect(std.mem.indexOf(u8, got, theme.warn ++ "is_late" ++ theme.reset ++ " b") != null);
-        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, got, theme.warn));
-    }
 }
 
 test "the first line of prose has the mark in its margin, code and tables have none" {

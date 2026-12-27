@@ -579,7 +579,10 @@ terminal's process, not in the server.
   backticks: one that is there, in the project or below the home, and that Zinc may show. It is looked for
   once, when its closing backtick comes, and only where it can be a path; nowhere else, since nobody has
   clicked. A whole command that the user is told to run is bold (meant.zig reads the words before it).
-  Every other code word is plain text. Code blocks have their own colours, a table's cells have none.
+  Every other code word is warm (`code_word` in theme.zig), a soft tan on a dark ground and a brown on a
+  light one, so that it is told from the words around it and promises no click. In a table's cell too, where
+  no file or command is looked for. With 16 colours, NO_COLOR or an unknown background it is plain text.
+  Code blocks have their own colours.
 - **Red is what is broken still when the reply ends** (`broken` in deeds.zig): the last run of a check, a test
   or a build that failed (checks.zig knows them; one of the same kind that covers it counts as run again,
   `pytest` for `pytest tests/a.py`), and a change that could not be made. While the reply runs every failure
@@ -619,7 +622,7 @@ terminal's process, not in the server.
   together, two columns from the edge and never past 150 (`cap` in screen.zig).
 - **Colours and marks** have their names in one table in theme.zig, each with one meaning: grey what steps
   back, the live colour what goes on now and a mode that is not the usual one, bright blue a file in an
-  answer, green and red what came and went or went well and badly. A test fails when a colour is written anywhere else.
+  answer, warm its other code words, green and red what came and went or went well and badly. A test fails when a colour is written anywhere else.
   The grey is ours, at least 4.5 to 1 against the background, not the terminal's dim (cells.zig).
 - A message typed while it works goes to the model at its next step. A command that only tells
   something (`/help`, `/context`, `/usage`, `/jobs`, ...) answers at once, over the line (beside.zig: it reads

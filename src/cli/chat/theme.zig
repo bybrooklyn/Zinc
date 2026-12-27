@@ -172,7 +172,7 @@ pub const Theme = struct {
     code_num: Tone = .of(""),
     code_lit: Tone = .of(kw),
     code_name: Tone = .of(""),
-    code_word: Tone = .of(""), // `a word` in an answer; a trial (`inkWord`), "": as all the rest
+    code_word: Tone = .of(""), // `a word` in an answer: warm. "" (16 colours, no background): as the text
     bg: ?[3]u8 = null,
     full: bool = false, // 24-bit colour
     pictures: bool = false, // the terminal draws them (pictures.zig)
@@ -200,24 +200,10 @@ pub const Theme = struct {
     pub fn limit(t: *Theme, few: bool) void {
         t.few = few;
         if (!few) return;
-        t.code_word = .{}; // (no soft colour among 16)
+        t.code_word = .{}; // (no soft tone among 16)
         if (t.bg != null) t.inkCode(if (t.warm != 0) .{ "\x1b[1;34m", "\x1b[33m", "\x1b[33m" } else .{ "\x1b[1;94m", "\x1b[93m", "\x1b[33m" });
         t.glow = 0;
         t.line, t.blue = if (t.warm != 0) .{ .of("\x1b[94m"), .of("\x1b[34m") } else .{ .of("\x1b[34m"), .of("\x1b[94m") };
-    }
-
-    /// The trial, by ZINC_CODEWORD: 1 grey-blue, 2 warm, 3 no hue, only less bright than the text.
-    fn inkWord(t: *Theme, which: []const u8) void {
-        if (which.len != 1 or which[0] < '1' or which[0] > '3') return;
-        const light = t.warm != 0;
-        const c: [3][]const u8 = if (t.full) if (light)
-            .{ "\x1b[38;2;72;92;126m", "\x1b[38;2;122;82;48m", "\x1b[38;2;78;78;78m" }
-        else
-            .{ "\x1b[38;2;160;180;208m", "\x1b[38;2;214;188;150m", "\x1b[38;2;188;188;188m" } else if (light)
-            .{ "\x1b[38;5;60m", "\x1b[38;5;95m", "\x1b[38;5;239m" }
-        else
-            .{ "\x1b[38;5;110m", "\x1b[38;5;180m", "\x1b[38;5;250m" };
-        t.code_word = .of(c[which[0] - '1']);
     }
 
     /// Keywords, strings, and numbers with the words like them.
@@ -271,7 +257,7 @@ pub fn from(bg: Rgb, full: bool) Theme {
         .{ "\x1b[1;38;5;25m", "\x1b[38;5;94m", "\x1b[38;5;130m" }
     else // (not 208: cells.zig takes that one for the live line)
         .{ "\x1b[1;38;5;68m", "\x1b[38;5;179m", "\x1b[38;5;166m" });
-    t.inkWord(env("ZINC_CODEWORD"));
+    t.code_word = .of(if (full) if (light) "\x1b[38;2;122;82;48m" else "\x1b[38;2;214;188;150m" else if (light) "\x1b[38;5;95m" else "\x1b[38;5;180m");
     return t;
 }
 
@@ -505,7 +491,7 @@ test "chat theme: the colours of code can be read on every background, 4.5 to 1"
     try std.testing.expectEqualStrings(kw, unknown.code_kw.seq());
 }
 
-test "chat theme: the trial colours of a code word can be read, and there is none unasked or with 16 colours" {
+test "chat theme: a code word can be read in both colour depths, and has no tone with 16 colours or no background" {
     const T = struct {
         fn light(c: [3]u8) f64 {
             var s: f64 = 0;
@@ -516,20 +502,22 @@ test "chat theme: the trial colours of a code word can be read, and there is non
             return s;
         }
     };
-    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 40, 42, 54 }, .{ 255, 255, 255 }, .{ 250, 248, 240 } }) |bg| for ([_][]const u8{ "1", "2", "3" }) |which| {
-        var t = from(bg, true);
-        t.inkWord(which);
+    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 40, 42, 54 }, .{ 255, 255, 255 }, .{ 250, 248, 240 } }) |bg| for ([_]bool{ true, false }) |full| {
+        var t = from(bg, full);
         var it = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, t.code_word.seq(), "m"), ';');
         var c: [3]u8 = undefined;
-        for ([_]usize{ 2, 1, 0 }) |k| c[k] = try std.fmt.parseInt(u8, it.next().?, 10);
+        if (full) {
+            for ([_]usize{ 2, 1, 0 }) |k| c[k] = try std.fmt.parseInt(u8, it.next().?, 10);
+        } else { // the 6x6x6 cube from 16: 0, then 95 and steps of 40
+            const n = try std.fmt.parseInt(u8, it.next().?, 10) - 16;
+            for (&c, [_]u8{ n / 36, n / 6 % 6, n % 6 }) |*o, v| o.* = if (v == 0) 0 else 55 + 40 * v;
+        }
         const a = T.light(c);
         const b = T.light(bg);
         try std.testing.expect((@max(a, b) + 0.05) / (@min(a, b) + 0.05) >= 4.5);
         t.limit(true);
         try std.testing.expectEqualStrings("", t.code_word.seq());
     };
-    var t = from(.{ 0, 0, 0 }, false);
-    for ([_][]const u8{ "", "0", "4", "12" }) |which| t.inkWord(which);
     try std.testing.expectEqualStrings("", (Theme{}).code_word.seq());
 }
 
