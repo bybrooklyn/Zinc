@@ -24,6 +24,8 @@ pub const aside_note = "\n\n[Zinc: this came while you were working. If it needs
 pub const left_mark = "[Zinc was closed in between.\n";
 /// How the notice of a finished command in the background begins: a program's words.
 pub const job_mark = "[Job ";
+/// Heads a finding of /superverify's own: not the user's words.
+pub const audit_mark = "[Zinc's check of the work, not from the user]\n";
 
 /// "[Job 1 ended, exit 0 after 2 s: make. All it printed: ...]" as the user reads it.
 pub fn jobLine(s: []const u8) []const u8 {
@@ -99,7 +101,7 @@ pub const Msg = struct {
     /// command of theirs printed, a skill's text, the model's own account.
     pub fn said(m: *const Msg) []const u8 {
         if (m.role != .user) return "";
-        for ([_][]const u8{ program_mark, ran_mark, job_mark, notes_mark, left_mark, sum_mark }) |k| if (std.mem.startsWith(u8, m.content, k)) return "";
+        for ([_][]const u8{ program_mark, ran_mark, job_mark, notes_mark, left_mark, sum_mark, audit_mark }) |k| if (std.mem.startsWith(u8, m.content, k)) return "";
         const all = m.content[0 .. std.mem.indexOf(u8, m.content, hook_mark) orelse m.content.len]; // (the first: what a hook prints may hold it again)
         return typed(all[0 .. std.mem.indexOf(u8, all, skill_mark) orelse all.len]);
     }

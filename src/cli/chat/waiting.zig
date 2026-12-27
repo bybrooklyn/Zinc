@@ -20,7 +20,7 @@ pub const Waiting = struct {
     /// The message before them failed: they wait for the user's next one, and go behind it.
     held: bool = false,
 
-    pub const What = union(enum) { line: Line, expand, wake, job, stands }; // job: one in the background ended; stands: Zinc's own model does (or will not)
+    pub const What = union(enum) { line: Line, expand, wake, job, stands, audit }; // job: one in the background ended; stands: Zinc's own model does (or will not); audit: /superverify has something
     const Item = struct { id: u32, what: What };
 
     pub fn deinit(w: *Waiting) void {

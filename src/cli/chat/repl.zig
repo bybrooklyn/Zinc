@@ -148,6 +148,8 @@ pub const Chat = struct {
     hook_log: [600]u8 = undefined,
     hook_start: []const u8 = "", // what SessionStart added, for the first message
     nags: usize = 0, // how often a Stop hook kept this exchange going
+    /// /superverify
+    audit: @import("audit_run.zig").State = .{},
     /// no "ok" after settings (applying command-line flags)
     quiet: bool = false,
     own_screen: bool = true, // the conversation on a screen that is gone when it ends (screen.zig)
@@ -328,6 +330,7 @@ pub const Chat = struct {
     }
 
     pub fn deinit(c: *Chat) void {
+        c.audit.deinit();
         if (c.live) |l| l.leave(c);
         c.dropOpened();
         c.gpa.free(c.account);
@@ -880,7 +883,11 @@ pub const Chat = struct {
         };
         while (true) : (n += 1) {
             c.lastWords();
-            if (!try c.reply(false) and !try c.heldBack()) break;
+            if (!try c.reply(false) and !try c.heldBack()) {
+                try @import("audit_run.zig").feed(c, true);
+                const s_ = c.sink();
+                if (s_.stop(s_.ctx) or c.leave.now() or !try @import("audit_run.zig").deliver(c, true, null)) break; // (else it goes on with what was found)
+            }
             if (c.coder != null) journal.step(c, from);
             if (c.leave.now()) return c.leaves();
             if (c.owed) {
@@ -903,7 +910,9 @@ pub const Chat = struct {
                 cuts = c.shortened;
                 from = c.begins();
             }
-            if (try c.steered() and c.coder != null) journal.step(c, from); // (it is seen, so it is kept, also if this is killed)
+            const told = try @import("audit_run.zig").deliver(c, false, null);
+            if ((try c.steered() or told) and c.coder != null) journal.step(c, from); // (it is seen, so it is kept, also if this is killed)
+            try @import("audit_run.zig").feed(c, false);
         }
         end = .done;
         try c.startPlan();
@@ -1462,6 +1471,7 @@ pub const Chat = struct {
             .providers => |arg| try @import("providers.zig").run(c, arg),
             .compact => |focus| shorten.run(c, focus, null, true) catch |e| if (e != error.ReplyFailed) return e,
             .context => try @import("context.zig").run(c),
+            .superverify => |arg| try @import("audit_run.zig").command(c, arg),
             .copy => try c.copy(),
             .config => try @import("prefs.zig").run(c),
             .history => |arg| try saved.history(c, arg),

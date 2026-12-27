@@ -140,6 +140,7 @@ pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
         k.lsp = s.chat.lsp;
         if (!k.lsp and k.servers.live.items.len > 0) k.servers.deinit(k.project.gpa);
     }
+    c.audit.model = s.superverify.model;
     c.notify = s.chat.notify;
     c.awake.wanted = s.chat.awake;
     c.opens_in = .of(s.chat.editor);

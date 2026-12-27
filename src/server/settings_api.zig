@@ -15,6 +15,8 @@ pub const Settings = struct {
     thinking: []const u8 = "auto",
     tools: struct { enabled: bool = true, mode: []const u8 = "auto" } = .{},
     theme: []const u8 = "system",
+    /// /superverify. model: its questions to the model, off until its false alarms are counted.
+    superverify: struct { model: bool = false } = .{},
     /// Zinc's system prompt (sys_prompt.zig): text "" is the built-in one; api: also for
     /// /v1/chat/completions (before the client's own system messages).
     prompt: struct {
@@ -174,6 +176,9 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                 inline for (.{ "text", "personality", "custom", "verbosity" }) |k| if (p.object.get(k)) |x| {
                     @field(s.prompt, k) = if (x == .string) x.string else return try bad(a, "prompt." ++ k ++ ": a string");
                 };
+            };
+            if (o.get("superverify")) |t| if (t != .object) return try bad(a, "superverify: an object") else {
+                if (t.object.get("model")) |x| s.superverify.model = if (x == .bool) x.bool else return try bad(a, "superverify.model: a boolean");
             };
             if (!valid(s)) return try bad(a, "thinking: auto|off|low|medium|high|xhigh; tools.mode: auto|manual; chat.thinking: lines|line|all; prompt.personality: neutral|friendly|technical|professional|custom; prompt.verbosity: concise|balanced|detailed");
             const out = try std.json.Stringify.valueAlloc(a, s, .{ .whitespace = .indent_2 });
