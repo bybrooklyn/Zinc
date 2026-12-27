@@ -35,17 +35,11 @@ pub fn look(on: bool, ordinal: c_int) void {
     hal.ram_left = left;
 }
 
-/// The BIOS's share for the chip. On Windows it is the heaps of its own; on Linux those are made up
-/// of the RAM too (Mesa shows two thirds of all it may use), and the kernel's file tells.
+/// The BIOS's share for the chip. On Windows it is the heaps of its own (windowsCarve); on Linux those
+/// are made up of the RAM too (Mesa shows two thirds of all it may use), and the kernel's file tells.
 fn carvedOut(f: *const vk.Facts) u64 {
     const os = @import("builtin").os.tag;
-    if (os == .windows) {
-        var n: u64 = 0;
-        for (0..f.n_heaps) |i| if (f.local[i] != 0) {
-            n += f.size[i];
-        };
-        return n;
-    }
+    if (os == .windows) return windowsCarve(f, @import("../sys/win_mem.zig").hidden());
     if (os != .linux) return 0;
     const io = std.Io.Threaded.global_single_threaded.io();
     var dir = std.Io.Dir.cwd().openDir(io, "/sys/class/drm", .{ .iterate = true }) catch return 0;
@@ -57,6 +51,16 @@ fn carvedOut(f: *const vk.Facts) u64 {
         return number(io, dir, e.name, "mem_info_vram_total", 10) orelse 0;
     }
     return 0;
+}
+
+/// The chip's own heaps, but no more than the RAM Windows does not see: a driver that called
+/// shared RAM its own would have it counted twice, as the chip's and as the system's.
+fn windowsCarve(f: *const vk.Facts, hidden: ?u64) u64 {
+    var n: u64 = 0;
+    for (0..f.n_heaps) |i| if (f.local[i] != 0) {
+        n += f.size[i];
+    };
+    return @min(n, hidden orelse n);
 }
 
 fn number(io: std.Io, dir: std.Io.Dir, card: []const u8, name: []const u8, base: u8) ?u64 {
@@ -164,6 +168,22 @@ test "what the chip may still take: the BIOS's part first, then what the RAM has
     try t.expectEqual(8 * GiB - reserve, freeOf(GiB / 2, 3 * GiB, 8 * GiB)); // (what it took is not in `avail` any more)
     try t.expectEqual(@as(u64, 0), freeOf(0, 3 * GiB, GiB)); // programs took the rest: nothing, no wrap
     try t.expectEqual(90 * GiB, freeOf(96 * GiB, 6 * GiB, GiB));
+}
+
+test "Windows: the chip's own memory is what the BIOS took, never RAM the system counts too" {
+    // 128 GB with 96 set aside: the driver's local heaps are exactly that
+    try t.expectEqual(96 * GiB, windowsCarve(&vk.seen.strix96(), 96 * GiB + GiB / 8));
+    // a made-up 32 GB PC whose driver calls half the RAM local beside the BIOS's 512 MB
+    var f = vk.seen.strix96();
+    f.size = @splat(0);
+    f.size[0], f.size[2] = .{ 16 * GiB, GiB / 2 };
+    try t.expectEqual(GiB, windowsCarve(&f, GiB)); // (512 MB and what the hardware holds back)
+    try t.expectEqual(16 * GiB + GiB / 2, windowsCarve(&f, null)); // not known: as the driver says
+    // so such a chip is not promised the same RAM twice
+    const w: Want = .{ .ctx = 32768, .sessions = 1 };
+    const p = plan(q, .{ .carved = windowsCarve(&f, GiB) }, 16 * GiB + GiB / 2, 20 * GiB, w);
+    const takes = p.trunk_bytes + placement.headroom + p.attn_bytes + p.xres_bytes + p.xcache_mb * MiB;
+    try t.expect(takes + placement.ram_margin <= 20 * GiB + GiB);
 }
 
 test "zn plan's table: more RAM never holds less, 64 GB holds all" {

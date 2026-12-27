@@ -47,6 +47,7 @@ const k = struct {
     extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
     extern "ntdll" fn NtQuerySystemInformation(class: u32, buf: *anyopaque, len: u32, ret: ?*u32) callconv(.winapi) i32;
     extern "kernel32" fn GlobalMemoryStatusEx(m: *MemStatus) callconv(.winapi) c_int;
+    extern "kernel32" fn GetPhysicallyInstalledSystemMemory(kib: *u64) callconv(.winapi) c_int;
     extern "c" fn _get_osfhandle(fd: c_int) isize;
 };
 
@@ -211,6 +212,15 @@ const MemStatus = extern struct {
     avail_virt: u64 = 0,
     avail_ext: u64 = 0,
 };
+
+/// RAM in the machine that Windows does not count as its own (a chip's share from the BIOS, and
+/// some the hardware takes); null: not known.
+pub fn hidden() ?u64 {
+    var m: MemStatus = .{};
+    var kib: u64 = 0;
+    if (k.GlobalMemoryStatusEx(&m) == 0 or k.GetPhysicallyInstalledSystemMemory(&kib) == 0) return null;
+    return (kib * 1024) -| m.total_phys;
+}
 
 /// RAM and the pagefiles (as swap) for os.macMem; no paging counters.
 pub fn status(out: anytype) bool {
