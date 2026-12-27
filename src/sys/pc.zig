@@ -62,7 +62,10 @@ pub fn closeListener(sock: c.fd_t, port: u16, thread: ?@import("std").Thread) vo
                 woke = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) == 0;
                 _ = c.close(w);
             }
-            if (!woke) { // nothing will wake accept: closing the listener does, so join() returns
+            if (builtin.os.tag == .windows) {
+                // one knock wakes one accept, and a worker may wait for the next
+                cancelWaits(thread.?, 200);
+            } else if (!woke) { // nothing will wake accept: closing the listener does, so join() returns
                 _ = c.close(sock);
                 return t.join();
             }
@@ -70,6 +73,19 @@ pub fn closeListener(sock: c.fd_t, port: u16, thread: ?@import("std").Thread) vo
         t.join();
     }
     _ = c.close(sock);
+}
+
+/// Windows: until `t` has ended, cancel what it waits for, after `grace_ms` in which it may end by
+/// itself; join or detach it after. Our sockets are synchronous: while a thread waits in accept, recv
+/// or send, any other call on that socket (shutdown and close too) waits behind it.
+pub fn cancelWaits(t: @import("std").Thread, grace_ms: u32) void {
+    if (!windows) return;
+    const k32 = struct {
+        extern "kernel32" fn WaitForSingleObject(h: *anyopaque, ms: u32) callconv(.winapi) u32;
+        extern "kernel32" fn CancelSynchronousIo(thread: *anyopaque) callconv(.winapi) c_int;
+    };
+    var ms = grace_ms;
+    while (k32.WaitForSingleObject(t.getHandle(), ms) == 0x102) : (ms = 5) _ = k32.CancelSynchronousIo(t.getHandle()); // 0x102: not yet
 }
 
 test "listener shutdown keeps the descriptor open until its worker exits" {
@@ -94,4 +110,29 @@ test "listener shutdown keeps the descriptor open until its worker exits" {
     };
     closeListener(fds[0], 0, thread);
     try std.testing.expect(worker.open);
+}
+
+test "closing a listener ends a worker that waits in accept again after it was woken" {
+    const std = @import("std");
+    // elsewhere one knock wakes one accept, and this worker waits for the next: not tried on a Mac
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
+    const sock = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+    try std.testing.expect(sock >= 0);
+    var addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: c.socklen_t = @sizeOf(c.sockaddr.in);
+    try std.testing.expectEqual(0, c.bind(sock, @ptrCast(&addr), len));
+    try std.testing.expectEqual(0, c.listen(sock, 4));
+    try std.testing.expectEqual(0, c.getsockname(sock, @ptrCast(&addr), &len));
+    const Worker = struct {
+        fn run(fd: c.fd_t) void {
+            while (true) {
+                const got = c.accept(fd, null, null);
+                if (got < 0) return;
+                _ = c.close(got);
+            }
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, Worker.run, .{sock});
+    try std.testing.io.sleep(.fromMilliseconds(200), .awake); // it waits in accept by now
+    closeListener(sock, std.mem.bigToNative(u16, addr.port), thread);
 }
