@@ -87,3 +87,76 @@ void main() {
     if (t == 0u) F32_AT(p.stats, r * 32u + h) = ps, F32_AT(p.stats, r * 32u + 16u + h) = tanh(0.1f * lse);
 }
 #endif
+
+// The target's GDN state read by the block, one value head h a block (grid 32, 128 threads).
+// q [7][2048]; z [7][zs]; bnd [3][bs] the projections (q, then k and v if wy) of the target's last three
+// inputs, of which the last nb exist. cw [cols][4] conv taps. wy: the block's own k, v, a, b ([7][10304])
+// update the state row by row, written as the rows' deltas.
+#ifdef K_ds2_gdn
+PC { ptr S, q, kv, z; uint zs; ptr bnd; uint bs, nb; ptr cw, dt, alog, nw, out_; uint wy; } p;
+shared float qs[7][128], ks[7][128];
+float softplus(float x) {
+    if (x > 20.f) return x;
+    float u = exp(x);
+    if (u >= 0.5f) return log(1.f + u);
+    float a = u / (2.f + u), a2 = a * a; // log1p(u) = 2 atanh(u / (2 + u))
+    return 2.f * a * (1.f + a2 * (0.33333334f + a2 * (0.2f + a2 * (0.14285715f + a2 * 0.11111111f))));
+}
+void main() {
+    uint h = BID.x, hk = h / 2u, d = TID.x;
+    bool wy = p.wy != 0u;
+    float scale = 0.08838834764831845f;
+    float v[7];
+    for (uint s = 0u; s < (wy ? 3u : 1u); s++) { // q, k, v: a 4-tap conv over time, silu; q and k to unit length
+        uint col = (s == 2u ? 4096u + h * 128u : s * 2048u + hk * 128u) + d;
+        ptr src = s == 0u ? p.q + uint64_t(hk * 128u + d) * 4 : p.kv + uint64_t((s == 1u ? hk * 128u : 2048u + h * 128u) + d) * 4;
+        uint st = s == 0u ? 2048u : 10304u;
+        float w[4];
+        for (uint i = 0u; i < 4u; i++) w[i] = bf(uint(U16_AT(p.cw, col * 4u + i)));
+        float x[10];
+        for (uint i = 0u; i < 3u; i++) x[i] = i + p.nb >= 3u ? F32_AT(p.bnd, i * p.bs + col) : 0.f;
+        for (uint i = 0u; i < DS2_B; i++) x[3u + i] = F32_AT(src, i * st);
+        for (uint i = 0u; i < DS2_B; i++) {
+            float c = siluf(w[0] * x[i] + w[1] * x[i + 1u] + w[2] * x[i + 2u] + w[3] * x[i + 3u]);
+            if (s == 2u) {
+                v[i] = c;
+                continue;
+            }
+            float u = c * inversesqrt(ds2Sum(c * c) + 1e-6f);
+            if (s == 0u) qs[i][d] = u;
+            else ks[i][d] = u;
+        }
+    }
+    barrier();
+    float rq[7], rk[7];
+    for (uint i = 0u; i < DS2_B; i++) rq[i] = 0.f, rk[i] = 0.f;
+    for (uint k = 0u; k < 128u; k++) {
+        float s = F32_AT(p.S, h * 16384u + k * 128u + d);
+        for (uint i = 0u; i < DS2_B; i++) rq[i] += qs[i][k] * s;
+        if (wy)
+            for (uint i = 0u; i < DS2_B; i++) rk[i] += ks[i][k] * s;
+    }
+    float cg[7], dl[7];
+    float cum = 0.f;
+    for (uint i = 0u; i < DS2_B; i++) {
+        float o = rq[i] * scale;
+        if (wy) {
+            float xa = F32_AT(p.kv, i * 10304u + 10240u + h) + F32_AT(p.dt, h);
+            cum -= exp(F32_AT(p.alog, h)) * softplus(xa);
+            cg[i] = cum;
+            float beta = sigm(F32_AT(p.kv, i * 10304u + 10272u + h));
+            o *= exp(cum);
+            float r = v[i] - exp(cum) * rk[i];
+            for (uint j = 0u; j < i; j++) {
+                float e = exp(cum - cg[j]);
+                r -= ds2Sum(ks[i][d] * ks[j][d]) * e * dl[j];
+                o += scale * ds2Sum(qs[i][d] * ks[j][d]) * e * dl[j];
+            }
+            dl[i] = beta * r;
+            o += scale * ds2Sum(qs[i][d] * ks[i][d]) * dl[i];
+        }
+        float inv = inversesqrt(ds2Sum(o * o) / 128.f + 1e-6f);
+        F32_AT(p.out_, i * 4096u + h * 128u + d) = o * inv * F32_AT(p.nw, d) * sigm(F32_AT(p.z, i * p.zs + h * 128u + d));
+    }
+}
+#endif

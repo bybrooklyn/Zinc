@@ -290,3 +290,106 @@ test "ds2_kv: the listed rows of int8 and NVFP4 keys and values as bf16, on the 
         }
     }
 }
+
+fn dot(a: []const f64, c: []const f64) f64 {
+    var s: f64 = 0;
+    for (a, c) |x, y| s += x * y;
+    return s;
+}
+
+// ds2_gdn against its own formulas in f64: the 4-tap convs over time, the state read, and (wy) the rows'
+// own keys and values updating it.
+fn gdnCase(b: *Bench, wy: bool, nb: u32) !void {
+    var prng = std.Random.DefaultPrng.init(11 + nb);
+    const a = b.a.allocator();
+    const zs: usize = if (wy) 10304 else 4096;
+    const bs: usize = if (wy) 8192 else 2048;
+    const cols: usize = if (wy) 8192 else 2048;
+    const S = try b.normal(&prng, 32 * 128 * 128, 0.1);
+    const q = try b.normal(&prng, B * 2048, 1);
+    const kv = try b.normal(&prng, B * 10304, 1);
+    const z = if (wy) kv[6144..] else try b.normal(&prng, B * 4096, 1);
+    const bnd = try b.normal(&prng, 3 * bs, 1);
+    const cw = try b.bf16(&prng, cols * 4, 0.5);
+    const dt = try b.normal(&prng, 32, 1);
+    const alog = try b.normal(&prng, 32, 0.5);
+    for (alog) |*v| v.* -= 2;
+    const nw = try b.normal(&prng, 128, 1);
+    const out = try b.zeros(B * 4096);
+    const pkv = try b.put(kv);
+    const pz = if (wy) pkv + 6144 * 4 else try b.put(z);
+    try b.run("ds2_gdn", .{ 32, 1, 1 }, 128, .{ try b.put(S), try b.put(q), pkv, pz, @as(u32, @intCast(zs)), try b.put(bnd), @as(u32, @intCast(bs)), nb, try b.put(cw), try b.put(dt), try b.put(alog), try b.put(nw), out, @as(u32, @intFromBool(wy)) });
+    const got = try b.get(f32, out, B * 4096);
+    const conv = try a.create([3][B][128]f64);
+    for (0..32) |h| {
+        const hk = h / 2;
+        for (0..if (wy) 3 else 1) |p| {
+            for (0..128) |d| {
+                const col = (if (p == 2) 4096 + h * 128 else p * 2048 + hk * 128) + d;
+                var x: [3 + B]f64 = @splat(0);
+                for (0..3) |i| if (i + nb >= 3) {
+                    x[i] = bnd[i * bs + col];
+                };
+                for (0..B) |i| x[3 + i] = if (p == 0) q[i * 2048 + hk * 128 + d] else kv[i * 10304 + (if (p == 1) hk * 128 else 2048 + h * 128) + d];
+                for (0..B) |i| {
+                    var c: f64 = 0;
+                    for (0..4) |j| c += @as(f64, bf(cw[col * 4 + j])) * x[i + j];
+                    conv[p][i][d] = silu(c);
+                }
+            }
+            if (p < 2) for (&conv[p]) |*row| {
+                const inv = 1 / @sqrt(dot(row, row) + 1e-6);
+                for (row) |*v| v.* *= inv;
+            };
+        }
+        const Sh = S[h * 16384 ..][0..16384];
+        const scale = 0.08838834764831845;
+        var cg: [B]f64 = undefined;
+        var dl: [B][128]f64 = undefined;
+        var cum: f64 = 0;
+        for (0..B) |i| {
+            var o: [128]f64 = @splat(0);
+            var rk: [128]f64 = @splat(0);
+            for (0..128) |k| for (0..128) |d| {
+                o[d] += conv[0][i][k] * Sh[k * 128 + d] * scale;
+                if (wy) rk[d] += conv[1][i][k] * Sh[k * 128 + d];
+            };
+            if (wy) {
+                const xa: f64 = kv[i * 10304 + 10240 + h] + @as(f64, dt[h]);
+                cum -= @exp(@as(f64, alog[h])) * (if (xa > 20) xa else std.math.log1p(@exp(xa)));
+                cg[i] = cum;
+                const beta = sig(kv[i * 10304 + 10272 + h]);
+                var r: [128]f64 = undefined;
+                for (&r, &o, conv[2][i], rk) |*rv, *ov, v, x| {
+                    ov.* *= @exp(cum);
+                    rv.* = v - @exp(cum) * x;
+                }
+                for (0..i) |j| {
+                    const e = @exp(cum - cg[j]);
+                    const kk = dot(&conv[1][i], &conv[1][j]) * e;
+                    const qk = dot(&conv[0][i], &conv[1][j]) * e;
+                    for (&r, &o, dl[j]) |*rv, *ov, x| {
+                        rv.* -= kk * x;
+                        ov.* += scale * qk * x;
+                    }
+                }
+                const own = dot(&conv[0][i], &conv[1][i]);
+                for (&dl[i], &o, r) |*x, *ov, rv| {
+                    x.* = beta * rv;
+                    ov.* += scale * own * x.*;
+                }
+            }
+            const inv = 1 / @sqrt(dot(&o, &o) / 128 + 1e-6);
+            for (0..128) |d| try near(@floatCast(o[d] * inv * nw[d] * sig(z[i * zs + h * 128 + d])), got[i * 4096 + h * 128 + d], 1e-4);
+        }
+    }
+}
+
+test "ds2_gdn: the GDN state read by the block, and updated row by row where the block writes it, on the GPU" {
+    var b = try Bench.init();
+    defer b.deinit();
+    try gdnCase(&b, false, 3);
+    try gdnCase(&b, false, 1);
+    try gdnCase(&b, true, 3);
+    try gdnCase(&b, true, 2);
+}
