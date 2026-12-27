@@ -204,6 +204,7 @@ test {
     _ = @import("cli/metal_check_route.zig");
     _ = @import("cli/metal_model.zig");
     _ = @import("engine/spec_fit.zig");
+    _ = @import("engine/xnext.zig");
     _ = @import("engine/attn.zig"); // its tests were not reached from root
     _ = @import("server/think_req.zig");
     _ = @import("eval/tests.zig");

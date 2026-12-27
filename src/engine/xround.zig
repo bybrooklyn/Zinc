@@ -17,6 +17,8 @@ const hal = @import("../gpu/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
 const prof = @import("gpu_prof.zig");
+const debug_env = @import("debug_env");
+const xnext = @import("xnext.zig");
 const devstep = @import("devstep.zig");
 const Dev = devstep.Dev;
 const Model = @import("model.zig").Model;
@@ -67,6 +69,7 @@ pub const XRound = struct {
     xs: hal.HostRing = .{}, // ch.xs, mapped
     n: usize = 0,
     reruns: u64 = 0, // rounds run again on the CPU's routing
+    next: ?*xnext.Next = null, // ZINC_L3_AHEAD: the experts read while the card chooses
 
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, layers: usize, experts: usize, hidden: usize) !*XRound {
         const x = try gpa.create(XRound);
@@ -83,6 +86,7 @@ pub const XRound = struct {
 
     pub fn deinit(x: *XRound, gpu: *Gpu) void {
         x.release(gpu);
+        if (x.next) |a| a.destroy();
         for ([_]*hal.HostRing{ &x.ring, &x.mirror, &x.rows }) |r| if (r.host_ptr != null) B.freeHostRing(r);
         for ([_]Ptr{ x.map, x.nm }) |p| if (p != 0) gpu.freeDev(p);
         x.gpa.destroy(x);
@@ -138,7 +142,11 @@ pub const XRound = struct {
         const nk = x.n * c.top_k;
         const w = x.words();
         const t0 = Gpu.now();
-        try B.waitFlag(&w[li], d.gpu.stream);
+        {
+            if (x.next) |a| if (w[li] == 0) a.start(li, x.m.layers[li].moe.bp.?, xc.s.slot_of[li * x.experts ..][0..x.experts]);
+            defer if (x.next) |a| a.stop();
+            try B.waitFlag(&w[li], d.gpu.stream);
+        }
         const t1 = Gpu.now();
         d.gpu.busy_ns += t1 - t0;
         defer {
@@ -177,6 +185,7 @@ pub const XRound = struct {
         x.p.cached += 1;
         x.p.all_hit += @intFromBool(nm == 0);
         if ((w[li] == 2) != (nm > 0)) return error.XRoundMismatch;
+        if (x.next) |a| a.took(li, misses);
         if (nm == 0) return;
         d.gpu.trips += 1;
         const mo = &x.m.layers[li].moe;
@@ -312,6 +321,9 @@ pub fn begin(d: *Dev, m: *const Model, st: *State, n: usize, segs: usize, ch: *p
         return null;
     };
     const x = d.xrr.?;
+    if (x.next == null and debug_env.l3Ahead() > 0) if (st.pool) |pl| {
+        x.next = xnext.Next.create(d.gpa, pl.io, x.layers, debug_env.l3Ahead()) catch null;
+    };
     x.d, x.m, x.st, x.ch, x.p, x.xs, x.n = .{ d, m, st, ch, p, xs, n };
     x.pend = null;
     x.err = null;

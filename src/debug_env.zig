@@ -523,6 +523,11 @@ pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }
 
+/// ZINC_L3_AHEAD=N: threads that read a drafted round's likely experts while the card routes.
+pub fn l3Ahead() usize {
+    return read("ZINC_L3_AHEAD", usize, integer(usize, 0));
+}
+
 /// ZINC_ROUND_PARTS=N: pieces an expert is cut into in a drafted round on the processor.
 pub fn roundParts() usize {
     return read("ZINC_ROUND_PARTS", usize, integer(usize, 0));
