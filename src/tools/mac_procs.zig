@@ -127,8 +127,9 @@ pub const Child = struct {
 
 /// What a shell that runs `alone` does first: when this program goes without a word (it was
 /// killed), the end of file 9 ends the shell's session. The one that waits has a group of its own,
-/// so that it can stop the shell's before it ends it.
-pub const lifeline = "set -m; { read -u 9; kill -STOP -- -$$; kill -9 -- -$$; } >/dev/null 2>&1 & disown; set +m; exec 9<&-; ";
+/// so that it can stop the shell's before it ends it, and ends it twice: a process that the shell is
+/// just starting can miss the first.
+pub const lifeline = "set -m; { read -u 9; kill -STOP -- -$$; kill -9 -- -$$; /bin/sleep 0.1; kill -9 -- -$$; } >/dev/null 2>&1 & disown; set +m; exec 9<&-; ";
 
 /// Starts `argv` (`alone`: without a way to launchd, and so to no service of this computer) in a session of its own, in `dir`, with what it prints in a pipe. No open file
 /// of ours goes along: only 0 to 2 are there, and for `alone` 9.
