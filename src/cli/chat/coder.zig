@@ -998,12 +998,13 @@ pub const Coder = struct {
         if (sink.ran) |f| if (!c.quiet.failed) try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
         const lost = try @import("missing.zig").tell(a, &c.project.undo, c.tmp, own);
         try c.project.printed(r.text);
+        const said = if (good) r.text else try @import("import_hint.zig").add(a, c.project.io, c.stands(), cmd, r.text);
         if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
         if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
         const hub = github.told(all, r.text, !good, outside);
         return .{
             .ok = good,
-            .text = try std.fmt.allocPrint(a, "{s}{s}{s}[{s}]{s}{s}{s}{s}{s}{s}{s}", .{ hub.head, r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root, hub.tail }),
+            .text = try std.fmt.allocPrint(a, "{s}{s}{s}[{s}]{s}{s}{s}{s}{s}{s}{s}", .{ hub.head, said, if (said.len == 0 or said[said.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root, hub.tail }),
             .summary = try std.mem.concat(a, u8, &.{ "Ran ", first }),
             .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
         };
@@ -1468,6 +1469,7 @@ pub fn isProject(dir: []const u8, home: []const u8) bool {
 
 test {
     _ = @import("coder_test.zig");
+    _ = @import("import_hint.zig");
     _ = @import("own_tmp.zig");
     _ = @import("memory_tool.zig");
     _ = github;
