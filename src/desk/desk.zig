@@ -370,6 +370,8 @@ pub const Desk = struct {
 
     /// Ask, then bring the window back: answering took the user to the chat.
     fn may(d: *Desk, ask: Asker, w: Window, what: []const u8) !bool {
+        d.os.vt.esc(d.os.ctx, false); // Esc answers the question, in the chat
+        defer d.os.vt.esc(d.os.ctx, true);
         if (!try ask.f(ask.ctx, what)) return false;
         d.cursor = null; // the user may have moved it to answer
         try d.os.vt.activate(d.os.ctx, w.id);
