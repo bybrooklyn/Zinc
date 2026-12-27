@@ -117,8 +117,8 @@ Kernel coverage (names as in `matvec.cu`):
 **The device step** (`devstep.zig`) runs on Metal with `ZINC_METAL=1`: hyper-connections, GDN,
 the shared expert, the routing and the lm_head on the GPU. If a kernel it needs is missing it is
 not made, and decode uses the per-matvec path; a missing attention kernel leaves attention on the
-CPU inside the step. Rounds (drafts, several streams at once) have no Metal kernels: a Mac decodes
-a token a step, one stream after the other. A prompt's trunk runs on the GPU, its experts on the
+CPU inside the step. A round of drafts for one stream runs on the GPU where the small draft head is loaded (`metal_drafts.zig`, `xgpu.zig`,
+up to 4 rows); several streams go one after the other. A prompt's trunk runs on the GPU, its experts on the
 CPU. The routed experts have two ways, bit for bit the same (`zn metal-check` compares them):
 
 - **In place on the GPU** (`xwrap.zig`): one Metal buffer a layer over the mapped experts file,
