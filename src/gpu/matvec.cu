@@ -5061,3 +5061,19 @@ extern "C" __global__ void k_xroute_gate(const unsigned *nm, const volatile unsi
     }
     __threadfence_system();
 }
+
+// n_rows int8 head rows (hd codes, then hd/32 f32 scales) to BF16, as int8kv.toBf16Row rounds them.
+extern "C" __global__ void __launch_bounds__(256) k_i8_to_bf16(const unsigned char *src, unsigned short *dst,
+                                                               unsigned long long n_rows, unsigned hd) {
+    unsigned long long idx = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned half_hd = hd >> 1;
+    if (idx >= n_rows * half_hd) return;
+    unsigned long long r = idx / half_hd;
+    unsigned j = (unsigned)(idx - r * half_hd) * 2u;
+    const unsigned char *row = src + r * (hd + (hd >> 5) * 4);
+    const unsigned char *gp = row + hd + (j >> 5) * 4;
+    float sc = __uint_as_float((unsigned)gp[0] | ((unsigned)gp[1] << 8) | ((unsigned)gp[2] << 16) | ((unsigned)gp[3] << 24));
+    float v0 = (float)(signed char)row[j] * sc;
+    float v1 = (float)(signed char)row[j + 1] * sc;
+    *(unsigned *)(dst + r * hd + j) = (unsigned)ad_bf16(v0) | ((unsigned)ad_bf16(v1) << 16);
+}

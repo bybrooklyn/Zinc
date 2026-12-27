@@ -341,6 +341,7 @@ pub const BatchDev = struct {
     /// where VRAM gives way on demand (xadapt's hook drops it first), else it is freed.
     fn keepMirror(a: *attn_dev.AttnDev) void {
         if (attn_dev.idle != a) _ = attn_dev.dropIdle();
+        std.debug.print("KHT keepMirror stale={} off={} cap={d} st={*} xadapt={}\n", .{ a.stale, a.off, a.cap, a.st, @import("xadapt.zig").active != null });
         if (a.stale or a.off or !(keep_mirrors orelse (@import("xadapt.zig").active != null))) return a.dropMirror();
         a.hostMoved();
         attn_dev.idle = a;
