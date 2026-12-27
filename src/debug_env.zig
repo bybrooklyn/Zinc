@@ -523,6 +523,11 @@ pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }
 
+/// ZINC_ROUND_PARTS=N: pieces an expert is cut into in a drafted round on the processor.
+pub fn roundParts() usize {
+    return read("ZINC_ROUND_PARTS", usize, integer(usize, 0));
+}
+
 pub fn pfAhead() bool {
     return read("ZINC_PF_AHEAD", bool, notZero);
 }
