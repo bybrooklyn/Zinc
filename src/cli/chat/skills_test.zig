@@ -189,7 +189,7 @@ test "skills: the model loads one, then reads and runs what is in its folder, an
         "only the user can run that one",   "Read notes.md. ",
         "notes.md, 1 line:\nthe notes\n",   "notes.md, 1 line:\nthe notes\n",
         "read_file",                        "leak",
-        "write",                            if (boxed) "counted\n" else "no sandbox",
+        "write", if (boxed) "counted\n" else if (@import("builtin").os.tag == .macos) "there are no commands" else "no sandbox", // (`boxed` asks for bwrap)
     };
     const results = got[got.len - want.len ..];
     for (results, want, 0..) |r, w, i| if (i != 6 and i != 8) try rig.has(r.content, w);
