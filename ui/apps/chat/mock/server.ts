@@ -10,7 +10,7 @@
 // --setup-ok: package downloaded; --setup-none: no package offered (the raw fallback).
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HOSTILE, RICH } from './rich.ts';
+import { EDGES, HOSTILE, RICH } from './rich.ts';
 import { CP, DRAWING, play, scriptFor, STEPS, WEB, WITH_CARGO, type Op } from './turns.ts';
 
 const argv = process.argv.slice(2);
@@ -203,6 +203,7 @@ function seed() {
 	add('Plot a sine wave', [{ id: 'm5', role: 'user', content: 'plot sin' }, { id: 'm6', role: 'assistant', content: 'Done.' }], 200000);
 	if (!argv.includes('--rich')) return;
 	add('Rich answers', [{ id: 'm7', role: 'user', content: 'Compare the engines' }, { id: 'm8', role: 'assistant', content: RICH }], 100);
+	add('Rich answers: edges', [{ id: 'm11', role: 'user', content: 'Show the edge cases' }, { id: 'm12', role: 'assistant', content: EDGES }], 40);
 	add('Rich answers: bad blocks', [{ id: 'm9', role: 'user', content: 'Show the hostile blocks' }, { id: 'm10', role: 'assistant', content: HOSTILE }], 60);
 }
 

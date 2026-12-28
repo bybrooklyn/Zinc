@@ -32,3 +32,18 @@ So does broken JSON:
 \`\`\`zinc-ui
 {"type": "card", "items": [
 \`\`\``;
+
+const WORD = 'Donaudampfschifffahrtsgesellschaftskapitaensmuetzenhalterung';
+export const EDGES = `Edge cases.
+
+${block({ type: 'table', title: '', columns: Array.from({ length: 12 }, (_, i) => `Column ${i + 1}`), rows: [Array.from({ length: 12 }, (_, i) => (i === 3 ? WORD : `${(i + 1) * 1234.5}`))] })}
+
+${block({ type: 'chart', kind: 'bar', title: '', labels: ['a very long label indeed', 'b', 'c'], series: ['one', 'two', 'three', 'four', 'five', 'six'].map((name, i) => ({ name, values: [3 + i, 9 - i, 4 + i] })) })}
+
+${block({ type: 'chart', kind: 'line', labels: ['1', '2', '3', '4'], series: ['one', 'two', 'three', 'four', 'five', 'six'].map((name, i) => ({ name, values: [3 + i * 2, 5 + i * 2, 4 + i * 2, 6 + i * 2] })) })}
+
+${block({ type: 'card', title: WORD, items: [{ label: WORD, value: WORD }, { label: 'Short', value: '1' }] })}
+
+${block({ type: 'steps', items: [{ text: WORD + ' ' + WORD }, { text: 'Two' }] })}
+
+${block({ type: 'buttons', title: '', items: [{ label: WORD, prompt: 'x' }, { label: 'Yes', prompt: 'yes' }] })}`;
