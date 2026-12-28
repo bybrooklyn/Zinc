@@ -173,10 +173,15 @@ most in serve after a prompt of 2,966 tokens; the program itself 0.25 GB; the sa
 - **Threads**: the pool (one thread a core, the slow ones too: every part ran faster so, §7) and serve's step thread ask macOS for the class
   `USER_INITIATED` (`gov/prio.zig`): the fast cores, one step below what the user touches. Its helpers run
   in the default class, what can wait in `UTILITY`. A thread that sleeps costs nothing in any class.
-- **Prompts** go through the model in pieces, 512 tokens at a time in `zn serve` (its slots' setting, which overrides
-  the Mac's 1,024 of `zn gen`): every piece uses nearly every expert, so those that are not kept are read once a piece.
-  `ZINC_PREFILL_CHUNK` sets the piece; past 1,024 the restart points cut it unless `ZINC_PREFIX_EVERY` is as large. The web page's own instructions are not read ahead at the
-  start on the processor (`warm_prompt.zig`): the first message would wait behind them.
+- **Prompts** go through the model 1,024 tokens at a time where the processor reads (`pf_piece.zig`): every piece uses
+  nearly every expert, so those that are not kept are read once a piece. M4 with 16 GB, 27 December, `zn serve`, 4,052
+  tokens, by turns: 79.8 and 85.8 tok/s with 512, 104.2 and 103.1 with 1,024, 104.4 and 103.9 with 2,048, 107.2 and 104.4
+  with 4,096; no memory pressure, waiting for experts 19 % down to 2.7 % at 1,024, the longest
+  piece 7.9 s and 11.4 s. 1,024 has nearly all of the gain. Its scratch is 0.37 GB (0.19 GB with 512) and comes off
+  what is free for the experts while the prompt is read; with less than 8 GB to be had, or memory pressure, the piece
+  stays 512. The output is the same: `zn kld` on that Mac, 383 positions of 3,072 tokens,
+  512-token against 1,024-token pieces on this path, KL 0.00000 mean and largest, the same top token at all. `ZINC_PREFILL_CHUNK` decides by hand; past 1,024 the restart points cut it unless `ZINC_PREFIX_EVERY` is as large. The web page's own
+  instructions are not read ahead at the start on the processor (`warm_prompt.zig`): the first message would wait behind them.
 - **Esc** (and a client that left, or shutdown) is looked at between the layers of a piece, not only between pieces
   (`pf_stop.zig`): the recurrent state is copied before a piece and put back, so the chat goes on as if that piece had
   never begun. Not yet timed on a Mac.

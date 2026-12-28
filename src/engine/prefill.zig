@@ -140,7 +140,9 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
     const c = &m.cfg;
     const H = c.hidden_size;
     const H4 = H * c.hc_count;
-    const per = if (st.gdn_round == null) @import("pf_cut.zig").pinned(per_asked) else per_asked;
+    const piece = @import("pf_piece.zig");
+    const per = if (st.gdn_round == null) piece.begin(per_asked, tokens.len) else per_asked;
+    defer piece.end();
     if (st.decode_profile) |profile| profile.host_calls += 1;
     var arena = std.heap.ArenaAllocator.init(st.allocator);
     defer arena.deinit();

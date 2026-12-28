@@ -201,6 +201,9 @@ pub var wired_trunk: std.atomic.Value(u64) = .init(0);
 /// Bytes of another file whose pages should stay too (a drafting head's): the experts' share makes room.
 pub var beside: std.atomic.Value(u64) = .init(0);
 
+/// A large prompt piece's buffers while it is read (pf_piece.zig): off what is free, not off the share.
+pub var scratch: std.atomic.Value(u64) = .init(0);
+
 /// To measure (cli/dev_climb_bench.zig): this many bytes for the experts while macOS says memory is fine. 0: off.
 pub var lab_room: std.atomic.Value(u64) = .init(0);
 
@@ -213,7 +216,7 @@ pub fn macRoom(share: u64, window: u64) u64 {
         const v = lab_room.load(.monotonic);
         if (v > 0) return v;
     }
-    return pm.tierNow(share -| more, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk + more, window, m.pressure);
+    return pm.tierNow(share -| more, m.avail +| wired.load(.monotonic), @import("ram_budget.zig").mac_trunk + more + scratch.load(.monotonic), window, m.pressure);
 }
 
 test {
