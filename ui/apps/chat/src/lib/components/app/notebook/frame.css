@@ -65,9 +65,12 @@
 @keyframes nb-in { from { opacity: 0; transform: translateY(14px); } }
 .nb-work .nb-text { padding: 8px 0 10px; }
 .nb-work .nb-card { margin: 4px 0 12px 33px; }
-.nb-step { display: flex; flex: none; align-items: center; gap: 12px; min-height: 38px; padding: 0; font: 15.5px/1.6 var(--nb-font); color: var(--nb-dim); text-align: left; transition: color 160ms var(--nb-ease); }
+.nb-step { display: flex; flex: none; align-items: flex-start; gap: 12px; min-height: 38px; padding: calc((38px - 1lh) / 2) 0; font: 15.5px/1.6 var(--nb-font); color: var(--nb-dim); text-align: left; transition: color 160ms var(--nb-ease); }
 .nb-step:hover { color: var(--nb-text); }
+/* the icon stands on the first line, also when the words take two */
 .nb-step > :first-child { flex: none; }
+.nb-step > svg { height: 1lh; }
+.nb-step > .nb-fav { margin-block: calc((1lh - 20px) / 2); }
 .nb-step > svg { color: var(--nb-icon); }
 .nb-step > .nb-words { min-width: 0; overflow-wrap: anywhere; }
 /* the running line: an orange light through the grey words, one even pace whatever their length.
@@ -75,7 +78,7 @@
 .nb-step.nb-live > .nb-words { --half: color-mix(in srgb, var(--nb-glint) 50%, var(--nb-dim)); background: linear-gradient(90deg, var(--nb-dim) 50px, var(--half) 75px, var(--nb-glint) 100px, var(--half) 125px, var(--nb-dim) 150px) 0 0 / 200px 100% repeat-x; -webkit-background-clip: text; background-clip: text; color: transparent; animation: nb-shimmer 1.7s linear infinite; }
 @keyframes nb-shimmer { from { background-position: -200px 0; } to { background-position: 0 0; } }
 .nb-step.nb-failed, .nb-step.nb-failed > svg { color: var(--nb-bad); }
-.nb-point { flex: 1; min-width: 0; overflow: hidden; font-size: 14.5px; color: var(--nb-point); white-space: nowrap; text-overflow: ellipsis; animation: nb-point 200ms var(--nb-ease); }
+.nb-point { flex: 1; min-width: 0; overflow: hidden; color: var(--nb-point); white-space: nowrap; text-overflow: ellipsis; animation: nb-point 200ms var(--nb-ease); }
 .nb-step:has(> .nb-point) { width: 100%; min-width: 0; }
 .nb-step:has(> .nb-point) > .nb-words { flex: none; }
 @keyframes nb-point { from { opacity: 0; } }
