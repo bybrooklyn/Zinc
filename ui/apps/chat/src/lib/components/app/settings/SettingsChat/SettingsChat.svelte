@@ -14,6 +14,7 @@
 		ZincNotifySetting
 	} from '#lib/components/app/index.ts';
 	import ZincAskSetting from '#lib/components/app/zinc/ZincAskSetting.svelte';
+	import ZincToolsOff from '#lib/components/app/zinc/ZincToolsOff.svelte';
 	import SettingsGroup from '#lib/components/app/settings/SettingsGroup.svelte';
 	import { SETTINGS_KEYS } from '#lib/constants/index.ts';
 	import { ColorMode } from '#lib/enums/index.ts';
@@ -247,6 +248,7 @@
 							/>
 							<ZincNotifySetting />
 							<ZincAskSetting />
+							<ZincToolsOff />
 						</SettingsGroup>
 
 						<SettingsGroup sub title="Answers">

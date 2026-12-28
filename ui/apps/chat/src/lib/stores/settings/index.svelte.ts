@@ -3,6 +3,7 @@ import { CONFIG_LOCALSTORAGE_KEY, SETTING_CONFIG_DEFAULT, SETTINGS_KEYS } from '
 import { ColorMode } from '#lib/enums/index.ts';
 import { SettingsService } from '#lib/services/settings.service.ts';
 import { json } from '#lib/services/zn.service.ts';
+import { TOOLS_ON, toolsSave } from './zn-tools.ts';
 import { deviceStore } from '#lib/stores/device.svelte.ts';
 import { browser } from '$app/env';
 import { setMode } from 'mode-watcher';
@@ -19,7 +20,7 @@ interface ZnPrompt {
 interface ZnSettings {
 	instructions: string;
 	thinking: 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh';
-	tools: { enabled: boolean; mode: 'auto' | 'manual' };
+	tools: { enabled?: boolean; mode: 'auto' | 'manual' };
 	theme: string;
 	prompt?: ZnPrompt;
 }
@@ -39,6 +40,8 @@ class SettingsStore {
 	config = $state<SettingsConfigType>({ ...SETTING_CONFIG_DEFAULT });
 	isInitialized = $state(false);
 	private zn = false;
+	/** the saved setting has tools off */
+	toolsOff = $state(false);
 	/** zn's built-in system prompt: the field shows it while zn's own text is in use */
 	promptDefault = $state('');
 
@@ -74,8 +77,7 @@ class SettingsStore {
 			});
 			setMode(this.config[SETTINGS_KEYS.THEME] as ColorMode);
 			this.save(false);
-			// tools switched off before the page lost the switch come back on
-			if (s.tools?.enabled === false) this.push();
+			this.toolsOff = s.tools?.enabled === false;
 		} catch {
 			// an older zn: local settings only
 		}
@@ -88,7 +90,7 @@ class SettingsStore {
 			instructions: (c[SETTINGS_KEYS.SYSTEM_MESSAGE] as string) ?? '',
 			theme: c[SETTINGS_KEYS.THEME] as string,
 			thinking: (c.zincThinking as ZnSettings['thinking']) ?? 'auto',
-			tools: { enabled: true, mode: (c.zincToolMode as 'auto' | 'manual') ?? 'auto' }
+			tools: toolsSave(c.zincToolMode)
 		};
 		if (this.promptDefault) {
 			// the built-in text, or an empty field, goes as '' (zn's own text, kept current)
@@ -105,6 +107,13 @@ class SettingsStore {
 			};
 		}
 		void json('/zinc/settings', 'PUT', body).catch((e) => console.error('settings not saved in zn:', e));
+	}
+
+	turnToolsOn() {
+		void json('/zinc/settings', 'PUT', TOOLS_ON).then(
+			() => (this.toolsOff = false),
+			(e) => console.error('tools not turned on in zn:', e)
+		);
 	}
 
 	private save(shared: boolean) {
