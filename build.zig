@@ -471,9 +471,14 @@ pub fn build(b: *std.Build) void {
     nvcc_mix80.addFileArg(b.path("src/gpu/matvec_mix80.cu"));
     for ([_][]const u8{ "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_mix80.addFileInput(b.path(b.fmt("src/gpu/{s}", .{f})));
     nvcc_mix80.addArgs(&.{ "-o", "src/gpu/matvec_mix80.ptx" });
+    // the low-rate row trellises (tcqlo.cuh)
+    const nvcc_tcqlo = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
+    nvcc_tcqlo.addFileArg(b.path("src/gpu/tcqlo.cu"));
+    for ([_][]const u8{ "tcqlo.cuh", "tcq4.cuh" }) |f| nvcc_tcqlo.addFileInput(b.path(b.fmt("src/gpu/{s}", .{f})));
+    nvcc_tcqlo.addArgs(&.{ "-o", "src/gpu/tcqlo.ptx" });
     const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx (nvcc; NVCC=path), matvec_sm61.ptx and matvec_mix_sm61.ptx (clang++; CLANG, CUDA_PATH)");
     // then pin each file's `.version` (gpu/ptx_pin.zig) and check it with ptxas for every arch it loads on
-    const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step };
+    const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_tcqlo.step };
     for (@import("src/gpu/ptx_pin.zig").pins, gen_steps) |pn, gen| {
         const run = b.addSystemCommand(&.{ "sh", "tools/ptx_pin.sh", b.fmt("src/gpu/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);

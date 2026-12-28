@@ -92,6 +92,7 @@ const gpu = [_][]const u8{
     "engine.parity_gpu_test.",
     "engine.q6_kernel_test.",
     "engine.q6_dispatch_test.",
+    "quant.tcqlo_test.test.tcqlo card",
     "q4q: weights with -8",
     "q4q: ZINC_TRUNK_Q4_KEEP",
     "q6q: weights with -32",
