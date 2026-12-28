@@ -700,6 +700,12 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     const finish = if (t.stats.truncated) "length" else "stop";
     sink.write(try std.fmt.allocPrint(a, "data: {f}\n\n", .{std.json.fmt(.{ .id = sink.chat_id, .object = "chat.completion.chunk", .model = http.model_id, .choices = .{.{ .index = 0, .delta = struct {}{}, .finish_reason = finish }}, .timings = t.stats }, .{})}));
     sink.zinc(a, .{ .type = "stored", .id = reply_id, .stats = t.stats });
+    // the turn is over with its last word: the conversation takes its next message, and what
+    // follows (the title, warming) gives way to any request
+    cr.markIdle();
+    sink.live = null;
+    live.finish(b);
+    released = true;
 
     const vw2 = try compact.view(a, conv.msgs.items, conv.compactions.items);
     // an automatic title after the first exchange, while the model is still ours
@@ -707,12 +713,12 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     for (conv.msgs.items) |x| users += @intFromBool(std.mem.eql(u8, cs.str(x.object, "role") orelse "", "user"));
     var primed = false;
     if (conv.title.len == 0 and users == 1 and failed == null and !t.stats.stopped) {
-        const title = makeTitle(a, cfg, vw2, s, id) catch fallbackTitle(conv.msgs.items);
+        const title = makeTitle(a, cfg, vw2, s, id, cr.user_abort) catch fallbackTitle(conv.msgs.items);
         if (title.len > 0) {
             _ = title_fail.check("the conversation title", store.rename(a, id, title));
             sink.zinc(a, .{ .type = "title", .title = title });
         }
-        primePrefix(a, cfg, vw2, s, id) catch {};
+        cr.primeWithAbort(a, cfg, vw2, s, id, cr.user_abort) catch {};
         primed = true;
     }
     sink.write("data: [DONE]\n\n");
@@ -720,10 +726,6 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     // the prefix cache warmed), which gives way to the next request
     _ = libc.shutdown(fd, libc.SHUT.WR);
     if (failed == null and !t.stats.stopped) {
-        // the conversation is free for its next message while the idle work runs (it still holds the model)
-        sink.live = null;
-        live.finish(b);
-        released = true;
         cenv.sink = null;
         cenv.stop = null;
         // idle priming and summaries give way to the next request via this hook
@@ -732,7 +734,6 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
         // without this the next turn reuses only up to its last step's prompt and prefills
         // the reply again; the stored history goes back in now, between turns
         if (t.kv_ahead and !primed) {
-            cr.markIdle();
             cr.primeWithAbort(a, cfg, vw2, s, id, cenv.abort) catch {};
         }
         _ = cr.idle(a, &cenv, &conv);
@@ -845,7 +846,7 @@ const title_ask = "Write a title of at most six words for this conversation. Rep
 
 /// A short title: the conversation plus one instruction (so it reuses the prefix), thinking
 /// off, greedy, at most 12 tokens.
-fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8) ![]const u8 {
+fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8, abort: cr.Abort) ![]const u8 {
     const tok = cfg.tokenizer.?;
     var prompt = try http.promptIds(a, tok, .openai, try requestBodyFiles(a, msgs, s, title_ask, fileStore(cfg), conv), cfg.chat);
     prompt.ids = @constCast(try conv_ids.spliceTok(a, tok, prompt.ids, msgs));
@@ -855,6 +856,11 @@ fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, 
     lm.once = true;
     defer lm.once = false;
     lm.chat = http.chatMark(conv);
+    // a request that comes meanwhile ends it: the first words serve as the title then
+    const prev_hook = lm.st.chunk_hook;
+    defer lm.st.chunk_hook = prev_hook;
+    var gate: cr.AbortGate = .{ .ab = abort };
+    lm.st.chunk_hook = .{ .ctx = &gate, .f = cr.AbortGate.hook };
     const ids = try lm.generate(a, prompt.ids, 12, tok.special_to_id.get("<|im_end|>"), .{ .temperature = 0 });
     demote(cfg, prompt.ids);
     return clean(try tok.decode(a, afterThink(tok, ids))) orelse fallbackTitle(msgs);
