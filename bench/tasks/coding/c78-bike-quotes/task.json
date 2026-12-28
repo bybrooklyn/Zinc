@@ -3,8 +3,8 @@
   "language": "python",
   "level": 2,
   "minutes": 10,
-  "kind": "long work",
-  "skill": "long",
+  "kind": "ordinary",
+  "skill": "change",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
   "do": {
     "first_prices": "message 1: the cheapest mix of weeks and days",

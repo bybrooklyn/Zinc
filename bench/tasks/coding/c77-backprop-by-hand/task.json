@@ -4,7 +4,7 @@
  "level": 2,
  "minutes": 10,
  "kind": "ordinary",
- "skill": "debug",
+ "skill": "fix",
  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
  "do": {
   "grad_hidden_weights": "and of the hidden weights",

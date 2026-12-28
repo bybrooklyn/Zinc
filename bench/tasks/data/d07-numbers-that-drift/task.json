@@ -4,7 +4,7 @@
   "level": 2,
   "minutes": 8,
   "kind": "ordinary",
-  "skill": "debug",
+  "skill": "fix",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
   "do": {
     "variance_offset": "variance of values far from zero",
