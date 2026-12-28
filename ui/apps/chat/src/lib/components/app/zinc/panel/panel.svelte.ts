@@ -1,3 +1,4 @@
+import './anchor';
 // The file beside the chat: which one, and in which chats it was closed by hand.
 const KEY = 'zincPanelClosed';
 export const OUTPUT = '\0output';

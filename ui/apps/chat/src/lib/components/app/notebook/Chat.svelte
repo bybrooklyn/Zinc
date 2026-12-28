@@ -94,7 +94,14 @@
 	$effect(() => {
 		if (!scroller || !column) return;
 		stick.attach(scroller, column, pin);
-		return () => stick.detach();
+		// the file sheet holds a line while it moves
+		const box = scroller;
+		const hold = () => stick.release();
+		box.addEventListener('nbhold', hold);
+		return () => {
+			box.removeEventListener('nbhold', hold);
+			stick.detach();
+		};
 	});
 	// another chat opens at its end
 	let shown = '';
@@ -102,6 +109,7 @@
 		const id = conversationsStore.activeConversation?.id ?? '';
 		if (!id || id === shown || !messages.length) return;
 		shown = id;
+		column?.style.removeProperty('padding-bottom');
 		untrack(() => void tick().then(() => stick.scrollToBottom()));
 	});
 </script>
