@@ -29,7 +29,7 @@
 	const share = (n: number) => (limit ? `${((n / limit) * 100).toFixed(1)}%` : '');
 	let parts = $derived([
 		{ color: 'bg-muted-foreground/60', label: 'Cached prompt', tokens: cached },
-		{ color: 'bg-(--blue-550)', label: 'Prompt', tokens: read },
+		{ color: 'bg-(--action-primary)', label: 'Prompt', tokens: read },
 		{ color: 'bg-(--green-550)', label: 'Reply', tokens: output },
 		{ color: 'bg-muted', label: 'Free', tokens: limit ? Math.max(0, limit - used) : 0 }
 	]);

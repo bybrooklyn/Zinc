@@ -27,15 +27,15 @@
 	});
 </script>
 
-<div class={['zs-step', `zs-${state}`, open && 'zs-open']}>
+<div class={['zs-step', `zs-${state}`, open && 'zs-open', busy && (ms ?? 0) >= 60_000 ? 'zs-hot' : busy && (ms ?? 0) >= 10_000 ? 'zs-warm' : '']}>
 	<button aria-expanded={open} class="zs-line" onclick={onToggle} type="button">
 		{#if state === 'waiting'}<ShieldQuestion aria-hidden="true" class="zs-icon" />
 		{:else if busy}<LoaderCircle aria-hidden="true" class="zs-icon zs-spin" />
 		{:else if state === 'failed'}<X aria-hidden="true" class="zs-icon" />
 		{:else}<ChevronRight aria-hidden="true" class="zs-icon zs-chevron" />{/if}
-		<span class="zs-what">{label(step)}{#if busy}<span class="sr-only">, running</span>{/if}</span>
+		<span class="zs-what">{label(step)}{#if busy && lines}, line {lines}{/if}{#if state === 'waiting'}: waiting for your permission{/if}{#if busy}<span class="sr-only">, running</span>{/if}</span>
 		<span class="zs-meta">
-			{[lines ? `${lines} lines` : '', ms !== undefined && ms >= 100 && state !== 'skipped' ? duration(ms) : ''].filter(Boolean).join(', ')}
+			{ms !== undefined && ms >= 100 && state !== 'skipped' ? duration(ms) : ''}
 		</span>
 	</button>
 	{#if open}

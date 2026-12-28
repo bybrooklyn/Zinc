@@ -15,6 +15,7 @@ import { trouble } from '#lib/components/app/zinc/steps/errors.ts';
 import { arg, kindOf, label } from '#lib/components/app/zinc/steps/labels.ts';
 import { heredocs } from '#lib/components/app/zinc/steps/heredoc.ts';
 import { may } from '#lib/components/app/zinc/controls.ts';
+import { titleOf } from '#lib/stores/conversations/local.ts';
 import { panel } from '#lib/components/app/zinc/panel/panel.svelte.ts';
 import { lookOf } from '#lib/components/app/zinc/looks.ts';
 import { toast } from 'svelte-sonner';
@@ -138,6 +139,8 @@ class ChatStore {
 			type: 'text'
 		};
 		conversationsStore.addMessageToActive(user);
+		// named by the question until zn sends a title
+		if (!conv.name && msgs.length === 1) conversationsStore.applyTitle(conv.id, titleOf([user]));
 		void conversationsStore.save(conv.id, conversationsStore.activeMessages);
 		await this.run(
 			conv.id,

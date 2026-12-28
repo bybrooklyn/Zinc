@@ -2,7 +2,7 @@
 	// ZInC: the figures of a reply (or of reading its prompt) in one quiet line.
 	import { STATS_UNITS } from '#lib/constants/index.ts';
 	import { ChatMessageStatisticsMode } from '#lib/enums/index.ts';
-	import { formatPerformanceTime } from '#lib/utils/index.ts';
+	import { duration } from '#lib/components/app/zinc/steps/labels.ts';
 
 	interface Props {
 		predictedTokens?: number;
@@ -21,7 +21,7 @@
 
 {#if tokens && ms}
 	<span class="text-caption text-muted-foreground tabular-nums">
-		{reading ? 'Read ' : ''}{tokens.toLocaleString()} tokens · {formatPerformanceTime(ms)} · {((tokens / ms) * 1000).toFixed(1)}
+		{reading ? 'Read ' : ''}{tokens.toLocaleString()} tokens · {duration(ms)} · {((tokens / ms) * 1000).toFixed(1)}
 		{STATS_UNITS.TOKENS_PER_SECOND}
 	</span>
 {/if}

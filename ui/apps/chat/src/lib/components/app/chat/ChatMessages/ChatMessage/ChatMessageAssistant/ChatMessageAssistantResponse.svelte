@@ -60,7 +60,7 @@
 	<Notice {isLast} {isStreaming} {message} />
 
 	{#if isStreaming}
-		<ActivityLine />
+		<ActivityLine hasStep={(message.tools ?? []).some((t) => t.ok === undefined)} />
 	{/if}
 </div>
 

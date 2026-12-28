@@ -1,6 +1,6 @@
 <script lang="ts">
-	// A reply in the order it happened. A finished turn with many steps folds them into one
-	// line and keeps its notes and answer in view.
+	// A reply in the order it happened. A finished turn with many steps folds them, and the
+	// notes made on the way, into one line; the answer stays.
 	import { SvelteMap } from 'svelte/reactivity';
 	import { ChevronRight } from '@lucide/svelte';
 	import RichContent from '../rich/RichContent.svelte';
@@ -35,6 +35,8 @@
 	const stripped = $derived(stripNote(message.content, message.parts));
 	const parts = $derived(segments(stripped.content, stripped.parts, steps));
 	const folds = $derived(!isStreaming && steps.length >= FOLD_FROM);
+	// the answer is the last thing said; what was noted on the way folds with the steps
+	const answer = $derived(parts.findLastIndex((p) => p.kind === 'text'));
 	let unfolded = $state(false);
 	const chosen = new SvelteMap<string, boolean>();
 	const recent = $derived(new Set(steps.slice(-KEEP_OPEN).map((t) => t.id)));
@@ -63,11 +65,11 @@
 			</button>
 		{/if}
 		{#each parts as part, i (i)}
-			{#if part.kind === 'text'}
+			{#if part.kind === 'text' && (!folds || unfolded || i === answer)}
 				<div class="zs-note assistant-response-text">
 					<RichContent attachments={message.extra} content={mark(part.text, sources)} />
 				</div>
-			{:else if !folds || unfolded}
+			{:else if part.kind === 'steps' && (!folds || unfolded)}
 				<div class="zs-steps">
 					{#each rows(part.steps) as row (row.kind === 'one' ? row.step.id : `g${row.steps[0].id}`)}
 						{#if row.kind === 'web'}

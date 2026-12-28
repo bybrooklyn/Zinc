@@ -50,7 +50,7 @@ export const UI_DATA_ATTRS = {
 export const TOOLTIP_DELAY_DURATION = 500;
 
 export const STATS_UNITS = {
-	TOKENS_PER_SECOND: 'tk/s'
+	TOKENS_PER_SECOND: 'tok/s'
 } as const;
 
 export const DEFAULT_MOBILE_BREAKPOINT = 768;

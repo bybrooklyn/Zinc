@@ -111,7 +111,7 @@
 				variant="secondary"
 			>
 				<Zap class="size-icon-sm fill-current" />
-				<span>Answer now</span>
+				<span class="zs-answer">Answer now</span>
 			</Button>
 		{/if}
 		<Button

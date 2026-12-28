@@ -62,10 +62,22 @@ function plain(t: ToolStep, done: boolean): string {
 	}
 }
 
+const ING: Record<string, string> = { built: 'building', ran: 'running', read: 'reading', wrote: 'writing', made: 'making', found: 'finding', got: 'getting', set: 'setting', sent: 'sending', took: 'taking', rewrote: 'rewriting' };
+
+/** the model describes a step in the past tense; while it runs it is said in the present */
+export function present(text: string): string {
+	const [first = '', ...rest] = text.split(' ');
+	const low = first.toLowerCase();
+	const ing = ING[low] ?? (/[a-z]{2}ied$/.test(low) ? `${low.slice(0, -3)}ying` : /[a-z]{2}ed$/.test(low) ? `${low.slice(0, -2)}ing` : '');
+	if (!ing) return text;
+	return [first[0] === low[0] ? ing : ing[0].toUpperCase() + ing.slice(1), ...rest].join(' ');
+}
+
 export function label(t: ToolStep): string {
 	const state = stateOf(t);
 	const own = (t.description || arg(t, 'description')).trim();
-	const text = own || plain(t, state === 'ok' || state === 'failed');
+	const done = state === 'ok' || state === 'failed';
+	const text = own ? (done || state === 'skipped' ? own : present(own)) : plain(t, done);
 	if (state === 'skipped') {
 		const why = t.dropped || t.summary || 'Not run';
 		return `${own || plain(t, false)}: ${why.startsWith('Denied') ? 'you did not allow it' : why.charAt(0).toLowerCase() + why.slice(1)}`;

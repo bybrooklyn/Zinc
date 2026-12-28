@@ -7,7 +7,7 @@ import { foldContext, parseDiff } from '../src/lib/components/app/zinc/steps/dif
 import { trouble } from '../src/lib/components/app/zinc/steps/errors.ts';
 import { filesOf } from '../src/lib/components/app/zinc/steps/files.ts';
 import { heredocs } from '../src/lib/components/app/zinc/steps/heredoc.ts';
-import { duration, foldLine, label, rows } from '../src/lib/components/app/zinc/steps/labels.ts';
+import { duration, foldLine, label, present, rows } from '../src/lib/components/app/zinc/steps/labels.ts';
 import { Lines } from '../src/lib/components/app/zinc/steps/lines.ts';
 import { parseRun } from '../src/lib/components/app/zinc/steps/result.ts';
 import { segments } from '../src/lib/components/app/zinc/steps/timeline.ts';
@@ -152,4 +152,12 @@ test('the composer button says what differs', () => {
 	expect(word({ zincThinking: 'high' })).toBe('Thinks: high');
 	expect(word({ zincTools: false })).toBe('No tools');
 	expect(may({ zincTools: true, ...setMay({ zincTools: false }, 'code', true) })).toEqual({ web: false, code: true, files: false, apps: false });
+});
+
+test('a running step is said in the present', () => {
+	expect(present('Wrote the program')).toBe('Writing the program');
+	expect(present('Created the Cargo manifest')).toBe('Creating the Cargo manifest');
+	expect(present('Fixed how links are copied')).toBe('Fixing how links are copied');
+	expect(present('cargo build')).toBe('cargo build');
+	expect(label(step({ name: 'run_code', ok: undefined, description: 'Built the binary' }))).toBe('Building the binary');
 });

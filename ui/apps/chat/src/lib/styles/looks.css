@@ -79,13 +79,12 @@
 	:root[data-look='notebook'] .chat-message-user-bubble span { font-size: 1.375rem; line-height: 1.4; }
 
 	:root[data-look='notebook'] .chat-message-user-bubble p { font-size: 1.375rem; line-height: 1.4; }
-	:root[data-look='notebook'] .zs-flow { display: grid; grid-template-columns: 10rem minmax(0, 1fr); column-gap: 1.75rem; align-items: start; }
-	:root[data-look='notebook'] :is(.zs-note, .zs-fold, .zs-body) { grid-column: 2; }
-	/* closed steps stack beside the note that follows; an open one takes its own rows */
-	:root[data-look='notebook'] .zs-steps:not(:has(.zs-open, .zs-waiting)) { grid-column: 1; }
-	:root[data-look='notebook'] .zs-steps:has(.zs-open, .zs-waiting),
-	:root[data-look='notebook'] .zs-steps:has(.zs-open, .zs-waiting) > .zs-step { display: contents; }
-	:root[data-look='notebook'] .zs-line { display: block; grid-column: 1; text-align: right; }
+	/* the step lines float into the margin: the text flows on beside however many there are */
+	:root[data-look='notebook'] .zs-flow { display: flow-root; padding-left: 11.75rem; }
+	:root[data-look='notebook'] .zs-flow > * + * { margin-top: 0.75rem; }
+	:root[data-look='notebook'] :is(.zs-steps, .zs-step:not(.zs-open)) { display: contents; }
+	:root[data-look='notebook'] .zs-step.zs-open { display: block; clear: left; margin-top: 0.75rem; }
+	:root[data-look='notebook'] .zs-line { float: left; clear: left; width: 10rem; margin: 0 0 0.5rem -11.75rem; display: block; text-align: right; }
 	:root[data-look='notebook'] .zs-line > * { display: inline; }
 	:root[data-look='notebook'] .zs-line .zs-icon { display: inline-block; vertical-align: -0.125em; margin-right: 0.375rem; }
 	:root[data-look='notebook'] .zs-ok .zs-line .zs-chevron { display: none; }
@@ -107,3 +106,6 @@
 /* the reader's bubble is a flat tint, and the sidebar's tint keeps the look's hue */
 :root[data-look] .chat-message-user-bubble { --glass-shadow: none; --glass-edge: transparent; }
 :root[data-look] { --sidebar-background: color-mix(in srgb, var(--surface-muted) 70%, var(--surface-page)); }
+/* switches, the context ring, focus and selection take the look's colour, not the kit's blue */
+:root[data-look] { --fill-info: var(--action-primary); --fg-info: var(--action-primary); --line-focus: var(--zs-focus); }
+:root[data-look] ::selection { background: color-mix(in srgb, var(--action-primary) 35%, transparent); }
