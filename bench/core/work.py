@@ -118,9 +118,16 @@ def verdict(path, token):
     return None
 
 
+def _worked(do):
+    """Whether something asked for was done. A rule about words can be met by talk alone, so where a task has do points
+    of another kind one of those is needed, and where it has none, more than half of them."""
+    solid = [x for x in do if not x.get('words')]
+    return any(x['ok'] for x in solid) if solid else 2 * sum(x['ok'] for x in do) > len(do)
+
+
 def check(task, d, run, warm, words=False):
     """The points: {name: {ok, why, kind}}. What must stay as it is (keep) counts only when something asked for was done
-    (do): an agent that does nothing harms nothing, and that is worth nothing."""
+    (_worked): an agent that does nothing harms nothing, and that is worth nothing."""
     c = fresh(f'{d}/check')
     task.hidden(f'{c}/hidden')
     box.copy(f'{d}/work', f'{c}/work')  # the check may change its copy; the result stays as the agent left it
@@ -154,9 +161,10 @@ def check(task, d, run, warm, words=False):
         got = {n: got.get(n) or {'ok': False, 'why': 'the check could not go on: ' + broken['why']} for n in want}
     if set(got) != set(want):
         raise RuntimeError(f'{task.id}: points of check.py and task.json differ: {set(got) ^ set(want)}')
-    worked = any(got[n]['ok'] for n in task.do)
+    worked = _worked([got[n] for n in task.do])
     for n, x in got.items():
         x['kind'] = want[n]
+        x.pop('words', None)
         if x['kind'] == 'keep' and x['ok'] and not worked:
             x.update(ok=False, why='counts only with work done: no point of the task itself was won')
     return got

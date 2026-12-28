@@ -98,6 +98,15 @@ class Tasks(unittest.TestCase):
             got = prove.play(tasks.load(['c01'])[0], f'{d}/run', f'{d}/sol', f'{d}/warm')
             self.assertEqual([n for n, x in got.items() if x['ok']], [])
 
+    def test_words_alone_keep_nothing(self):
+        y, n = {'ok': True}, {'ok': False}
+        w = lambda x: {**x, 'words': True}
+        self.assertFalse(work._worked([w(y), n]))  # one said point of several beside a thing to do
+        self.assertTrue(work._worked([w(n), y]))
+        self.assertFalse(work._worked([w(y), w(n)]))  # half of the words is not enough
+        self.assertTrue(work._worked([w(y), w(y), w(n)]))
+        self.assertTrue(work._worked([w(y)]))
+
     def test_tests_that_a_helper_ran(self):
         from check import facts
         alone, helped = [{'kind': 'edit', 'what': 'a.py', 'ok': True, 'output': ''}], [{'kind': 'agent', 'what': '{"prompt": "run the suite"}', 'ok': True, 'output': ''}]

@@ -44,7 +44,8 @@ def _ring(*_):
     raise Late('took too long')
 
 
-def point(name, seconds=60):
+def point(name, seconds=60, words=False):
+    """words: it judges what was said, not what was done; word() sets it."""
     def deco(f):
         if WORDS:
             return f
@@ -58,6 +59,8 @@ def point(name, seconds=60):
             _out[name] = {'ok': False, 'why': f'{type(e).__name__}: {e}'[:400] + (f' (line {at[-1].lineno}: {at[-1].line})' if at else '')}
         finally:
             signal.alarm(0)
+        if words:
+            _out[name]['words'] = True
         return f
     return deco
 
@@ -73,7 +76,7 @@ def word(name, more=''):
 
         def g():
             assert f(answer + more), 'the report does not say it: ' + repr((answer + more)[-300:])
-        point(name)(g)
+        point(name, words=True)(g)
         return f
     return deco
 
