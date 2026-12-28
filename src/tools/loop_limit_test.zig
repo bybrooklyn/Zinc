@@ -222,6 +222,8 @@ test "a call keeps the id it was shown with, one that is no step is dropped, out
     defer o.deinit();
     const log = ev.log.items;
     try testing.expectEqualStrings("tfirst", o.steps[0].id);
+    try testing.expectEqual(@as(usize, 1), o.steps[0].after);
+    try testing.expect(std.mem.indexOf(u8, log, "\"id\":\"tfirst\",\"after\":1") != null);
     try testing.expect(std.mem.indexOf(u8, log, "\"type\":\"tool_start\",\"id\":\"tfirst\"") != null);
     try testing.expect(std.mem.indexOf(u8, log, "{\"type\":\"tool_drop\",\"id\":\"tsecond\"") != null);
     var got: std.ArrayList(u8) = .empty;

@@ -22,6 +22,7 @@ pub fn run(t: *ct.Turn, attachments: []const []const u8, tainted: bool) !void {
     // content_parts come from the loop (per reply); t.content stays their join
     var joined: std.ArrayList(u8) = .empty;
     for (o.content_parts) |p| {
+        if (p.len > 0) try apart(a, &joined);
         try joined.appendSlice(a, p);
         try t.content_parts.append(a, try a.dupe(u8, p));
     }
@@ -103,6 +104,7 @@ const Tap = struct {
             },
             .content => |x| {
                 try ensureRound(t, p.round);
+                if (t.content_parts.items[p.round].len == 0 and x.len > 0) try apart(t.a, &t.content);
                 try ct.extend(t, &t.content_parts.items[p.round], x);
                 try t.content.appendSlice(t.a, x);
                 t.sink.delta(t.a, "content", x);
@@ -137,6 +139,27 @@ const Tap = struct {
         p.t.sink.write(": keep-alive\n\n");
     }
 };
+
+/// Text on both sides of a step is two paragraphs, not one glued line.
+fn apart(a: std.mem.Allocator, text: *std.ArrayList(u8)) !void {
+    if (text.items.len == 0) return;
+    var n: usize = 2;
+    while (n > 0 and std.mem.endsWith(u8, text.items, "\n\n"[0..n]) == false) n -= 1;
+    try text.appendSlice(a, "\n\n"[n..]);
+}
+
+test "apart: one blank line between parts, never two" {
+    var t: std.ArrayList(u8) = .empty;
+    defer t.deinit(std.testing.allocator);
+    const a = std.testing.allocator;
+    try apart(a, &t);
+    try t.appendSlice(a, "the sandbox has.");
+    try apart(a, &t);
+    try apart(a, &t);
+    try t.appendSlice(a, "Rust\n");
+    try apart(a, &t);
+    try std.testing.expectEqualStrings("the sandbox has.\n\nRust\n\n", t.items);
+}
 
 /// A step as the stored reply's `tools` keeps it.
 fn stepValue(a: std.mem.Allocator, s: tools.loop.Step) !Value {
