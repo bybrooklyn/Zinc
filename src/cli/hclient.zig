@@ -65,6 +65,12 @@ pub const Stop = struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool };
 /// `writeAll` that the user can break off: a server that hangs does not read.
 pub fn writeUntil(fd: libc.fd_t, bytes: []const u8, stop: Stop) !void {
     if (os == .windows) return writeAll(fd, bytes);
+    // macOS takes no notice of DONTWAIT in a send, so the socket itself does not block meanwhile
+    const was = if (os.isDarwin()) std.c.fcntl(fd, std.c.F.GETFL) else -1;
+    if (was >= 0) _ = std.c.fcntl(fd, std.c.F.SETFL, was | @as(c_int, @bitCast(std.c.O{ .NONBLOCK = true })));
+    defer if (was >= 0) {
+        _ = std.c.fcntl(fd, std.c.F.SETFL, was);
+    };
     var off: usize = 0;
     while (off < bytes.len) {
         const n = std.c.send(fd, bytes[off..].ptr, bytes.len - off, std.c.MSG.DONTWAIT);

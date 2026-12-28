@@ -104,8 +104,12 @@ fn gone(pid: std.c.pid_t) ?u32 {
     return if (std.c.W.IFEXITED(s)) std.c.W.EXITSTATUS(s) else 128 + (s & 0x7f);
 }
 
+/// Its group gets `s`, all of it stopped meanwhile: macOS signals one after another, and a shell
+/// still running when its job died could go on to the next step.
 fn end(pid: std.c.pid_t, s: std.c.SIG) void {
+    _ = std.c.kill(-pid, .STOP);
     _ = std.c.kill(-pid, s);
+    if (s != .KILL) _ = std.c.kill(-pid, .CONT);
 }
 
 fn ms(io: std.Io) i64 {
@@ -144,7 +148,8 @@ test "a hook's command: what it says, its limit, and that the user can break in"
             return x.dupe([]const u8, &.{ "/bin/sh", "-c", cmd });
         }
     }.f;
-    if (apart.can()) { // the answer of a hook counts then, too, and Esc ends it
+    // (on macOS this program itself stands between, and a test program is not zn)
+    if (apart.can() and !@import("builtin").os.tag.isDarwin()) { // the answer of a hook counts then, too, and Esc ends it
         apart.active.store(true, .release);
         defer apart.active.store(false, .release);
         const r = try run(a, io, .{ .argv = try sh(a, "echo no >&2; exit 2"), .cwd = "/", .limit_s = 5, .says = "x" });

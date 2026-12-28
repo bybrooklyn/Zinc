@@ -79,10 +79,24 @@ pub fn memory(m: *const Mark) u64 {
     return sum;
 }
 
+/// What of a process's memory in RAM is pages of files (a model server's: its model), which macOS
+/// counts as free although it is in use. 0 where macOS does not say.
+pub fn filePages(pid: c.pid_t) u64 {
+    var r: Rusage = undefined;
+    return if (proc_pid_rusage(pid, 0, &r) == 0) r.resident -| r.footprint else 0;
+}
+
+/// A process group ends, stopped first. macOS signals its members one after another: ended at
+/// once, a shell still running could see its job die and go on to the command's next step.
+pub fn endGroup(root: c.pid_t) void {
+    _ = c.kill(-root, .STOP);
+    _ = c.kill(-root, .KILL);
+}
+
 /// All of it ends. They are stopped first, so that none can start another meanwhile. False:
 /// some still ran after `ms`.
 pub fn end(m: *const Mark, root: c.pid_t, ms: u32) bool {
-    if (root > 1) _ = c.kill(-root, .KILL); // its session, at once: most commands leave nothing else
+    if (root > 1) endGroup(root); // its session, at once: most commands leave nothing else
     var left: u32 = ms;
     while (true) {
         var b: [4096]c.pid_t = undefined;
@@ -112,8 +126,10 @@ pub const Child = struct {
 };
 
 /// What a shell that runs `alone` does first: when this program goes without a word (it was
-/// killed), the end of file 9 ends the shell's session.
-pub const lifeline = "{ read -u 9; kill -9 0; } >/dev/null 2>&1 & disown; exec 9<&-; ";
+/// killed), the end of file 9 ends the shell's session. The one that waits has a group of its own,
+/// so that it can stop the shell's before it ends it, and ends it twice: a process that the shell is
+/// just starting can miss the first.
+pub const lifeline = "set -m; { read -u 9; kill -STOP -- -$$; kill -9 -- -$$; /bin/sleep 0.1; kill -9 -- -$$; } >/dev/null 2>&1 & disown; set +m; exec 9<&-; ";
 
 /// Starts `argv` (`alone`: without a way to launchd, and so to no service of this computer) in a session of its own, in `dir`, with what it prints in a pipe. No open file
 /// of ours goes along: only 0 to 2 are there, and for `alone` 9.

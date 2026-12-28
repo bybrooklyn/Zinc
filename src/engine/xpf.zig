@@ -106,6 +106,13 @@ fn measureCopy() !f64 {
 /// Hook for the VRAM placement planner: bytes granted (refused if below `min`). Unset:
 /// free VRAM less `reserve`.
 pub var planner: ?*const fn (min: u64, want: u64) u64 = null;
+/// What the planner keeps free beside the ring (unset: `reserve`, as without a planner).
+pub var planner_keep: ?*const fn () u64 = null;
+
+/// Free VRAM (placement.avail) that must be left once the ring has its own, or it is refused.
+pub fn spare() u64 {
+    return if (planner_keep) |k| @max(reserve, k() -| @import("placement.zig").keepBytes()) else reserve;
+}
 const reserve: u64 = 300 << 20;
 /// VRAM another owner lends for one prefill (prefill_dev: the lm_head's); acquire carves
 /// the ring, and the work buffers if they fit, from it. Released before the lender's back.

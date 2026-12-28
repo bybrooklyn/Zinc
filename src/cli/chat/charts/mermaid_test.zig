@@ -359,10 +359,10 @@ test "mermaid: a sequence with an answer, a loop, a note and a call to oneself" 
         \\   │            ├──╮ Check
         \\   │            ├◀─╯
         \\   │            │
-        \\╌╌ loop every minute ╌╌╌╌╌╌
+        \\╌╌ loop every minute ╌╌╌╌╌╌╌╌
         \\   │ Still here │
         \\   ├───────────▶│
-        \\╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+        \\╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
         \\   │   Token    │
         \\   │◀┄┄┄┄┄┄┄┄┄┄┄┤
         \\╭────────────────╮
@@ -656,5 +656,20 @@ test "mermaid: a source that is damaged anywhere breaks nothing" {
         const wide = r.intRangeAtMost(usize, 1, 120);
         errdefer std.debug.print("at {d} columns:\n{s}\n", .{ wide, s.items });
         if (try mermaid.draw(a, s.items, wide, &.{})) |rows| try fits(a, rows, wide);
+    }
+}
+
+test "mermaid: what the last one says to itself, or a note at it, is there when a later message moves it" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const th: theme.Theme = .{};
+    for ([_][]const u8{ "B->>B: check the token", "Note over B: check the token", "Note right of B: check the token" }) |x| {
+        errdefer std.debug.print("{s}\n", .{x});
+        const src = try std.fmt.allocPrint(a, "sequenceDiagram\nA->>B: hi\n{s}\nA->>B: a much longer message that needs space\n", .{x});
+        const rows = (try mermaid.draw(a, src, 80, &th)) orelse return error.TestNoPicture;
+        try fits(a, rows, 80);
+        const all = try std.mem.join(a, "\n", rows);
+        try std.testing.expect(std.mem.indexOf(u8, try plain(a, all), "check the token") != null);
     }
 }

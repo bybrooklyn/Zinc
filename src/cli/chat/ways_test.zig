@@ -79,7 +79,8 @@ const Far = struct {
             var w = std.Io.File.stdout().writerStreaming(t.io, &b);
             g.c.disp.out = &w.interface;
             g.c.log = &w.interface;
-            @import("loop.zig").interactive(&g.c, "/nonexistent/history") catch c._exit(3);
+            g.c.awake.ask = noAwake; // (macOS' frameworks do not work in a fork, which this is)
+            @import("loop.zig").interactive(&g.c, "/dev/null/history") catch c._exit(3);
             c._exit(0);
         }
         try t.expect(pid > 0);
@@ -239,4 +240,8 @@ test "ways: a terminal that does not say what it is gets none of it, nor one beh
             try t.expectEqual(k[2] and i != 1 and i != 2, std.mem.indexOf(u8, x.all.items, s) != null);
         }
     }
+}
+
+fn noAwake(_: *u32) bool {
+    return false;
 }

@@ -172,6 +172,29 @@ test "shell mac: when zinc itself is gone, so is what it ran" {
     _ = c.close(x.out);
 }
 
+test "shell mac: nor does it go on to the command's next step when zinc is gone" {
+    if (!mac) return error.SkipZigTest;
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = std.process.Environ.Map.init(a);
+    try env.put("PATH", "/usr/bin:/bin");
+    // (many jobs started after the one waited for: they are signalled before it and before the shell)
+    const cmd = procs.lifeline ++ "sleep 30 & p=$!; for i in {1..200}; do sleep 30 & done; echo up; wait $p; echo late > late";
+    for (0..3) |_| {
+        const x = try procs.start(a, &.{ "/bin/bash", "-c", cmd, "bash" }, &env, try tmp.dir.realPathFileAlloc(testing.io, ".", a), true);
+        var b: [16]u8 = undefined;
+        try testing.expectEqualStrings("up\n", b[0..@intCast(@max(0, c.read(x.out, &b, b.len)))]);
+        _ = c.close(x.life);
+        try testing.expectEqual(@as(isize, 0), c.read(x.out, &b, b.len));
+        _ = procs.reap(x.pid);
+        _ = c.close(x.out);
+        try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "late", .{}));
+    }
+}
+
 extern "c" fn sandbox_check(pid: c.pid_t, op: ?[*:0]const u8, kind: c_int, ...) c_int;
 
 test "shell mac: no keychain, Apple events, clipboard, launchd or other programs' services" {
@@ -337,7 +360,7 @@ test "shell mac: a server on any free port is refused, and that is said with the
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
-    const r = try b.run("perl -MIO::Socket::INET -e 'IO::Socket::INET->new(Listen => 1, LocalAddr => q(127.0.0.1), LocalPort => 0) or die qq(bind: $!)' || true");
+    const r = try b.run("perl -MIO::Socket::INET -e 'IO::Socket::INET->new(Listen => 1, LocalAddr => q(127.0.0.1), LocalPort => 0) or die qq(bind: $!)'"); // (no note beside one that went well)
     errdefer std.debug.print("{s}\n", .{r.text});
     try testing.expect(std.mem.indexOf(u8, r.text, "with outside") != null and std.mem.indexOf(u8, r.text, "in $TMPDIR") == null);
 }
@@ -379,4 +402,29 @@ test "shell mac: what it costs" {
     for (0..10) |_| sum += (try b.run("true")).ms;
     if (c.getenv("ZINC_TEST_TIMES") != null) std.debug.print("{d} ms a command\n", .{sum / 10});
     try testing.expect(sum < 10_000);
+}
+
+test "shell mac: the pages of a file that a process has mapped are counted as such, its own memory is not" {
+    if (!mac) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const n = 64 << 20;
+    const me = std.c.getpid();
+    const f = try tmp.dir.createFile(io, "pages", .{ .read = true });
+    defer f.close(io);
+    try f.setLength(io, n);
+    const before = procs.filePages(me);
+    const m = try std.posix.mmap(null, n, .{ .READ = true }, .{ .TYPE = .SHARED }, f.handle, 0);
+    defer std.posix.munmap(m);
+    var sum: u8 = 0;
+    var i: usize = 0;
+    while (i < n) : (i += std.heap.pageSize()) sum +%= @as(*volatile u8, &m[i]).*;
+    try testing.expectEqual(@as(u8, 0), sum);
+    const mapped = procs.filePages(me);
+    try testing.expect(mapped > before + n / 2);
+    const own = try testing.allocator.alloc(u8, n);
+    defer testing.allocator.free(own);
+    @memset(own, 1);
+    std.mem.doNotOptimizeAway(own.ptr);
+    try testing.expect(procs.filePages(me) < mapped + n / 2);
 }

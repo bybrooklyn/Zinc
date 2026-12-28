@@ -218,7 +218,8 @@ fn clip(a: std.mem.Allocator, msgs: []convo.Msg, most: usize, far: bool) !void {
         if (sum(msgs, mid, far) <= most) yes = mid else no = mid;
     }
     for (msgs) |*m| if (m.role == .tool and m.sentTo(far).len > yes) {
-        (if (far) &m.brief else &m.near).* = try middleOut(a, m.content, yes);
+        const s = try middleOut(a, m.content, yes);
+        if (s.len < m.sentTo(far).len) (if (far) &m.brief else &m.near).* = s; // (the note alone is longer than some results)
     };
 }
 
@@ -305,4 +306,24 @@ test "trim: what the model has not seen stays whole while it fits; else every lo
     try cv.add(.{ .role = .assistant, .content = "Seen." }); // from now on they are old output like all other
     try std.testing.expect(try cut(a, cv.msgs.items, 0, false, true) > 5000);
     try std.testing.expect(std.mem.endsWith(u8, cv.msgs.items[2].sent(), gone));
+}
+
+test "trim: next to no room, and results shorter than the note on what is left out: they stay as they are" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var cv: convo.Convo = .init(a);
+    try cv.add(.{ .role = .user, .content = "look" });
+    try cv.add(.{ .role = .assistant, .content = "Reading." });
+    const text = try a.alloc(u8, 80); // the note has more
+    @memset(text, 'x');
+    for ([_][]const u8{ "1", "2", "3" }) |id| try cv.add(.{ .role = .tool, .content = text, .call_id = id });
+    var r: Remote = .{ .gpa = a, .port = 1, .n_ctx = 500 };
+    r.last.context = 480;
+    var fresh = tail(cv.msgs.items, 2, false);
+    const had = fresh;
+    const o: Of = .{ .r = &r, .cv = &cv, .fresh = &fresh };
+    try std.testing.expect(!try o.fit()); // nothing went out, and the count did not wrap round to 0
+    try std.testing.expectEqual(480 + had, o.all());
+    for (cv.msgs.items[2..]) |*m| try std.testing.expectEqualStrings(text, m.sent());
 }

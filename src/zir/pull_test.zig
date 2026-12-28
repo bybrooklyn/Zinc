@@ -77,6 +77,23 @@ test "pull: a signed package over HTTP installs, verified and stamped" {
     try testing.expectEqual(before + 3, e.srv.requests.load(.acquire)); // variants, manifest, sig
 }
 
+test "pull: a package of another model is left as it is" {
+    var e = try env();
+    defer e.f.deinit();
+    try setup(&e);
+    defer e.srv.stop();
+    const o = try e.opts("dl");
+    _ = try pull.run(testing.io, testing.allocator, &o);
+    const io = testing.io;
+    const a = e.f.arena.allocator();
+    const p = try mf.parse(testing.allocator, e.raw);
+    defer p.deinit();
+    const old = try std.mem.replaceOwned(u8, a, e.raw, p.value.provenance.upstream_repo, "other/model");
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = e.f.path("dl/manifest.json"), .data = old });
+    try testing.expectError(error.OtherModel, pull.run(io, testing.allocator, &o));
+    try testing.expectEqualStrings(old, try std.Io.Dir.cwd().readFileAlloc(io, e.f.path("dl/manifest.json"), a, .unlimited));
+}
+
 test "pull: fresh shards are hashed once (streaming), not again by verify; present ones are re-hashed and tamper caught" {
     var e = try env();
     defer e.f.deinit();

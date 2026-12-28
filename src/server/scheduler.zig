@@ -406,7 +406,9 @@ pub const Scheduler = struct {
                     continue;
                 }
             }
-            if (s.active.items.len == 0 and !shutdown.requested() and now(s.io) -% s.swept > std.time.ns_per_s) {
+            // (under `work`, as a tick: a chat that is deleted, or whose pictures are read, waits for the end of a save)
+            if (s.active.items.len == 0 and !shutdown.requested() and now(s.io) -% s.swept > std.time.ns_per_s and s.pausers.load(.acquire) == 0 and s.work.tryLock()) {
+                defer s.work.unlock();
                 if (now(s.io) -% s.busy_at > std.time.ns_per_s) s.speed.rest();
                 s.slots.saveIdle(s.opts.conv_idle_ns);
                 s.swept = now(s.io);
@@ -851,10 +853,11 @@ pub const Scheduler = struct {
         // alone: 4096-token chunks fit; a draft's are small, so a real request cuts in soon
         const per = if (alone and !t.spec) 8 * @max(1, ss.st.prefill_chunk) else @max(1, s.opts.chunk, s.slice);
         var end = t.fed + @import("../engine/pf_cut.zig").next(t.prompt.len - t.fed, per);
-        const cut = ss.nextCut(t.prompt, t.fed, s.marks.get(t) orelse .{ 0, 0, 0 }, firstImage(t));
+        const fixed = s.marks.get(t) orelse [3]usize{ 0, 0, 0 };
+        const cut = ss.nextCut(t.prompt, t.fed, fixed, firstImage(t));
         if (cut > t.fed and cut < end) end = cut;
         // (the marks short of `end`; one at it is shared below)
-        var in: Session.Inside = .{ .ss = ss, .prompt = t.prompt, .img = firstImage(t) };
+        var in: Session.Inside = .{ .ss = ss, .prompt = t.prompt, .img = firstImage(t), .fixed = fixed };
         ss.st.pf_want = in.want();
         defer ss.st.pf_want = null;
         const last = end == t.prompt.len and (!t.grow_mode or grow_done);

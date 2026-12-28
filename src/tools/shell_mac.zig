@@ -83,6 +83,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     for (left.links) |l| try shell.note(a, &all, "{s} is a repository of its own, so it was taken out of git's index again.", .{l});
     if (lost) |w| if (code != 0 or net != null) try shell.note(a, &all, "{s}.", .{w});
     if (!all_gone) try shell.note(a, &all, "{s}.", .{"Some of its processes did not end"});
+    if (said == null and seatbelt.noProcs(all.items)) try shell.note(a, &all, "{s}", .{seatbelt.no_procs});
     // (only under one that failed: beside a result that is right a note is taken for a fault in it)
     if (code != 0 and net != null and roots.refused(all.items)) try shell.note(a, &all, "{s}", .{roots.hint});
     if (code != 0 and said == null and std.mem.indexOf(u8, all.items, seatbelt.watch_error) != null) {
@@ -91,11 +92,11 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
         try shell.note(a, &all, "{s}", .{seatbelt.no_port});
     } else if (code != 0 and said == null and (std.mem.indexOf(u8, all.items, "sandbox_apply: Operation not permitted") != null or std.mem.indexOf(u8, all.items, "error: permissionDenied") != null)) {
         try shell.note(a, &all, "{s}", .{"It locks itself in, and that does not work twice: swift build and swift test take --disable-sandbox --build-system native. " ++ shell.as_user});
-    } else if (code != 0 and said == null and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
+    } else if (code != 0 and said == null and !seatbelt.noProcs(all.items) and refused(all.items)) try shell.note(a, &all, "{s}", .{hint});
     return .{ .text = all.items, .code = if (said != null) 126 else code, .end = end, .ms = @intCast(shell.ms(io) - t0), .connected = connected };
 }
 
-const hint = "It may write in the project and in /tmp, and listen on the usual ports of a development server. For more: " ++ shell.as_user;
+const hint = "It may write in the project and in $TMPDIR (not /tmp), and listen on the usual ports of a development server. For more: " ++ shell.as_user;
 
 fn refused(text: []const u8) bool {
     for ([_][]const u8{ "Operation not permitted", "operation not permitted", "EPERM", "PermissionError", "Permission denied" }) |s| if (std.mem.indexOf(u8, text, s) != null) return true;
@@ -311,7 +312,7 @@ fn pump(a: Allocator, io: std.Io, child: procs.Child, out: *shell.Kept, t0: i64,
         if (!over and procs.ended(child.pid)) {
             // what it left running goes with it, and lets go of the pipe
             over = true;
-            if (w.mark) |m| _ = procs.end(m, child.pid, 2000) else _ = c.kill(-child.pid, .KILL);
+            if (w.mark) |m| _ = procs.end(m, child.pid, 2000) else procs.endGroup(child.pid);
             deadline = @min(deadline, shell.ms(io) + 2000);
         }
         if (over and fds[0].fd < 0) return .exited;
@@ -326,12 +327,12 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     const child = try procs.start(a, &.{ "/bin/bash", "-c", try shell.Aid.line(&o, a), "bash", o.command }, &env, o.root, false);
     var out: shell.Kept = .{};
     const end = pump(a, io, child, &out, t0, o, .{}) catch |e| {
-        _ = c.kill(-child.pid, .KILL);
+        procs.endGroup(child.pid);
         _ = procs.reap(child.pid);
         child.close();
         return e;
     };
-    if (end != .exited) _ = c.kill(-child.pid, .KILL); // its session: our own child's number
+    if (end != .exited) procs.endGroup(child.pid); // its session: our own child's number
     const code = procs.reap(child.pid);
     child.close();
     return .{ .text = try out.said(a, io, o, code != 0), .code = if (end == .exited) code else 128 + 9, .end = end, .ms = @intCast(shell.ms(io) - t0) };

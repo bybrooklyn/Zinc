@@ -202,6 +202,7 @@ pub const Dock = struct {
     seen: usize = 0, // of `pend`: whole, and looked at. While a chat is opened megabytes can wait there
     past: std.ArrayList(u8) = .empty, // for the terminal itself: a picture's data
     o: std.ArrayList(u8) = .empty,
+    late: std.ArrayList(u8) = .empty, // of `o`, what a stuck terminal did not take and nothing can draw again
     pen: Pen = .{},
     deep: usize = 0, // pictures begun (`open`)
     new: Rows = .{},
@@ -244,7 +245,10 @@ pub const Dock = struct {
         defer d.unlock();
         d.o.clearRetainingCapacity();
         d.held = false;
-        if (d.far and !term.takes(d.fd, 500)) term.discard(d.fd);
+        if (d.far and !term.takes(d.fd, 500)) {
+            term.discard(d.fd);
+            d.late.clearRetainingCapacity(); // the terminal's own settings must get through
+        }
         if (d.scr == null) d.words();
         if (d.keys) d.print("{s}", .{screen.keys_off});
         if (d.scr != null) {
@@ -257,7 +261,7 @@ pub const Dock = struct {
 
     pub fn free(d: *Dock) void {
         if (d.scr) |*x| x.deinit();
-        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
+        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.late, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
         d.starts.deinit(d.gpa);
     }
 
@@ -496,6 +500,7 @@ pub const Dock = struct {
         if (x != null) new.old.appendSlice(d.gpa, now.old.items) catch {}; // (the themes since then)
         now.top = null;
         now.mark = null;
+        now.lay = null; // (its words are not the text's own: whoever laid it there frees them)
         if (new.width != d.cols) new.resize(d.cols) catch {};
         // what the window shows is known: only what differs is written
         std.mem.swap(@TypeOf(new.drawn), &new.drawn, &now.drawn);
@@ -1208,6 +1213,10 @@ pub const Dock = struct {
     }
 
     fn send(d: *Dock) void {
+        if (d.late.items.len > 0) { // first, from the byte where it was cut
+            d.o.insertSlice(d.gpa, 0, d.late.items) catch {};
+            d.late.clearRetainingCapacity();
+        }
         var s: []const u8 = d.o.items;
         while (s.len > 0) {
             const n = libc.write(d.fd, s.ptr, s.len);
@@ -1216,6 +1225,8 @@ pub const Dock = struct {
                 if (n < 0 and e == .INTR) continue;
                 if (n < 0 and e == .AGAIN and term.takes(d.fd, 2000)) continue;
                 d.stuck = n < 0 and e == .AGAIN;
+                // (the text in the terminal's own history is kept nowhere else)
+                if (d.stuck and d.scr == null) d.late.appendSlice(d.gpa, s) catch {};
                 return;
             }
             s = s[@intCast(n)..];
@@ -1232,13 +1243,21 @@ fn fitting(b: []u8, s: []const u8, width: usize) []const u8 {
     if (text.width(r) <= width) return r;
     if (std.mem.indexOf(u8, r, " tok/s")) |i| {
         const from = if (std.mem.lastIndexOf(u8, r[0..i], text.sep)) |k| k + text.sep.len else 0;
-        const to = @min(r.len, i + " tok/s".len + text.sep.len);
+        var to = @min(r.len, i + " tok/s".len + text.sep.len);
+        while (to < r.len and r[to] == ' ') to += 1; // (the places a short number leaves, remote_info.zig)
         std.mem.copyForwards(u8, r[from..], r[to..]);
         r = r[0 .. r.len - (to - from)];
         if (std.mem.endsWith(u8, r, text.sep)) r = r[0 .. r.len - text.sep.len];
     }
     while (text.width(r) > width) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else r[0..0];
     return r;
+}
+
+test "in a narrower window the speed goes first, with the places it left" {
+    var b: [64]u8 = undefined;
+    const all = "Qwen4   84 tok/s    17K of 1M";
+    try std.testing.expectEqualStrings(all, fitting(&b, all, all.len));
+    try std.testing.expectEqualStrings("Qwen4   17K of 1M", fitting(&b, all, all.len - 1));
 }
 
 /// `s` without the spaces that stand past `width`.

@@ -101,6 +101,9 @@ pub const Display = struct {
     wrote: usize = 0,
     chunks: usize = 0,
     call_n: usize = 0, // of them, in the call being written
+    meter: live.Meter = .{},
+    metered: bool = false, // Zinc's own model answers: `rate` follows what it writes
+    clock: *const fn () i64 = @import("term.zig").nowMs, // when a piece came
     crew: @import("crew.zig").Crew = .{}, // its subagents
     done_buf: [96]u8 = undefined,
     t0: std.Io.Timestamp = undefined,
@@ -672,6 +675,13 @@ pub const Display = struct {
         defer d.lock.unlock(d.io);
         d.wrote = 0;
         d.chunks = 0;
+    }
+
+    /// `n` tokens came, at `at` ms (the lock is held).
+    fn flowed(d: *Display, n: usize, at: i64) void {
+        if (d.meter.add(n, at)) |r| if (d.metered) {
+            d.rate = r;
+        };
     }
 
     /// A reply ended with `n` tokens, the server's own count.
@@ -1364,6 +1374,7 @@ pub const Display = struct {
         defer d.lock.unlock(d.io);
         if (tokens < d.call_n) d.call_n = 0; // the next call
         d.chunks += tokens - d.call_n;
+        d.flowed(tokens - d.call_n, d.clock());
         d.call_n = tokens;
         var b: [320]u8 = undefined;
         const cmd = std.mem.eql(u8, name, "run_command");
@@ -1384,6 +1395,7 @@ pub const Display = struct {
         d.lock.lockUncancelable(d.io);
         defer d.lock.unlock(d.io);
         d.st.hear();
+        d.flowed(tokens -| d.chunks, d.clock());
         d.chunks = tokens;
     }
 
@@ -1399,6 +1411,11 @@ pub const Display = struct {
                 if (d.docked) d.dim.mark = theme.dot ++ " ";
                 d.dim.mark_look = theme.dim;
             }
+        }
+        if (bytes.len > 0) { // (also thinking that is shown as it comes)
+            d.lock.lockUncancelable(d.io);
+            defer d.lock.unlock(d.io);
+            d.flowed(1, d.clock());
         }
         if (d.think == .done) return;
         d.think_n += @intFromBool(bytes.len > 0); // (empty: it has begun to think and shows nothing yet)
@@ -1433,6 +1450,7 @@ pub const Display = struct {
             defer d.lock.unlock(d.io);
             d.st.hear();
             d.chunks += 1;
+            d.flowed(1, d.clock());
         }
         if (!d.open) {
             try d.gap(.text);
@@ -2133,4 +2151,21 @@ test "a failure is grey while the reply runs; what is broken still as it ends tu
         try r.d.finished("1s");
         try r.red(&.{"2 failed"});
     };
+}
+
+test "speed: it is the chat's own model's while it writes, and the reply's figure takes its place" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .gpa = std.testing.allocator };
+    for ([_]bool{ false, true }) |own| {
+        d.metered = own;
+        d.meter = .{};
+        d.rate = 71;
+        for (0..30) |i| d.flowed(5, @intCast(1000 + i * 100));
+        try std.testing.expectApproxEqAbs(@as(f64, if (own) 50 else 71), d.rate, 0.01);
+    }
+    d.seedMeters(100, 1000, 0); // a reply too short to measure: the last number stays
+    try std.testing.expectApproxEqAbs(@as(f64, 50), d.rate, 0.01);
+    d.seedMeters(100, 1000, 64);
+    try std.testing.expectEqual(@as(f64, 64), d.rate);
 }

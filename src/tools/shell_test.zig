@@ -112,6 +112,20 @@ test "shell: no way to .git, out of the folder, or onto the network" {
     try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "p/.git/hooks/pre-commit", .{}));
 }
 
+test "shell: at the time limit nothing of the command runs on, not even its next step" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    // (the job waited for is ended before the shell that waits, with many others between them:
+    // a shell still running then would go on to the next step)
+    const cmd = "sleep 30 & p=$!; for i in {1..200}; do sleep 30 & done; wait $p; echo late > late";
+    for (0..3) |_| {
+        const r = try shell.run(b.ar.allocator(), io, .{ .root = b.root, .command = cmd, .cache = b.cache, .timeout_s = 1 });
+        try testing.expectEqual(shell.End.timeout, r.end);
+        try testing.expectError(error.FileNotFound, b.tmp.dir.access(io, "p/late", .{}));
+    }
+}
+
 test "shell: time runs out, a stop ends it, and nothing stays behind" {
     var b: Box = undefined;
     try b.init();
@@ -245,10 +259,10 @@ test "shell: what the model's own tail or head cut off is there when the command
     const l = try S.run(&b, "(seq 20000; exit 1) | tail -2", 20);
     try testing.expectEqualStrings("[It failed. This is only its end. All 106 KB: read_file /tmp/all-7.txt]\n19999\n20000\n", l.text);
     try testing.expectEqual(@as(usize, 108894), (try b.tmp.dir.statFile(io, "tmp/all-7.txt", .{})).size);
-    // a link that a command plants there leads nowhere
+    // a link that a command plants there leads nowhere (on macOS the command's /tmp is $TMPDIR)
     try b.tmp.dir.writeFile(io, .{ .sub_path = "victim", .data = "TOPSECRET\n" });
     const victim = try b.tmp.dir.realPathFileAlloc(io, "victim", a);
-    const link = try S.run(&b, try std.fmt.allocPrint(a, "(sleep 0.2; ln -sf {s} /tmp/all-7.txt; seq 6; exit 1) | tail -2", .{victim}), 20);
+    const link = try S.run(&b, try std.fmt.allocPrint(a, "(sleep 0.2; ln -sf {s} \"${{TMPDIR:-/tmp}}/all-7.txt\"; seq 6; exit 1) | tail -2", .{victim}), 20);
     try testing.expect(std.mem.indexOf(u8, link.text, "TOPSECRET") == null and std.mem.endsWith(u8, link.text, "5\n6\n"));
 }
 

@@ -25,6 +25,8 @@ pub const How = enum { no, now, ask };
 
 pub const name = "Qwen4"; // short, for a row
 pub var exe: ?[]const u8 = null; // (tests) in place of `zn serve`
+/// `zn serve`'s own arguments, for a chat that named its model (chat.zig).
+pub var serve_args: []const []const u8 = &.{};
 
 pub const Begin = struct {
     load: loading.Load = .{},
@@ -43,7 +45,7 @@ pub const Begin = struct {
         var b: [256]u8 = undefined;
         var none: std.Io.Writer.Discarding = .init(&b); // (its words are for a start without a chat)
         var why: []const u8 = "";
-        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, &.{}, &none.writer, .{ .exe_override = exe, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
+        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, serve_args, &none.writer, .{ .exe_override = exe, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
         g.why = std.heap.page_allocator.dupe(u8, why) catch "";
         if (ok) g.warm(&ar);
         g.state.store(if (ok and !g.load.quit.load(.acquire)) .up else .failed, .release);
@@ -181,7 +183,16 @@ pub fn first(c: *Chat, how: How) !void {
             prefs.save(a, c, "{\"chat\":{\"own\":\"always\"}}") catch try c.note("That could not be saved, so it is asked again the next time.", .{});
         }
     };
+    if (comptime @import("builtin").os.tag == .macos) try headNote(c, a, w);
     try go(c, w, false);
+}
+
+/// A Mac without the draft head writes slower, and nothing else would say why.
+fn headNote(c: *Chat, a: Allocator, w: *Who) !void {
+    const small = @import("../small_head.zig");
+    const home = std.fs.path.dirname(w.data) orelse return;
+    const pkg = try std.fmt.allocPrint(a, "{s}/models/zir", .{w.data});
+    if (try small.lack(w.io, a, home, pkg)) |l| try c.note("{s}", .{small.lackLine(l)});
 }
 
 /// It was picked in a chat (models.zig). Null: it is on its way; else why it is not.
@@ -271,7 +282,7 @@ pub fn plainly(c: *Chat, how: How) !void {
     const a = ar.allocator();
     const home = std.fs.path.dirname(w.data) orelse return;
     var why: []const u8 = "";
-    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, &.{}, c.disp.out, .{ .exe_override = exe, .why = &why }) and try w.look(r)) {
+    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, serve_args, c.disp.out, .{ .exe_override = exe, .why = &why }) and try w.look(r)) {
         w.fit(r, null);
         return c.changed();
     }

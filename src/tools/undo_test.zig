@@ -873,3 +873,33 @@ test "undo: git starts no program outside the sandbox that the repository names;
     try b.user("git config --unset core.fsmonitor");
     try testing.expectEqualStrings(before, try b.all()); // and the filter ran all the same
 }
+
+test "undo: git: what a command does behind a new branch comes back, as without one" {
+    for ([_][]const u8{
+        "git checkout -q -b f && rm -r s && echo 2 > a",
+        "git switch -q -c f && rm -r s && echo 2 > a && git add -A && git commit -qm x",
+        "git checkout -q -b f && git checkout -q -b g && rm -r s && echo 2 > a",
+        "git checkout -q -b f && echo 2 > a && git commit -qam x && git checkout -q - && rm -r s", // (and back)
+    }) |cmd| {
+        errdefer std.debug.print("{s}\n", .{cmd});
+        var b: Box = undefined;
+        try b.init();
+        defer b.deinit();
+        try b.user(git ++ "mkdir s; echo 1 > s/f; echo 1 > a; git add -A; git commit -qm one");
+        const before = try b.all();
+        try b.run(cmd);
+        _ = try b.undo(0);
+        try testing.expectEqualStrings(before, try b.all());
+    }
+}
+
+test "undo: a 3D model that is not in git yet comes back; an .obj that git ignores is a build's" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    try b.user(git ++ "echo 'win/*.obj' > .gitignore; mkdir win; echo 1 > win/main.obj; git add .gitignore; git commit -qm a; echo 'v 0 0 0' > ship.obj");
+    try b.run("rm ship.obj win/main.obj");
+    const items = try b.undo(0);
+    try b.user("[ \"$(cat ship.obj)\" = 'v 0 0 0' ]");
+    try testing.expectEqualStrings("-", did(items, "win/main.obj"));
+}

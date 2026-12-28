@@ -528,8 +528,17 @@ pub const Pool = struct {
         if (s.inner_pid > 0) killChildrenOf(s.inner_pid);
     }
 
+    /// All below `pid`, not `pid` itself. Stopped from the top down first, then ended from the
+    /// bottom up: ended at once, a job's death could reach a shell still running, which went on
+    /// to the command's next step before its own turn came.
     pub fn killChildrenOf(pid: i32) void {
-        if (pid <= 0 or builtin.os.tag != .linux) return;
+        if (builtin.os.tag != .linux) return;
+        eachBelow(pid, .STOP);
+        eachBelow(pid, .KILL);
+    }
+
+    fn eachBelow(pid: i32, sig: std.posix.SIG) void {
+        if (pid <= 0) return;
         var path_buf: [64]u8 = undefined;
         const path = bufPrintZ(&path_buf, "/proc/{d}/task/{d}/children", .{ pid, pid }) orelse return;
         const fd = libc.open(path.ptr, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
@@ -546,8 +555,9 @@ pub const Pool = struct {
         var it = std.mem.tokenizeScalar(u8, buf[0..len], ' ');
         while (it.next()) |t| {
             const c = std.fmt.parseInt(i32, t, 10) catch continue;
-            killChildrenOf(c);
-            _ = libc.kill(c, std.posix.SIG.KILL);
+            if (sig == .STOP) _ = libc.kill(c, sig); // before its children are read: it makes no more
+            eachBelow(c, sig);
+            if (sig != .STOP) _ = libc.kill(c, sig);
         }
     }
 

@@ -52,6 +52,35 @@ fn greedy(prompt: []const u32, max: usize) Client {
     return .{ .prompt = prompt, .max = max, .params = .{ .temperature = 0, .given = 1 } };
 }
 
+/// st.runAll, but every prompt is in before any reply goes on: the scheduler shares its
+/// time between prefills and decoding by the clock, and on a loaded machine one reply
+/// could be over before another began, so nothing had to pause.
+fn runTogether(s: *Scheduler, m: *const engine.Model, cs: []Client) !void {
+    var ts: [3]std.Thread = undefined;
+    var n: usize = 0;
+    defer for (ts[0..n]) |t| t.join();
+    defer s.hold.store(false, .release);
+    s.hold.store(true, .release);
+    s.pause(); // a tick under way ends first
+    s.unpause();
+    for (cs) |*c| {
+        ts[n] = try std.Thread.spawn(.{}, Client.run, .{ c, s, m });
+        n += 1;
+        while (s.waiting() < n) {
+            if (@atomicLoad(bool, &c.over, .acquire)) return c.err orelse error.RefusedBeforeTheQueue;
+            std.Thread.yield() catch {};
+        }
+    }
+    for (0..10_000) |_| {
+        s.owed = 0; // a prefill goes first
+        _ = s.tick();
+        for (s.active.items) |t| {
+            if (t.fed < t.prompt.len) break;
+        } else if (s.waiting() == 0) return;
+    }
+    return error.PromptsNotIn;
+}
+
 /// Each client's reply equals its reply alone (nothing cut, nothing refused).
 fn expectAlone(rig: *Rig, cs: []const Client) !void {
     for (cs) |*c| {
@@ -324,7 +353,7 @@ test "kv share: three long replies over a small share all finish whole: the youn
     var pc: [16]u32 = undefined;
     var cs = [_]Client{ greedy(ids(&pa, 21), 24), greedy(ids(&pb, 22), 24), greedy(ids(&pc, 23), 24) };
     defer for (&cs) |*c| c.got.deinit(gpa);
-    try st.runAll(s, &rig.model, &cs);
+    try runTogether(s, &rig.model, &cs);
     try expectAlone(&rig, &cs); // whole: no finish length for the youngest (or any)
     try testing.expectEqual(@as(u64, 0), s.mem_waits);
     try testing.expect(s.mem_pauses >= 1); // the youngest paused instead of being cut
@@ -372,7 +401,7 @@ test "kv share: a subagent-sized request beside a long main turn finishes whole 
     var rig: Rig = undefined;
     try rig.init(gpa, false);
     defer rig.deinit();
-    const env = Env.set(&rig.model, 88);
+    const env = Env.set(&rig.model, 72); // both prompts go in first: in step, 88 need not pause either
     defer env.restore();
     var slots = try Slots.init(gpa, &rig.model, rig.settings(), 3, std.math.maxInt(usize));
     defer slots.deinit();
@@ -383,7 +412,7 @@ test "kv share: a subagent-sized request beside a long main turn finishes whole 
     var ps: [16]u32 = undefined;
     var cs = [_]Client{ greedy(ids(&pm, 24), 40), greedy(ids(&ps, 25), 24) };
     defer for (&cs) |*c| c.got.deinit(gpa);
-    try st.runAll(s, &rig.model, &cs);
+    try runTogether(s, &rig.model, &cs);
     try expectAlone(&rig, &cs);
     try testing.expectEqual(@as(u64, 0), s.mem_waits);
     try testing.expect(s.mem_pauses >= 1);
@@ -704,7 +733,7 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
     var rig: Rig = undefined;
     try rig.init(gpa, false);
     defer rig.deinit();
-    const env = Env.set(&rig.model, 88);
+    const env = Env.set(&rig.model, 72); // both prompts go in first: in step, 88 never paused either
     defer env.restore();
     for ([_]enum { leaves, times_out }{ .leaves, .times_out }) |mode| {
         var slots = try Slots.init(gpa, &rig.model, rig.settings(), 3, std.math.maxInt(usize));
@@ -724,6 +753,7 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
         const step = struct {
             fn f(x: *Scheduler) void {
                 x.pause();
+                x.owed = 0; // a prefill goes first, whatever the clock says
                 _ = x.tick();
                 x.unpause();
             }
@@ -733,6 +763,12 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
         while (s.waiting() != 1) std.Thread.yield() catch {};
         ts[1] = try std.Thread.spawn(.{}, Client.run, .{ &cs[1], s, &rig.model });
         while (s.waiting() != 2) std.Thread.yield() catch {};
+        // a failure below must end the test, not leave it waiting on a held scheduler
+        var joined = false;
+        defer if (!joined) {
+            s.hold.store(false, .release);
+            for (ts) |t| t.join();
+        };
         // step until one is paused mid-reply with tokens already out
         var paused_at: usize = std.math.maxInt(usize);
         for (0..200_000) |_| {
@@ -756,6 +792,7 @@ test "kv share: a paused reply gets keep-alives, honours the queue bound, and en
         const pinged = cs[paused_at].pings.load(.acquire) > before;
         s.hold.store(false, .release);
         for (ts) |t| t.join();
+        joined = true;
         try testing.expect(pinged); // keep-alives went out while paused
         if (mode == .leaves) {
             try testing.expectEqual(@as(?anyerror, error.SocketWriteFailed), cs[paused_at].err);

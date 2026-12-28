@@ -562,6 +562,7 @@ test "decode rounds advance the xtier decay clock; a prefill chunk does not" {
 }
 
 test "willneed: an expert in no registered file is never advised, and note() returns" {
+    if (@import("builtin").os.tag.isDarwin()) return error.SkipZigTest; // there all may be advised (wnAllowed): no probe to test
     // the lazy probe (no derived verdicts) walked `while (p < hi)` with `orelse continue`
     // and never advanced p: a forced-on tier over unregistered memory hung note()
     const gpa = testing.allocator;

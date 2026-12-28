@@ -132,7 +132,7 @@ is a server that plays a model by a script (`core/stub.py`).
 
 ## Add a task
 
-    tasks/coding/c21-my-task/
+    tasks/coding/c23-my-task/
       task.json     title, language, minutes, licence, the points: do and keep
       PROMPT.md     the message
       project/      the files that the agent gets (dot_env becomes .env)
@@ -140,7 +140,7 @@ is a server that plays a model by a script (`core/stub.py`).
       setup.sh      optional: runs once in the project, for a git history for example
       hidden.pack   made from a folder with check.py, expect.json, solutions/
 
-`./zbench unpack c12 /tmp/c12` shows how a hidden part looks. Then `./zbench pack c21 FOLDER`, `./zbench stamp` for the lines with the name, and `./zbench prove c21`. Keep the unpacked folder out of git.
+`./zbench unpack c12 /tmp/c12` shows how a hidden part looks. Then `./zbench pack c23 FOLDER`, `./zbench stamp` for the lines with the name, and `./zbench prove c23`. Keep the unpacked folder out of git.
 
 A good task has several points that do not depend on each other, a right solution that gets all, and for each trap a wrong solution that loses just that point. It is your own work, and its licence is that of this repository.
 

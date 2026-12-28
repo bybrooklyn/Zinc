@@ -25,12 +25,13 @@ fn loads(cmd: []const u8, args: []const []const u8) bool {
 pub fn check(a: std.mem.Allocator, io: std.Io, cmd: []const u8, args: []const []const u8, out: *std.Io.Writer) !void {
     if (std.c.getenv("ZINC_NO_LITE")) |v| if (v[0] != 0 and v[0] != '0') return; // the user's own risk
     var m = os.macMem() orelse return;
-    var s = decide(cmd, args, m.total, m.avail) orelse return;
+    const wish = rb.request; // decide() overwrites it, and a second look must not take that for the user's
+    var s = decide(cmd, args, m.total, m.avail, wish) orelse return;
     var looks: usize = 0;
     while (again(s, looks)) : (looks += 1) {
         std.Io.sleep(io, .fromMilliseconds(look_ms), .awake) catch return;
         m = os.macMem() orelse return;
-        s = decide(cmd, args, m.total, m.avail) orelse return;
+        s = decide(cmd, args, m.total, m.avail, wish) orelse return;
     }
     if (s == .ok) {
         if (!std.mem.eql(u8, cmd, "chat") and !std.mem.eql(u8, cmd, "plan"))
@@ -96,11 +97,12 @@ test "a Mac's side by hand: the flag goes before the variable, that before the c
     try t.expectEqual(.auto, asked(&.{"--gpu"}, "", "")); // (gpu_opt.zig refuses it)
 }
 
-/// The verdict; sets the request (one byte where nothing would do, so that the split refuses it).
-fn decide(cmd: []const u8, args: []const []const u8, total: u64, avail: u64) ?pm.Start {
+/// The verdict on `asked_ram` (--ram, or null); sets the request (one byte where nothing would do, so
+/// that the split refuses it).
+fn decide(cmd: []const u8, args: []const []const u8, total: u64, avail: u64, asked_ram: ?u64) ?pm.Start {
     if (!loads(cmd, args)) return null;
-    if (rb.request == null and !rb.auto) rb.picked = true;
-    const wish = rb.request orelse if (rb.auto) avail else null;
+    if (asked_ram == null and !rb.auto) rb.picked = true;
+    const wish = asked_ram orelse if (rb.auto) avail else null;
     // a plan is for this Mac, not for what is open on it now
     const s = pm.start(total, if (std.mem.eql(u8, cmd, "plan")) total else avail, wish);
     rb.request = if (s == .ok) s.ok else 1;
@@ -143,11 +145,32 @@ test "what a Mac starts: 8 GB nothing, 16 GB with room, 24 and 48 GB; a chat the
         rb.request = c.ask;
         rb.picked = false;
         rb.auto = false;
-        _ = decide(c.cmd, c.args, c.total, c.avail);
+        _ = decide(c.cmd, c.args, c.total, c.avail, rb.request);
         try t.expectEqual(c.want, rb.request);
         try t.expectEqual(c.picked, rb.picked);
         // and the budget it sets is one the split takes, or refuses where it must
         if (rb.request) |n| try t.expectEqual(n > 1, if (rb.split(@import("../engine/placement.zig").qwen4, n, 1 << 20, pm.params)) |_| true else |_| false);
+    }
+}
+
+test "a second look that finds the memory starts with all of it, as the first would have" {
+    const t = std.testing;
+    const was = .{ rb.request, rb.picked, rb.auto };
+    defer {
+        rb.request = was[0];
+        rb.picked = was[1];
+        rb.auto = was[2];
+    }
+    rb.auto = false;
+    const G = 1 << 30;
+    for ([_]?u64{ null, 9 * G }) |ram| {
+        rb.request = ram;
+        try t.expectEqual(pm.Start.ok, std.meta.activeTag(decide("gen", &.{}, 16 * G, 12 * G, ram).?));
+        const first = rb.request.?;
+        rb.request = ram;
+        try t.expect(decide("gen", &.{}, 16 * G, 2 * G, ram).? == .busy); // the one before has just ended
+        try t.expect(decide("gen", &.{}, 16 * G, 12 * G, ram).? == .ok);
+        try t.expectEqual(first, rb.request.?); // (it was one byte)
     }
 }
 

@@ -54,22 +54,59 @@ pub fn closeListener(sock: c.fd_t, port: u16, thread: ?@import("std").Thread) vo
     if (thread) |t| {
         if (builtin.os.tag == .linux) {
             _ = c.shutdown(sock, c.SHUT.RDWR);
-        } else {
-            var woke = false;
+        } else if (builtin.os.tag == .windows) {
             const w = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
             if (w >= 0) {
                 const addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = @import("std").mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-                woke = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) == 0;
+                _ = c.connect(w, @ptrCast(&addr), @sizeOf(c.sockaddr.in));
                 _ = c.close(w);
             }
-            if (!woke) { // nothing will wake accept: closing the listener does, so join() returns
-                _ = c.close(sock);
-                return t.join();
-            }
+            // one knock wakes one accept, and a worker may wait for the next
+            cancelWaits(thread.?, 200);
+        } else {
+            // closing the listener wakes accept, also each later one; a knock would wake only one
+            _ = c.close(sock);
+            return t.join();
         }
         t.join();
     }
     _ = c.close(sock);
+}
+
+/// Windows: until `t` has ended, cancel what it waits for, after `grace_ms` in which it may end by
+/// itself; join or detach it after. Our sockets are synchronous: while a thread waits in accept, recv
+/// or send, any other call on that socket (shutdown and close too) waits behind it.
+pub fn cancelWaits(t: @import("std").Thread, grace_ms: u32) void {
+    if (!windows) return;
+    const k32 = struct {
+        extern "kernel32" fn WaitForSingleObject(h: *anyopaque, ms: u32) callconv(.winapi) u32;
+        extern "kernel32" fn CancelSynchronousIo(thread: *anyopaque) callconv(.winapi) c_int;
+    };
+    var ms = grace_ms;
+    while (k32.WaitForSingleObject(t.getHandle(), ms) == 0x102) : (ms = 5) _ = k32.CancelSynchronousIo(t.getHandle()); // 0x102: not yet
+}
+
+/// From another thread: end what waits on a socket of std.Io.net, which gets `fd` by `fdOf`.
+pub fn cut(fd: c.fd_t) void {
+    if (!windows) {
+        _ = c.shutdown(fd, 2);
+        return;
+    }
+    // std's sockets are not Winsock's, so its shutdown does not know them: the connection is aborted
+    // in the driver, which completes what waits. (The handle is asynchronous: the event says when.)
+    const w = @import("std").os.windows;
+    const k32 = struct {
+        extern "kernel32" fn CreateEventW(sa: ?*anyopaque, manual: c_int, set: c_int, name: ?[*:0]const u16) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn WaitForSingleObject(h: *anyopaque, ms: u32) callconv(.winapi) u32;
+        extern "kernel32" fn CloseHandle(h: *anyopaque) callconv(.winapi) c_int;
+    };
+    const done = k32.CreateEventW(null, 1, 0, null) orelse return;
+    defer _ = k32.CloseHandle(done);
+    var iosb: w.IO_STATUS_BLOCK = undefined;
+    const how: w.AFD.PARTIAL_DISCONNECT_INFO = .{ .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true }, .Timeout = -1 };
+    const h: w.HANDLE = @ptrFromInt(@as(usize, @intCast(fd)));
+    const rc = w.ntdll.NtDeviceIoControlFile(h, done, null, null, &iosb, w.IOCTL.AFD.PARTIAL_DISCONNECT, &how, @sizeOf(@TypeOf(how)), null, 0);
+    if (rc == .PENDING) _ = k32.WaitForSingleObject(done, 0xffff_ffff);
 }
 
 test "listener shutdown keeps the descriptor open until its worker exits" {
@@ -94,4 +131,27 @@ test "listener shutdown keeps the descriptor open until its worker exits" {
     };
     closeListener(fds[0], 0, thread);
     try std.testing.expect(worker.open);
+}
+
+test "closing a listener ends a worker that waits in accept again after it was woken" {
+    const std = @import("std");
+    const sock = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
+    try std.testing.expect(sock >= 0);
+    var addr: c.sockaddr.in = .{ .family = c.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: c.socklen_t = @sizeOf(c.sockaddr.in);
+    try std.testing.expectEqual(0, c.bind(sock, @ptrCast(&addr), len));
+    try std.testing.expectEqual(0, c.listen(sock, 4));
+    try std.testing.expectEqual(0, c.getsockname(sock, @ptrCast(&addr), &len));
+    const Worker = struct {
+        fn run(fd: c.fd_t) void {
+            while (true) {
+                const got = c.accept(fd, null, null);
+                if (got < 0) return;
+                _ = c.close(got);
+            }
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, Worker.run, .{sock});
+    try std.testing.io.sleep(.fromMilliseconds(200), .awake); // it waits in accept by now
+    closeListener(sock, std.mem.bigToNative(u16, addr.port), thread);
 }

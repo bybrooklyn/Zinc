@@ -267,7 +267,8 @@ test "leaving: a plain terminal without a line editor ends at a hangup and at a 
             sd.watchdog_ms = 60_000; // (that one would end it with another code)
             sd.install() catch c._exit(2);
             @import("leaving.zig").watch();
-            @import("loop.zig").interactive(&g.c, "/nonexistent/history") catch c._exit(3);
+            g.c.awake.ask = noAwake; // (macOS' frameworks do not work in a fork, which this is)
+            @import("loop.zig").interactive(&g.c, "/dev/null/history") catch c._exit(3);
             c._exit(0);
         }
         try testing.expect(pid > 0);
@@ -275,4 +276,8 @@ test "leaving: a plain terminal without a line editor ends at a hangup and at a 
         _ = c.kill(pid, s);
         try testing.expectEqual(@as(?u8, 0), T.waitExit(pid, 5000));
     }
+}
+
+fn noAwake(_: *u32) bool {
+    return false;
 }

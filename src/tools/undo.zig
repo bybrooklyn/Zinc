@@ -224,9 +224,13 @@ pub const Undo = struct {
 
     fn files(u: *Undo) !void {
         const flags: std.Io.Dir.CreateFileOptions = .{ .read = true, .truncate = false, .permissions = private.file_perm, .lock = .exclusive, .lock_nonblocking = true };
-        const l = try cwd().createFile(u.io, try u.path("log"), flags); // busy: this conversation is open in another chat
+        // A Windows lock keeps every other handle from the first byte: the log is read by name and
+        // the pen writes it by its own handle, so only the pack's lock says busy there.
+        var log_flags = flags;
+        if (builtin.os.tag == .windows) log_flags.lock = .none;
+        const l = try cwd().createFile(u.io, try u.path("log"), log_flags); // busy: this conversation is open in another chat
         errdefer l.close(u.io);
-        const p = try cwd().createFile(u.io, try u.path("pack"), flags);
+        const p = try cwd().createFile(u.io, try u.path("pack"), flags); // (the same, on Windows)
         errdefer p.close(u.io);
         u.log_end = try l.length(u.io);
         u.end = try p.length(u.io);

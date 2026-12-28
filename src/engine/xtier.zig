@@ -465,10 +465,12 @@ pub const Tiers = struct {
         const f: f32 = @floatCast(std.math.exp2(-(@as(f64, @floatFromInt(used)) + pf_weight * @as(f64, @floatFromInt(pf_used))) / t.half_uses));
         const keep = @import("xtier_keep.zig");
         const slow: f32 = @floatCast(std.math.exp2(-@as(f64, @floatFromInt(used)) / (keep.slow * t.half_uses)));
+        const write = keep.writeSay(t, pf_weight * @as(f32, @floatFromInt(pf_used)));
         for (t.counts, t.pfcounts, t.score, 0..) |*c, *pc, *sc, i| {
             const pf = pc.swap(0, .monotonic);
             const n: f32 = @floatFromInt(c.swap(0, .monotonic));
             sc.* = sc.* * f + n + if (t.paged != null) pf_weight * @as(f32, @floatFromInt(pf)) else @as(f32, @floatFromInt(@min(pf, 1)));
+            if (write > 0) sc.* += write * t.long[i];
             if (t.long.len > 0) t.long[i] = t.long[i] * slow + n;
         }
     }

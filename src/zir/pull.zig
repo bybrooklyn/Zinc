@@ -307,9 +307,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
         if (v.name.len == 0 or v.name.len > r.name_buf.len) return bad("variants.json: bad variant name");
         @memcpy(r.name_buf[0..v.name.len], v.name);
         r.name_len = v.name.len;
-        // record it at the destination before any shard moves, so an interrupted
-        // pull resumes on this variant instead of silently switching
-        try atomicWrite(io, a, o.dest, marker_name, v.name);
         prefix = try std.fmt.allocPrint(a, "{s}/", .{v.path});
     } else if (o.variant != null) return bad("this repository has one package, no variants");
 
@@ -334,6 +331,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
         if (off) r.absent += 1 else set |= @as(stamp.Set, 1) << @intCast(ci);
     }
     const use = try stamp.used(a, m, set);
+    try sameModel(io, gpa, o.dest, m);
+    // record the variant at the destination before any shard moves, so an interrupted
+    // pull resumes on it instead of silently switching
+    if (r.name_len > 0) try atomicWrite(io, a, o.dest, marker_name, r.name_buf[0..r.name_len]);
 
     // what is left to fetch, and room for it
     var todo: std.ArrayList(u32) = .empty;
@@ -427,6 +428,16 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
     };
     r.rehashed = rep.rehashed;
     return r;
+}
+
+/// A package of another model (the former default) stays as it is: nothing of it is replaced.
+fn sameModel(io: std.Io, gpa: std.mem.Allocator, dest: []const u8, m: *const mf.Manifest) !void {
+    var p = zv.open(io, gpa, dest) catch return;
+    defer p.deinit();
+    const old = p.manifest().provenance.upstream_repo;
+    if (std.mem.eql(u8, old, m.provenance.upstream_repo)) return;
+    diag.set("'{s}' holds a package of {s}, and zinc goes on using it; the new one is {s}: move that folder away and pull again, or give --out another", .{ dest, old, m.provenance.upstream_repo });
+    return error.OtherModel;
 }
 
 /// An old package has a good signature too: whoever controls the server could put it back.

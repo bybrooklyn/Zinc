@@ -61,7 +61,7 @@ Rows marked *Built:* say where the code went another way, with the measurement. 
 |---|---|---|
 | Dense int8 GEMV, one Zen 5 core | ~555 G-MAC/s | lut_mm (9950X, AVX-512 VNNI) |
 | Ternary LUT GEMV, one Zen 5 core | ~704 G-MAC/s at 1.6 bpw | lut_mm (5 trits/byte, `vpermt2w`) |
-| DDR5 effective bandwidth | ~70 GB/s | estimate; measured 44–49 GB/s at 4800 MT/s (`10` C32); now DDR5-6000, not re-measured |
+| DDR5 effective bandwidth | ~70 GB/s | estimate; measured 44–49 GB/s at 4800 MT/s (`10` C32); DDR5-6000 from 6 to 25 December, when expert reads ran at 51–64 GB/s on 8 threads (`30`); 4800 again since |
 | PCIe 4.0 x16 effective | ~25 GB/s | spec minus overhead |
 | RTX 3070 Ti VRAM bandwidth | 608 GB/s | spec |
 | RTX 3070 Ti FP16 tensor, realistic | ~25 TFLOPS | 87 peak, 30% efficiency assumed |

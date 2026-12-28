@@ -26,7 +26,7 @@ pub const code = "\x1b[94m"; // in prose, a file or folder that a click opens: t
 pub const good = "\x1b[32m"; // came in, went well
 pub const bad = "\x1b[31m"; // went out, failed
 pub const warn = "\x1b[33m"; // look at this
-pub const kw = "\x1b[1m"; // a keyword in code,
+pub const kw = "\x1b[1m"; // a keyword in code, where there are no colours for it (Theme.code_kw),
 pub const note = "\x1b[2;3m"; // and a comment; the model's thinking
 pub const invert = "\x1b[7m";
 pub const invert_off = "\x1b[27m";
@@ -165,6 +165,13 @@ pub const Theme = struct {
     rule: Tone = .{ .b = [_]u8{ 0x1b, '[', '2', 'm' } ++ @as([36]u8, @splat(0)), .n = 4 }, // lines across
     line: Tone = .of("\x1b[2;34m"), // the two around the line you type in: quiet (dim with NO_COLOR),
     blue: Tone = .of("\x1b[94m"), // and the words there: its mark, the mode and who answers
+    // code: keywords, strings, numbers, true and null, and the name a definition gives.
+    // As they are here on a terminal that did not say its background, and with NO_COLOR.
+    code_kw: Tone = .of(kw),
+    code_str: Tone = .of(""),
+    code_num: Tone = .of(""),
+    code_lit: Tone = .of(kw),
+    code_name: Tone = .of(""),
     bg: ?[3]u8 = null,
     full: bool = false, // 24-bit colour
     pictures: bool = false, // the terminal draws them (pictures.zig)
@@ -192,8 +199,15 @@ pub const Theme = struct {
     pub fn limit(t: *Theme, few: bool) void {
         t.few = few;
         if (!few) return;
+        if (t.bg != null) t.inkCode(if (t.warm != 0) .{ "\x1b[1;34m", "\x1b[33m", "\x1b[33m" } else .{ "\x1b[1;94m", "\x1b[93m", "\x1b[33m" });
         t.glow = 0;
         t.line, t.blue = if (t.warm != 0) .{ .of("\x1b[94m"), .of("\x1b[34m") } else .{ .of("\x1b[34m"), .of("\x1b[94m") };
+    }
+
+    /// Keywords, strings, and numbers with the words like them.
+    fn inkCode(t: *Theme, c: [3][]const u8) void {
+        t.code_kw, t.code_str, t.code_num = .{ .of(c[0]), .of(c[1]), .of(c[2]) };
+        t.code_lit, t.code_name = .{ t.code_num, .of(bold) };
     }
 
     /// What stands here for a tone of `old`, the theme before; null: `e` is none of its tones.
@@ -201,6 +215,10 @@ pub const Theme = struct {
         inline for (.{ "user", "add", "del", "add_word", "del_word", "rule", "panel" }) |k| {
             if (@field(old, k).n > 0 and std.mem.eql(u8, @field(old, k).seq(), e)) return @field(t, k).seq();
         }
+        // (not with 16 colours: theirs are also what other things are written in)
+        if (!old.few and old.bg != null) inline for (.{ "code_kw", "code_str", "code_num" }) |k| {
+            if (std.mem.eql(u8, @field(old, k).seq(), e)) return @field(t, k).seq();
+        };
         return null;
     }
 };
@@ -230,6 +248,13 @@ pub fn from(bg: Rgb, full: bool) Theme {
     const blue: Rgb = if (light) .{ 0x2f, 0x5f, 0xb0 } else towards(.{ 0x61, 0x85, 0xcc }, @splat(255), @as(u32, @max(bg[0], bg[1], bg[2])) / 3);
     t.blue = if (full) ink(blue) else .of(if (light) "\x1b[38;5;25m" else "\x1b[38;5;68m");
     t.line = if (full) ink(towards(bg, blue, 48)) else .of(if (light) "\x1b[38;5;110m" else "\x1b[38;5;60m");
+    t.inkCode(if (full) if (light)
+        .{ "\x1b[1;38;2;36;74;160m", "\x1b[38;2;122;90;0m", "\x1b[38;2;160;68;0m" }
+    else
+        .{ "\x1b[1;38;2;113;150;224m", "\x1b[38;2;217;180;92m", "\x1b[38;2;232;112;42m" } else if (light)
+        .{ "\x1b[1;38;5;25m", "\x1b[38;5;94m", "\x1b[38;5;130m" }
+    else // (not 208: cells.zig takes that one for the live line)
+        .{ "\x1b[1;38;5;68m", "\x1b[38;5;179m", "\x1b[38;5;166m" });
     return t;
 }
 
@@ -432,6 +457,35 @@ test "chat theme: grey can be read on every background, 4.5 to 1" {
         try std.testing.expect(T.contrast(g, try T.rgb(t.user.seq())) >= 4.0); // the mark before your own words
         try std.testing.expect(T.contrast(.{ @truncate(t.glow >> 16), @truncate(t.glow >> 8), @truncate(t.glow) }, bg) >= 4.5);
     }
+}
+
+test "chat theme: the colours of code can be read on every background, 4.5 to 1" {
+    const T = struct {
+        fn light(c: [3]u8) f64 {
+            var s: f64 = 0;
+            for (c, [_]f64{ 0.2126, 0.7152, 0.0722 }) |x, k| {
+                const v = @as(f64, @floatFromInt(x)) / 255;
+                s += k * if (v <= 0.03928) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4);
+            }
+            return s;
+        }
+    };
+    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 13, 14, 20 }, .{ 40, 42, 54 }, .{ 255, 255, 255 }, .{ 250, 248, 240 } }) |bg| {
+        const t = from(bg, true);
+        for ([_]Theme.Tone{ t.code_kw, t.code_str, t.code_num }) |tone_| {
+            var it = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, tone_.seq(), "m"), ';');
+            var c: [3]u8 = undefined;
+            for ([_]usize{ 2, 1, 0 }) |k| c[k] = try std.fmt.parseInt(u8, it.next().?, 10);
+            const a = T.light(c);
+            const b = T.light(bg);
+            try std.testing.expect((@max(a, b) + 0.05) / (@min(a, b) + 0.05) >= 4.5);
+        }
+    }
+    // an unknown background: as without colours
+    var unknown: Theme = .{};
+    unknown.limit(true);
+    try std.testing.expectEqualStrings("", unknown.code_str.seq());
+    try std.testing.expectEqualStrings(kw, unknown.code_kw.seq());
 }
 
 test "chat theme: the line you type in is blue, by the terminal's own background, and with 16 colours the terminal's blue" {

@@ -319,7 +319,10 @@ fn childExitedWithin(pid: libc.pid_t, left_ms: i64) bool {
 /// SIGKILL the child's whole process group (it leads its own group, pgid 0), so
 /// grandchildren a checker spawned die with it. Falls back to killing the child.
 fn killTree(child: *std.process.Child, io: std.Io) void {
-    if (child.id) |pid| _ = libc.kill(-pid, libc.SIG.KILL);
+    if (child.id) |pid| {
+        _ = libc.kill(-pid, libc.SIG.STOP); // (macOS signals one after another)
+        _ = libc.kill(-pid, libc.SIG.KILL);
+    }
     child.kill(io); // terminates the direct child and reaps it; group already signalled
 }
 
@@ -499,8 +502,11 @@ pub fn plan(a: std.mem.Allocator, io: std.Io, path: []const u8, project_root: []
                 }
             }
             argv.appendSlice(a, &.{
-                "--bind", root_abs, root_abs, "--remount-ro", root_abs, "--remount-ro", "/", "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--chdir", root_abs, "--", cc_abs, "-fsyntax-only", "-x", xflag, file_arg,
+                "--bind", root_abs, root_abs, "--remount-ro", root_abs, "--remount-ro", "/", "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
             }) catch return null;
+            // cc may be ccache: it stops without a home folder, and its cache is not in here
+            argv.appendSlice(a, &.{ "--setenv", "HOME", "/tmp", "--setenv", "CCACHE_DISABLE", "1" }) catch return null;
+            argv.appendSlice(a, &.{ "--chdir", root_abs, "--", cc_abs, "-fsyntax-only", "-x", xflag, file_arg }) catch return null;
             return mkPlan(a, &.{.{ .argv = argv.items, .timeout_ms = opts.timeout_ms }}, null);
         },
         .yaml => if (p.python3 and hasYaml(a, io, runner)) return mkPlan(a, &.{
@@ -755,6 +761,9 @@ fn runAll(arena: std.mem.Allocator, io: std.Io, path: []const u8, root: []const 
             note = try std.fmt.allocPrint(arena, "[diagnostics skipped: {s} timed out after {d}s]", .{ tool, @divTrunc(step.timeout_ms, 1000) });
             continue;
         }
+        // bwrap is there but may not make its namespaces (Ubuntu 24.04, a container): cc never ran,
+        // and bwrap's own complaint is no error in the file
+        if ((kind == .cc or kind == .cpp) and out.code != 0 and std.mem.startsWith(u8, out.stderr, "bwrap: ")) continue;
         const recs = try parseRecords(arena, kind, out.stdout, out.stderr, out.code, path, root, opts);
         try records.appendSlice(arena, recs);
     }
