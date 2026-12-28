@@ -30,7 +30,7 @@
 	// ZInC: a chat kept in zn can be renamed, exported and deleted; an old one shown without
 	// the API only read
 	let actions = $derived<MenuAction[]>(
-		conversationsStore.mode !== 'full'
+		conversationsStore.mode === 'legacy'
 			? []
 			: [
 					{

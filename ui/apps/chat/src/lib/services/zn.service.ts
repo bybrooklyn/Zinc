@@ -31,13 +31,14 @@ export async function json<T>(path: string, method = 'GET', body?: unknown): Pro
 	return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
 }
 
-/** true when zn answers `path` with JSON (an old zn sends 404 or the UI's index.html) */
-export async function has(path: string): Promise<boolean> {
+/** the status zn answers `path` with; 0 when it is not JSON (an old zn sends the UI's page) */
+export async function probe(path: string): Promise<number> {
 	try {
 		const res = await fetch(serverUrl(path), { headers: getAuthHeaders() });
-		return res.ok && (res.headers.get('content-type') ?? '').includes('json');
+		if (!res.ok) return res.status;
+		return (res.headers.get('content-type') ?? '').includes('json') ? 200 : 0;
 	} catch {
-		return false;
+		return 0;
 	}
 }
 
@@ -80,12 +81,15 @@ export async function stream(
 	}
 }
 
-/** save a fetched file under `name` */
-export async function download(path: string, name: string) {
-	const blob = await (await call(path)).blob();
+export function saveBlob(blob: Blob, name: string) {
 	const a = document.createElement('a');
 	a.href = URL.createObjectURL(blob);
 	a.download = name;
 	a.click();
 	setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/** save a fetched file under `name` */
+export async function download(path: string, name: string) {
+	saveBlob(await (await call(path)).blob(), name);
 }
