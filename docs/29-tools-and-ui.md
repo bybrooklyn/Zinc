@@ -7,7 +7,8 @@ that talks to the API below. Change this file together with what it describes.
 - Flags, settings and files: [docs/16](16-cli-and-config.md).
 
 ## Access
-- Allowed without a key: loopback, admin included except `PUT /zinc/mcp` and `POST /zinc/admin/restart` (below). Tailscale addresses (100.64.0.0/10,
+- Allowed without a key: loopback, admin included except `PUT /zinc/mcp` and `POST /zinc/admin/restart` (below).
+  The owner's own Tailscale devices get the same (below). Other Tailscale addresses (100.64.0.0/10,
   fd7a:115c:a1e0::/48) chat without a key and need it for the rest (docs/01 D25):
   keyless they get the /v1 chat routes (`/v1/chat/completions`, `/v1/messages`,
   `/v1/responses`), `/v1/models`, `/health`, `/props` (the web UI chats; it shows them only the
@@ -19,6 +20,16 @@ that talks to the API below. Change this file together with what it describes.
   without it, 403 when no key is set (`no_api_key` for a Tailscale peer). Decided by the
   socket's peer from the request line and headers alone, before the body is read: a refused
   request's body is dropped unread, never parsed. Code: `src/server/access.zig`.
+- The owner's devices (`src/server/tailnet.zig`, on by default since 28 December 2026; config.json
+  `tailscale_owner: false` turns it off): a Tailscale peer whose node, by tailscaled's LocalAPI
+  `whois` for its address and port, belongs to the same user as this computer gets chats, files,
+  tools and settings without a key, with the Host and Origin checks as on loopback (its MagicDNS
+  name included) and the same cache as this computer. Not the owner's: another user's node, one
+  shared in from another tailnet, a tagged node (or any, when this computer is tagged), Funnel and
+  `tailscale serve` traffic (it comes from loopback with `X-Forwarded-*` and `Tailscale-*` headers
+  and needs the key, as before). No answer within 1 s, or an error: not the owner's. An answer is
+  kept 30 s by address. No header is ever trusted for it. `PUT /zinc/mcp` and a restart still need
+  the key. Windows: tailscaled is not asked, so every tailnet device is a guest there.
 - Another user of this computer reaches 127.0.0.1 too, so on Linux zn asks the kernel whose
   program is at the other end (`src/server/peer_uid.zig`): someone else's gets what a Tailscale
   address gets, keyless chat and the key for the rest. The user zn runs as and root are the
@@ -28,7 +39,7 @@ that talks to the API below. Change this file together with what it describes.
   and `/health` tells it only that the server is up and which model. Programs of this user and
   every caller with the key share as before (`src/engine/tenant.zig`).
 - A request with `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`,
-  `X-Real-IP` or `Via` came through a proxy: it counts as a remote peer (the key), whatever its
+  `X-Real-IP`, `Via` or any `Tailscale-*` header came through a proxy: it counts as a remote peer (the key), whatever its
   socket or Host. A proxy in front of zn must send the key.
 - Keyless peers still get the Host/Origin check (a DNS-rebinding guard): `localhost`,
   `127.0.0.1`, `[::1]`, this machine's Tailscale address, and for Tailscale peers this machine's

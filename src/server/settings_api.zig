@@ -206,9 +206,10 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
             if (o.get("mtp")) |x| c.mtp = (if (x == .string) std.meta.stringToEnum(@TypeOf(c.mtp), x.string) else null) orelse return try bad(a, "mtp: auto, on or off");
             if (o.get("host")) |x| c.host = (if (x == .string) access.parse4(x.string) else null) orelse return try bad(a, "host: an IPv4 address");
             if (o.get("tailscale")) |x| c.tailscale = if (x == .bool) x.bool else return try bad(a, "tailscale: a boolean");
+            if (o.get("tailscale_owner")) |x| c.tailscale_owner = if (x == .bool) x.bool else return try bad(a, "tailscale_owner: a boolean");
             // where zn listens: only from this machine, with the key (a keyless caller, or
             // a tailnet device, could otherwise open the next start to the LAN)
-            if ((!std.mem.eql(u8, &c.host, &was.host) or c.tailscale != was.tailscale) and !(who.peer == .loopback and who.keyed))
+            if ((!std.mem.eql(u8, &c.host, &was.host) or c.tailscale != was.tailscale or c.tailscale_owner != was.tailscale_owner) and !((who.peer == .loopback or who.peer == .owner) and who.keyed))
                 return .{ .status = "403 Forbidden", .body = try std.json.Stringify.valueAlloc(a, .{ .@"error" = .{ .type = "forbidden", .message = "host and tailscale: changing where zn listens needs the API key, sent from this machine" } }, .{}) };
             if (knobOverride(was, c)) |msg| return .{ .status = "409 Conflict", .body = try std.json.Stringify.valueAlloc(a, .{ .@"error" = .{ .type = "conflict", .message = msg } }, .{}) };
             if (try unusable(a, io, home, c)) |msg| return try bad(a, msg);
@@ -377,6 +378,7 @@ fn adminView(a: std.mem.Allocator, io: std.Io, home: []const u8, c: wizard.Saved
     try o.put(a, "mtp", .{ .string = @tagName(c.mtp) });
     try o.put(a, "host", .{ .string = try std.fmt.allocPrint(a, "{d}.{d}.{d}.{d}", .{ c.host[0], c.host[1], c.host[2], c.host[3] }) });
     try o.put(a, "tailscale", .{ .bool = c.tailscale });
+    try o.put(a, "tailscale_owner", .{ .bool = c.tailscale_owner });
     const ts = access.tailscaleAddr();
     try o.put(a, "tailscale_address", if (ts) |t| .{ .string = try std.fmt.allocPrint(a, "{d}.{d}.{d}.{d}", .{ t[0], t[1], t[2], t[3] }) } else .null);
     // status: the last line of `zn compile`s progress (WORK/status.jsonl), if any
