@@ -170,3 +170,24 @@ export function splitRich(markdown: string): Segment[] {
 	flush();
 	return out;
 }
+
+/** While a reply is written: without the block that is still coming, so no half JSON flashes by. */
+export function withoutOpenBlock(markdown: string): string {
+	const lines = markdown.split('\n');
+	for (let i = 0; i < lines.length; i++) {
+		const open = FENCE.exec(lines[i].replace(/\r$/, ''));
+		if (!open || (open[1][0] === '`' && open[2].includes('`'))) continue;
+		const close = new RegExp(`^ {0,3}${open[1][0]}{${open[1].length},}[ \\t]*$`);
+		let j = i + 1;
+		while (j < lines.length && !close.test(lines[j].replace(/\r$/, ''))) j++;
+		if (j < lines.length) {
+			i = j;
+			continue;
+		}
+		const info = open[2].trim().split(/\s+/)[0];
+		// its language may still be half written too
+		const coming = info === RICH_LANG || (i === lines.length - 1 && RICH_LANG.startsWith(info));
+		return coming ? lines.slice(0, i).join('\n') : markdown;
+	}
+	return markdown;
+}

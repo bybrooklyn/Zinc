@@ -6,12 +6,13 @@
 	import { settingsStore } from '#lib/stores/index.ts';
 	import { splitGluedClosingCodeFences } from '#lib/utils/index.ts';
 	import type { ComponentProps } from 'svelte';
-	import { splitRich } from './rich-blocks.ts';
+	import { splitRich, withoutOpenBlock } from './rich-blocks.ts';
 	import RichBlock from './RichBlock.svelte';
 
-	let { content, ...rest }: ComponentProps<typeof MarkdownContent> = $props();
+	let { content: all, writing = false, ...rest }: ComponentProps<typeof MarkdownContent> & { writing?: boolean } = $props();
 
 	const on = $derived(settingsStore.config[SETTINGS_KEYS.RICH] === true);
+	const content = $derived(on && writing ? withoutOpenBlock(all) : all);
 	const segments = $derived.by(() => {
 		// fences as MarkdownContent sees them (text glued to a closing fence goes to its own line)
 		const s = on && content.includes('zinc-ui') ? splitRich(splitGluedClosingCodeFences(content)) : [];

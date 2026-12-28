@@ -163,7 +163,7 @@
 </script>
 
 {#snippet prose(text: string)}
-	<div class="zs-note nb-text assistant-response-text" {@attach isStreaming && softly} {@attach badges(known)}><RichContent attachments={message.extra} content={mark(text, sources)} /></div>
+	<div class="zs-note nb-text assistant-response-text" {@attach isStreaming && softly} {@attach badges(known)}><RichContent attachments={message.extra} content={mark(text, sources)} writing={isStreaming} /></div>
 {/snippet}
 
 {#snippet item(e: Item)}
