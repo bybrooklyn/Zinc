@@ -882,6 +882,8 @@ pub const Ctx = struct {
             if (@import("../server/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../server/settings_api.zig").damaged_text});
             if (x.who) |w| if (w.s.damaged) try c.fail("{s}", .{@import("providers/store.zig").Store.damaged_text});
             try saidHeld(c);
+            const allowed = @import("chat/allowed.zig");
+            if (c.coder) |k| if (allowed.damaged(x.arena, x.io, k.allow_file)) try c.fail("{s}", .{allowed.damaged_text});
             if (try x.applyFlagSettings(c)) |code| break :blk code;
             // no tools: a project's files speak of commands, and the model would act them out
             c.bare = c.coder == null and (c.eng == .local or x.o.no_tools or !headless_zig.useSavedTools(x.io, x.home));

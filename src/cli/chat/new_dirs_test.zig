@@ -99,3 +99,20 @@ test "new dirs: what a command in the background brings is asked about when it h
     try testing.expectEqual(@as(usize, 0), g.answers.len);
     try testing.expect(!there(&g, ".zinc") and there(&g, ".zinc.refused/skills"));
 }
+
+test "new dirs: \"always\" says so when allowed.json cannot be read, and leaves it" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    try g.init(&.{ comptime rig.calls(&.{.{ "run_command", "{\\\"command\\\":\\\"echo hi\\\"}" }}), rig.says("ok") });
+    defer g.deinit();
+    try start(&g);
+    g.k.mode = .manual;
+    g.k.allow_file = try std.fmt.allocPrint(g.ar.allocator(), "{s}/allowed.json", .{g.k.home});
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = g.k.allow_file, .data = "{broken" });
+    g.answers = &.{"always"};
+    try g.c.send("go");
+    errdefer std.debug.print("{s}\n", .{g.out.written()});
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+    try rig.has(g.out.written(), "allowed.json cannot be read");
+    try testing.expectEqualStrings("{broken", try std.Io.Dir.cwd().readFileAlloc(io, g.k.allow_file, g.ar.allocator(), .limited(64)));
+}

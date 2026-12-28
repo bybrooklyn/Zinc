@@ -641,7 +641,7 @@ pub const Chat = struct {
         const p = &k.plugins;
         if (std.mem.eql(u8, arg, "add")) {
             if (p.offered.len == 0) return c.note("No project plugins to turn on.", .{});
-            try @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = p.key, .outside = true });
+            @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = p.key, .outside = true }) catch |e| return if (e == error.Damaged) c.note("{s}", .{@import("allowed.zig").damaged_text}) else e;
             return c.note("On from the next start; zinc -c keeps this chat. If they change, Zinc asks again.", .{});
         }
         for (p.faults) |f| try c.fail("{s}", .{f});
@@ -667,7 +667,7 @@ pub const Chat = struct {
         const k = c.coder orelse return c.note("Hooks need a project.", .{});
         if (std.mem.eql(u8, arg, "add")) {
             if (h.offered.len == 0) return c.note("No project hooks to turn on.", .{});
-            try @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = h.key, .outside = true });
+            @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = h.key, .outside = true }) catch |e| return if (e == error.Damaged) c.note("{s}", .{@import("allowed.zig").damaged_text}) else e;
             const all = try c.gpa.alloc(hooks_zig.Hook, h.all.len + h.offered.len); // (as long as the chat)
             @memcpy(all[0..h.all.len], h.all);
             @memcpy(all[h.all.len..], h.offered);

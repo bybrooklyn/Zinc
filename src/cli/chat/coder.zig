@@ -863,7 +863,7 @@ pub const Coder = struct {
                 .yes => if (auto) try c.quiet.agree(c.project.gpa, kind, c.web),
                 .always => for (x.keys) |k| {
                     if (auto) try c.quiet.agree(c.project.gpa, k, c.web);
-                    if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch {};
+                    if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch |e| if (e == error.Damaged) try c.folders.tell(c.project.gpa, "{s}", .{allowed.damaged_text});
                 },
                 .no => |w| {
                     c.wish = .{};
