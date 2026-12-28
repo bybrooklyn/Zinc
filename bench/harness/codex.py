@@ -1,7 +1,7 @@
 """Codex: `codex exec --json`. It speaks OpenAI's responses only, so the model's server needs /v1/responses.
 Its own sandbox is off: it runs in the runner's box like all others, and a box in a box does not start everywhere."""
 import json, os
-from .base import OPT, Harness, Turn, events, step
+from .base import OPT, Harness, Turn, events, shared, step
 
 
 class H(Harness):
@@ -10,7 +10,10 @@ class H(Harness):
 
     def ro(self):
         d = os.path.dirname(self.path)
-        return [(os.path.dirname(d) if os.path.basename(d) == 'bin' and not d.startswith('/usr') else self.path, OPT if os.path.basename(d) == 'bin' and not d.startswith('/usr') else OPT + '/codex')]
+        up = os.path.dirname(d)
+        if os.path.basename(d) == 'bin' and not d.startswith('/usr') and not shared(up):
+            return [(up, OPT)]
+        return [(self.path, OPT + '/codex')]
 
     def exe(self):
         return OPT + '/bin/codex' if self.ro()[0][1] == OPT else OPT + '/codex'

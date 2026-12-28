@@ -32,6 +32,13 @@ def step(kind, what, ok, output=''):  # kind ask: a question to the user through
     return {'kind': kind, 'what': what if isinstance(what, str) else json.dumps(what), 'ok': bool(ok), 'output': str(output)[-2000:]}
 
 
+def shared(folder):
+    """A folder that holds more than one program: a home folder, a bin folder, or a tool's folder with its login."""
+    home = os.path.realpath(os.path.expanduser('~'))
+    folder = os.path.realpath(folder)
+    return os.path.basename(folder) == 'bin' or folder in (home, *(os.path.join(home, n) for n in ('.local', '.cargo', '.bun', '.deno', '.npm', '.config', 'Downloads')))
+
+
 class Harness:
     name = program = ''
     dropped = ()  # names it leaves in the project folder; they are not the agent's work
