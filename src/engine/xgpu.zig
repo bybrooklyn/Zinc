@@ -40,8 +40,6 @@ const check = @import("xgpu_check.zig");
 const Ptr = hal.DevPtr;
 const At = [4]u64; // an expert's pieces for the GPU, gate_up data and scales, down data and scales; 0: not here
 const nowhere: At = @splat(0);
-const xpeek = @import("xpeek.zig");
-const debug_env = @import("debug_env");
 const xroom = @import("xroom.zig");
 const Room = xroom.Room;
 /// Time a step may spend on wiring experts of the file that came into the tier.
@@ -152,7 +150,6 @@ pub const XGpu = struct {
     rounds: u64 = 0,
     used: u64 = 0, // experts that layers used, each once a layer and round (missed: of them, not wired)
     books: xroom.Books = .{},
-    peek: ?xpeek.Peek = null,
 
     /// Null: something stands in the way.
     fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model, t: *xtier.Tiers) !?*XGpu {
@@ -218,8 +215,6 @@ pub const XGpu = struct {
         B.wireCommit();
         if (os.macMem()) |m| x.books.others = m.wired;
         if (round_log.wanted()) round_log.ask_facts = prof.facts;
-        const pk = @min(xpeek.asked(), xwrap.max_k);
-        if (pk > 0) x.peek = xpeek.Peek.init(gpa, gpu, model, most_open, most_rows, pk) catch null;
         x.last = os.monoNs();
         lock(&live_mu);
         defer live_mu.unlock();
@@ -245,7 +240,6 @@ pub const XGpu = struct {
         x.chosen.destroy();
         x.ready.destroy();
         for (x.owned) |p| x.gpu.freeDev(p);
-        if (x.peek) |*p| p.deinit(x.gpa, x.gpu);
         if (x.rot) |r| r.deinit(x.gpa);
         x.gpa.free(x.fmt);
         x.gpa.free(x.file);
@@ -497,25 +491,9 @@ pub const XGpu = struct {
         x.rounds += 1;
         if (x.rounds > 20) x.slowest = @max(x.slowest, os.monoNs() -| x.last);
         if (listed) round_log.held(x.waited, x.bytes >> 20, x.room.back);
-        if (x.rounds % 25 == 0 and debug_env.pfProf()) x.said();
         x.last = os.monoNs();
         x.mu.unlock();
         check.end();
-    }
-
-    /// Whether the GPU has layer li's expert e where it lies.
-    const Held = struct {
-        x: *XGpu,
-        li: usize,
-        fn f(h: Held, e: u32) bool {
-            return h.x.table()[h.li * h.x.experts + e][0] != 0;
-        }
-    };
-
-    fn said(x: *const XGpu) void {
-        const ms = @as(f64, @floatFromInt(x.read_ns)) / 1e6;
-        const k, const g, const u, const t = if (x.peek) |p| .{ p.k, p.guessed, p.used, p.in_time } else .{ 0, 0, 0, 0 };
-        std.debug.print("zn: written tokens: {d} steps, {d} experts missing, {d:.0} ms waited for them; peek {d}: guessed {d}, used {d}, in time {d}, wasted {d}\n", .{ x.rounds, x.missed, ms, k, g, u, t, g - u });
     }
 
     /// Whether layer li of the running model is one of the tier's.
@@ -585,7 +563,6 @@ pub const XGpu = struct {
         }
         x.li[x.sent % most_open] = li;
         x.rows[x.sent % most_open] = r.n;
-        if (x.peek) |*p| try p.launch(gpu, x.f.route, x.sent, li, r.x, r.n, x.experts);
         x.x_at[x.sent % most_open] = r.x;
         x.sent += 1;
         x.chosen.signal(x.sent, s);
@@ -721,17 +698,6 @@ pub const XGpu = struct {
             }
         }
         if (x.log) |g| x.tell(g, li, x.rows[x.served % most_open]);
-        if (x.peek) |*p| {
-            for (r.e[0..r.n]) |e| if (p.has(li, e)) {
-                var rs: [4][]const u8 = undefined;
-                _ = prefetch.ranges(x.t.layers[li], &.{e}, &rs);
-                p.used += 1;
-                p.in_time += @intFromBool(x.inMemory(rs));
-            };
-            const next = li + 1;
-            const none = x.resting or x.t.ahead == null;
-            p.take(x.served, next, if (none) 0 else x.rows[x.served % most_open], x.experts, Held{ .x = x, .li = next }, Held.f);
-        }
         const t1 = if (prof.on or x.look_where) x.lookMissing(li, r.e[0..r.n]) else 0;
         const t2 = os.monoNs();
         const reading = round_log.clock();
