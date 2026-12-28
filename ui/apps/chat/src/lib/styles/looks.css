@@ -1,0 +1,50 @@
+/* The three looks as tokens (colour, type, corners). Only what sits where differs beyond that. */
+:root {
+	--zs-ui-font: system-ui, 'Adwaita Sans', Inter, 'Noto Sans', sans-serif;
+	--zs-mono: ui-monospace, 'JetBrains Mono', 'Noto Sans Mono', monospace;
+	--zs-note-font: var(--zs-ui-font);
+	--zs-radius: 12px;
+}
+:root[data-look='notebook'] {
+	--zs-note-font: 'Iowan Old Style', 'Palatino Linotype', 'Noto Serif', 'DejaVu Serif', Georgia, serif;
+}
+:root[data-look='notebook'] {
+	--surface-page: #fbf8f2; --surface-muted: #f1ece2; --surface-raised: #fffdf9; --surface-code: #f3eee4;
+	--fg-default: #24201b; --fg-muted: #655d52; --line-default: #ded6c7; --action-primary: #a44d0e; --fg-on-action: #ffffff;
+	--user-bubble-background: #f1ece2;
+	--zs-quiet: #655d52; --zs-rule: #ded6c7; --zs-code-bg: #f3eee4; --zs-code-fg: #24201b; --zs-code-border: #e2dbcd;
+	--zs-link: #8f430f; --zs-live: #9a4a12; --zs-kw: #8f430f; --zs-type: #3f5f29; --zs-str: #735406; --zs-comment: #655c50; --zs-num: #70675b;
+	--zs-add-bg: #dbeed6; --zs-del-bg: #f7dcd6; --zs-good: #1d6531; --zs-bad: #a3241a; --zs-warm: #755800; --zs-hot: #9a4708;
+	--zs-focus: #8f430f; --zs-panel-bg: #f6f2ea;
+}
+:root[data-look='notebook'].dark {
+	--surface-page: #211e1b; --surface-muted: #1a1816; --surface-raised: #2b2723; --surface-code: #171513;
+	--fg-default: #ece6dc; --fg-muted: #a79f93; --line-default: #3a342e; --action-primary: #e8843c; --fg-on-action: #1a1816;
+	--user-bubble-background: #2b2723;
+	--zs-quiet: #a79f93; --zs-rule: #3a342e; --zs-code-bg: #171513; --zs-code-fg: #ece6dc; --zs-code-border: transparent;
+	--zs-link: #e8a06a; --zs-live: #ee9a55; --zs-kw: #e09a62; --zs-type: #a9bf8a; --zs-str: #d8bd7e; --zs-comment: #9d9589; --zs-num: #877e72;
+	--zs-add-bg: #16301f; --zs-del-bg: #3a1c19; --zs-good: #8fce9a; --zs-bad: #f08c84; --zs-warm: #e6c35a; --zs-hot: #ee9a55;
+	--zs-focus: #e8a06a; --zs-panel-bg: #1d1a18;
+}
+
+/* Where things sit. Notebook: steps in a margin beside the note they led to, when the
+   text keeps about 60 characters; above it when not (a phone, or a file open beside). */
+.chat-messages { container-type: inline-size; }
+:root[data-look='notebook'] .zs-note { font-size: 1.0625rem; }
+:root[data-look='notebook'] .chat-message-user-bubble { font-family: var(--zs-note-font); }
+@container (min-width: 44rem) {
+	:root[data-look='notebook'] .chat-message-assistant,
+	:root[data-look='notebook'] .chat-message-user { max-width: 60rem; }
+	:root[data-look='notebook'] .chat-message-assistant > .assistant-response > :not(.zs-timeline) { padding-left: 11.75rem; }
+	:root[data-look='notebook'] .chat-message-user { align-items: flex-start; padding-left: 11.75rem; position: relative; }
+	:root[data-look='notebook'] .chat-message-user::before { content: 'You'; position: absolute; left: 0; top: 0.35rem; width: 10rem; text-align: right; font: 0.875rem/1.5 var(--zs-ui-font); color: var(--zs-quiet); }
+	:root[data-look='notebook'] .chat-message-user-bubble { max-width: 100%; background: none; box-shadow: none; padding: 0; backdrop-filter: none; }
+	:root[data-look='notebook'] .chat-message-user-bubble span { font-size: 1.375rem; line-height: 1.4; }
+
+	:root[data-look='notebook'] .zs-flow { display: grid; grid-template-columns: 10rem minmax(0, 1fr); column-gap: 1.75rem; align-items: start; }
+	:root[data-look='notebook'] :is(.zs-steps, .zs-step) { display: contents; }
+	:root[data-look='notebook'] :is(.zs-note, .zs-fold, .zs-body) { grid-column: 2; }
+	:root[data-look='notebook'] .zs-line { grid-column: 1; flex-wrap: wrap; justify-content: flex-end; text-align: right; column-gap: 0.375rem; }
+	:root[data-look='notebook'] .zs-line .zs-meta { flex-basis: 100%; }
+}
+:root[data-look='notebook'] .conversation-chat-form { max-width: 60rem; padding-left: clamp(0px, (100% - 44rem) * 999, 11.75rem); }
