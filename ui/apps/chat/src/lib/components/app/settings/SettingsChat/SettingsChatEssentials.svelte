@@ -38,12 +38,13 @@
 <div class="flex flex-col gap-6">
 	{#each fields as field (field.key)}
 		{#if field.type === SettingsFieldType.SELECT}
-			<div class="flex items-center justify-between gap-6">
+			<!-- on a narrow screen the choices go under their name, and wrap -->
+			<div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
 				<Label class="text-label" for={field.key}>{field.label}</Label>
 
-				<div class="flex items-center gap-2">
+				<div class="ml-auto flex max-w-full items-center gap-2">
 					<ToggleGroup.Root
-						class="w-fit"
+						class="w-fit max-w-full flex-wrap justify-end"
 						id={field.key}
 						onValueChange={(value) => handleChoice(field.key, value)}
 						type="single"

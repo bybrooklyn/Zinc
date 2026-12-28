@@ -60,7 +60,7 @@ class SettingsStore {
 	}
 
 	/** zn's shared settings over the local ones, when this zn has them */
-	private async pull() {
+	async pull() {
 		try {
 			const s = await json<ZnSettings>('/zinc/settings');
 			this.zn = true;

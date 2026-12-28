@@ -6,5 +6,4 @@ export { default as ChatFormActionsAdd } from './ChatForm/ChatFormActions/ChatFo
 export { default as ChatFormInputFileInputInvisible } from './ChatForm/ChatFormInput/ChatFormInputFileInputInvisible.svelte';
 export { default as ChatMessageActionCard } from './ChatMessages/ChatMessageActions/ChatMessageActionCard/ChatMessageActionCard.svelte';
 export { default as ChatScreenDragOverlay } from './ChatScreen/ChatScreenDragOverlay.svelte';
-export { default as ChatScreenServerError } from './ChatScreen/ChatScreenServerError.svelte';
 export { default as ChatMessageSources } from './ChatMessages/ChatMessageSources.svelte';
