@@ -514,9 +514,9 @@ pub fn subagents() ?usize {
     return std.fmt.parseInt(usize, std.mem.span(v), 10) catch null;
 }
 
-/// ZINC_SPEC_FIT=1: drafts priced by what all chats' rounds taught (engine/spec_fit.zig).
+/// Drafts priced by what all chats' rounds taught (engine/spec_fit.zig); ZINC_SPEC_FIT=0: each chat anew.
 pub fn specFit() bool {
-    return read("ZINC_SPEC_FIT", bool, switchedOn);
+    return read("ZINC_SPEC_FIT", bool, notZero);
 }
 
 /// ZINC_COPY_SHORT=1: copied text drafts the usual rounds where no long one can run (spec_copy.fill).
