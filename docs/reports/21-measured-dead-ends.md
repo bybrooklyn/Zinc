@@ -47,5 +47,6 @@ worked out from recorded runs, not timed on the model.
 | Let the whole Mac wire 58 % of its memory, not 48 (M4, 16 GB) | with 11 GB free 19.8 against 20.3 tok/s, two turns each; +5 to 9 % only on a Mac with everything closed. A turn swapped out 50 MB | `archive/mac-wired` |
 | Read experts that several rows use only once (Mac) | 0.7 ms of a round of about 100 ms | idea only |
 | DSpine2 as the drafter on a Mac | estimate: 26 against 28.6 tok/s for the small head | idea only |
+| DSpine2 on the Mac's Neural Engine (also the small draft head there) | worked out, not run: a pass reads 763 to 948 MB of int8 weights, about 25 ms at the measured 40 GB/s: -7 to +7 % against the small head, bar +10 %. Would need a pass under 11 ms at 3 drafts. It cannot run beside the round it drafts for | idea only |
 | "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
 | A rule for bulk edits by `sed` in the instructions | no gain in 6 of 6 runs | removed |
