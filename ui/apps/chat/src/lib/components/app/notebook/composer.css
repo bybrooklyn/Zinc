@@ -1,7 +1,8 @@
 /* the field (design: field-and-panel): one line at rest, its buttons stay at the bottom edge */
-.nb-composer { display: flex; flex-direction: column; min-width: 0; }
+.nb-composer { position: relative; display: flex; flex-direction: column; min-width: 0; }
 .nb-aside:empty { display: none; }
-.nb-aside { display: flex; align-items: center; justify-content: flex-end; height: 30px; font: 14px var(--nb-font); color: var(--nb-margin); }
+/* it lies over the fade above the field: coming and going, it moves nothing */
+.nb-aside { position: absolute; right: 8px; bottom: 100%; display: flex; align-items: center; justify-content: flex-end; height: 30px; font: 14px var(--nb-font); color: var(--nb-margin); }
 .nb-aside button:hover { color: var(--nb-text); }
 .nb-field { min-width: 0; min-height: 58px; padding: 9px; border-radius: 29px; background: var(--nb-field); font: 16.5px/26px var(--nb-font); color: var(--nb-dim); transition: background-color 200ms var(--nb-ease); }
 .nb-field:focus-within { background: var(--nb-field-on); }
@@ -29,8 +30,9 @@
 .nb-go > svg:last-child, .nb-go.nb-stopping > svg:first-child { opacity: 0; transform: scale(0.5); }
 .nb-go.nb-stopping > svg:last-child { opacity: 1; transform: none; }
 
+/* the panel of the options button */
+/* the panel: fades in .15 s, settles in .2 s, away from the field */
+
 @container (max-width: 699px) {
-	.nb-composer { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
-	.nb-aside { justify-content: flex-start; height: auto; }
 	.nb-aside:empty { display: none; }
 }

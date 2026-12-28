@@ -1,30 +1,28 @@
-/* The thinking choice, as agreed: a groove stretches out of the bulb to the right, inside the
-   field, and the four words slide into it. The field does not change its height. */
-.nb-field { position: relative; }
-.nb-groove { position: absolute; z-index: 2; left: 51px; bottom: 9px; display: flex; align-items: center; height: 40px; padding: 0 4px 0 44px; border-radius: 20px; background: var(--nb-groove); clip-path: inset(0 calc(100% - 40px) 0 0 round 20px); opacity: 0; visibility: hidden; transition: clip-path 360ms var(--nb-ease), opacity 160ms 200ms, visibility 0s 360ms; }
-.nb-groove.nb-open { clip-path: inset(0 0 0 0 round 20px); opacity: 1; visibility: visible; transition: clip-path 440ms var(--nb-ease), opacity 80ms, visibility 0s; }
-.nb-word { position: relative; height: 32px; padding: 0 15px; border-radius: 16px; font: 15px/32px var(--nb-font); color: var(--nb-placeholder); white-space: nowrap; opacity: 0; translate: -14px; transition: opacity 120ms, translate 300ms var(--nb-ease), color 160ms; }
-.nb-open .nb-word { opacity: 1; translate: 0; transition: opacity 240ms calc(var(--n) * 38ms + 60ms), translate 420ms var(--nb-ease) calc(var(--n) * 38ms + 60ms), color 160ms; }
-.nb-word[aria-checked='true'], .nb-word:hover { color: var(--nb-text); }
-.nb-groove:has(.nb-word:hover) .nb-word:not(:hover) { color: var(--nb-placeholder); }
-.nb-word:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--nb-orange) 60%, transparent); }
-.nb-mark { position: absolute; left: 0; top: 4px; height: 32px; border-radius: 16px; background: var(--nb-mark); }
-.nb-mark.nb-moves { transition: translate 300ms var(--nb-ease), width 300ms var(--nb-ease); }
+/* The thinking menu and its bulb, as agreed: it opens out of the bulb and closes into it, a
+   highlight glides between the rows, the check draws itself, each level moves once. */
+.nb-think.nb-think { --to-y: 6px; --cut: inset(60% 55% 0 0 round 26px); width: 318px; max-width: calc(100vw - 28px); max-height: var(--bits-popover-content-available-height); overflow-y: auto; scrollbar-width: none; padding: 8px; border: 0; border-radius: 26px; background: var(--nb-field); box-shadow: none; color: var(--nb-text); font: 15.5px/1.35 var(--nb-font); transform-origin: 66px 100%; clip-path: inset(0 0 0 0 round 26px); }
+.nb-think.nb-think[data-side='bottom'] { --to-y: -6px; --cut: inset(0 55% 60% 0 round 26px); transform-origin: 66px 0; }
+.nb-think.nb-think[data-state='open'] { animation: nb-think-fade 160ms var(--nb-ease), nb-think-open 360ms var(--nb-ease); }
+.nb-think.nb-think[data-state='closed'] { animation: nb-think-gone 200ms var(--nb-ease) forwards, nb-think-close 320ms var(--nb-ease) forwards; }
+@keyframes nb-think-fade { from { opacity: 0; } }
+@keyframes nb-think-open { from { transform: translateY(var(--to-y)) scale(0.9); clip-path: var(--cut); } }
+@keyframes nb-think-gone { to { opacity: 0; } }
+@keyframes nb-think-close { to { transform: translateY(var(--to-y)) scale(0.9); clip-path: var(--cut); } }
 
-/* what makes way for it */
-.nb-line textarea { transition: opacity 220ms 100ms; }
-.nb-field:has(.nb-open) textarea { opacity: 0; transition: opacity 120ms; }
-:root[data-look] .nb-field .nb-think { z-index: 3; transition: translate 360ms var(--nb-ease), background-color 160ms var(--nb-ease), transform 160ms var(--nb-ease); }
-:root[data-look] .nb-field .nb-think[aria-expanded='true'] { background: none; }
-@media (max-width: 900px) {
-	.nb-groove { left: 9px; right: 9px; justify-content: space-between; padding: 0 4px 0 40px; }
-	.nb-word { padding: 0 9px; font-size: 14px; }
-	.nb-line > :is(.nb-add, .nb-tools, .nb-go, .nb-btn:not(.nb-think)) { transition: opacity 200ms 100ms; }
-	.nb-field:has(.nb-open) .nb-line > :is(.nb-add, .nb-tools, .nb-go, .nb-btn:not(.nb-think)) { opacity: 0; pointer-events: none; transition: opacity 120ms; }
-	/* to the left edge, where the plus stood */
-	:root[data-look] .nb-field:has(.nb-open) .nb-think { translate: -42px; }
-}
-@media (max-width: 380px) { .nb-word { padding: 0 6px; font-size: 13.5px; } }
+.nb-levels { position: relative; outline: none; }
+.nb-glide { position: absolute; left: 0; right: 0; top: 0; border-radius: 18px; background: var(--nb-glide); }
+.nb-glide.nb-moves { transition: translate 260ms var(--nb-ease), height 260ms var(--nb-ease); }
+.nb-level { position: relative; display: flex; align-items: center; gap: 13px; width: 100%; padding: 9px 12px 9px 10px; border-radius: 18px; text-align: left; outline: none; }
+.nb-level small { display: block; font-size: 13px; color: var(--nb-placeholder); }
+.nb-level:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--nb-orange) 60%, transparent); }
+.nb-level:active span { opacity: 0.8; }
+.nb-think[data-state='open'] .nb-level { animation: nb-think-fade 260ms var(--nb-ease) calc(var(--n) * 32ms + 50ms) backwards, nb-level-up 380ms var(--nb-ease) calc(var(--n) * 32ms + 50ms) backwards; }
+.nb-think[data-side='bottom'][data-state='open'] .nb-level { animation-name: nb-think-fade, nb-level-down; }
+@keyframes nb-level-up { from { translate: 0 8px; } }
+@keyframes nb-level-down { from { translate: 0 -8px; } }
+.nb-check { flex: none; margin-left: auto; color: var(--nb-orange); }
+.nb-check path { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset 160ms, opacity 100ms 100ms; }
+.nb-level[aria-checked='true'] .nb-check path { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset 300ms var(--nb-ease) 40ms, opacity 50ms; }
 
 .nb-bulb { flex: none; overflow: visible; color: var(--nb-bulb); transition: color 300ms; }
 .nb-bulb .fl { fill: #e8843c; opacity: 0; }
@@ -68,6 +66,6 @@
 
 /* only where each one ends */
 @media (prefers-reduced-motion: reduce) {
-	.nb-groove, .nb-groove.nb-open, .nb-word, .nb-open .nb-word, .nb-mark.nb-moves, .nb-bulb, .nb-bulb *, .nb-line > *,
-	.nb-field:has(.nb-open) .nb-line > *, :root[data-look] .nb-field .nb-think { animation: none !important; transition: none !important; }
+	.nb-think.nb-think, .nb-think .nb-level, .nb-bulb, .nb-bulb * { animation: none !important; transition: none !important; }
+	.nb-glide.nb-moves, .nb-check path { transition: none !important; }
 }

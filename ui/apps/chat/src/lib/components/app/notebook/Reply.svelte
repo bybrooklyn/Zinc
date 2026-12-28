@@ -103,6 +103,27 @@
 	);
 	let asked = $state(false);
 	const regenerate = () => void chatStore.regenerateMessageWithBranching(message.id);
+	// while it is written a reply never gets shorter (work folding, "Thinking" leaving), so the
+	// page only ever follows downward. Room left over moves on to the next turn's reply.
+	function tall(el: HTMLElement) {
+		if (!isStreaming) return;
+		let held = 0;
+		const before = [...(el.closest('.nb-column')?.querySelectorAll<HTMLElement>('.nb-reply') ?? [])].at(-2);
+		if (before?.style.minHeight) {
+			const h = before.offsetHeight;
+			// room here first: the page must not be shorter even for one layout
+			el.style.minHeight = `${h}px`;
+			before.style.minHeight = '';
+			held = h - before.offsetHeight;
+			el.style.minHeight = `${held}px`;
+		}
+		const grown = new ResizeObserver(() => {
+			held = Math.max(held, el.offsetHeight);
+			el.style.minHeight = `${held}px`;
+		});
+		grown.observe(el);
+		return () => grown.disconnect();
+	}
 </script>
 
 {#snippet prose(text: string)}
@@ -136,7 +157,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: the links inside take the keys -->
-<div class="nb-reply chat-message-assistant" aria-label="Assistant message with actions" role="group" onclickcapture={tap}>
+<div {@attach tall} class="nb-reply chat-message-assistant" aria-label="Assistant message with actions" role="group" onclickcapture={tap}>
 	{#if folds}
 		<button aria-expanded={unfolded} class="nb-worked-line" onclick={() => (unfolded = !unfolded)} type="button">
 			{spent}<ChevronRight aria-hidden="true" size={15} strokeWidth={1.7} />

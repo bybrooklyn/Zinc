@@ -97,13 +97,15 @@ export function line(steps: ToolStep[], /** the turn is over */ over = false): L
 	const icon = kind === 'run' ? 'term' : kind === 'write' || kind === 'edit' ? 'pen' : kind === 'other' ? 'plug' : 'doc';
 	const own = (t.description || arg(t, 'description')).trim();
 	const path = arg(t, 'path') || t.file?.path || '';
+	// a description written in the present does not stand once the step is done
+	const said = /^\w{3,}ing\b/i.test(own) ? '' : own;
 	// the model's own words first, then zn's, then plain ones
 	let what = label(t);
 	if (over && live) what = `${own ? present(own) : what}, which did not finish`;
 	else if (live) what = own ? present(own) : t.summary || what;
 	else if (state === 'ok') {
-		what = own || t.done || what;
-		if (!own && (kind === 'write' || kind === 'edit') && path) {
+		what = said || t.done || label({ ...t, description: '', args: { ...(t.args as Record<string, unknown>), description: '' } });
+		if (!said && (kind === 'write' || kind === 'edit') && path) {
 			const f = t.file;
 			const lines = f?.lines ?? f?.added ?? lineCount(t);
 			if (f?.removed) what += `, ${f.added} added, ${f.removed} removed`;

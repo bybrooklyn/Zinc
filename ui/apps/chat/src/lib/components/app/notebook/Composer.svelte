@@ -12,7 +12,7 @@
 	import { hapticTap, isIMEComposing, shouldTypeToFocus } from '#lib/utils/index.ts';
 	import { tick, untrack } from 'svelte';
 	import Icon from './Icon.svelte';
-	import Thinking from './Thinking.svelte';
+	import Options from './Options.svelte';
 	import { decide, seen } from './held.ts';
 	import { held } from './held.svelte.ts';
 	import { EASE, still } from './motion.ts';
@@ -263,7 +263,7 @@
 		{/if}
 		<div class="nb-line">
 			<div class="nb-add"><ChatFormActionsAdd /></div>
-			<Thinking {disabled} />
+			<Options {disabled} {start} />
 			<textarea
 				aria-label="Message"
 				bind:this={box}

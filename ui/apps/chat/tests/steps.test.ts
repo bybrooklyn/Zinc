@@ -1,3 +1,4 @@
+import { line } from '../src/lib/components/app/notebook/entries.ts';
 import { expect, test } from 'bun:test';
 import { applyTool } from '../src/lib/components/app/zinc/steps/apply.ts';
 import { next } from '../src/lib/components/app/zinc/steps/activity.ts';
@@ -181,4 +182,10 @@ test("the panel's main file is the one with the most written", () => {
 	const write = (path: string, content: string) => step({ id: path, name: 'write_file', args: { path, content }, ok: true });
 	expect(mainFile(filesOf([write('wc.py', 'a\nb\nc\n'), write('hello.txt', 'hi\n')]))).toBe('wc.py');
 	expect(mainFile([])).toBeUndefined();
+});
+
+test('a finished step does not keep a present description', () => {
+	const step = { id: 'a', name: 'write_file', args: { path: 'src/main.rs' }, description: 'Writing src/main.rs', ok: true, file: { path: 'src/main.rs', added: 218, removed: 0, lines: 218 } };
+	expect(line([step as never], true).what).toBe('Wrote src/main.rs, 218 lines');
+	expect(line([{ ...step, done: 'Saved the program' } as never], true).what).toBe('Saved the program, 218 lines');
 });
