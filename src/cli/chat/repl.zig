@@ -25,6 +25,7 @@ const Leave = @import("leaving.zig").Leave;
 const clip = @import("clip.zig");
 const panel = @import("panel.zig");
 const hooks_zig = @import("hooks.zig");
+const side_web = @import("side_web.zig");
 const subagent = @import("subagent.zig");
 const coder_zig = @import("coder.zig");
 const shell_zig = @import("../../tools/shell.zig");
@@ -1051,9 +1052,20 @@ pub const Chat = struct {
         var go = true;
         defer k.rest = &.{};
         var team: ?[]?coder_zig.Coder.Answer = null; // the subagents' answers, once the first is called
+        var webbed: usize = 0; // calls up to here ran side by side (side_web.zig)
         for (calls, 0..) |x, i| {
+            if (i < webbed) continue;
             if (rep.doneFor(x.id)) |m| {
                 try c.convo.add(m);
+                continue;
+            }
+            const n_web = if (go and r0.far() != null and k.who != null and !k.time.closing(c.io)) side_web.many(calls[i..]) else 0;
+            if (n_web > 1 and for (calls[i..][0..n_web]) |y| {
+                if (rep.doneFor(y.id) != null) break false;
+            } else true) {
+                try show(sk, &pics);
+                webbed = i + n_web;
+                go = try c.sideBySide(k, a, calls[i..], n_web, sk);
                 continue;
             }
             c.steps += 1;
@@ -1071,6 +1083,23 @@ pub const Chat = struct {
             r0.web = r0.web or k.web; // kept with the chat (saved.zig)
         }
         try show(sk, &pics);
+        return go;
+    }
+
+    /// The first `n` of `calls`, web calls all, at the same time. False: as `runCalls`.
+    fn sideBySide(c: *Chat, k: *coder_zig.Coder, a: std.mem.Allocator, calls: []const convo_zig.Call, n: usize, sk: turn.Sink) !bool {
+        var batch: side_web.Batch = .{ .c = c, .k = k, .sink = sk, .line = .{ .io = c.io } };
+        defer batch.deinit();
+        c.steps += n;
+        batch.run(calls, n);
+        var go = true;
+        for (calls[0..n], batch.jobs[0..n], 0..) |x, *j, i| {
+            var r: coder_zig.Coder.Answer = if (go) try j.got else .{ .text = "Not run: the user broke in." };
+            if (i + 1 == calls.len and k.time.closing(c.io)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[", try k.time.late(a, c.io), "]" });
+            try c.convo.add(try c.resultOf(a, x.id, r));
+            if (r.stop or sk.stop(sk.ctx)) go = false;
+        }
+        c.eng.remote.web = c.eng.remote.web or k.web;
         return go;
     }
 

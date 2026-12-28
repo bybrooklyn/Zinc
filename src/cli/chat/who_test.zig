@@ -336,6 +336,70 @@ test "who: a link of a page that was read opens without a question" {
     try has(s.f.seen.items[1].body, "PrivateAddress");
 }
 
+test "who: two pages of one reply are read side by side: asked in turn, results and lines in call order" {
+    if (win) return error.SkipZigTest;
+    const hosts = @import("../../tools/hosts.zig");
+    var s: Two = undefined;
+    // the first is asked about and refused, the two others a page offered (private addresses: no network)
+    const reply = comptime calls(&.{
+        .{ "fetch_url", "{\\\"url\\\":\\\"https://evil.example/hunter2hunter2\\\"}" },
+        .{ "fetch_url", "{\\\"url\\\":\\\"http://127.0.0.1:1/4f9a8b7c6d5e4f3a2b1c0d9e\\\"}" },
+        .{ "fetch_url", "{\\\"url\\\":\\\"http://127.0.0.1:2/4f9a8b7c6d5e4f3a2b1c0d9e\\\"}" },
+    });
+    try s.init(&.{}, &.{ .{ .body = reply }, .{ .body = comptime says("ok") } });
+    defer s.deinit();
+    defer hosts.forget("here");
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    s.g.k.web = true;
+    hosts.offer("here", &.{ "http://127.0.0.1:1/4f9a8b7c6d5e4f3a2b1c0d9e", "http://127.0.0.1:2/4f9a8b7c6d5e4f3a2b1c0d9e" });
+    s.press = &.{"2"};
+    try s.g.c.send("go on");
+    try t.expect(s.press.len == 0);
+    const body = s.f.seen.items[1].body;
+    var at: usize = 0;
+    for ([_][]const u8{ "\"tool_call_id\":\"c0\"", "has not allowed this address", "\"tool_call_id\":\"c1\"", "PrivateAddress", "\"tool_call_id\":\"c2\"", "PrivateAddress" }) |p|
+        at = (std.mem.indexOfPos(u8, body, at, p) orelse return error.TestUnexpectedResult) + p.len;
+    try has(s.g.out.written(), "Opened 3 pages, 3 failed");
+}
+
+test "who: Esc while pages of one reply are read: each call has a result, and no more is asked" {
+    if (win) return error.SkipZigTest;
+    const hosts = @import("../../tools/hosts.zig");
+    const Esc = struct {
+        var broke: std.atomic.Value(bool) = .init(false);
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+        fn start(_: *anyopaque, _: []const u8) anyerror!void {
+            broke.store(true, .release);
+        }
+        fn stop(_: *anyopaque) bool {
+            return broke.load(.acquire);
+        }
+    };
+    var s: Two = undefined;
+    const page = "{\\\"url\\\":\\\"http://127.0.0.1:1/4f9a8b7c6d5e4f3a2b1c0d9e\\\"}";
+    try s.init(&.{}, &.{.{ .body = comptime calls(&.{ .{ "fetch_url", page }, .{ "fetch_url", page }, .{ "fetch_url", page } }) }});
+    defer s.deinit();
+    defer hosts.forget("here");
+    try s.connect();
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    hosts.offer("here", &.{"http://127.0.0.1:1/4f9a8b7c6d5e4f3a2b1c0d9e"});
+    var x: u8 = 0;
+    s.g.c.to = .{ .ctx = &x, .thinking = Esc.put, .text = Esc.put, .stop = Esc.stop, .tool_start = Esc.start };
+    s.g.c.send("go on") catch {};
+    var n: usize = 0;
+    var not_run: usize = 0;
+    for (s.g.c.convo.msgs.items) |m| if (m.role == .tool) {
+        n += 1;
+        not_run += @intFromBool(std.mem.startsWith(u8, m.content, "Not run: the user broke in."));
+    };
+    try t.expectEqual(@as(usize, 3), n);
+    try t.expectEqual(@as(usize, 2), not_run);
+    try t.expectEqual(@as(usize, 1), s.f.seen.items.len);
+}
+
 test "who: Zinc's server hears that foreign text is in the chat, and else the request is as before" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
