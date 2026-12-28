@@ -879,7 +879,7 @@ test "point-mass verification distribution is exact under a uniform sweep" {
         var hist: [logits.len]usize = @splat(0);
         for (0..n) |i| {
             const u = (@as(f64, @floatFromInt(i)) + 0.5) / @as(f64, n);
-            hist[try verifyAt(a, &logits, params, proposal, u)] += 1;
+            hist[try verifyAt(a, &logits, null, params, proposal, u)] += 1;
         }
         for (cands.items) |c| {
             const want = @as(f64, c.p) / @as(f64, mass);
