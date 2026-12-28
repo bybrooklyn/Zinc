@@ -470,6 +470,31 @@ fn badTensor(name: []const u8) error{BadTensor} {
     return error.BadTensor;
 }
 
+/// The tensors of `--mtp FILE`. A checkpoint may have the head already (Qwen's own does): then
+/// its own is taken, if the file says the same.
+fn addHead(io: std.Io, gpa: std.mem.Allocator, ck: *ckpt_zig.Checkpoint, path: []const u8) !void {
+    var head = ckpt_zig.Checkpoint.init(gpa);
+    defer head.deinit();
+    try head.addFile(io, path);
+    var here: usize = 0;
+    var same: usize = 0;
+    var other: []const u8 = "";
+    var it = head.map.iterator();
+    while (it.next()) |kv| {
+        const a = kv.value_ptr.*;
+        const b = ck.map.get(kv.key_ptr.*) orelse {
+            other = kv.key_ptr.*;
+            continue;
+        };
+        here += 1;
+        if (a.dtype == b.dtype and std.mem.eql(usize, a.shape, b.shape) and std.mem.eql(u8, a.data, b.data)) same += 1 else other = kv.key_ptr.*;
+    }
+    if (here == 0) return ck.addFile(io, path);
+    if (same == head.map.count()) return;
+    diag.set("the checkpoint has a head of its own, and '{s}' is not the same ('{s}' differs): leave --mtp out to take the checkpoint's", .{ path, other });
+    return error.OtherHead;
+}
+
 /// Build the package in o.out_dir (created; must not hold a manifest yet).
 pub fn build(io: std.Io, gpa: std.mem.Allocator, o: *const Options, log: ?*std.Io.Writer) !Summary {
     if (o.shard_max == 0 or o.shard_max % mf.page != 0) return error.BadShardSize;
@@ -491,7 +516,7 @@ pub fn build(io: std.Io, gpa: std.mem.Allocator, o: *const Options, log: ?*std.I
     const cfg = try Config.parse(a, cfg_raw);
     var ck = try ckpt_zig.Checkpoint.openDir(io, gpa, o.model_dir);
     defer ck.deinit();
-    if (o.mtp) |p| try ck.addFile(io, p);
+    if (o.mtp) |p| try addHead(io, gpa, &ck, p);
     const revision = o.revision orelse readRevision(io, a, o.model_dir) catch {
         diag.set("'{s}' does not record one upstream revision for config and every weight file; pass --revision", .{o.model_dir});
         return error.NoRevision;
@@ -506,8 +531,8 @@ pub fn build(io: std.Io, gpa: std.mem.Allocator, o: *const Options, log: ?*std.I
         return error.NoTokenizer;
     };
     var vocab: ?[]const u32 = null;
-    if (o.mtp) |p| {
-        const vp = o.mtp_vocab orelse try draft_vocab.sidePath(a, p);
+    if (o.mtp != null or o.mtp_vocab != null) {
+        const vp = o.mtp_vocab orelse try draft_vocab.sidePath(a, o.mtp.?);
         vocab = draft_vocab.load(io, a, vp, cfg.vocab_size) catch |e| {
             diag.set("draft vocabulary '{s}': {s}", .{ vp, @errorName(e) });
             return e;
