@@ -11,8 +11,9 @@
 	import { cited, MARK, mark } from '../zinc/steps/cites.ts';
 	import { now } from '../zinc/steps/clock.ts';
 	import { stripNote } from '../zinc/steps/cut.ts';
-	import { duration, foldLine, kindOf, stateOf } from '../zinc/steps/labels.ts';
+	import { arg, duration, foldLine, kindOf, stateOf } from '../zinc/steps/labels.ts';
 	import { webLine } from '../zinc/steps/web.ts';
+	import { panel } from '../zinc/panel/panel.svelte.ts';
 	import { STATS_UNITS } from '#lib/constants/index.ts';
 	import { chatStore, conversationsStore, settingsStore } from '#lib/stores/index.ts';
 	import type { DatabaseMessage, ToolStep } from '#lib/types/index.ts';
@@ -33,6 +34,10 @@
 	let unfolded = $state(false);
 	const answer = $derived(all.findLastIndex((e) => e.text !== undefined));
 	const shown = $derived(!folds || unfolded ? all : all.slice(answer < 0 ? all.length : answer).map((e) => ({ ...e, steps: [] })));
+
+	// a file open on the second sheet is only a line here, its name leading to its tab
+	const sheet = $derived(panel.chat !== null && panel.chat === conversationsStore.activeConversation?.id);
+	const fileOf = (t: ToolStep) => (kindOf(t.name) === 'write' || kindOf(t.name) === 'edit' ? t.file?.path || arg(t, 'path') : '');
 
 	const chosen = new SvelteMap<string, boolean>();
 	const lastRun = $derived(steps.findLast((t) => kindOf(t.name) === 'run' && !!(t.preview || t.output))?.id);
@@ -59,7 +64,8 @@
 	const thought = $derived.by(() => {
 		if (!reasoning) return undefined;
 		const ms = thinking ? now() - thinkingSince(message.id) : thoughtFor(message.id);
-		const time = ms !== undefined && ms >= 1000 ? duration(Math.floor(ms / 1000) * 1000).replace('.0 s', ' s') : '';
+		// a short thought still says a second
+		const time = ms !== undefined ? duration(Math.max(1, Math.floor(ms / 1000)) * 1000).replace('.0 s', ' s') : '';
 		return thinking ? { what: 'Thinking', detail: time } : { what: time ? `Thought for ${time}` : 'Thought', detail: '' };
 	});
 
@@ -100,6 +106,12 @@
 	const regenerate = () => void chatStore.regenerateMessageWithBranching(message.id);
 </script>
 
+{#snippet prose(text: string | undefined)}
+	{#if text !== undefined}
+		<div class="zs-note nb-text assistant-response-text"><RichContent attachments={message.extra} content={mark(text, sources)} /></div>
+	{/if}
+{/snippet}
+
 {#snippet thoughtNote()}
 	<button aria-expanded={thoughtOpen} class={['nb-note', thinking && 'nb-live']} onclick={() => (openThought = !thoughtOpen)} type="button">
 		<span>{thought!.what}</span>
@@ -125,9 +137,15 @@
 			<div class="nb-margin">
 				{#if i === 0 && thought}{@render thoughtNote()}{/if}
 				{#if e.steps.length}
-					{@const n = note(e.steps, now())}
+					{@const file = sheet ? fileOf(e.steps[0]) : ''}
+					{@const n = note(e.steps, now(), !!file)}
 					{@const key = e.steps[0].id}
-					<button aria-expanded={chosen.get(key) ?? isOpen(e.steps[0])} class={['nb-note', n.live && 'nb-live', n.failed && 'nb-failed']} onclick={() => chosen.set(key, !isOpen(e.steps[0]))} type="button">
+					<button
+						aria-expanded={file ? undefined : isOpen(e.steps[0])}
+						class={['nb-note', n.live && 'nb-live', n.failed && 'nb-failed', file && 'nb-named']}
+						onclick={() => (file ? panel.show(file) : chosen.set(key, !isOpen(e.steps[0])))}
+						type="button"
+					>
 						<span>{n.what}</span>
 						{#if n.detail}<span>{n.detail}</span>{/if}
 					</button>
@@ -135,9 +153,7 @@
 			</div>
 			<div class="nb-body">
 				{#if i === 0 && thought && thoughtOpen}<div class="nb-thought">{reasoning}</div>{/if}
-				{#if e.text !== undefined}
-					<div class="zs-note nb-text assistant-response-text"><RichContent attachments={message.extra} content={mark(e.text, sources)} /></div>
-				{/if}
+				{#if !e.after}{@render prose(e.text)}{/if}
 				{#if e.steps.length}
 					{@const first = e.steps[0]}
 					{#if isWeb(first)}
@@ -146,13 +162,14 @@
 								{#each e.steps as s (s.id)}<li>{webLine(s)}</li>{/each}
 							</ul>
 						{/if}
-					{:else if isOpen(first)}
-						<Card step={first} />
+					{:else if isOpen(first) && !(sheet && fileOf(first))}
+						<Card {sheet} step={first} />
 					{/if}
 					{#if first.waiting}
 						<ChatMessageActionCardPermissionRequest onDecision={(d) => chatStore.approve(first, d)} toolName={first.name} untrusted={first.reason === 'untrusted_content'} />
 					{/if}
 				{/if}
+				{#if e.after}{@render prose(e.text)}{/if}
 			</div>
 		</div>
 	{/each}

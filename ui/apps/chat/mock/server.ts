@@ -11,7 +11,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOSTILE, RICH } from './rich.ts';
-import { CP, play, scriptFor, WEB, type Op } from './turns.ts';
+import { CP, DRAWING, play, scriptFor, WEB, WITH_CARGO, type Op } from './turns.ts';
 
 const argv = process.argv.slice(2);
 const opt = (n: string) => (argv.includes(n) ? (argv[argv.indexOf(n) + 1] ?? '') : undefined);
@@ -307,7 +307,7 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 		const last = b.messages.at(-1)?.content;
 		const text = typeof last === 'string' ? last : '';
 		if (/bad level/i.test(text)) return E(400, 'invalid reasoning_effort');
-		const script = scriptFor(text);
+		const script = argv.includes('--cargo') && scriptFor(text) === DRAWING ? WITH_CARGO : scriptFor(text);
 		return script ? scripted(null, script) : sse(null, text, settings);
 	}
 	if (LEGACY || !p.startsWith('/zinc/')) return null;

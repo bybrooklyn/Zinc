@@ -297,6 +297,8 @@ export const DRAWING: Op[] = [
 	test,
 	{ tool: 'write_file', args: { path: 'src/main.rs', content: MAIN }, stream: 'content', wait: 1500, hold: 600_000, end: { summary: 'Wrote src/main.rs', file: { path: 'src/main.rs', added: 218, removed: 0, lines: 218 } } }
 ];
+/** as the drawing with the file beside the chat: a second file, so a second tab (--cargo) */
+export const WITH_CARGO: Op[] = [...DRAWING.slice(0, 3), write('Cargo.toml', CARGO, 'Created Cargo.toml'), ...DRAWING.slice(3)];
 const HOWDY: Op[] = [{ think: 'A greeting. Answer it.' }, { pause: 900 }, { say: 'Howdy! What can I help you with today?' }];
 
 export function scriptFor(text: string): Op[] | undefined {

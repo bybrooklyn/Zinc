@@ -1,25 +1,23 @@
 <script lang="ts">
 	// Flat on the darkest ground: the name, the three ways in, the chats, Settings last.
 	// Folded, the same icons stand in the same places.
-	import { MoreHorizontal, PanelLeftClose } from '@lucide/svelte';
+	import { PanelLeftClose } from '@lucide/svelte';
 	import {
 		DialogConversationDelete,
 		DialogConversationRename,
 		DialogSearch,
 		DialogSettingsChat
 	} from '#lib/components/app/index.ts';
-	import DropdownMenuActions from '../navigation/DropdownMenuActions.svelte';
-	import ConversationActions from '../navigation/ConversationActions.svelte';
 	import { panel } from '../zinc/panel/panel.svelte.ts';
 	import { SidebarAction } from '#lib/enums/index.ts';
 	import { useKeyboardShortcuts } from '#lib/hooks/use-keyboard-shortcuts.svelte.ts';
-	import { RouterService } from '#lib/services/router.service.ts';
 	import { chatStore, conversationsStore, deviceStore, uiStore } from '#lib/stores/index.ts';
 	import { goto } from '#lib/utils/navigation.ts';
 	import { resolve } from '$app/paths';
 	import { ROUTES } from '#lib/constants/index.ts';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
+	import ChatRow from './ChatRow.svelte';
 	import Icon from './Icon.svelte';
 
 	let searchOpen = $state(false);
@@ -106,17 +104,7 @@
 	{#if open}
 		<ul class="nb-chats">
 			{#each conversationsStore.conversations as c (c.id)}
-				<li class={[page.params.id === c.id && 'nb-on']}>
-					<a aria-current={page.params.id === c.id ? 'page' : undefined} href={RouterService.chat(c.id)} onclick={leave} title={c.name || 'New chat'}>{c.name || 'New chat'}</a>
-					{#if running.has(c.id) && page.params.id !== c.id}<span class="nb-dot" title="Working"></span>{/if}
-					<ConversationActions conversation={c} isActive={page.params.id === c.id}>
-						{#snippet children(actions)}
-							{#if actions.length}
-								<DropdownMenuActions {actions} triggerClass="nb-more" triggerIcon={MoreHorizontal} triggerTooltip="More" />
-							{/if}
-						{/snippet}
-					</ConversationActions>
-				</li>
+				<ChatRow active={page.params.id === c.id} chat={c} onPick={leave} running={running.has(c.id)} />
 			{/each}
 		</ul>
 	{/if}

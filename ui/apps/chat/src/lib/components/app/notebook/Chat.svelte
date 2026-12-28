@@ -26,12 +26,30 @@
 	let scroller: HTMLDivElement | undefined = $state();
 	let column: HTMLDivElement | undefined = $state();
 	let pin: HTMLDivElement | undefined = $state();
+	let foot: HTMLDivElement | undefined = $state();
 	const upload = useChatScreenFileUpload();
 	const drag = useChatScreenDragAndDrop({ onDrop: upload.handleFileUpload });
 
 	const messages = $derived(conversationsStore.activeMessages.filter((m) => m.role !== MessageRole.SYSTEM));
 	const lastReply = $derived(messages.findLastIndex((m) => m.role === MessageRole.ASSISTANT));
 	const empty = $derived(!page.params.id && !messages.length && !chatStore.isLoading);
+
+	// with the first message the field moves from the middle down to its place
+	const field = () => foot?.querySelector<HTMLElement>('.nb-composer');
+	let wasEmpty = false;
+	let from: number | undefined;
+	$effect.pre(() => {
+		if (!empty && wasEmpty) from = field()?.getBoundingClientRect().top;
+		wasEmpty = empty;
+	});
+	$effect(() => {
+		if (empty || from === undefined) return;
+		const el = field();
+		const by = from - (el?.getBoundingClientRect().top ?? from);
+		from = undefined;
+		if (el && by && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+			el.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+	});
 
 	let deleting = $state(false);
 	const { handleKeydown } = useKeyboardShortcuts({
@@ -105,11 +123,11 @@
 			</div>
 		</div>
 
-		<div class="nb-foot">
+		<div bind:this={foot} class="nb-foot">
 			{#if stick.farFromBottom}
 				<button aria-label="Scroll to bottom" class="nb-down" onclick={() => stick.scrollToBottom('smooth')} type="button"><ArrowDown size={16} /></button>
 			{/if}
-			{#if empty}<div class="nb-row"><h1 class="nb-body nb-hello">What shall we work on?</h1></div>{/if}
+			{#if empty}<h1 class="nb-hello">What are we making today?</h1>{/if}
 			<ChatScreenServerError />
 			<Composer
 				bind:uploadedFiles={upload.uploadedFiles}

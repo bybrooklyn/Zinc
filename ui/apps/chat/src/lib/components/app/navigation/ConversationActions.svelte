@@ -35,7 +35,7 @@
 			: [
 					{
 						icon: Pencil,
-						label: 'Edit',
+						label: 'Rename',
 						onclick: run(() => uiStore.openConversationRename(conversation.id)),
 						shortcut: isActive ? SHORTCUT_EDIT_CONVERSATION : undefined
 					},

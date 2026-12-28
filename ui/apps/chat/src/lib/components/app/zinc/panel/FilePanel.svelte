@@ -65,7 +65,7 @@
 		<div class="zs-tabs">
 			<div class="zs-tablist" role="tablist">
 				{#each files as f (f.path)}
-					<button aria-selected={file?.path === f.path} onclick={() => panel.show(f.path)} role="tab" title={f.path} type="button">{f.path.split('/').pop()}</button>
+					<button aria-selected={file?.path === f.path} onclick={() => panel.show(f.path)} role="tab" title={f.path} type="button">{f.path.length > 40 ? `…/${f.path.split('/').pop()}` : f.path}</button>
 				{/each}
 				{#if output}
 					<button aria-selected={panel.active === OUTPUT} onclick={() => panel.show(OUTPUT)} role="tab" type="button">Output</button>

@@ -232,6 +232,7 @@
 			<ChatAttachmentsList bind:uploadedFiles class="nb-files" limitToSingleRow {onFileRemove} />
 		{/if}
 		<div class="nb-line">
+			{#if !stopping}<div class="nb-add"><ChatFormActionsAdd /></div>{/if}
 			<textarea
 				aria-label="Message"
 				bind:this={box}
@@ -245,7 +246,6 @@
 			{#if !stopping}
 				<div class="nb-tools">
 					{#if full}<ZincContextGauge />{/if}
-					<ChatFormActionsAdd />
 					<ZincControls {disabled} />
 				</div>
 			{/if}

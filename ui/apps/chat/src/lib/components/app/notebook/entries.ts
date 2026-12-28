@@ -2,13 +2,15 @@
 import type { ToolStep } from '#lib/types/database.d.ts';
 import { segments } from '../zinc/steps/timeline.ts';
 import { arg, duration, exitCode, kindOf, label, stateOf } from '../zinc/steps/labels.ts';
-import { webLabel } from '../zinc/steps/web.ts';
+import { site } from '../zinc/steps/web.ts';
 
 export interface Entry {
 	key: string;
 	text?: string;
 	/** one step, or neighbouring searches and pages */
 	steps: ToolStep[];
+	/** the words came after the step: they stand under it */
+	after?: boolean;
 }
 
 export const isWeb = (t: ToolStep) => !t.waiting && (kindOf(t.name) === 'search' || kindOf(t.name) === 'fetch');
@@ -31,6 +33,11 @@ export function entries(content: string, parts: string[] | undefined, steps: Too
 		}
 	}
 	if (text !== undefined) out.push({ key: `t${out.length}`, text, steps: [] });
+	// words that end a turn start level with the step before them, not on a row of their own
+	const [last, before] = [out.at(-1), out.at(-2)];
+	if (last && !last.steps.length && before?.steps.length && before.text === undefined) {
+		out.splice(-2, 2, { ...before, text: last.text, after: true });
+	}
 	return out;
 }
 
@@ -49,10 +56,18 @@ export interface Note {
 	failed: boolean;
 }
 
+/** the margin says how much was looked at; the words searched for open on a click */
+function webNote(steps: ToolStep[], busy: boolean): string {
+	const pages = [...new Set(steps.filter((t) => kindOf(t.name) === 'fetch' && !['failed', 'skipped'].includes(stateOf(t))).map((t) => arg(t, 'url')).filter(Boolean))];
+	if (pages.length) return `${busy ? 'Reading' : 'Read'} ${pages.length === 1 ? site(pages[0]) : `${pages.length} pages`}`;
+	const n = steps.filter((t) => kindOf(t.name) === 'search').length;
+	return `${busy ? 'Searching' : 'Searched'} ${n > 1 ? `${n} times` : 'the web'}`;
+}
+
 const secs = (ms: number) => duration(ms).replace('.0 s', ' s');
 
 /** the two lines in the margin: what, then how it went; `now` for the running time */
-export function note(steps: ToolStep[], now: number): Note {
+export function note(steps: ToolStep[], now: number, /** name files with their folder */ folders = false): Note {
 	const t = steps.at(-1)!;
 	const state = stateOf(t);
 	const live = state === 'running' || state === 'writing';
@@ -62,14 +77,14 @@ export function note(steps: ToolStep[], now: number): Note {
 	if (isWeb(t)) {
 		const busy = steps.some((s) => s.ok === undefined);
 		const total = steps.reduce((n, s) => n + (s.ms ?? 0), 0);
-		return { what: webLabel(steps), detail: busy ? time : total >= 100 ? secs(total) : '', live: busy, failed: false };
+		return { what: webNote(steps, busy), detail: busy ? time : total >= 100 ? secs(total) : '', live: busy, failed: false };
 	}
 	const kind = kindOf(t.name);
 	const failed = state === 'failed';
 	const own = (t.description || arg(t, 'description')).trim();
 	const path = arg(t, 'path') || t.file?.path || '';
 	let what = label(t);
-	if (!own && path && (kind === 'write' || kind === 'edit' || kind === 'read')) what = what.replace(path, base(path));
+	if (!own && !folders && path && (kind === 'write' || kind === 'edit' || kind === 'read')) what = what.replace(path, base(path));
 	// the line under says what went wrong
 	if (failed) what = what.replace(/: failed( \(.*\))?$/, '');
 

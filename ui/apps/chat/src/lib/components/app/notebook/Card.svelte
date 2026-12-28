@@ -12,7 +12,7 @@
 	import type { ToolStep } from '#lib/types/index.ts';
 	import '../zinc/steps/steps.css';
 
-	let { step }: { step: ToolStep } = $props();
+	let { step, sheet = false }: { step: ToolStep; /** the files stand on the second sheet: not twice */ sheet?: boolean } = $props();
 
 	const kind = $derived(kindOf(step.name));
 	const state = $derived(stateOf(step));
@@ -60,6 +60,7 @@
 {/snippet}
 
 {#if kind === 'write' || kind === 'edit'}
+	{#if !sheet}
 	<div class="nb-card">
 		{#if asDiff}
 			{@render head(path, true, content || undefined, `+${step.file?.added ?? 0} −${step.file?.removed ?? 0}`)}
@@ -69,8 +70,9 @@
 			{#if content && !step.dropped}<CodeView fold={12} lang={path} line={22} live={writing} text={content} />{/if}
 		{/if}
 	</div>
+	{/if}
 {:else if kind === 'run'}
-	{#each split.files as f, i (i)}
+	{#each sheet ? [] : split.files as f, i (i)}
 		<div class="nb-card">
 			{@render head(f.path, true, f.content, f.append ? 'added to the end' : '')}
 			<CodeView fold={12} lang={f.path} line={22} live={writing && i === split.files.length - 1} text={f.content} />
