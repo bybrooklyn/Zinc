@@ -274,7 +274,7 @@ pub const Adapt = struct {
         // log a grow/shrink once, when the target actually changes shape
         if (x.quota != a.st.last_quota or a.nres != a.st.last_res) {
             const dir: []const u8 = if (after >= before and (x.quota > a.st.last_quota or a.nres > a.st.last_res)) "grows" else "shrinks";
-            std.debug.print("zn: VRAM expert cache {s}: {d} slots a layer, {d} resident layers, held {d} MB\n", .{ dir, x.quota, a.nres, after / MiB });
+            std.debug.print("zn: VRAM expert cache {s}: {d} slots a layer, {d} resident layers, held {d} MB\n", .{ dir, if (x.two != null) x.slotsALayer() else x.quota, a.nres, after / MiB });
             a.st.last_quota = x.quota;
             a.st.last_res = a.nres;
         }
