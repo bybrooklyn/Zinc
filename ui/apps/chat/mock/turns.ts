@@ -343,6 +343,7 @@ export function scriptFor(text: string): Op[] | undefined {
 	const t = text.toLowerCase();
 	if (/replaces the "cp"/.test(t)) return DRAWING;
 	if (/^howdy/.test(t)) return HOWDY;
+	if (/headings/.test(t)) return [{ say: 'A line before.\n\n# A first heading\n\nSome text under it, long enough to show the space around a heading on both sides.\n\n## A second heading\n\nMore text between the headings.\n\n### A third heading\n\n- one point\n- another point\n\n#### A fourth heading\n\nThe end.' }];
 	if (/think it over/.test(t)) return THINKS;
 	if (/ponder/.test(t)) return PONDER;
 	if (/price the pi/.test(t)) return SHOP;
