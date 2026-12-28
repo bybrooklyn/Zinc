@@ -53,6 +53,8 @@ pub const Trace = struct {
 pub const Hook = struct {
     ctx: *anyopaque,
     f: *const fn (*anyopaque) anyerror!void,
+    /// A look without f's side effects, inside a piece (pf_stop.zig): an error gives it up.
+    stop: ?*const fn (*anyopaque) anyerror!void = null,
 };
 
 /// Called with the HC streams after each layer of a host step (train/qch_test's adapters).

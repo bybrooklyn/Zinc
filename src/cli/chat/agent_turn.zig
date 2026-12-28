@@ -289,7 +289,7 @@ const Gen = struct {
         defer s.guard_repeat = saved_guard;
         // a long prefill stops between chunks too, not only between tokens (#4)
         const saved_hook = s.st.chunk_hook;
-        s.st.chunk_hook = .{ .ctx = &live, .f = Live.onChunk };
+        s.st.chunk_hook = .{ .ctx = &live, .f = Live.onChunk, .stop = Live.onChunk };
         defer s.st.chunk_hook = saved_hook;
         const n = s.generateStream(arena, prompt, max, im_end, stepParams(e.params, g.thinking, g.tools.len > 0), &live, Live.onToken) catch |err|
             if (err == error.ClientDisconnected and live.stopped) 0 else return err;

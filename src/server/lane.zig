@@ -154,6 +154,7 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
     var last = now(q.io);
     var prompt_seen = false;
     var beat = if (q.beat) |b| b.load(.monotonic) else 0;
+    var looked = now(q.io);
     while (true) {
         t.take();
         std.mem.swap(std.ArrayList(u32), &got, &t.out);
@@ -207,6 +208,14 @@ pub fn run(ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []con
             t.cancel.store(true, .release);
         }
         if (!done and failure == null and s.limit.over()) t.cancel.store(true, .release);
+        // a client that left is seen between the pings, which come a whole piece apart
+        if (!done and failure == null and produced == 0 and now(q.io) -| looked > 100 * std.time.ns_per_ms) {
+            looked = now(q.io);
+            if (hook) |h| if (h.stop) |stop| stop(h.ctx) catch |e| {
+                failure = e;
+                t.cancel.store(true, .release);
+            };
+        }
         got.clearRetainingCapacity();
         if (done) break;
         std.Io.sleep(q.io, .fromMicroseconds(500), .awake) catch {};

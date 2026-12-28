@@ -755,6 +755,14 @@ pub const Scheduler = struct {
         t.lock.unlock();
     }
 
+    /// Inside a chunk, on the processor (pf_stop.zig). (The tick that sees a shutdown waits for us.)
+    fn chunkStop(ctx: *anyopaque) anyerror!void {
+        const c: *Chunk = @ptrCast(@alignCast(ctx));
+        if (shutdown.requested()) c.t.cancel.store(true, .release);
+        if (c.t.cancel.load(.acquire)) return error.ClientDisconnected;
+        if (c.t.preempt) |p| if (p.load(.acquire)) return error.ClientDisconnected;
+    }
+
     pub fn sessionOf(s: *Scheduler, slot: usize) *Session {
         return &s.slots.sessions[slot].?;
     }
@@ -904,7 +912,7 @@ pub const Scheduler = struct {
         if (s.bd) |*b| b.quiesce() catch |e| return s.fail(t, e);
         const pos0 = ss.st.pos;
         var hk: Chunk = .{ .s = s, .t = t };
-        ss.st.chunk_hook = .{ .ctx = &hk, .f = chunkDone };
+        ss.st.chunk_hook = .{ .ctx = &hk, .f = chunkDone, .stop = chunkStop };
         defer ss.st.chunk_hook = null;
         const opts = t.rd.?.opts;
         var sink: ?@import("../engine/prefill.zig").Sink = null;

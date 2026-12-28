@@ -152,6 +152,8 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
     var warm: @import("ple_warm.zig").Warm = undefined;
     const warming = warm.begin(m, st, tokens, per);
     defer if (warming) warm.stop();
+    var undo: @import("pf_stop.zig").Undo = .{};
+    defer undo.deinit();
     var waits = @import("pf_wait.zig").Prompt.begin();
     defer waits.end(tokens.len, if (st.pool) |pl| pl.threads.len + 1 else 1);
     var done: usize = 0;
@@ -166,12 +168,17 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
         const chunk = tokens[done..end];
         const n = chunk.len;
         const p0 = st.pos;
+        st.streams = own;
+        undo.keep(st, n);
         for (chunk, 0..) |tok, t| {
             st.embed(m.embed, tok, p0 + t, st.x[0..H]);
             for (0..c.hc_count) |s| @memcpy(row(ch.streams, t, H4)[s * H ..][0..H], st.x[0..H]);
         }
         if (st.taps) |tp| try tp.ensure(n);
-        try layers(m, st, &ch, chunk, p0);
+        for (0..m.layers.len) |li| {
+            try undo.look(st, li);
+            try layerOne(m, st, li, &ch, chunk, p0);
+        }
         if (st.gdn_round) |r| @memcpy(r.final[0 .. n * H4], ch.streams[0 .. n * H4]);
         if (streams) |out| @memcpy(out[done * H4 ..][0 .. n * H4], ch.streams[0 .. n * H4]);
         if (st.taps) |tp| if (tp.slot(m.layers.len) != null) { // the final mix, of the last token alone

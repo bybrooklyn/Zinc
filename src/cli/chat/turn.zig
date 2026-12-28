@@ -300,7 +300,7 @@ pub const Engine = struct {
         defer if (installed) shutdown.uninstall();
         if (sink.progress) |f| f(sink.ctx, 0, ids.len);
         g.total = ids.len;
-        s.st.chunk_hook = .{ .ctx = &g, .f = Gen.onChunk };
+        s.st.chunk_hook = .{ .ctx = &g, .f = Gen.onChunk, .stop = Gen.lookStop };
         defer s.st.chunk_hook = null;
         // harness turn (zn chat): the repeat guard may end a looping reply
         s.guard_repeat = true;
@@ -392,6 +392,14 @@ pub const Engine = struct {
             const pos = g.e.session.st.pos;
             if (g.sink.progress) |f| f(g.sink.ctx, pos, g.total);
             if (pos < g.total and (shutdown.requested() or g.sink.stop(g.sink.ctx))) {
+                g.stopped = true;
+                return error.ClientDisconnected;
+            }
+        }
+
+        fn lookStop(ctx: *anyopaque) anyerror!void {
+            const g: *Gen = @ptrCast(@alignCast(ctx));
+            if (shutdown.requested() or g.sink.stop(g.sink.ctx)) {
                 g.stopped = true;
                 return error.ClientDisconnected;
             }
