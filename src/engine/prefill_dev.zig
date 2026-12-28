@@ -28,6 +28,7 @@ const pp = @import("pf_prof.zig");
 const xcache = @import("xcache.zig");
 const bpx = @import("bpx.zig");
 const pf_marks = @import("pf_marks.zig");
+const pf_vkcache = @import("pf_vkcache.zig");
 const Ptr = hal.DevPtr;
 const off = Dev.off;
 const grid = Dev.grid;
@@ -427,7 +428,17 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // the lm_head's VRAM to the expert ring for the prompt (its bytes wait on the host; back
     // before the logits, at the same address): a longer chunk fits beside the trunk
     const t_lend = ttft.now();
-    var lent: ?@import("gpu.zig").Gpu.Lent = if (plan.lend) gpu.lend(m.lm_head) catch null else null;
+    const vkc = if (plan.lend) pf_vkcache.cache(d) else null; // (Vulkan: the cache's front instead)
+    var lent: ?@import("gpu.zig").Gpu.Lent = if (plan.lend and vkc == null) gpu.lend(m.lm_head) catch null else null;
+    var borrowed: usize = 0; // bytes of the cache lent
+    if (vkc) |x| if (try pf_vkcache.take(x, cacheWant(c, per))) |l| {
+        borrowed = l.bytes;
+        xpf.lent = .{ .dev = l.dev, .bytes = l.bytes };
+    };
+    defer if (borrowed > 0) { // (the streamer released first, below)
+        xpf.lent = null;
+        pf_vkcache.give(vkc.?, m);
+    };
     const lend_ns = ttft.now() - t_lend;
     if (lent) |l| xpf.lent = .{ .dev = l.dev, .bytes = l.host.len };
     defer if (lent) |l| { // (an error: the streamer released first, below)
@@ -517,7 +528,9 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // (leaving the expert ring its least: fewer K/V slots, not CPU experts)
     const n_res = resCount(m, d);
     // (16 MB: the driver rounds each buffer up)
-    const leave = if (xpf.Opts.fromEnv()) |o| (if (plan.stream and @min(tokens.len, per) >= o.min_tokens and !d.xpf_off) streamDriverBytesRes(c, @max(@min(tokens.len, per), streamCap(d)), if (lent) |l| l.host.len else 0, n_res < m.layers.len, false) + xpf.spare() - (300 << 20) + (16 << 20) else 0) else 0;
+    var leave = if (xpf.Opts.fromEnv()) |o| (if (plan.stream and @min(tokens.len, per) >= o.min_tokens and !d.xpf_off) streamDriverBytesRes(c, @max(@min(tokens.len, per), streamCap(d)), if (lent) |l| l.host.len else borrowed, n_res < m.layers.len, false) + xpf.spare() - (300 << 20) + (16 << 20) else 0) else 0;
+    // (Vulkan, switched: a ring wholly in lent VRAM asks the driver for nothing, as the plan counted)
+    if (pf_vkcache.honest(d) and streamDriverBytesRes(c, @max(@min(tokens.len, per), streamCap(d)), if (lent) |l| l.host.len else borrowed, n_res < m.layers.len, false) == 0) leave = 0;
     // decode's expert cache (serve) gives back what attention's K/V (with the reserve it sizes
     // its slots by), the selection's keys and the ring have yet to take: not a kept copy (D5)
     if (hal.oom_hook) |h| if (tokens.len >= 1024) {
@@ -559,7 +572,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // a kept streamer too, on every slice: it gave its ring back after the last one
     const n0 = @min(tokens.len, per);
     const refused = if (xp) |x| n0 >= x.min_tokens and streamPays(x, c, n0) and !try x.takeRing() else xpf.XPf.short;
-    if (refused and plan.stream and lent == null and mayLend(gpu, tokens.len)) {
+    if (refused and plan.stream and lent == null and borrowed == 0 and mayLend(gpu, tokens.len)) {
         if (gpu.lend(m.lm_head) catch null) |l| {
             lent = l; // (restored below before the logits, the ring released first)
             xpf.lent = .{ .dev = l.dev, .bytes = l.host.len };
@@ -576,7 +589,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     laps.print("setup");
     ttft.add(.setup, t_setup);
     ttft.note(0, 0, (tokens.len + per - 1) / per, if (xp != null and tokens.len >= xp.?.min_tokens) "GPU trunk, streamed experts" else "GPU trunk, CPU experts");
-    if (ttft.on()) std.debug.print("prefill: {d} tokens in chunks of {d} (asked {d}), VRAM free {d} MB, attention {s}, experts {s}, streamer {d} slots{s}, lm_head lent {d} MB ({d} ms down)\n", .{ tokens.len, per, per_in, gpu.freeVram() >> 20, if (pfa != null) "GPU" else if (pfg != null) "GPU (gather)" else "CPU", if (plan.stream) "streamed" else "on the CPU (planned)", if (xp) |x| x.R else 0, if (xp) |x| (if (x.carve) " in the lm_head's VRAM" else "") else "", if (lent) |l| l.host.len >> 20 else 0, lend_ns / 1_000_000 });
+    if (ttft.on()) std.debug.print("prefill: {d} tokens in chunks of {d} (asked {d}), VRAM free {d} MB, attention {s}, experts {s}, streamer {d} slots{s}, lm_head lent {d} MB ({d} ms down)\n", .{ tokens.len, per, per_in, gpu.freeVram() >> 20, if (pfa != null) "GPU" else if (pfg != null) "GPU (gather)" else "CPU", if (plan.stream) "streamed" else "on the CPU (planned)", if (xp) |x| x.R else 0, if (xp) |x| (if (x.carve) (if (borrowed > 0) " in the expert cache's VRAM" else " in the lm_head's VRAM") else "") else "", if (lent) |l| l.host.len >> 20 else 0, lend_ns / 1_000_000 });
     while (done < tokens.len) {
         if (warming) warm.advance(done);
         const t_chunk = ttft.now();
@@ -1437,7 +1450,9 @@ fn resCount(m: *const Model, d: *const Dev) usize {
 
 fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usize, head: usize) Plan {
     plan_xb = modelExpertBytes(m);
-    const can_lend = head > 0 and mayLend(d.gpu, n_tok);
+    // (Vulkan, the switch on: the cache's front is what lends, and none of it is free)
+    const vkc = pf_vkcache.cache(d);
+    const can_lend = if (vkc != null) n_tok >= lend_min else head > 0 and mayLend(d.gpu, n_tok);
     const pinned: ?usize = if (std.c.getenv("ZINC_PREFILL_CHUNK")) |v| @max(1, std.fmt.parseInt(usize, std.mem.span(v), 10) catch per) else pin orelse if (exact.on()) exact.chunk else null;
     const hooks = st.calib != null or st.collect != null or st.weight_probe != null or st.bf16_experts;
     const opts = xpf.Opts.fromEnv();
@@ -1458,7 +1473,9 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
     const held = if (d.pfa) |x| PfAttn.slotBytes(c, x.slots, n_attn, x.cap, x.n_cap) else 0;
     const held_sel = if (d.pfs) |x| PfSel.bytes(c, n_attn, x.cap, x.n_cap) else 0;
     // (with decode's expert cache: what it gives back on a refusal, hal.oom_hook)
-    const cache = if (hal.oom_hook != null) if (@import("xadapt.zig").active) |a| a.x.heldBytes() else 0 else 0;
+    // (Vulkan, switched: its one buffer gives nothing back; resident layers do, unless lent)
+    const fixed = if (pf_vkcache.honest(d)) d.xc.?.region.bytes() else 0;
+    const cache = if (hal.oom_hook != null and vkc == null) if (@import("xadapt.zig").active) |a| a.x.heldBytes() - fixed else 0 else 0;
     const held_scr = d.gpu.bcap + d.gpu.bcap / 16 + 4 * d.scr_cap;
     const free = @import("placement.zig").avail(d.gpu) + d.pf.cap * buf + held_scr + held + held_sel + cache;
     const total = st.pos + n_tok + st.pf_ahead;
@@ -1471,10 +1488,11 @@ fn chunkPlan(m: *const Model, st: *const State, d: *Dev, n_tok: usize, per: usiz
         .n_attn = n_attn,
         .layers = m.layers.len,
         .n_res = resCount(m, d),
-        .head = if (can_lend) head else 0,
+        .head = if (!can_lend) 0 else if (vkc) |x| @min(x.region.bytes(), cacheWant(c, per)) else head,
         .stream_from = if (can_stream) opts.?.min_tokens else null,
         .spare = xpf.spare(),
-        .copy_kept = d.gpu.lent_copy != null,
+        .honest = pf_vkcache.honest(d),
+        .copy_kept = d.gpu.lent_copy != null or vkc != null, // (the cache is not copied down)
         .kept = .{
             .buf = d.pf.cap,
             .stream = streamCap(d),
@@ -1503,6 +1521,7 @@ pub const Room = struct {
     stream_from: ?usize = 256, // null: no streaming
     spare: u64 = 300 << 20, // what the ring's grant leaves free (xpf.spare)
     copy_kept: bool = false, // the lm_head's bytes are on the host from the slice before
+    honest: bool = false, // (Vulkan, switched: every chunk leaves `spare` free, streamed or not)
     kept: Kept = .{},
 
     /// Held from the slice before, for chunks up to so many tokens: a shorter one uses it at its full size.
@@ -1528,7 +1547,7 @@ pub fn choose(k: Rates, c: anytype, r: Room) Plan {
                 const sel = if (cand <= r.kept.sel_n) r.kept.sel else PfSel.bytes(c, r.n_attn, r.cap, cand);
                 const xp = if (stream and cand >= r.stream_from.?) streamDriverBytesRes(c, @max(cand, r.kept.stream), lent, need_ring, false) else 0;
                 // (attention leaves 300 MB free, the driver's ring its planner's keep; 50 MB of slack)
-                if (@max(cand, r.kept.buf) * r.tok + xp + kv + sel + (if (xp > 0) r.spare else 300 << 20) + (50 << 20) > r.free) continue;
+                if (@max(cand, r.kept.buf) * r.tok + xp + kv + sel + (if (xp > 0 or r.honest) r.spare else 300 << 20) + (50 << 20) > r.free) continue;
                 const n = @min(cand, r.n_tok);
                 const eff_layers = if (stream) r.layers - r.n_res else r.layers;
                 var ms = promptMsAt(k, c, r.n_tok, n, eff_layers, stream);
@@ -1551,6 +1570,12 @@ fn modelExpertBytes(m: *const Model) ?[3]usize {
     for (m.layers, layers[0..m.layers.len]) |*l, *o| o.* = l.moe.bp;
     const b = xpf.expertBytesOf(layers[0..m.layers.len], c.num_experts, c.hidden_size, c.moe_inter) orelse return null;
     return .{ c.hidden_size, c.moe_inter, b };
+}
+
+/// The cache bytes worth borrowing for chunks of `per` or more (at most 4096): two layers of
+/// ring, as the streamer wants, and its work buffers.
+fn cacheWant(c: anytype, per: usize) usize {
+    return streamDriverBytesRes(c, @max(per, 4096), 0, true, false) + c.num_experts * expertBytes(c) + (64 << 10);
 }
 
 /// VRAM the expert streamer asks the driver for, at chunks of n with `lent` bytes lent

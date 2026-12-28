@@ -454,6 +454,7 @@ pub fn lend(bytes: usize) bool {
 fn give(a: *Adapt, bytes: usize) bool {
     if (a.x.gpu.mode != .direct or !a.mu.tryLock()) return false;
     defer a.mu.unlock();
+    if (a.x.away != 0) return false; // (lent to a prefill: nothing moves)
     // the mirror kept for the last conversation goes first: alone if that is enough
     const dropped = @import("attn_dev.zig").dropIdle();
     if (dropped) if (B.memInfo()) |m| if (m.free >= bytes +| 64 * MiB) return true;

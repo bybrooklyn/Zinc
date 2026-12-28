@@ -93,3 +93,30 @@ test "what is kept from a longer slice is planned at its full size, and the lm_h
     r.free = 2600 * mb;
     try testing.expectEqual(pd.Plan{ .per = 2273, .stream = true, .lend = false }, pd.choose(.{ .k = .{} }, &c, r));
 }
+
+test "Vulkan's honest plan by the VRAM a prompt has: the largest piece that leaves the keep free" {
+    const was = pd.plan_xb;
+    defer pd.plan_xb = was;
+    pd.plan_xb = null;
+    const c = realShape();
+    // free MB at plan time -> tokens a piece (the lm_head lent below 3,000). 8 GB (RTX 3070 Ti, the driver's figure): 1,080 to 1,448, where
+    // 2,048 kept attention on the card and 4,096 did not. The other cards' figures are assumed.
+    const cards = [_]struct { mb: u64, per: usize }{
+        .{ .mb = 600, .per = 512 }, // 4 GB
+        .{ .mb = 900, .per = 1024 }, // 6 GB
+        .{ .mb = 1080, .per = 1536 },
+        .{ .mb = 1168, .per = 2048 },
+        .{ .mb = 1354, .per = 2048 },
+        .{ .mb = 1448, .per = 3072 },
+        .{ .mb = 3000, .per = 4096 }, // 12 GB
+        .{ .mb = 6000, .per = 4096 }, // 16 GB
+    };
+    for (cards) |card| {
+        var r = realRoom(card.mb);
+        r.cap = 16764;
+        r.spare = 512 << 20;
+        r.honest = true;
+        const p = pd.choose(.{ .k = .{} }, &c, r);
+        try testing.expectEqual(pd.Plan{ .per = card.per, .stream = true, .lend = card.mb > 600 and card.mb < 3000 }, p);
+    }
+}

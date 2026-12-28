@@ -127,6 +127,7 @@ pub const XCache = struct {
     pool: Ptr, // region.base: slot p at pool + p * stride
     stride: usize,
     region: xslab.Region,
+    away: usize = 0, // bytes at its front lent to a prefill (pf_vkcache.zig)
     moves: u32 = 0, // times slots or resident layers changed place (setQuotas, setResident)
     phys: []u32 = &.{}, // [slots] xslots slot -> pool slot (resizing moves slots between slabs)
     res: []Ptr = &.{}, // [L] every expert of a resident layer, by expert; 0: not resident
@@ -743,7 +744,8 @@ pub const XCache = struct {
         if (x.resident(li)) return x.res[li] + if (x.isWideLayer(li)) @as(u64, x.rat[li][e] & 0x3FFFFFFF) * 16 else e * x.slot_bytes;
         if (x.mixedSlots()) return null;
         const sl = x.s.peek(li, e) orelse return null;
-        return x.slotAddr(sl);
+        const at = x.slotAddr(sl);
+        return if (at - x.pool < x.away) null else at;
     }
 
     /// Whether held() points into a slot of the expert's own size (else the larger one's layout).

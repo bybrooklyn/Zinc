@@ -80,6 +80,10 @@ at its first size when there is room again; each time it starts empty and fills 
 is tested on a small Radeon with a tiny model only, so it is off. To try it: start Zinc with it,
 ask something, start a game, watch `zn status` and the card's memory, then ask again.
 
+A prompt too takes nothing back from that piece, yet its plan counts it as if it could, and attention then runs on the
+processor. `ZINC_VK_PF_PLAN=1` counts it as taken. `ZINC_VK_PF_LEND=1` does that and lends its front to the experts that stream during the prompt; the lent experts are copied there again before the
+reply. Tested with a tiny model only, so it is off. Not with `ZINC_VK_SHRINK=1`.
+
 ## Drafting: try it on your card
 
 The model's small draft head is left off on AMD: it was measured faster on NVIDIA, and on one Radeon 8060S, by a contributor, where
