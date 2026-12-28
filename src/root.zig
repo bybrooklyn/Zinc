@@ -173,6 +173,7 @@ test {
     _ = @import("engine/mv_spec_test.zig");
     _ = @import("engine/offload.zig"); // its tests ran in no build
     _ = @import("gpu/ptx_pin_test.zig");
+    _ = @import("gpu/ptx_sum_test.zig");
     _ = @import("gpu/tensor_cores.zig");
     _ = @import("sys/win_topo.zig");
     _ = @import("engine/xtier3.zig"); // its tests ran in no build

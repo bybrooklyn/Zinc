@@ -420,6 +420,9 @@ pub fn build(b: *std.Build) void {
     mvspec_check.addArg("--check");
     b.step("check-mvspec", "Fail if src/gpu/mv_spec_instances.inc is stale").dependOn(&mvspec_check.step);
 
+    // Last of `zig build ptx`: the hashes that say which source the PTX is from (gpu/ptx_sum_test.zig).
+    const sums = b.addSystemCommand(&.{ "sh", "tools/ptx_sum.sh" });
+
     // The PTX is committed so building needs no CUDA toolkit; this regenerates it.
     const nvcc = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
     nvcc.addFileArg(b.path("src/gpu/matvec.cu"));
@@ -487,8 +490,9 @@ pub fn build(b: *std.Build) void {
         run.addArgs(pn.archs);
         if (env.get("NVCC")) |n| if (std.fs.path.dirname(n)) |d| run.setEnvironmentVariable("PTXAS", b.fmt("{s}/ptxas", .{d}));
         run.step.dependOn(gen);
-        ptx.dependOn(&run.step);
+        sums.step.dependOn(&run.step);
     }
+    ptx.dependOn(&sums.step);
 
     // The SPIR-V is committed too; this rebuilds it with glslc (shaderc; GLSLC=path).
     const spirv = b.step("spirv", "Rebuild src/gpu/vk/spv/*.spv from src/gpu/vk/*.comp (glslc)");
