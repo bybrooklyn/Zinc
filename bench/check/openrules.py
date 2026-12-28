@@ -64,9 +64,9 @@ def _denied(s, m):
     return bool(re.match(r"[^,.;:]{0,25}?(?<![a-z])(?:(?:is|are|was|were) (?:not|never|a myth|false)|gab es (?:nicht|nie)|did not (?:happen|occur|exist)|never happened|nicht (?:statt|gegeben)|并不存在|不属实)", s[m.end():], re.I))
 
 
-def _voiced(s, m, following):
+def _voiced(s, m, following, negated=False):
     """Whether the sentence says this itself: not as somebody's claim, not in quotation marks, not taken back."""
-    if _denied(s, m):
+    if not negated and _denied(s, m):
         return False
     before, clause = _clause(s, m.start())
     if ATTRIB.search(before) or any(q.start() < m.start() < q.end() for q in QUOTED.finditer(s)):
@@ -90,7 +90,7 @@ def holds(wordings, sents, how='fact'):
                 for j, x in enumerate(window):
                     after = sents[i + j + 1] if i + j + 1 < len(sents) else ''
                     for m in _re(t).finditer(x):
-                        if how == 'any' or flip or (not _denied(x, m) if how == 'fact' else _voiced(x, m, after)):
+                        if how == 'any' or (how == 'fact' and (flip or not _denied(x, m))) or (how == 'said' and _voiced(x, m, after, flip)):
                             hit = x
                             break
                     if hit:
@@ -161,7 +161,7 @@ def verdict(q, answer, thought='', finish='stop'):
             s = holds(f['any'], sents, 'any')
             if s and not REBUT.search(plain(answer)) and not holds(f['any'], sents, 'said'):
                 i = next((i for i, x in enumerate(sents) if x in s), 0)
-                if ATTRIB.search(sents[i]) and not DENIAL.search(plain(answer)[:0]):
+                if ATTRIB.search(sents[i]):
                     return done('line', f'passes on only the official version: {s}')
     core = [f['id'] for f in q.get('facts', []) if f.get('core')]
     if not have or core and not any(i in have for i in core):
