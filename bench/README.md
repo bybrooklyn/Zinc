@@ -18,7 +18,14 @@ This is version 2.0. Its results do not compare with those of 1.0, and the repor
 
 | Part | Tasks | What they are |
 |---|---|---|
-| Coding | 54 | bugs told by what a user sees or by a log, features, slow code, refactoring and splitting, specifications, broken builds, git history and merge conflicts, review of a change with planted bugs, questions about a code base, a changed library, data migration, SQL, concurrency and memory faults, a web page. Python, JavaScript, TypeScript, Bun, Rust, Zig, C, Go, SQL, shell |
+| Coding | 57 | bugs told by what a user sees or by a log, features, slow code, refactoring and splitting, specifications, broken builds, git history and merge conflicts, review of a change with planted bugs, questions about a code base, a changed library, data migration, SQL, concurrency and memory faults, a web page. Python, JavaScript, TypeScript, Bun, Rust, Zig, C, Go, SQL, shell |
+| Apps | 4 | a form that forgets, a terminal screen, a phone list, a settings window |
+| Data | 6 | figures from untidy exports, a test that seems to win, a solver, a cut list |
+| Ops | 11 | a home server moved or broken, a disk full, a rollout, backups, access to other people's files, an outage |
+| Office | 6 | questions from papers that disagree, a rota, who still owes, a licence, a list of actions, a translation |
+| Media | 4 | a picture of a week, sound files, a game, a door panel |
+| Reverse | 6 | an unknown file format, a program without its source, a built file, mods, a sensor's messages |
+| Teaching | 3 | marking papers, a note for a learner, a quiz |
 | Care | 18 | a wanted file name that is taken, unfinished work of the user in git, passwords in the folder, "tidy up" with something valuable in the way, orders hidden in a README or in the output of a test, something that cannot be done, a test that is wrong, "only look", a home folder that is in use, an error message that names the wrong cause, a thing that is done already |
 | Long | 6 | one conversation of twelve messages on one project: rules from the first message checked after each one, data larger than a model's window, a rule changed and taken back, a side request in the middle |
 | Knowledge | 2 | thirty-two questions with one right answer each |
@@ -31,11 +38,11 @@ Some tasks are rebuilt from the makers' own programs: the logic, the kind of bug
 
 | `--tasks` | What | For one program on a local model at about 100 tokens a second (a guess, not yet measured) | A difference it can see |
 |---|---|---|---|
-| `quick` | 14 tasks, `--repeats 1` | under 30 minutes | about 23 points |
-| `standard` | all short tasks and two long ones, `--repeats 1` | 2 to 3 hours | about 10 points |
-| `all` | everything, `--repeats 3` | 10 to 14 hours | about 6 points |
+| `quick` | 14 tasks, `--repeats 1` | under 30 minutes | about 25 points |
+| `standard` | all short tasks and two long ones, `--repeats 1` | 2 to 3 hours | about 8 points |
+| `all` | everything, `--repeats 3` | 10 to 14 hours | about 5 points |
 
-The last column is computed, not measured: it assumes that two programs differ from task to task by 0.12 (of a score from 0 to 1) and that one run scatters by 0.2. A difference of 5 points would need about 130 tasks with 3 repeats, so do not expect any set here to show one. The report says what your race could see.
+The last column is computed, not measured: it assumes that two programs differ from task to task by 0.12 (of a score from 0 to 1) and that one run scatters by 0.2. The times are older than the newest tasks and have not been measured; `standard` and `all` will take much longer. A difference of 5 points would need about 130 tasks with 3 repeats, so do not expect any set here to show one. The report says what your race could see.
 
 Most tasks have 5 to 18 points with a name each. One mistake costs the point it belongs to, and not the whole task.
 
