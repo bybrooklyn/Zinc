@@ -218,7 +218,7 @@ test "models: what cannot be is said where it was asked for, and the list stays"
     s.asked.clearRetainingCapacity();
     s.press = &.{ "1", "\r" };
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "  1  Qwen4 35B          this computer, 42 GB to load first\n›    Another provider   OpenRouter, ChatGPT, Anthropic and ");
+    try has(s.asked.items, "  1  Qwen4 35B          this computer, 45 GB to load first\n›    Another provider   OpenRouter, ChatGPT, Anthropic and ");
     try has(s.asked.items, "Qwen4 35B is not on this computer yet. To get it leave zinc and run zn setup");
     try has(s.asked.items, "  Providers\n");
 }

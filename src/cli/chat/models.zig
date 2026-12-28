@@ -221,7 +221,7 @@ const Live = struct {
         const w = l.w;
         try l.acts.append(l.a, x);
         try l.rows.append(l.a, switch (x) {
-            .own => .{ .name = w.ownName(), .note = if (w.zinc or w.installed) other_pc.place(w) else "this computer, 42 GB to load first", .words = "zinc" },
+            .own => .{ .name = w.ownName(), .note = if (w.zinc or w.installed) other_pc.place(w) else "this computer, 45 GB to load first", .words = "zinc" },
             .model => |*m| .{ .name = l.called(m), .note = try l.where(m), .words = m.model.id },
             .more => .{ .name = "More models", .next = true },
             .connect => .{ .name = "Another provider", .note = try providers.others(l.a, w, 3), .words = try providers.others(l.a, w, 99) },
@@ -497,7 +497,7 @@ fn ready(c: *Chat, w: *Who) !bool {
         return false;
     }
     if (!w.installed) {
-        try c.note("{s} is not on this computer yet. To get it leave zinc and run zn setup, a 42 GB download.{s}", .{ w.ownName(), if (w.small) " This computer has little memory for it: it would run, but slowly." else "" });
+        try c.note("{s} is not on this computer yet. To get it leave zinc and run zn setup, a 45 GB download.{s}", .{ w.ownName(), if (w.small) " This computer has little memory for it: it would run, but slowly." else "" });
         return false;
     }
     var ar: std.heap.ArenaAllocator = .init(c.gpa);

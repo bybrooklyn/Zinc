@@ -2,7 +2,7 @@
 
 ## Use Zinc
 
-1. Install it: see [the README](../README.md#install). The installers also run `zn doctor` and `zn setup`, which downloads the model (42 GB, so have 45 GB of disk). On a Mac `install.sh` leaves `zn setup` to you. If setup was left out: `zn setup`, or `zn pull` for the download alone.
+1. Install it: see [the README](../README.md#install). The installers also run `zn doctor` and `zn setup`, which downloads the model (45 GB, so have 45 GB of disk). On a Mac `install.sh` leaves `zn setup` to you. If setup was left out: `zn setup`, or `zn pull` for the download alone.
 2. For the coding agent, run `zinc` in a project folder, or in your home folder to work on any project below it. It starts the server when there is none. `/help` in it lists the commands. Without Zinc's own model on the computer it works with another one: `/model` connects them.
 3. For the web page, run `zn serve` and open <http://127.0.0.1:8080>. `zn stop` ends the server, `zn pause` gives its memory back for a while.
 4. Something wrong? `zn doctor` checks this machine and says what to fix. `zn help` lists everything else, and [docs/16](16-cli-and-config.md) explains it.

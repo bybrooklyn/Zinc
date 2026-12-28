@@ -247,7 +247,7 @@ if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
     Write-Host @"
 
 No console to ask questions on; run the setup later with:  zn setup   (or zn setup --yes)
-It downloads the model (42 GB; `zn pull --help` has a smaller one), picks the devices and the
+It downloads the model (45 GB; `zn pull --help` has a smaller one), picks the devices and the
 context, and tries it once. Then:  zinc   for the coding agent, or   zn serve   for the web page
 "@
 }

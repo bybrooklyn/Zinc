@@ -305,14 +305,14 @@ path_tip() {
   esac
 }
 
-# What works on a Mac with $1 GB of memory. `zn setup` is not run by itself: its model is a 42 GB download,
+# What works on a Mac with $1 GB of memory. `zn setup` is not run by itself: its model is a 45 GB download,
 # and it needs 16 GB of memory (src/engine/placement_mac.zig).
 mac_model() {
   echo "Zinc works on this Mac with a provider's model: run  zinc  and pick one with /providers."
   if [ "$1" -lt 16 ]; then
     echo "Its own model, Qwen4, needs a Mac with 16 GB of memory; this one has $1."
   else
-    echo "Its own model, Qwen4, runs on Macs as a preview: run  zn setup  to get it (42 GB)."
+    echo "Its own model, Qwen4, runs on Macs as a preview: run  zn setup  to get it (45 GB)."
   fi
 }
 
@@ -406,7 +406,7 @@ EOF
     cat <<EOF
 
 No terminal to ask questions on; run the setup later with:  zn setup   (or zn setup --yes)
-It downloads the model (42 GB; \`zn pull --help\` has a smaller one), picks the devices and the
+It downloads the model (45 GB; \`zn pull --help\` has a smaller one), picks the devices and the
 context, and tries it once. Then:  zinc   for the coding agent, or   zn serve   for the web page
 (zn service install starts it with the computer)
 

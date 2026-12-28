@@ -491,7 +491,8 @@ pub fn build(io: std.Io, gpa: std.mem.Allocator, o: *const Options, log: ?*std.I
     const cfg = try Config.parse(a, cfg_raw);
     var ck = try ckpt_zig.Checkpoint.openDir(io, gpa, o.model_dir);
     defer ck.deinit();
-    if (o.mtp) |p| try ck.addFile(io, p);
+    // Qwen's own checkpoint holds the head already: --mtp then only says which draft vocabulary goes with it
+    if (o.mtp) |p| if (ck.get("mtp.fc_embedding.weight") == null) try ck.addFile(io, p);
     const revision = o.revision orelse readRevision(io, a, o.model_dir) catch {
         diag.set("'{s}' does not record one upstream revision for config and every weight file; pass --revision", .{o.model_dir});
         return error.NoRevision;

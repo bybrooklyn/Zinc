@@ -120,6 +120,21 @@ test "zn pull falls back to tokenizer-compat/tokenizer.json" {
     try expectPulled(&e, "out", "{\"tok\":1}");
 }
 
+test "zn pull leaves another model's checkpoint as it is" {
+    var e: Env = undefined;
+    try setup(&e, true);
+    defer e.deinit();
+    try e.pullInto("out");
+    const index = "out/model.safetensors.index.json";
+    const old = try e.read(index);
+    try e.put("repo/shards/model.safetensors.index.json",
+        \\{"metadata":{},"weight_map":{"a.weight":"model-00001-of-00001.safetensors"}}
+    );
+    try testing.expectError(error.OtherCheckpoint, e.pullInto("out"));
+    try testing.expectEqualStrings(old, try e.read(index));
+    try expectPulled(&e, "out", "{\"tok\":1}");
+}
+
 test "zn pull resumes a shard left half downloaded" {
     var e: Env = undefined;
     try setup(&e, true);

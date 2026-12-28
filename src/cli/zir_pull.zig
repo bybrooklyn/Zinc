@@ -14,7 +14,7 @@ pub const official_repo = "Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B";
 
 /// A package variant offered for publication (docs/23, "Published variants"). `bytes`
 /// and `min_ram_gib` are modelled from the checkpoint headers and the measured macpkg
-/// (lite without its optional MTP slot: 27.12 GiB); the build's own manifest is exact.
+/// (package v1.1; lite has no vision); the build's own manifest is exact.
 pub const PublishedVariant = struct {
     name: []const u8,
     path: []const u8,
@@ -25,13 +25,13 @@ pub const PublishedVariant = struct {
     min_ram_gib: f64,
 };
 
-const experts_bytes: u64 = 13_925_093_376; // experts-mix128k.q4x, the shared trunk file
+const experts_bytes: u64 = 16_609_447_936; // tcq4-gptq.q4zb, shared by both variants
 const ple_default_bytes: u64 = 21_986_780_764; // 160,003,584 rows q8g32 (136 B) + hot rows
 const ple_lite_bytes: u64 = 11_746_551_388; // q4g32 rows (72 B) + hot rows; measured shard sum
 
 pub const published_variants = [_]PublishedVariant{
-    .{ .name = "default", .path = "default", .ple_codec = "q8g32", .vision = true, .mtp = true, .bytes = 41_969_395_588, .min_ram_gib = zir.pull.minRamGib(experts_bytes, ple_default_bytes) },
-    .{ .name = "lite", .path = "lite", .ple_codec = "q4g32", .vision = false, .mtp = true, .bytes = 30_836_023_716, .min_ram_gib = zir.pull.minRamGib(experts_bytes, ple_lite_bytes) },
+    .{ .name = "default", .path = "default", .ple_codec = "q8g32", .vision = true, .mtp = true, .bytes = 44_983_925_982, .min_ram_gib = zir.pull.minRamGib(experts_bytes, ple_default_bytes) },
+    .{ .name = "lite", .path = "lite", .ple_codec = "q4g32", .vision = false, .mtp = true, .bytes = 33_850_553_566, .min_ram_gib = zir.pull.minRamGib(experts_bytes, ple_lite_bytes) },
 };
 
 test "published variants: lite is opt-in only, never the automatic pick (D3)" {
@@ -54,7 +54,7 @@ test "published variants: default first, lite smaller and lighter" {
     try std.testing.expect(published_variants[0].vision and !published_variants[1].vision);
     try std.testing.expect(published_variants[0].bytes > published_variants[1].bytes);
     try std.testing.expect(published_variants[0].min_ram_gib > published_variants[1].min_ram_gib);
-    try std.testing.expect(published_variants[1].min_ram_gib < 23);
+    try std.testing.expect(published_variants[1].min_ram_gib < 25);
 }
 
 const usage =
@@ -63,7 +63,7 @@ const usage =
     \\  a ZIR package from Hugging Face (owner/name), a URL or a mirror directory; resumable,
     \\  every shard checked against the signed manifest. Default --out ~/.zinc/models/zir.
     \\  With several variants: --variant NAME (default|lite), else the best the RAM and disk allow
-    \\    (never lite by itself: 31 GB instead of 42, the n-gram table in 4 bits, no vision).
+    \\    (never lite by itself: 34 GB instead of 45, the n-gram table in 4 bits, no vision).
     \\  zn pull --run: the raw BF16 checkpoint instead; zn pull --mtp: the MTP head only;
     \\  zn pull --drafter: DSpine2, which makes an NVIDIA card write faster (1.1 GB, by Tencent).
     \\

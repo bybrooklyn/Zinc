@@ -49,7 +49,7 @@ zn chat       # a chat in the terminal
 zn claude     # Claude Code on your own model (or codex, pi, hermes, opencode)
 ```
 
-The model is a 42 GB download, on NVIDIA cards another 1.1 GB for faster writing: [Qwen's Qwen4-35B-A3B](#the-model).
+The model is a 45 GB download, on NVIDIA cards another 1.1 GB for faster writing: [Qwen's Qwen4-35B-A3B](#the-model).
 
 [Quickstart](docs/quickstart.md) · [Build from source](docs/quickstart.md#work-on-zinc) · [Commands and settings](docs/16-cli-and-config.md)
 
@@ -85,7 +85,7 @@ A real session with Qwen4 on the PC above, on 26 December. It runs in real time,
 - **Plan mode.** Shift+Tab, and nothing can be changed. Once more, and each change asks first.
 - **Subagents and background commands.** Ctrl+B sends a long command to the background.
 - **Your setup works.** Skills, MCP servers and Claude Code's command hooks, and a project's own tools in `.zinc/plugins`.
-- **Other models too.** `/providers` connects OpenRouter, your ChatGPT plan, Ollama or any compatible server. `zinc` then works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
+- **Other models too.** `/providers` connects OpenRouter, your ChatGPT plan, Ollama or any compatible server. `zinc` then works without the 45 GB download. Logins that Zinc recognizes are taken out of what they get.
 - **For scripts.** `zinc -p "fix the failing test"` does one task and prints the answer. `zinc -c` goes on with the last chat. Claude Code and Codex can give it work through `zinc mcp-server`.
 
 In a real session on 24 December it wrote 192 replies at 77 tok/s on average: 92 in short chats, 65 at 85,000 tokens.
@@ -107,9 +107,9 @@ Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md)
 
 **The default model is Qwen's own [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B).**
 
-The original is 112 GB, Zinc's version 42 GB. What every token needs stays on the graphics card, the experts run on the processor, and a 22 GB table is read from the SSD as it goes.
+The original is 112 GB, Zinc's version 45 GB. What every token needs stays on the graphics card, the experts run on the processor, and a 22 GB table is read from the SSD as it goes.
 
-Quality is the distance to the uncompressed model (KL, lower is better): code 0.033, math 0.019, prose 0.123, measured on 1.1.1.
+Quality is the distance to the uncompressed model (KL, lower is better). The experts measure 0.0265. It is a small test over the top 64 words, so it reads a few percent low.
 
 Zinc is written in Zig and C, for CUDA, Vulkan, HIP and Metal. HIP has not run the model yet.
 

@@ -246,7 +246,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     var have_pkg = @import("../zir/mount.zig").isPackage(io, pkg_dir);
     const official = @import("zir_pull.zig").official_repo;
     var picked_pkg = false; // a download that stopped resumes next time; it never turns into the 112 GB one
-    if (!have_pkg and !have_model and official.len > 0 and try ask.yes(out, "Download the ready-made model (signed, 42 GB)?", false)) {
+    if (!have_pkg and !have_model and official.len > 0 and try ask.yes(out, "Download the ready-made model (signed, 45 GB)?", false)) {
         picked_pkg = true;
         if (!runSelf(io, a, &.{ "pull", official }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
         have_pkg = @import("../zir/mount.zig").isPackage(io, pkg_dir);
@@ -267,8 +267,8 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         try small.offer(io, a, ask, .{ .home = home, .data_dir = data_dir, .pkg = pkg_dir, .free_gib = freeDiskGib(home), .busy = busy, .ram = @import("../engine/ram_budget.zig").freeRam(), .from = .{} }, small.makeIt, out);
     };
     if (!have_pkg and !have_model and !picked_pkg) {
-        try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (42 GB)\n");
-        if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (the package 42 GB, --variant lite 31 GB){s}\n", .{ yellow, free, reset });
+        try out.writeAll("  no package and no checkpoint: `zn pull` downloads the ready-made package (45 GB)\n");
+        if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (the package 45 GB, --variant lite 34 GB){s}\n", .{ yellow, free, reset });
         // only a typed yes or --yes downloads; Enter and EOF do not
         if (try ask.yes(out, "Download the checkpoint now (112 GB, resumable)?", false)) {
             if (!runSelf(io, a, &.{ "pull", "--run", "--out", p.model }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");

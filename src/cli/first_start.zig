@@ -1,5 +1,5 @@
 //! The first start: nobody can answer yet. What is already there comes first, for example an
-//! Ollama with models on this computer; the 42 GB of Zinc's own model are one way of several.
+//! Ollama with models on this computer; the 45 GB of Zinc's own model are one way of several.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Who = @import("chat/who.zig").Who;
@@ -42,7 +42,7 @@ const Way = enum { use, own, connect, later };
 fn choose(ask: anytype, out: *std.Io.Writer, has: []const u8) !Way {
     const all = [_]struct { Way, []const u8 }{
         .{ .use, "One of these" },
-        .{ .own, "Zinc's own model: a 42 GB download, then free and private" },
+        .{ .own, "Zinc's own model: a 45 GB download, then free and private" },
         .{ .connect, "A model from a provider: Claude, ChatGPT, OpenRouter or another" },
         .{ .later, "Nothing for now: zinc asks again when you start it" },
     };

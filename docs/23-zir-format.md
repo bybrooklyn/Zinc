@@ -310,21 +310,19 @@ checkpoint runs the gates and the mixer. A card with room for the tiered or BF16
 from any package: the rest of the trunk is int8 there.
 
 **Published variants.** Two are published (defined in `cli/zir_pull.zig`
-`published_variants`; sizes modelled from the checkpoint headers and the measured macpkg
-below, exact numbers from each build's own manifest at publish time). Both share the trunk:
-int8 (`q8r64`) trunk + lm_head, BF16 embed, the owner's `experts-mix128k.q4x` (12.97 GiB,
-GPTQ + Hadamard rotation, per-layer plan: `experts.rot1`/`experts.plan1`), and the MTP head
-(`mtp.safetensors` + its `.vocab`, 1.60 GiB) as the optional `mtp` component.
+`published_variants`; sizes from the manifests of package v1.1). Both share the trunk:
+int8 (`q8r64`) trunk + lm_head, BF16 embed, the 4-bit trellis experts `tcq4-gptq.q4zb`
+(15.47 GiB, GPTQ + Hadamard rotation), and the MTP head from Qwen's checkpoint with its
+draft vocabulary (1.60 GiB) as the optional `mtp` component. They need zn 1.2.0 or newer
+(`experts.tcq4`); older versions take v1.0 with `zn pull --revision v1.0`.
 
 | variant | PLE | vision | total package | `min_ram_gib` |
 |---|---|---|---|---|
-| `default` | `q8g32` + 1% BF16 hot rows (19.67 GiB rows + 0.21 GiB hot) | yes (0.83 GiB) | 41,969,395,588 B = 39.09 GiB (41.97 GB) | 27.2 |
-| `lite` | `q4g32` + 1% BF16 hot rows (10.73 GiB rows + 0.21 GiB hot) | no | 30,836,023,716 B = 28.72 GiB (30.84 GB); 27.12 GiB without the MTP component | 22.4 |
+| `default` | `q8g32` + 1% BF16 hot rows (20.48 GiB) | yes (0.83 GiB) | 44,983,925,982 B = 41.89 GiB (44.98 GB) | 29.7 |
+| `lite` | `q4g32` + 1% BF16 hot rows (10.94 GiB) | no | 33,850,553,566 B = 31.53 GiB (33.85 GB) | 24.9 |
 
-`lite`'s PLE is the macpkg's table measured: its shards sum to 29,118,646,880 B (27.12 GiB)
-with no vision and no MTP; adding the MTP component (1.60 GiB) gives the 28.72 GiB above.
-A 16 GB machine cannot hold the 12.97 GiB experts plus placement's 4 GiB margin alongside
-any cacheable PLE share, so `lite`'s 22.4 GiB `min_ram_gib` does not gate it in either;
+A 16 GB machine cannot hold the 15.47 GiB experts plus placement's 4 GiB margin alongside
+any cacheable PLE share, so `lite`'s 24.9 GiB `min_ram_gib` does not gate it in either;
 with the D3 rule above `zn pull` takes `default` (or refuses on disk) and the experts
 stay file-mapped rather than copied.
 `--no-vision`/`--no-mtp` at pull time shrink either variant further (the `mtp`/`vision`
@@ -337,12 +335,12 @@ built from `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` at `f0e908ccd78b6138c1282bf95
 
 ```sh
 # default: q8g32 PLE with 1% hot rows BF16 (the builder's default), vision, MTP
-zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts-mix128k.q4x \
+zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/tcq4-gptq.q4zb \
   --out ~/zir-pkg/default --mtp ~/.zinc/models/mtp.safetensors \
   --ple-codec q8g32 \
   --repo Qwen/Qwen4-35B-A3B --revision c93e56b88723044caa5fb44d752795e41f7a0cc8
 # lite: q4g32 PLE with 1% hot rows BF16, no vision, MTP
-zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts-mix128k.q4x \
+zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/tcq4-gptq.q4zb \
   --out ~/zir-pkg/lite --mtp ~/.zinc/models/mtp.safetensors \
   --no-vision --ple-codec q4g32 \
   --repo Qwen/Qwen4-35B-A3B --revision c93e56b88723044caa5fb44d752795e41f7a0cc8

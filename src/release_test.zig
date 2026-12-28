@@ -396,7 +396,7 @@ test "install.sh on a Mac: a provider's model works, its own is named as a previ
     try expectHas(small.out, "needs a Mac with 16 GB of memory; this one has 8.");
     const big = try runv(io, a, try std.fmt.allocPrint(a, "{s}mac_model 16", .{fun}), null);
     try expectHas(big.out, "/providers");
-    try expectHas(big.out, "run  zn setup  to get it (42 GB)");
+    try expectHas(big.out, "run  zn setup  to get it (45 GB)");
     // the Mac's branch ends before the setup step
     const mac = std.mem.indexOf(u8, F.install_sh, "    mac_model \"").?;
     const setup = std.mem.indexOf(u8, F.install_sh, "\"$ZINC_BIN_DIR/zn\" setup </dev/tty").?;

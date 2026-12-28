@@ -218,7 +218,7 @@ with 1; the read 70 to 73 and 73 to 74 tok/s.
 ## 5. Speed
 
 Bytes a token: the int8 trunk ~2.4 GB (all of it is read each token, lm_head included) plus
-the routed experts, 8 × 40 slices of the file: 0.31 GB at 9.22 GiB, 0.44 GB at 12.97.
+the routed experts, 8 × 40 slices of the file: 0.34 GB at 9.22 GiB, 0.44 GB at 12.97.
 
 **Kernels measured on the M4**, 25 December, made-up matrices, no model:
 
@@ -251,7 +251,7 @@ processor as soon as they are read. In the run on Linux above, 4 threads and an 
    ```
    No Xcode or SDK is needed: Metal loads at run time. If macOS refuses to run the binary,
    `codesign -s - zig-out/bin/zn` (Zig signs ad hoc already; this is a fallback).
-3. **Get the model:** `zn pull` (42 GB), or `zn pull --variant lite` (31 GB). For a smaller one of your own,
+3. **Get the model:** `zn pull` (45 GB), or `zn pull --variant lite` (34 GB). For a smaller one of your own,
    make the files on a Linux box; the 112 GB checkpoint has no place on a 256 GB disk:
    ```
    zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts.q4x \

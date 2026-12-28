@@ -355,13 +355,13 @@ fn storage(io: std.Io, a: std.mem.Allocator, r: *Report, data: []const u8, raw: 
     const none = size(io, try std.fmt.allocPrint(a, "{s}/config.json", .{raw})) == null;
     const official = @import("zir_pull.zig").official_repo;
     const pkg_here = mount.isPackage(io, raw);
-    // what `zn pull` would fetch here: default (q8g32 PLE, 42 GB). Lite is opt-in
+    // what `zn pull` would fetch here: default (q8g32 PLE, 45 GB). Lite is opt-in
     // only (owner D3, pending a real-model KL measurement): never picked automatically,
     // so a small box gets default or nothing, never lite by itself.
     const offer = @import("zir_pull.zig").published_variants[0].bytes;
     const pkg_need: u64 = offer + (1 << 30); // as zir/pull.zig: the package and 1 GiB to spare
     const need: u64 = if (pkg_here or !none) 0 else if (official.len > 0) pkg_need else if (mac) 30 * GiB else 125 * GiB;
-    try r.line(if (st.free < need) .block else .ok, "disk", "{s}: {s}, {d:.0} GiB free{s}", .{ data, fs, gib(st.free), if (st.free < need) (if (pkg_here) "" else if (official.len > 0) " (the package needs 42 GB; --variant lite 31 GB)" else if (mac) " (a ZIR package needs ~25-30 GiB)" else " (the checkpoint and experts need ~120 GiB; or `zn pull` for a ZIR package, lite only with --variant lite)") else "" });
+    try r.line(if (st.free < need) .block else .ok, "disk", "{s}: {s}, {d:.0} GiB free{s}", .{ data, fs, gib(st.free), if (st.free < need) (if (pkg_here) "" else if (official.len > 0) " (the package needs 45 GB; --variant lite 34 GB)" else if (mac) " (a ZIR package needs ~25-30 GiB)" else " (the checkpoint and experts need ~120 GiB; or `zn pull` for a ZIR package, lite only with --variant lite)") else "" });
     const mi = readAll(io, a, "/proc/self/mountinfo", 1 << 20) orelse return;
     const m = chk.mountFor(mi, at) orelse return;
     if (fsinfo.nvmeLink(io, a, m.source)) |l| {
@@ -431,11 +431,11 @@ pub fn files(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Repor
             return r.line(.info, "model", "none on this computer: {s}, a provider's, answers in zinc", .{r.instead});
         } else if ((cfg_raw == null or (idx == null and !single)) and mac) {
             try r.line(.block, "model", "none in {s}", .{dir});
-            try r.fix("zn pull   (the ready-made package, 42 GB)", .{});
+            try r.fix("zn pull   (the ready-made package, 45 GB)", .{});
             return;
         } else if (cfg_raw == null or (idx == null and !single)) {
             try r.line(.block, "model", "none in {s}", .{std.fs.path.dirname(dir) orelse dir});
-            try r.fix("zn pull   (the ready-made package, 42 GB)", .{});
+            try r.fix("zn pull   (the ready-made package, 45 GB)", .{});
             return r.fix("zn pull --run   (only to make your own: the raw checkpoint, 112 GB)", .{});
         } else {
             const one: []const []const u8 = &.{"model.safetensors"};
@@ -449,7 +449,7 @@ pub fn files(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, r: *Repor
             }
             if (bad > 0 or shards.len == 0) {
                 try r.line(.block, "checkpoint", "{d} of {d} shards missing or incomplete in {s}", .{ bad, shards.len, dir });
-                try r.fix("zn pull   (the ready-made package, 42 GB)", .{});
+                try r.fix("zn pull   (the ready-made package, 45 GB)", .{});
                 try r.fix("zn pull --run   (resumes; complete shards are kept)", .{});
             } else try r.line(.ok, "checkpoint", "{d} shards, {d:.1} GiB, all complete ({s})", .{ shards.len, gib(bytes), dir });
             if (ecfg.Config.parse(a, cfg_raw.?)) |c| {
