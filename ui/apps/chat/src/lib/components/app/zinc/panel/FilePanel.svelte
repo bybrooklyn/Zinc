@@ -145,6 +145,17 @@
 		saveBlob(new Blob([zip(files)], { type: 'application/zip' }), 'files.zip');
 	}
 
+	// preview.html has a policy of its own: a srcdoc frame here would take this page's, which
+	// runs no inline script
+	const frame = (html: string) => (el: HTMLIFrameElement) => {
+		const send = (e: MessageEvent) => {
+			if (e.source === el.contentWindow && e.data === 'preview-ready') el.contentWindow?.postMessage(html, '*');
+		};
+		addEventListener('message', send);
+		el.src = './preview.html';
+		return () => removeEventListener('message', send);
+	};
+
 	// an HTML file: its code, or the page it makes
 	let asPage = $state(false);
 	let page = $state<{ of: string; html: string }>();
@@ -201,7 +212,7 @@
 			{#if tree}<Tree active={file?.path} all={saveAll} paths={made.map((f) => f.path)} pick={(p) => panel.show(p)} />{/if}
 			<div class="zs-panel-body">
 				{#if shown && page?.of === file?.path}
-					<iframe class="nb-page" sandbox="allow-scripts" srcdoc={page!.html} title="The page"></iframe>
+					<iframe class="nb-page" sandbox="allow-scripts" title="The page" {@attach frame(page!.html)}></iframe>
 				{:else}
 				{#if image && got?.src}
 					<img alt={file!.path} class="zs-img" src={got.src} />

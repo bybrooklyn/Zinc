@@ -1,13 +1,21 @@
 <!doctype html>
 <meta charset="utf-8" />
-<!-- ZInC: DialogCodePreview's frame. zn sends this page with a policy of its own (static_ui.zig):
+<!-- ZInC: the frame a page a model wrote is shown in (the files' sheet, DialogCodePreview). zn sends this page with a policy of its own (static_ui.zig):
      the HTML a model wrote may run its scripts here, on no origin and without the network. -->
+<style>
+	html, body { margin: 0; }
+	iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+</style>
 <script>
+	// The page goes one frame further in. This policy lets no frame go to an address, so wherever
+	// the page tries to go (a link, location, a refresh) reaches nothing, not this server either.
 	addEventListener('message', (e) => {
-		if (parent === window || e.source !== parent) return;
-		document.open();
-		document.write(e.data);
-		document.close();
+		if (parent === window || e.source !== parent || typeof e.data !== 'string') return;
+		const page = document.createElement('iframe');
+		page.sandbox = 'allow-scripts';
+		page.title = 'Preview';
+		page.srcdoc = e.data;
+		document.body.replaceChildren(page);
 	});
 	parent.postMessage('preview-ready', '*');
 </script>
