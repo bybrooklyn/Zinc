@@ -86,8 +86,8 @@
 .zs-pages span { margin-left: 0.5rem; }
 
 /* a citation in the text: the site's name, small and quiet */
-.zs-note a[title^='Source: '] { font: 0.75em var(--zs-ui-font); color: var(--zs-quiet) !important; text-decoration: none !important; border: 1px solid var(--zs-rule); border-radius: 4px; padding: 0 0.3em; white-space: nowrap; vertical-align: 0.1em; }
-.zs-note a[title^='Source: ']:hover { color: var(--foreground) !important; }
+.zs-note a[title^='Source: '] { font: 0.75em var(--zs-ui-font); color: var(--nb-dim, var(--zs-quiet)) !important; text-decoration: none !important; padding: 0 0.15em; white-space: nowrap; vertical-align: 0.1em; }
+.zs-note a[title^='Source: ']:hover, .zs-note a[title^='Source: ']:focus-visible { color: var(--foreground) !important; text-decoration: underline !important; text-underline-offset: 3px; }
 .zs-peek { position: fixed; z-index: 50; left: 0.75rem; right: 0.75rem; bottom: 6rem; display: flex; flex-direction: column; gap: 0.25rem; padding: 0.75rem 1rem; border-radius: var(--zs-radius); background: var(--surface-raised); border: 1px solid var(--zs-rule); font: 0.875rem/1.5 var(--zs-ui-font); }
 .zs-peek a { color: var(--zs-link); }
 .zs-sources { font: 0.875rem/1.6 var(--zs-ui-font); color: var(--zs-quiet); }

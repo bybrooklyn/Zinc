@@ -5,7 +5,7 @@
 	--font-sans: var(--nb-font); --font-serif: var(--nb-font);
 	--nb-ease: cubic-bezier(0.22, 0.8, 0.24, 1);
 	--nb-mono: 'JetBrains Mono', 'Noto Sans Mono', ui-monospace, monospace;
-	--nb-ground: #ebe6dd; --nb-sheet: #fbf9f5; --nb-card: #f1ede5; --nb-field: #efeae1; --nb-field-on: #eae4d9;
+	--nb-ground: #ebe6dd; --nb-sheet: #fbf9f5; --nb-card: #f1ede5; --nb-field: #efeae1; --nb-field-on: #eae4d9; --nb-panel: #eae4d9;
 	--nb-text: #2a2621; --nb-bright: #14110e; --nb-dim: #655d52; --nb-margin: #6f675c; --nb-out: #3b362f;
 	--nb-orange: #e8843c; --nb-live: #9a4a12; --nb-hover: #e0d9cc;
 	--nb-on: #f0e2cd; --nb-answer: var(--nb-text); --nb-detail: #857d70; --nb-live-detail: #a8673a; --nb-num: #756c60;
@@ -25,7 +25,7 @@
 	--zs-focus: #8f430f; --zs-panel-bg: var(--nb-card);
 }
 :root[data-look].dark {
-	--nb-ground: #1a1816; --nb-sheet: #211e1b; --nb-card: #181513; --nb-field: #312c27; --nb-field-on: #363029; --nb-bubble: #362c23;
+	--nb-ground: #1a1816; --nb-sheet: #211e1b; --nb-card: #181513; --nb-field: #312c27; --nb-field-on: #363029; --nb-panel: #363029; --nb-bubble: #362c23;
 	--nb-text: #ece6dc; --nb-bright: #fff; --nb-dim: #a79f93; --nb-margin: #9c9488; --nb-out: #cfc7ba;
 	--nb-live: #ee9a55; --nb-hover: #25211e;
 	--nb-on: #332a22; --nb-answer: #e9e3d9; --nb-detail: #786f64; --nb-live-detail: #b9774a; --nb-num: #5b544b;

@@ -51,33 +51,33 @@
 			type: SettingsFieldType.SELECT
 		},
 		{
-			help: 'Use Enter to send messages, and Shift + Enter or Ctrl/Cmd + Enter for new lines. When disabled, and always on a touch screen, Enter adds a line and Ctrl/Cmd + Enter sends.',
+			help: 'Off, or on a touch screen: Ctrl/Cmd + Enter sends.',
 			key: SETTINGS_KEYS.SEND_ON_ENTER,
 			label: 'Send message on Enter',
 			type: SettingsFieldType.CHECKBOX
 		},
 		{
-			help: 'Speed and token counts under each reply.',
+			help: 'Speed and token counts under a reply.',
 			key: SETTINGS_KEYS.SHOW_MESSAGE_STATS,
 			label: 'Show statistics',
 			type: SettingsFieldType.CHECKBOX
 		},
 		{
-			help: 'Keep the reasoning open while it streams instead of its last lines.',
+			help: 'Keep the reasoning open while it is written.',
 			key: SETTINGS_KEYS.SHOW_WORK_IN_PROGRESS,
 			label: 'Show work in progress',
 			type: SettingsFieldType.CHECKBOX
 		},
 		{
 			// ZInC: the draft goes to zn (src/server/draft.zig), which prefills it only when idle
-			help: 'While you type or paste, zn reads your message ahead in its free time, so the reply starts sooner. It never slows another request.',
+			help: 'Replies start sooner; never slows another request.',
 			key: SETTINGS_KEYS.READ_AHEAD,
 			label: 'Read ahead while typing',
 			type: SettingsFieldType.CHECKBOX
 		},
 		{
 			// ZInC: zn adds a short system prompt section to this browser's turns (src/server/rich.zig)
-			help: 'Replies may include tables, charts, cards, checklists and follow-up buttons. Adds a short section to the system prompt.',
+			help: 'Charts, cards, checklists and follow-up buttons.',
 			key: SETTINGS_KEYS.RICH,
 			label: 'Rich answers (experimental)',
 			type: SettingsFieldType.CHECKBOX
@@ -101,7 +101,7 @@
 	});
 	const promptFields = $derived<SettingsFieldConfig[]>([
 		{
-			help: 'Sent first in every chat. Off: only your instructions, and the tools’ rules while tools are on.',
+			help: 'Sent first in every chat.',
 			key: 'zincPromptOn',
 			label: 'Use the system prompt',
 			type: SettingsFieldType.CHECKBOX
@@ -130,11 +130,11 @@
 						['high', 'High'],
 						['xhigh', 'Extra High']
 					]),
-					{ help: 'Clear it to go back to the built-in text.', key: 'zincPrompt', label: 'Prompt', type: SettingsFieldType.TEXTAREA }
+					{ help: 'Clear it for the built-in text.', key: 'zincPrompt', label: 'Prompt', type: SettingsFieldType.TEXTAREA }
 				]),
-		{ ...INSTRUCTIONS[0], help: 'Added after the system prompt in every chat.' },
+		{ ...INSTRUCTIONS[0], help: 'Added to every chat.' },
 		{
-			help: 'Also before the system messages of /v1/chat/completions requests.',
+			help: 'Also for /v1 requests.',
 			key: 'zincPromptApi',
 			label: 'For API clients too',
 			type: SettingsFieldType.CHECKBOX
@@ -143,21 +143,25 @@
 	// ZInC: sent with each turn; empty leaves zn's default
 	const SAMPLING: SettingsFieldConfig[] = [
 		['temperature', 'Temperature', 'Randomness; 0 always picks the likeliest token.'],
-		['top_p', 'Top P', 'Sample from the smallest set of tokens this likely in total.'],
+		['top_p', 'Top P', 'Keep the likeliest tokens up to this share.'],
 		['top_k', 'Top K', 'Sample from this many likeliest tokens.'],
-		['presence_penalty', 'Presence penalty', 'Penalise tokens already used once; 1.5 is Qwen\u2019s anti-repetition default (0 with tools). Empty: model default.'],
-		['frequency_penalty', 'Frequency penalty', 'Penalise each reuse of a token. Empty: model default.'],
-		['repetition_penalty', 'Repetition penalty', 'Multiplicative penalty for reused tokens; 1 turns it off. Empty: off.'],
+		['presence_penalty', 'Presence penalty', 'Penalise tokens already used once.'],
+		['frequency_penalty', 'Frequency penalty', 'Penalise each reuse of a token.'],
+		['repetition_penalty', 'Repetition penalty', '1 turns it off.'],
 		['max_tokens', 'Max reply tokens', 'Stop a reply at this length.']
 	].map(([key, label, help]) => ({ help, key, label, placeholder: 'Default', type: SettingsFieldType.INPUT }));
 	const API_KEY: SettingsFieldConfig[] = [
 		{
-			help: 'Not needed on this machine. Tailscale devices chat without it; history, settings and files need it.',
+			help: 'Only other devices need it, for history and files.',
 			key: SETTINGS_KEYS.API_KEY,
 			label: 'API Key',
 			type: SettingsFieldType.INPUT
 		}
 	];
+
+	// what only an expert needs stands under More
+	const EXPERT = new Set<string>([SETTINGS_KEYS.SHOW_WORK_IN_PROGRESS, SETTINGS_KEYS.READ_AHEAD, SETTINGS_KEYS.RICH, 'zincPromptOn', 'zincThinking', 'zincPrompt', 'zincPromptApi']);
+	const prompts = $derived(settingsStore.promptDefault ? promptFields : INSTRUCTIONS);
 
 	const sections = $derived<SettingsSection[]>([
 		{ icon: Settings, slug: 'general', title: 'General' },
@@ -193,7 +197,7 @@
 	}
 </script>
 
-<div in:fade={{ duration: FADE_MS }} class="mx-auto flex size-full flex-col">
+<div in:fade={{ duration: FADE_MS }} class="nb-settings-page mx-auto flex size-full flex-col">
 	<div class="flex flex-1 flex-col md:flex-row">
 		<div
 			class="hidden shrink-0 overflow-clip transition-[width] duration-300 ease-out md:block {showMenu
@@ -236,7 +240,7 @@
 					{:else}
 						<SettingsGroup sub title="Display">
 							<SettingsChatEssentials
-								fields={DISPLAY}
+								fields={DISPLAY.filter((f) => !EXPERT.has(f.key))}
 								localConfig={settingsStore.config}
 								onConfigChange={handleConfigChange}
 								onThemeChange={(t) => settingsStore.updateTheme(t)}
@@ -245,48 +249,55 @@
 							<ZincAskSetting />
 						</SettingsGroup>
 
-						<SettingsGroup sub title={settingsStore.promptDefault ? 'System prompt' : 'System message'}>
+						<SettingsGroup sub title="Answers">
 							<SettingsChatEssentials
-								fields={settingsStore.promptDefault ? promptFields : INSTRUCTIONS}
+								fields={prompts.filter((f) => !EXPERT.has(f.key))}
 								localConfig={settingsStore.config}
 								onConfigChange={handleConfigChange}
 							/>
 						</SettingsGroup>
 
-						<SettingsGroup sub title="Sampling">
-							<SettingsChatEssentials
-								fields={SAMPLING}
-								localConfig={settingsStore.config}
-								onConfigChange={handleConfigChange}
-							/>
-						</SettingsGroup>
+						<details class="nb-more">
+							<summary>More</summary>
+							<div>
+								<SettingsChatEssentials
+									fields={[...DISPLAY, ...prompts].filter((f) => EXPERT.has(f.key))}
+									localConfig={settingsStore.config}
+									onConfigChange={handleConfigChange}
+								/>
 
-						<SettingsGroup sub title="Server">
-							<SettingsChatEssentials
-								fields={API_KEY}
-								localConfig={settingsStore.config}
-								onConfigChange={handleConfigChange}
-							/>
-							<ZincRememberKey />
-						</SettingsGroup>
+								<SettingsGroup sub title="Sampling">
+									<SettingsChatEssentials
+										fields={SAMPLING}
+										localConfig={settingsStore.config}
+										onConfigChange={handleConfigChange}
+									/>
+								</SettingsGroup>
 
-						{#if conversationsStore.mode === 'full'}
-							<SettingsGroup sub title="System stats">
-								<ZincStatsPanel />
-							</SettingsGroup>
+								<SettingsGroup sub title="Server">
+									<SettingsChatEssentials
+										fields={API_KEY}
+										localConfig={settingsStore.config}
+										onConfigChange={handleConfigChange}
+									/>
+									<ZincRememberKey />
+								</SettingsGroup>
 
-							<SettingsGroup title="Data">
-								<SettingsChatImportExportTab />
-							</SettingsGroup>
-						{/if}
+								{#if conversationsStore.mode === 'full'}
+									<SettingsGroup sub title="System stats">
+										<ZincStatsPanel />
+									</SettingsGroup>
+
+									<SettingsGroup sub title="Data">
+										<SettingsChatImportExportTab />
+									</SettingsGroup>
+								{/if}
+								<p class="text-caption text-muted-foreground">Prompt, thinking, tools and theme are kept in zn; the rest in this browser.</p>
+							</div>
+						</details>
 					{/if}
 				</div>
 
-				<div class="mt-8 border-t border-border/30 pt-6 pb-6">
-					<p class="text-caption text-muted-foreground">
-						The system prompt, instructions, thinking, tools and theme are kept in zn; the rest in this browser.
-					</p>
-				</div>
 			</div>
 		</div>
 	</div>

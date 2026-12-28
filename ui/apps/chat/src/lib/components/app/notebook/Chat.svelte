@@ -82,6 +82,13 @@
 	}
 
 	$effect(() => {
+		if (!scroller) return;
+		const el = scroller;
+		const sizes = new ResizeObserver(() => el.parentElement?.style.setProperty('--nb-gutter', `${el.offsetWidth - el.clientWidth}px`));
+		sizes.observe(el);
+		return () => sizes.disconnect();
+	});
+	$effect(() => {
 		stick.setEnabled(!settingsStore.config.disableAutoScroll);
 	});
 	$effect(() => {

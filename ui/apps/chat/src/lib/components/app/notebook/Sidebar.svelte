@@ -77,16 +77,28 @@
 		uiStore.conversationDeleteId = null;
 		if (id) await conversationsStore.deleteConversation(id);
 	}
+	// the phone's list closes by a tap beside it, a swipe to the left, or back
+	function close() {
+		if ((page.state as { nbList?: boolean }).nbList) history.back();
+		uiStore.isSidebarExpanded = false;
+	}
+	let at: { x: number; y: number } | undefined;
+	const ontouchstart = (e: TouchEvent) => (at = { x: e.touches[0].clientX, y: e.touches[0].clientY });
+	function ontouchend(e: TouchEvent) {
+		const t = e.changedTouches[0];
+		if (deviceStore.isMobile && at && at.x - t.clientX > 60 && Math.abs(at.y - t.clientY) < at.x - t.clientX) close();
+		at = undefined;
+	}
 	const running = $derived(new Set(chatStore.getAllLoadingChats()));
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
 {#if deviceStore.isMobile && open}
-	<button aria-label="Close navigation" class="nb-shade" onclick={() => (uiStore.isSidebarExpanded = false)} type="button"></button>
+	<button aria-label="Close navigation" class="nb-shade" onclick={close} {ontouchend} {ontouchstart} type="button"></button>
 {/if}
 
-<aside aria-label="Navigation" class={['nb-sidebar', !open && 'nb-rail']} inert={deviceStore.isMobile && !open}>
+<aside aria-label="Navigation" class={['nb-sidebar', !open && 'nb-rail']} inert={deviceStore.isMobile && !open} {ontouchend} {ontouchstart}>
 	<div class="nb-brand">
 		<button aria-label={open ? 'Zinc, start page' : 'Open sidebar'} class="nb-nav nb-z" onclick={() => (open ? newChat() : (uiStore.isSidebarExpanded = true))} title={open ? 'Zinc' : 'Open sidebar'} type="button">
 			<Icon name="zinc" size={22} /><span>Zinc</span>
