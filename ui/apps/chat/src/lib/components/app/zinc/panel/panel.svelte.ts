@@ -17,16 +17,20 @@ class Panel {
 	chat = $state<string | null>(null);
 	active = $state('');
 	private closed = typeof localStorage === 'undefined' ? new Set<string>() : load();
-	/** the reader picked a tab: it stays until another file is written */
+	/** the file last written */
 	private written = '';
+	/** the chat whose reader picked a file: it stays */
+	private picked = '';
 
 	open(chat: string, path: string): void {
 		this.chat = chat;
 		this.active = path;
+		this.picked = chat;
 		if (this.closed.delete(chat)) this.save();
 	}
 	show(path: string): void {
 		this.active = path;
+		this.picked = this.chat ?? '';
 	}
 	close(): void {
 		if (this.chat) {
@@ -38,10 +42,15 @@ class Panel {
 	/** Zinc writes `path`: open by itself on a wide screen, unless closed for this chat */
 	follow(chat: string, path: string, look: string): void {
 		if (look === 'midnight' || window.innerWidth < WIDE || this.closed.has(chat)) return;
+		if (this.chat === chat && this.picked === chat) return;
 		if (this.chat === chat && this.written === path) return;
 		this.written = path;
 		this.chat = chat;
 		this.active = path;
+	}
+	/** the reply is over: back to its main file, unless the reader picked one */
+	settle(chat: string, main: string | undefined): void {
+		if (main && this.chat === chat && this.picked !== chat && this.active !== OUTPUT) this.active = main;
 	}
 	private save(): void {
 		try {

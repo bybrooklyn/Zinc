@@ -46,3 +46,8 @@ export function filesOf(steps: ToolStep[], conv?: string): ChatFile[] {
 	}
 	return [...out.values()];
 }
+
+/** The file a reply is mostly about: the one with the most written lines. */
+export function mainFile(files: ChatFile[]): string | undefined {
+	return files.reduce<ChatFile | undefined>((best, f) => ((f.added ?? 0) > (best?.added ?? -1) ? f : best), undefined)?.path;
+}

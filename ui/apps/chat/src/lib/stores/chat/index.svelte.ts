@@ -14,6 +14,7 @@ import { next, type Activity, type Doing } from '#lib/components/app/zinc/steps/
 import { trouble } from '#lib/components/app/zinc/steps/errors.ts';
 import { arg, kindOf, label } from '#lib/components/app/zinc/steps/labels.ts';
 import { heredocs } from '#lib/components/app/zinc/steps/heredoc.ts';
+import { filesOf, mainFile } from '#lib/components/app/zinc/steps/files.ts';
 import { may } from '#lib/components/app/zinc/controls.ts';
 import { titleOf } from '#lib/stores/conversations/local.ts';
 import { panel } from '#lib/components/app/zinc/panel/panel.svelte.ts';
@@ -243,6 +244,25 @@ class ChatStore {
 			m.reasoningContent = (m.reasoningContent ?? '') + think;
 			text = think = '';
 		};
+		// the turn is over with its last word: zn may still be naming the chat
+		let over = false;
+		const end = () => {
+			if (over) return;
+			over = true;
+			if (frame) cancelAnimationFrame(frame);
+			flush();
+			if (quietIfNone && !m.content && !m.reasoningContent && !m.tools?.length) msgs.splice(msgs.indexOf(m), 1);
+			// (a stopped run has no controller left; a newer run keeps its own state)
+			if (this.abort === ctl || this.abort === null) {
+				this.abort = null;
+				this.loadingConv = null;
+				this.activity = null;
+			}
+			panel.settle(convId, mainFile(filesOf(m.tools ?? [], convId)));
+			if (!ctl.signal.aborted) replyDone(started, m.timings?.predicted_n);
+			conversationsStore.touch(convId);
+			void conversationsStore.save(convId, msgs);
+		};
 		try {
 			await stream(
 				path,
@@ -258,7 +278,9 @@ class ChatStore {
 					if (event === 'zinc') {
 						if ((data as ZincEvent).type === 'start') reached = true;
 						flush(); // a step stands after the text that came before it
-						return this.onZinc(convId, m, data as ZincEvent);
+						this.onZinc(convId, m, data as ZincEvent);
+						if ((data as ZincEvent).type === 'stored') end();
+						return;
 					}
 					const d = data as Delta;
 					if (d.error) throw new Error(d.error.message ?? 'server error');
@@ -278,7 +300,7 @@ class ChatStore {
 				ctl.signal
 			);
 		} catch (e) {
-			if (!quietIfNone && !(e instanceof DOMException && e.name === 'AbortError')) {
+			if (!over && !quietIfNone && !(e instanceof DOMException && e.name === 'AbortError')) {
 				m.error = trouble(messageOf(e));
 				this.retries.set(m.id, async () => {
 					// a message zn never took is sent again as it was; else the reply is made again
@@ -288,15 +310,7 @@ class ChatStore {
 				});
 			}
 		} finally {
-			if (frame) cancelAnimationFrame(frame);
-			flush();
-			if (quietIfNone && !m.content && !m.reasoningContent && !m.tools?.length) msgs.splice(msgs.indexOf(m), 1);
-			if (this.abort === ctl) this.abort = null;
-			this.loadingConv = null;
-			this.activity = null;
-			if (!ctl.signal.aborted) replyDone(started, m.timings?.predicted_n);
-			conversationsStore.touch(convId);
-			void conversationsStore.save(convId, msgs);
+			end();
 		}
 	}
 

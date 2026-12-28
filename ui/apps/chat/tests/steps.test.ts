@@ -5,7 +5,7 @@ import { cited, mark } from '../src/lib/components/app/zinc/steps/cites.ts';
 import { cutWhy, stripNote } from '../src/lib/components/app/zinc/steps/cut.ts';
 import { foldContext, parseDiff } from '../src/lib/components/app/zinc/steps/diff.ts';
 import { trouble } from '../src/lib/components/app/zinc/steps/errors.ts';
-import { filesOf } from '../src/lib/components/app/zinc/steps/files.ts';
+import { filesOf, mainFile } from '../src/lib/components/app/zinc/steps/files.ts';
 import { heredocs } from '../src/lib/components/app/zinc/steps/heredoc.ts';
 import { duration, foldLine, label, present, rows } from '../src/lib/components/app/zinc/steps/labels.ts';
 import { Lines } from '../src/lib/components/app/zinc/steps/lines.ts';
@@ -177,4 +177,10 @@ test('a cut reply says who cut it', () => {
 	const m = (timings: object) => ({ content: 'Half', timings }) as Parameters<typeof cutWhy>[0];
 	expect(cutWhy(m({ stopped: true }))).toBe('Stopped.');
 	expect(cutWhy(m({ stopped: true, shutdown: true }))).toBe('Zinc was shut down.');
+});
+
+test("the panel's main file is the one with the most written", () => {
+	const write = (path: string, content: string) => step({ id: path, name: 'write_file', args: { path, content }, ok: true });
+	expect(mainFile(filesOf([write('wc.py', 'a\nb\nc\n'), write('hello.txt', 'hi\n')]))).toBe('wc.py');
+	expect(mainFile([])).toBeUndefined();
 });
