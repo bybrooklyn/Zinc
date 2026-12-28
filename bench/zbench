@@ -96,7 +96,7 @@ def cmd_prove(a):
     print(f'{bad} tasks with a problem. Rules about words: wrong on {len(wrong)} of {len(words)} examples.')
     for w in wrong:
         print(f'  {w["point"]}: said {w["got"]}, right is {w["want"]}: {w["answer"][:150]!r}')
-    return int(bad > 0)
+    return int(bad > 0 or bool(wrong))  # a word rule that is wrong on its own example fails the proof, too
 
 
 def cmd_words(a):
