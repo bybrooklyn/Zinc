@@ -5,7 +5,7 @@
     OUT/void/                      runs that the model or the machine interrupted; they have no score
 
 A system is HARNESS@MODEL."""
-import hashlib, json, os, shutil, sys, time
+import hashlib, json, os, secrets, shutil, sys, time
 import harness
 from harness.base import Model
 from . import VERSION, answered, box, cloud, load, machine, meter, private, read, skills, tasks as tasks_mod, work
@@ -104,7 +104,7 @@ def one(s, task, d, warm):
     if before is not None and after is not None and after < before:
         raise Stop("the model's server was started again during the run")
     if not m.asked:
-        raise Stop(f'{s.name} sent nothing to the model; its messages are in {d}/stderr-01.txt')
+        raise Stop(f'{s.name} sent nothing to the model; its messages are in stderr-01.txt of the run, under void/')
     last = turns[-1]
     # a conversation that was cut off by the time limit has no answer to its last message
     complete = len(turns) == len(texts) and not late
@@ -209,9 +209,11 @@ def run(out, systems, tasks, repeats, note='', say=print, until=None):
         if until and time.time() >= until:
             say(f'stopped: the time is up, {len(todo) - n + 1} runs are left. The same command goes on from here.')
             return 6
-        d, began = f'{out}/runs/{s.name}/{t.id}/{r}', time.time()
-        if os.path.isdir(d):
-            work._drop(d)
+        kept, began = f'{out}/runs/{s.name}/{t.id}/{r}', time.time()
+        if os.path.isdir(kept):
+            work._drop(kept)
+        # a box can read where its folders lie (/proc/self/mountinfo): the run happens under a name that says nothing
+        d = f'{out}/box/{secrets.token_hex(8)}'
         os.makedirs(d)
         try:
             res = one(s, t, d, warm)
@@ -233,7 +235,9 @@ def run(out, systems, tasks, repeats, note='', say=print, until=None):
         silent[s.name] = 0
         res.update(repeat=r, session=session)
         tidy(d)
-        save(f'{d}/result.json', res)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        os.rename(d, kept)
+        save(f'{kept}/result.json', res)
         lost = [k for k, p in res['points'].items() if not p['ok']]
         say(f'{n}/{len(todo)} {t.id} {s.name} #{r}: {len(res["points"]) - len(lost)}/{len(res["points"])} points, {res["seconds"]:.0f} s, {res["tokens"]["out"]} tokens' + (', time was up' if res['late'] else '') + (f', lost {", ".join(lost)}' if lost else '') + (f', ${res["dollars"]:.2f}' if s.paid else ''))
     if left:
