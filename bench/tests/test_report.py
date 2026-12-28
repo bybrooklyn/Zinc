@@ -51,8 +51,15 @@ class Whole(unittest.TestCase):
             self.assertIn('| mini@stub | not said | 100 |', md)
             with open(d + '/report.html') as f:
                 html = f.read()
-            for x in ('Each task', 'c01-slug-wrap', 'Interrupted runs', 'not for training', 'What this cannot tell'):
+            for x in ('By skill', 'By level', 'Lost most often', 'Each task', 'c01-slug-wrap', 'Interrupted runs', 'not for training', 'What this cannot tell'):
                 self.assertIn(x, html)
+
+    def test_two_versions_or_texts_are_not_mixed(self):
+        one = {'bench': '2.0', 'task': 't', 'digest': 'a'}
+        report.unmixed([one, dict(one)])
+        for other in ({**one, 'bench': '1.0'}, {**one, 'digest': 'b'}):
+            with self.assertRaises(SystemExit):
+                report.unmixed([one, other])
 
     def test_no_run_begins_after_the_time(self):
         with folder() as d, model([C01]) as url:

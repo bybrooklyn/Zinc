@@ -1,6 +1,6 @@
 """report.py: report.md, report.json and report.html (page.py) from a results folder. What Zinc lost stands as plainly as what it won."""
 import collections, json, os, statistics, time
-from . import CANARY, answered, load, page, stats, tasks as tasks_mod
+from . import CANARY, answered, load, page, parts, stats, tasks as tasks_mod
 
 
 def results(out):
@@ -11,7 +11,19 @@ def results(out):
                 p = f'{base}/{s}/{t}/{r}/result.json'
                 if os.path.exists(p) and answered(x := load(p)):
                     found.append(x)
+    unmixed(found)
     return found
+
+
+def unmixed(found):
+    """Results of two versions, or of two texts of one task, are never put into one table."""
+    versions = {x['bench'] for x in found}
+    texts = collections.defaultdict(set)
+    for x in found:
+        texts[x['task']].add(x['digest'])
+    changed = sorted(t for t, d in texts.items() if len(d) > 1)
+    if len(versions) > 1 or changed:
+        raise SystemExit('zbench: results that do not compare are in this folder: ' + (f'versions {", ".join(sorted(versions))}' if len(versions) > 1 else f'two texts of {", ".join(changed)}') + '. Take a new folder.')
 
 
 def voids(out):
@@ -48,9 +60,13 @@ def build(out, note=''):
         return {t: statistics.fmean(x['score'] for x in rs) for t, rs in by[s].items() if c in (None, cat[t])}
 
     every = {s: [x for rs in by[s].values() for x in rs] for s in names}
-    data = {'canary': CANARY, 'made': time.strftime('%Y-%m-%d'), 'bench': setup['bench'], 'systems': setup['systems'], 'sessions': setup['sessions'], 'scores': {}, 'differences': [], 'lost_by_zinc': [], 'void': voids(out), 'runs': res}
+    private = any(r.get('private') for r in res)
+    sections = parts.sections(by, names, known)
+    data = {'private': private, 'sections': sections, 'canary': CANARY, 'made': time.strftime('%Y-%m-%d'), 'bench': setup['bench'], 'systems': setup['systems'], 'sessions': setup['sessions'], 'scores': {}, 'differences': [], 'lost_by_zinc': [], 'void': voids(out), 'runs': res}
     o = ['# Zinc-Bench results', '', f'Version {setup["bench"]} of the tasks, report made on {data["made"]}. {len(res)} runs, {len(cat)} tasks. What the numbers mean and what they cannot tell: bench/README.md.',
          'Zinc-Bench is written by the makers of Zinc.', '', '## What ran', '']
+    if private:
+        o[2:2] = ['**PRIVATE: these tasks come from private code. Do not publish or pass on this report or this folder.**', '']
     o.append(table(['System', 'Harness', 'Model', 'Engine', 'Context'], [[s, setup['systems'][s]['version'], ', '.join(filter(None, (setup['systems'][s]['model'].get(k) for k in ('id', 'file', 'about')))), setup['systems'][s]['model'].get('engine', ''), setup['systems'][s]['model']['ctx']] for s in names]))
     for m in {json.dumps(x['machine'], sort_keys=True) for x in setup['sessions']}:
         m = json.loads(m)
@@ -93,6 +109,9 @@ def build(out, note=''):
     o.append(table(['System', 'Against', 'Category', 'Difference', 'Tasks', 'Result'], [r for _, r in sorted(rows, key=lambda x: x[0])]) if rows else 'Only one system, or no task in common.')
 
     med = lambda v: statistics.median(v) if v else 0
+    for title, words, head, rows_ in sections:
+        o += ['', f'## {title}', '', words, '', table(head, rows_)]
+
     o += ['', '## Time and tokens', '', 'Medians of a run. Speed is not a part of the score.', '']
     word = lambda s: ', '.join(sorted({(r.get('first') or {}).get('effort') or 'not said' for r in every[s]}))
     asks = {s: {'effort': word(s), 'prompt': med([r['first']['prompt'] for r in every[s] if r.get('first')])} for s in names}

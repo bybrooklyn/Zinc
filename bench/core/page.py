@@ -94,7 +94,7 @@ def write(out, data, known):
     ids = {data['systems'][n]['model'].get('about') or data['systems'][n]['model']['id'] for n in names}
     model = f'All with the same model: {e(*ids)}. ' if len(ids) == 1 else ''
     p = [f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><title>Zinc-Bench results</title><style>{CSS}</style>',
-         '<h1>Zinc-Bench results</h1>', f'<p class="soft">{len(tasks)} tasks, {min(rounds)}{f" to {max(rounds)}" if len(rounds) > 1 else ""} rounds, {len(runs)} runs, {e(data["made"])}. {model}Written by the makers of Zinc, which is one of the programs in it.</p>']
+         '<h1>Zinc-Bench results</h1>', '<p><b>PRIVATE: tasks from private code. Do not publish or pass on.</b></p>' if data.get('private') else '', f'<p class="soft">{len(tasks)} tasks, {min(rounds)}{f" to {max(rounds)}" if len(rounds) > 1 else ""} rounds, {len(runs)} runs, {e(data["made"])}. {model}Written by the makers of Zinc, which is one of the programs in it.</p>']
     if len(rounds) > 1:
         p.append('<p><b>This race is not finished:</b> not every program has done every task equally often. The numbers can still move.</p>')
     if every:
@@ -113,6 +113,8 @@ def write(out, data, known):
         p.append(f'<p>{len(flat)} of {len(tasks)} tasks told nothing here, because every program did the same in every run: {e(", ".join(x.split("-")[0] for x in flat))}.</p>')
     if data['lost_by_zinc']:
         p += ['<h2>What Zinc lost</h2>', table(['Task', 'Point', 'Lost'], [[x['task'], ({**known[x['task']].do, **known[x['task']].keep}.get(x['point']) if x['task'] in known else None) or x['point'], f'{x["lost"]} of {x["runs"]}'] for x in sorted(data['lost_by_zinc'], key=lambda x: (-x['lost'] / x['runs'], x['task']))])]
+    for title, words, head, rows in data['sections']:
+        p += [f'<h2>{e(title)}</h2>', f'<p class="soft">{e(words)}</p>', table(head, rows)]
     v = collections.Counter(x['system'] for x in data['void'])
     if v:
         p += ['<h2>Interrupted runs</h2>', table(['Program', 'Interrupted, done again', 'Finished'], [[called(s), v[s], sum(len(by[s, t]) for _, t in tasks)] for s in names]),
