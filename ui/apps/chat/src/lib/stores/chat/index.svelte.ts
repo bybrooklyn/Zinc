@@ -201,7 +201,7 @@ class ChatStore {
 		await this.run(convId, `/zinc/conversations/${encodeURIComponent(convId)}/stream`, undefined, true);
 		// stored as running, but zn runs it no more: it was cut
 		const left = conversationsStore.activeMessages.find((m) => m.id === conversationsStore.partialId);
-		if (left) left.timings = { ...left.timings, stopped: true };
+		if (left) left.timings = { ...left.timings, stopped: true, shutdown: true };
 	}
 
 	private legacyBody() {

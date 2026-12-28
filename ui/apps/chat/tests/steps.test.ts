@@ -172,3 +172,9 @@ test('a running step is said in the present', () => {
 	expect(present('cargo build')).toBe('cargo build');
 	expect(label(step({ name: 'run_code', ok: undefined, description: 'Built the binary' }))).toBe('Building the binary');
 });
+
+test('a cut reply says who cut it', () => {
+	const m = (timings: object) => ({ content: 'Half', timings }) as Parameters<typeof cutWhy>[0];
+	expect(cutWhy(m({ stopped: true }))).toBe('Stopped.');
+	expect(cutWhy(m({ stopped: true, shutdown: true }))).toBe('Zinc was shut down.');
+});

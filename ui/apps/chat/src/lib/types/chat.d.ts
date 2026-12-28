@@ -37,6 +37,8 @@ export interface ChatMessageTimings {
 	prompt_n?: number;
 	/** ZInC: the reply was stopped, or reached its length limit */
 	stopped?: boolean;
+	/** stopped by Zinc's shutdown, not by the user */
+	shutdown?: boolean;
 	truncated?: boolean;
 }
 
