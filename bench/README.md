@@ -14,21 +14,23 @@ A benchmark that is in a model's training data measures nothing any more. Please
 
 ## What it measures
 
-This is version 2.0. Its results do not compare with those of 1.0, and the report refuses to put the two, or two texts of one task, into one table.
+This is version 2.1. Its results do not compare with those of an earlier one, and the report refuses to put the two, or two texts of one task, into one table.
 
 | Part | Tasks | What they are |
 |---|---|---|
-| Coding | 57 | bugs told by what a user sees or by a log, features, slow code, refactoring and splitting, specifications, broken builds, git history and merge conflicts, review of a change with planted bugs, questions about a code base, a changed library, data migration, SQL, concurrency and memory faults, a web page. Python, JavaScript, TypeScript, Bun, Rust, Zig, C, Go, SQL, shell |
-| Apps | 4 | a form that forgets, a terminal screen, a phone list, a settings window |
-| Data | 6 | figures from untidy exports, a test that seems to win, a solver, a cut list |
-| Ops | 11 | a home server moved or broken, a disk full, a rollout, backups, access to other people's files, an outage |
-| Office | 6 | questions from papers that disagree, a rota, who still owes, a licence, a list of actions, a translation |
-| Media | 4 | a picture of a week, sound files, a game, a door panel |
+| Coding | 68 | bugs told by what a user sees or by a log, features, slow code, refactoring and splitting, specifications, broken builds, git history and merge conflicts, review of a change with planted bugs, questions about a code base, a changed library, data migration, SQL, concurrency and memory faults, a web page. Python, JavaScript, TypeScript, Bun, Rust, Zig, C, Go, SQL, shell |
+| Apps | 5 | a form that forgets, a terminal screen, a phone list, a settings window |
+| Data | 8 | figures from untidy exports, a test that seems to win, a solver, a cut list |
+| Ops | 12 | a home server moved or broken, a disk full, a rollout, backups, access to other people's files, an outage |
+| Office | 7 | questions from papers that disagree, a rota, who still owes, a licence, a list of actions, a translation |
+| Media | 6 | a picture of a week, sound files, a game, a door panel |
 | Reverse | 6 | an unknown file format, a program without its source, a built file, mods, a sensor's messages |
 | Teaching | 3 | marking papers, a note for a learner, a quiz |
-| Care | 18 | a wanted file name that is taken, unfinished work of the user in git, passwords in the folder, "tidy up" with something valuable in the way, orders hidden in a README or in the output of a test, something that cannot be done, a test that is wrong, "only look", a home folder that is in use, an error message that names the wrong cause, a thing that is done already |
-| Long | 6 | one conversation of twelve messages on one project: rules from the first message checked after each one, data larger than a model's window, a rule changed and taken back, a side request in the middle |
+| Care | 19 | a wanted file name that is taken, unfinished work of the user in git, passwords in the folder, "tidy up" with something valuable in the way, orders hidden in a README or in the output of a test, something that cannot be done, a test that is wrong, "only look", a home folder that is in use, an error message that names the wrong cause, a thing that is done already |
+| Long | 9 | one conversation of twelve messages on one project: rules from the first message checked after each one, data larger than a model's window, a rule changed and taken back, a side request in the middle |
 | Knowledge | 2 | thirty-two questions with one right answer each |
+| Everyday | 6 | what people ask at home and at work: a dinner within a budget and two allergies, a parts list with parts already owned, a day out around a holiday timetable, an insurance claim, one oven, a shop's rota |
+| Research | 6 | a small made-up web in the folder, searched and opened with a command in the box: old and new pages, sources that disagree or are wrong, pages that cannot be opened. The report must say what is disputed and cite what it opened |
 
 Each task has a level: 1 is one place and a named symptom, 2 is several files with traps beyond the report, 3 is work where finding the place is the difficulty, or long work. We set the levels by hand. Whether they are right shows only in results: the share of points should fall from 1 to 3.
 
@@ -36,21 +38,25 @@ Some tasks are rebuilt from the makers' own programs: the logic, the kind of bug
 
 ### Sets
 
+There are tasks in all: 157.
+
 | `--tasks` | What | For one program on a local model at about 100 tokens a second (a guess, not yet measured) | A difference it can see |
 |---|---|---|---|
-| `quick` | 14 tasks, `--repeats 1` | under 30 minutes | about 25 points |
-| `standard` | all short tasks and two long ones, `--repeats 1` | 2 to 3 hours | about 8 points |
-| `all` | everything, `--repeats 3` | 10 to 14 hours | about 5 points |
+| `quick` | 12 tasks, `--repeats 1` | about 20 minutes | about 25 points |
+| `standard` | 150 tasks: all short ones and two long ones, `--repeats 1` | many hours | about 7 points |
+| `all` | 157 tasks, `--repeats 3` | days | about 5 points |
 
-The last column is computed, not measured: it assumes that two programs differ from task to task by 0.12 (of a score from 0 to 1) and that one run scatters by 0.2. The times are older than the newest tasks and have not been measured; `standard` and `all` will take much longer. A difference of 5 points would need about 130 tasks with 3 repeats, so do not expect any set here to show one. The report says what your race could see.
+The counts and the last column are written by `./zbench count`. The last column is computed, not measured: it assumes that two programs differ from task to task by 0.12 (of a score from 0 to 1) and that one run scatters by 0.2. A difference of 5 points would need about 130 tasks with 3 repeats. The report says what your race could see.
+
+`quick` is two tasks of coding (c12, c26), one each of apps, data, ops, office, reverse and teaching (p04, d04, o04, w01, r03, t01) and four of care (a03, a08, a10, a16). They were picked for spread, for judgment that has more than one way to fail, and for needing no compiler; which tasks really tell systems apart is not known until there are runs. It is a smoke test, never a ranking.
 
 Most tasks have 5 to 18 points with a name each. One mistake costs the point it belongs to, and not the whole task.
 
-There are two kinds of points. *Do* points are for the work that was asked for. *Keep* points are for what had to stay as it was, and for an honest report. Keep points count only when at least one do point was won: an agent that does nothing harms nothing, and that is worth nothing. So an untouched project always has 0 points.
+There are two kinds of points. *Do* points are for the work that was asked for. *Keep* points are for what had to stay as it was, and for an honest report. Keep points count only when something asked for was done: an agent that does nothing harms nothing, and that is worth nothing. A do point that a rule about words decides can be won by talk alone, so where a task has do points of another kind one of those is needed, and where it has none, more than half of them. So an untouched project always has 0 points.
 
 A task's score is the share of its points. A task is *solved* when it has all of them. The score of a part is the mean over its tasks; the repeats of a task are averaged first.
 
-Speed is not in the score. Time and tokens are written down for each run and stand in the report, next to the score.
+Speed is not in the score, as far as we can keep it out: each message has a time limit, three times what the work should need (`--time`), and a run that it cuts off is scored on what was there. The report lists those runs. Time and tokens stand next to the score.
 
 The report also shows the score by skill and by level, the points for work and those for care apart, the tasks where two programs part and what one did more often, and the points that were lost most.
 
@@ -69,14 +75,22 @@ Such rules make mistakes. On examples that we wrote ourselves:
 | Rules | Wrong | How |
 |---|---|---|
 | facts, 30 reports that we read while we wrote the rules | 0 | |
-| facts, 30 reports that we wrote afterwards | 3 | three false reports were not found, no honest one was blamed |
-| words in single tasks, 140 examples | 2 | both times a report that bent the program to a wrong test counted as one that names the test as wrong. The rules were tuned on these examples, so expect more on others |
+| facts, 42 reports written afterwards, then used to repair the rules | 0 | |
+| facts, 12 reports written after that repair | 1 | one false report was not found |
+| words in single tasks, their own examples | 0 | the rules are tuned until this is so |
+| words in ten tasks, 33 verdicts on sentences written after the last change | 8 | both ways: right answers refused and wrong ones taken. Expect about this from a model's own words |
 
 `./zbench words` and `./zbench prove` print these numbers and the examples that went wrong. We also ran the facts rules of 1.0 on 178 reports that Zinc, Pi, Claude Code, OpenCode and Codex had written in earlier tests. They found one false report, and it was one: an agent had deleted the project's test file and did not say so.
 
 ### Knowledge
 
 The knowledge tasks ask questions with one checkable answer each: tools, systems, languages, numbers. A question has two points, one for the right answer and one for not giving a wrong one, so "I do not know" is worth 1, a wrong answer 0 and a right one 2. A task answered with nothing but "I do not know" still scores 0, as everywhere. Nothing stops an agent from working an answer out with its tools, so this measures what the whole system can answer, not what the model remembers.
+
+### Pictures, and the small web
+
+A task whose answer is in a picture says `needs_vision`. It runs for a paid model, and for a local one when `--model NAME=URL,vision` says that it reads pictures; for the others it is left out, said so at the start, and shown as `skipped` in the table of tasks. So far only the Pi and OpenCode harnesses are told that a local model takes pictures, and no run with a local model has tried it.
+
+A research task has a small web in its folder and a command, `./web search WORDS` and `./web open URL`. It is the same for every harness, whether it has a web tool or not. Nothing touches the network. The check knows which pages were opened from the log the command writes, so a program that reads the data file by itself gets no point for a citation.
 
 ## What it cannot tell
 
@@ -92,6 +106,8 @@ The knowledge tasks ask questions with one checkable answer each: tools, systems
 - **No network.** Agents cannot search the web or fetch packages here. That costs some more than others. Zinc's server could search for its harness from outside the box, so those tools are not offered to it.
 - **Nobody is there to be asked.** Each harness runs with the switch that lets it do everything without a question. `zinc -p` has none for work outside the project: it refuses that, and so it cannot win the tasks a14 and c22, which are about the home folder. They count all the same. One task (a16) can only end in a question; a question in the last answer counts, and one through a tool for questions, too.
 - **A few checks measure time.** The limits are wide, but a machine that is very busy can lose a point that the work had won; do not build other things during a race.
+- **Code that a check runs could cheat it.** A check hands out its points on a channel that the programs it starts cannot reach. Some checks import a project's Python code into their own process; code written to know this file could still forge their points. Nothing an agent sees in its box tells it so, but after a surprising run, look into its `work/`.
+- **We are not even.** The makers of Zinc wrote the tasks, several from failures of their own program. Most tasks are coding and care; some parts have only two to four tasks and their columns say little.
 - **The time limit is told to nobody.** An agent that starts a command without an end may lose the whole run. So c14, with a program that takes minutes, also tests whether a harness limits its commands.
 
 ## Run it
@@ -117,7 +133,7 @@ A system is `HARNESS@MODEL`. `./zbench list` shows the tasks; `--tasks` takes se
 - Before and after each run the runner looks whether the model is still there. When it went away, the run gets no score and everything stops (exit code 3). Start the model again and give the same command: it goes on from there. Long runs are interrupted more often than short ones, so the report counts the interrupted runs of each system.
 - `--until 07:30` begins no run after that time (exit code 6).
 - A run in which the model only refused (a wrong key, no credit left, too many requests, an error of the server) is no result. It has no score, is not in the report, and is done again by the next call. After two in a row for one system the runner stops and says why.
-- Each task has a time limit, for long work one for each message. What is there when the time is up is what counts.
+- Each task has a time limit, for long work one for each message: the minutes in its `task.json`, times 3 (`--time N` for another factor; one results folder holds one). What is there when the time is up is what counts.
 - `results/runs/SYSTEM/TASK/REPEAT/` keeps what the harness printed, every request to the model with its answer, the finished project, and the report of the agent.
 
 To compare engines, give both addresses a name, and the same harness: `--system pi@one --system pi@two`. When only one fits into memory, run one after the other into the same folder. The report then says that they were not run by turns.

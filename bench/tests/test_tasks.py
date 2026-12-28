@@ -1,7 +1,7 @@
 """What every task must have. Whether its check is right is shown by `zbench prove`, which takes some minutes."""
 import json, os, re, tempfile, unittest
 from tests.util import C01, folder, model
-from core import CANARY, pack, prove, read, report, runner, sets, stamp, tasks, work
+from core import CANARY, count, pack, prove, read, report, runner, sets, stamp, tasks, work
 
 
 class Tasks(unittest.TestCase):
@@ -49,6 +49,13 @@ class Tasks(unittest.TestCase):
         self.assertEqual(len(quick), len(sets.QUICK), 'a task of the quick set is gone')
         self.assertLess(len(standard), len(tasks.load()))
         self.assertTrue({t.id for t in quick} <= {t.id for t in standard})
+
+    def test_the_readme_counts_what_is_there(self):
+        text = read(count.README)
+        self.assertEqual(text, count.numbers(text), 'run ./zbench count')
+        every = tasks.load()
+        for c in {t.category for t in every}:
+            self.assertIn(f'| {count.NAMES[c]} | ', text)
 
     def test_pack(self):
         with tempfile.TemporaryDirectory() as d:
