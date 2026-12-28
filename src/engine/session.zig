@@ -144,6 +144,8 @@ pub const Session = struct {
     runner: ?Runner = null,
     /// A cap on thinking tokens (think_budget.zig), set and cleared by the caller.
     think: ?*think_budget.Budget = null,
+    /// Tokens of thinking still to come before the cap: no round feeds more (think_budget).
+    think_room: usize = std.math.maxInt(usize),
     /// The same cap on its way through the runner, which keeps it inside the reply; set by think_budget.
     cap: ?@import("think_cap.zig").Cap = null,
     /// Token counts of the reply being generated (sampler penalties), set by streamPlain.
@@ -1094,6 +1096,7 @@ pub const Session = struct {
             } else try sampler.sampleC(alloc, logits, params, self.counts, self.prng.random());
             const id = if (self.output) |o| o.ids[index] else index;
             if (self.counts) |ct| try ct.add(self.gpa, id);
+            if (debug_env.topOut()) |f| if (self.output == null) @import("likely.zig").note(f, logits, id);
             return id;
         };
         const row = try alloc.dupe(f32, logits);
@@ -1201,7 +1204,7 @@ pub const Session = struct {
             const round_start = self.st.decodeNow();
             const start_ns = Gpu.now();
             if (copy) |c| if (self.constraint == null or self.constraint.?.forced().len == 0) {
-                if (try self.longRound(alloc, params, stop_id, last, budget - produced - 1, c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
+                if (try self.longRound(alloc, params, stop_id, last, @min(budget - produced - 1, self.think_room), c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
                     if (d.accept) |accept| accept(d.ctx, run.items[0..consumed], run_rows.items);
                     if (self.st.decode_profile) |profile| {
                         profile.device_calls += 1;
@@ -1214,7 +1217,7 @@ pub const Session = struct {
                     continue;
                 }
             };
-            const out = tokens[1..][0..@min(cap, budget - produced - 1)];
+            const out = tokens[1..][0..@min(cap, budget - produced - 1, self.think_room)];
             const history_len = self.history.items.len;
             try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
             self.history.appendAssumeCapacity(last);
@@ -1502,7 +1505,7 @@ pub const Session = struct {
     /// (nothing else reads them then); ZINC_ROUND_ROWS=1 keeps the rows (A/B).
     fn greedyRounds(self: *const Session, params: sampler.SampleParams) bool {
         // no penalty active: argmax fast paths ignore penalties and skip counts
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows();
+        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows() and debug_env.topOut() == null;
     }
 
     /// Plain greedy decode here can likewise bring back only the argmax: at
@@ -1527,6 +1530,7 @@ pub const Session = struct {
             const row: []f32 = if (long) |r| (if (r.buf.len > 0) r.row(w.position) else &.{}) else lg[w.position * V ..][0..V];
             if (self.constraint) |c| if (c.apply(row, null) == 0) break stop_id orelse self.model.cfg.eos_token_id;
             const chosen = top orelse try self.sampleVerified(alloc, row, params, draft, if (dice) |x| x.at(w.position) else null);
+            if (debug_env.topOut()) |f| if (row.len > 0) @import("likely.zig").note(f, row, chosen);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             if (self.constraint) |c| c.advance(chosen);
             w.ns += self.decodeElapsed(start);
@@ -1553,6 +1557,7 @@ pub const Session = struct {
             const r = if (on[0]) p else la + p;
             const start = self.st.decodeNow();
             const chosen = if (ids) |g| g[r] else try self.sampleVerified(alloc, lg[r * V ..][0..V], params, da orelse db, if (dice) |x| x.at(p) else null);
+            if (debug_env.topOut()) |f| @import("likely.zig").note(f, lg[r * V ..][0..V], chosen);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             w.ns += self.decodeElapsed(start);
             const next = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };

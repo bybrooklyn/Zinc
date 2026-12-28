@@ -237,6 +237,7 @@ test {
     _ = @import("sys/win_mem.zig"); // its pure helpers; the kernel32 calls are never reached here
     _ = @import("cli/startup_ui.zig");
     _ = @import("cli/chat/last.zig");
+    _ = @import("cli/draft_default.zig");
     _ = @import("cli/small_head.zig");
     _ = @import("cli/small_pull.zig");
     _ = @import("cli/chat/replay.zig");

@@ -100,6 +100,7 @@ pub fn run(
                 }
                 w.b.answered += 1;
             }
+            w.s.think_room = if (w.think) w.limit - w.b.thought else std.math.maxInt(usize);
             try w.pass(id);
             // the last answer token goes out but is not fed: the state then leads into
             // prompt + reply, and a continuation prefills one token (as a plain cap does)
@@ -125,6 +126,7 @@ pub fn run(
     var w: W = .{ .b = b, .ctx = ctx, .alloc = alloc, .limit = thinkLimit(b, max_tokens), .s = s, .max = max_tokens };
     defer w.ids.deinit(alloc);
     const images = s.images;
+    defer s.think_room = std.math.maxInt(usize);
     _ = try s.streamPlain(alloc, prompt, max_tokens, stop_id, params, &w, W.on);
     if (w.why == .answer) s.truncated = true;
     if (w.why != .think or s.limit.cut != null) return w.ids.items.len; // a time cap: no answer leg
@@ -134,7 +136,7 @@ pub fn run(
         return w.ids.items.len;
     }
 
-    // a speculative round may have fed past the stop: those tokens are thinking too
+    // ("answer now" can come in a round that fed past it: those tokens are thinking too)
     var next: std.ArrayList(u32) = .empty;
     defer next.deinit(alloc);
     try next.appendSlice(alloc, prompt);

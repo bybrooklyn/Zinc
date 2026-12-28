@@ -55,7 +55,7 @@ What Zinc notes by itself from chat to chat lies in `~/.zinc/memory`; `/memory` 
 | `--port N`, `--host IP` | 8080, 127.0.0.1 | Where it listens. Who may use it: [docs/29](29-tools-and-ui.md). |
 | `--api-key KEY` | none | Other computers need it, and get nothing where none is set. Tailscale devices may chat without it. |
 | `--model DIR`, `--experts FILE` | what `zn setup` made | A package or a checkpoint folder, and its experts file. |
-| `--mtp FILE`, `--dflash DIR` | what is there | Draft with the MTP head, or with a DSpine2 or DFlash2 model (CUDA only). Without a flag it takes a DSpine2 drafter from `~/.zinc/models/drafters`, else the head in the package or at `~/.zinc/models/mtp.safetensors` when all of it fits in VRAM. The DSpine2 drafter works for several conversations at once. Prompt lookup drafts where neither does. |
+| `--mtp FILE`, `--dflash DIR` | what is there | Draft with the MTP head, or with a DSpine2 or DFlash2 model (CUDA only). Without a flag it takes a DSpine2 drafter from `~/.zinc/models/drafters`, else the head in the package or at `~/.zinc/models/mtp.safetensors` when all of it fits in VRAM. The DSpine2 drafter works for several conversations at once. Prompt lookup drafts where neither does, except on Vulkan, whose drafted text is not the plain one with the real model: there only `--spec N` (or `"mtp": "on"`) drafts. |
 | `--spec N` | adapts | At most N drafted tokens a round; `0`: no drafting. |
 | `--ram N`, `--lite` | no limit | A limit in GiB for the whole engine; `--lite` is 8. Under 20 GiB of RAM Zinc sets one itself: 12 GiB, or 4 less than there is. `ZINC_NO_LITE=1` stops that. [docs/42](42-low-ram-and-idle.md) |
 | `--ctx N` | 1M | The longest conversation in tokens. A cap: nothing is reserved for it. |
@@ -83,7 +83,7 @@ A DSpine2 drafter is not part of the package. It is Tencent's, 1.1 GB, Apache-2.
 
 What runs worse than it could (the card lost, a picture read on the CPU, a chat gone to 4 bits, experts read from the disk) is said in one line each by `zinc` when it begins and by `zn status`, and stands under `fallbacks` in `/health`. A server that lost the card starts itself again to get it back, when nothing has run for 10 s and the card has room, at most once in 30 minutes (Linux).
 
-Switching drafting on or off can change the sampled text for a fixed seed: batched verification and single steps round logits differently, which decides close choices.
+With a temperature above 0, a fixed seed does not fix the text while drafting is on: a drafted token and an undrafted one use the random draw differently, DSpine2 draws its guesses from the same generator, and the length of the drafts follows the clock. Each token's chances stay the model's. At temperature 0 drafting left every logit as it was on an NVIDIA card (one prompt, 519 tokens).
 
 ## What a request may ask for
 

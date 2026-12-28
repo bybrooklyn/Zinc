@@ -133,6 +133,54 @@ test "repeat: steps, rounds of any size, cut back or not, with a cache or none: 
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+test "repeat: with the int8 trunk and a low rank of 256, steps and rounds, whole or cut back: the same bits" {
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    gpu.act8 = true;
+    Wide.real_heads = true;
+    Wide.low256 = true;
+    defer {
+        Wide.real_heads = false;
+        Wide.low256 = false;
+    }
+    var w: Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try offload.upload(gpu, &w.model, .{ .reserve = 0, .q8 = true, .classes = false });
+    const pool = try Pool.create(gpa, testing.io, 4);
+    defer pool.destroy();
+    const n = 32;
+    const np = 64;
+    const V = w.model.cfg.vocab_size;
+    var toks: [np + n + 128]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(0x256);
+    for (&toks) |*v| v.* = prng.random().uintLessThan(u32, 320);
+    const x: @import("xpf.zig").Opts = .{ .min_tokens = 4, .piece = 2, .mb = 64, .cpu = 0 };
+    const steps = try gpa.alloc(f32, n * V);
+    defer gpa.free(steps);
+    const got = try gpa.alloc(f32, n * V);
+    defer gpa.free(got);
+    var want: repeat.Parts = .{ .a = gpa };
+    defer want.deinit();
+    try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .n = n, .x = x, .chunk = 64 }, steps, &want);
+    var bad: usize = 0;
+    for ([_][2]usize{ .{ 2, 2 }, .{ 4, 4 }, .{ 4, 1 }, .{ 8, 3 }, .{ 40, 17 } }) |r| { // rows, kept
+        var parts: repeat.Parts = .{ .a = gpa };
+        defer parts.deinit();
+        try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .n = n, .x = x, .chunk = 64, .rounds = &.{r} }, got, &parts);
+        var buf: [4096]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buf);
+        try repeat.logits(steps, got, V, &out);
+        try out.writeAll(";");
+        try want.diff(&parts, &out);
+        if (std.mem.eql(u8, "the same bits; the same state", out.buffered())) continue;
+        std.debug.print("rounds of {d}, {d} kept: {s}\n", .{ r[0], r[1], out.buffered() });
+        bad += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 test "repeat: a round over copied text, 17 to 200 rows, whole or cut back, is steps' bits" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;

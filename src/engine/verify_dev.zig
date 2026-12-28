@@ -300,6 +300,8 @@ pub const Verify = struct {
         const vd = nv * c.v_head_dim;
         const cd = 2 * c.num_k_heads * c.k_head_dim + vd;
         const r = v.seg_off[si];
+        d.step_rows = hal.vulkan() and v.tree == null;
+        defer d.step_rows = false;
         try d.gdnKeep(c, li, &ls.gdn.?, n, off(x.raw, r * cd), off(x.z, r * vd), off(x.a, r * nv), off(x.b, r * nv), off(o, r * vd), off(qkv, r * cd));
     }
 
@@ -309,6 +311,8 @@ pub const Verify = struct {
         const vd = nv * c.v_head_dim;
         const cd = 2 * c.num_k_heads * c.k_head_dim + vd;
         const r = v.seg_off[si];
+        d.step_rows = hal.vulkan() and v.tree == null;
+        defer d.step_rows = false;
         try d.gdnRun(c, li, &ls.gdn.?, n, off(x.raw, r * cd), off(x.z, r * vd), off(x.a, r * nv), off(x.b, r * nv), off(o, r * vd), off(qkv, r * cd));
     }
 
@@ -379,7 +383,9 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, segs: []co
     if (hal.metal) hal.Backend.atWork(true); // (the GPU keeps its clock)
     defer if (hal.metal) hal.Backend.atWork(false);
     v.n = tokens.len;
-    try v.save(d, st, if (gdn_round.old()) null else gdn_tree.word(segs) catch null);
+    // Vulkan's tree kernels sum a head in another order than a step's: a chain goes the old way
+    const flat = gdn_round.old() or (hal.vulkan() and segs.len == 1);
+    try v.save(d, st, if (flat) null else gdn_tree.word(segs) catch null);
     // Time the whole round at the caller. Its host helpers overlap device work.
     const profile = st.decode_profile;
     st.decode_profile = null;
@@ -477,7 +483,7 @@ pub fn runLong(m: *const Model, st: *State, d: *Dev, tokens: []const u32) !void 
     d.long_idle = 0;
     v.n = tokens.len;
     v.head_lo = 0;
-    try v.save(d, st, try gdn_tree.word(&.{tokens.len}));
+    try v.save(d, st, if (hal.vulkan()) null else try gdn_tree.word(&.{tokens.len}));
     const profile = st.decode_profile;
     st.decode_profile = null;
     defer st.decode_profile = profile;

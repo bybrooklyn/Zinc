@@ -3,7 +3,8 @@
 //! the two words lay from each other there, and how far the engines are apart everywhere before.
 //! ZINC_TOP_IN=FILE: the words of such a file (the first number of a line) are written whatever the model
 //! would choose, so that two engines can be compared at every word of one text.
-//! For plain steps (--spec 0); the argmax then stays on the host, which reads whole rows.
+//! Drafted rounds note their rows too; the argmax then stays on the host, which reads whole rows.
+//! ZINC_TOP_IN is for plain steps (--spec 0) only.
 const std = @import("std");
 
 pub const width = 64;

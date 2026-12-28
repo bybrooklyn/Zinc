@@ -585,6 +585,12 @@ pub const Stats = struct {
 
 pub const default_lookup_depth: usize = 8;
 
+/// Lookup's depth with no --spec. 0 on Vulkan: its rounds do not give plain steps' text with
+/// the real model, so drafting there is asked for.
+pub fn lookupDefault(vulkan: bool) usize {
+    return if (vulkan) 0 else default_lookup_depth;
+}
+
 pub const Lookup = @import("spec_ngram.zig").Lookup;
 pub const Copy = @import("spec_copy.zig").Copy;
 pub const copy_least = @import("spec_copy.zig").least;

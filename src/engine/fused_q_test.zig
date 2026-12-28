@@ -994,3 +994,115 @@ test "hcUpMixPrefill declines bad shapes before touching the device (no GPU need
     try testing.expect(!try gpu.hcUpMixPrefill(good, 64, 0, 0, 0, false, 4, 0.25)); // still hcpf_off (or no hit)
     try testing.expect(!gpu.failed);
 }
+
+test "k_hc_up_mix4 and the plain up matvec each match the sums made on the CPU" {
+    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (hal.metal or hal.hip) return @import("../testkit.zig").skip("CUDA and Vulkan only", .{});
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(0x4c9);
+    const rnd = prng.random();
+    gpu.act8 = true;
+    const cols = 256;
+    const rb = Gpu.q8gRowBytes(cols, 6);
+    const inv_hc: f32 = 0.25;
+    for ([_]usize{ 128, 2048 }) |H| {
+        const rows = 4 * H;
+        const w = try a.alloc(u8, rows * rb);
+        @memset(w, 0);
+        for (0..rows) |r| {
+            const row = w[r * rb ..][0..rb];
+            rnd.bytes(row[0..cols]);
+            for (0..cols / 64) |g| std.mem.writeInt(u16, row[cols + 2 * g ..][0..2], @bitCast(@as(f16, @floatCast(rnd.float(f32) * 0.002 + 0.001))), .little);
+        }
+        const m: Mat = .{ .enc = .q8r64, .rows = rows, .cols = cols, .data = w };
+        try gpu.uploadQ8(m);
+        defer gpu.drop(m);
+        const rank = try a.alloc(f32, cols);
+        const normed = try a.alloc(f32, rows);
+        for (rank) |*v| v.* = rnd.floatNorm(f32) * 20;
+        for (normed) |*v| v.* = rnd.floatNorm(f32);
+        // the CPU: silu, int8 per 64, the integer sums by their scales, the sigmoid mix
+        var act: [cols]f32 = undefined;
+        var q: [cols]i32 = undefined;
+        var sx: [cols / 64]f64 = undefined;
+        for (rank, &act) |r, *o| {
+            const t = r * inv_hc;
+            o.* = t / (1 + @exp(-t));
+        }
+        for (0..cols / 64) |g| {
+            var top: f32 = 0;
+            for (act[g * 64 ..][0..64]) |v| top = @max(top, @abs(v));
+            for (act[g * 64 ..][0..64], q[g * 64 ..][0..64]) |v, *o| o.* = @intFromFloat(@round(v * (127 / top)));
+            sx[g] = top / 127;
+        }
+        const gate = try a.alloc(f64, rows);
+        const want = try a.alloc(f32, H);
+        for (gate, 0..) |*s, r| {
+            const row = w[r * rb ..][0..rb];
+            s.* = 0;
+            for (0..cols / 64) |g| {
+                var d: i32 = 0;
+                for (row[g * 64 ..][0..64], q[g * 64 ..][0..64]) |b, x| d += @as(i32, @as(i8, @bitCast(b))) * x;
+                const f: f16 = @bitCast(std.mem.readInt(u16, row[cols + 2 * g ..][0..2], .little));
+                s.* += @as(f64, f) * sx[g] * @as(f64, @floatFromInt(d));
+            }
+        }
+        for (want, 0..) |*o, j| {
+            var s: f64 = 0;
+            for (0..4) |k| s += normed[k * H + j] / (1 + @exp(-gate[k * H + j]));
+            o.* = @floatCast(s / 4);
+        }
+        const dr = try gpu.allocF32(cols);
+        const dn = try gpu.allocF32(rows);
+        const out = try gpu.allocF32(H);
+        const dg = try gpu.allocF32(rows);
+        defer for ([_]hal.DevPtr{ dr, dn, out, dg }) |p| gpu.freeDev(p);
+        try gpu.put(dn, normed);
+        try gpu.ensureHcumCnt(H / 64);
+        const sl = (try gpu.slotFor(out, H)).?;
+        const got = try a.alloc(f32, H);
+        const got_gate = try a.alloc(f32, rows);
+        for (0..3) |again| { // (the counters reset themselves)
+            try gpu.put(dr, rank);
+            var pw = gpu.find(m).?;
+            var pr = dr;
+            var pn = dn;
+            var po = out;
+            var pq = sl.xq;
+            var ps = sl.xs;
+            var pc = gpu.hcum_cnt;
+            var hh: u32 = @intCast(H);
+            var iv = inv_hc;
+            var p = [_]?*anyopaque{ &pw, &pr, &pn, &po, &pq, &ps, &pc, &hh, &iv };
+            try gpu.launch(try gpu.func("k_hc_up_mix4"), .{ @intCast(H / 16), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+            try gpu.get(got, out);
+            var far: usize = 0;
+            for (want, got) |x, y| far += @intFromBool(@abs(x - y) > 1e-4 * @max(1, @abs(x)));
+            if (far > 0) std.debug.print("fused, H {d}, run {d}: {d} of {d} far from the CPU's\n", .{ H, again, far, H });
+            try testing.expectEqual(@as(usize, 0), far);
+            const codes = try a.alloc(f32, H / 4);
+            try gpu.get(codes, sl.xq);
+            const c8: []const i8 = @ptrCast(codes);
+            var off: usize = 0;
+            for (0..H / 64) |g| {
+                var top: f32 = 0;
+                for (want[g * 64 ..][0..64]) |v| top = @max(top, @abs(v));
+                for (want[g * 64 ..][0..64], c8[g * 64 ..][0..64]) |v, c| off += @intFromBool(@abs(v * (127 / top) - @as(f32, @floatFromInt(c))) > 1);
+            }
+            if (off > 0) std.debug.print("fused, H {d}, run {d}: {d} int8 codes off\n", .{ H, again, off });
+            try testing.expectEqual(@as(usize, 0), off);
+        }
+        try gpu.put(dr, &act);
+        try gpu.quantX(dr, cols);
+        try gpu.mvDev(m, dr, dg);
+        try gpu.get(got_gate, dg);
+        var far: usize = 0;
+        for (gate, got_gate) |x, y| far += @intFromBool(@abs(x - y) > 1e-4 * @max(1, @abs(x)));
+        if (far > 0) std.debug.print("plain, H {d}: {d} of {d} far from the CPU's\n", .{ H, far, rows });
+        try testing.expectEqual(@as(usize, 0), far);
+    }
+    try testing.expect(!gpu.failed);
+}

@@ -4,6 +4,7 @@ const engine = @import("../engine/model.zig");
 const config = @import("../config.zig");
 const hal = @import("../gpu/hal.zig");
 const load = @import("load.zig");
+const draft_default = @import("draft_default.zig");
 
 /// Where a DSpine2 drafter that is here drafts by default. On Vulkan only for who asks
 /// (ZINC_DS2_VK=1): not measured on a real AMD or Intel card yet.
@@ -23,5 +24,5 @@ pub fn autoHead(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_di
 /// Drafting pays where it was measured: CUDA, the head and its experts in VRAM.
 pub fn autoFits(gpu: bool) bool {
     const p = engine.placement.current orelse return false;
-    return gpu and hal.api == .cuda and !hal.hip and p.mtp_x;
+    return draft_default.autoKeeps(gpu, hal.api, hal.hip, p.mtp_x);
 }
