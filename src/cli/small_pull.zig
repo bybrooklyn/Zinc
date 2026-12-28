@@ -7,7 +7,8 @@ const sums = @import("pull_sums.zig");
 const small_head = @import("small_head.zig");
 const setup = @import("setup.zig");
 
-pub const base = "https://huggingface.co/" ++ @import("zir_pull.zig").official_repo ++ "/resolve/main/mac/";
+/// Both default models have the same head, Qwen's own, so one copy serves them: in the former repository.
+pub const base = "https://huggingface.co/" ++ @import("former.zig").repo ++ "/resolve/main/mac/";
 pub const file: drafter.File = .{ .name = small_head.name, .size = 477_074_944, .sha256 = "8a14e17efffe8b4bc39cb5ba50722a2a982e6d74fab1f4e9bc1f56984d110e13".* };
 
 /// Where from and what; the tests have a server of their own.

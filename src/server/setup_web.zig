@@ -6,6 +6,7 @@ const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const steps = @import("../cli/setup_steps.zig");
 const zir_pull = @import("../cli/zir_pull.zig");
+const former = @import("../cli/former.zig");
 const zir = @import("../zir/zir.zig");
 const mount = @import("../zir/mount.zig");
 const preflight = @import("../preflight.zig");
@@ -197,7 +198,7 @@ fn job(o: Options) void {
     // only the explicitly chosen path runs, and `zn pull` itself picks the variant (choose)
     if (o.package and zir_pull.official_repo.len > 0 and !mount.isPackage(io, p.package)) {
         begin(.package);
-        if (!runNoted(io, &.{ zn, "pull", zir_pull.official_repo, "--out", p.package })) return fail("the package download stopped; start again to resume");
+        if (!runNoted(io, &.{ zn, "pull", "--out", p.package })) return fail("the package download stopped; start again to resume");
         if (!mount.isPackage(io, p.package)) return fail("the package is not complete");
         return;
     }
@@ -209,7 +210,8 @@ fn job(o: Options) void {
     }
     if ((steps.badShards(io, a, p.model) orelse 1) != 0 and o.download) {
         begin(.download);
-        if (!runNoted(io, &.{ zn, "pull", "--run", "--out", p.model })) return fail("the download stopped; start again to resume");
+        const theirs: []const u8 = if (former.isCheckpoint(io, std.heap.smp_allocator, p.model)) former.upstream else @import("../cli/pull.zig").default_repo;
+        if (!runNoted(io, &.{ zn, "pull", "--run", "--repo", theirs, "--out", p.model })) return fail("the download stopped; start again to resume");
     }
     if ((steps.badShards(io, a, p.model) orelse 1) != 0) return fail("the checkpoint is not complete");
     if (!steps.expertsOk(io, a, p.model, p.experts) and o.experts) {
@@ -265,7 +267,7 @@ pub fn status(alloc: std.mem.Allocator, serving: bool) ![]u8 {
         // offered first when there is no package and no complete checkpoint (setup.zig's order)
         if (!pkg and missing != 0 and zir_pull.official_repo.len > 0) {
             if (chosenVariant(c.io, a, c.paths.package, ram_gib_override orelse preflight.probeTotalRamGib(c.io), free_override orelse freeBytesAt(a, c.paths.package))) |v|
-                pkg_offer = .{ .name = v.name, .bytes = v.bytes, .gib = @as(f64, @floatFromInt(v.bytes)) / (1 << 30), .repo = zir_pull.official_repo };
+                pkg_offer = .{ .name = v.name, .bytes = v.bytes, .gib = @as(f64, @floatFromInt(v.bytes)) / (1 << 30), .repo = former.pick(c.io, a, c.paths.package) };
         }
     }
     take();

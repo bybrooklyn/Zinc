@@ -142,6 +142,25 @@ fn find(m: *const mf.Manifest, name: []const u8) ?*const mf.Entry {
     return null;
 }
 
+test "zir: a checkpoint with its own head takes the same --mtp file and refuses another" {
+    var f = try fixture();
+    defer f.deinit();
+    const io = testing.io;
+    const d = f.tmp.dir;
+    const head = try d.readFileAlloc(io, "mtp.safetensors", f.arena.allocator(), .unlimited);
+    try d.writeFile(io, .{ .sub_path = "model/head.safetensors", .data = head });
+    try d.writeFile(io, .{ .sub_path = "model/model.safetensors.index.json", .data = "{\"weight_map\":{\"lm_head.weight\":\"model.safetensors\",\"mtp.fc_hidden.weight\":\"head.safetensors\"}}" });
+    const other = try f.arena.allocator().dupe(u8, head);
+    other[other.len - 1] ^= 1;
+    try d.writeFile(io, .{ .sub_path = "mtp.safetensors", .data = other });
+    try testing.expectError(error.OtherHead, zb.build(io, testing.allocator, &f.opts, null));
+    try d.writeFile(io, .{ .sub_path = "mtp.safetensors", .data = head });
+    _ = try zb.build(io, testing.allocator, &f.opts, null);
+    var pkg = try zv.open(io, testing.allocator, f.opts.out_dir);
+    defer pkg.deinit();
+    try testing.expectEqual(@as(usize, 1), mf.component(pkg.manifest(), "mtp").?.entries.len);
+}
+
 test "zir: build, verify, and the stored bytes are what the engine would make" {
     var f = try fixture();
     defer f.deinit();

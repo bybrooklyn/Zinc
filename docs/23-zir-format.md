@@ -3,7 +3,7 @@
 The audit's §6 (IR-01, IR-02, IR-03, IR-08, IR-09). Users download ready-to-run quantized files
 instead of the 104 GiB BF16 checkpoint plus a `zn quant` run. Stage 1 (built) is the format, a
 converter and a verifier. Stage 2 (built) is the engine loading a package. Stage 3 is download,
-signing and publishing. Published since 2026-12-10 as `Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B`
+signing and publishing. Published since 2026-12-10 as `Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B` (the former default; 1.3 takes `...-A3B-normal`, see "Two repositories")
 (`default` 42.0 GB, `lite` 30.8 GB, built 12-10); it is what `zn pull` and `zn setup` fetch. Code: `src/zir/`, CLI
 `src/cli/zir.zig`, `zir_pull.zig`, `zir_publish.zig`.
 
@@ -309,7 +309,7 @@ gates and the HC mixer as `q8r64`; since 2026-12-18 the builder keeps those BF16
 checkpoint runs the gates and the mixer. A card with room for the tiered or BF16 trunk cannot use it
 from any package: the rest of the trunk is int8 there.
 
-**Published variants.** Two are published (defined in `cli/zir_pull.zig`
+**Published variants.** The former default's repository holds two (`zn` lists only what its own default has, `cli/zir_pull.zig`
 `published_variants`; sizes modelled from the checkpoint headers and the measured macpkg
 below, exact numbers from each build's own manifest at publish time). Both share the trunk:
 int8 (`q8r64`) trunk + lm_head, BF16 embed, the owner's `experts-mix128k.q4x` (12.97 GiB,
@@ -330,22 +330,58 @@ stay file-mapped rather than copied.
 `--no-vision`/`--no-mtp` at pull time shrink either variant further (the `mtp`/`vision`
 shards are simply not fetched; `default` then matches `lite`'s footprint apart from PLE).
 
+**Two repositories** (1.3).
+
+| Repository | Holds | Who takes it |
+|---|---|---|
+| `Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B` | the former default (`default`, `lite`, `mac/`), unchanged | zn 1.0 to 1.2; later zn when named, or in a folder that has it |
+| `Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B-normal` | Qwen's own, one package with `manifest.json` at the root | zn 1.3, new downloads |
+
+Why not one repository: an old zn would fetch 42 GB of another model on its next `zn pull`; `lite`
+would be of one model and `default` of the other; and there would be nothing to go back to.
+
+```sh
+R=Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B-normal
+zn zir sign --key KEY --release 1 DIR          # later builds: one more each time
+zn zir publish --repo $R --private --yes DIR   # no --variant: no variants.json
+hf upload $R CARD.md README.md
+# public: the repository's page on Hugging Face, Settings, Change visibility
+```
+
+No `lite` package of the new default is published. To add one, publish both under `--variant`
+names (`default`, `lite`; shards already there are not sent again) and upload `variants.json`, with
+the two lines `publish` prints, last: `zn` reads it before the root's manifest.
+
+Way back: make `$R` private again. Installed models keep working, and a new 1.3 download fails with
+"no such package" until `zn pull` is given the former repository's name; nothing in the former one has
+to be undone. To return the default itself, change `official_repo` and release.
+
+`zn pull` without a name looks at the folder: a stopped pull goes on with what it was taking
+(`pulling`), a former default (its manifest, or shards of an older zn's stopped pull) stays one, else
+the new default. Release numbers count within one repository: naming the former one over the new
+one needs no `--allow-older`. The Mac's small draft head is taken from the former repository's `mac/`
+for both, as the MTP head is Qwen's in both.
+
 **Build commands** (for the night runner; they read the real 104 GiB checkpoint and are
-not run by tests). Revision `f0e908ccd78b6138c1282bf95c45c3750c72a148` is the upstream commit
-the raw directory's files record ambiguously (see Provenance), so it is passed explicitly:
+not run by tests). Revision `c93e56b88723044caa5fb44d752795e41f7a0cc8` is the commit of
+`Qwen/Qwen4-35B-A3B` to build from, passed explicitly (see Provenance). The v1.0 package was
+built from `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` at `f0e908ccd78b6138c1282bf95c45c3750c72a148`:
 
 ```sh
 # default: q8g32 PLE with 1% hot rows BF16 (the builder's default), vision, MTP
 zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts-mix128k.q4x \
   --out ~/zir-pkg/default --mtp ~/.zinc/models/mtp.safetensors \
   --ple-codec q8g32 \
-  --repo OBLITERATUS/Qwen4-35B-A3B-OBLITERATED --revision f0e908ccd78b6138c1282bf95c45c3750c72a148
+  --repo Qwen/Qwen4-35B-A3B --revision c93e56b88723044caa5fb44d752795e41f7a0cc8
 # lite: q4g32 PLE with 1% hot rows BF16, no vision, MTP
 zn zir build --model ~/.zinc/models/raw --experts ~/.zinc/models/experts-mix128k.q4x \
   --out ~/zir-pkg/lite --mtp ~/.zinc/models/mtp.safetensors \
   --no-vision --ple-codec q4g32 \
-  --repo OBLITERATUS/Qwen4-35B-A3B-OBLITERATED --revision f0e908ccd78b6138c1282bf95c45c3750c72a148
+  --repo Qwen/Qwen4-35B-A3B --revision c93e56b88723044caa5fb44d752795e41f7a0cc8
 ```
+
+Qwen's checkpoint holds the MTP head, so `--mtp` can be left out and `--mtp-vocab FILE` given
+alone. A `--mtp` file is accepted only if its tensors are the same as the checkpoint's.
 
 No `--ple-hot` flag: the CLI default is `hot.auto` (1% of rows BF16, `ple.hot1`), which is
 what the sizes above assume (0.21 GiB of hot rows in each). `--ple-hot 0` would keep none and

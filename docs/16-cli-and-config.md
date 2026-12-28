@@ -15,7 +15,7 @@ One program with two names. `zinc` opens the coding agent, `zn` is every other c
 | `zn service install` | Start it with the computer (systemd, so Linux only). Also `uninstall`, `status`, `print`. |
 | `zn claude`, `codex`, `pi`, `hermes`, `opencode` | Run that agent on the local model. Starts the server when there is none. What stands behind `--serve-args` goes to that server. `--dry-run` only prints what would run. |
 | `zn setup` | Get a working model, step by step. `--web`: in the browser. `--yes`: ask nothing. |
-| `zn pull` | Download the model (resumable, checked against its signature). `--variant lite`: 31 GB instead of 42, with the n-gram table in 4 bits and no vision. `--run`: the raw 112 GB checkpoint. `--mtp`: the MTP head only. `--drafter`: the DSpine2 drafter only. |
+| `zn pull` | Download the model, Qwen4-35B-A3B (resumable, checked against its signature). A folder keeps the model it has. `zn pull Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B`: the former default, with its refusals removed; there `--variant lite` is 31 GB instead of 42, with the n-gram table in 4 bits and no vision. `--run`: the raw 112 GB checkpoint. `--mtp`: the MTP head only. `--drafter`: the DSpine2 drafter only. |
 | `zn doctor` | Check this computer and say what to fix. `zn devices` lists the graphics cards. |
 | `zn plan` | Where the model's parts would go, without loading anything. |
 | `zn sandbox-check` | Try to break each rule of the sandbox that `zinc`'s commands run in, and say what held. |

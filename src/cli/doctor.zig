@@ -11,6 +11,7 @@ const config = @import("../config.zig");
 const wizard = @import("wizard.zig");
 const setup = @import("setup.zig");
 const pull = @import("pull.zig");
+const former = @import("former.zig");
 const load = @import("load.zig");
 const mount = @import("../zir/mount.zig");
 const zir = @import("../zir/zir.zig");
@@ -411,6 +412,8 @@ fn package(io: std.Io, gpa: std.mem.Allocator, r: *Report, dir: []const u8) !voi
         bytes += s.bytes;
     };
     try r.line(.ok, "model", "{s}: package, {d:.1} GiB, checked when it was installed", .{ dir, gib(bytes) });
+    try r.line(.info, "made from", "{s}", .{m.provenance.upstream_repo});
+    if (std.mem.eql(u8, m.provenance.upstream_repo, former.upstream)) try r.fix("a new default is out: zn pull {s}   (42 GB; this one keeps working)", .{@import("zir_pull.zig").official_repo});
     for (m.components, 0..) |c, ci| {
         const what = if (std.mem.eql(u8, c.name, "experts")) "experts" else if (std.mem.eql(u8, c.name, "mtp")) "MTP head" else if (std.mem.eql(u8, c.name, "vision")) "vision" else continue;
         if (zir.stamp.has(set, ci)) try r.line(.ok, what, "in the package", .{}) else try r.line(.info, what, "left out of this package (zn pull adds it)", .{});

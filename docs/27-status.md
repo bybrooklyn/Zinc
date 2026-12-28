@@ -81,7 +81,7 @@ The llama.cpp chat UI is copyright © 2023–2026 The ggml authors and licensed 
 ## From the original weights
 
 ```sh
-hf download OBLITERATUS/Qwen4-35B-A3B-OBLITERATED --local-dir model   # 112 GB, or: zn pull --run
+hf download Qwen/Qwen4-35B-A3B --local-dir model   # 112 GB, or: zn pull --run
 zn gen --model model --user "What is 17 * 3?"
 
 zn quant --model model --measure 10                       # compare formats on one layer
