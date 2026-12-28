@@ -1732,6 +1732,9 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
         x.deinit();
         return null;
     };
+    var left: usize = 0;
+    for (model.layers) |*l| left += @intFromBool(l.moe.bp != null and !bpx.cacheable(l.moe.bp.?));
+    if (left > 0) std.debug.print("expert cache: {d} of {d} layers mix formats no kernels here run together; their experts run on the CPU\n", .{ left, model.layers.len });
     if (gpa.alloc(?bpx.Layer, model.layers.len)) |bps| {
         defer gpa.free(bps);
         for (bps, model.layers) |*b, *l| b.* = l.moe.bp;

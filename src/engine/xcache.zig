@@ -174,10 +174,9 @@ pub const XCache = struct {
     /// Slots of several sizes (xsizes.zig), when the file has experts at 3 and at 4 bits, or wide layers: a slot number
     /// then counts sh.unit bytes, and quotas count the largest slots a layer's bytes would hold.
     two: ?Two = null,
-    lcls: u2 = 0, // the size class of the layer set last, if it is uniform
     /// Wide layers (bpx.isWide): matvec_wide.cu's kernels kz, which layers those are (wide [L], empty: none), and the
-    /// resident ones' experts, packed: rmap [E] u32 in VRAM (offset / 16 | class << 30), rat the same on the host,
-    /// rlen the bytes.
+    /// resident ones' experts, packed: rmap [E] u32 in VRAM (offset / wide_align | formats << id_shift), rat the same on
+    /// the host, rlen the bytes.
     kz: [2]?hal.Func = .{ null, null },
     wide: []bool = &.{},
     rmap: []Ptr = &.{},
@@ -205,11 +204,14 @@ pub const XCache = struct {
     /// Run after every step's fills (xadapt.zig resizes here, between steps).
     after_step: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null,
 
+    /// A slot id's bits below the expert's formats (cls), and the step of a packed resident layer's offsets.
+    const id_shift = 26;
+    const id_mask: u32 = (1 << id_shift) - 1;
+    const wide_align = 256;
+
     const Two = struct {
-        sh: xsizes.Shape,
-        off: [NC][5]usize, // each size's `off`, and its bytes
-        keys: [NC]u8, // each size's key (sizeKey), sh.n of them, ascending
-        by_bits: bool, // the key is the expert's bits (wide layers); else 1: tcq4
+        sh: xsizes.Shape, // (sh.bytes[0..sh.n] ascending: a class is an expert's bytes)
+        by_bits: bool, // some layer is wide: a slot may be wider than what a uniform layer's kernels read
         cls: []u8, // [L][E] the expert's size class
         slabs: []u8, // each slab's class
         room: []usize, // [L] the quotas asked for last
@@ -249,7 +251,6 @@ pub const XCache = struct {
         x.kinds = .{ bp.gu[0].kind, bp.dn[0].kind };
         x.on_mix = bpx.onMix(bp);
         x.on_wide = bpx.isWide(bp);
-        x.lcls = if (x.two) |*w| classOfExpert(w, x.kinds[0], x.kinds[1]) else 0;
         if (!x.on_mix) return;
         x.fm = @splat(x.kinds[0].gpuFmt());
         x.fd = @splat(x.kinds[1].gpuFmt());
@@ -277,7 +278,7 @@ pub const XCache = struct {
         }
         if (x.cls.len == 0) x.cls = try x.gpa.alloc(u8, x.layers * x.experts);
         for (0..x.layers) |li| for (0..x.experts) |e| {
-            x.cls[li * x.experts + e] = if (layers[li]) |l| bpx.slotClass(l, e) else 0;
+            x.cls[li * x.experts + e] = if (layers[li]) |l| (if (bpx.isWide(l)) bpx.wideCode(l, e) else @as(u8, bpx.slotClass(l, e)) << 30 - id_shift) else 0;
         };
         // (a slot takes the largest expert: devstep sizes it so, by bpx.widest)
         if (wide and x.quota > 0) for (layers) |ol| if (ol) |l| if (bpx.cacheable(l)) for (l.gu, l.dn) |g, d| {
@@ -298,18 +299,6 @@ pub const XCache = struct {
         return x.takeFormats(bps);
     }
 
-    fn sizeKey(by_bits: bool, g: bpx.Kind, d: bpx.Kind) u8 {
-        return if (by_bits) @max(g.bits(), d.bits()) else @intFromBool(g == .tcq4);
-    }
-
-    fn classOfKey(w: *const Two, key: u8) u2 {
-        return @intCast(std.mem.indexOfScalar(u8, w.keys[0..w.sh.n], key) orelse 0);
-    }
-
-    fn classOfExpert(w: *const Two, g: bpx.Kind, d: bpx.Kind) u2 {
-        return classOfKey(w, sizeKey(w.by_bits, g, d));
-    }
-
     /// Slots of several sizes where the cached layers are row trellises of both, or some layer is wide; else one size
     /// stays (also beside 8-bit experts).
     fn multiSizes(x: *XCache, layers: []const ?bpx.Layer) !void {
@@ -318,25 +307,19 @@ pub const XCache = struct {
         for (layers) |ol| if (ol) |l| if (bpx.cacheable(l) and bpx.isWide(l)) {
             by_bits = true;
         };
-        var bits: [9][2]u8 = @splat(.{ 0, 0 }); // the widest halves of each key
+        var sizes: [NC]usize = undefined; // the experts' bytes, ascending
+        var n: usize = 0;
         for (layers) |ol| if (ol) |l| if (bpx.cacheable(l)) for (l.gu, l.dn) |g, d| {
             if (!by_bits and (!g.kind.rowTrellis() or !d.kind.rowTrellis())) return;
-            const b = &bits[sizeKey(by_bits, g.kind, d.kind)];
-            b.* = .{ @max(b[0], g.kind.bits()), @max(b[1], d.kind.bits()) };
-        };
-        var off: [NC][5]usize = undefined;
-        var keys: [NC]u8 = @splat(0);
-        var sizes: [NC]usize = undefined;
-        var n: usize = 0;
-        for (bits, 0..) |b, key| {
-            if (b[0] == 0) continue;
-            if (n == NC or b[0] > 6 or b[1] > 6) return;
-            off[n] = offsets(x.hidden, x.inter, b);
-            keys[n] = @intCast(key);
-            sizes[n] = off[n][4];
-            if (n > 0 and sizes[n] <= sizes[n - 1]) return;
+            const b = expertBytes(x.hidden, x.inter, g.kind, d.kind);
+            var at: usize = 0;
+            while (at < n and sizes[at] < b) at += 1;
+            if (at < n and sizes[at] == b) continue;
+            if (n == NC) return;
+            std.mem.copyBackwards(usize, sizes[at + 1 .. n + 1], sizes[at..n]);
+            sizes[at] = b;
             n += 1;
-        }
+        };
         if (by_bits and x.region.maxSlabs() < n) return; // (a size without a slab would have no slot at all)
         const sh = xsizes.Shape.of(sizes[0..n], x.region.slab) orelse return;
         const q = try x.gpa.alloc(usize, x.layers);
@@ -350,11 +333,11 @@ pub const XCache = struct {
             @memset(slabs, 0);
             const room = try x.gpa.alloc(usize, x.layers);
             for (room, 0..) |*r, l| r.* = x.s.base[l + 1] - x.s.base[l];
-            const w: Two = .{ .sh = sh, .off = off, .keys = keys, .by_bits = by_bits, .cls = cls, .slabs = slabs, .room = room };
             for (layers, 0..) |ol, li| if (ol) |l| if (bpx.cacheable(l)) for (l.gu, l.dn, 0..) |g, d, e| {
-                cls[li * x.experts + e] = classOfExpert(&w, g.kind, d.kind);
+                const b = expertBytes(x.hidden, x.inter, g.kind, d.kind);
+                cls[li * x.experts + e] = @intCast(std.mem.indexOfScalar(usize, sh.bytes[0..sh.n], b).?);
             };
-            break :two w;
+            break :two .{ .sh = sh, .by_bits = by_bits, .cls = cls, .slabs = slabs, .room = room };
         };
         x.s.cls = x.two.?.cls;
         @memcpy(q, x.two.?.room);
@@ -368,13 +351,16 @@ pub const XCache = struct {
     pub fn poolStride(x: *const XCache) usize {
         return if (x.two) |w| w.sh.unit else x.stride;
     }
-    /// The layout (gate_up tiles, scales, down tiles, scales, end) of (li, e)'s slot.
-    fn slotOff(x: *const XCache, li: usize, e: usize) [5]usize {
-        return if (x.two) |w| w.off[w.cls[li * x.experts + e]] else .{ x.off[0], x.off[1], x.off[2], x.off[3], x.slot_bytes };
+    /// The layout (gate_up tiles, scales, down tiles, scales, end) of (li, e)'s slot: its own widths where slots are
+    /// sized or the layer is wide, else the widest's.
+    fn slotOff(x: *const XCache, li: usize, e: usize, bp: bpx.Layer) [5]usize {
+        if (x.two == null and !x.isWideLayer(li)) return .{ x.off[0], x.off[1], x.off[2], x.off[3], x.slot_bytes };
+        return offsets(x.hidden, x.inter, .{ bp.gu[e].kind.bits(), bp.dn[e].kind.bits() });
     }
     /// slotOff for the layer set last, uniform, in the pool or (one size) resident.
     fn layerOff(x: *const XCache, pool_: Ptr) [4]usize {
-        return if (x.two) |w| (if (pool_ == x.pool) w.off[x.lcls][0..4].* else x.off) else x.off;
+        if (x.two == null or pool_ != x.pool) return x.off;
+        return offsets(x.hidden, x.inter, .{ x.kinds[0].bits(), x.kinds[1].bits() })[0..4].*;
     }
 
     /// The number the kernels' tables name (li, e)'s slot sl by: its place in the pool, with its class.
@@ -383,7 +369,7 @@ pub const XCache = struct {
     }
     /// slotId for expert i = li * experts + e (the routing maps).
     pub fn idAt(x: *const XCache, i: usize, sl: u32) u32 {
-        return x.phys[sl] | if (x.cls.len > 0) @as(u32, x.cls[i]) << 30 else 0;
+        return x.phys[sl] | if (x.cls.len > 0) @as(u32, x.cls[i]) << id_shift else 0;
     }
 
     /// The slots an average layer has: more than quota with two sizes.
@@ -413,7 +399,10 @@ pub const XCache = struct {
         if (x.rcls[li] != 0) return;
         const p = try x.gpu.allocFor(.scratch, (x.experts + 3) / 4);
         errdefer x.gpu.freeDev(p);
-        try hal.Backend.upload(p, c, x.gpu.stream);
+        const one = try x.gpa.alloc(u8, c.len);
+        defer x.gpa.free(one);
+        for (one, c) |*d, v| d.* = @intFromBool(v != 0); // (matvec_mix.cu's: 0 or 1)
+        try hal.Backend.upload(p, one, x.gpu.stream);
         try hal.Backend.syncStream(x.gpu.stream);
         x.rcls[li] = p;
     }
@@ -438,7 +427,7 @@ pub const XCache = struct {
     pub fn residentBytes(hidden: usize, inter: usize, bits: [2]u8, bp: bpx.Layer) u64 {
         if (!bpx.isWide(bp)) return slotBytesBits(hidden, inter, bits) * bp.gu.len;
         var n: u64 = 0;
-        for (bp.gu, bp.dn) |g, d| n += expertBytes(hidden, inter, g.kind, d.kind);
+        for (bp.gu, bp.dn) |g, d| n += std.mem.alignForward(usize, expertBytes(hidden, inter, g.kind, d.kind), wide_align);
         return n;
     }
 
@@ -681,8 +670,10 @@ pub const XCache = struct {
         const at = x.rat[li];
         var bytes: u64 = 0;
         for (at, bp.gu, bp.dn) |*v, g, d| {
-            v.* = @intCast(bytes / 16 | @as(u64, bpx.wideClass(g.kind).?) << 30);
-            bytes += expertBytes(x.hidden, x.inter, g.kind, d.kind);
+            const at_ = bytes / wide_align;
+            if (at_ > id_mask) return error.Unsupported;
+            v.* = @intCast(at_ | @as(u64, @as(u8, bpx.wideClass(g.kind).?) << 3 | bpx.wideClass(d.kind).?) << id_shift);
+            bytes += std.mem.alignForward(u64, expertBytes(x.hidden, x.inter, g.kind, d.kind), wide_align);
         }
         if (x.rmap[li] == 0) x.rmap[li] = try x.gpu.allocFor(.scratch, x.experts);
         try hal.Backend.upload(x.rmap[li], std.mem.sliceAsBytes(at), x.gpu.stream);
@@ -693,7 +684,7 @@ pub const XCache = struct {
             const o = offsets(x.hidden, x.inter, .{ g.kind.bits(), d.kind.bits() });
             if (o[4] > x.rowbuf.len) return error.Unsupported;
             stageAt(o, g, d, x.rowbuf[0..o[4]]);
-            try hal.Backend.upload(p + @as(u64, v & 0x3FFFFFFF) * 16, x.rowbuf[0..o[4]], x.gpu.stream);
+            try hal.Backend.upload(p + @as(u64, v & id_mask) * wide_align, x.rowbuf[0..o[4]], x.gpu.stream);
             try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
         }
         x.rlen[li] = bytes;
@@ -739,7 +730,7 @@ pub const XCache = struct {
     /// device-to-device instead of re-streaming it from RAM (audit B3). The copy goes on
     /// the main stream after waitFills: fills, resizes and frees are all ordered on it.
     pub fn held(x: *XCache, li: usize, e: usize) ?Ptr {
-        if (x.resident(li)) return x.res[li] + if (x.isWideLayer(li)) @as(u64, x.rat[li][e] & 0x3FFFFFFF) * 16 else e * x.slot_bytes;
+        if (x.resident(li)) return x.res[li] + if (x.isWideLayer(li)) @as(u64, x.rat[li][e] & id_mask) * wide_align else e * x.slot_bytes;
         if (x.mixedSlots()) return null;
         const sl = x.s.peek(li, e) orelse return null;
         return x.slotAddr(sl);
@@ -1018,7 +1009,7 @@ pub const XCache = struct {
         var need: usize = 0;
         for (s.pending[start..s.n_pending]) |p| {
             const bp = x.lbp[p.li];
-            if (x.pieces(x.slotOff(p.li, p.e), &bp.gu[p.e], &bp.dn[p.e]) == null) need += 1;
+            if (x.pieces(x.slotOff(p.li, p.e, bp), &bp.gu[p.e], &bp.dn[p.e]) == null) need += 1;
         }
         if (need == 0) {
             x.n_staged = s.n_pending;
@@ -1035,7 +1026,7 @@ pub const XCache = struct {
                     const i = j.start + ti;
                     const p = j.x.s.pending[i];
                     const bp = j.x.lbp[p.li];
-                    const o = j.x.slotOff(p.li, p.e);
+                    const o = j.x.slotOff(p.li, p.e, bp);
                     if (j.x.pieces(o, &bp.gu[p.e], &bp.dn[p.e]) != null) return;
                     stageAt(o, &bp.gu[p.e], &bp.dn[p.e], j.x.rowbuf[i * j.x.slot_bytes ..][0..o[4]]);
                 }
@@ -1045,7 +1036,7 @@ pub const XCache = struct {
         } else {
             for (s.pending[start..s.n_pending], start..) |p, i| {
                 const bp = x.lbp[p.li];
-                const o = x.slotOff(p.li, p.e);
+                const o = x.slotOff(p.li, p.e, bp);
                 if (x.pieces(o, &bp.gu[p.e], &bp.dn[p.e]) != null) continue;
                 stageAt(o, &bp.gu[p.e], &bp.dn[p.e], x.buf(i)[0..o[4]]);
             }
@@ -1101,7 +1092,7 @@ pub const XCache = struct {
         for (x.s.pending[0..x.s.n_pending], 0..) |p, i| {
             const dst = x.slotAddr(p.slot);
             const bp = x.lbp[p.li];
-            const o = x.slotOff(p.li, p.e);
+            const o = x.slotOff(p.li, p.e, bp);
             if (x.pieces(o, &bp.gu[p.e], &bp.dn[p.e])) |ps| {
                 for (ps) |pc| try hal.Backend.upload(dst + pc.off, pc.src, x.fstream);
             } else try hal.Backend.upload(dst, x.buf(i)[0..o[4]], x.fstream);
@@ -1157,7 +1148,7 @@ pub const XCache = struct {
 
     /// Upload (li, e) into pool slot sl now, through rowbuf (xfreq's seeding, before any step).
     pub fn fillSlot(x: *XCache, li: usize, e: usize, sl: usize, bp: bpx.Layer) !void {
-        const o = x.slotOff(li, e);
+        const o = x.slotOff(li, e, bp);
         stageAt(o, &bp.gu[e], &bp.dn[e], x.rowbuf[0..o[4]]);
         try hal.Backend.upload(x.slotAddr(sl), x.rowbuf[0..o[4]], x.gpu.stream);
         try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
@@ -1695,8 +1686,7 @@ pub const XCache = struct {
     /// Where a half's tiles and scales lie in a slot of class 0 and in one of class 1.
     fn mixAt(x: *const XCache, pool_: Ptr, half: usize) [4]u64 {
         const o: [2][4]usize = if (x.two != null and pool_ == x.pool and x.fm[0] != x.fm[1]) blk: {
-            const w = &x.two.?; // class 0 tcq3r, 1 tcq4
-            break :blk .{ w.off[classOfExpert(w, .tcq3r, .tcq3r)][0..4].*, w.off[classOfExpert(w, .tcq4, .tcq4)][0..4].* };
+            break :blk .{ offsets(x.hidden, x.inter, .{ 3, 3 })[0..4].*, offsets(x.hidden, x.inter, .{ 4, 4 })[0..4].* };
         } else @splat(x.layerOff(pool_));
         return .{ o[0][2 * half], o[0][2 * half + 1], o[1][2 * half], o[1][2 * half + 1] };
     }
@@ -1742,25 +1732,14 @@ pub const XCache = struct {
         try x.gpu.launch(x.km[1] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 128, 1, 1 }, 0, &p);
     }
 
-    /// Where a half's tiles (low 32 bits) and scales lie in a slot of each class (bpx.wideClass), from the slot's start.
-    fn wideAt(x: *const XCache, pool_: Ptr, half: usize) [4]u64 {
-        const packed_ = x.residentMap(pool_) != 0;
-        var at: [4]u64 = undefined;
-        for ([_]u8{ 2, 3, 4, 6 }, &at) |bits, *v| {
-            const o: [4]usize = if (packed_) offsets(x.hidden, x.inter, .{ bits, bits })[0..4].* else if (x.two != null and pool_ == x.pool) x.two.?.off[classOfKey(&x.two.?, bits)][0..4].* else x.off;
-            v.* = o[2 * half] | @as(u64, o[2 * half + 1]) << 32;
-        }
-        return at;
-    }
-
     /// mixMv for a wide layer (k_xz_mv).
     fn wideMv(x: *XCache, pool_: Ptr, stride: usize, table: Ptr, xq: Ptr, xs: Ptr, xstride_: usize, out_: Ptr, half: usize) !void {
         var pool = pool_;
         var sl = table + 4;
         var cnt = table;
         var map = x.residentMap(pool_);
-        var sb: u64 = if (map != 0) 16 else stride;
-        var at = x.wideAt(pool_, half);
+        var sb: u64 = if (map != 0) wide_align else stride;
+        var hf: u32 = @intCast(half);
         var pq = xq;
         var ps = xs;
         var xstride: u64 = xstride_;
@@ -1768,7 +1747,7 @@ pub const XCache = struct {
         var rows: u32 = @intCast(if (half == 0) 2 * x.inter else x.hidden);
         var cols: u32 = @intCast(if (half == 0) x.hidden else x.inter);
         var L = lanes(cols);
-        var p = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &at[0], &at[1], &at[2], &at[3], &pq, &ps, &xstride, &out, &rows, &cols, &L, &map };
+        var p = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &hf, &pq, &ps, &xstride, &out, &rows, &cols, &L, &map };
         try x.gpu.launch(x.kz[0] orelse return error.Unsupported, .{ blocks(rows), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p);
     }
 
@@ -1777,8 +1756,8 @@ pub const XCache = struct {
         var pool = pool_;
         var pg = grp;
         var map = x.residentMap(pool_);
-        var sb: u64 = if (map != 0) 16 else stride;
-        var at = x.wideAt(pool_, half);
+        var sb: u64 = if (map != 0) wide_align else stride;
+        var hf: u32 = @intCast(half);
         var pq = xq;
         var ps = xs;
         var xr: u64 = xst[0];
@@ -1788,7 +1767,7 @@ pub const XCache = struct {
         var rows: u32 = @intCast(if (half == 0) 2 * x.inter else x.hidden);
         var cols: u32 = @intCast(if (half == 0) x.hidden else x.inter);
         var L = lanes(cols);
-        var p = [_]?*anyopaque{ &pool, &pg, &sb, &at[0], &at[1], &at[2], &at[3], &pq, &ps, &xr, &xh, &out, &ors, &rows, &cols, &L, &map };
+        var p = [_]?*anyopaque{ &pool, &pg, &sb, &hf, &pq, &ps, &xr, &xh, &out, &ors, &rows, &cols, &L, &map };
         try x.gpu.launch(x.kz[1] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 256, 1, 1 }, 0, &p);
     }
 

@@ -151,32 +151,43 @@ fn wideBackend() bool {
     return !hal.metal and !hal.hip and hal.api != .vulkan;
 }
 
-/// The class a wide layer's expert goes to the kernels with (matvec_wide.cu), or null: not one of its formats.
-pub fn wideClass(k: Kind) ?u2 {
+/// The code a wide layer's half goes to the kernels with (matvec_wide.cu), or null: not one of its formats.
+pub fn wideClass(k: Kind) ?u3 {
     return switch (k) {
         .bp2 => 0,
         .tcq3r => 1,
         .tcq4 => 2,
         .q6 => 3,
+        .q8s => 4,
         else => null,
     };
 }
 
-/// A wide layer: experts wholly in bp2, tcq3r, tcq4 or q6, not all alike, and not only the two trellises (those are
-/// matvec_mix.cu's). The VRAM cache runs it on CUDA.
+/// Both halves' codes of a wide layer's expert: gate_up's in bits 3 to 5, down's in bits 0 to 2.
+pub fn wideCode(l: Layer, e: usize) u6 {
+    return @as(u6, wideClass(l.gu[e].kind).?) << 3 | wideClass(l.dn[e].kind).?;
+}
+
+/// A wide layer: every expert half in bp2, tcq3r, tcq4, q6 or q8s, and no other kernels run the layer: its experts are
+/// not all alike and not all wholly one of the two trellises (those are matvec_mix.cu's), or all are alike with tcq3r
+/// beside a half that is no trellis. The VRAM cache runs it on CUDA.
 pub fn isWide(l: Layer) bool {
     return if (l.cacheable_ == null) computeWide(l) else l.wide_;
 }
 
 fn computeWide(l: Layer) bool {
+    if (l.gu.len == 0) return false;
     var alike = true;
-    var trellises = true;
+    var pairs = true;
     for (l.gu, l.dn) |g, d| {
-        if (g.kind != d.kind or wideClass(g.kind) == null) return false;
-        alike = alike and g.kind == l.gu[0].kind;
-        trellises = trellises and g.kind.rowTrellis();
+        if (wideClass(g.kind) == null or wideClass(d.kind) == null) return false;
+        alike = alike and g.kind == l.gu[0].kind and d.kind == l.dn[0].kind;
+        pairs = pairs and g.kind == d.kind and g.kind.rowTrellis();
     }
-    return !alike and !trellises;
+    const g = l.gu[0].kind;
+    const d = l.dn[0].kind;
+    if (alike) return (g == .tcq3r or d == .tcq3r) and !(g.rowTrellis() and d.rowTrellis());
+    return !pairs;
 }
 
 fn computeCacheable(l: Layer) bool {
@@ -209,11 +220,10 @@ fn trellis(l: Layer) bool {
     return l.gu.len > 0 and l.gu[0].kind.rowTrellis() and l.dn[0].kind.rowTrellis();
 }
 
-/// Which of a mixed layer's formats expert e has: wideClass in a wide layer; 1 tcq4 beside tcq3r experts; else 0 (a
-/// uniform layer).
+/// Which of matvec_mix.cu's two formats expert e has: 1 tcq4 beside tcq3r experts; else 0 (a uniform layer; a wide
+/// one has wideCode).
 pub fn slotClass(l: Layer, e: usize) u2 {
-    if (isWide(l)) return wideClass(l.gu[e].kind).?;
-    return @intFromBool(onMix(l) and l.gu[e].kind == .tcq4);
+    return @intFromBool(onMix(l) and !isWide(l) and l.gu[e].kind == .tcq4);
 }
 
 /// Layer li's matrices in `bytes` (a whole file of layout l; tcq3 reads its table from the header).

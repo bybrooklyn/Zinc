@@ -11,7 +11,8 @@ const std = @import("std");
 pub const Policy = enum { lru2, lfu };
 pub const Fill = struct { li: u32, e: u32, slot: u32 };
 pub const max_fills = 256;
-pub const max_classes = 4; // slot sizes (xsizes.zig)
+pub const max_classes = 16; // slot sizes (xsizes.zig): the 25 pairs of five widths come to 15
+pub const Class = u4;
 const max_cand = 4096;
 const busy: i32 = -2; // owner: being filled; slot_of: chosen, not landed
 
@@ -40,7 +41,7 @@ pub const Slots = struct {
     o: Opts,
     base: []u32, // [L + 1]
     /// Experts of several sizes (xsizes.zig): cls [L][E] is an expert's size class, smallest first; a layer's slots
-    /// lie class by class, class c < 3 ending at mid[l][c]. Empty and base[l + 1]: one size.
+    /// lie class by class, each class but the last ending at mid[l][c]. Empty and base[l + 1]: one size.
     cls: []const u8 = &.{},
     mid: [][max_classes - 1]u32,
     slot_of: []i32, // [L][E] slot or -1
@@ -115,12 +116,12 @@ pub const Slots = struct {
     }
 
     /// The size class of expert i = li * experts + e.
-    pub fn classOf(s: *const Slots, i: usize) u2 {
+    pub fn classOf(s: *const Slots, i: usize) Class {
         return if (s.cls.len == 0) 0 else @intCast(s.cls[i]);
     }
 
     /// Layer li's slots for a class: [from, to).
-    pub fn range(s: *const Slots, li: usize, c: u2) [2]u32 {
+    pub fn range(s: *const Slots, li: usize, c: Class) [2]u32 {
         return .{ if (c == 0) s.base[li] else s.mid[li][c - 1], if (c == max_classes - 1) s.base[li + 1] else s.mid[li][c] };
     }
 
@@ -217,7 +218,7 @@ pub const Slots = struct {
     }
 
     /// The layer's weakest slot of a class (an empty one first; not one being filled) and its score (inf: no slot).
-    fn weakest(s: *const Slots, li: usize, c: u2) struct { u32, f32 } {
+    fn weakest(s: *const Slots, li: usize, c: Class) struct { u32, f32 } {
         const r = s.range(li, c);
         var v: u32 = r[0];
         var vs: f32 = std.math.inf(f32);
