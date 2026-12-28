@@ -22,7 +22,7 @@
 	import Ask from './Ask.svelte';
 	import Card from './Card.svelte';
 	import Step from './Step.svelte';
-	import { plainly, refused } from './ask.ts';
+	import { blocked, plainly, refused } from './ask.ts';
 	import { badges } from './badges.ts';
 	import { pointOf } from './point.ts';
 	import { words as softly } from './motion.ts';
@@ -180,6 +180,8 @@
 		{:else if open}
 			{#if file}
 				{#if first.ok === false && first.summary}<div class="nb-thought">{first.summary}</div>{/if}
+			{:else if blocked(first)}
+				<p class="nb-thought">{blocked(first)}</p>
 			{:else if refused(first) && kindOf(first.name) === 'fetch'}
 				<ul class="nb-web"><li class="nb-ask-address">{plainly(arg(first, 'url'))}</li></ul>
 			{:else if isWeb(first)}

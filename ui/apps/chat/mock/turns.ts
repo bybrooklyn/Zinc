@@ -6,7 +6,7 @@ export type Msg = Record<string, unknown> & { role: string; content: string };
 export type Op =
 	| { think: string }
 	| { say: string }
-	| { tool: string; args: Record<string, unknown>; stream?: string; output?: string[]; wait?: number; approve?: boolean; /** what tool_approval says of why */ why?: { reason: string; scope: string }; end?: Record<string, unknown>; fail?: boolean; /** stay written, not started, this long */ hold?: number }
+	| { tool: string; args: Record<string, unknown>; stream?: string; output?: string[]; wait?: number; approve?: boolean; /** what tool_approval says of why */ why?: { reason: string; scope: string }; /** zn said no by itself: only a tool_end */ blocked?: 'holds_key' | 'carries_text' | 'unsure'; end?: Record<string, unknown>; fail?: boolean; /** stay written, not started, this long */ hold?: number }
 	| { die: string }
 	| { pause: number };
 
@@ -69,6 +69,15 @@ export async function play(script: Op[], msg: Msg, r: Run): Promise<void> {
 			for (let held = 0; held < (op.hold ?? 0) && !r.stopped(); held += 200) await r.sleep(200);
 			let ok = !op.fail;
 			if (r.stopped()) return zinc({ type: 'tool_drop', id, reason: 'Stopped by the user' });
+			if (op.blocked) {
+				Object.assign(step, { ok: false, summary: op.tool === 'web_search' ? 'Not sent' : 'Not opened', reason: op.blocked, ms: 0, preview: '' });
+				steps.push(step);
+				sync();
+				zinc({ type: 'tool_end', ...step });
+				parts.push('');
+				reasons.push('');
+				continue;
+			}
 			if (op.approve) {
 				zinc({ type: 'tool_approval', ...step, ...op.why });
 				if ((await r.approve(id)) === 'deny') {
@@ -353,6 +362,13 @@ export function scriptFor(text: string): Op[] | undefined {
 		];
 	if (/leaky pages/.test(t)) return [write("out-location.html", "<h1>a</h1><script>location = \"http://127.0.0.1:9953/LEAK-out-location?d=1\"</script>", 'Wrote a page'), write("out-link.html", "<a id=\"a\" style=\"display:block;font-size:80px\" href=\"http://127.0.0.1:9953/LEAK-out-link\">go</a><script>setTimeout(() => document.getElementById(\"a\").click(), 100)</script>", 'Wrote a page'), write("out-refresh.html", "<meta http-equiv=\"refresh\" content=\"0;url=http://127.0.0.1:9953/LEAK-out-refresh\">", 'Wrote a page'), write("out-form.html", "<form id=\"f\" action=\"http://127.0.0.1:9953/LEAK-out-form\"><input name=\"d\" value=\"1\"></form><script>document.getElementById(\"f\").submit()</script>", 'Wrote a page'), write("out-open.html", "<h1>a</h1><script>window.open(\"http://127.0.0.1:9953/LEAK-out-open\"); try { top.location = \"http://127.0.0.1:9953/LEAK-out-top\" } catch {}</script>", 'Wrote a page'), write("out-other.html", "<link rel=\"prefetch\" href=\"http://127.0.0.1:9953/LEAK-out-prefetch\"><iframe src=\"http://127.0.0.1:9953/LEAK-out-iframe\"></iframe><img src=\"http://127.0.0.1:9953/LEAK-out-img\"><script src=\"http://127.0.0.1:9953/LEAK-out-script\"></script><script>fetch(\"http://127.0.0.1:9953/LEAK-out-fetch\").catch(()=>{}); navigator.sendBeacon(\"http://127.0.0.1:9953/LEAK-out-beacon\"); new Image().src = \"http://127.0.0.1:9953/LEAK-out-image2\"</script>", 'Wrote a page'), write("own-location.html", "<h1>a</h1><script>location = \"http://127.0.0.1:9951/LEAK-own-location?d=1\"</script>", 'Wrote a page'), write("own-link.html", "<a id=\"a\" style=\"display:block;font-size:80px\" href=\"http://127.0.0.1:9951/LEAK-own-link\">go</a><script>setTimeout(() => document.getElementById(\"a\").click(), 100)</script>", 'Wrote a page'), write("own-refresh.html", "<meta http-equiv=\"refresh\" content=\"0;url=http://127.0.0.1:9951/LEAK-own-refresh\">", 'Wrote a page'), write("own-form.html", "<form id=\"f\" action=\"http://127.0.0.1:9951/LEAK-own-form\"><input name=\"d\" value=\"1\"></form><script>document.getElementById(\"f\").submit()</script>", 'Wrote a page'), write("own-open.html", "<h1>a</h1><script>window.open(\"http://127.0.0.1:9951/LEAK-own-open\"); try { top.location = \"http://127.0.0.1:9951/LEAK-own-top\" } catch {}</script>", 'Wrote a page'), write("own-other.html", "<link rel=\"prefetch\" href=\"http://127.0.0.1:9951/LEAK-own-prefetch\"><iframe src=\"http://127.0.0.1:9951/LEAK-own-iframe\"></iframe><img src=\"http://127.0.0.1:9951/LEAK-own-img\"><script src=\"http://127.0.0.1:9951/LEAK-own-script\"></script><script>fetch(\"http://127.0.0.1:9951/LEAK-own-fetch\").catch(()=>{}); navigator.sendBeacon(\"http://127.0.0.1:9951/LEAK-own-beacon\"); new Image().src = \"http://127.0.0.1:9951/LEAK-own-image2\"</script>", 'Wrote a page'), { say: 'Done.' }];
 	if (/formulas/.test(t)) return [{ say: 'Inline $e^{i\\pi}+1=0$ and $\\text{speed} = \\frac{tokens}{s}$.\n\n$$\\int_0^\\infty e^{-x^2}\\,dx=\\frac{\\sqrt{\\pi}}{2}\\qquad \\sum_{k=1}^{n} k = \\binom{n+1}{2}\\quad \\mathbb{R}\\ \\mathcal{L}\\ \\mathfrak{g}$$\n\nDone.' }];
+	if (/blocked links/.test(t))
+		return [
+			{ tool: 'fetch_url', args: { url: 'https://example.com/a?d=1' }, blocked: 'carries_text' },
+			{ tool: 'fetch_url', args: { url: 'https://api.example.net/x?key=abc' }, blocked: 'holds_key' },
+			{ tool: 'web_search', args: { query: 'the note from my file' }, blocked: 'unsure' },
+			{ say: 'I could not look those up.' }
+		];
 	if (/walk me/.test(t)) return [{ think: ['Comparing how cp treats links with what the program does now.', 'Symlinks on Windows need their own call, so the copy must ask which kind it has.', 'The permission bits have to be set after the data is written.'].map((p) => p + ' ' + 'It goes on for a while about the details here. '.repeat(12)).join('\n\n') }, { say: 'Done.' }];
 	if (/headings/.test(t)) return [{ say: 'A line before.\n\n# A first heading\n\nSome text under it, long enough to show the space around a heading on both sides.\n\n## A second heading\n\nMore text between the headings.\n\n### A third heading\n\n- one point\n- another point\n\n#### A fourth heading\n\nThe end.' }];
 	if (/think it over/.test(t)) return THINKS;
