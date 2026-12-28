@@ -58,3 +58,4 @@ worked out from recorded runs, not timed on the model.
 | DBlaze-V4 as the drafter, plain and tuned for tool work (both DFlash2) | RTX 3070 Ti, `zn gen`, greedy, six prompts: 104.1 and 104.9 tok/s pooled against DSpine2's 114.1 (0.91 and 0.92; worst prompt 0.77 and 0.78), MTP 107.7. Slowest against it on agent and tool turns (0.77 to 0.85), ahead only on prose (1.14) | measured, no code |
 | "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
 | A rule for bulk edits by `sed` in the instructions | no gain in 6 of 6 runs | removed |
+| Early designs no program reached: `gpu/kernels.zig` with its five PTX files, `sched/router.zig`, `sched/expert_cache.zig`, `trace/trace.zig` (`.qtrace`), `kv/store.zig` (content-addressed prefix store) | the engine has its own router, expert cache and prefix cache; only their own tests ran these | `archive/unused-modules` |
