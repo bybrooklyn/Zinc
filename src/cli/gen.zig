@@ -260,7 +260,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
             return 1;
         };
         prompt = try p.text(arena);
-        if (p.effort != .off) if (think_level.budget(think, text)) |cap| {
+        if (p.effort != .off) if (think_level.budget(think)) |cap| {
             budget = try think_budget.init(arena, &tok, cap, std.math.maxInt(usize));
         };
         break :blk try tok.encodeSegments(arena, p.segments);

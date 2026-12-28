@@ -393,7 +393,7 @@ pub const Remote = struct {
         var out: std.Io.Writer.Allocating = .init(a);
         const w = &out.writer;
         // max_tokens counts the thinking too: the answer's budget plus the thinking's
-        const think = think_level.budget(convo.think, convo.lastUser()) orelse 0;
+        const think = think_level.budget(convo.think) orelse 0;
 
         try w.print("{{\"stream\":true,{s}\"zinc_conversation\":\"{s}\",\"stream_options\":{{\"include_usage\":true}},\"max_tokens\":{d},", .{ if (!r.tools) "" else if (r.project.len > 0) try std.fmt.allocPrint(a, "\"tools\":{s},\"zinc_tools\":true,\"zinc_tools_only\":{s},", .{ r.project, r.adds }) else "\"zinc_tools\":true,", r.conv_id, r.answer() + think });
         // (a project file read here is as untrusted as AGENTS.md: the server cannot see it come in)

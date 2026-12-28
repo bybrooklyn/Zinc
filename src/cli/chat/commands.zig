@@ -167,7 +167,7 @@ test "a task command is its message, with what follows it" {
 /// What may follow a command, whatever the model and the project are (offers.zig has the rest).
 pub fn values(name: []const u8) []const Value {
     if (std.mem.eql(u8, name, "/think")) return &.{
-        .{ .name = "auto", .note = "by the message" },
+        .{ .name = "auto", .note = "the model decides" },
         .{ .name = "off", .note = "answer at once" },
         .{ .name = "low", .note = "up to 512 tokens" },
         .{ .name = "medium", .note = "up to 2K" },

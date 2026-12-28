@@ -1,4 +1,4 @@
-//! Thinking levels: names and numbers, the adaptive default, and the API fields that ask for
+//! Thinking levels: names and numbers, and the API fields that ask for
 //! one. A level is a token budget (engine/think_budget.zig), never a template change, so
 //! switching levels keeps cached prefixes.
 const std = @import("std");
@@ -55,55 +55,19 @@ test "a level keeps its own name in the settings, a count gets the first that ho
     for ([_][2][]const u8{ .{ "100", "low" }, .{ "513", "medium" }, .{ "8000", "high" }, .{ "max", "xhigh" } }) |x| try std.testing.expectEqualStrings(x[1], setting(parse(x[0]).?));
 }
 
-/// The cap for a reply to `msg`; null: no thinking.
-pub fn budget(l: Level, msg: []const u8) ?usize {
+/// The cap for a reply; null: no thinking. Auto is `high` for every message: a brake only, the
+/// model decides how long it thinks.
+pub fn budget(l: Level) ?usize {
     return switch (l) {
         .off => null,
         .tokens => |n| n,
-        .auto => adaptive(msg),
+        .auto => high,
     };
 }
 
-/// The level's budget for an API turn (docs/29): the client's explicit ask wins,
-/// Auto only when the client opts in (`allow_auto`); without that opt-in, no ask at all
-/// takes `high` (the APIs' own default effort), never Auto's guess.
-pub fn budgetFor(root: Obj, msg: []const u8, allow_auto: bool) ?usize {
-    const l = fromRequest(root);
-    if (l == .auto and !allow_auto) return high;
-    return budget(l, msg);
-}
-
-fn find(head: []const u8, tail: []const u8, n: []const u8) bool {
-    return std.ascii.findIgnoreCase(head, n) != null or std.ascii.findIgnoreCase(tail, n) != null;
-}
-
-/// Auto: greetings and chat think little, creative writing a little more, plain questions
-/// some, code, math and proofs the most. Cheap word matching on the message, no model call.
-pub fn adaptive(msg: []const u8) usize {
-    const t = std.mem.trim(u8, msg, " \t\r\n");
-    if (t.len == 0) return medium; // a tool result, an image alone: no words to judge
-    var words: usize = 0;
-    var it = std.mem.tokenizeAny(u8, t, " \t\r\n");
-    while (it.next()) |_| words += 1;
-    // the question is at one end of a long paste: look at the first and last 768 bytes
-    const end = 768;
-    const head = t[0..@min(t.len, end)];
-    const tail = if (t.len > 2 * end) t[t.len - end ..] else t[head.len..];
-    const fence = std.mem.indexOf(u8, head, "```") != null or std.mem.indexOf(u8, tail, "```") != null;
-    const creative = [_][]const u8{ "story", "poem", "haiku", "joke", "lyrics", "song ", "limerick", "fairy tale", "roleplay", "role-play" };
-    if (!fence) for (creative) |c| if (find(head, tail, c)) return low * 2;
-    const hard = [_][]const u8{
-        "prove",     "proof",       "debug",      "step by step", "algorithm", "optimi",    "derive", "complexity", "why does", "bug",
-        "rust",      "python",      "javascript", "typescript",   "c++",       "golang",    "java ",  "zig ",       "code",     "function",
-        "program",   "script",      "implement",  "compile",      "regex",     "sql",       "game",   "equation",   "integral", "solve",
-        "calculate", "probability", "theorem",    "matrix",       "refactor",  "unit test",
-    };
-    if (fence) return if (words > 60) high else high / 2;
-    for (hard) |h| if (find(head, tail, h)) return if (words > 60) high else high / 2;
-    if (words <= 6) return low;
-    if (words <= 12) return low * 2;
-    if (words <= 60) return medium;
-    return medium * 2;
+/// The level's budget for an API turn (docs/29): the client's ask, else `high`.
+pub fn budgetFor(root: Obj) ?usize {
+    return budget(fromRequest(root));
 }
 
 /// What a chat request asks for: an explicit count (thinking_budget, Anthropic
@@ -225,37 +189,19 @@ test "levels parse and name" {
     try std.testing.expect(parse("lots") == null);
     try std.testing.expectEqualStrings("medium", name(&b, parse("medium").?));
     try std.testing.expectEqualStrings("1500", name(&b, .{ .tokens = 1500 }));
-    try std.testing.expectEqual(@as(?usize, null), budget(.off, "x"));
+    try std.testing.expectEqual(@as(?usize, null), budget(.off));
 }
 
-test "auto: chat and stories think little, code and math more, an explicit level wins" {
-    try std.testing.expectEqual(@as(usize, low), adaptive("hi"));
-    try std.testing.expectEqual(@as(usize, low), adaptive("Hello there, thanks!"));
-    try std.testing.expectEqual(@as(usize, 1024), adaptive("Tell me a story about a fox who learns to swim"));
-    try std.testing.expectEqual(@as(usize, 1024), adaptive("write a poem"));
-    try std.testing.expect(adaptive("write a game in rust, one file, STD only, that draws hearts") == high / 2); // minutes, not many
-    try std.testing.expect(adaptive("Solve the equation x^2 - 5x + 6 = 0") == high / 2);
-    try std.testing.expect(adaptive("please debug this:\n```zig\nconst x = 1;\n```") == high / 2);
-    try std.testing.expect(adaptive("what is the capital of France") < high);
-    const long = "one two three four five six seven eight nine ten " ++ "one two three four five six seven eight nine ten " ++ "one two three four five six seven eight nine ten ";
-    try std.testing.expectEqual(@as(usize, medium), adaptive(long[0 .. long.len - 50]));
-    // auto follows the message; a level or a count does not
-    try std.testing.expectEqual(@as(?usize, low), budget(.{ .tokens = low }, "write a game in rust"));
-    try std.testing.expectEqual(@as(?usize, 5), budget(.{ .tokens = 5 }, "hi"));
-    try std.testing.expectEqual(@as(?usize, null), budget(.off, "write a game in rust"));
-    try std.testing.expectEqual(@as(?usize, low), budget(.auto, "hi"));
-    // API turns: explicit budget stands; Auto only on opt-in (docs/29)
+test "auto is high, an explicit level or count stands" {
+    try std.testing.expectEqual(@as(?usize, high), budget(.auto));
+    try std.testing.expectEqual(@as(?usize, low), budget(.{ .tokens = low }));
+    try std.testing.expectEqual(@as(?usize, 5), budget(.{ .tokens = 5 }));
     const ab = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16000}}", .{});
     defer ab.deinit();
-    try std.testing.expectEqual(@as(?usize, 16000), budgetFor(ab.value.object, "hi", false));
-    try std.testing.expectEqual(@as(?usize, 16000), budgetFor(ab.value.object, "hi", true));
+    try std.testing.expectEqual(@as(?usize, 16000), budgetFor(ab.value.object));
     const noask = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{}", .{});
     defer noask.deinit();
-    try std.testing.expectEqual(@as(?usize, high), budgetFor(noask.value.object, "hi", false));
-    try std.testing.expectEqual(@as(?usize, low), budgetFor(noask.value.object, "hi", true));
-    try std.testing.expectEqual(@as(?usize, low), budget(.auto, "hi"));
-    try std.testing.expectEqual(@as(?usize, high / 2), budget(.auto, "write a game in rust"));
-    try std.testing.expectEqual(@as(?usize, 3000), budget(.{ .tokens = 3000 }, "one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two three four five six seven eight nine ten one two"));
+    try std.testing.expectEqual(@as(?usize, high), budgetFor(noask.value.object));
 }
 
 test "API fields map to levels" {
@@ -291,20 +237,4 @@ test "API fields map to levels" {
     const cc = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>ctx</system-reminder>write a game in rust\"}]},{\"role\":\"assistant\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"body\"}]}]}", .{});
     defer cc.deinit();
     try std.testing.expectEqualStrings("write a game in rust", try typedUser(tarena.allocator(), cc.value.object));
-    try std.testing.expectEqual(@as(usize, high / 2), adaptive(try typedUser(tarena.allocator(), cc.value.object)));
-}
-
-test "adaptive: the first and last 768 bytes decide, not a keyword in the middle of a paste" {
-    const a = std.testing.allocator;
-    const filler = "the quick brown fox jumps over the lazy dog and keeps going. ";
-    var rep: std.ArrayList(u8) = .empty;
-    defer rep.deinit(a);
-    for (0..40) |_| try rep.appendSlice(a, filler);
-    const f40 = rep.items;
-    const mid = try std.mem.concat(a, u8, &.{ "what happened here? ", f40, " there was a bug in the code ", f40, " thanks" });
-    defer a.free(mid);
-    try std.testing.expect(adaptive(mid) == medium * 2);
-    const end = try std.mem.concat(a, u8, &.{ f40, "please debug this function" });
-    defer a.free(end);
-    try std.testing.expect(adaptive(end) == high);
 }

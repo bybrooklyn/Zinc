@@ -147,8 +147,7 @@ pub const Agent = struct {
         const tools_val: std.json.Value = .{ .array = std.json.Array.fromOwnedSlice(arena, try arena.dupe(std.json.Value, offered_tools)) };
         var gen: Gen = .{ .a = a, .run_arena = arena, .tools = offered_tools, .thinking = prep.thinking };
         // the generation's own token budget: the thinking cap, then the answer cap
-        const last = convo.last();
-        gen.cap = if (prep.thinking) think_level.budget(convo.think, if (last) |m| m.content else "") else null;
+        gen.cap = if (prep.thinking) think_level.budget(convo.think) else null;
         gen.seed = a.eng.seed;
         const env = a.loopEnv(arena, &gen, tools_val, if (max_steps > 0) max_steps else 8);
         const conv_id: []const u8 = if (a.conversation) |cid| cid else try std.fmt.allocPrint(arena, "chat-{x:0>12}", .{convNonce()});

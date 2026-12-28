@@ -15,8 +15,6 @@ pub const Turn = struct {
     mode: Mode = .api,
     tools: ApiTools = .none,
     api: ?chat.Api = null,
-    /// API opt-in to Zinc Auto thinking (`X-Zinc-Think: auto`); harness turns always may.
-    think_auto: bool = false,
 };
 
 /// What a turn may add to the client's own messages (the split, as a table).
@@ -28,7 +26,6 @@ pub const Features = struct {
     prefetch_urls: bool,
     read_ahead_drafts: bool,
     auto_compaction: bool,
-    auto_thinking: bool,
     /// Looping-reply guard (tok/repeat_guard.zig): the reply ends; an API turn says length.
     repeat_guard: bool,
     /// Doom guard: the agent loop stops a tool call that keeps failing (it adds a note).
@@ -42,7 +39,7 @@ pub const Features = struct {
 
 pub fn features(t: Turn) Features {
     return switch (t.mode) {
-        .harness => .{ .zinc_prompt = true, .runtime_block = true, .builtin_tools = true, .tool_guard = true, .prefetch_urls = true, .read_ahead_drafts = true, .auto_compaction = true, .auto_thinking = true, .repeat_guard = true, .doom_guard = true, .harness = true, .zinc_defaults = true },
+        .harness => .{ .zinc_prompt = true, .runtime_block = true, .builtin_tools = true, .tool_guard = true, .prefetch_urls = true, .read_ahead_drafts = true, .auto_compaction = true, .repeat_guard = true, .doom_guard = true, .harness = true, .zinc_defaults = true },
         .api => .{
             .zinc_prompt = false,
             .runtime_block = false,
@@ -51,7 +48,6 @@ pub fn features(t: Turn) Features {
             .prefetch_urls = false,
             .read_ahead_drafts = false,
             .auto_compaction = false,
-            .auto_thinking = t.think_auto,
             .repeat_guard = true,
             .doom_guard = false,
             .zinc_defaults = false,
@@ -78,7 +74,7 @@ pub fn classifyWith(req: []const u8, root: ?Value) Turn {
     const r = route(req);
     if (std.mem.startsWith(u8, r.path, "/zinc/conversations")) return .{ .mode = .harness };
     const api = apiOf(r) orelse return .{};
-    return .{ .mode = if (headerMode(req)) .harness else .api, .tools = apiTools(req, root), .api = api, .think_auto = thinkAuto(req) };
+    return .{ .mode = if (headerMode(req)) .harness else .api, .tools = apiTools(req, root), .api = api };
 }
 
 fn apiOf(r: anytype) ?chat.Api {
@@ -87,20 +83,6 @@ fn apiOf(r: anytype) ?chat.Api {
     if (std.mem.eql(u8, r.path, "/v1/messages")) return .anthropic;
     if (std.mem.eql(u8, r.path, "/v1/responses")) return .responses;
     return null;
-}
-
-/// `X-Zinc-Think: auto` (zn claude sends it): the client opts in to Zinc Auto thinking.
-pub fn thinkAuto(req: []const u8) bool {
-    const head = std.mem.sliceTo(req, '\r');
-    var it = std.mem.splitSequence(u8, req[0 .. std.mem.indexOf(u8, req, "\r\n\r\n") orelse head.len], "\r\n");
-    _ = it.next();
-    while (it.next()) |line| {
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-        if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, line[0..colon], " "), "x-zinc-think")) continue;
-        const v = std.mem.trim(u8, line[colon + 1 ..], " \t");
-        return std.ascii.eqlIgnoreCase(v, "auto");
-    }
-    return false;
 }
 
 /// Body JSON, or null (bad/absent). Parsed in `a` (an arena at the call sites).
@@ -195,15 +177,9 @@ test "classify: conversations are harness, /v1 is API, opt-in is explicit only" 
     // a plain API turn adds nothing but the looping-reply guard (it only ends a reply);
     // an opt-in adds the tools (and their guard); a harness turn gets everything
     const plain = features(.{ .mode = .api });
-    try std.testing.expectEqual(Features{ .zinc_prompt = false, .runtime_block = false, .builtin_tools = false, .tool_guard = false, .prefetch_urls = false, .read_ahead_drafts = false, .auto_compaction = false, .auto_thinking = false, .repeat_guard = true, .doom_guard = false, .zinc_defaults = false }, plain);
+    try std.testing.expectEqual(Features{ .zinc_prompt = false, .runtime_block = false, .builtin_tools = false, .tool_guard = false, .prefetch_urls = false, .read_ahead_drafts = false, .auto_compaction = false, .repeat_guard = true, .doom_guard = false, .zinc_defaults = false }, plain);
     const opt = features(.{ .mode = .api, .tools = .all });
     try std.testing.expect(opt.builtin_tools and opt.tool_guard and !opt.zinc_prompt and !opt.runtime_block and !opt.prefetch_urls and opt.repeat_guard and !opt.doom_guard and !opt.zinc_defaults);
     const har = features(.{ .mode = .harness });
-    try std.testing.expect(har.zinc_prompt and har.runtime_block and har.builtin_tools and har.prefetch_urls and har.read_ahead_drafts and har.auto_compaction and har.auto_thinking and har.repeat_guard and har.doom_guard and har.zinc_defaults);
-    // X-Zinc-Think: auto opts an API turn in to Zinc Auto; absent, never
-    const th = classify(a, "POST /v1/messages HTTP/1.1\r\nX-Zinc-Think: auto\r\n\r\n{}");
-    try std.testing.expect(th.think_auto and features(th).auto_thinking);
-    try std.testing.expect(thinkAuto("POST /v1/messages HTTP/1.1\r\nx-zinc-think: AUTO\r\n\r\n{}"));
-    try std.testing.expect(!thinkAuto("POST /v1/messages HTTP/1.1\r\nX-Zinc-Think: high\r\n\r\n{}"));
-    try std.testing.expect(!thinkAuto("POST /v1/messages HTTP/1.1\r\n\r\n{\"x-zinc-think\":\"auto\"}"));
+    try std.testing.expect(har.zinc_prompt and har.runtime_block and har.builtin_tools and har.prefetch_urls and har.read_ahead_drafts and har.auto_compaction and har.repeat_guard and har.doom_guard and har.zinc_defaults);
 }

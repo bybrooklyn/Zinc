@@ -1889,7 +1889,7 @@ turn; `/v1/chat/completions`, `/v1/messages`, `/v1/responses` are API turns. Fea
 | Tools guard system message | never | with the built-ins | inside the system prompt |
 | Pasted-URL prefetch | never | never | yes |
 | Read-ahead drafts, auto compaction | never | never | yes (compaction only when built) |
-| Thinking budget | client's explicit (`budget_tokens`/effort), else `high` (about 90 s at the measured rate; `ZINC_THINK_SECONDS=0` turns that off); Zinc Auto only on opt-in (below) | same | settings `thinking` (default Auto) |
+| Thinking budget | client's explicit (`budget_tokens`/effort), else `high` (about 90 s at the measured rate; `ZINC_THINK_SECONDS=0` turns that off) | same | settings `thinking` (default Auto: `high`, a brake only) |
 | Repeat guard (looping reply; never a tool call's body or a constrained reply) | yes: ends it, `finish_reason: length` | yes | yes: ends it (`zn chat` adds a note) |
 | Doom guard (a failing tool call repeated) | never | never | yes |
 | Client's own tools + constrained decode | as sent | as sent, beside built-ins | n/a (no client tools) |
@@ -1897,11 +1897,9 @@ turn; `/v1/chat/completions`, `/v1/messages`, `/v1/responses` are API turns. Fea
 Opting in to Zinc's tools, per request: `"zinc_tools": true` in the body or
 `X-Zinc-Tools: true` (all built-ins, `/v1/chat/completions` only; a 400 on messages/responses); or a standard server-tool entry — `web_search` /
 `web_fetch` (Anthropic `web_search_YYYYMMDD`, Responses `web_search`) for search+fetch only,
-bound by that entry's `max_uses`/domains. Opting in to Zinc Auto thinking (API turns only):
-`X-Zinc-Think: auto` on the request. Without it an API turn honours the client's explicit
-budget/effort exactly (no ask: `high`); with it, Zinc Auto judges the user's typed words.
-`zn claude` sends it (via `ANTHROPIC_CUSTOM_HEADERS` in the environment it sets). `zn chat` (remote) and the web UI are harness clients;
-nothing in settings turns these features on for an API client.
+bound by that entry's `max_uses`/domains. An API turn honours the client's explicit budget/effort exactly
+(none, or Auto: `high`). `zn chat` (remote) and the web UI are harness clients; nothing in settings turns
+these features on for an API client.
 With no explicit budget or effort (Auto included), the thinking time cap (`ZINC_THINK_SECONDS`, default 90) also stops the
 thinking after about 90 s at the last measured decode rate (`think_req.TimeCap`: ~900 tokens
 at 10 tok/s, the level's cap from ~91 tok/s; none until a reply has been measured), closed as

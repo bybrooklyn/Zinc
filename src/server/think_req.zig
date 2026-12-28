@@ -1,8 +1,6 @@
-//! A chat request's thinking budget (tok/think_level.zig) for Session.think.
-//! API turns honour the client's explicit ask; Zinc Auto (judged on the user's
-//! typed words) only when the turn opts in (turn_mode.features). Harness turns
-//! always may (their settings name no level, so Auto is their default). An API
-//! turn that names no budget or effort can also be capped by time (TimeCap, opt-in).
+//! A chat request's thinking budget (tok/think_level.zig) for Session.think: the client's
+//! explicit ask, else `high`. An API turn that names no budget or effort can also be capped
+//! by time (TimeCap).
 const std = @import("std");
 const bpe = @import("../tok/bpe.zig");
 const think_level = @import("../tok/think_level.zig");
@@ -43,9 +41,7 @@ pub fn budget(a: std.mem.Allocator, tok: *const bpe.Tokenizer, root: ?std.json.O
 pub fn budgetFor(a: std.mem.Allocator, tok: *const bpe.Tokenizer, root: ?std.json.ObjectMap, thinking: bool, turn: turn_mode.Turn, time: TimeCap) !?think_budget.Budget {
     if (!thinking) return null;
     const r = root orelse return null;
-    const allow_auto = turn_mode.features(turn).auto_thinking;
-    const msg = try think_level.typedUser(a, r);
-    var cap = think_level.budgetFor(r, msg, allow_auto) orelse 0;
+    var cap = think_level.budgetFor(r) orelse 0;
     if (turn.mode == .api and think_level.fromRequest(r) == .auto) cap = timeCapped(cap, time);
     return think_budget.init(a, tok, cap, std.math.maxInt(usize));
 }
@@ -64,7 +60,7 @@ test "a request's level becomes a budget; no thinking, no budget" {
     try std.testing.expect((try budget(arena.allocator(), &tok, v.value.object, false)) == null);
 }
 
-test "API turns honour the client's budget; Auto only on the X-Zinc-Think opt-in" {
+test "API turns honour the client's budget; a short chatty message on Auto gets high" {
     const a = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
@@ -73,25 +69,10 @@ test "API turns honour the client's budget; Auto only on the X-Zinc-Think opt-in
     const explicit = try std.json.parseFromSlice(std.json.Value, a, "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16000},\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", .{});
     defer explicit.deinit();
     try std.testing.expectEqual(@as(usize, 16000), (try budgetFor(aa, &tok, explicit.value.object, true, .{ .mode = .api }, .{})).?.limit);
-    const noask = try std.json.parseFromSlice(std.json.Value, a, "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", .{});
-    defer noask.deinit();
-    try std.testing.expectEqual(@as(usize, think_level.high), (try budgetFor(aa, &tok, noask.value.object, true, .{ .mode = .api }, .{})).?.limit);
-    try std.testing.expectEqual(@as(usize, think_level.low), (try budgetFor(aa, &tok, noask.value.object, true, .{ .mode = .api, .think_auto = true }, .{})).?.limit);
-    try std.testing.expectEqual(@as(usize, think_level.low), (try budget(aa, &tok, noask.value.object, true)).?.limit); // harness default
-}
-
-test "Auto judges the typed words: a tool_result turn looks back, a reminder is stripped" {
-    const a = std.testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const aa = arena.allocator();
-    const tok = try @import("../cli/chat/chat_test.zig").tinyTokenizer(aa);
-    const cc = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>ctx</system-reminder>write a game in rust\"}]},{\"role\":\"assistant\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"body\"}]}]}";
-    const v = try std.json.parseFromSlice(std.json.Value, a, cc, .{});
-    defer v.deinit();
-    // the last user message is the tool_result (no text); typedUser judges the typed ask
-    try std.testing.expectEqualStrings("write a game in rust", try think_level.typedUser(aa, v.value.object));
-    try std.testing.expectEqual(@as(usize, think_level.high / 2), (try budget(aa, &tok, v.value.object, true)).?.limit);
+    const chatty = try std.json.parseFromSlice(std.json.Value, a, "{\"messages\":[{\"role\":\"user\",\"content\":\"hey, thanks!\"}]}", .{});
+    defer chatty.deinit();
+    try std.testing.expectEqual(@as(usize, think_level.high), (try budget(aa, &tok, chatty.value.object, true)).?.limit);
+    try std.testing.expectEqual(@as(usize, think_level.high), (try budgetFor(aa, &tok, chatty.value.object, true, .{ .mode = .api }, .{})).?.limit);
 }
 
 test "with ZINC_THINK_SECONDS=90 an API turn that names no budget thinks about 90 s at the measured rate; an explicit ask is not capped" {
@@ -110,13 +91,12 @@ test "with ZINC_THINK_SECONDS=90 an API turn that names no budget thinks about 9
         .{ .body = code, .time = fast, .want = think_level.high }, // a fast box keeps 8192
         .{ .body = code, .time = .{ .seconds = 90 }, .want = think_level.high }, // no rate measured yet
         .{ .body = code, .time = .{ .seconds = think_seconds, .rate_x10 = 100 }, .want = 900 }, // the default: 90 s
-        .{ .body = code, .turn = .{ .mode = .api, .think_auto = true }, .want = 900 }, // Auto (4096) is capped too
         .{ .body = "{\"chat_template_kwargs\":{\"enable_thinking\":true},\"messages\":[]}", .want = 900 }, // thinking on, no budget
         .{ .body = "{\"thinking\":{\"type\":\"adaptive\"},\"messages\":[]}", .want = 900 },
         .{ .body = "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16000},\"messages\":[]}", .want = 16000 },
         .{ .body = "{\"reasoning_effort\":\"high\",\"messages\":[]}", .want = think_level.high },
         .{ .body = "{\"output_config\":{\"effort\":\"low\"},\"messages\":[]}", .want = think_level.low },
-        .{ .body = code, .turn = .{ .mode = .harness }, .want = think_level.high / 2 }, // harness: its own level
+        .{ .body = code, .turn = .{ .mode = .harness }, .want = think_level.high }, // harness: never capped by time
     };
     for (cases) |c| {
         const v = try std.json.parseFromSlice(std.json.Value, a, c.body, .{});
