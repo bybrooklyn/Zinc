@@ -11,6 +11,7 @@ const repeat_guard = @import("../tok/repeat_guard.zig");
 const placement = @import("placement.zig");
 const moe = @import("../engine/moe.zig");
 const stops = @import("stops.zig");
+const chat_reply = @import("reply.zig");
 const zstats = @import("stats.zig");
 const ledger = @import("../mem/mem.zig");
 const ctx_limit = @import("ctx_limit.zig");
@@ -369,6 +370,11 @@ pub const ParsedToolCall = tool_call.Parsed;
 
 /// Tool schemas of the request being answered (per connection thread).
 threadlocal var request_tools: ?std.json.Value = null;
+
+/// The C ABI's request (capi/): its tools for this thread's reply, null when it ends.
+pub fn setRequestTools(t: ?std.json.Value) void {
+    request_tools = t;
+}
 
 pub fn parseToolCallAlloc(alloc: std.mem.Allocator, raw: []const u8) !ParsedToolCall {
     return tool_call.parse(alloc, raw, request_tools);
@@ -1205,7 +1211,7 @@ pub fn chatMark(id: []const u8) u32 {
 
 /// Chat options this server cannot honor: n above 1, max_tokens of 0 or less
 /// (-1 is llama.cpp's "no limit"), and sampling fields that are no numbers.
-fn paramError(root: ?std.json.ObjectMap) ?anyerror {
+pub fn paramError(root: ?std.json.ObjectMap) ?anyerror {
     const obj = root orelse return null;
     if (obj.get("n")) |n| if (n != .null and !(n == .integer and n.integer == 1)) return error.UnsupportedN;
     for ([_][]const u8{ "max_tokens", "max_completion_tokens", "max_output_tokens" }) |k| {
@@ -1969,6 +1975,19 @@ const ChatFailure = struct {
     }
 };
 
+/// What a client is told about `err`, without the HTTP around it (the C ABI's sentence).
+pub fn failureText(arena: std.mem.Allocator, err: anyerror, fit: ?usize) []const u8 {
+    const f = ChatFailure.fromError(.openai, err, fit);
+    const v = std.json.parseFromSliceLeaky(std.json.Value, arena, f.body, .{ .allocate = .alloc_always }) catch return @errorName(err);
+    const m = (v.object.get("error") orelse return @errorName(err)).object.get("message") orelse return @errorName(err);
+    return m.string;
+}
+
+/// The body of GET /zinc/stats.
+pub fn statsJson(alloc: std.mem.Allocator, cfg: ServerConfig) ![]u8 {
+    return zstats.json(alloc, engineStats(cfg));
+}
+
 pub fn reportChatFailure(fd: libc.fd_t, api: chat.Api, err: anyerror, streaming: bool, fit: ?usize) void {
     reportChatFailureMode(fd, api, err, streaming, fit, .api);
 }
@@ -2439,7 +2458,7 @@ fn zincRoutes(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8, who:
 /// The request's tools as one JSON array (Responses tools flattened), for typing call arguments.
 /// Every entry the prompt renders (chat.encode) is here too: prompt and grammar agree.
 /// (The tool-loop path strips/replaces server entries in agent_api.prepare instead.)
-fn toolsValue(arena: std.mem.Allocator, api: chat.Api, root: ?std.json.ObjectMap) ?std.json.Value {
+pub fn toolsValue(arena: std.mem.Allocator, api: chat.Api, root: ?std.json.ObjectMap) ?std.json.Value {
     const r = root orelse return null;
     const list = chat.requestTools(arena, api, r) catch return null;
     return .{ .array = std.json.Array.fromOwnedSlice(arena, arena.dupe(std.json.Value, list) catch return null) };
@@ -2579,21 +2598,13 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
     const LiveCtx = struct {
         fd: libc.fd_t,
         alloc: std.mem.Allocator,
-        tok: *const bpe.Tokenizer,
-        dec: stream_decoder.StreamDecoder,
-        filt: stops.StopFilter = .{ .stops = &.{} },
-        safe: std.ArrayList(u8) = .empty,
-        tool_idx: usize = 0,
-        pol: grammar_req.ToolPolicy = .{},
-        ended: bool = false, // single_call: a second call arrived; end there
+        d: chat_reply.Decode,
         chunk_end: []const u8,
         lm: *engine.Session,
         prompt_len: usize,
         timings_per_token: bool,
         raw_reasoning: bool,
         reasoning_open: bool = false,
-        end_think: ?u32, // null: not thinking (any more)
-        reasoning: usize = 0,
 
         fn emitTiming(self: *@This()) !void {
             const stats = ChatTimings.measure(self.lm.generation_usage.?.*, self.prompt_len, ChatTimings.cachedOf(self.lm));
@@ -2624,57 +2635,39 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
             self.reasoning_open = false;
             try self.emitText("content", "</think>");
         }
-        fn onEvent(self: *@This(), ev: stream_decoder.Event) !void {
+        pub fn piece(self: *@This(), kind: stream_decoder.EventKind, data: []const u8) !void {
+            if (kind == .thinking) {
+                if (!self.raw_reasoning) return self.emitText("reasoning_content", data);
+                if (!self.reasoning_open) {
+                    try self.emitText("content", "<think>");
+                    self.reasoning_open = true;
+                }
+                return self.emitText("content", data);
+            }
+            try self.closeReasoning();
+            try self.emitText("content", data);
+        }
+        pub fn call(self: *@This(), index: usize, raw: []const u8) !void {
             var buf: std.ArrayList(u8) = .empty;
             defer buf.deinit(self.alloc);
-            switch (ev.kind) {
-                .thinking => {
-                    if (!self.raw_reasoning) return self.emitText("reasoning_content", ev.data);
-                    if (!self.reasoning_open) {
-                        try self.emitText("content", "<think>");
-                        self.reasoning_open = true;
-                    }
-                    try self.emitText("content", ev.data);
-                },
-                .text => {
-                    try self.closeReasoning();
-                    try self.emitText("content", ev.data);
-                },
-                .tool_call => {
-                    if (self.pol.no_tools) return;
-                    if (self.pol.single_call and self.tool_idx > 0) {
-                        self.ended = true;
-                        return;
-                    }
-                    try self.closeReasoning();
-                    const tc = try parseToolCallAlloc(self.alloc, ev.data);
-                    defer tc.deinit(self.alloc);
-                    var hbuf: [384]u8 = undefined;
-                    const head = std.fmt.bufPrint(&hbuf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{d},\"id\":\"call_zinc_{x}_{d}\",\"type\":\"function\",\"function\":{{\"name\":\"", .{ chunkHead(), self.tool_idx, responses.newId(), self.tool_idx }) catch return;
-                    self.tool_idx += 1;
-                    reqlog.tool();
-                    try buf.appendSlice(self.alloc, head);
-                    try appendJsonEscaped(self.alloc, &buf, tc.name);
-                    try buf.appendSlice(self.alloc, "\",\"arguments\":\"");
-                    try appendJsonEscaped(self.alloc, &buf, tc.arguments);
-                    try buf.appendSlice(self.alloc, "\"}}]},\"finish_reason\":null}]");
-                    try buf.appendSlice(self.alloc, self.chunk_end);
-                    try writeAll(self.fd, buf.items);
-                },
-                .stop => {},
-            }
+            try self.closeReasoning();
+            const tc = try parseToolCallAlloc(self.alloc, raw);
+            defer tc.deinit(self.alloc);
+            var hbuf: [384]u8 = undefined;
+            const head = std.fmt.bufPrint(&hbuf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{d},\"id\":\"call_zinc_{x}_{d}\",\"type\":\"function\",\"function\":{{\"name\":\"", .{ chunkHead(), index, responses.newId(), index }) catch return;
+            reqlog.tool();
+            try buf.appendSlice(self.alloc, head);
+            try appendJsonEscaped(self.alloc, &buf, tc.name);
+            try buf.appendSlice(self.alloc, "\",\"arguments\":\"");
+            try appendJsonEscaped(self.alloc, &buf, tc.arguments);
+            try buf.appendSlice(self.alloc, "\"}}]},\"finish_reason\":null}]");
+            try buf.appendSlice(self.alloc, self.chunk_end);
+            try writeAll(self.fd, buf.items);
         }
         fn onToken(self: *@This(), id: u32) !void {
-            if (self.end_think) |e| {
-                if (id == e) self.end_think = null else self.reasoning += 1;
-            }
+            self.d.count(id);
             if (shutdown.requested()) return error.ShuttingDown;
-            var tmp: std.ArrayList(u8) = .empty;
-            defer tmp.deinit(self.alloc);
-            try self.tok.appendDecodedTokenMarked(self.alloc, &tmp, id);
-            try self.filt.push(self.alloc, tmp.items, &self.safe);
-            try self.dec.feed(self.safe.items, self, onEvent);
-            if (self.filt.hit != null or self.ended) return error.StopSequence;
+            try self.d.push(self, id);
             if (self.timings_per_token) try self.emitTiming();
             try tickSse(self.fd, .openai);
             try checkConnection(self.fd);
@@ -2688,20 +2681,14 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
     var ctx = LiveCtx{
         .fd = fd,
         .alloc = alloc,
-        .tok = tok,
-        .dec = stream_decoder.StreamDecoder.initWithThinking(alloc, prompt.thinking),
-        .filt = .{ .stops = gp.stops },
+        .d = .init(alloc, tok, prompt.thinking, gp.stops, .{ .no_tools = gp.no_tools, .single_call = gp.single_call }),
         .chunk_end = chunk_end,
         .lm = lm,
         .prompt_len = prompt_ids.len,
         .timings_per_token = gp.timings_per_token,
         .raw_reasoning = gp.raw_reasoning,
-        .end_think = if (prompt.thinking) tok.special_to_id.get("</think>") else null,
-        .pol = .{ .no_tools = gp.no_tools, .single_call = gp.single_call },
     };
-    defer ctx.filt.deinit(alloc);
-    defer ctx.safe.deinit(alloc);
-    defer ctx.dec.deinit();
+    defer ctx.d.deinit();
     var usage: engine.Session.GenerationUsage = .{ .begin_ns = engine.Session.monoNs() };
     lm.generation_usage = &usage;
     defer lm.generation_usage = null;
@@ -2712,21 +2699,20 @@ fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Session
         if (err != error.StopSequence) return err;
         reply_truncated = false;
     }
-    try ctx.dec.feed(ctx.filt.rest(), &ctx, LiveCtx.onEvent);
-    try ctx.dec.flush(&ctx, LiveCtx.onEvent);
+    try ctx.d.finish(&ctx);
     try ctx.closeReasoning();
     // a choices-less chunk only for clients that asked for one (llama.cpp's web UI sends
     // timings_per_token for its tokens/s)
     if (gp.include_usage or gp.timings_per_token) try ctx.emitTiming();
 
-    const finish = if (ctx.tool_idx > 0) "tool_calls" else if (reply_truncated or ctx.dec.cut_tool) "length" else "stop";
-    owes(ctx.tool_idx > 0);
+    const finish = if (ctx.d.tool_idx > 0) "tool_calls" else if (reply_truncated or ctx.d.dec.cut_tool) "length" else "stop";
+    owes(ctx.d.tool_idx > 0);
     const chunk_head = chunkHead();
     var end_buf: [512]u8 = undefined;
     const end_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{s}\"}}]{s}", .{ chunk_head, finish, chunk_end });
     try writeAll(fd, end_msg);
     if (gp.include_usage) {
-        const u = chat_usage.of(prompt_ids.len, lm.reused_tokens, usage.tokens, ctx.reasoning);
+        const u = chat_usage.of(prompt_ids.len, lm.reused_tokens, usage.tokens, ctx.d.reasoning);
         const usage_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[],\"usage\":{f},\"decode_time_ns\":{d}}}\n\n", .{ chunk_head, std.json.fmt(u, .{}), usage.decodeNs() });
         try writeAll(fd, usage_msg);
     }
@@ -3648,28 +3634,12 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
             reportChatFailure(fd, api.?, err, hs, null);
             return;
         };
-        reseed(cfg, lm, gp.seed);
-        lm.stops = .{ .tok = tok, .list = gp.stops };
-        defer lm.stops = .{};
-        const active = constrain(alloc, cfg, lm, tok, api_now, req_root, prompt.thinking) catch |err| {
+        var set: chat_reply.Setup = .{};
+        set.begin(alloc, tools_arena.allocator(), cfg, lm, tok, api_now, req_root, prompt.thinking, turn, gp) catch |err| {
             reportChatFailure(fd, api_now, err, hs, lm.last_fit);
             return;
         };
-        defer unconstrain(alloc, lm, active);
-        var think = think_req.budgetFor(tools_arena.allocator(), tok, req_root, prompt.thinking, turn, thinkClock()) catch |err| {
-            reportChatFailure(fd, api_now, err, hs, lm.last_fit);
-            return;
-        };
-        lm.think = if (think) |*b| b else null;
-        defer lm.think = null;
-        lm.once = gp.once;
-        lm.background = gp.background;
-        lm.chat = gp.chat;
-        defer lm.once = false;
-        defer lm.background = false;
-        lm.guard_repeat = feats.repeat_guard; // a looping reply ends with finish length
-        lm.guard_skip = repeat_guard.toolSpan(tok); // a tool call's body is never cut
-        defer lm.guard_repeat = false;
+        defer set.end();
         // Both stream handlers write headers before any fallible generation work.
         (switch (api.?) {
             .openai => streamLiveOpenAi(fd, alloc, lm, tok, prompt, gp),
