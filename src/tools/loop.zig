@@ -4,6 +4,7 @@
 //! is a prefix and nothing is prefilled twice. Calls to the client's own tools end the
 //! turn and go back to it.
 const std = @import("std");
+const shutdown = @import("../sys/shutdown.zig");
 const libc = @import("../sys/pc.zig").c;
 const bpe = @import("../tok/bpe.zig");
 const tool_call = @import("../server/tool_call.zig");
@@ -1798,7 +1799,7 @@ const Cut = enum {
         return switch (c) {
             .answer_now => "Cancelled by the user",
             .limit => "Not run (step limit)",
-            .stop => "Stopped by the user",
+            .stop => if (shutdown.requested()) "Not run: Zinc was shut down" else "Stopped by the user",
             .repeat => "Not run (repeated call)",
             .doom => "Not run (repeated failure)",
         };
@@ -1807,7 +1808,7 @@ const Cut = enum {
         return switch (c) {
             .answer_now => "Cancelled by the user (answer now): the call was not run. Answer with what you have.",
             .limit => "Not run: the step limit was reached before this call ran.",
-            .stop => "Stopped by the user: the call was not run.",
+            .stop => if (shutdown.requested()) "Zinc was shut down: the call was not run." else "Stopped by the user: the call was not run.",
             .repeat => "Not run: the same call came earlier in this reply; its result is above.",
             .doom => "Not run: the same call failed three times in a row, so the turn stopped.",
         };

@@ -436,6 +436,7 @@ test "conversations over HTTP: a server stop ends a turn at its next token, part
     const msgs = c.object.get("messages").?.array.items;
     try std.testing.expectEqual(@as(usize, 2), msgs.len);
     try check(stats(msgs[1]).get("stopped").?.bool, "the stored reply is marked stopped");
+    try check(stats(msgs[1]).get("shutdown").?.bool, "as stopped by a shutdown, not by the user");
     try check(stats(msgs[1]).get("predicted_n").?.integer > 0, "a token was predicted");
     try check(msgs[1].object.get("streaming") == null, "the stored reply is not marked streaming");
 }

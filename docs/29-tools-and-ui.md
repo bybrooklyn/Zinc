@@ -1504,6 +1504,7 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
 - `{"type":"tool_progress","id":"t1","output":"…"}`: run_code's output in lines while it runs,
   at most 4 KB an event. The stored step keeps it as `output`: the last 16 KB, from a line's
   start, with `[... earlier output cut]` first when something went.
+- A reply cut by the server's stop has `stats.shutdown` beside `stopped`: the page says so.
 - `after` (on tool_writing, tool_approval, tool_start, tool_end and each stored step): the number
   of content parts written before the step, the order of text and steps after a reload. The
   stored `content` is the `content_parts` joined: a page keeps the parts apart itself.

@@ -111,6 +111,8 @@ pub const Stats = struct {
     restore_ms: f64 = 0,
     total_ms: f64 = 0,
     stopped: bool = false,
+    /// Stopped because Zinc was shut down, not by the user.
+    shutdown: bool = false,
     truncated: bool = false,
 
     pub fn rates(s: *Stats) void {
@@ -654,11 +656,12 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
         // /stop, a gone client or shutdown during the compaction before the turn:
         // nothing stored, the turn ends stopped (the reply so far is empty)
         var m = try cs.message(a, reply_id, "assistant", "");
-        const stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, (Stats{ .stopped = true })));
+        const why: Stats = .{ .stopped = true, .shutdown = shutdown.requested() and !b.stop.load(.acquire) };
+        const stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, why));
         try m.object.put(a, "stats", stats);
         try store.putMsg(a, id, m);
         try conv.msgs.append(a, m);
-        sink.zinc(a, .{ .type = "stored", .id = reply_id, .stats = (Stats{ .stopped = true }) });
+        sink.zinc(a, .{ .type = "stored", .id = reply_id, .stats = why });
         sink.write("data: [DONE]\n\n");
         return;
     }
@@ -686,6 +689,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     }
     if (t.tainted) try m.object.put(a, "tainted", .{ .bool = true });
     if (t.tools.items.len > 0) try m.object.put(a, "tools", .{ .array = .fromOwnedSlice(a, t.tools.items) });
+    t.stats.shutdown = t.stats.stopped and shutdown.requested() and !b.stop.load(.acquire);
     var stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, t.stats));
     if (failed) |e| try stats.object.put(a, "error", .{ .string = @errorName(e) });
     try m.object.put(a, "stats", stats);
