@@ -61,6 +61,7 @@ pub fn build(b: *std.Build) void {
     // ELF: zlib-compress the debug sections (51 of 89 MB uncompressed); stack traces keep file:line
     if (target.result.os.tag == .linux and !strip) exe.compress_debug_sections = .zlib;
     b.installArtifact(exe);
+    @import("tools/build_capi.zig").add(b, target, optimize, lib, exe);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
