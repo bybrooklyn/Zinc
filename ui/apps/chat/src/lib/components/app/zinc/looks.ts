@@ -1,6 +1,7 @@
 // The three looks: the same parts, their own tokens and arrangement (styles/looks.css).
 export const LOOKS = [
-	{ value: 'notebook', label: 'Notebook' }
+	{ value: 'notebook', label: 'Notebook' },
+	{ value: 'workbench', label: 'Workbench' }
 ] as const;
 
 export type Look = (typeof LOOKS)[number]['value'];

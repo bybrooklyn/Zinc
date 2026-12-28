@@ -26,6 +26,24 @@
 	--zs-add-bg: #16301f; --zs-del-bg: #3a1c19; --zs-good: #8fce9a; --zs-bad: #f08c84; --zs-warm: #e6c35a; --zs-hot: #ee9a55;
 	--zs-focus: #e8a06a; --zs-panel-bg: #1d1a18;
 }
+:root[data-look='workbench'] {
+	--surface-page: #fdfdfd; --surface-muted: #f2f3f5; --surface-raised: #ffffff; --surface-code: #f5f6f8;
+	--fg-default: #17191c; --fg-muted: #585e67; --line-default: #dfe2e7; --action-primary: #17191c; --fg-on-action: #ffffff;
+	--user-bubble-background: #eef0f3;
+	--zs-quiet: #585e67; --zs-rule: #dfe2e7; --zs-code-bg: #f5f6f8; --zs-code-fg: #17191c; --zs-code-border: #dfe2e7;
+	--zs-link: #2456a6; --zs-live: #755700; --zs-kw: #2456a6; --zs-type: #745000; --zs-str: #356124; --zs-comment: #53655a; --zs-num: #666d76;
+	--zs-add-bg: #ddf2e3; --zs-del-bg: #fbe0e0; --zs-good: #1b6437; --zs-bad: #a3222a; --zs-warm: #755700; --zs-hot: #9b4400;
+	--zs-focus: #2456a6; --zs-panel-bg: #f5f6f8;
+}
+:root[data-look='workbench'].dark {
+	--surface-page: #0c0d0f; --surface-muted: #111316; --surface-raised: #1d2025; --surface-code: #101215;
+	--fg-default: #e6e7e9; --fg-muted: #969ba3; --line-default: #2b2f36; --action-primary: #e6e7e9; --fg-on-action: #0c0d0f;
+	--user-bubble-background: #1d2025;
+	--zs-quiet: #969ba3; --zs-rule: #2b2f36; --zs-code-bg: #101215; --zs-code-fg: #e6e7e9; --zs-code-border: #22252b;
+	--zs-link: #8db4ee; --zs-live: #e8c268; --zs-kw: #8db4ee; --zs-type: #d9c08a; --zs-str: #b5cda5; --zs-comment: #8b9a86; --zs-num: #7a818a;
+	--zs-add-bg: #0e2416; --zs-del-bg: #2c1214; --zs-good: #6cc08b; --zs-bad: #ec8a8a; --zs-warm: #e8c268; --zs-hot: #ee9a55;
+	--zs-focus: #8db4ee; --zs-panel-bg: #101215;
+}
 
 /* Where things sit. Notebook: steps in a margin beside the note they led to, when the
    text keeps about 60 characters; above it when not (a phone, or a file open beside). */
