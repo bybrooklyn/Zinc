@@ -28,11 +28,21 @@ export function cited(content: string, sources: Source[]): Source[] {
 	return [...out.values()];
 }
 
+// after a badge: a word that only says the site again, before punctuation or the line's end
+const AGAIN = /\u0001([^\u0001]*)\u0001([ \t]+(?:www\.)?([\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)(?=[ \t]*(?:[,;()|]|\.(?!\w)|$)))?/gmu;
+
+/** "en.wikipedia.org": the domain and the site's name, "wikipedia" */
+function namesOf(url: string): string[] {
+	const domain = site(url).replace(/^www\./, '').toLowerCase();
+	const l = domain.split('.');
+	return [domain, l[l.length > 2 && l[l.length - 2].length <= 3 ? l.length - 3 : l.length - 2] ?? domain];
+}
+
 export function mark(text: string, sources: Source[]): string {
 	if (!sources.length) return text;
 	const byN = new Map(sources.map((s) => [s.n, s]));
 	return prose(text, (s) =>
-		s.replace(/ ?(?<![\w\\])((?:\[\d{1,3}\](?:[ ,]*(?=\[\d))?)+)(?![(:\]])/g, (_, run: string) => {
+		s.replace(/\u0001/g, '').replace(/ ?(?<![\w\\])((?:\[\d{1,3}\](?:[ ,]*(?=\[\d))?)+)(?![(:\]])/g, (_, run: string) => {
 			const pages = new Map<string, Source>();
 			for (const n of run.matchAll(/\d+/g)) {
 				const src = byN.get(Number(n[0]));
@@ -44,7 +54,7 @@ export function mark(text: string, sources: Source[]): string {
 			const title = `${MARK}${[p, ...more].map((s) => `${s.title || site(s.url)} · ${site(s.url)}`).join('; ')}`.replace(/["\\\n]/g, ' ');
 			const name = where.replace(/[[\]]/g, '') + (more.length ? ` +${more.length}` : '');
 			// a space that does not break: the badge never leaves the word before it
-			return `\u00a0[${name}](${p.url.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/ /g, '%20')} "${title}")`;
-		})
+			return `\u00a0[${name}](${p.url.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/ /g, '%20')} "${title}")\u0001${[p, ...more].flatMap((s) => namesOf(s.url)).join(' ')}\u0001`;
+		}).replace(AGAIN, (_, names: string, repeat?: string, word?: string) => (word && names.split(' ').includes(word.toLowerCase()) ? '' : (repeat ?? '')))
 	);
 }
