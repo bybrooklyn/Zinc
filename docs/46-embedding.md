@@ -98,7 +98,9 @@ it again. A card that was never tried with this driver (AMD and Intel) is not us
 - What `zn serve` does while it runs: saved conversations on disk, and giving video memory
   back when another program wants it.
 - Release downloads of the library: build it yourself.
-- Windows and macOS: not tried.
+- Windows (`zinc.dll`) and macOS (`libzinc.dylib`) cross-build but have never been run. Only
+  Linux is tested. The macOS library also exports internal symbols, and both export one test hook
+  (`zinc_test_global`): use only what `zinc.h` declares.
 
 ## Licence
 
