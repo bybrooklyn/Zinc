@@ -7,6 +7,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../sys/pc.zig").c;
+const peer_uid = @import("peer_uid.zig");
 
 /// neighbour: loopback, but another user's program (peer_uid.zig; http.zig asks once a connection).
 /// owner: a Tailscale device of the user this computer belongs to (tailnet.zig).
@@ -41,10 +42,30 @@ pub fn ofFd(fd: libc.fd_t) Peer {
 
 /// Canonical 16-byte peer address of a connected socket (IPv4-mapped for AF_INET, zeroed for AF_UNIX/error).
 pub fn addrOfFd(fd: libc.fd_t) [16]u8 {
+    return addrOf(fd, false);
+}
+
+/// Whether both ends of a connected socket have one address: the client runs on this computer.
+pub fn fromHere(fd: libc.fd_t) bool {
+    const peer = addrOf(fd, false);
+    return !std.mem.eql(u8, &peer, &@as([16]u8, @splat(0))) and std.mem.eql(u8, &peer, &addrOf(fd, true));
+}
+
+/// A program on this computer that came by its Tailscale address: the same person as over
+/// loopback, but only when the system says so (`unknown` chats, like a device that is not theirs).
+pub fn hereOverTailscale(program: peer_uid.Owner, owner_on: bool) Peer {
+    return switch (program) {
+        .me => if (owner_on) .owner else .tailscale,
+        .stranger => .neighbour,
+        .unknown => .tailscale,
+    };
+}
+
+fn addrOf(fd: libc.fd_t, own_end: bool) [16]u8 {
     var out: [16]u8 = @splat(0);
     var ss: libc.sockaddr.storage = undefined;
     var len: libc.socklen_t = @sizeOf(libc.sockaddr.storage);
-    if (libc.getpeername(fd, @ptrCast(&ss), &len) != 0) return out;
+    if ((if (own_end) libc.getsockname(fd, @ptrCast(&ss), &len) else libc.getpeername(fd, @ptrCast(&ss), &len)) != 0) return out;
     const fam = @as(*const libc.sockaddr, @ptrCast(&ss)).family;
     if (fam == libc.AF.INET) {
         const a: [4]u8 = @bitCast(@as(*const libc.sockaddr.in, @ptrCast(&ss)).addr);
@@ -691,4 +712,29 @@ test "tenantOf: the owner is 0, each guest its own number" {
     const a = tenantOf(.{ .peer = .neighbour }, 1001);
     try t.expect(a != 0 and a != tenantOf(.{ .peer = .neighbour }, 1002));
     try t.expect(tenantOf(.{ .peer = .tailscale, .addr = @splat(1) }, 0) != tenantOf(.{ .peer = .tailscale, .addr = @splat(2) }, 0));
+}
+
+test "another user of this computer is no owner by the way of its own Tailscale address" {
+    const t = std.testing;
+    try t.expectEqual(Peer.owner, hereOverTailscale(.me, true));
+    try t.expectEqual(Peer.tailscale, hereOverTailscale(.me, false));
+    for ([_]bool{ true, false }) |on| {
+        try t.expectEqual(Peer.neighbour, hereOverTailscale(.stranger, on));
+        try t.expectEqual(Peer.tailscale, hereOverTailscale(.unknown, on));
+    }
+    for ([_]Peer{ .neighbour, .tailscale }) |p| try t.expect(check("k", p, "GET /zinc/conversations HTTP/1.1\r\nHost: localhost\r\n\r\n") != .ok);
+    // both ends of a real connection from this computer have one address
+    if (comptime builtin.os.tag != .linux) return;
+    const l = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(l);
+    var sa: libc.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    try t.expect(libc.bind(l, @ptrCast(&sa), len) == 0 and libc.listen(l, 1) == 0 and libc.getsockname(l, @ptrCast(&sa), &len) == 0);
+    const c = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(c);
+    try t.expect(!fromHere(c));
+    try t.expect(libc.connect(c, @ptrCast(&sa), len) == 0);
+    const s = libc.accept(l, null, null);
+    defer _ = libc.close(s);
+    try t.expect(fromHere(s) and peer_uid.of(s) == .me);
 }

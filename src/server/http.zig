@@ -395,14 +395,18 @@ fn verdict(cfg: ServerConfig, req: []const u8, fd: ?libc.fd_t) access.Verdict {
 
 fn peerOf(cfg: ServerConfig, fd: ?libc.fd_t) access.Peer {
     const p = cfg.test_peer orelse if (fd) |f| access.ofFd(f) else .loopback;
-    if (p == .loopback and stranger) return .neighbour;
+    if (p == .loopback and program == .stranger) return .neighbour;
+    if (p != .tailscale) return p;
+    const f = fd orelse return p;
+    // This computer's own Tailscale address: tailscaled would say "yours" for every user of it
+    if (access.fromHere(f)) return access.hereOverTailscale(program, cfg.tailscale_owner);
     // tailscaled says whether it is the user's own device (cached 30 s by address)
-    if (p == .tailscale and cfg.tailscale_owner) if (fd) |f| if (@import("tailnet.zig").owns(f)) return .owner;
-    return p;
+    return if (cfg.tailscale_owner and @import("tailnet.zig").owns(f)) .owner else p;
 }
 
-/// This thread's connection comes from another user of this computer (set by connection()).
-threadlocal var stranger = false;
+/// Whose program is at the other end of this thread's connection (set by connection()); it
+/// says something only for a program on this computer.
+threadlocal var program: peer_uid.Owner = .unknown;
 
 fn ownerOf(cfg: ServerConfig, req: []const u8, fd: ?libc.fd_t) access.Owner {
     const addr = cfg.test_peer_addr orelse if (fd) |f| access.addrOfFd(f) else @as([16]u8, @splat(0));
@@ -3032,7 +3036,7 @@ fn connectionThread(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t)
 pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) void {
     @setRuntimeSafety(true);
     defer _ = libc.close(cfd);
-    stranger = peer_uid.of(cfd) == .stranger; // now: once the client closes, nobody can say
+    program = peer_uid.of(cfd); // now: once the client closes, nobody can say
     tenant.current = 0;
     defer tenant.current = 0;
     const max_req_bytes: usize = 16 * 1024 * 1024;
