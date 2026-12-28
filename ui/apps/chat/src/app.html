@@ -11,6 +11,17 @@
 			name="viewport"
 			content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
 		/>
+		<!-- the ground and the scheme before anything else: no light frame in the dark -->
+		<style>
+			html { background: #ebe6dd; color-scheme: light; }
+			html.dark { background: #1a1816; color-scheme: dark; }
+		</style>
+		<script>
+			try {
+				const mode = localStorage.getItem('mode-watcher-mode');
+				document.documentElement.classList.toggle('dark', mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches));
+			} catch {}
+		</script>
 		%sveltekit.head%
 	</head>
 

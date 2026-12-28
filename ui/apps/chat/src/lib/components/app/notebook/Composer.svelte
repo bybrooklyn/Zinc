@@ -15,6 +15,7 @@
 	import Options from './Options.svelte';
 	import { decide, seen } from './held.ts';
 	import { held } from './held.svelte.ts';
+	import { EASE, still } from './motion.ts';
 
 	interface Props {
 		uploadedFiles?: ChatUploadedFile[];
@@ -116,20 +117,31 @@
 		return () => clearTimeout(timer);
 	});
 
-	// the field grows and shrinks smoothly, its bottom edge still; the text is never scrolled by it
+	// the field grows and shrinks smoothly, its bottom edge still and the last line in sight
 	let height = 0;
 	let growing: Animation | undefined;
 	$effect(() => {
 		void message;
 		if (!box) return;
-		const from = growing?.playState === 'running' ? box.offsetHeight : height;
+		const el = box;
+		const from = growing?.playState === 'running' ? el.offsetHeight : height;
 		growing?.cancel();
-		const to = (height = box.offsetHeight);
-		if (!from || from === to || matchMedia('(prefers-reduced-motion: reduce)').matches) return void (box.style.overflow = '');
-		const max = box.scrollHeight > box.clientHeight;
-		if (!max) box.style.overflow = 'hidden';
-		growing = box.animate([{ height: `${from}px`, minHeight: 0 }, { height: `${to}px`, minHeight: 0 }], { duration: 150, easing: 'ease-out' });
-		growing.onfinish = () => box && (box.style.overflow = '');
+		const to = (height = el.offsetHeight);
+		el.style.overflow = '';
+		if (!from || from === to || still()) return;
+		const scrolls = el.scrollHeight > el.clientHeight;
+		if (!scrolls) el.style.overflow = 'hidden';
+		const anim = (growing = el.animate([{ height: `${from}px`, minHeight: 0 }, { height: `${to}px`, minHeight: 0 }], { duration: 170, easing: EASE }));
+		const follow = () => {
+			if (anim !== growing || anim.playState !== 'running') return;
+			el.scrollTop = el.scrollHeight;
+			requestAnimationFrame(follow);
+		};
+		follow();
+		anim.onfinish = () => {
+			el.style.overflow = '';
+			if (!scrolls) el.scrollTop = 0;
+		};
 	});
 
 	const config = $derived(settingsStore.config);
@@ -250,7 +262,6 @@
 		{/if}
 		<div class="nb-line">
 			<div class="nb-add"><ChatFormActionsAdd /></div>
-			<Options {disabled} />
 			<textarea
 				aria-label="Message"
 				bind:this={box}
@@ -262,14 +273,19 @@
 				rows="1"
 			></textarea>
 			{#if full}<div class="nb-tools"><ZincContextGauge /></div>{/if}
+			<Options {disabled} />
 			{#if loading && has}
 				<button aria-label="Stop" class="nb-btn" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" /></button>
 			{/if}
-			{#if stopping}
-				<button aria-label="Stop" class="nb-go" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" /></button>
-			{:else}
-				<button aria-label={loading ? 'Send when done' : 'Send'} class="nb-go" disabled={!has || disabled || reading} title="Send" type="submit"><Icon name="send" /></button>
-			{/if}
+			<!-- one button: send, which turns into stop while there is nothing to send -->
+			<button
+				aria-label={stopping ? 'Stop' : loading ? 'Send when done' : 'Send'}
+				class={['nb-go', stopping && 'nb-stopping']}
+				disabled={!stopping && (!has || disabled || reading)}
+				onclick={(e) => stopping && (e.preventDefault(), chatStore.stopGeneration())}
+				title={stopping ? 'Stop (Esc)' : 'Send'}
+				type={stopping ? 'button' : 'submit'}
+			><Icon name="send" /><Icon name="stop" /></button>
 		</div>
 	</div>
 </form>
