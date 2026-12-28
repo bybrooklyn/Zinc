@@ -283,6 +283,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     }
     try gpu.mmDev(m.lm_head, n, b.x, v.logits);
     if (d.greedy_rounds) try argmax(d, v.logits, V, n, v.am_part, v.ids); // the rows stay (verify_dev.rowTo)
+    v.top_k = if (d.greedy_rounds) 0 else d.top_k;
+    if (v.top_k > 0) try top(d, v.logits, V, n, v.top_k, v.top_part, v.top);
     if (xr) |r| try r.drain();
     if (ga) |a| try a.sendRound(n);
     if (st.taps) |tp| try tp.land(gpu, n);
@@ -296,6 +298,8 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     try v.pleLand(d, st, n);
     if (d.greedy_rounds) {
         try hal.Backend.download(std.mem.sliceAsBytes(v.host_ids[0..n]), v.ids, gpu.stream);
+    } else if (v.top_k > 0) {
+        try hal.Backend.download(std.mem.sliceAsBytes(v.host_top[0 .. n * v.top_k * 2]), v.top, gpu.stream);
     } else try hal.Backend.download(std.mem.sliceAsBytes(logits[0 .. n * V]), v.logits, gpu.stream);
     if (xr) |r| try r.finish();
     if (d.xc) |x| try x.flushFills();
@@ -317,6 +321,26 @@ pub var ple_gpu: ?bool = null;
 
 /// Blocks a row in k_argmax's first stage (at most 32).
 pub const argmax_split = 32;
+
+/// The most best logits a row top takes (a request's top_k past it: the whole rows).
+pub const top_most = 64;
+
+/// out[r] ([K][2]: a logit, then its id's bits), the K best of row r of x ([n][V]) as the sampler's top_k
+/// takes them: best first, ties the lower id, -inf past the last; part is [n][argmax_split][K][2] scratch.
+pub fn top(d: *Dev, x: hal.DevPtr, V: usize, n: usize, K: usize, part: hal.DevPtr, out: hal.DevPtr) !void {
+    std.debug.assert(K >= 1 and K <= top_most);
+    if (d.k_top == null) d.k_top = .{ try d.gpu.func("k_top"), try d.gpu.func("k_top_fin") };
+    var xp = x;
+    var Vu: u32 = @intCast(V);
+    var Ku: u32 = @intCast(K);
+    var pp = part;
+    var p1 = [_]?*anyopaque{ &xp, &Vu, &Ku, &pp };
+    try d.gpu.launch(d.k_top.?[0], .{ argmax_split, @intCast(n), 1 }, .{ 1024, 1, 1 }, 0, &p1);
+    var s: u32 = argmax_split;
+    var op = out;
+    var p2 = [_]?*anyopaque{ &pp, &s, &Ku, &op };
+    try d.gpu.launch(d.k_top.?[1], .{ 1, @intCast(n), 1 }, .{ 1024, 1, 1 }, 0, &p2);
+}
 
 /// ids[r] = sampler.argmax of row r of x ([n][V]); part is [n][argmax_split][2] scratch.
 pub fn argmax(d: *Dev, x: hal.DevPtr, V: usize, n: usize, part: hal.DevPtr, ids: hal.DevPtr) !void {

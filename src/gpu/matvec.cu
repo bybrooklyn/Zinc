@@ -511,6 +511,52 @@ extern "C" __global__ void k_argmax_fin(const float *part, unsigned s, unsigned 
     if (threadIdx.x == 0) out[blockIdx.x] = (isnan(v) || v == -INFINITY) ? 0 : i;
 }
 
+// The K best of the pairs at(j), j = first, first + the grid's width, .. < n, by amBetter's order, best first:
+// out[2k], out[2k + 1] the k-th's value and index. Past the last that can win: -inf. 1024 threads; thread 0 writes.
+template <class At> __device__ __forceinline__ void amTop(At at, unsigned n, unsigned K, float *out) {
+    __shared__ float bv[32], tv;
+    __shared__ unsigned bi[32], ti;
+    const unsigned first = blockIdx.x * blockDim.x + threadIdx.x, step = gridDim.x * blockDim.x;
+    float lv = 0.f;
+    unsigned li = 0; // the one taken last: the next is the best of those it beats
+    for (unsigned k = 0; k < K; k++) {
+        float v = -INFINITY;
+        unsigned i = 0;
+        for (unsigned j = first; j < n; j += step) {
+            float a;
+            unsigned ai;
+            at(j, a, ai);
+            if ((k == 0 || amBetter(lv, li, a, ai)) && amBetter(a, ai, v, i)) v = a, i = ai;
+        }
+        amWarp(v, i);
+        if ((threadIdx.x & 31) == 0) bv[threadIdx.x / 32] = v, bi[threadIdx.x / 32] = i;
+        __syncthreads();
+        if (threadIdx.x < 32) {
+            v = bv[threadIdx.x], i = bi[threadIdx.x];
+            amWarp(v, i);
+            if (threadIdx.x == 0) tv = v, ti = i;
+        }
+        __syncthreads();
+        lv = tv, li = ti;
+        if (threadIdx.x == 0) out[2 * k] = lv, out[2 * k + 1] = __uint_as_float(li);
+    }
+}
+
+// The sampler's top_k on the card: the K best of each row of x ([rows][V]), ties the lower index. Stage one:
+// block (s, r) takes every gridDim.x-th 1024 of row r, its K into part[r][s][K][2]. Grid (s, rows), 1024 threads.
+extern "C" __global__ void __launch_bounds__(1024) k_top(const float *x, unsigned V, unsigned K, float *part) {
+    const float *r = x + (size_t)blockIdx.y * V;
+    amTop([=](unsigned j, float &v, unsigned &i) { v = r[j], i = j; }, V, K,
+          part + 2 * (size_t)K * (blockIdx.y * gridDim.x + blockIdx.x));
+}
+
+// Stage two: row blockIdx.y's s parts into out[r][K][2]. Grid (1, rows), 1024 threads.
+extern "C" __global__ void __launch_bounds__(1024) k_top_fin(const float *part, unsigned s, unsigned K, float *out) {
+    const float *p = part + 2 * (size_t)blockIdx.y * s * K;
+    amTop([=](unsigned j, float &v, unsigned &i) { v = p[2 * j], i = __float_as_uint(p[2 * j + 1]); }, s * K, K,
+          out + 2 * (size_t)blockIdx.y * K);
+}
+
 // Busy for ns nanoseconds (the profiler queues launches behind it).
 #if defined(ZINC_HIP) && !defined(__CUDACC_RTC__)
 extern "C" __global__ void k_spin(unsigned long long ns) { // wall_clock64 ticks 100 MHz
