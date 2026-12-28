@@ -159,7 +159,7 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   are touched. 4 MB a file, run_code's quota. CRLF and BOM are kept. The files are listed with
   the conversation's files like run_code's. Approval modes, tools off and guests are as for
   run_code. They are for Zinc's own chats: an API or MCP client gets them only by naming them
-  in `zinc_tools_only`. The system prompt says to prefer them over shell redirects.
+  in `zinc_tools_only`.
 - `read_file {name, offset?, limit?}`: an attached file or a workspace file, by lines/pages.
 - `search_files {query}`: only when attached documents are too large for the context (RAG).
 - `run_code`, `fetch_url`, `read_file` and `search_files` also take an optional `description`
