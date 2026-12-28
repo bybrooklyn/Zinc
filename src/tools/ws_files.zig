@@ -153,8 +153,9 @@ fn put(c: *tool.Ctx, at: At, after: []const u8, said: []const u8) !tool.Result {
     const quota = (sandbox.Limits{}).quota_bytes;
     const before = at.old orelse "";
     if (after.len > before.len and used -| before.len +| after.len > quota) return no(a, "{s}: the workspace is at its quota. Delete files first.", .{at.rel});
-    whole.put(at.io, at.dir, at.rel, at.old, after) catch |e| return switch (e) {
-        error.OutOfMemory => e,
+    // (as anyerror: each system's put has its own set, and not each error is in all of them)
+    whole.put(at.io, at.dir, at.rel, at.old, after) catch |e| return switch (@as(anyerror, e)) {
+        error.OutOfMemory => error.OutOfMemory,
         error.PathAlreadyExists => no(a, "{s} changed meanwhile: read it again.", .{at.rel}),
         error.AccessDenied, error.PermissionDenied => no(a, "{s}: not allowed (a link on the path, or write-protected).", .{at.rel}),
         error.NoSpaceLeft, error.DiskQuota => no(a, "{s}: the drive is full. Nothing was changed.", .{at.rel}),
