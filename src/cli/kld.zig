@@ -6,6 +6,7 @@ const engine = @import("../engine/model.zig");
 const load = @import("load.zig");
 const gpu_opt = @import("gpu_opt.zig");
 const bpe = @import("../tok/bpe.zig");
+const kld_self = @import("kld_self.zig");
 
 const usage =
     \\usage: zn kld --model DIR --text FILE --save REF [--experts FILE] [--tokens N|all] [--batch N] [--threads N] [--gpu auto|off|N]
@@ -669,7 +670,8 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
 
     var ckpt: engine.Checkpoint = undefined;
     defer load.ple_exact = false;
-    load.ple_exact = saving; // a reference reads the exact PLE rows
+    const self_mode = if (saving and !topk_save) kld_self.mode() else null; // (a build against itself)
+    load.ple_exact = saving and self_mode == null; // a reference reads the exact PLE rows
     var model = load.model(io, gpa, arena, o.model.?, &ckpt, out) catch return fail(out);
     defer ckpt.deinit();
     defer model.deinit();
@@ -705,16 +707,16 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     if (o.xsens != null and (!comparing or load.isPackage(&ckpt))) return bad(out); // needs the BF16 experts
     // (experts from a file need no BF16 ones, whose files may be missing)
     const bf16_too = o.xsens != null or o.bf16_layer != null or isNone(o.experts) or isNone(o.experts_a) or isNone(o.experts_b);
-    if (saving and (o.experts == null or ckpt.absent.len == 0)) load.needRaw(&ckpt, "kld --save", out) catch return fail(out);
+    if (saving and self_mode == null and (o.experts == null or ckpt.absent.len == 0)) load.needRaw(&ckpt, "kld --save", out) catch return fail(out);
     if (ckpt.absent.len > 0 and bf16_too) load.needRaw(&ckpt, "kld with the original experts", out) catch return fail(out);
-    if (saving and !std.mem.eql(u8, @import("gate.zig").pleCodec(&model), "bf16")) {
+    if (saving and self_mode == null and !std.mem.eql(u8, @import("gate.zig").pleCodec(&model), "bf16")) {
         try out.print("zn kld: the reference needs BF16 PLE rows (unset ZINC_PLE_CODEC)\n", .{});
         return fail(out);
     }
     // and the BF16 trunk, however little VRAM is free (the tier would pick int8)
     const want = engine.placement.want;
     defer engine.placement.want = want;
-    if (saving) {
+    if (saving and self_mode == null) {
         if (std.c.getenv("ZINC_GPU_WEIGHTS")) |v| if (!std.mem.eql(u8, std.mem.span(v), "bf16")) {
             try out.print("zn kld: the reference needs the BF16 trunk (unset ZINC_GPU_WEIGHTS)\n", .{});
             return fail(out);
@@ -728,7 +730,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     var xbytes: ?[]const u8 = null;
     if (o.experts_from) |list| {
         xbytes = load.mixExperts(io, arena, &ckpt, &model, list, o.alloc.?, out) catch return fail(out);
-    } else if (comparing or o.experts != null or (paired_mode and o.env_a != null)) xbytes = load.useExperts(io, arena, &ckpt, &model, o.experts, out) catch return fail(out);
+    } else if (comparing or self_mode != null or o.experts != null or (paired_mode and o.env_a != null)) xbytes = load.useExperts(io, arena, &ckpt, &model, o.experts, out) catch return fail(out);
     const fp = engine.xfile.fingerprint(&model); // with the experts on: without their BF16 files it is what the experts file says
     // Paired mode attaches both candidates up front (mapped, not copied/locked/tiered:
     // swapping tiers between passes is what attach() below cannot do safely).
@@ -789,7 +791,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
 
     var st = try engine.State.init(gpa, &model);
     defer st.deinit();
-    if (saving and st.kv_codec != .bf16) {
+    if (saving and self_mode == null and st.kv_codec != .bf16) {
         try out.print("zn kld: the reference needs the BF16 KV cache (unset ZINC_KV)\n", .{});
         return fail(out);
     }
@@ -800,7 +802,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     const gpu = gpu_opt.setup(gpa, &model, gpu_spec, out) catch return fail(out);
     defer if (gpu) |g| g.deinit();
     st.gpu = gpu;
-    if (saving) {
+    if (saving and self_mode == null) {
         const w = if (gpu == null) "bf16 (CPU)" else @import("gate.zig").gpuWeights(&model, gpu);
         try out.print("zn kld: reference: trunk {s}, experts {s}, PLE rows bf16, KV bf16\n", .{ w, o.experts orelse "bf16" });
         if (std.mem.startsWith(u8, w, "int8")) {
@@ -855,6 +857,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
             try out.print("zn kld: the text is only {d} tokens\n", .{all.len});
             return fail(out);
         }
+        if (self_mode != null) return kld_self.run(io, gpa, &model, &st, all[0..tokens], o.save.?, out);
         // Ctrl+C stops between chunks; no reference file is left half-written
         const cwd = std.Io.Dir.cwd();
         const tmp = try std.fmt.allocPrint(arena, "{s}.new", .{o.save.?});

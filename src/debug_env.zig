@@ -655,14 +655,8 @@ pub fn isa() ?[:0]const u8 {
     return read("ZINC_ISA", ?[:0]const u8, ownedString);
 }
 
-/// ZINC_SME: threads that drive Apple's matrix unit for a prompt (0, the default: none).
-pub fn sme() u8 {
-    return read("ZINC_SME", u8, struct {
-        fn parse(v: ?[:0]const u8) u8 {
-            const s = v orelse return 0;
-            return if (std.mem.eql(u8, s, "1")) 1 else if (std.mem.eql(u8, s, "2")) 2 else 0;
-        }
-    }.parse);
+pub fn sme() bool {
+    return read("ZINC_SME", bool, switchedOn);
 }
 
 pub fn realTok() ?[:0]const u8 {

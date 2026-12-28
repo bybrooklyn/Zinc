@@ -114,7 +114,7 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
     if (n == 0) return true;
     const ng = m.cols / 64;
     // the matrix unit takes whole blocks of 32 tokens (zeros past n)
-    const units: u8 = if (k.mm != null) sme.units(n) else 0;
+    const units: u8 = if (k.mm != null) sme.units(m.cols, n) else 0;
     const blocks = if (units > 0) (n + 31) / 32 else 0;
     const pairs = if (units > 0) blocks * 16 else (n + 1) / 2;
     // every token's int8 values (in pairs for mm) and scales, once for all rows

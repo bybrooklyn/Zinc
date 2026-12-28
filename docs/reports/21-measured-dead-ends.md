@@ -47,5 +47,6 @@ worked out from recorded runs, not timed on the model.
 | Let the whole Mac wire 58 % of its memory, not 48 (M4, 16 GB) | with 11 GB free 19.8 against 20.3 tok/s, two turns each; +5 to 9 % only on a Mac with everything closed. A turn swapped out 50 MB | `archive/mac-wired` |
 | Read experts that several rows use only once (Mac) | 0.7 ms of a round of about 100 ms | idea only |
 | DSpine2 as the drafter on a Mac | estimate: 26 against 28.6 tok/s for the small head | idea only |
+| The experts' 4-bit product of a prompt on Apple's SME2 matrix unit (M4) | all 10 threads 1.00x of today with one or two on the unit, 32 rows, 690 G multiply-adds a second both ways; one thread 1.9x to 2.0x; same bits. Memory is the limit. Bar 1.5x | `archive/sme-experts` |
 | "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
 | A rule for bulk edits by `sed` in the instructions | no gain in 6 of 6 runs | removed |
