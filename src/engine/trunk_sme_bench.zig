@@ -31,6 +31,7 @@ fn giga(macs: usize, s: f64) f64 {
 }
 
 pub fn run(io: std.Io, gpa: std.mem.Allocator, out: *std.Io.Writer) !void {
+    if (!sme.built) return;
     var ar = std.heap.ArenaAllocator.init(gpa);
     defer ar.deinit();
     const a = ar.allocator();

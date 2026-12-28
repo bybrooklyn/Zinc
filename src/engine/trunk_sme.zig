@@ -10,6 +10,9 @@ const debug_env = @import("debug_env");
 const kern = @import("../cpu/kern.zig");
 const Pool = @import("pool.zig").Pool;
 
+/// Where cpu/sme_dots.S is built. Callers gate on it at compile time: elsewhere the symbols are not there.
+pub const built = builtin.cpu.arch == .aarch64 and builtin.os.tag != .windows;
+
 pub extern "c" fn zinc_sme_dots(w: [*]const i8, x: [*]const i8, ng: usize, npairs: usize, out: [*]i32) void;
 pub extern "c" fn zinc_sme_pack4(a: [*]const i8, b: [*]const i8, c: [*]const i8, d: [*]const i8, cols: usize, dst: [*]i8, quad: usize) void;
 pub extern "c" fn zinc_sme_pack_q8(w: [*]const u8, stride: usize, rows: usize, cols: usize, wp: [*]i8, ws: [*]f32) void;
@@ -32,7 +35,7 @@ const min_tokens = 256;
 
 /// Threads that drive the unit for a prompt of n tokens through a matrix of this width; 0: not taken.
 pub fn units(cols: usize, n: usize) u8 {
-    if (builtin.cpu.arch != .aarch64) return 0;
+    if (!built) return 0;
     if (forced) |f| return if (kern.smeOk()) f else 0;
     if (cols < min_cols or n < min_tokens) return 0;
     var a = asked.load(.monotonic);
