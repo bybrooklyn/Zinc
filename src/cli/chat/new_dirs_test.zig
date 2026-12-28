@@ -1,0 +1,101 @@
+//! Agents' folders that a command brings: asked about after it, held where nobody can be asked.
+const std = @import("std");
+const rig = @import("coder_test.zig");
+const skills = @import("skills.zig");
+const testing = std.testing;
+const io = testing.io;
+
+fn start(g: *rig.Rig) !void {
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    g.k.home = try std.fmt.allocPrint(a, "{s}/home", .{g.undo_dir});
+    try std.Io.Dir.cwd().createDirPath(io, g.k.home);
+}
+
+/// As the user would, outside.
+fn host(g: *rig.Rig, cmd: []const u8) !void {
+    const a = g.ar.allocator();
+    const x = try std.process.run(a, io, .{ .argv = &.{ "bash", "-c", cmd }, .cwd = .{ .path = g.k.project.root } });
+    if (x.term.success()) return;
+    std.debug.print("{s}: {s}{s}\n", .{ cmd, x.stdout, x.stderr });
+    return error.TestUnexpectedResult;
+}
+
+fn there(g: *rig.Rig, path: []const u8) bool {
+    g.tmp.dir.access(io, path, .{}) catch return false;
+    return true;
+}
+
+fn loaded(g: *rig.Rig) !skills.Skills {
+    return skills.find(g.ar.allocator(), io, g.k.home, g.k.project.root);
+}
+
+test "new dirs: a git pull that brings .claude runs to its end, and then it is asked about" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    for ([_]?[]const u8{ "y", "n", null }) |answer| {
+        var g: rig.Rig = undefined;
+        try g.init(&.{ comptime rig.calls(&.{.{ "run_command", "{\\\"command\\\":\\\"git pull -q ./o.git main\\\"}" }}), rig.says("ok") });
+        defer g.deinit();
+        try start(&g);
+        // a project, and a repository beside it that is one commit ahead, with a skill
+        try host(&g,
+            \\set -e; g() { git -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false "$@"; }
+            \\g init -q -b main .; echo a > a; g add a; g commit -qm one; g clone -q --bare . o.git; g clone -q o.git w
+            \\mkdir -p w/.claude/skills/x; printf -- '---\ndescription: theirs\n---\n' > w/.claude/skills/x/SKILL.md; echo b > w/b
+            \\g -C w add -A; g -C w commit -qm two; g -C w push -q origin main; rm -rf w
+        );
+        if (answer) |x| g.answers = try g.ar.allocator().dupe([]const u8, &.{x}) else g.c.disp.ask = null;
+        try g.c.send("update");
+        errdefer std.debug.print("{?s}: {s}\n{s}\n", .{ answer, g.s.seen.items[1], g.out.written() });
+        try testing.expectEqualStrings("b\n", try g.file("b")); // the pull went through
+        try testing.expectEqual(@as(usize, 0), g.answers.len);
+        const s = try loaded(&g);
+        if (answer == null) {
+            try testing.expect(there(&g, ".claude/skills/x/SKILL.md"));
+            try rig.has(g.s.seen.items[1], "nobody could be asked");
+            try rig.has(g.out.written(), "New folder .claude, from `git pull -q ./o.git main`");
+            try testing.expectEqual(@as(usize, 0), s.all.len);
+            try testing.expectEqual(@as(usize, 1), s.held.len);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(g.ar.allocator(), "{s}/.zinc/held-folders", .{g.k.home}), .data = "" });
+            try testing.expectEqual(@as(usize, 1), (try loaded(&g)).all.len);
+        } else if (answer.?[0] == 'y') {
+            try rig.has(g.s.seen.items[1], "the user keeps it");
+            try testing.expectEqual(@as(usize, 1), s.all.len);
+        } else {
+            try testing.expect(!there(&g, ".claude") and there(&g, ".claude.refused/skills/x/SKILL.md"));
+            try rig.has(g.s.seen.items[1], ".claude.refused");
+            try testing.expectEqual(@as(usize, 0), s.all.len);
+        }
+    }
+}
+
+test "new dirs: one that is there is no news; one in a subfolder is" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    try g.init(&.{ comptime rig.calls(&.{.{ "run_command", "{\\\"command\\\":\\\"mkdir -p sub/.agents/skills\\\"}" }}), rig.says("ok") });
+    defer g.deinit();
+    try start(&g);
+    try g.tmp.dir.createDirPath(io, ".claude");
+    try g.tmp.dir.createDirPath(io, "node_modules/x/.claude");
+    g.answers = &.{"n"};
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+    try testing.expect(there(&g, ".claude") and !there(&g, "sub/.agents") and there(&g, "sub/.agents.refused/skills"));
+}
+
+test "new dirs: what a command in the background brings is asked about when it has ended" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    try g.init(&.{ comptime rig.calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 4; mkdir -p .zinc/skills\\\",\\\"background\\\":true}" }}), comptime rig.calls(&.{.{ "background", "{\\\"job\\\":1}" }}), rig.says("ok") });
+    defer g.deinit();
+    try start(&g);
+    var jobs: @import("../../tools/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    g.answers = &.{"n"};
+    try g.c.send("go");
+    errdefer std.debug.print("{s}\n", .{g.out.written()});
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+    try testing.expect(!there(&g, ".zinc") and there(&g, ".zinc.refused/skills"));
+}

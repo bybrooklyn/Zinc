@@ -431,6 +431,7 @@ pub const Composer = struct {
             j.said = true;
             try c.note("Job {d} of the chat before is over: {s} ({s})", .{ j.id, j.name, (try @import("coder.zig").ended(ar.allocator(), j))[0] });
         };
+        try @import("new_dirs.zig").look(c);
         const t = try k.news(ar.allocator());
         if (t.len == 0) return;
         try c.pasted.note(c.gpa, &.{t}); // a program's words, not the user's

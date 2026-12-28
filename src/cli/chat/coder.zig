@@ -24,6 +24,7 @@ const once = @import("turn.zig").once;
 const ground_zig = @import("ground.zig");
 const dots_zig = @import("dots.zig");
 const agent_dirs = @import("../../tools/agent_dirs.zig");
+const new_dirs = @import("new_dirs.zig");
 const sudo_zig = @import("sudo.zig");
 const quiet = @import("quiet.zig");
 const scratch = @import("scratch.zig");
@@ -140,6 +141,7 @@ pub const Coder = struct {
     ahead: bool = false, // undo has looked through the project once
     waited: i96 = 0, // for the user's answer, in this call
     skills: *Skills = &no_skills,
+    folders: new_dirs.New = .{}, // agents' folders that commands brought
     plugins: plugins_zig.Plugins = .{},
     jobs: ?*Jobs = null, // commands that may outlive their call; null: each is waited for
     waits_s: usize = 120, // for a command, whatever the model asks: it took 300 to 1,800 s for the slow version of a program
@@ -174,6 +176,10 @@ pub const Coder = struct {
     pub fn deinit(c: *Coder) void {
         c.sudo.end();
         if (c.jobs) |s| s.deinit(); // first: their /tmp goes next
+        var last: std.heap.ArenaAllocator = .init(c.project.gpa);
+        defer last.deinit();
+        new_dirs.leave(c, last.allocator()) catch {};
+        c.folders.deinit(c.project.gpa);
         _ = c.behind.settle(null);
         c.behind.deinit(c.project.gpa);
         if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
@@ -349,6 +355,9 @@ pub const Coder = struct {
         if (late.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", late });
         const hint = c.enough(x.name);
         if (hint.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", hint });
+        if (!c.helper) if (c.jobs) |s| if (s.running() == 0 or s.news() != null) {
+            r.text = try std.mem.concat(a, u8, &.{ r.text, try new_dirs.turn(c, a, sink) });
+        };
         const more = if (c.helper) "" else try c.news(a);
         if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
         if (sink.tool_all) |f| try f(sink.ctx, r.text);
@@ -535,7 +544,7 @@ pub const Coder = struct {
             else
                 try c.question(a, x.name, .{ .path = plan.rel, .always = "changes to files in this project" }, sink);
             switch (said) {
-                .yes => {},
+                .yes => if (guarded) try c.folders.accept(c.project.gpa, try std.fs.path.join(a, &.{ c.project.root, plan.rel })),
                 .always => c.always = true,
                 .no => |w| if (sink.approve == null) {
                     if (sink.denied) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "create " else "change ", plan.rel }), if (guarded) agent_file else "Zinc is set to Manual: it asks before each change.");
@@ -684,7 +693,17 @@ pub const Coder = struct {
         return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo, .tmp = if (inside) &.{} else c.own_dirs, .sudo = if (inside) null else c.root };
     }
 
+    /// A command, and after it what it brought (new_dirs.zig).
     fn shell(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) anyerror!Result {
+        if (c.bare() or c.planning) return c.shellAgain(a, o, sink);
+        const earlier = try new_dirs.before(c, a, sink);
+        var r = try c.shellAgain(a, o, sink);
+        const new = try new_dirs.after(c, a, tool.str(o, "command") orelse "", sink);
+        if (earlier.len + new.len > 0) r.text = try std.mem.concat(a, u8, &.{ r.text, earlier, new });
+        return r;
+    }
+
+    fn shellAgain(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) anyerror!Result {
         c.quiet.failed = false;
         const r = try c.shellOnce(a, o, sink);
         if (!c.quiet.failed) return r;

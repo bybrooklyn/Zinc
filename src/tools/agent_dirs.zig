@@ -27,12 +27,13 @@ pub fn of(path: []const u8) bool {
     return false;
 }
 
-/// What no command may write in `root`: the folders, and where a link to one, or to the skills in
-/// one, leads.
+/// What no command may write in `root`: those of the folders that are there, and where a link to
+/// one, or to the skills in one, leads. A new one is asked about after the command (new_dirs.zig).
 pub fn shut(a: Allocator, io: std.Io, root: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (names ++ skills, 0..) |n, i| {
         const p = try std.fs.path.join(a, &.{ root, n });
+        _ = cwd().statFile(io, p, .{ .follow_symlinks = false }) catch continue;
         if (i < names.len) try out.append(a, p);
         const real = cwd().realPathFileAlloc(io, p, a) catch continue;
         if (!std.mem.eql(u8, real, p)) try out.append(a, real);

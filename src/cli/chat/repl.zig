@@ -735,7 +735,9 @@ pub const Chat = struct {
         c.tell();
         if (!c.disp.docked) c.disp.last = .none;
         if (c.coder != null) try c.save(); // the message is safe before the work begins
+        try @import("new_dirs.zig").look(c);
         try c.work(at);
+        try @import("new_dirs.zig").look(c);
     }
 
     /// Replies until the exchange ends. One that breaks stays as far as it came: the files are

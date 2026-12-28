@@ -301,14 +301,15 @@ test "shell mac: other programs are neither seen nor stopped, and our own secret
 extern "c" fn getpgrp() c.pid_t;
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
-test "shell mac: settings of agents are read-only, in capitals too, and whether they are there or not" {
+test "shell mac: settings of agents that are there are read-only, in capitals too; a new folder can be made" {
     if (!mac) return error.SkipZigTest;
     var b: Box = undefined;
     try b.init();
     defer b.deinit();
     try b.tmp.dir.createDirPath(io, "p/.claude");
     try b.tmp.dir.writeFile(io, .{ .sub_path = "p/.claude/settings.json", .data = "{}" });
-    try never(&b, &.{ "echo x > .claude/settings.json", "echo x > .claude/new", "rm -rf .claude", "mv .claude c", "mkdir .zinc", "mkdir .ZINC", "ln -s /tmp .zinc", "mkdir z && mv z .Zinc", "echo x > .CLAUDE/settings.json" });
+    try never(&b, &.{ "echo x > .claude/settings.json", "echo x > .claude/new", "rm -rf .claude", "mv .claude c", "echo x > .CLAUDE/settings.json" });
+    try testing.expectEqual(@as(i32, 0), (try b.run("mkdir .zinc")).code); // (asked about after it: new_dirs.zig)
     try testing.expectEqualStrings("{}", (try b.run("cat .claude/settings.json")).text);
 }
 
