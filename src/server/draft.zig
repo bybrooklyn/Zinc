@@ -13,7 +13,6 @@ const live = @import("conv_live.zig");
 const lane = @import("lane.zig");
 const prompt_srv = @import("prompt_srv.zig");
 const shutdown = @import("../sys/shutdown.zig");
-const files_mod = @import("../tools/files.zig");
 
 /// `POST /zinc/conversations/<id>/draft`: the id.
 pub fn route(req: []const u8) ?[]const u8 {

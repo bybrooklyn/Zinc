@@ -4,7 +4,6 @@
 //! (the layers before PLE), then on cached rows as bf16 / q8 / q4 (ZINC_PLE_CODEC).
 //! Reads only the table, ~0.5 GB a rep. Args: [model dir] [chunk] [gap ms] [reps].
 const std = @import("std");
-const libc = @import("sys/pc.zig").c;
 const engine = @import("engine/model.zig");
 const ple = @import("engine/ple.zig");
 const Warm = @import("engine/ple_warm.zig").Warm;

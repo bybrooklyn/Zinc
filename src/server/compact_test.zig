@@ -422,7 +422,7 @@ test "rewind past the hard limit still lets the next message compact" {
     env2.cfg = r.cfg;
     const before = c.compactions.items.len;
     _ = before;
-    const out = cr.swapIfNeededHardOk(a, &env2, &c, false);
+    const out = cr.swapIfNeeded(a, &env2, &c, false);
     try std.testing.expect(out == .compacted);
 }
 

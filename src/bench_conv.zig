@@ -3,7 +3,6 @@
 //! per 4 tokens, 30 GDN layers): synthetic files, cold (evicted from the page cache)
 //! and warm, against re-prefill at a given rate. `zig build bench-conv -- [DIR] [TOK/S]`
 const std = @import("std");
-const libc = @import("sys/pc.zig").c;
 const conv_file = @import("engine/conv_file.zig");
 const Store = @import("engine/conv_store.zig").Store;
 const linux = std.os.linux;

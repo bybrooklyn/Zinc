@@ -5,7 +5,6 @@
 //! pointed at it only under the pooled switch rule (compile_report.better; the old
 //! file is kept).
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const steps = @import("compile_steps.zig");
 const setup = @import("setup.zig");
 const setup_steps = @import("setup_steps.zig");

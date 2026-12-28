@@ -382,7 +382,6 @@ test {
 
 /// Test entry points (chain_test.zig): one race, with tasks the caller keeps.
 pub const testRace = race;
-pub const TestRun = Run;
 pub const TestTask = Task;
 pub fn testRun(a: std.mem.Allocator, o: web.Options) Run {
     return .{ .a = a, .io = std.testing.io, .o = o, .p = o.pacer orelse &pacer.global };

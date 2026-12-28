@@ -103,15 +103,9 @@ pub const Choice = enum { keep, nvfp4 };
 /// Advisory text for the refusal message; written by the checking thread.
 pub var last_fit: ?usize = null;
 
-/// Buffer for refusalText's formatted count (ChatFailure outlives the error frame).
+/// Buffer for the refusal's text with its count (friendly_err.kvRefusedText; ChatFailure outlives the error frame).
 /// Threadlocal: concurrent refusals on two connections must not tear each other's text.
 pub threadlocal var refusal_buf: [512]u8 = undefined;
-
-/// The refusal a client sees: how many tokens fit now, and what to do about it.
-pub fn refusalText(fit: ?usize, out: []u8) []const u8 {
-    const f = fit orelse last_fit orelse return "context too large for available memory (free RAM, or --kv-nvfp4-after to allow 4-bit KV sooner)";
-    return std.fmt.bufPrint(out, "context too large for available memory: at most {d} tokens (prompt + reply) fit now; free RAM, /clear or /undo, or lower --kv-nvfp4-after", .{f}) catch "context too large for available memory";
-}
 
 fn fitsTok(n: Need, tok: usize, freed: u64) bool {
     const free = n.avail orelse return true; // unknown RAM: nothing to refuse on

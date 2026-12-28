@@ -3,7 +3,6 @@
 //! zstd-compressed copy. The checkpoint is not touched.
 const std = @import("std");
 const vmem = @import("../sys/vmem.zig");
-const libc = @import("../sys/pc.zig").c;
 const shutdown = @import("../sys/shutdown.zig");
 const config = @import("../config.zig");
 const engine = @import("../engine/model.zig");

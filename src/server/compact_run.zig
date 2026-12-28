@@ -616,12 +616,6 @@ pub fn count(a: Alloc, env: *const Env, conv: *const cs.Conv) !usize {
 /// Compact now when the prompt has reached the trigger (used before a turn: the new user message
 /// is in `conv` and stays in the tail). Never raises: a failure leaves the conversation as it was.
 pub fn swapIfNeeded(a: Alloc, env: *Env, conv: *cs.Conv, force: bool) Outcome {
-    return swapMode(a, env, conv, force, false);
-}
-pub fn swapIfNeededHardOk(a: Alloc, env: *Env, conv: *cs.Conv, force: bool) Outcome {
-    return swapMode(a, env, conv, force, true);
-}
-fn swapMode(a: Alloc, env: *Env, conv: *cs.Conv, force: bool, hard_ok: bool) Outcome {
     const trig = env.opts().trigger(env.maxContext());
     if (trig == 0) return .off;
     const n = count(a, env, conv) catch return .{ .failed = error.Count };
@@ -631,16 +625,15 @@ fn swapMode(a: Alloc, env: *Env, conv: *cs.Conv, force: bool, hard_ok: bool) Out
     if (!force and !at_hard and hold > 0 and n < hold) return .fits;
     if (!force and n < trig) return .fits;
     // retry_at applies only after the whole ladder failed; at the hard limit ignore it
-    if (!force and !at_hard and !hard_ok and n < retryAt(conv.id)) return .fits;
+    if (!force and !at_hard and n < retryAt(conv.id)) return .fits;
     // read-ahead: a running draft of this conversation forbids any swap (it prefills
     // the prompt we would shorten); checked after count, before any writer runs.
     if (draftRace(env) and !abortedHard(env)) return .fits;
     if (env.sink) |s| s.zinc(a, .{ .type = "compacting", .tokens = n });
     if (aborted(env)) return fail(a, env, conv, n, error.Aborted);
-    const use_hard = hard_ok or at_hard;
     // pending summary first (normal 70% rule unless hard)
     if (takePending(a, conv)) |pend| {
-        if (applyHard(a, env, conv, pend, use_hard)) |r| return done(a, env, conv, r) else |e| {
+        if (applyHard(a, env, conv, pend, at_hard)) |r| return done(a, env, conv, r) else |e| {
             if (e == error.Aborted) return fail(a, env, conv, n, e);
         }
     }
@@ -650,7 +643,7 @@ fn swapMode(a: Alloc, env: *Env, conv: *cs.Conv, force: bool, hard_ok: bool) Out
     // ladder step 1: normal cut
     var last_err: anyerror = error.NothingToCut;
     var writer_failed = false;
-    if (tryCut(a, env, conv, from, tail0, keep0, use_hard)) |r| return done(a, env, conv, r) else |e| {
+    if (tryCut(a, env, conv, from, tail0, keep0, at_hard)) |r| return done(a, env, conv, r) else |e| {
         if (e == error.Aborted or e == error.StalePending) return fail(a, env, conv, n, pendingOr(e));
         last_err = e;
         writer_failed = isWriterFail(e);
@@ -660,7 +653,7 @@ fn swapMode(a: Alloc, env: *Env, conv: *cs.Conv, force: bool, hard_ok: bool) Out
         var tail = tail0;
         for (0..2) |_| {
             tail /= 2;
-            if (tryCut(a, env, conv, from, tail, 1, use_hard)) |r| return done(a, env, conv, r) else |e| {
+            if (tryCut(a, env, conv, from, tail, 1, at_hard)) |r| return done(a, env, conv, r) else |e| {
                 if (e == error.Aborted or e == error.StalePending) return fail(a, env, conv, n, pendingOr(e));
                 last_err = e;
                 if (isWriterFail(e)) break;
@@ -672,7 +665,7 @@ fn swapMode(a: Alloc, env: *Env, conv: *cs.Conv, force: bool, hard_ok: bool) Out
         var tail2 = tail0;
         for (0..3) |step| {
             if (step > 0) tail2 /= 2;
-            if (tryCutCodeOnly(a, env, conv, from, tail2, if (step == 0) keep0 else 1, use_hard)) |r| return done(a, env, conv, r) else |e| {
+            if (tryCutCodeOnly(a, env, conv, from, tail2, if (step == 0) keep0 else 1, at_hard)) |r| return done(a, env, conv, r) else |e| {
                 if (e == error.Aborted or e == error.StalePending) return fail(a, env, conv, n, pendingOr(e));
                 last_err = e;
             }
@@ -680,7 +673,6 @@ fn swapMode(a: Alloc, env: *Env, conv: *cs.Conv, force: bool, hard_ok: bool) Out
     }
     return fail(a, env, conv, n, last_err);
 }
-const StalePendingErr = error.StalePending;
 fn pendingOr(e: anyerror) anyerror {
     return if (e == error.StalePending) error.Stale else e;
 }

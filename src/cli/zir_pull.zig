@@ -1,7 +1,6 @@
 //! `zn pull [REPO|URL]` of a ZIR package (docs/23 stage 3). `zn pull --run` (the raw
 //! checkpoint) and `zn pull --mtp` stay as they were.
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const zir = @import("../zir/zir.zig");
 const config = @import("../config.zig");
 const diag = @import("../engine/diag.zig");

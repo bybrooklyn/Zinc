@@ -89,8 +89,7 @@ test "Auto judges the typed words: a tool_result turn looks back, a reminder is 
     const cc = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>ctx</system-reminder>write a game in rust\"}]},{\"role\":\"assistant\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"body\"}]}]}";
     const v = try std.json.parseFromSlice(std.json.Value, a, cc, .{});
     defer v.deinit();
-    // lastUser would see the tool_result turn (no text); typedUser judges the typed ask
-    try std.testing.expectEqual(@as(usize, 0), think_level.lastUser(v.value.object).len);
+    // the last user message is the tool_result (no text); typedUser judges the typed ask
     try std.testing.expectEqualStrings("write a game in rust", try think_level.typedUser(aa, v.value.object));
     try std.testing.expectEqual(@as(usize, think_level.high / 2), (try budget(aa, &tok, v.value.object, true)).?.limit);
 }

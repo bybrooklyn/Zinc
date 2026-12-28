@@ -13,7 +13,6 @@ pub const calib_text = @embedFile("calib.txt");
 /// That is a fetched corpus: the in-repo calib/mix seed is ~40K tokens (MANIFEST.md),
 /// so a default run over it alone reads 40K, not 128K.
 pub const calib_tokens = "131072";
-pub const mix_tokens = "131072";
 /// Shares of --tokens for calib/mix (scripts/recal.sh's weights).
 pub const mix_weights = [_][]const u8{ "prose:3", "chat:3", "code:4", "math:2", "tools:2", "multi:1" };
 

@@ -235,38 +235,6 @@ test "a row of zeros in a reply and a grid in a thought are no loop; a reply tha
     }
 }
 
-/// Paragraphs (blank-line separated) of normalized text, repeated 3+ times.
-pub fn restatedParagraph(text: []const u8) bool {
-    var norm = std.ArrayList(u8).empty;
-    defer norm.deinit(std.heap.page_allocator);
-    // normalize: lowercase, collapse whitespace
-    var prev_space = true;
-    for (text) |c| {
-        const lc: u8 = if (c >= 'A' and c <= 'Z') c + 32 else c;
-        if (lc == ' ' or lc == '\t' or lc == '\r') {
-            if (!prev_space) {
-                norm.append(std.heap.page_allocator, ' ') catch return false;
-                prev_space = true;
-            }
-        } else {
-            norm.append(std.heap.page_allocator, lc) catch return false;
-            prev_space = false;
-        }
-    }
-    var paras: std.StringHashMapUnmanaged(usize) = .empty;
-    defer paras.deinit(std.heap.page_allocator);
-    var it = std.mem.splitSequence(u8, norm.items, "\n\n");
-    while (it.next()) |p| {
-        const q = std.mem.trim(u8, p, " \n");
-        if (q.len < 40) continue;
-        const g = paras.getOrPutContext(std.heap.page_allocator, q, std.hash_map.StringContext{}) catch return false;
-        if (!g.found_existing) g.value_ptr.* = 0;
-        g.value_ptr.* += 1;
-        if (g.value_ptr.* >= 3) return true;
-    }
-    return false;
-}
-
 test "span repeats three times trip the guard; ordinary text does not" {
     const a = std.testing.allocator;
     var g = try Guard.init(a, 4);
@@ -312,14 +280,6 @@ test "hash is wrapping shift, not saturating: same windows still match, distinct
     var hit = false;
     for (seq) |t| hit = try g.feed(a, t);
     try std.testing.expect(hit);
-}
-
-test "a paragraph restated three times is caught; distinct text is not" {
-    const p = "the quick brown fox jumps over the lazy dog repeatedly";
-    const text = try std.fmt.allocPrint(std.testing.allocator, "{s}\n\n{s}\n\n{s}\n", .{ p, p, p });
-    defer std.testing.allocator.free(text);
-    try std.testing.expect(restatedParagraph(text));
-    try std.testing.expect(!restatedParagraph("one distinct paragraph of some length here.\n\nanother distinct paragraph follows it.\n"));
 }
 
 test "a tool call's body is not watched; the text after it is" {

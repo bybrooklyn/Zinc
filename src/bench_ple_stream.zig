@@ -7,7 +7,6 @@
 //! decode token and a verify round, and a draft's rows read a step early (docs/36).
 const std = @import("std");
 const vmem = @import("sys/vmem.zig");
-const libc = @import("sys/pc.zig").c;
 const linux = std.os.linux;
 const engine = @import("engine/model.zig");
 const ple = @import("engine/ple.zig");

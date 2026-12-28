@@ -903,20 +903,6 @@ pub fn primePrefix(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const V
     _ = try lm.generate(a, ids, 0, null, .{ .temperature = 0 });
 }
 
-/// prefixIds with the conversation's files (a draft: its conv, "new" before it exists).
-pub fn prefixIdsConv(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8) !?[]const u32 {
-    const body = try requestBodyFiles(a, msgs, s, null, fileStore(cfg), conv);
-    const with_tools = s.tools and cfg.tools != null and tools_mod.settings.get().enabled; // as runTurn
-    const p = try @import("../tok/chat.zig").encode(a, .openai, if (with_tools) try agent.toolBody(a, cfg, body) else body, cfg.chat);
-    const k: usize = if (p.effort == .off) 3 else 2; // the open assistant turn: im_start, <think>[, </think>]
-    if (p.segments.len <= k) return null;
-    const tok = cfg.tokenizer.?;
-    const all = try conv_ids.spliceTok(a, tok, try tok.encodeSegments(a, p.segments), msgs);
-    const open_turn = try tok.encodeSegments(a, p.segments[p.segments.len - k ..]);
-    if (all.len <= open_turn.len) return null;
-    return all[0 .. all.len - open_turn.len];
-}
-
 /// With slots, the title's state is of no further use: make its slot the first to reuse
 /// (the conversation goes on in the slot primePrefix picks).
 fn demote(cfg: http.ServerConfig, title_prompt: []const u32) void {

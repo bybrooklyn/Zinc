@@ -6,7 +6,6 @@
 //! flagged +m, as before; unmeasured elsewhere, so unchanged.
 const std = @import("std");
 const builtin = @import("builtin");
-const filemap = @import("filemap.zig");
 
 pub const btrfs_magic: u64 = 0x9123683E;
 
@@ -16,21 +15,6 @@ pub const Fs = struct { magic: u64, nocomp: bool, encoded: ?bool };
 pub fn decide(f: Fs) bool {
     if (f.encoded) |e| return !e;
     return f.magic == btrfs_magic and f.nocomp;
-}
-
-/// decide() for every piece of span (each shard its own file); false if any says no.
-pub fn spanOk(span: []const u8) bool {
-    if (builtin.os.tag != .linux or span.len == 0) return false;
-    const lo = @intFromPtr(span.ptr);
-    const hi = lo + span.len;
-    var p = lo;
-    while (p < hi) {
-        const x = filemap.piece(p) orelse return false;
-        const end = @min(hi, x.hi);
-        if (!decide(probe(x.fd, x.off, end - p))) return false;
-        p = end;
-    }
-    return true;
 }
 
 /// The filesystem facts for [off, off+len) of fd.
@@ -107,11 +91,5 @@ test "probe real files: random bytes are never compressed; the span's verdict fo
         // FIEMAP must answer where the gate depends on it (a null would leave it off on ext4)
         if (fs.magic == btrfs_magic or fs.magic == 0xEF53 or fs.magic == 0x58465342) try std.testing.expect(fs.encoded != null);
         if (!zeros) if (fs.encoded) |e| try std.testing.expect(!e); // btrfs stores random bytes raw
-        const m = try std.posix.mmap(null, buf.len, .{ .READ = true }, .{ .TYPE = .PRIVATE }, f.handle, 0);
-        defer std.posix.munmap(m);
-        filemap.add(m, f.handle, 0);
-        defer filemap.remove(m);
-        try std.testing.expectEqual(decide(fs), spanOk(m));
-        if (fs.encoded == true) try std.testing.expect(!spanOk(m));
     }
 }

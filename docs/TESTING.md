@@ -9,7 +9,8 @@ Which tests to run, and when. The tiers are one test binary; the runner
 | `just test-gpu` | GPU tier: every test that uses the GPU | after GPU or engine changes |
 | `just test-e2e` | forked `zn serve`, `zn eval --local`, signals and shutdown | after server/CLI changes |
 | `just test-all` | every test (the union of the three) | before reporting work done |
-| `just ci` | format, `test-all`, release build, cross builds for macOS, Windows and aarch64 Linux | before a push (the gate) |
+| `just test-safe` | fuzz targets and parser tests with safety checks on | after a change to anything that reads outside bytes |
+| `just ci` | format, `test-all`, `test-safe`, release build, cross builds for macOS, Windows and aarch64 Linux | before a push (the gate) |
 
 `-Dtest-filter=TEXT` (repeatable) narrows any of them. All use `--release=fast` and `nice`.
 `-Dtest-parts=6` runs the unit tests in six processes beside each other (0.7 GB of memory each); the gate
@@ -17,6 +18,8 @@ does, and with it 3,300 tests take about four minutes instead of eighteen.
 
 A plain `zig build test` is a debug build, and `--release=safe` an optimized one with the same
 safety checks: a read past the end stops the test. In `--release=fast`, which is what ships, it goes on.
+That is why the gate runs `just test-safe` too. Its `ZN_REQUIRE_SAFE=1` makes a test fail if the
+build came out without the checks.
 
 ## Fuzz targets
 

@@ -285,6 +285,40 @@ test "sandbox: an endless loop times out and the whole namespace dies" {
     try t.expect(c.timed_out and c.ms < 60_000);
 }
 
+/// Still running: there, and not a zombie.
+fn running(pid: i32) bool {
+    var path: [32]u8 = undefined;
+    var buf: [512]u8 = undefined;
+    const p = std.fmt.bufPrint(&path, "/proc/{d}/stat", .{pid}) catch return false;
+    const s = std.Io.Dir.cwd().readFile(t.io, p, &buf) catch return false;
+    const at = std.mem.lastIndexOfScalar(u8, s, ')') orelse return false;
+    return s.len > at + 2 and s[at + 2] != 'Z' and s[at + 2] != 'X';
+}
+
+test "sandbox: killBox returns only once nothing inside runs" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // a child's id is no pid elsewhere
+    var w: Ws = undefined;
+    try w.init(); // skips where there is no sandbox
+    defer w.tmp.cleanup();
+    for (0..10) |_| {
+        var child = try std.process.spawn(t.io, .{ .argv = &.{
+            "bwrap", "--unshare-all", "--die-with-parent",           "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
+            "bash",  "-c",            "(sleep 30; :) & sleep 30; :",
+        } });
+        defer child.kill(t.io);
+        var inside: [4]i32 = @splat(-1); // init, the shell, its first job, that job's sleep
+        for (0..500) |_| {
+            inside[0] = sb.firstChild(@intCast(child.id.?));
+            for (1..inside.len) |i| inside[i] = if (inside[i - 1] > 0) sb.firstChild(inside[i - 1]) else -1;
+            if (inside[3] > 0) break;
+            try std.Io.sleep(t.io, .fromMilliseconds(10), .awake);
+        }
+        try t.expect(inside[3] > 0);
+        sb.killBox(&child, t.io);
+        for (inside) |pid| try t.expect(!running(pid));
+    }
+}
+
 test "sandbox: a fork bomb is contained" {
     var w: Ws = undefined;
     try w.init();

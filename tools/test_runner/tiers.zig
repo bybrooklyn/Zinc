@@ -39,7 +39,6 @@ const gpu = [_][]const u8{
     "engine.xadapt_test.",
     "engine.xrot_test.",
     "engine.xslab_test.",
-    "gpu.kernels.",
     "server.defer_sched_test.",
     "server.vram_own_test.",
     "engine.vram_share_test.",
@@ -150,7 +149,7 @@ test "tiers: a word in a title moves no test unseen" {
     try eql("device", stray("server.x.test.x: a device is named", "a\nb\n").?);
     for ([_][2][]const u8{
         .{ "server.x.test.x: a device is named", "a\r\nserver.x.test.x: a device is named\r\n" }, // listed
-        .{ "gpu.kernels.test.x on the GPU", "" }, // by its file
+        .{ "gpu.hip_test.test.x on the GPU", "" }, // by its file
         .{ "tools.rag.test.rag rejects device names", "" }, // a unit test whatever its title says
         .{ "cli.chat.x.test.x: plain", "" },
     }) |c| try std.testing.expect(stray(c[0], c[1]) == null);

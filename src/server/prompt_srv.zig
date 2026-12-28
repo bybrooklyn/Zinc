@@ -1,5 +1,5 @@
-//! Zinc's system prompt in serve: a chat's system turns (sys_prompt.zig), GET
-//! /zinc/system-prompt, and the /v1/chat/completions opt-in (settings prompt.api).
+//! Zinc's system prompt in serve: a chat's system turns (sys_prompt.zig) and GET
+//! /zinc/system-prompt. A /v1 turn gets none of it (turn_mode.zig).
 const std = @import("std");
 const http = @import("http.zig");
 const sys_prompt = @import("sys_prompt.zig");
@@ -64,33 +64,6 @@ pub fn handle(a: std.mem.Allocator, cfg: http.ServerConfig, method: []const u8, 
     const s = saved(a, cfg);
     const p = try forChat(a, cfg, settings_api.promptOptions(s), cfg.tools != null and s.tools.enabled, cs.nowMs());
     return .{ .status = "200 OK", .body = try std.json.Stringify.valueAlloc(a, .{ .default = sys_prompt.base, .system = p.system, .runtime = p.runtime }, .{}) };
-}
-
-/// POST /v1/chat/completions: an API turn gets no Zinc prompt (turn_mode.zig), so this is
-/// gone from the request path (kept only for its tests). The saved `prompt.api` setting is
-/// ignored on /v1; a client that wants tools opts in per request (docs/29).
-pub fn forApi(a: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8) !?[]u8 {
-    _ = a;
-    _ = cfg;
-    _ = req;
-    return null;
-}
-
-test "/v1: an API turn gets no Zinc prompt, whatever the saved settings" {
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    const cfg: http.ServerConfig = .{ .io = io, .home = home, .machine = "Test box" };
-    const body = "{\"messages\":[{\"role\":\"system\",\"content\":\"Mine.\"},{\"role\":\"user\",\"content\":\"hi\"}]}";
-    const req = try std.fmt.allocPrint(a, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\ncontent-length: {d}\r\n\r\n{s}", .{ body.len, body });
-    try std.testing.expect(try forApi(a, cfg, req) == null);
-    _ = try settings_api.handle(a, io, home, "PUT", "/zinc/settings", "{\"prompt\":{\"api\":true}}", null, .{});
-    try std.testing.expect(try forApi(a, cfg, req) == null); // prompt.api no longer reaches /v1
-    try std.testing.expect(try forApi(a, cfg, "GET /v1/models HTTP/1.1\r\n\r\n") == null);
 }
 
 test "a conversation's start: its first user message's time" {

@@ -9,6 +9,11 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
 - **Two PTX modules**, both committed and both rebuilt by `just ptx`:
   - `matvec.ptx`: nvcc, compute_75, PTX ISA 6.5 (needs a CUDA 10.2 driver; `matvec_sm80.ptx` 7.0 / CUDA 11.0, `matvec_sm120.ptx` 8.8 / CUDA 12.9; pinned in `src/gpu/ptx_pin.zig`, rewritten and ptxas-checked by `zig build ptx`).
   - `matvec_sm61.ptx`: clang++, sm_61, ISA 6.4 (needs a CUDA 10.1 driver).
+  - `src/gpu/ptx.sha256` holds the hash of every CUDA source and of every PTX file, written last by
+    `just ptx`. A test fails when one changed without the other, so a `.cu` change cannot ship old
+    kernels. After a change to a comment only, or after one kernel's text was compiled alone and put in place
+    of the old one (the file is then no single compiler run's): `tools/ptx_sum.sh`, and say so in the commit,
+    with the kernel and the compiler.
   - nvcc 13.5 (`/opt/cuda`) rejects compute_61 because CUDA 13 dropped sm_5x-7.0.
   - clang 23 targets sm_61 using the CUDA 13.5 headers and libdevice. It lacks a body for
     `__dp4a`, so `matvec.cu` maps it to the `dp4a.s32.s32` instruction under clang.
@@ -56,8 +61,7 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
   - Vision without tensor cores is several times slower per image.
   - A 1060 3 GB cannot hold the int8 trunk (2.2 GiB + 0.7 headroom). It still runs, with
     attention and part of the trunk on the CPU.
-- **Not supported:** Maxwell (sm_5x, no dp4a) or older; the old `src/gpu/ptx/*.ptx` scaffold
-  (`gpu/kernels.zig`, which the engine does not load).
+- **Not supported:** Maxwell (sm_5x, no dp4a) or older.
 - **To do on real hardware:** run the GPU tests and `zn bench model` on a Pascal card, and
   check JIT time. The `hal.zig` "M5 HAL" test will fail there, because it asserts
   `has_fp16_mma` and loads an sm_80 PTX. Clang's codegen speed against nvcc's is also

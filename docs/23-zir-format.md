@@ -426,6 +426,18 @@ sign the packages again, upload the list first and then the signatures, and put 
 serial into the next zn (`sign.trusted`, `trust.built_in`). A root key that leaks needs a new zn;
 that is why it is used for nothing else and stays off every computer between two lists.
 
+*Turning the root key on* (not done yet; only the owner can, and until then `sign.trusted` is all
+there is):
+
+1. On a computer that stays offline: `zn zir keygen zinc-root.key`. It prints the public half. Keep
+   the file and one copy of it off every other computer.
+2. Put that public half, as 32 bytes, into `roots` in `src/zir/trust.zig`.
+3. There too, set `built_in.serial` to 1 (`oldest` stays 0), the number of the first list.
+4. On the offline computer: `zn zir keys --key zinc-root.key --serial 1 RELEASEKEY`, with the
+   release key's public half in hex (`zn zir verify` on a signed package prints it).
+5. Upload the file `zir-keys` to the root of each package repository, then release a zn built with
+   steps 2 and 3.
+
 **The program itself.** The installers check the download against `SHA256SUMS`, and that file
 against its signature `SHA256SUMS.sig` (SSH, namespace `zinc-release`) once `RELEASE_KEYS` in
 `install.sh` and `$ReleaseKeys` in `install.ps1` name a key; they name none yet. With one, the

@@ -2,7 +2,6 @@
 //! grammar; tokens it forces are taken without sampling and fed together with the sampled
 //! token before them, in one batch (a device round on the GPU trunk, prefill on the host).
 const std = @import("std");
-const model_zig = @import("model.zig");
 const sampler = @import("../tok/sampler.zig");
 const Constraint = @import("../tok/grammar_constraint.zig").Constraint;
 const verify_dev = @import("verify_dev.zig");

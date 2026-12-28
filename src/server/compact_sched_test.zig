@@ -4,7 +4,6 @@
 const std = @import("std");
 const http = @import("http.zig");
 const hf = @import("http_fuzz.zig");
-const cs = @import("conv_store.zig");
 const cr = @import("compact_run.zig");
 const compact = @import("compact.zig");
 const ct = @import("compact_test.zig");

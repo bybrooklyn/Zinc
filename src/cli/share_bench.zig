@@ -4,7 +4,6 @@
 //! raw frozen prompts: no chat template, so no thinking); no new decode path.
 const std = @import("std");
 const builtin = @import("builtin");
-const libc = @import("../sys/pc.zig").c;
 const config = @import("../config.zig");
 const engine = @import("../engine/model.zig");
 const hal = @import("../gpu/hal.zig");

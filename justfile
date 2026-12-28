@@ -63,6 +63,10 @@ test-all:
 test-debug:
     nice -n 19 zig build test --summary all --test-timeout 10m
 
+# what reads bytes from outside (fuzz targets, parsers), with safety checks on: ReleaseFast goes on past a bad read
+test-safe:
+    ZN_REQUIRE_SAFE=1 nice -n 19 zig build test --release=safe -Dtest-filter=fuzz -Dtest-filter=pars -Dtest-filter=safetensors -Dtest-filter=gguf -Dtest-filter=manifest -Dtest-filter=qpk --summary all --test-timeout 10m
+
 # the fuzz targets, each for SECS seconds with new inputs, safety checks on; a crash's input stays in .zig-cache/fuzz (docs/TESTING.md)
 fuzz secs="60":
     mkdir -p .zig-cache/fuzz
@@ -95,6 +99,7 @@ ci: fmt-check
     gpu=0
     if nvidia-smi -L >/dev/null 2>&1; then gpu=1; export ZINC_REQUIRE_GPU=1; fi
     nice -n 19 zig build test-all --release=fast --summary all --test-timeout 10m
+    just test-safe
     if [[ $gpu == 1 ]]; then ZINC_PTX=61 nice -n 19 zig build test-gpu --release=fast --summary all --test-timeout 10m; fi
     nice -n 19 zig build --release=fast
     for t in aarch64-macos aarch64-linux; do nice -n 19 zig build -Dtarget=$t --release=fast --prefix .zig-cache/cross/$t; done

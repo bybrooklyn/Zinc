@@ -26,7 +26,6 @@ const silu = @import("math.zig").silu;
 const Format = @import("qmat.zig").Format;
 
 pub const default_iters = 200;
-pub const default_batch = 256;
 
 /// One matrix under tuning: codes [rows][padded cols] and scales as the file stores them.
 pub const Param = struct {

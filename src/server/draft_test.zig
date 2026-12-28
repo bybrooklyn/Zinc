@@ -11,7 +11,6 @@ const sched_mod = @import("scheduler.zig");
 const Scheduler = sched_mod.Scheduler;
 const Fixture = @import("conv_http_test.zig").Fixture;
 const stats = @import("conv_http_test.zig").stats;
-const files_mod = @import("../tools/files.zig");
 const files_test = @import("../tools/files_test.zig");
 const tools_mod = @import("../tools/tools.zig");
 const ct = @import("conv_turn.zig");

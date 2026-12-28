@@ -108,11 +108,6 @@ fn check(f: Fixture, rendered: []const u8) !void {
     for (f.expect_absent) |t| try testing.expectEqual(@as(usize, 0), count(rendered, t));
 }
 
-fn checkGolden(f: Fixture, rendered: []const u8) !void {
-    if (std.mem.startsWith(u8, f.golden, "PLACEHOLDER")) return;
-    try testing.expectEqualStrings(f.golden, rendered);
-}
-
 test "harness fixtures replay through the real request path (tiny model)" {
     const a = testing.allocator;
     var arena = std.heap.ArenaAllocator.init(a);

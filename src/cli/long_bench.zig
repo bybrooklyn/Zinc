@@ -19,7 +19,6 @@ const Rows = @import("../kv/pages.zig").Rows;
 const nvfp4 = @import("../kv/nvfp4.zig");
 const fp8 = @import("../kv/fp8.zig");
 const hal = @import("../gpu/hal.zig");
-const B = hal.Backend;
 const f32ToBf16 = @import("../pack/safetensors.zig").f32ToBf16;
 const lgpu = @import("long_bench_gpu.zig");
 

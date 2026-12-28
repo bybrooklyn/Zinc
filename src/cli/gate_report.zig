@@ -177,7 +177,7 @@ test "writeText and writeJson: verdict words, missing sets, NaN becomes null" {
     const a = arena.allocator();
     const th: check.Thresholds = .{};
     // a set whose KL mean is NaN (judge fails it), plus a missing set name
-    const s = try check.checkSet(a, "prose", "r/prose.logits", .general, .{ .positions = 3, .kl_mean = std.math.nan(f64), .kl_p99 = 1, .top1 = 0.5, .top5 = 0.5, .ppl_ref = std.math.inf(f64) }, &th);
+    const s = try check.checkSet(a, "prose", "r/prose.logits", .general, .{ .positions = 3, .kl_mean = std.math.nan(f64), .kl_p99 = 1, .top1 = 0.5, .top5 = 0.5, .ppl_ref = std.math.inf(f64) }, &.{}, 0, &th);
     const sets = try a.alloc(check.Set, 1);
     sets[0] = s;
     const rep: check.Report = .{ .sets = sets, .overall = s, .missing = &.{"code"}, .verdict = .fail };
@@ -224,7 +224,7 @@ test "writeText: an empty report says so and fails" {
     defer arena.deinit();
     const a = arena.allocator();
     const th: check.Thresholds = .{};
-    const overall = try check.checkSet(a, "overall", "", .general, .{}, &th);
+    const overall = try check.checkSet(a, "overall", "", .general, .{}, &.{}, 0, &th);
     const rep: check.Report = .{ .sets = &.{}, .overall = overall, .missing = &.{}, .verdict = .fail };
     const meta: Meta = .{
         .commit = "x",

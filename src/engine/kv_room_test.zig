@@ -466,13 +466,6 @@ test "kv room: a charge (others' KV) comes off the share, never off free RAM" {
     try testing.expect(kv_room.shareFits(m, &st, 1000));
 }
 
-test "kv room: refusal text carries the fit count" {
-    var buf: [512]u8 = undefined;
-    const s = kv_room.refusalText(650000, &buf);
-    try testing.expect(std.mem.indexOf(u8, s, "650000") != null);
-    try testing.expect(std.mem.indexOf(u8, s, "at most") != null);
-}
-
 test "kv room: a refused beginStream leaves no image spans behind" {
     const gpa = testing.allocator;
     var t: Tiny = undefined;
