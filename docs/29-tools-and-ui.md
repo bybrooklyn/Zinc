@@ -51,6 +51,8 @@ that talks to the API below. Change this file together with what it describes.
 - The UI's page allows only the inline scripts it came with, named by hash
   (`static_ui.headersFor`). HTML a model wrote is previewed in `/preview.html`, whose own policy
   lets scripts run on no origin (no storage, no API) and without the network.
+  The page runs one frame further in, so it cannot navigate away either; WebRTC and DNS
+  prefetch or preconnect from its scripts are not covered by any policy.
 - Except `PUT /zinc/mcp` (it names commands zn runs) and `POST /zinc/admin/restart`: these need
   the key from every peer, loopback and Tailscale included: 401
   without it; with no key set, 403 `{"error":{"type":"no_api_key",...}}` saying how to set one.
