@@ -1476,6 +1476,7 @@ test {
     _ = @import("chat/cached.zig");
     _ = @import("first_start.zig");
     _ = @import("chat/web_here.zig");
+    _ = @import("chat/side_web.zig");
     _ = @import("chat/providers.zig");
 }
 

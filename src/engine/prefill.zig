@@ -105,11 +105,6 @@ pub const Sink = struct {
 /// `streams`, if set, gets each token's final HC streams ([n][hidden * hc_count]); `sink`
 /// gets them a chunk at a time.
 pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, logits: ?[]f32, streams: ?[]f32, sink: ?Sink) !void {
-    const t_chunk = ttft.now();
-    defer ttft.add(.chunks, t_chunk);
-    const pstart = st.prof;
-    const bstart = if (st.gpu) |g| g.busy_ns else 0;
-    defer ttft.addProf(.{ bstart, pstart.attn, pstart.gdn, pstart.ple, pstart.hyper, pstart.moe }, st.prof, if (st.gpu) |g| g.busy_ns else 0);
     const rt = @import("route_trace.zig");
     const was = rt.prefill;
     rt.prefill = st.gdn_round == null;
@@ -137,6 +132,12 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
             }
         }
     }
+    // (from here on: the path above times its own chunks, and counted here they stood twice)
+    const t_chunk = ttft.now();
+    defer ttft.add(.chunks, t_chunk);
+    const pstart = st.prof;
+    const bstart = if (st.gpu) |g| g.busy_ns else 0;
+    defer ttft.addProf(.{ bstart, pstart.attn, pstart.gdn, pstart.ple, pstart.hyper, pstart.moe }, st.prof, if (st.gpu) |g| g.busy_ns else 0);
     const c = &m.cfg;
     const H = c.hidden_size;
     const H4 = H * c.hc_count;

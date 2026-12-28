@@ -273,7 +273,7 @@ pub fn addMcp(reg: *tool.Registry, arena: std.mem.Allocator, m: *mcp.Manager) !v
     for (defs) |d| {
         const def = m.exposureOf(d.name) == .deferred and defer_all;
         const full = if (d.schema_json.len > 2) d.schema_json else "{\"type\":\"object\"}";
-        try reg.add(.{ .name = try arena.dupe(u8, d.name), .description = try arena.dupe(u8, if (def) try mcp.manager.oneLine(arena, d.description) else d.description), .schema = try arena.dupe(u8, if (def) tool.stub_schema else full), .full_schema = try arena.dupe(u8, full), .verb = "Calling", .untrusted = true, .serial = true, .deferred = def, .unlisted = def and many, .ctx = m, .call = mcpCall });
+        try reg.add(.{ .name = try arena.dupe(u8, d.name), .description = try arena.dupe(u8, if (def) try mcp.manager.oneLine(arena, d.description) else d.description), .schema = try arena.dupe(u8, if (def) tool.stub_schema else full), .full_schema = try arena.dupe(u8, full), .verb = "Calling", .untrusted = true, .serial = !d.read_only, .deferred = def, .unlisted = def and many, .ctx = m, .call = mcpCall });
     }
     if (later.items.len > 0) try addToolSearch(reg, arena, m);
     if (many) {
@@ -295,7 +295,8 @@ fn capText(c: *Ctx, full: []const u8) ![]const u8 {
     const max = c.env.max_result;
     if (full.len <= max) return c.arena.dupe(u8, full);
     const name = "mcp-output.txt";
-    if (c.env.store) |store| store.writeWorkspace(c.arena, c.conversation, name, full) catch {};
+    // (beside other calls: written when the round puts them in call order, the last one stays)
+    if (c.in_order) c.spill = .{ .name = name, .data = try c.arena.dupe(u8, full) } else if (c.env.store) |store| store.writeWorkspace(c.arena, c.conversation, name, full) catch {};
     const note = try std.fmt.allocPrint(c.arena, "\n[... truncated: {d} of {d} bytes shown; full output saved to {s} - read it with read_file]\n", .{ max, full.len, name });
     const budget = max -| note.len;
     const head_n = budget * 3 / 4;

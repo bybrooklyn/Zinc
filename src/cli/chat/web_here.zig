@@ -14,6 +14,7 @@ const Who = @import("who.zig").Who;
 const turn = @import("turn.zig");
 const page = @import("tools.zig").page;
 const Pages = @import("pages.zig").Pages;
+const side_web = @import("side_web.zig");
 
 const names = [_][]const u8{ "web_search", "fetch_url" };
 
@@ -53,6 +54,12 @@ pub fn json(a: Allocator) ![]const u8 {
     return out.items;
 }
 
+/// `r`, numbered from 1, with its pages from `base` on: what numbering it from there gives.
+fn numbered(a: Allocator, r: Result, base: usize) !Result {
+    var from: tools.tool.Cites = .{ .base = base };
+    return tools.tool.intoTurn(&from, a, r);
+}
+
 pub const Web = struct {
     sources: usize = 0, // the numbers given out so far
     pages: Pages, // and which pages they are
@@ -82,12 +89,15 @@ pub const Web = struct {
         if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (search) "Searching the web for " else "Reading ", short }));
         const env: tools.tool.Env = .{ .io = who.io, .search = cfg, .web = @import("search_set.zig").options(.{ .ctx = sink.ctx, .f = sink.stop }) };
         // (while it waits others may ask for numbers, too)
-        const first = (if (sink.apart != null) @atomicRmw(usize, &w.sources, .Add, if (search) most_hits else 1, .monotonic) else @atomicLoad(usize, &w.sources, .monotonic)) + 1;
+        // (beside others of the same reply it numbers from 1, and takes its numbers when its turn comes)
+        const beside = side_web.beside();
+        const first = if (beside) 1 else (if (sink.apart != null) @atomicRmw(usize, &w.sources, .Add, if (search) most_hits else 1, .monotonic) else @atomicLoad(usize, &w.sources, .monotonic)) + 1;
         var ctx: tools.tool.Ctx = .{ .arena = a, .env = &env, .conversation = "", .first_source = first };
         const none: tools.tool.Tool = .{ .name = name, .description = "", .schema = "", .call = undefined };
         if (sink.apart) |f| f(sink.ctx, true);
         var r = (if (search) webtools.webSearch(&none, &ctx, args) else webtools.fetchUrl(&none, &ctx, args)) catch |e| Result{ .ok = false, .text = if (sink.stop(sink.ctx)) "Not finished: the user broke in." else try std.fmt.allocPrint(a, "It did not work: {s}.", .{@errorName(e)}) };
         if (sink.apart) |f| f(sink.ctx, false);
+        if (beside) r = try numbered(a, r, @atomicLoad(usize, &w.sources, .monotonic) + 1);
         for (r.sources) |x| {
             _ = @atomicRmw(usize, &w.sources, .Max, x.n, .monotonic); // (a subagent's reply counts on it meanwhile)
             try w.pages.put(x.n, x.title, x.url);
@@ -119,4 +129,12 @@ test "web here: the tools are the server's own, in one list's form" {
     const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), try std.mem.concat(ar.allocator(), u8, &.{ "[", try json(ar.allocator()), "]" }), .{});
     try std.testing.expectEqual(@as(usize, 2), v.array.items.len);
     try std.testing.expectEqualStrings("fetch_url", v.array.items[1].object.get("function").?.object.get("name").?.string);
+}
+
+test "web here: a search that ran beside others gets the numbers it would have had alone" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const r = try numbered(ar.allocator(), .{ .ok = true, .text = "[1] One\nsee [2] there\n[2] Two", .summary = "", .sources = &.{ .{ .n = 1, .title = "One", .url = "https://a.example/" }, .{ .n = 2, .title = "Two", .url = "https://b.example/" } } }, 7);
+    try std.testing.expectEqualStrings("[7] One\nsee [2] there\n[8] Two", r.text);
+    try std.testing.expectEqual(@as(usize, 8), r.sources[1].n);
 }

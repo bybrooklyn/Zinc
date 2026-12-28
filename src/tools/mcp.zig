@@ -38,17 +38,25 @@ pub fn validToolName(s: []const u8) bool {
     return true;
 }
 
+fn readOnly(t: std.json.ObjectMap) bool {
+    const a = t.get("annotations") orelse return false;
+    if (a != .object) return false;
+    const r = a.object.get("readOnlyHint") orelse return false;
+    return r == .bool and r.bool;
+}
+
 pub const ToolDef = struct {
     name: []u8,
     description: []u8,
     schema_json: []u8,
+    read_only: bool = false, // the server's readOnlyHint: such calls may run side by side
 
     pub fn dupe(t: ToolDef, a: std.mem.Allocator) !ToolDef {
         const name = try a.dupe(u8, t.name);
         errdefer a.free(name);
         const description = try a.dupe(u8, t.description);
         errdefer a.free(description);
-        return .{ .name = name, .description = description, .schema_json = try a.dupe(u8, t.schema_json) };
+        return .{ .name = name, .description = description, .schema_json = try a.dupe(u8, t.schema_json), .read_only = t.read_only };
     }
 
     pub fn deinit(t: ToolDef, a: std.mem.Allocator) void {
@@ -251,6 +259,7 @@ pub const Client = struct {
                     .name = try c.a.dupe(u8, name.string),
                     .description = try c.a.dupe(u8, if (d != null and d.? == .string) d.?.string else ""),
                     .schema_json = try @import("mcp_slim.zig").slim(c.a, schema),
+                    .read_only = readOnly(t.object),
                 };
                 try out.append(c.a, def);
             }
@@ -331,4 +340,13 @@ test "a tool result: a skipped block leaves no leading newline" {
     const a = arena.allocator();
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"content\":[7,{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"b\"}]}", .{});
     try std.testing.expectEqualStrings("a\nb", try summarize(a, v.object));
+}
+
+test "mcp: only a tool that says it is read-only counts as one" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    for ([_]struct { []const u8, bool }{ .{ "{\"annotations\":{\"readOnlyHint\":true}}", true }, .{ "{\"annotations\":{\"readOnlyHint\":\"true\"}}", false }, .{ "{\"annotations\":{}}", false }, .{ "{}", false } }) |c| {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), c[0], .{});
+        try std.testing.expectEqual(c[1], readOnly(v.object));
+    }
 }
