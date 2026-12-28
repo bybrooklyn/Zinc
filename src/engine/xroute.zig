@@ -147,7 +147,7 @@ pub const XRoute = struct {
         var todo = false;
         var moved = false; // experts attached again since: the old ranges go, every layer anew
         for (model.layers, 0..) |*l, li| if (cached(xc, li, l.moe.bp)) {
-            if (l.moe.bp.?.mix_) return error.XLoopFormat; // k_xloop_mv does not read tcq3r
+            if (l.moe.bp.?.mix_ or xc.two != null) return error.XLoopFormat; // k_xloop_mv: no tcq3r, one slot size
             const a = @intFromPtr(l.moe.bp.?.gu[0].data);
             todo = todo or x.mapped[li] != a;
             moved = moved or (x.mapped[li] != 0 and x.mapped[li] != a);

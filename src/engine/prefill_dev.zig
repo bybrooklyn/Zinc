@@ -1545,7 +1545,7 @@ fn streamer(m: *const Model, st: *State, d: *Dev, cap: usize) ?*xpf.XPf {
     const o = xpf.Opts.fromEnv() orelse return null;
     const n_res = resCount(m, d);
     if (cap < o.min_tokens) return null;
-    const res_opt: ?xpf.XPf.Res = if (n_res > 0) .{ .ptrs = d.xc.?.res, .stride = d.xc.?.slot_bytes, .off = d.xc.?.off } else null;
+    const res_opt: ?xpf.XPf.Res = if (n_res > 0) .{ .ptrs = d.xc.?.res, .stride = d.xc.?.slot_bytes, .off = d.xc.?.off, .rat = &d.xc.?.rat } else null;
     if (d.xpf) |x| {
         // (experts attached again since: its spans are stale)
         const same = if (x.spans.len == 0) true else for (m.layers, 0..) |*l, li| {

@@ -8,6 +8,9 @@ const Gpu = @import("gpu.zig").Gpu;
 pub const ptx: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix.ptx");
 pub const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix80.ptx");
 const ptx61: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_mix_sm61.ptx");
+const ptx_wide: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_wide.ptx");
+const ptx_wide80: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_wide80.ptx");
+const ptx_wide61: [:0]const u8 = if (hal.metal) "" else @embedFile("../gpu/matvec_wide_sm61.ptx");
 
 /// Kernel `name` of the module, or null: neither CUDA nor Vulkan, or the driver refused it.
 pub fn func(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
@@ -23,6 +26,35 @@ pub fn func(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
         };
     }
     return try gpu.funcOf(gpu.mod_mix, gpu.src_mix, name);
+}
+
+/// Kernel `name` of matvec_wide.cu (wide layers), or null: not CUDA, or the driver refused it.
+pub fn wide(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
+    if (hal.metal or hal.hip or hal.vulkan()) return null;
+    if (gpu.mod_wide == null) {
+        if (gpu.wide_tried) return null;
+        gpu.wide_tried = true;
+        gpu.src_wide = if (gpu.mma_ok) ptx_wide else ptx_wide61;
+        gpu.mod_wide = B.loadPtx(gpu.src_wide) catch {
+            std.debug.print("zn: the driver rejected the mixed-size expert kernels (CUDA error {d}); those experts stay on the CPU\n", .{hal.loadErr()});
+            return null;
+        };
+    }
+    return try gpu.funcOf(gpu.mod_wide, gpu.src_wide, name);
+}
+
+/// Kernel `name` of matvec_wide80.cu (prefill over wide layers), or null: below compute 8.0, or refused.
+pub fn wide80(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {
+    if (hal.metal or hal.hip or hal.vulkan() or gpu.mod80 == null) return null;
+    if (gpu.mod_wide80 == null) {
+        if (gpu.wide80_tried) return null;
+        gpu.wide80_tried = true;
+        gpu.mod_wide80 = B.loadPtx(ptx_wide80) catch {
+            std.debug.print("zn: the driver rejected the mixed-size prefill kernels (CUDA error {d}); prompts run those experts on the CPU\n", .{hal.loadErr()});
+            return null;
+        };
+    }
+    return try gpu.funcOf(gpu.mod_wide80, ptx_wide80, name);
 }
 
 /// Prefill's two kernels over trellis experts (gate_up, down), or null: CUDA below compute 8.0, or refused.

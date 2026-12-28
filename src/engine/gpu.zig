@@ -173,6 +173,11 @@ pub const Gpu = struct {
     mod80: hal.Module = null, // ptx80, on cc >= 8.0 beside the sm_75 kernels
     mod120: hal.Module = null, // ptx120, on cc >= 12.0 beside the sm_80 kernels
     mod_mix: hal.Module = null, // gpu_mix.zig's, on first use
+    mod_wide: hal.Module = null,
+    wide_tried: bool = false,
+    src_wide: [:0]const u8 = "",
+    mod_wide80: hal.Module = null,
+    wide80_tried: bool = false,
     mod_mix80: hal.Module = null,
     mix_tried: bool = false,
     mix80_tried: bool = false,
@@ -1146,6 +1151,8 @@ pub const Gpu = struct {
         for (self.ev) |e| B.destroyEvent(e);
         B.unloadModule(self.mod);
         if (self.mod_mix != null) B.unloadModule(self.mod_mix);
+        if (self.mod_wide != null) B.unloadModule(self.mod_wide);
+        if (self.mod_wide80 != null) B.unloadModule(self.mod_wide80);
         if (self.mod_mix80 != null) B.unloadModule(self.mod_mix80);
         if (self.mod120 != null) B.unloadModule(self.mod120);
         if (self.mod80 != null) B.unloadModule(self.mod80);

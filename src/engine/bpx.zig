@@ -44,6 +44,8 @@ pub const Layer = struct {
     cacheable_: ?bool = null,
     /// Needs matvec_mix.cu's kernels (mixedKernels), set with cacheable_.
     mix_: bool = false,
+    /// isWide, set with cacheable_.
+    wide_: bool = false,
 };
 
 /// A checked bitplane file: its layout (its own expert plan) and rotation seed, if rotated.
@@ -104,6 +106,7 @@ pub fn attachMix(model: *Model, files: []const []const u8, want: Plan) !void {
         var lay: Layer = .{ .gu = gu, .dn = dn, .rot = if (cs[0].seed) |sd| try rot.Rot.init(a, sd, li, cs[0].l.hidden, cs[0].l.inter) else null };
         lay.cacheable_ = computeCacheable(lay);
         lay.mix_ = mixedKernels(lay);
+        lay.wide_ = computeWide(lay);
         layer.moe.bp = lay;
     }
 }
@@ -125,6 +128,7 @@ pub fn layerAt(a: std.mem.Allocator, bytes: []const u8, l: Layout, li: usize, se
     var lay: Layer = .{ .gu = m[0], .dn = m[1], .rot = if (seed) |sd| try rot.Rot.init(a, sd, li, l.hidden, l.inter) else null };
     lay.cacheable_ = computeCacheable(lay);
     lay.mix_ = mixedKernels(lay);
+    lay.wide_ = computeWide(lay);
     return lay;
 }
 
@@ -147,8 +151,48 @@ fn wideBackend() bool {
     return !hal.metal and !hal.hip and hal.api != .vulkan;
 }
 
+/// The code a wide layer's half goes to the kernels with (matvec_wide.cu), or null: not one of its formats.
+pub fn wideClass(k: Kind) ?u3 {
+    return switch (k) {
+        .bp2 => 0,
+        .tcq3r => 1,
+        .tcq4 => 2,
+        .q6 => 3,
+        .q8s => 4,
+        else => null,
+    };
+}
+
+/// Both halves' codes of a wide layer's expert: gate_up's in bits 3 to 5, down's in bits 0 to 2.
+pub fn wideCode(l: Layer, e: usize) u6 {
+    return @as(u6, wideClass(l.gu[e].kind).?) << 3 | wideClass(l.dn[e].kind).?;
+}
+
+/// A wide layer: every expert half in bp2, tcq3r, tcq4, q6 or q8s, and no other kernels run the layer: its experts are
+/// not all alike and not all wholly one of the two trellises (those are matvec_mix.cu's), or all are alike with tcq3r
+/// beside a half that is no trellis. The VRAM cache runs it on CUDA.
+pub fn isWide(l: Layer) bool {
+    return if (l.cacheable_ == null) computeWide(l) else l.wide_;
+}
+
+fn computeWide(l: Layer) bool {
+    if (l.gu.len == 0) return false;
+    var alike = true;
+    var pairs = true;
+    for (l.gu, l.dn) |g, d| {
+        if (wideClass(g.kind) == null or wideClass(d.kind) == null) return false;
+        alike = alike and g.kind == l.gu[0].kind and d.kind == l.dn[0].kind;
+        pairs = pairs and g.kind == d.kind and g.kind.rowTrellis();
+    }
+    const g = l.gu[0].kind;
+    const d = l.dn[0].kind;
+    if (alike) return (g == .tcq3r or d == .tcq3r) and !(g.rowTrellis() and d.rowTrellis());
+    return !pairs;
+}
+
 fn computeCacheable(l: Layer) bool {
     if (l.gu.len == 0) return false;
+    if (computeWide(l)) return true;
     var uniform = true;
     var pairs = true; // every expert wholly tcq3r or wholly tcq4: the mixed kernels take both in one launch
     for (l.gu, l.dn) |g, d| {
@@ -176,9 +220,10 @@ fn trellis(l: Layer) bool {
     return l.gu.len > 0 and l.gu[0].kind.rowTrellis() and l.dn[0].kind.rowTrellis();
 }
 
-/// Which of a mixed layer's two formats expert e has: 1 tcq4 beside tcq3r experts, else 0 (a uniform layer).
-pub fn slotClass(l: Layer, e: usize) u1 {
-    return @intFromBool(onMix(l) and l.gu[e].kind == .tcq4);
+/// Which of matvec_mix.cu's two formats expert e has: 1 tcq4 beside tcq3r experts; else 0 (a uniform layer; a wide
+/// one has wideCode).
+pub fn slotClass(l: Layer, e: usize) u2 {
+    return @intFromBool(onMix(l) and !isWide(l) and l.gu[e].kind == .tcq4);
 }
 
 /// Layer li's matrices in `bytes` (a whole file of layout l; tcq3 reads its table from the header).
@@ -200,6 +245,7 @@ pub fn layerMats(a: std.mem.Allocator, l: Layout, li: usize, bytes: []const u8) 
 /// tcq3r and tcq4 experts side by side; q6 and q8s are cached on CUDA only, the row trellises on Vulkan too.
 pub fn cacheable(l: Layer) bool {
     if (!(l.cacheable_ orelse computeCacheable(l))) return false;
+    if (isWide(l)) return wideBackend();
     // q6, q8s and the row trellises only where the backend decodes them (experts of two formats are both row trellises)
     return wideBackend() or !(cudaOnly(l.gu[0].kind) or cudaOnly(l.dn[0].kind)) or (hal.vulkan() and trellis(l));
 }

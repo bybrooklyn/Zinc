@@ -81,7 +81,7 @@ pub const Adapt = struct {
         errdefer gpa.destroy(a);
         var ml: usize = 0;
         while (ml < model.layers.len and bpx.cacheable(model.layers[ml].moe.bp.?)) ml += 1;
-        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
+        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = if (x.wide.len > 0) XCache.planBytes(x.hidden, x.inter, model) else x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
         const n = nbuf * x.slot_bytes;
         a.sbuf = if (B.allocHostRing(n)) |r| blk: {
             a.pin = r;
@@ -193,16 +193,34 @@ pub const Adapt = struct {
         w.adaptive = true; // runtime budgets only: 1-7 slots in 64 MB grains (placement.Want)
         const s = policy(a.z, b, w);
         const layers = if (a.w.xres_layers != null) a.nres else @min(s.layers, a.max_layers);
-        var slots = if (a.w.xcache_mb != null or a.x.region.fixed) a.x.quota else s.slots;
+        var slots = if (a.w.xcache_mb != null or a.x.region.fixed) a.x.quota else a.quotaFor(s.slots, layers);
         // under a cap, a layer being filled sits beside the slots of every layer not yet
         // resident (its own until it is published): fewer slots meanwhile, whole slabs
         if (a.cache_max != none and layers > a.nres and a.nres < a.max_layers and !a.x.region.fixed) {
             const x = a.x;
-            const left = a.cache_max -| (a.nres + 1) * x.experts * x.slot_bytes;
+            const left = a.cache_max -| a.residentSum(a.nres + 1);
             const sb = @max(1, x.region.slab);
             slots = @min(slots, left / sb * sb / @max(1, (x.layers - a.nres) * x.stride));
         }
         return .{ .layers = layers, .slots = slots };
+    }
+
+    /// VRAM the leading n layers take resident.
+    fn residentSum(a: *const Adapt, n: usize) u64 {
+        var sum: u64 = 0;
+        for (a.model.layers[0..n], 0..) |*l, li| sum += a.x.residentSize(li, l.moe.bp.?);
+        return sum;
+    }
+
+    /// The policy counts experts of z.slot bytes: their number as XCache's quota, which counts the largest slots.
+    /// With wide layers z.slot is the mean expert, so resident layers that are larger than the mean take from the slots.
+    fn quotaFor(a: *const Adapt, slots: usize, layers: usize) usize {
+        const x = a.x;
+        if (x.wide.len == 0) return slots;
+        const rest = x.layers - @min(layers, x.layers);
+        if (rest == 0) return slots;
+        const over = a.residentSum(layers) -| @as(u64, layers) * x.experts * a.z.slot;
+        return @intCast((@as(u64, slots) * a.z.slot -| over / rest) / x.stride);
     }
 
     /// Work toward the budget: shrinks whole, grows a step's worth (all of it when idle).
@@ -256,7 +274,7 @@ pub const Adapt = struct {
         // log a grow/shrink once, when the target actually changes shape
         if (x.quota != a.st.last_quota or a.nres != a.st.last_res) {
             const dir: []const u8 = if (after >= before and (x.quota > a.st.last_quota or a.nres > a.st.last_res)) "grows" else "shrinks";
-            std.debug.print("zn: VRAM expert cache {s}: {d} slots a layer, {d} resident layers, held {d} MB\n", .{ dir, x.quota, a.nres, after / MiB });
+            std.debug.print("zn: VRAM expert cache {s}: {d} slots a layer, {d} resident layers, held {d} MB\n", .{ dir, if (x.two != null) x.slotsALayer() else x.quota, a.nres, after / MiB });
             a.st.last_quota = x.quota;
             a.st.last_res = a.nres;
         }
@@ -283,7 +301,8 @@ pub const Adapt = struct {
     }
 
     fn stageBytes(a: *const Adapt) u64 {
-        return if (a.stage != null) a.x.experts * a.x.slot_bytes else 0;
+        const s = a.stage orelse return 0;
+        return a.x.residentSize(s.li, a.model.layers[s.li].moe.bp.?);
     }
 
     fn setQuota(a: *Adapt, q: usize) void {
@@ -298,7 +317,9 @@ pub const Adapt = struct {
     fn growLayer(a: *Adapt, n: usize) void {
         const x = a.x;
         if (a.stage == null) {
-            const p = B.allocFor(.experts, x.experts * x.slot_bytes) catch {
+            const l = a.model.layers[a.nres].moe.bp.?;
+            const bytes = if (x.isWideLayer(a.nres)) x.packMap(a.nres, l) catch return a.refuse() else x.experts * x.slot_bytes;
+            const p = B.allocFor(.experts, bytes) catch {
                 a.refuse();
                 return;
             };
@@ -306,6 +327,7 @@ pub const Adapt = struct {
         }
         const s = &a.stage.?;
         const bp = a.model.layers[s.li].moe.bp.?;
+        const wide = x.isWideLayer(s.li);
         var left = n;
         while (left > 0 and s.next < x.experts) {
             B.syncEvent(a.ev) catch {}; // the last uploads have read sbuf
@@ -313,6 +335,10 @@ pub const Adapt = struct {
             for (0..k) |i| {
                 const e = s.next + i;
                 const buf = a.sbuf[i * x.slot_bytes ..][0..x.slot_bytes];
+                if (wide) {
+                    x.packExpert(s.li, e, bp, s.p, buf, x.gpu.stream) catch return a.refuse();
+                    continue;
+                }
                 x.stage(&bp.gu[e], &bp.dn[e], buf);
                 B.upload(s.p + e * x.slot_bytes, buf, x.gpu.stream) catch {
                     a.refuse();
