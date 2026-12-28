@@ -8,6 +8,7 @@
 	import { deviceStore, uiStore } from '#lib/stores/index.ts';
 	import Icon from './Icon.svelte';
 	import Sidebar from './Sidebar.svelte';
+	import SideGrip from './SideGrip.svelte';
 	import { startChat } from './field.ts';
 	import { watchLink } from './link-page.ts';
 	import './notebook.css';
@@ -31,8 +32,9 @@
 	});
 </script>
 
-<div class="nb-frame">
+<div class="nb-frame" style:--nb-side={uiStore.sidebarWidth ? `${uiStore.sidebarWidth}px` : undefined}>
 	<Sidebar />
+	{#if !deviceStore.isMobile}<SideGrip />{/if}
 	<div class="nb-sheet">
 		{#if deviceStore.isMobile}
 			<header class="nb-top">

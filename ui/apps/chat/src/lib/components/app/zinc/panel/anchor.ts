@@ -13,8 +13,9 @@ if (typeof document !== 'undefined')
 		true
 	);
 
-/** hold the line she is on where it is while the text takes its new width */
-export function anchor(): () => void {
+/** hold the line she is on where it is while the text takes its new width.
+ *  `byClick` false: whatever was clicked, the line at the top is the one read. */
+export function anchor(byClick = true): () => void {
 	const box = document.querySelector<HTMLElement>('.nb-scroll');
 	const col = box?.querySelector<HTMLElement>('.nb-column');
 	if (!box || !col) return () => {};
@@ -23,9 +24,9 @@ export function anchor(): () => void {
 	let el: Element | null | undefined;
 	let top = 0;
 	// just clicked: the text has taken its new width by now, so where it stood then
-	if (clicked?.el.isConnected && performance.now() - clicked.at < 500) ({ el, top } = clicked);
+	if (byClick && clicked?.el.isConnected && performance.now() - clicked.at < 500) ({ el, top } = clicked);
 	// the line clicked before, while it is on the screen (closing keeps it too)
-	else if (clicked && seen(clicked.el)) ({ el } = clicked);
+	else if (byClick && clicked && seen(clicked.el)) ({ el } = clicked);
 	// at the end it stays at the end
 	else if (box.scrollHeight - box.clientHeight - box.scrollTop < 40) {
 		return () => {
