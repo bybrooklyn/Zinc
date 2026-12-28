@@ -68,8 +68,10 @@
 .nb-step > :first-child { flex: none; }
 .nb-step > svg { color: var(--nb-icon); }
 .nb-step > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.nb-step.nb-live > span:last-child { background: linear-gradient(90deg, var(--nb-dim) 0 35%, var(--nb-glint) 50%, var(--nb-dim) 65%) 0 0 / 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: nb-shimmer 1.7s linear infinite; }
-@keyframes nb-shimmer { from { background-position: 125% 0; } to { background-position: -125% 0; } }
+/* the running line: an orange light through the grey words, one even pace whatever their length.
+   The picture is 200px wide and moves by just that, so the loop has no seam (zn chat's live line). */
+.nb-step.nb-live > span:last-child { --half: color-mix(in srgb, var(--nb-glint) 50%, var(--nb-dim)); background: linear-gradient(90deg, var(--nb-dim) 50px, var(--half) 75px, var(--nb-glint) 100px, var(--half) 125px, var(--nb-dim) 150px) 0 0 / 200px 100% repeat-x; -webkit-background-clip: text; background-clip: text; color: transparent; animation: nb-shimmer 1.7s linear infinite; }
+@keyframes nb-shimmer { from { background-position: -200px 0; } to { background-position: 0 0; } }
 .nb-step.nb-failed, .nb-step.nb-failed > svg { color: var(--nb-bad); }
 .nb-fav { position: relative; display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%; overflow: hidden; color: #fff; font: 600 10.5px/1 var(--nb-font); }
 .nb-fav img { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -77,7 +79,7 @@
 .nb-worked-line:hover { color: var(--nb-text); }
 .nb-worked-line svg { transition: rotate 220ms var(--nb-ease); }
 .nb-worked-line[aria-expanded='true'] svg { rotate: 90deg; }
-@media (prefers-reduced-motion: reduce) { .nb-work, .nb-worked-line svg { transition: none; } .nb-step, .nb-work .nb-text, .nb-work .nb-card, .nb-worked-line, .nb-step.nb-live > span:last-child { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .nb-work, .nb-worked-line svg { transition: none; } .nb-step, .nb-work .nb-text, .nb-work .nb-card, .nb-worked-line { animation: none !important; } .nb-step.nb-live > span:last-child { animation: none !important; background: none; color: inherit; } }
 .nb-thought { margin: 0 0 8px 32px; font: 14px/1.6 var(--nb-font); color: var(--nb-dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(28rem, 50dvh); overflow-y: auto; }
 .nb-web { margin: 0 0 8px 32px; font: 14px/1.6 var(--nb-font); color: var(--nb-dim); }
 
