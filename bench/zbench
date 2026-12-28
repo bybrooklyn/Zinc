@@ -5,7 +5,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from core import cloud, pack, prove, report, runner, skills, stamp, tasks  # noqa: E402
 
-GUESS = {'coding': (40_000, 600_000, 12_000), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000), 'knowledge': (20_000, 100_000, 2_000)}  # tokens of a run: written to the cache, read from it, answered
+GUESS = {**dict.fromkeys(('coding', 'apps', 'data', 'ops', 'office', 'media', 'reverse', 'teach'), (40_000, 600_000, 12_000)), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000), 'knowledge': (20_000, 100_000, 2_000)}  # tokens of a run: written to the cache, read from it, answered
 
 
 def scratch(a):

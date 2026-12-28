@@ -10,7 +10,7 @@ import harness
 from harness.base import Model
 from . import VERSION, answered, box, cloud, load, machine, meter, private, read, skills, tasks as tasks_mod, work
 
-NEEDS = {'python': 'python3', 'javascript': 'node', 'typescript': 'node', 'html': 'node', 'rust': 'cargo', 'zig': 'zig', 'c': 'cc', 'go': 'go', 'git': 'git', 'shell': 'bash', 'bun': 'bun', 'sql': 'python3', 'text': 'python3'}
+NEEDS = {'python': 'python3', 'javascript': 'node', 'typescript': 'node', 'html': 'node', 'rust': 'cargo', 'zig': 'zig', 'c': 'cc', 'go': 'go', 'git': 'git', 'shell': 'bash', 'bun': 'bun', 'sql': 'python3', 'text': 'python3', 'java': 'java', 'csharp': 'dotnet', 'ruby': 'ruby', 'perl': 'perl', 'lua': 'lua'}
 PORT = 8080  # the same in every box: each has a network of its own
 
 

@@ -4,7 +4,7 @@ import functools, os, shutil, signal, subprocess, tempfile, time
 
 HOME, WORK = '/home/dev', '/home/dev/project'
 CORE = os.path.dirname(os.path.abspath(__file__))
-ETC = ('ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'ssl', 'ca-certificates', 'pki', 'alternatives', 'nsswitch.conf')
+ETC = ('ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'ssl', 'ca-certificates', 'pki', 'alternatives', 'java-openjdk', 'nsswitch.conf')
 
 
 @functools.cache
