@@ -35,8 +35,9 @@ def extract(reply):
 
 
 def body(reply):
-    """The reply without its Answer line."""
-    return '\n'.join(l for l in clean(reply).splitlines() if not MARK.match(strip_marks(l))).strip()
+    """The reply without its Answer line; when there is nothing else, what stands on that line."""
+    rest = '\n'.join(l for l in clean(reply).splitlines() if not MARK.match(strip_marks(l))).strip()
+    return rest or (extract(reply)[0] or '').strip('"“”„ ')
 
 
 def norm(s):
@@ -48,7 +49,7 @@ def norm(s):
 
 def bare(s):
     """Without what stands in brackets, when something is left."""
-    t = re.sub(r'\([^()]*\)|（[^（）]*）', ' ', s).strip()
+    t = re.sub(r'\([^()]{3,}\)|（[^（）]{3,}）', ' ', s).strip()
     return t or s
 
 
@@ -189,7 +190,7 @@ def dates(line):
     mon = '|'.join(sorted(MONTHS, key=len, reverse=True))
     for m in re.finditer(rf'\b(\d\d?)(?:st|nd|rd|th)?\s+(?:of\s+|de\s+)?({mon})\b(?:\s+(?:de\s+)?(\d{{4}}))?', s):
         out.append((int(m[3]) if m[3] else None, MONTHS[m[2]], int(m[1])))
-    for m in re.finditer(rf'\b({mon})\s+(\d\d?)(?:st|nd|rd|th)?\b(?:\s+(\d{{4}}))?', s):
+    for m in re.finditer(rf'\b({mon})\s+(\d\d?)(?:st|nd|rd|th)?\b(?!:)(?:\s+(\d{{4}}))?', s):
         out.append((int(m[3]) if m[3] else None, MONTHS[m[1]], int(m[2])))
     return out
 
