@@ -278,5 +278,6 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_COMMIT` | `gate`: the commit recorded in the report. |
 | `ZINC_BENCH_TOKENS` | `bench gpu`: tokens in the prefill GEMM (default 32). |
 | `ZINC_GDN_BENCH`, `ZINC_FUSE_BENCH`, `ZINC_ATTN_BENCH`, `ZINC_NO_THP` | Tests and benchmark programs only. |
+| `ZINC_ATTN_QUAD` | `1`: a prompt's attention on the processor takes four heads against each decoded K row. The same bits. Default: off. |
 
 `zn ple-extract [--model DIR] [--format q8|bf16|q8g128|q4] [--from FILE.bf16] [--hot N] [--hot-text FILE]`: writes the PLE n-gram table once, uncompressed (btrfs `FS_NOCOMP_FL`), to `~/.zinc/cache/ple/ple-<fingerprint>.<codec>`: 41 GB BF16, 21.8 GB q8 (`q8g32`, the default: int8 in 32-value groups, least-squares scales, 0.47% row error), 20.8 GB q8g128, 11.5 GB q4g32. In q8 the `--hot N` rows (default 1% of the table) that `--hot-text` (default `~/.zinc/calib.txt`) reads most stay BF16 in a side table (+256 B each). `--from` converts a BF16 extract instead of reading the checkpoint (the model dir is still read for the hot rows: config, tokenizer, hash vectors). A stopped run resumes. The loader takes the q8 extract, else the BF16 one; `ZINC_PLE_CODEC=bf16` (or a codec) picks one. Cold random rows: 4x faster than the zstd-compressed checkpoint.

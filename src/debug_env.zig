@@ -452,6 +452,11 @@ pub fn attnHeads() bool {
     return read("ZINC_ATTN_HEADS", bool, present);
 }
 
+/// ZINC_ATTN_QUAD=1: four heads against each K row (attn.zig).
+pub fn attnQuad() bool {
+    return read("ZINC_ATTN_QUAD", bool, switchedOn);
+}
+
 pub fn gdnSnap() bool {
     return read("ZINC_GDN_SNAP", bool, present);
 }
