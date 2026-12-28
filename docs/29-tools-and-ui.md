@@ -1506,7 +1506,7 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
   start, with `[... earlier output cut]` first when something went.
 - `after` (on tool_writing, tool_approval, tool_start, tool_end and each stored step): the number
   of content parts written before the step, the order of text and steps after a reload. The
-  stored `content` is the parts with a blank line between.
+  stored `content` is the `content_parts` joined: a page keeps the parts apart itself.
 - `tool_end` of write_file and edit_file also has `"file":{"path","added","removed","lines"}` and
   `"diff"` (unified hunks, at most 200 lines).
 - `{"type":"tool_start","id":"t1","name":"web_search","args":{...},"description":"…","summary":"Searching “x”"}`
