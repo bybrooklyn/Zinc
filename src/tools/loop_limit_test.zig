@@ -73,7 +73,7 @@ const Keen = struct {
             k.none += 1;
             if (k.heed) {
                 try sink.send(.{ .content = "done" });
-                return .{ .ids = try k.tok.encode(a, "done") };
+                return .{ .ids = try k.tok.encode(a, "done"), .calls = &.{} };
             }
         }
         const calls = try a.alloc([]const u8, 1);
@@ -189,7 +189,7 @@ const Shown = struct {
     fn step(ctx: *anyopaque, a: std.mem.Allocator, _: []const u32, _: loop.Choice, _: loop.Sink) anyerror!loop.StepOut {
         const s: *Shown = @ptrCast(@alignCast(ctx));
         s.n += 1;
-        if (s.n > 1) return .{ .ids = try s.tok.encode(a, "done") };
+        if (s.n > 1) return .{ .ids = try s.tok.encode(a, "done"), .calls = &.{} };
         const calls = try a.alloc([]const u8, 2);
         calls[0] = "<function=run_code>\n</function>";
         calls[1] = "<function=nope>\n</function>";
@@ -200,9 +200,13 @@ const Shown = struct {
     }
 };
 
+const long_line: []const u8 = &@as([5000]u8, @splat('y'));
+
 fn printer(_: *const tool.Tool, c: *tool.Ctx, _: std.json.ObjectMap) anyerror!tool.Result {
     c.send("one\ntw");
-    c.send("o\n" ++ "y" ** 5000 ++ "\nrest");
+    c.send("o\n");
+    c.send(long_line);
+    c.send("\nrest");
     return .{ .text = "done", .summary = "Ran" };
 }
 
@@ -234,5 +238,7 @@ test "a call keeps the id it was shown with, one that is no step is dropped, out
         try testing.expect(out.string.len <= 4096);
         try got.appendSlice(a, out.string);
     }
-    try testing.expectEqualStrings("one\ntwo\n" ++ "y" ** 5000 ++ "\nrest", got.items);
+    try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ "one\ntwo\n", long_line, "\nrest" }), got.items);
+    // the stored step shows what the live view showed
+    try testing.expectEqualStrings(got.items, o.steps[0].output.?);
 }

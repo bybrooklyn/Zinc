@@ -433,7 +433,7 @@ fn ownReset() void {
     own_name = "";
 }
 
-test "the owner's device is this computer: everything, the same Host and Origin checks, no header" {
+test "the owner's own peer counts as this computer: everything, the same Host and Origin checks, no header" {
     ownForTest();
     defer ownReset();
     const h = "Host: box.tail1234.ts.net:8080\r\n\r\n";

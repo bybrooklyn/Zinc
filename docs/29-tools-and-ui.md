@@ -163,7 +163,7 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   it with many files is stopped: the workspace is measured while it runs, every 50 ms, or
   less often where that takes long (8 times what it took, 2 s at most); past 100,000 files
   the disk's free space is the measure. Uploads are not counted against it.
-- `write_file {path, content}` and `edit_file {path, old, new, until?}` (src/tools/ws_files.zig):
+- `write_file {path, content}` and `edit_file {path, old_string, new_string, until?}` (src/tools/ws_files.zig):
   the coding agent's edit and write code on the conversation's workspace, the folder run_code
   sees (`/work/…` paths are taken as such). No path leaves it: `..` and absolute paths are
   refused, no link is followed (not the last name, not a folder over it), and only plain files
@@ -1502,7 +1502,8 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
 - `{"type":"tool_drop","id":"t1","reason":"…"}`: a shown call that is no step (stopped in the
   writing, unreadable, a repeat).
 - `{"type":"tool_progress","id":"t1","output":"…"}`: run_code's output in lines while it runs,
-  at most 4 KB an event.
+  at most 4 KB an event. The stored step keeps it as `output`: the last 16 KB, from a line's
+  start, with `[... earlier output cut]` first when something went.
 - `after` (on tool_writing, tool_approval, tool_start, tool_end and each stored step): the number
   of content parts written before the step, the order of text and steps after a reload. The
   stored `content` is the parts with a blank line between.
@@ -1731,7 +1732,7 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   delta.reasoning_content), `event: zinc` records (`start` {conversation,user,assistant}, the tool
   events, `stored` {id,stats}, `title`), the final chunk with `timings`, `[DONE]`. Per-turn
   `settings`: instructions, thinking, temperature, top_p, top_k, max_tokens, seed, tools (bool),
-  tool_choice, tool_groups (`{"web":bool,"code":bool,"files":bool,"apps":bool}`, the composer's
+  tool_choice, groups (`{"web":bool,"code":bool,"files":bool,"apps":bool}`, the composer's
   switches, all on by default: web_search and fetch_url (and fetching pasted URLs), run_code,
   write_file and edit_file, MCP tools; read_file and search_files are always there; the same
   switches give the same prompt bytes), rich (bool: the web UI's opt-in rich answers add `src/server/rich.zig` as a system

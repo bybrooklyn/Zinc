@@ -52,14 +52,14 @@ test "write_file and edit_file: the file, the figures, the diff, the download" {
     try testing.expectEqualStrings("Created src/main.rs, 3 lines.", w.summary);
     try testing.expectEqual(@as(usize, 3), w.file.?.added);
     try testing.expectEqualStrings("/zinc/files/w/c1/src/main.rs", w.files[0].url);
-    const e = try b.call("edit_file", .{ .path = "/work/src/main.rs", .old = "one();", .new = "two();" });
+    const e = try b.call("edit_file", .{ .path = "/work/src/main.rs", .old_string = "one();", .new_string = "two();" });
     try testing.expect(e.ok);
     try testing.expectEqual(@as(usize, 1), e.file.?.added);
     try testing.expectEqual(@as(usize, 1), e.file.?.removed);
     try testing.expect(std.mem.indexOf(u8, e.diff, "-    one();\n+    two();\n") != null);
     try b.holds("src/main.rs", "fn main() {\n    two();\n}\n");
-    try testing.expect(!(try b.call("edit_file", .{ .path = "src/main.rs", .old = "nothing", .new = "x" })).ok);
-    try testing.expect(!(try b.call("edit_file", .{ .path = "no.rs", .old = "a", .new = "b" })).ok);
+    try testing.expect(!(try b.call("edit_file", .{ .path = "src/main.rs", .old_string = "nothing", .new_string = "x" })).ok);
+    try testing.expect(!(try b.call("edit_file", .{ .path = "no.rs", .old_string = "a", .new_string = "b" })).ok);
 }
 
 test "write_file and edit_file never leave the workspace" {
@@ -79,7 +79,7 @@ test "write_file and edit_file never leave the workspace" {
     try w.symLink(testing.io, "in", "alias", .{}); // one that stays inside is not followed either
     for ([_][]const u8{ "out", "up/secret", "up/new", "alias/x" }) |p| {
         try testing.expect(!(try b.call("write_file", .{ .path = p, .content = "x" })).ok);
-        try testing.expect(!(try b.call("edit_file", .{ .path = p, .old = "s", .new = "x" })).ok);
+        try testing.expect(!(try b.call("edit_file", .{ .path = p, .old_string = "s", .new_string = "x" })).ok);
     }
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("s\n", try b.tmp.dir.readFile(testing.io, "secret", &buf));

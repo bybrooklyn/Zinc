@@ -215,6 +215,8 @@ pub const Step = struct {
     text: []const u8 = "",
     sources: []const tool.Source = &.{},
     files: []const tool.FileOut = &.{},
+    /// run_code in a web chat: what it printed, as the live view had it (its end, 16 KB).
+    output: ?[]const u8 = null,
     /// write_file, edit_file: what changed (tool.Result).
     file: ?tool.FileChange = null,
     diff: ?[]const u8 = null,
@@ -731,7 +733,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             }
             var s = if (serial) blk: {
                 defer ran += 1;
-                const c = try callOneFlag(o, env, turn.conversation, p.name, p.arguments, shown(p), true, sink, cut, if (streamable) .{ .history = history, .pending = &pending } else null);
+                const c = try callOneFlag(o, env, turn.conversation, p.name, p.arguments, shownId(p), true, sink, cut, if (streamable) .{ .history = history, .pending = &pending } else null);
                 if (pending) |cur| {
                     if (!cur.began()) streamable = false;
                 }
@@ -803,7 +805,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                         try toolTurn(a, &segs, Cut.repeat.text());
                         continue;
                     }
-                    const c = if (serial) try cancelledStep(o, sink, shown(q), q.name, q.arguments, .doom) else called[cj];
+                    const c = if (serial) try cancelledStep(o, sink, shownId(q), q.name, q.arguments, .doom) else called[cj];
                     var st = c.step;
                     st.round = n;
                     try steps.append(a, st);
@@ -1285,6 +1287,7 @@ const Exec = struct {
     /// Normalized web_search query (phase 1, turn arena); dup_of: earlier call in this round.
     search_norm: ?[]const u8 = null,
     dup_of: ?usize = null,
+    output: ?[]const u8 = null,
     prog: Prog = undefined,
     // the call's own numbering snapshot: read-only turn searches, local table filled by the call
     ctx: tool.Ctx = undefined,
@@ -1410,7 +1413,7 @@ fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: 
         try sendEnd(a, sink, step);
         return .{ .blocked = step };
     }
-    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .after = o.after, .id = id, .name = name, .args = args, .description = step.description, .conversation = conversation }, .{});
+    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .id = id, .after = o.after, .name = name, .args = args, .description = step.description, .conversation = conversation }, .{});
     // registered before it is announced: a decision sent the instant it arrives finds it
     const pend = try approvals.register(id, conversation, name);
     sink.send(.{ .zinc = ev }) catch |e| {
@@ -1443,7 +1446,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         const out = try a.alloc(Called, calls.len);
         for (calls, out) |p, *c| {
             if (cut == null and sink.isStopped()) cut = .stop;
-            c.* = try callOneFlag(o, env, conversation, p.name, p.arguments, shown(p), true, sink, cut, null);
+            c.* = try callOneFlag(o, env, conversation, p.name, p.arguments, shownId(p), true, sink, cut, null);
         }
         return out;
     }
@@ -1460,18 +1463,18 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
     for (calls, exs, skip, approved, 0..) |p, *e, *sk, *ap, i| {
         if (cut == null and sink.isStopped()) cut = .stop;
         if (cut) |why| {
-            sk.* = try cancelledStep(o, sink, shown(p), p.name, p.arguments, why);
+            sk.* = try cancelledStep(o, sink, shownId(p), p.name, p.arguments, why);
             continue;
         }
         const t = env.reg.find(p.name) orelse return error.NoSuchTool;
         const args0: Value = std.json.parseFromSliceLeaky(Value, a, p.arguments, .{}) catch .{ .object = .empty };
         if (env.harness) if (try schemaProblem(a, env, p.name, args0)) |problem| {
             const names = try availableNames(a, env, null);
-            sk.* = try schemaStep(o, sink, shown(p), p.name, p.arguments, problem, names);
+            sk.* = try schemaStep(o, sink, shownId(p), p.name, p.arguments, problem, names);
             continue;
         };
         var idb: [approvals.id_len]u8 = undefined;
-        const id = shown(p) orelse try a.dupe(u8, approvals.nextId(&idb));
+        const id = shownId(p) orelse try a.dupe(u8, approvals.nextId(&idb));
         const args: Value = args0;
         const obj = if (args == .object) args.object else std.json.ObjectMap.empty;
         e.t = t;
@@ -1545,7 +1548,10 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         if (exs[i].t.serial) {
             const output = try Output.listen(env, exs[i].arena.allocator(), guard.sink, exs[i].id, exs[i].t.name, &exs[i].ctx);
             exs[i].run();
-            if (output) |x| x.flush(true) catch {};
+            if (output) |x| {
+                x.flush(true) catch {};
+                exs[i].output = x.kept() catch null;
+            }
             i += 1;
             continue;
         }
@@ -1607,6 +1613,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         for (res.files, files) |s, *d| d.* = .{ .name = try a.dupe(u8, s.name), .url = try a.dupe(u8, s.url) };
         var step: Step = .{ .after = o.after, .id = e.id, .name = e.t.name, .args = e.args, .ok = res.ok, .summary = try a.dupe(u8, res.summary), .ms = e.ms, .preview = try a.dupe(u8, try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300)), .description = tool.str(e.obj, "description") orelse "" };
         step.text = text;
+        if (e.output) |x| step.output = try a.dupe(u8, x);
         step.sources = srcs;
         step.files = files;
         if (res.file) |x| {
@@ -1646,13 +1653,26 @@ const Same = struct {
     }
 };
 
-fn shown(p: tool_call.Parsed) ?[]const u8 {
+fn shownId(p: tool_call.Parsed) ?[]const u8 {
     return if (p.live_id.len > 0) p.live_id else null;
 }
 
 /// A call the page saw written and that becomes no step.
 fn dropShown(a: std.mem.Allocator, sink: Sink, id: []const u8, reason: []const u8) !void {
     if (id.len > 0) try @import("../server/live_call.zig").sendDrop(a, sink, id, reason);
+}
+
+test "a stored step keeps the end of a long output, marked" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var o: Output = .{ .a = arena.allocator(), .sink = undefined, .id = "t" };
+    for (0..5000) |i| {
+        var line: [16]u8 = undefined;
+        try o.remember(try std.fmt.bufPrint(&line, "line {d}\n", .{i}));
+    }
+    const s = (try o.kept()).?;
+    try std.testing.expect(std.mem.startsWith(u8, s, "[... earlier output cut]\nline "));
+    try std.testing.expect(std.mem.endsWith(u8, s, "line 4999\n") and s.len <= Output.keep + 32);
 }
 
 /// run_code's output for the page while it runs (`tool_progress` with `output`): whole lines,
@@ -1664,14 +1684,40 @@ const Output = struct {
     under: ?tool.Ctx.Emit = null, // the prefill of the result
     buf: std.ArrayList(u8) = .empty,
     last: u64 = 0,
+    all: std.ArrayList(u8) = .empty,
+    cut: bool = false,
 
     const most = 4096;
+    const keep = 16 * 1024;
 
     fn put(ctx: *anyopaque, bytes: []const u8) void {
         const o: *Output = @ptrCast(@alignCast(ctx));
         if (o.under) |u| u.put(bytes);
+        o.remember(bytes) catch {};
         o.buf.appendSlice(o.a, bytes) catch return;
         if (o.buf.items.len >= most or nowMs() -| o.last >= 100) o.flush(false) catch {};
+    }
+
+    fn remember(o: *Output, bytes: []const u8) !void {
+        try o.all.appendSlice(o.a, bytes);
+        if (o.all.items.len <= 2 * keep) return;
+        std.mem.copyForwards(u8, o.all.items, o.all.items[o.all.items.len - keep ..]);
+        o.all.items.len = keep;
+        o.cut = true;
+    }
+
+    /// What the stored step keeps: the end, from a line's start, marked when cut.
+    fn kept(o: *const Output) !?[]const u8 {
+        const live_call = @import("../server/live_call.zig");
+        var s = o.all.items;
+        if (s.len == 0) return null;
+        const cut = o.cut or s.len > keep;
+        if (s.len > keep) s = s[s.len - keep ..];
+        if (!cut) return try live_call.clean(o.a, s);
+        if (std.mem.indexOfScalar(u8, s, '\n')) |at| if (at + 1 < s.len) {
+            s = s[at + 1 ..];
+        };
+        return try std.mem.concat(o.a, u8, &.{ "[... earlier output cut]\n", try live_call.clean(o.a, s) });
     }
 
     /// `all`: the unended last line too.
@@ -1873,6 +1919,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     step.ms = nowMs() - t0;
     step.preview = try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300);
     step.text = text;
+    if (output) |x| step.output = try x.kept();
     step.sources = res.sources;
     step.files = res.files;
     step.file = res.file;

@@ -24,8 +24,8 @@ pub fn addAll(reg: *tool.Registry) !void {
     try reg.add(.{ .name = "write_file", .description = "Create a file in the workspace, or replace all of it. Use this, not run_code, to write a file.", .schema =
         \\{"type":"object","properties":{"path":{"type":"string","description":"relative to the workspace"},"content":{"type":"string"},"description":{"type":"string","description":"what this call does, 3-8 words, past tense"}},"required":["path","content"]}
     , .verb = "Writing", .subject = "path", .serial = true, .chat = true, .call = write });
-    try reg.add(.{ .name = "edit_file", .description = "Change part of a workspace file. old must stand in the file once, copied exactly with its indentation: keep it short. For a long block give its first lines as old and its last lines as until: all between goes too. Use this for a change, not write_file.", .schema =
-        \\{"type":"object","properties":{"path":{"type":"string","description":"relative to the workspace"},"old":{"type":"string"},"new":{"type":"string"},"until":{"type":"string","description":"the block's last lines, once after old"},"description":{"type":"string","description":"what this call does, 3-8 words, past tense"}},"required":["path","old","new"]}
+    try reg.add(.{ .name = "edit_file", .description = "Change part of a workspace file. old_string must stand in the file once, copied exactly with its indentation: keep it short. For a long block give its first lines as old_string and its last lines as until: all between goes too. Use this for a change, not write_file.", .schema =
+        \\{"type":"object","properties":{"path":{"type":"string","description":"relative to the workspace"},"old_string":{"type":"string"},"new_string":{"type":"string"},"until":{"type":"string","description":"the block's last lines, once after old_string"},"description":{"type":"string","description":"what this call does, 3-8 words, past tense"}},"required":["path","old_string","new_string"]}
     , .verb = "Editing", .subject = "path", .serial = true, .chat = true, .call = change });
 }
 
@@ -119,8 +119,8 @@ fn change(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Result {
     const a = c.arena;
     const path = tool.str(args, "path") orelse return error.MissingArgument;
     const ch: edits.Change = .{
-        .old = tool.str(args, "old") orelse return error.MissingArgument,
-        .new = tool.str(args, "new") orelse return error.MissingArgument,
+        .old = tool.str(args, "old_string") orelse return error.MissingArgument,
+        .new = tool.str(args, "new_string") orelse return error.MissingArgument,
         .until = if (tool.str(args, "until")) |u| (if (u.len > 0) u else null) else null,
     };
     const at = switch (try open(c, path)) {
