@@ -11,6 +11,8 @@ const batch_dev = @import("../engine/batch_dev.zig");
 const Snapshot = @import("../engine/snapshot.zig").Snapshot;
 const verify_dev = @import("../engine/verify_dev.zig");
 const gdn_round = @import("../engine/gdn_round.zig");
+const round_dev = @import("../engine/round_dev.zig");
+const hal = @import("../gpu/hal.zig");
 const host_keep = @import("../engine/host_keep.zig");
 const sampler = @import("../tok/sampler.zig");
 const lane = @import("lane.zig");
@@ -19,6 +21,7 @@ const Scheduler = @import("scheduler.zig").Scheduler;
 const Gpu = engine.Gpu;
 const spec_sel = @import("../engine/spec_sel.zig");
 const replay = @import("replay.zig");
+const debug_env = @import("debug_env");
 const builtin = @import("builtin");
 
 /// A request's decode buffers and drafting state.
@@ -57,6 +60,8 @@ pub const Round = struct {
     batched: bool = false,
     dev: bool = false, // this round ran on the device trunk (finish keeps on it)
     wide: bool = false, // a long round (spec_copy): its tokens in long, its logits by walkLong
+    ids: bool = false, // the card took each row's argmax (verify_dev.ids): lg is not filled
+    cut: bool = false, // or each row's top_k best logits (verify_dev.best)
     grew: bool = false, // and it made buffers first
     long: std.ArrayList(u32) = .empty, // [pending | drafts]
     long_rows: std.ArrayList(f32) = .empty, // the kept tokens' final streams, for an MTP drafter
@@ -295,6 +300,8 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
     r.snap_live = false;
     r.dev = false; // set again by a device round (a stale flag misroutes a host round)
     r.wide = false;
+    r.ids = false;
+    r.cut = false;
     r.len = 1;
     r.k = 0;
     r.proposed = 0;
@@ -427,6 +434,7 @@ fn proposeLong(s: *Scheduler, t: *Ticket, most: usize) !bool {
     const ss = s.sessionOf(t.slot);
     if (!devSlotted(s, &ss.st)) return false;
     const c = ss.longCopy() orelse return false;
+    if (t.watch.tok) |tok| c.tok = tok; // (a slot's session has none: numbered listings need it)
     const b = &s.bd.?;
     const t0 = Gpu.now();
     const want = try c.propose(ss.history.items, most, &r.long);
@@ -649,6 +657,21 @@ fn streamFed(ts: []const *Ticket) bool {
     return false;
 }
 
+/// t's tokens are its rows' argmaxes and nothing reads a row for more: the card picks them
+/// (Session.greedyRounds).
+fn greedy(s: *const Scheduler, t: *const Ticket) bool {
+    return t.params.temperature <= 0 and !t.params.hasPenalties() and t.constraint == null and s.slots.settings.output == null and !debug_env.roundRows();
+}
+
+/// The best logits a row t's sampler reads, if that is all it reads of one: the card then sends
+/// only those (round_dev.top). 0: the whole rows (top_k off or past top_most, penalties, a
+/// grammar, an output set).
+fn topCut(s: *const Scheduler, t: *const Ticket) u32 {
+    const p = t.params;
+    const fits = p.temperature > 0 and p.top_k >= 1 and p.top_k <= round_dev.top_most and !p.hasPenalties() and t.constraint == null and s.slots.settings.output == null;
+    return if (fits and !hal.metal and !hal.vulkan() and !debug_env.roundRows()) p.top_k else 0;
+}
+
 /// t's round alone on the device trunk.
 fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
     const m = s.model;
@@ -664,6 +687,14 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
     }
     selBegin(r, st);
     defer selEnd(s, t);
+    const by_card = greedy(s, t);
+    const cut = topCut(s, t);
+    b.d.greedy_rounds = by_card;
+    b.d.top_k = cut;
+    defer {
+        b.d.greedy_rounds = false;
+        b.d.top_k = 0;
+    }
     if (r.len > 1 and r.alt_n > 0) { // two branches
         const la = r.len;
         const lb = r.alt_n + 1;
@@ -672,6 +703,8 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
         @memcpy(r.nodes[la + 1 ..][0..r.alt_n], r.alt[0..r.alt_n]);
         if (b.soloReady(m, st, la + lb, @max(la, lb))) {
             if (b.soloRound(m, st, r.nodes[0 .. la + lb], &.{ la, lb }, r.logits[0 .. (la + lb) * V], if (fed) r.rows[0 .. (la + lb) * W] else null)) |_| {
+                r.ids = by_card;
+                r.cut = cut > 0;
                 r.lg = r.logits[0 .. (la + lb) * V];
                 r.rw = if (fed) r.rows[0 .. (la + lb) * W] else &.{};
                 return;
@@ -683,6 +716,8 @@ fn solo(s: *Scheduler, b: *batch_dev.BatchDev, t: *Ticket) !void {
     if (r.len > 1 and !b.soloReady(m, st, r.len, r.len)) undraft(s, r); // no VRAM for a round
     if (r.len > 1) {
         try b.soloRound(m, st, r.toks[0..r.len], &.{r.len}, r.logits[0 .. r.len * V], if (fed) r.rows[0 .. r.len * W] else null);
+        r.ids = by_card;
+        r.cut = cut > 0;
         r.lg = r.logits[0 .. r.len * V];
         r.rw = if (fed) r.rows[0 .. r.len * W] else &.{};
         return;
@@ -718,9 +753,8 @@ const Walk = struct { pos: usize, accepted: usize, next: u32, lost: ?anyerror = 
 /// the last token chosen, which is then the pending one; null: none was.
 fn walkLong(s: *Scheduler, t: *Ticket, path: []const u32) !?Walk {
     const b = if (s.bd) |*b| b else return null;
-    const p = t.params;
-    const greedy = p.temperature <= 0 and !p.hasPenalties() and t.constraint == null and s.slots.settings.output == null;
-    var rows: verify_dev.Rows = .{ .m = s.model, .d = b.d, .n = path.len, .buf = if (greedy) &.{} else t.rd.?.logits };
+    const by_card = greedy(s, t);
+    var rows: verify_dev.Rows = .{ .m = s.model, .d = b.d, .n = path.len, .buf = if (by_card) &.{} else t.rd.?.logits };
     var w: Walk = .{ .pos = 0, .accepted = 0, .next = 0 };
     w.next = while (true) : (w.pos += 1) {
         const draft = if (w.pos + 1 < path.len) path[w.pos + 1] else null;
@@ -729,13 +763,7 @@ fn walkLong(s: *Scheduler, t: *Ticket, path: []const u32) !?Walk {
             if (w.pos == 0) return null;
             return .{ .pos = w.pos - 1, .accepted = w.accepted - 1, .next = path[w.pos], .lost = e };
         }
-        if (greedy and rows.id(w.pos) == 0) { // also what a row of NaNs gives
-            const row = try s.gpa.alloc(f32, s.model.cfg.vocab_size);
-            defer s.gpa.free(row);
-            try verify_dev.rowTo(b.d, w.pos, row);
-            try s.sound(row[0]);
-        }
-        const chosen = if (greedy) try s.choose(t, rows.id(w.pos)) else try s.verify(t, rows.row(w.pos), draft);
+        const chosen = if (by_card) try picked(s, t, w.pos, rows.id(w.pos)) else try s.verify(t, rows.row(w.pos), draft);
         if (chosen != draft) break chosen;
         w.accepted += 1;
         if (chosen == s.model.cfg.eos_token_id or chosen == t.stop_id) break chosen;
@@ -743,13 +771,59 @@ fn walkLong(s: *Scheduler, t: *Ticket, path: []const u32) !?Walk {
     return w;
 }
 
+/// The token of the round's row `pos`, whose argmax `id` the card took.
+fn picked(s: *Scheduler, t: *Ticket, pos: usize, id: u32) !u32 {
+    if (id == 0) { // also what a row of NaNs gives
+        const row = try s.gpa.alloc(f32, s.model.cfg.vocab_size);
+        defer s.gpa.free(row);
+        try verify_dev.rowTo(s.bd.?.d, pos, row);
+        try s.sound(row[0]);
+    }
+    return s.choose(t, id);
+}
+
+/// s.verifyDrawn where the card sent only the row's best logits.
+fn sampledCut(s: *Scheduler, t: *Ticket, row: usize, pos: usize, draft: ?u32) !u32 {
+    if (t.think) |*k| if (k.forcing()) return s.choose(t, 0); // nothing to sample
+    const d = s.bd.?.d;
+    const pairs = verify_dev.best(d, row);
+    var ids: [round_dev.top_most]u32 = undefined;
+    var logits: [round_dev.top_most]f32 = undefined;
+    var n: usize = 0;
+    while (2 * n < pairs.len and pairs[2 * n] != -std.math.inf(f32)) : (n += 1) ids[n] = @bitCast(pairs[2 * n + 1]);
+    if (n == 0) { // also what a row of NaNs gives: the whole row says which
+        const full = try s.gpa.alloc(f32, s.model.cfg.vocab_size);
+        defer s.gpa.free(full);
+        try verify_dev.rowTo(d, row, full);
+        const id = try s.sample(t, full, draft, if (t.rd.?.dice) |x| x.at(pos) else null);
+        try s.sound(full[id]);
+        return s.choose(t, id);
+    }
+    std.mem.sort(u32, ids[0..n], {}, std.sort.asc(u32)); // (the sampler's ties are by id)
+    for (ids[0..n], logits[0..n]) |id, *v| {
+        var k: usize = 0;
+        while (@as(u32, @bitCast(pairs[2 * k + 1])) != id) k += 1;
+        v.* = pairs[2 * k];
+    }
+    const id = try sampler.verifyTop(s.gpa, logits[0..n], ids[0..n], t.params, draft, if (t.rd.?.dice) |x| x.at(pos) else null, t.prng.random());
+    return s.choose(t, id);
+}
+
+/// t's token from row `row` of its round (its position in the reply: pos), draft the one it verifies.
+fn tokenAt(s: *Scheduler, t: *Ticket, lg: []f32, row: usize, pos: usize, draft: ?u32) !u32 {
+    const r = t.rd.?;
+    if (r.ids) return picked(s, t, row, verify_dev.ids(s.bd.?.d)[row]);
+    if (r.cut) return sampledCut(s, t, row, pos, draft);
+    const V = s.model.cfg.vocab_size;
+    return s.verifyDrawn(t, lg[row * V ..][0..V], draft, if (r.dice) |d| d.at(pos) else null);
+}
+
 /// Verify path's drafts against its rows of logits (Session.walk).
 fn walk(s: *Scheduler, t: *Ticket, path: []const u32, lg: []f32) !Walk {
-    const V = s.model.cfg.vocab_size;
     var w: Walk = .{ .pos = 0, .accepted = 0, .next = 0 };
     w.next = while (true) : (w.pos += 1) {
         const draft = if (w.pos + 1 < path.len) path[w.pos + 1] else null;
-        const chosen = try s.verifyDrawn(t, lg[w.pos * V ..][0..V], draft, if (t.rd.?.dice) |d| d.at(w.pos) else null);
+        const chosen = try tokenAt(s, t, lg, w.pos, w.pos, draft);
         if (chosen != draft) break chosen;
         w.accepted += 1;
         if (chosen == s.model.cfg.eos_token_id or chosen == t.stop_id) break chosen;
@@ -760,7 +834,6 @@ fn walk(s: *Scheduler, t: *Ticket, path: []const u32, lg: []f32) !Walk {
 /// Walk a two-branch tree (Session.walkTree): one sample a position, each branch whose
 /// draft it is followed on; b: the second branch kept (the first on a tie).
 fn walkTree(s: *Scheduler, t: *Ticket, nodes: []const u32, la: usize, lg: []f32) !struct { w: Walk, b: bool } {
-    const V = s.model.cfg.vocab_size;
     const lb = nodes.len - la;
     var w: Walk = .{ .pos = 0, .accepted = 0, .next = 0 };
     var on = [2]bool{ true, true };
@@ -769,10 +842,10 @@ fn walkTree(s: *Scheduler, t: *Ticket, nodes: []const u32, la: usize, lg: []f32)
         const da: ?u32 = if (on[0] and p + 1 < la) nodes[p + 1] else null;
         const db: ?u32 = if (on[1] and p + 1 < lb) nodes[la + p + 1] else null;
         const r = if (on[0]) p else la + p;
-        const chosen = try s.verifyDrawn(t, lg[r * V ..][0..V], da orelse db, if (t.rd.?.dice) |d| d.at(p) else null);
-        const next = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };
-        if (!next[0] and !next[1]) break chosen;
-        on = next;
+        const chosen = try tokenAt(s, t, lg, r, p, da orelse db);
+        const goes = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };
+        if (!goes[0] and !goes[1]) break chosen;
+        on = goes;
         w.accepted += 1;
         if (chosen == s.model.cfg.eos_token_id or chosen == t.stop_id) break chosen;
     };
@@ -913,7 +986,8 @@ fn recycle(s: *Scheduler, r: *Round, o: spec.Options) void {
     var top: [64]u32 = undefined;
     if (nodes.len > top.len or (o.drafter.rows == null and alt == null)) return;
     const V = s.model.cfg.vocab_size;
-    for (top[0..nodes.len], 0..) |*x, i| x.* = sampler.argmax(r.lg[i * V ..][0..V]);
+    const by_card: ?[]const u32 = if (r.ids) verify_dev.ids((s.bd orelse return).d) else null; // (a device gone: no ids)
+    for (top[0..nodes.len], 0..) |*x, i| x.* = if (by_card) |g| g[i] else if (r.cut) @bitCast(verify_dev.best((s.bd orelse return).d, i)[1]) else sampler.argmax(r.lg[i * V ..][0..V]);
     if (o.drafter.rows) |f| f(o.drafter.ctx, nodes, top[0..nodes.len]);
     if (alt) |f| f(o.alt.?.ctx, nodes, top[0..nodes.len]);
 }

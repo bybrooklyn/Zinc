@@ -1227,7 +1227,7 @@ pub const Scheduler = struct {
         return got;
     }
 
-    fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
+    pub fn sample(s: *Scheduler, t: *Ticket, row: []const f32, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
         if (s.slots.settings.output) |o| {
             for (o.ids, o.logits) |id, *l| l.* = row[id];
             const at = if (draft) |id| std.sort.binarySearch(u32, o.ids, id, struct {

@@ -7,7 +7,11 @@
 //! round's time is fitted to the rounds seen; the length with the most expected tokens a ms
 //! wins, if it beats the usual drafter's rounds. Edits are learned: once the text runs on with
 //! the source again, the tokens that changed are drafted changed at the next such spot.
+//! A numbered listing in the chat is a source without its numbers too (spec_bare): its lines
+//! are tokenized again, so the tokens are those the model writes.
 const std = @import("std");
+const Tokenizer = @import("../tok/bpe.zig").Tokenizer;
+const Listing = @import("spec_bare.zig").Listing;
 
 /// The first drafts need this many equal tokens; more after starts that failed.
 const first_match = 12;
@@ -27,6 +31,9 @@ const tries = 16;
 /// Longest edit remembered, and how many.
 const edit_len = 8;
 const max_edits = 16;
+/// A source position with this bit is in `bare`; `gap` ends a listing there.
+const in_bare = 1 << 31;
+const gap = std.math.maxInt(u32);
 /// Fewer drafts than this are the usual drafter's.
 pub const least = 10;
 
@@ -35,6 +42,10 @@ pub const Copy = struct {
     toks: std.ArrayList(u32) = .empty, // the history as last seen
     heads: std.AutoHashMapUnmanaged(u64, u32) = .empty, // key_len tokens -> the last end
     prev: std.ArrayList(u32) = .empty, // [end] the end before it with the same hash
+    tok: ?*const Tokenizer = null, // for numbered listings; null: they stay as they are
+    listing: Listing = .{},
+    bare: std.ArrayList(u32) = .empty, // listings without numbers, a gap after each
+    bare_prev: std.ArrayList(u32) = .empty,
     at: ?Place = null, // where the next token is expected
     lost: ?struct { src: usize, out: usize, weak: bool } = null, // the last mismatch: in the source, in the history; of a start that did not hold
     run: f64 = 0, // tokens copied in a row
@@ -86,6 +97,9 @@ pub const Copy = struct {
         c.toks.deinit(c.gpa);
         c.prev.deinit(c.gpa);
         c.heads.deinit(c.gpa);
+        c.listing.deinit(c.gpa);
+        c.bare.deinit(c.gpa);
+        c.bare_prev.deinit(c.gpa);
     }
 
     /// Drafts for the tokens after history (the pending one its last), at most `most`, into
@@ -162,15 +176,39 @@ pub const Copy = struct {
         const n = c.toks.items.len;
         if (history.len < n or !std.mem.eql(u32, history[0..n], c.toks.items)) c.reset();
         for (history[c.toks.items.len..]) |t| {
-            try c.append(t);
+            try c.append(&c.toks, &c.prev, 0, t);
             c.step(t);
+            if (c.tok) |tok| c.list(tok, t) catch c.listing.reset(); // (no memory: no drafts from it)
         }
+    }
+
+    /// t's text to the listing finder; a listing that ended goes into `bare`.
+    fn list(c: *Copy, tok: *const Tokenizer, t: u32) !void {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(c.gpa);
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(c.gpa);
+        try tok.appendDecodedToken(c.gpa, &text, t);
+        try c.listing.feed(c.gpa, text.items, &out);
+        if (out.items.len == 0) return;
+        const ids = try tok.encodeOrdinary(c.gpa, out.items);
+        defer c.gpa.free(ids);
+        for (ids) |x| try c.append(&c.bare, &c.bare_prev, in_bare, x);
+        try c.append(&c.bare, &c.bare_prev, in_bare, gap);
+    }
+
+    /// The tokens a source position counts in: the history or the listings.
+    fn source(c: *const Copy, src: usize) []const u32 {
+        return if (src & in_bare != 0) c.bare.items else c.toks.items;
     }
 
     fn reset(c: *Copy) void {
         c.toks.clearRetainingCapacity();
         c.prev.clearRetainingCapacity();
         c.heads.clearRetainingCapacity();
+        c.listing.reset();
+        c.bare.clearRetainingCapacity();
+        c.bare_prev.clearRetainingCapacity();
         c.at = null;
         c.lost = null;
         c.fresh = null;
@@ -178,19 +216,20 @@ pub const Copy = struct {
         c.need = first_match;
     }
 
-    fn append(c: *Copy, t: u32) !void {
-        try c.toks.ensureUnusedCapacity(c.gpa, 1);
-        try c.prev.ensureUnusedCapacity(c.gpa, 1);
+    /// Both sources share the table of ends: `mark` tells them apart.
+    fn append(c: *Copy, toks: *std.ArrayList(u32), prev: *std.ArrayList(u32), mark: u32, t: u32) !void {
+        try toks.ensureUnusedCapacity(c.gpa, 1);
+        try prev.ensureUnusedCapacity(c.gpa, 1);
         try c.heads.ensureUnusedCapacity(c.gpa, 1);
-        c.toks.appendAssumeCapacity(t);
+        toks.appendAssumeCapacity(t);
         var before: u32 = 0;
-        const end = c.toks.items.len;
+        const end = toks.items.len;
         if (end >= key_len) {
-            const e = c.heads.getOrPutAssumeCapacity(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(c.toks.items[end - key_len ..])));
+            const e = c.heads.getOrPutAssumeCapacity(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(toks.items[end - key_len ..])));
             if (e.found_existing) before = e.value_ptr.*;
-            e.value_ptr.* = @intCast(end);
+            e.value_ptr.* = mark | @as(u32, @intCast(end));
         }
-        c.prev.appendAssumeCapacity(before);
+        prev.appendAssumeCapacity(before);
     }
 
     const Next = struct { tok: u32, next: Place, edit: ?usize = null };
@@ -200,8 +239,11 @@ pub const Copy = struct {
     fn expect(c: *const Copy, p: Place, drafts: []const u32) ?Next {
         const h = c.toks.items;
         const e = p.e orelse c.editAt(p.src) orelse {
-            if (p.src >= h.len + drafts.len) return null;
-            const tok = if (p.src < h.len) h[p.src] else drafts[p.src - h.len];
+            const tok = if (p.src & in_bare != 0) blk: {
+                const i = p.src - in_bare;
+                if (i >= c.bare.items.len or c.bare.items[i] == gap) return null;
+                break :blk c.bare.items[i];
+            } else if (p.src < h.len) h[p.src] else if (p.src < h.len + drafts.len) drafts[p.src - h.len] else return null;
             return .{ .tok = tok, .next = .{ .src = p.src + 1 } };
         };
         const x = &c.edits[e];
@@ -216,9 +258,11 @@ pub const Copy = struct {
     /// The longest live edit whose old tokens are at src.
     fn editAt(c: *const Copy, src: usize) ?usize {
         var best: ?usize = null;
+        const h = c.source(src);
+        const at = src & ~@as(usize, in_bare);
         for (c.edits[0..c.n_edits], 0..) |*x, i| {
-            if (x.dead() or src + x.n_old > c.toks.items.len) continue;
-            if (!std.mem.eql(u32, x.old[0..x.n_old], c.toks.items[src..][0..x.n_old])) continue;
+            if (x.dead() or at + x.n_old > h.len) continue;
+            if (!std.mem.eql(u32, x.old[0..x.n_old], h[at..][0..x.n_old])) continue;
             if (best == null or x.n_old > c.edits[best.?].n_old) best = i;
         }
         return best;
@@ -248,7 +292,7 @@ pub const Copy = struct {
         }
         if (p.e orelse x.edit) |e| {
             c.edits[e].misses += 1;
-            if (p.off == 0 and c.toks.items[p.src] == t) { // as it was: the edit was not for here
+            if (p.off == 0 and c.source(p.src)[p.src & ~@as(usize, in_bare)] == t) { // as it was: the edit was not for here
                 c.at = .{ .src = p.src + 1 };
                 return;
             }
@@ -276,17 +320,20 @@ pub const Copy = struct {
         }
         if (i + 1 < l.out + near_match) return;
         const tail = h[i + 1 - near_match ..][0..near_match];
-        var q = l.src + near_match;
-        while (q <= @min(l.src + window, l.out)) : (q += 1) {
-            if (!std.mem.eql(u32, h[q - near_match .. q], tail)) continue;
+        const from = c.source(l.src);
+        const mark = l.src & in_bare;
+        const src = l.src - mark;
+        var q = src + near_match;
+        while (q <= @min(src + window, if (mark != 0) from.len else l.out)) : (q += 1) {
+            if (!std.mem.eql(u32, from[q - near_match .. q], tail)) continue;
             c.lost = null;
-            const old = h[l.src .. q - near_match];
+            const old = from[src .. q - near_match];
             const new = h[l.out .. i + 1 - near_match];
             if (@max(old.len, new.len) > edit_len) { // more than an edit: a start again
                 if (l.weak) return;
                 c.fresh = 0;
             }
-            c.at = .{ .src = q };
+            c.at = .{ .src = mark | q };
             return c.learn(old, new);
         }
     }
@@ -314,13 +361,15 @@ pub const Copy = struct {
         var q: usize = c.prev.items[h.len - 1];
         for (0..tries) |_| {
             if (q == 0) break;
+            const from = c.source(q);
+            const end = q & ~@as(usize, in_bare);
             var n: usize = 0;
-            while (n < q and n < 4 * most_match and h[q - 1 - n] == h[h.len - 1 - n]) n += 1;
+            while (n < end and n < h.len and n < 4 * most_match and from[end - 1 - n] == h[h.len - 1 - n]) n += 1;
             if (n > best) {
                 best = n;
                 c.at = .{ .src = q };
             }
-            q = c.prev.items[q - 1];
+            q = if (q & in_bare != 0) c.bare_prev.items[end - 1] else c.prev.items[end - 1];
         }
         if (c.at == null) return;
         c.lost = null;
@@ -428,4 +477,61 @@ test "copied text: code that only looks like the source is left to the usual dra
     }
     const tried = try play(&c, &src, &want);
     try testing.expect(tried.longest <= 2 * short);
+}
+
+test "copied text: a numbered listing is copied without its numbers" {
+    const a = testing.allocator;
+    var vocab: [256]u8 = undefined;
+    var pieces: [256][]const u8 = undefined;
+    for (&vocab, &pieces, 0..) |*b, *p, i| {
+        b.* = @intCast(i);
+        p.* = b[0..1];
+    }
+    // (a tab is one token with the letter after it, as in the model's vocabulary)
+    const all = pieces ++ [_][]const u8{"\tv"};
+    var tok = try Tokenizer.init(a, &all, &.{.{ '\t', 'v', 256 }}, &.{});
+    defer tok.deinit();
+    for ([_][]const u8{ "{d: >6}\t", "{d}: ", "{d}|" }, [_][]const u8{ "\n", "\r\n", "\n" }) |fmt, eol| {
+        var listed: std.ArrayList(u8) = .empty;
+        defer listed.deinit(a);
+        var plain: std.ArrayList(u8) = .empty;
+        defer plain.deinit(a);
+        var prng = std.Random.DefaultPrng.init(3);
+        const rnd = prng.random();
+        try listed.appendSlice(a, "read:\n");
+        for (1..61) |i| {
+            var line: [40]u8 = undefined;
+            const s = try std.fmt.bufPrint(&line, "var x{d} = {d};{s}", .{ rnd.uintLessThan(u32, 100000), rnd.uintLessThan(u32, 100000), eol });
+            switch (fmt[fmt.len - 1]) {
+                '\t' => try listed.print(a, "{d: >6}\t{s}", .{ i, s }),
+                ' ' => try listed.print(a, "{d}: {s}", .{ i, s }),
+                else => try listed.print(a, "{d}|{s}", .{ i, s }),
+            }
+            try plain.appendSlice(a, s);
+        }
+        try listed.appendSlice(a, "end\nwrite it:\n");
+        const prompt = try tok.encodeOrdinary(a, listed.items);
+        defer a.free(prompt);
+        const want = try tok.encodeOrdinary(a, plain.items);
+        defer a.free(want);
+        var without = Copy.init(a);
+        defer without.deinit();
+        const before = try play(&without, prompt, want);
+        var with = Copy.init(a);
+        defer with.deinit();
+        with.tok = &tok;
+        const after = try play(&with, prompt, want);
+        // without the listing's lines no round runs past a line
+        try testing.expect(before.longest < 40);
+        try testing.expect(after.longest >= 200 and after.rounds * 2 < before.rounds);
+        // to the listing's end: nothing is drafted from past it
+        var out: std.ArrayList(u32) = .empty;
+        defer out.deinit(a);
+        var h: std.ArrayList(u32) = .empty;
+        defer h.deinit(a);
+        try h.appendSlice(a, prompt);
+        try h.appendSlice(a, want);
+        const n = try with.propose(h.items, 100, &out);
+        for (out.items[0..n]) |t| try testing.expect(t != gap);
+    }
 }

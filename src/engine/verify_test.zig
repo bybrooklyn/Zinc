@@ -781,6 +781,65 @@ test "two-branch rounds cut or swapped by spec_sel (its pick or random) give pla
     try testing.expect(!rig.gpu.failed);
 }
 
+test "k_top takes what the sampler's top_k takes: the best first, ties the lower id, NaN and -inf never" {
+    if (hal.metal or hal.vulkan()) return error.SkipZigTest; // (no kernel there: the server keeps the rows)
+    const gpa = testing.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var d: @import("devstep.zig").Dev = undefined;
+    d.gpu = gpu;
+    d.k_top = null;
+    const V = 70_001;
+    const rows = 4;
+    const x = try gpa.alloc(f32, rows * V);
+    defer gpa.free(x);
+    var prng = std.Random.DefaultPrng.init(9);
+    const rnd = prng.random();
+    for (x) |*v| v.* = @round(rnd.floatNorm(f32) * 4) / 4; // ties all the way down
+    for (0..200) |_| x[rnd.uintLessThan(usize, V)] = std.math.nan(f32);
+    // row 1: equal best ones in other blocks and the last id; row 2: fewer than K; row 3: none
+    for ([_]usize{ 0, 1023, 1024, 40_000, V - 1 }) |i| x[V + i] = 99;
+    @memset(x[2 * V ..][0 .. 2 * V], -std.math.inf(f32));
+    for ([_]usize{ 70_000, 5, 33_000 }) |i| x[2 * V + i] = 1;
+    x[2 * V + 6] = std.math.nan(f32);
+    x[3 * V + 1] = std.math.nan(f32);
+    const top_most = @import("round_dev.zig").top_most;
+    const dx = try gpu.allocF32(rows * V);
+    defer gpu.freeDev(dx);
+    const part = try gpu.allocF32(rows * @import("round_dev.zig").argmax_split * top_most * 2);
+    defer gpu.freeDev(part);
+    const out = try gpu.allocF32(rows * top_most * 2);
+    defer gpu.freeDev(out);
+    try gpu.put(dx, x);
+    const order = try gpa.alloc(u32, V);
+    defer gpa.free(order);
+    var got: [rows * top_most * 2]f32 = undefined;
+    for ([_]usize{ 1, 20, top_most }) |K| {
+        try @import("round_dev.zig").top(&d, dx, V, rows, K, part, out);
+        try gpu.get(got[0 .. rows * K * 2], out);
+        for (0..rows) |r| {
+            const row: []f32 = x[r * V ..][0..V];
+            var m: usize = 0;
+            for (row, 0..) |v, id| if (!std.math.isNan(v) and v != -std.math.inf(f32)) {
+                order[m] = @intCast(id);
+                m += 1;
+            };
+            std.mem.sort(u32, order[0..m], row, struct {
+                fn better(rw: []f32, a: u32, b: u32) bool {
+                    return rw[a] > rw[b] or (rw[a] == rw[b] and a < b);
+                }
+            }.better);
+            for (0..K) |k| {
+                const e = got[(r * K + k) * 2 ..][0..2];
+                if (k < m) {
+                    try testing.expectEqual(order[k], @as(u32, @bitCast(e[1])));
+                    try testing.expectEqual(row[order[k]], e[0]);
+                } else try testing.expectEqual(-std.math.inf(f32), e[0]);
+            }
+        }
+    }
+}
+
 test "k_argmax picks what sampler.argmax picks: ties, NaN, infinities, empty rows" {
     const sampler = @import("../tok/sampler.zig");
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;

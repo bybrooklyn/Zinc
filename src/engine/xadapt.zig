@@ -434,17 +434,19 @@ pub fn lend(bytes: usize) bool {
 fn give(a: *Adapt, bytes: usize) bool {
     if (a.x.gpu.mode != .direct or !a.mu.tryLock()) return false;
     defer a.mu.unlock();
-    // the mirror kept for the last conversation goes first: alone if that is enough
-    const dropped = @import("attn_dev.zig").dropIdle();
+    // the mirror kept for the last conversation goes first: alone if that is enough. Not while a
+    // prompt copies its rows (lent): then only where the cache has nothing left to give
+    const attn_dev = @import("attn_dev.zig");
+    const dropped = !attn_dev.lent and attn_dev.dropIdle();
     if (dropped) if (B.memInfo()) |m| if (m.free >= bytes +| 64 * MiB) return true;
     const h = a.x.heldBytes() + a.stageBytes();
-    if (h == 0) return dropped;
+    if (h == 0) return dropped or attn_dev.dropIdle();
     a.st.oom += 1;
     a.budget.store(h -| (bytes +| 64 * MiB), .release);
     a.refused.store(true, .release);
     B.syncStream(a.x.gpu.stream) catch return false;
     _ = a.work(false);
-    return dropped or a.x.heldBytes() + a.stageBytes() < h;
+    return dropped or a.x.heldBytes() + a.stageBytes() < h or attn_dev.dropIdle();
 }
 
 /// A device prefill starts on this thread: it is the step thread if no step has run yet, so
