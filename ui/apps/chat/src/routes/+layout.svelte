@@ -1,6 +1,8 @@
 <script lang="ts">
 	import '../app.css';
 	import * as Tooltip from '#lib/llama-ui/components/ui/tooltip/index.ts';
+	import FilePanel from '#lib/components/app/zinc/panel/FilePanel.svelte';
+	import { lookOf } from '#lib/components/app/zinc/looks.ts';
 	import { GlassKey, MenuIcon, SidebarNavigation, ZincImportOld } from '#lib/components/app/index.ts';
 	import {
 		BOX_BORDER,
@@ -70,6 +72,11 @@
 		editActiveConversation: () => chatSidebar?.editActiveConversation?.(),
 		navigateToNextConversation: () => navigateToConversation(1),
 		navigateToPrevConversation: () => navigateToConversation(-1)
+	});
+
+	// ZInC: the chosen look is an attribute the tokens hang on (styles/looks.css)
+	$effect(() => {
+		document.documentElement.dataset.look = lookOf(settingsStore.config);
 	});
 
 	// an installed app replaces history on link clicks too, see #lib/utils/navigation.ts
@@ -168,6 +175,8 @@
 
 			{@render children?.()}
 		</div>
+
+		<FilePanel />
 
 		<!-- frames the slid page as a rounded card; its corners are masked in the sidebar tint -->
 		{#if deviceStore.isMobile}

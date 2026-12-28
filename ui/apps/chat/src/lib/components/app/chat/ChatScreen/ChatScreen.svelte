@@ -59,7 +59,6 @@
 	let isFormLifted = $derived(isFormCentered && !isFormHeldAtBottom);
 	let formWrapper: HTMLElement | undefined = $state();
 	let chatScreenForm: ChatScreenForm | undefined = $state();
-	let activeErrorDialog = $derived(chatStore.errorDialogState);
 	let isServerLoading = $derived(serverStore.loading);
 	let hasPropsError = $derived(!!serverStore.error);
 	let isCurrentConversationLoading = $derived(chatStore.isLoading || chatStore.isStreaming());
@@ -211,12 +210,6 @@
 		if (isEmpty !== isFormCentered) untrack(() => void moveForm());
 	});
 
-	function handleErrorDialogOpenChange(open: boolean) {
-		if (!open) {
-			chatStore.dismissErrorDialog();
-		}
-	}
-
 	$effect(() => {
 		stick.setEnabled(!settingsStore.config.disableAutoScroll);
 	});
@@ -300,6 +293,13 @@
 			</div>
 		{/if}
 
+		<!-- ZInC: a device zn stores nothing for is told once where its chats are -->
+		{#if conversationsStore.mode === 'local'}
+			<p class="mx-auto w-full max-w-3xl pt-2 text-caption text-muted-foreground max-md:text-center">
+				These chats are kept only in this browser.
+			</p>
+		{/if}
+
 		{#if !isEmpty}
 			<ChatMessages
 				messages={conversationsStore.activeMessages}
@@ -372,9 +372,4 @@
 	</div>
 {/if}
 
-<ChatScreenDialogsAndAlerts
-	{activeErrorDialog}
-	{handleDeleteConfirm}
-	{handleErrorDialogOpenChange}
-	{showDeleteDialog}
-/>
+<ChatScreenDialogsAndAlerts {handleDeleteConfirm} bind:showDeleteDialog />

@@ -14,9 +14,7 @@ export { default as ChatMessageActionCardPermissionRequest } from './ChatMessage
 export { default as ChatMessageActionCard } from './ChatMessages/ChatMessageActions/ChatMessageActionCard/ChatMessageActionCard.svelte';
 export { default as ChatMessageActionIcons } from './ChatMessages/ChatMessageActions/ChatMessageActionIcons/ChatMessageActionIcons.svelte';
 export { default as ChatMessageStatistics } from './ChatMessages/ChatMessageStatistics/ChatMessageStatistics.svelte';
-export { default as ChatMessageStatisticsBadge } from './ChatMessages/ChatMessageStatistics/ChatMessageStatisticsBadge.svelte';
 export { default as ChatMessageAssistant } from './ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte';
-export { default as ChatMessageAssistantProcessingInfo } from './ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistantProcessingInfo.svelte';
 export { default as ChatMessageAssistantResponse } from './ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistantResponse.svelte';
 export { default as ChatMessageUser } from './ChatMessages/ChatMessage/ChatMessageUser/ChatMessageUser.svelte';
 export { default as ChatMessageUserBubble } from './ChatMessages/ChatMessage/ChatMessageUser/ChatMessageUserBubble.svelte';
@@ -24,5 +22,4 @@ export { default as ChatScreen } from './ChatScreen/ChatScreen.svelte';
 export { default as ChatScreenDragOverlay } from './ChatScreen/ChatScreenDragOverlay.svelte';
 export { default as ChatScreenForm } from './ChatScreen/ChatScreenForm.svelte';
 export { default as ChatScreenServerError } from './ChatScreen/ChatScreenServerError.svelte';
-export { default as ChatMessageToolSteps } from './ChatMessages/ChatMessageToolSteps.svelte';
 export { default as ChatMessageSources } from './ChatMessages/ChatMessageSources.svelte';

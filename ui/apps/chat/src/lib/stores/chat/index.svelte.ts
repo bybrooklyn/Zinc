@@ -9,12 +9,20 @@ import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
 import { replyDone, replyStarted } from '#lib/components/app/zinc/zinc-notify.ts';
 import { goto } from '#lib/utils/navigation.ts';
 import { RouterService } from '#lib/services/router.service.ts';
+import { applyTool, type ToolEvent } from '#lib/components/app/zinc/steps/apply.ts';
+import { next, type Activity, type Doing } from '#lib/components/app/zinc/steps/activity.ts';
+import { trouble } from '#lib/components/app/zinc/steps/errors.ts';
+import { arg, kindOf, label } from '#lib/components/app/zinc/steps/labels.ts';
+import { heredocs } from '#lib/components/app/zinc/steps/heredoc.ts';
+import { may } from '#lib/components/app/zinc/controls.ts';
+import { panel } from '#lib/components/app/zinc/panel/panel.svelte.ts';
+import { lookOf } from '#lib/components/app/zinc/looks.ts';
+import { toast } from 'svelte-sonner';
 import { ReadAhead } from '#lib/components/app/zinc/read-ahead/read-ahead.ts';
 
 type Delta = { choices?: { delta?: { content?: string; reasoning_content?: string } }[]; timings?: ChatMessageTimings; error?: { message?: string } };
 type ZincEvent =
-	| ({ type: 'tool_start' | 'tool_approval' | 'tool_end' } & ToolStep)
-	| { type: 'tool_progress'; summary: string }
+	| ToolEvent
 	| { type: 'title'; title: string }
 	| { type: 'start' }
 	| { type: 'stored'; id?: string; stats?: ChatMessageTimings };
@@ -25,7 +33,12 @@ class ChatStore {
 	/** the conversation whose reply is streaming, if any */
 	private loadingConv = $state<string | null>(null);
 	private abort: AbortController | null = null;
-	errorDialogState = $state<{ type: 'server' | 'timeout'; message: string } | null>(null);
+	/** what the running reply is doing right now */
+	activity = $state<Activity | null>(null);
+	/** when answer text last came */
+	heard = $state(0);
+	/** "Try again" per failed reply */
+	private retries = new Map<string, () => Promise<void>>();
 
 	get isLoading(): boolean {
 		return this.loadingConv !== null && this.loadingConv === (conversationsStore.activeConversation?.id ?? null);
@@ -40,8 +53,12 @@ class ChatStore {
 	getAllLoadingChats(): string[] {
 		return this.loadingConv ? [this.loadingConv] : [];
 	}
-	dismissErrorDialog() {
-		this.errorDialogState = null;
+	private doing(doing: Doing, what?: string) {
+		this.activity = next(this.activity, doing, Date.now(), what);
+	}
+
+	retry(m: DatabaseMessage): void {
+		if (!this.loadingConv) void this.retries.get(m.id)?.();
 	}
 
 	/** zn reads the message box ahead (src/server/draft.zig); a chat with no conversation yet drafts as "new" */
@@ -89,17 +106,24 @@ class ChatStore {
 			['temperature', 'top_p', 'top_k', 'max_tokens', 'presence_penalty', 'frequency_penalty', 'repetition_penalty'].flatMap((k) => (String(c[k] ?? '').trim() !== '' && Number.isFinite(Number(c[k])) ? [[k, Number(c[k])]] : []))
 		);
 		// ZInC: rich answers only when on, so a turn without them is sent as before
-		return { thinking: c.zincThinking ?? 'auto', tools: c.zincTools !== false, ...sampling, ...(c.zincRich === true ? { rich: true } : {}) };
+		return { thinking: c.zincThinking ?? 'auto', tools: c.zincTools !== false, groups: may(c), ...sampling, ...(c.zincRich === true ? { rich: true } : {}) };
 	}
 
 	async sendMessage(content: string, files: ChatUploadedFile[] = []): Promise<void> {
 		const full = conversationsStore.mode === 'full';
 		this.ahead.clear(); // the send is the real request: the draft in flight ends
 		let conv = conversationsStore.activeConversation;
-		const attachments = full ? await Promise.all(files.map(upload)) : [];
-		if (!conv) {
-			conv = await conversationsStore.createConversation();
-			await goto(RouterService.chat(conv.id));
+		let attachments: { id: string }[] = [];
+		try {
+			attachments = full ? await Promise.all(files.map(upload)) : [];
+			if (!conv) {
+				conv = await conversationsStore.createConversation();
+				await goto(RouterService.chat(conv.id));
+			}
+		} catch (e) {
+			const t = trouble(messageOf(e));
+			toast.error(t.text, { description: t.detail });
+			return;
 		}
 		const msgs = conversationsStore.activeMessages;
 		const user: DatabaseMessage = {
@@ -114,6 +138,7 @@ class ChatStore {
 			type: 'text'
 		};
 		conversationsStore.addMessageToActive(user);
+		void conversationsStore.save(conv.id, conversationsStore.activeMessages);
 		await this.run(
 			conv.id,
 			full ? `/zinc/conversations/${encodeURIComponent(conv.id)}/messages` : '/v1/chat/completions',
@@ -137,6 +162,8 @@ class ChatStore {
 
 	stopGeneration(): void {
 		const id = this.loadingConv;
+		const reply = conversationsStore.activeMessages.at(-1);
+		if (this.isLoading && reply?.role === MessageRole.ASSISTANT) reply.timings = { ...reply.timings, stopped: true };
 		this.abort?.abort();
 		this.abort = null;
 		if (id && conversationsStore.mode === 'full')
@@ -156,16 +183,21 @@ class ChatStore {
 	/** manual mode: Allow / Deny / Always for a waiting tool call */
 	async approve(step: ToolStep, decision: 'allow' | 'deny' | 'always'): Promise<void> {
 		step.waiting = false;
+		this.doing('running', label(step));
 		const conversation = conversationsStore.activeConversation?.id;
-		await json('/zinc/tools/approve', 'POST', { conversation, decision, id: step.id }).catch((e) =>
-			this.fail(e)
-		);
+		await json('/zinc/tools/approve', 'POST', { conversation, decision, id: step.id }).catch((e) => {
+			step.waiting = true;
+			toast.error('Your answer did not reach Zinc.', { description: messageOf(e) });
+		});
 	}
 
 	/** reattach to a reply still running in zn (after a reload or switching chats) */
 	async reattach(convId: string): Promise<void> {
 		if (conversationsStore.mode !== 'full' || this.loadingConv) return;
 		await this.run(convId, `/zinc/conversations/${encodeURIComponent(convId)}/stream`, undefined, true);
+		// stored as running, but zn runs it no more: it was cut
+		const left = conversationsStore.activeMessages.find((m) => m.id === conversationsStore.partialId);
+		if (left) left.timings = { ...left.timings, stopped: true };
 	}
 
 	private legacyBody() {
@@ -174,11 +206,6 @@ class ChatStore {
 		const messages: unknown[] = sys ? [{ content: sys, role: 'system' }] : [];
 		for (const m of conversationsStore.activeMessages) messages.push({ content: legacyContent(m), role: m.role });
 		return { messages, stream: true, timings_per_token: true, ...thinkingFields(this.turnSettings().thinking) };
-	}
-
-	private fail(e: unknown) {
-		if (e instanceof DOMException && e.name === 'AbortError') return;
-		this.errorDialogState = { message: e instanceof Error ? e.message : String(e), type: 'server' };
 	}
 
 	private async run(convId: string, path: string, body: unknown, quietIfNone = false) {
@@ -198,12 +225,16 @@ class ChatStore {
 		const m = msgs.at(-1)!;
 		const ctl = (this.abort = new AbortController());
 		this.loadingConv = convId;
+		this.activity = null;
+		this.doing('reading');
+		let reached = false; // zn took the message and started on the reply
 		const started = replyStarted();
 		let text = '';
 		let think = '';
 		let frame = 0;
 		const flush = () => {
 			frame = 0;
+			if (!text && !think) return;
 			m.content += text;
 			m.reasoningContent = (m.reasoningContent ?? '') + think;
 			text = think = '';
@@ -220,53 +251,76 @@ class ChatStore {
 						const i = msgs.findIndex((x) => x.id === partial);
 						if (i >= 0) msgs.splice(i, 1);
 					}
-					if (event === 'zinc') return this.onZinc(convId, m, data as ZincEvent);
+					if (event === 'zinc') {
+						if ((data as ZincEvent).type === 'start') reached = true;
+						flush(); // a step stands after the text that came before it
+						return this.onZinc(convId, m, data as ZincEvent);
+					}
 					const d = data as Delta;
 					if (d.error) throw new Error(d.error.message ?? 'server error');
 					const delta = d.choices?.[0]?.delta;
-					if (delta?.content) text += delta.content;
-					if (delta?.reasoning_content) think += delta.reasoning_content;
+					if (delta?.content) {
+						text += delta.content;
+						this.doing('answering');
+						this.heard = Date.now();
+					}
+					if (delta?.reasoning_content) {
+						think += delta.reasoning_content;
+						this.doing('thinking');
+					}
 					if (d.timings) m.timings = d.timings;
 					frame ||= requestAnimationFrame(flush);
 				},
 				ctl.signal
 			);
 		} catch (e) {
-			if (!quietIfNone) this.fail(e);
+			if (!quietIfNone && !(e instanceof DOMException && e.name === 'AbortError')) {
+				m.error = trouble(messageOf(e));
+				this.retries.set(m.id, async () => {
+					// a message zn never took is sent again as it was; else the reply is made again
+					if (reached || conversationsStore.mode !== 'full') return this.regenerateMessageWithBranching(m.id);
+					msgs.splice(msgs.indexOf(m), 1);
+					await this.run(convId, path, body);
+				});
+			}
 		} finally {
 			if (frame) cancelAnimationFrame(frame);
 			flush();
 			if (quietIfNone && !m.content && !m.reasoningContent && !m.tools?.length) msgs.splice(msgs.indexOf(m), 1);
 			if (this.abort === ctl) this.abort = null;
 			this.loadingConv = null;
+			this.activity = null;
 			if (!ctl.signal.aborted) replyDone(started, m.timings?.predicted_n);
 			conversationsStore.touch(convId);
+			void conversationsStore.save(convId, msgs);
 		}
 	}
 
 	private onZinc(convId: string, m: DatabaseMessage, ev: ZincEvent) {
-		if (ev.type === 'title') return conversationsStore.applyTitle(convId, ev.title);
+		if (ev.type === 'title') return conversationsStore.applyTitle(convId, (ev as { title: string }).title);
 		if (ev.type === 'stored') {
-			if (ev.stats) m.timings = ev.stats;
+			const stats = (ev as { stats?: ChatMessageTimings }).stats;
+			if (stats) m.timings = stats;
 			return;
 		}
-		if (ev.type === 'start' || !String(ev.type).startsWith('tool_')) return; // start and newer kinds
-		if (ev.type === 'tool_progress') {
-			// live "fetching example.com…": update the latest running step, don't add one
-			const running = [...(m.tools ?? [])].reverse().find((t) => t.waiting !== true && !t.ok && !t.preview);
-			if (running) running.summary = ev.summary;
-			return;
-		}
-		const { type, ...fields } = ev;
+		if (!String(ev.type).startsWith('tool_')) return; // start and newer kinds
 		const tools = (m.tools ??= []);
-		let step = tools.find((t) => t.id === fields.id);
-		if (!step) {
-			tools.push({ ...fields });
-			step = tools.at(-1)!;
-		} else Object.assign(step, fields);
-		step.waiting = type === 'tool_approval';
+		applyTool(tools, ev as ToolEvent, m.content.length, Date.now());
+		const id = (ev as ToolEvent).id;
+		const step = tools.find((t) => t.id === id) ?? tools.findLast((t) => t.ok === undefined);
+		if (!step) return;
+		const written = arg(step, 'path') || heredocs(arg(step, 'code')).files.at(-1)?.path;
+		const kind = kindOf(step.name);
+		if (written && step.ok !== false && (kind === 'write' || kind === 'edit' || kind === 'run'))
+			panel.follow(convId, written, lookOf(settingsStore.config));
+		if (tools.some((t) => t.waiting)) this.doing('waiting');
+		else if (step.ok !== undefined) this.doing('digesting');
+		else if (step.writing) this.doing('writing', arg(step, 'path') || undefined);
+		else this.doing('running', label(step));
 	}
 }
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 async function upload(f: ChatUploadedFile): Promise<{ id: string }> {
 	const name = (f.file as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;

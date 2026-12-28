@@ -1,20 +1,12 @@
 <script lang="ts">
-	import { DialogChatError, DialogConversationDelete } from '#lib/components/app/index.ts';
-	import { ErrorDialogType } from '#lib/enums/index.ts';
+	// ZInC: an error stands beside its message (steps/Notice), so only the delete question is left
+	import { DialogConversationDelete } from '#lib/components/app/index.ts';
 
-	let { activeErrorDialog, handleDeleteConfirm, handleErrorDialogOpenChange, showDeleteDialog } =
-		$props();
+	let { handleDeleteConfirm, showDeleteDialog = $bindable() } = $props();
 </script>
 
 <DialogConversationDelete
 	bind:open={showDeleteDialog}
 	onCancel={() => (showDeleteDialog = false)}
 	onConfirm={handleDeleteConfirm}
-/>
-
-<DialogChatError
-	message={activeErrorDialog?.message ?? ''}
-	onOpenChange={handleErrorDialogOpenChange}
-	open={Boolean(activeErrorDialog)}
-	type={activeErrorDialog?.type ?? ErrorDialogType.SERVER}
 />
