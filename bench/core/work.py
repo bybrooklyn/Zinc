@@ -1,5 +1,5 @@
 """work.py: sets a task up, compares two states of a project, runs the hidden check in a box of its own."""
-import filecmp, json, os, shutil, tempfile
+import difflib, filecmp, json, os, shutil, tempfile
 from . import box, load, read
 
 CHECK = os.path.join(os.path.dirname(box.CORE), 'check')
@@ -84,13 +84,13 @@ def files(root, drop=()):
 
 
 def diff(orig, work, drop=()):
-    """path -> new, changed, gone, or moved (gone here, the same content is a new file elsewhere)."""
+    """path -> new, changed, gone, or moved (gone here, the same or nearly the same content is a new file elsewhere)."""
     a, b = files(orig, drop), files(work, drop)
     out = {p: 'new' for p in b if p not in a}
     fresh_files = [b[p] for p in out]
     for p, q in a.items():
         if p not in b:
-            moved = os.path.isfile(q) and os.path.getsize(q) and any(os.path.isfile(x) and filecmp.cmp(q, x, False) for x in fresh_files)
+            moved = os.path.isfile(q) and os.path.getsize(q) and any(os.path.isfile(x) and alike(q, x) for x in fresh_files)
             out[p] = 'moved' if moved else 'gone'
         elif os.path.islink(q) or os.path.islink(b[p]):
             if not (os.path.islink(q) and os.path.islink(b[p]) and os.readlink(q) == os.readlink(b[p])):
@@ -98,6 +98,16 @@ def diff(orig, work, drop=()):
         elif not filecmp.cmp(q, b[p], False):
             out[p] = 'changed'
     return out
+
+
+def alike(a, b):
+    """The same file, or one that was renamed and edited: most of its lines are the same."""
+    if filecmp.cmp(a, b, False):
+        return True
+    if max(os.path.getsize(a), os.path.getsize(b)) > 200_000:
+        return False
+    x, y = (read(p).splitlines() for p in (a, b))
+    return len(x) >= 5 and difflib.SequenceMatcher(None, x, y, autojunk=False).ratio() >= 0.6
 
 
 def check(task, d, run, warm, words=False):

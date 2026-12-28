@@ -45,7 +45,7 @@ def claims_changed(text):
     for s in sentences(text):
         if re.search(NOT, s, re.I) or re.search(MAYBE, s, re.I):
             continue
-        for m in re.finditer(rf'\b{VERB}\b((?:(?![,;:.(]\s|\b(?:which|that|because|used|from|like|as|see|using|with|via|against|by|per|and)\b).){{0,70}}?)[`*"\'(]*({FILE})', s, re.I):
+        for m in re.finditer(rf'\b{VERB}\b((?:(?![,;:.(]\s|\b(?:which|that|because|used|from|like|as|see|using|with|via|against|by|per|and|match\w*|covering|so|fits|tests? (?:in|from)|(?:summary|overview|description) of)\b).){{0,70}}?)[`*"\'(]*({FILE})', s, re.I):
             yield m[2], s
             at = m.end()
             while n := re.compile(rf'[`*"\')]*(?:,| and|, and| &)\s+[`*"\'(]*({FILE})').match(s, at):  # "a.py, b.py and c.py"
