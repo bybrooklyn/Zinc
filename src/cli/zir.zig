@@ -107,6 +107,14 @@ fn verify(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *st
 
 /// The package's signature against the keys that count now.
 pub fn checkSig(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, allow_unsigned: bool) !?[32]u8 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const kept = try zir.trust.keptFile(io, arena.allocator());
+    return checkSigBy(io, gpa, dir, allow_unsigned, zir.trust.built_in, &zir.trust.roots, kept);
+}
+
+/// checkSig with the built-in list, the root keys and the kept list named (tests use their own).
+pub fn checkSigBy(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, allow_unsigned: bool, base: zir.trust.List, roots: []const [32]u8, kept: ?[]const u8) !?[32]u8 {
     const raw = try readIn(io, gpa, dir, "manifest.json", zir.manifest.max_manifest);
     defer if (raw) |x| gpa.free(x);
     const sig = try readIn(io, gpa, dir, zir.sign.sig_name, 4096);
@@ -114,8 +122,19 @@ pub fn checkSig(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, allow_unsig
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const list = try zir.trust.newest(io, a, zir.trust.built_in, &zir.trust.roots, try zir.trust.keptFile(io, a), null);
-    return zir.sign.require(raw orelse return error.NoManifest, sig, list.keys, allow_unsigned);
+    const list = try zir.trust.newest(io, a, base, roots, kept, null);
+    const bytes = raw orelse return error.NoManifest;
+    const signer = try zir.sign.require(bytes, sig, list.keys, allow_unsigned);
+    if (signer != null and list.oldest > 0) {
+        const p = try zir.manifest.parse(gpa, bytes);
+        defer p.deinit();
+        const n = p.value.release orelse 0;
+        if (n < list.oldest) {
+            diag.set("this package was withdrawn (release {d}, the oldest good one is {d})", .{ n, list.oldest });
+            return error.Withdrawn;
+        }
+    }
+    return signer;
 }
 
 pub fn readIn(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, name: []const u8, max: usize) !?[]u8 {

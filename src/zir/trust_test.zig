@@ -134,6 +134,13 @@ test "pull: a list signed by the root replaces the built-in keys, and stays when
     try testing.expectError(error.Withdrawn, pull.run(io, gpa, &o));
     try serve(&e, 5);
     _ = try pull.run(io, gpa, &o);
+    // `zn zir verify` goes by the list the pull kept, the withdrawal included
+    const zcli = @import("../cli/zir.zig");
+    const base = trust.built_in;
+    const roots = [_][32]u8{root.public_key.toBytes()};
+    _ = try zcli.checkSigBy(io, gpa, e.f.path("dl2"), false, base, &roots, o.keys_file);
+    try cwd.writeFile(io, .{ .sub_path = o.keys_file.?, .data = try trust.write(a, root, .{ .serial = 4, .oldest = 6, .keys = &.{new.public_key.toBytes()} }) });
+    try testing.expectError(error.Withdrawn, zcli.checkSigBy(io, gpa, e.f.path("dl2"), false, base, &roots, o.keys_file));
     // a kept list that does not read is as none; without roots none is asked for
     try cwd.writeFile(io, .{ .sub_path = o.keys_file.?, .data = "junk" });
     _ = try pull.run(io, gpa, &o);
