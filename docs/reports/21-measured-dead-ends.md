@@ -49,6 +49,6 @@ worked out from recorded runs, not timed on the model.
 | Rounds of up to 16 rows for copied text on a Mac's GPU (`ZINC_COPY_ROWS`) | M4 16 GB, a file rewrite, two turns: 4 rows 35.0 and 35.4 tok/s, 8 rows 31.1 and 34.0, 16 rows 33.3 and 34.1; rounds 186, 103, 65. About 28 ms a row, nearly no fixed part to share | `archive/copy-rows` |
 | Read experts that several rows use only once (Mac) | 0.7 ms of a round of about 100 ms | idea only |
 | DSpine2 as the drafter on a Mac | estimate: 26 against 28.6 tok/s for the small head | idea only |
-| DBlaze-V4 as the drafter, plain and tuned for tool work (both DFlash2) | RTX 3070 Ti, `zn gen`, greedy, six prompts: 104.1 and 104.9 tok/s pooled against DSpine2's 114.1 (0.91 and 0.92; worst prompt 0.77 and 0.78), MTP 107.7. Level only on code and on a file rewrite (0.93 to 1.00) | measured, no code |
+| DBlaze-V4 as the drafter, plain and tuned for tool work (both DFlash2) | RTX 3070 Ti, `zn gen`, greedy, six prompts: 104.1 and 104.9 tok/s pooled against DSpine2's 114.1 (0.91 and 0.92; worst prompt 0.77 and 0.78), MTP 107.7. Slowest against it on agent and tool turns (0.77 to 0.85), ahead only on prose (1.14) | measured, no code |
 | "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
 | A rule for bulk edits by `sed` in the instructions | no gain in 6 of 6 runs | removed |
