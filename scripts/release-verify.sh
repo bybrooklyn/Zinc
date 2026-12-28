@@ -3,12 +3,13 @@
 #   release-verify.sh check-tag <tag> <build.zig.zon>   tag must be v<zon version>
 #   release-verify.sh check-assets <dist-dir>           every expected asset present
 #   release-verify.sh check-version <tag> <binary>      <binary> --version must report <tag>
+#   release-verify.sh check-ui <built-ui-dir> <binary>...  every binary holds that build's page
 #   release-verify.sh wants-signature <install.sh>      prints yes when it names a release key, else no
 # Exits non-zero (fails the step) on the first problem; 2 on usage errors.
 set -euo pipefail
 
 fail() { echo "release-verify: $*" >&2; exit 1; }
-usage() { echo "usage: $0 check-tag <tag> <zon> | check-assets <dir> | check-version <tag> <binary> | wants-signature <install.sh>" >&2; exit 2; }
+usage() { echo "usage: $0 check-tag <tag> <zon> | check-assets <dir> | check-version <tag> <binary> | check-ui <ui-dir> <binary>... | wants-signature <install.sh>" >&2; exit 2; }
 
 zon_version() {
   # first .version wins (a dependency could carry its own, later on the same line)
@@ -41,6 +42,19 @@ case "${1:-}" in
     [ -n "$got" ] || fail "cannot parse version from '$out'"
     [ "v$got" = "$2" ] || fail "'$3 --version' reports v$got, tag is $2"
     echo "ok: $3 --version reports $2" ;;
+  check-ui)
+    [ $# -ge 3 ] || usage
+    dir="$2"; shift 2
+    # the build's own hashed file names, which an embedded page is served by
+    names="$(cd "$dir" 2>/dev/null && find _app/immutable -type f | sort)" || fail "no built page in $dir"
+    [ -n "$names" ] || fail "no built page in $dir"
+    for bin in "$@"; do
+      [ -s "$bin" ] || fail "no such binary: $bin"
+      while IFS= read -r name; do
+        grep -aqF -- "$name" "$bin" || fail "$bin does not hold the page ($name is missing)"
+      done <<<"$names"
+    done
+    echo "ok: $# binaries hold the page in $dir" ;;
   wants-signature)
     [ $# -eq 2 ] || usage
     grep -q '^RELEASE_KEYS="' "$2" || fail "no RELEASE_KEYS in $2"
