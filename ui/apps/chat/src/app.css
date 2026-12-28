@@ -6,7 +6,6 @@
 /* Llama UI's theme (lib/llama-ui): tokens, surfaces, the shadcn names and base styles */
 @import './lib/llama-ui/styles/theme.css';
 @import './lib/styles/safe-area.css';
-@import './lib/styles/looks.css';
 
 :root {
 	/* the page runs under the status bar and over the home indicator

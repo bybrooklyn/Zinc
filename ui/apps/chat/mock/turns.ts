@@ -6,7 +6,7 @@ export type Msg = Record<string, unknown> & { role: string; content: string };
 export type Op =
 	| { think: string }
 	| { say: string }
-	| { tool: string; args: Record<string, unknown>; stream?: string; output?: string[]; wait?: number; approve?: boolean; end?: Record<string, unknown>; fail?: boolean }
+	| { tool: string; args: Record<string, unknown>; stream?: string; output?: string[]; wait?: number; approve?: boolean; end?: Record<string, unknown>; fail?: boolean; /** stay written, not started, this long */ hold?: number }
 	| { die: string }
 	| { pause: number };
 
@@ -66,6 +66,7 @@ export async function play(script: Op[], msg: Msg, r: Run): Promise<void> {
 					await r.sleep(50);
 				}
 			}
+			for (let held = 0; held < (op.hold ?? 0) && !r.stopped(); held += 200) await r.sleep(200);
 			let ok = !op.fail;
 			if (r.stopped()) return zinc({ type: 'tool_drop', id, reason: 'Stopped by the user' });
 			if (op.approve) {
@@ -272,8 +273,36 @@ export const WEB: Op[] = [
 
 const WEIRD: Op[] = [{ say: 'Starting.' }, { die: 'kv page table walk failed: slot 3' }];
 
+// The agreed drawing's conversation, stopped where it stands: main.rs half written.
+const TAIL = `        let kind = entry.file_type()?;
+        if kind.is_symlink() && !o.follow {
+            // cp -R keeps links as links
+            copy_link(&entry.path(), &to)?;
+        } else if kind.is_dir() {
+            copy_tree(&entry.path(), &to, o)?;
+        } else {
+            copy_file(&entry.path(), &to, o)?;
+        }
+    }
+    Ok(())
+}
+`;
+const MAIN = Array.from({ length: 205 }, (_, i) => `// ${i + 1}`).join('\n') + '\n' + TAIL;
+const check: Op = { tool: 'run_code', args: { language: 'bash', code: 'rustc --version', description: 'Checked Rust' }, end: { summary: '1.100 is there', preview: 'stdout:\nrustc 1.100.0\n\nstderr:\n\nexit code 0' } };
+const test: Op = { tool: 'run_code', args: { language: 'bash', code: 'ls -l copy/', description: 'Tested the real cp' }, end: { summary: '4 cases, 0.8 s', preview: 'stdout:\nlink -> notes.txt\n\nstderr:\n\nexit code 0' } };
+export const DRAWING: Op[] = [
+	{ say: "I'll build it in your workspace and test it before you get it." },
+	check,
+	{ say: '`cp -R` keeps links as links, so mine has to do that too.' },
+	test,
+	{ tool: 'write_file', args: { path: 'src/main.rs', content: MAIN }, stream: 'content', wait: 1500, hold: 600_000, end: { summary: 'Wrote src/main.rs', file: { path: 'src/main.rs', added: 218, removed: 0, lines: 218 } } }
+];
+const HOWDY: Op[] = [{ think: 'A greeting. Answer it.' }, { pause: 900 }, { say: 'Howdy! What can I help you with today?' }];
+
 export function scriptFor(text: string): Op[] | undefined {
 	const t = text.toLowerCase();
+	if (/replaces the "cp"/.test(t)) return DRAWING;
+	if (/^howdy/.test(t)) return HOWDY;
 	if (/\bcp\b/.test(t)) return CP;
 	if (/fail the test/.test(t)) return FAIL;
 	if (/approv/.test(t)) return APPROVE;

@@ -22,6 +22,8 @@ const SETUP_OK = argv.includes('--setup-ok');
 const SETUP_NONE = argv.includes('--setup-none');
 const KEY = opt('--key');
 const FORBID = argv.includes('--forbid');
+// --drawing: only the chats of the agreed drawing, the first one empty
+const DRAWN = argv.includes('--drawing');
 const THINK_MS = Number(opt('--think-ms') ?? 40);
 const THINK = argv.includes('--think-art')
 	? '**Analyze the Request:**\nOkay, so the user wants a story. Let me sketch the characters first.\n```rust\nfn main() { println!("♥"); }\n```\n████████████████████████████████████████████████████████████████████████████████\n▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░\nNow let me check the ending of the second paragraph carefully.\n思考は日本語で続きます、とても長い文です。\nWait, I should double-check the rules before writing.\n'
@@ -156,6 +158,7 @@ async function done(script: Op[]): Promise<Msg> {
 }
 
 async function seedScripted() {
+	if (DRAWN) return;
 	const add = async (title: string, ask: string, script: Op[], ago: number) => {
 		const msg = await done(script);
 		const c = { id: id(), title, updated: now() - ago, messages: [{ id: id(), role: 'user', content: ask }, msg] };
@@ -177,6 +180,10 @@ function seed() {
 		const c = { id: id(), title, updated: now() - ago, messages };
 		convs.set(c.id, c);
 	};
+	if (DRAWN)
+		return ['A small cp in Rust', 'Why is my SSD slow', 'Dinner for six', 'Regex for dates', 'Trip to Buffalo'].forEach((t, i) =>
+			add(t, i ? [{ id: `d${i}`, role: 'user', content: t }, { id: `e${i}`, role: 'assistant', content: 'Done.' }] : [], 100 * (i + 1))
+		);
 	add('Fibonacci in Python', [
 		{ id: 'm1', role: 'user', content: 'Write fib in python' },
 		{ id: 'm2', role: 'assistant', content: ANSWER, reasoning: 'The user wants fib.\nRecursion is simplest.', stats: { predicted_ms: 4225, predicted_n: 120, predicted_per_second: 28.4, prompt_ms: 73, prompt_n: 30, prompt_per_second: 410 } }

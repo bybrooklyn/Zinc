@@ -21,7 +21,10 @@ export function tokenLines(root: Node): Token[][] {
 			return;
 		}
 		const own = n.properties?.className;
-		const next = Array.isArray(own) && own.length ? own.join(' ') : cls;
+		let next = Array.isArray(own) && own.length ? own.join(' ') : cls;
+		// Rust's variants read as built-in names, not as calls
+		const only = n.children?.length === 1 ? n.children[0].value : undefined;
+		if (only === 'Ok' || only === 'Err' || only === 'Some' || only === 'None') next = 'hljs-built_in';
 		for (const c of n.children ?? []) walk(c, next);
 	};
 	walk(root);

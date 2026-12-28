@@ -1,0 +1,125 @@
+<script lang="ts">
+	// The sheet of one chat: the conversation scrolls, the field stays at the bottom.
+	import { ArrowDown } from '@lucide/svelte';
+	import {
+		ChatScreenDragOverlay,
+		ChatScreenServerError,
+		DialogConversationDelete,
+		ServerLoadingSplash
+	} from '#lib/components/app/index.ts';
+	import { MessageRole } from '#lib/enums/index.ts';
+	import { useChatScreenDragAndDrop } from '#lib/hooks/use-chat-screen-drag-and-drop.svelte.ts';
+	import { useChatScreenFileUpload } from '#lib/hooks/use-chat-screen-file-upload.svelte.ts';
+	import { useKeyboardShortcuts } from '#lib/hooks/use-keyboard-shortcuts.svelte.ts';
+	import { createStickToBottom } from '#lib/hooks/use-stick-to-bottom.svelte.ts';
+	import { chatStore, conversationsStore, serverStore, settingsStore } from '#lib/stores/index.ts';
+	import type { ChatUploadedFile } from '#lib/types/index.ts';
+	import { copyToClipboard } from '#lib/utils/index.ts';
+	import { page } from '$app/state';
+	import { tick, untrack } from 'svelte';
+	import { Copy } from '@lucide/svelte';
+	import Composer from './Composer.svelte';
+	import Reply from './Reply.svelte';
+	import UserBubble from './UserBubble.svelte';
+
+	const stick = createStickToBottom();
+	let scroller: HTMLDivElement | undefined = $state();
+	let column: HTMLDivElement | undefined = $state();
+	let pin: HTMLDivElement | undefined = $state();
+	const upload = useChatScreenFileUpload();
+	const drag = useChatScreenDragAndDrop({ onDrop: upload.handleFileUpload });
+
+	const messages = $derived(conversationsStore.activeMessages.filter((m) => m.role !== MessageRole.SYSTEM));
+	const lastReply = $derived(messages.findLastIndex((m) => m.role === MessageRole.ASSISTANT));
+	const empty = $derived(!page.params.id && !messages.length && !chatStore.isLoading);
+
+	let deleting = $state(false);
+	const { handleKeydown } = useKeyboardShortcuts({
+		deleteActiveConversation: () => (deleting = !!conversationsStore.activeConversation)
+	});
+	async function remove() {
+		const c = conversationsStore.activeConversation;
+		if (c) await conversationsStore.deleteConversation(c.id);
+		deleting = false;
+	}
+
+	async function send(message: string, files: ChatUploadedFile[]) {
+		stick.glideToBottom();
+		await chatStore.sendMessage(message, $state.snapshot(files));
+		return true;
+	}
+
+	$effect(() => {
+		stick.setEnabled(!settingsStore.config.disableAutoScroll);
+	});
+	$effect(() => {
+		if (!scroller || !column) return;
+		stick.attach(scroller, column, pin);
+		return () => stick.detach();
+	});
+	// another chat opens at its end
+	let shown = '';
+	$effect(() => {
+		const id = conversationsStore.activeConversation?.id ?? '';
+		if (!id || id === shown || !messages.length) return;
+		shown = id;
+		untrack(() => void tick().then(() => stick.scrollToBottom()));
+	});
+</script>
+
+<svelte:window onkeydown={handleKeydown} />
+
+{#if drag.isDragOver}<ChatScreenDragOverlay />{/if}
+
+{#if serverStore.loading}
+	<ServerLoadingSplash />
+{:else}
+	<div
+		class={['nb-chat chat-messages', empty && 'nb-start']}
+		ondragenter={drag.dragHandlers.dragenter}
+		ondragleave={drag.dragHandlers.dragleave}
+		ondragover={drag.dragHandlers.dragover}
+		ondrop={drag.dragHandlers.drop}
+		role="main"
+	>
+		<div bind:this={scroller} class="nb-scroll" onscroll={() => stick.handleScroll()}>
+			<div bind:this={column} class="nb-column">
+				{#if conversationsStore.mode === 'local'}
+					<p class="nb-row"><span class="nb-body nb-hint">These chats are kept only in this browser.</span></p>
+				{/if}
+				{#key conversationsStore.activeConversation?.id ?? 'new'}
+					{#each messages as m, i (m.id)}
+						{#if m.role === MessageRole.USER}
+							<div class="chat-message-user nb-turn">
+								<UserBubble attachments={m.extra} content={m.content} />
+								<div class="nb-actions">
+									<button aria-label="Copy" onclick={() => void copyToClipboard(m.content, 'Message copied to clipboard')} title="Copy" type="button"><Copy size={15} strokeWidth={1.7} /></button>
+								</div>
+							</div>
+						{:else}
+							<Reply isLast={i === lastReply} isStreaming={chatStore.isLoading && i === messages.length - 1} message={m} />
+						{/if}
+					{/each}
+				{/key}
+				<div bind:this={pin} aria-hidden="true" class="stick-to-bottom-pin"></div>
+			</div>
+		</div>
+
+		<div class="nb-foot">
+			{#if stick.farFromBottom}
+				<button aria-label="Scroll to bottom" class="nb-down" onclick={() => stick.scrollToBottom('smooth')} type="button"><ArrowDown size={16} /></button>
+			{/if}
+			{#if empty}<div class="nb-row"><h1 class="nb-body nb-hello">What shall we work on?</h1></div>{/if}
+			<ChatScreenServerError />
+			<Composer
+				bind:uploadedFiles={upload.uploadedFiles}
+				disabled={!!serverStore.error}
+				onFileRemove={upload.handleFileRemove}
+				onFilesAdd={upload.handleFileUpload}
+				onSend={send}
+			/>
+		</div>
+	</div>
+{/if}
+
+<DialogConversationDelete bind:open={deleting} onCancel={() => (deleting = false)} onConfirm={remove} />

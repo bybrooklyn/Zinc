@@ -16,14 +16,20 @@
 		/** fill the height given instead of the usual box */
 		fill?: boolean;
 		/** first line's number */
+		/** a line's height in px */
+		line?: number;
 		start?: number;
 	}
-	let { text, lang = '', live = false, numbers = true, fold, fill = false, start = 1 }: Props = $props();
+	let { text, lang = '', live = false, numbers = true, fold, fill = false, start = 1, line = 20 }: Props = $props();
 
-	const LINE = 20;
+	const LINE = $derived(line);
 	const CHUNK = 100;
 	const doc = new Lines();
-	const view = $derived({ n: doc.sync(text), length: text.length });
+	// while it is written, the empty line the cursor stands on counts
+	const view = $derived.by(() => {
+		const n = doc.sync(text);
+		return { n: live && text.endsWith('\n') ? doc.lines.length : n, length: text.length };
+	});
 	const language = $derived(languageOf(lang));
 	let ready = $state('');
 	$effect(() => {
@@ -84,7 +90,7 @@
 	});
 </script>
 
-<div class={['zs-code', fill && 'zs-fill', live && 'zs-live']}>
+<div class={['zs-code', fill && 'zs-fill', live && 'zs-live', !numbers && 'zs-plain']}>
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex: a scrolling region must be reachable by keyboard -->
 	<div bind:this={box} bind:clientHeight={height} class="zs-scroll" {onscroll} role="region" aria-label="Code" tabindex="0">
 		<div class="zs-sheet" style:height="{(folded ? fold! : view.n) * LINE}px" style:min-width="{doc.longest + (numbers ? 8 : 2)}ch">

@@ -14,11 +14,11 @@ import { next, type Activity, type Doing } from '#lib/components/app/zinc/steps/
 import { trouble } from '#lib/components/app/zinc/steps/errors.ts';
 import { arg, kindOf, label } from '#lib/components/app/zinc/steps/labels.ts';
 import { heredocs } from '#lib/components/app/zinc/steps/heredoc.ts';
+import { lineCount } from '#lib/components/app/notebook/entries.ts';
 import { filesOf, mainFile } from '#lib/components/app/zinc/steps/files.ts';
 import { may } from '#lib/components/app/zinc/controls.ts';
 import { titleOf } from '#lib/stores/conversations/local.ts';
 import { panel } from '#lib/components/app/zinc/panel/panel.svelte.ts';
-import { lookOf } from '#lib/components/app/zinc/looks.ts';
 import { toast } from 'svelte-sonner';
 import { ReadAhead } from '#lib/components/app/zinc/read-ahead/read-ahead.ts';
 
@@ -331,7 +331,7 @@ class ChatStore {
 		const written = arg(step, 'path') || heredocs(arg(step, 'code')).files.at(-1)?.path;
 		const kind = kindOf(step.name);
 		if (written && step.ok !== false && (kind === 'write' || kind === 'edit' || kind === 'run'))
-			panel.follow(convId, written, lookOf(settingsStore.config));
+			panel.follow(convId, written, Math.max(lineCount(step), ...heredocs(arg(step, 'code')).files.map((f) => f.content.split('\n').length)));
 		if (tools.some((t) => t.waiting)) this.doing('waiting');
 		else if (step.ok !== undefined) this.doing('digesting');
 		else if (step.writing) this.doing('writing', arg(step, 'path') || undefined);

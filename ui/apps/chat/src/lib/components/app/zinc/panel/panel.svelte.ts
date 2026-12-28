@@ -2,7 +2,9 @@
 const KEY = 'zincPanelClosed';
 export const OUTPUT = '\0output';
 /** a screen this wide has room for a file beside the chat */
-const WIDE = 1200;
+const WIDE = 1300;
+/** a file longer than this opens beside the chat while it is written */
+export const LONG = 40;
 
 function load(): Set<string> {
 	try {
@@ -40,8 +42,8 @@ class Panel {
 		this.chat = null;
 	}
 	/** Zinc writes `path`: open by itself on a wide screen, unless closed for this chat */
-	follow(chat: string, path: string, look: string): void {
-		if (look === 'midnight' || window.innerWidth < WIDE || this.closed.has(chat)) return;
+	follow(chat: string, path: string, lines: number): void {
+		if (lines <= LONG || window.innerWidth < WIDE || this.closed.has(chat)) return;
 		if (this.chat === chat && this.picked === chat) return;
 		if (this.chat === chat && this.written === path) return;
 		this.written = path;

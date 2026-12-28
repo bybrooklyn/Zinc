@@ -1,0 +1,48 @@
+/* The notebook: the agreed drawing's colours, sizes and distances (dark), and the same in daylight. */
+:root[data-look] {
+	--nb-ui: Inter, 'Noto Sans', system-ui, sans-serif;
+	--nb-serif: 'Noto Serif', 'Iowan Old Style', 'Palatino Linotype', 'DejaVu Serif', Georgia, serif;
+	--nb-mono: 'JetBrains Mono', 'Noto Sans Mono', ui-monospace, monospace;
+	--nb-ground: #ebe6dd; --nb-sheet: #fbf9f5; --nb-card: #f1ede5; --nb-field: #efeae1; --nb-bubble: #f0e4d4;
+	--nb-text: #2a2621; --nb-bright: #14110e; --nb-dim: #655d52; --nb-margin: #6f675c; --nb-out: #3b362f;
+	--nb-orange: #e8843c; --nb-live: #9a4a12;
+
+	--surface-page: var(--nb-sheet); --surface-muted: var(--nb-ground); --surface-raised: #fffdf9; --surface-code: var(--nb-card);
+	--fg-default: var(--nb-text); --fg-muted: var(--nb-dim); --line-default: #ddd5c6; --action-primary: #a44d0e; --fg-on-action: #fff;
+	--sidebar-background: var(--nb-ground);
+	--fill-info: var(--action-primary); --fg-info: var(--action-primary); --line-focus: var(--nb-live);
+	--zs-ui-font: var(--nb-ui); --zs-mono: var(--nb-mono); --zs-note-font: var(--nb-serif); --zs-radius: 12px;
+	--zs-quiet: var(--nb-margin); --zs-rule: var(--line-default); --zs-code-bg: var(--nb-card); --zs-code-fg: var(--nb-text); --zs-code-border: transparent;
+	--zs-link: #8f430f; --zs-live: var(--nb-live); --zs-kw: #8f430f; --zs-type: #3f5f29; --zs-str: #735406; --zs-comment: #655c50; --zs-num: #756c60;
+	--zs-add-bg: #dbeed6; --zs-del-bg: #f7dcd6; --zs-good: #1d6531; --zs-bad: #a3241a; --zs-warm: #755800; --zs-hot: #9a4708;
+	--zs-focus: #8f430f; --zs-panel-bg: var(--nb-card);
+}
+:root[data-look].dark {
+	--nb-ground: #1a1816; --nb-sheet: #211e1b; --nb-card: #171513; --nb-field: #2b2723; --nb-bubble: #382d23;
+	--nb-text: #ece6dc; --nb-bright: #fff; --nb-dim: #a79f93; --nb-margin: #9c9488; --nb-out: #cfc7ba;
+	--nb-live: #ee9a55;
+	--surface-raised: #2b2723; --line-default: #3a342e; --action-primary: #e8843c; --fg-on-action: #1a1816;
+	--zs-link: #e8a06a; --zs-kw: #e09a62; --zs-type: #a9bf8a; --zs-str: #a9bf8a; --zs-comment: #8a8175; --zs-num: #665f56;
+	--zs-add-bg: #16301f; --zs-del-bg: #3a1c19; --zs-good: #8fce9a; --zs-bad: #f08c84; --zs-warm: #e6c35a; --zs-hot: #ee9a55;
+	--zs-focus: #e8a06a;
+}
+:root[data-look] ::selection { background: color-mix(in srgb, var(--nb-orange) 35%, transparent); }
+:root[data-look] body { background: var(--nb-ground); scrollbar-color: color-mix(in srgb, var(--nb-dim) 35%, transparent) transparent; }
+:root[data-look] * { scrollbar-width: thin; }
+:root[data-look] :focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 2px; }
+:root[data-look] :is(textarea, .nb-field input):focus-visible { outline: none; }
+
+/* code in the notebook: orange keywords, green types and text, grey comments; no other hue */
+:is(.nb-card, .nb-panel) .zs-code { font: 13.5px var(--nb-mono); }
+:is(.nb-card, .nb-panel) .zs-code [class*='hljs'] { color: inherit; font-weight: 400; font-style: normal; }
+:is(.nb-card, .nb-panel) .zs-code :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name) { color: var(--zs-kw); }
+:is(.nb-card, .nb-panel) .zs-code :is(.hljs-string, .hljs-regexp, .hljs-symbol, .hljs-built_in, .hljs-type) { color: var(--zs-str); }
+:is(.nb-card, .nb-panel) .zs-code :is(.hljs-comment, .hljs-quote) { color: var(--zs-comment); }
+.nb-card .zs-row { line-height: 22px; height: 22px; }
+.nb-card .zs-row > code { padding: 0; }
+.nb-card .zs-num { min-width: 46px; width: 46px; padding: 0 16px 0 0; margin: 0; flex: none; text-align: right; font: 12.5px/22px var(--nb-mono); color: var(--zs-num); }
+.nb-card .zs-caret { display: inline-block; width: 8px; height: 16px; vertical-align: -3px; margin-left: 2px; background: var(--nb-orange); }
+.nb-card .zs-code > .zs-scroll { max-height: 286px; }
+.nb-card .zs-plain .zs-row > code { padding-left: 18px; color: var(--nb-out); }
+.nb-card .zs-code:not(.zs-plain) .zs-row:not(:has(.zs-num)) > code { padding-left: 18px; }
+.nb-card .zs-more { display: block; margin: 6px 18px 0; font: 13px var(--nb-ui); color: var(--nb-dim); cursor: pointer; }

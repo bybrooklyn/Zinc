@@ -12,7 +12,7 @@
 	import '../steps/steps.css';
 
 	const conv = $derived(conversationsStore.activeConversation?.id);
-	const open = $derived(!!panel.chat && panel.chat === conv);
+	const open = $derived(panel.chat !== null && panel.chat === (conv ?? ''));
 	const steps = $derived(open ? conversationsStore.activeMessages.flatMap((m) => m.tools ?? []) : []);
 	const files = $derived(filesOf(steps, conversationsStore.mode === 'full' ? conv : undefined));
 	const run = $derived(steps.findLast((t) => kindOf(t.name) === 'run' && (t.output || t.preview)));
@@ -49,6 +49,9 @@
 	const got = $derived(file?.url === fetched.url ? fetched : undefined);
 	const text = $derived(panel.active === OUTPUT ? output : (file?.content ?? got?.text));
 
+	const t = $derived(conversationsStore.activeMessages.findLast((m) => m.timings?.predicted_n)?.timings);
+	const speed = $derived(t?.predicted_n && t.predicted_ms ? `${Math.round((t.predicted_n / t.predicted_ms) * 1000)} tok/s` : '');
+
 	async function save() {
 		if (!file) return;
 		const name = file.path.split('/').pop()!;
@@ -57,8 +60,8 @@
 	}
 </script>
 
-{#if open && (files.length || output)}
-	<aside aria-label="Files" class="zs-panel">
+{#if open}
+	<aside aria-label="Files" class="zs-panel nb-panel">
 		<div class="zs-tabs">
 			<div class="zs-tablist" role="tablist">
 				{#each files as f (f.path)}
@@ -77,16 +80,16 @@
 				<img alt={file!.path} class="zs-img" src={got.src} />
 			{:else if text !== undefined}
 				{#key file?.path ?? OUTPUT}
-					<CodeView fill lang={file?.path} live={!!file?.writing} numbers={panel.active !== OUTPUT} {text} />
+					<CodeView fill line={22} lang={file?.path} live={!!file?.writing} numbers={panel.active !== OUTPUT} {text} />
 				{/key}
 			{:else}
-				<p class="zs-label">{got?.error ?? (file?.url ? 'Reading the file' : 'This file can only be read in the chat’s workspace.')}</p>
+				<p class="zs-label">{!file ? 'No files in this chat yet.' : (got?.error ?? (file.url ? 'Reading the file' : 'This file can only be read in the chat’s workspace.'))}</p>
 			{/if}
 		</div>
 		{#if file}
 			<div class="zs-foot">
-				<span class="zs-path">{file.path}</span>
 				<span class={file.writing ? 'zs-writing-note' : ''}>{file.writing ? `Writing, line ${lines}` : lines ? `${lines} lines` : ''}</span>
+				<span>{speed}</span>
 			</div>
 		{/if}
 	</aside>

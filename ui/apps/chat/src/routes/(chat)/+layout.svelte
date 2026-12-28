@@ -1,16 +1,13 @@
 <script lang="ts">
-	import { ChatScreen, ZincSetupWizard, ZincToolbar } from '#lib/components/app/index.ts';
-	import { page } from '$app/state';
+	import Chat from '#lib/components/app/notebook/Chat.svelte';
+	import { ZincSetupWizard } from '#lib/components/app/index.ts';
 
 	let { children } = $props();
-
-	let showCenteredEmpty = $derived(!page.params.id);
 </script>
 
-<ChatScreen {showCenteredEmpty} />
+<Chat />
 
-<!-- ZInC: stats panel and model settings; first-run setup over the chat -->
-<ZincToolbar />
+<!-- ZInC: first-run setup over the chat -->
 <ZincSetupWizard />
 
 {@render children?.()}
