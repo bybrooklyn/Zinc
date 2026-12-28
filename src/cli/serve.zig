@@ -520,7 +520,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const variant = try conv_setup.variant(&ckpt, &model, xbytes);
     settings.disk = .{ .io = io, .dir = try std.fmt.allocPrint(arena, "{s}/{s}/cache", .{ home, config.dataDirName(io, home) }), .variant = variant };
     settings.conv = try conv_setup.store(io, arena, gpa, home, variant, conv_gb);
-    if (dflash_dir) |d| if (@import("debug_env").specKeep()) try keepFit(io, arena, settings.disk.?.dir, variant, d, gpu_spec.ordinal);
     if (settings.conv) |cv| try out.print("zn serve: saved conversations and spilled prefixes: {d:.1} GB budget ({s}, {s})\n", .{ @as(f64, @floatFromInt(cv.budget)) / (1 << 30), cv.dir, if (cv.auto) "10% of the disk's free space, 0.5-20 GB" else "--conv-budget" });
     if (settings.conv) |cv| cv.trim(); // what an older version left, or a disk that has filled since
     settings.gpu = gpu;
@@ -935,17 +934,6 @@ fn countMcp(reg: *const tools.tool.Registry) usize {
     var n: usize = 0;
     for (reg.list.items) |t| n += @intFromBool(std.mem.startsWith(u8, t.name, "mcp__"));
     return n;
-}
-
-/// Where the drafter's learned costs stay between starts: a file of this card, model and drafter.
-fn keepFit(io: std.Io, arena: std.mem.Allocator, dir: []const u8, variant: u64, drafter: []const u8, ordinal: c_int) !void {
-    var cards: [16]hal.Cand = undefined;
-    const picked = if (hal.Backend.picked_ordinal >= 0) hal.Backend.picked_ordinal else ordinal;
-    var h = std.hash.Wyhash.init(variant);
-    for (if (hal.metal) hal.Backend.candidatesInto(&cards) else hal.Backend.candidates(&cards)) |*c| if (c.ordinal == picked) h.update(c.nameSlice());
-    h.update(std.fs.path.basename(drafter));
-    std.Io.Dir.cwd().createDirPath(io, dir) catch {};
-    @import("../engine/spec_fit.zig").store = .{ .io = io, .path = try std.fmt.allocPrint(arena, "{s}/spec-fit-{x}.bin", .{ dir, h.final() }) };
 }
 
 /// "mtp": "on": the head that is here, else the pulled one's path, whose failure to load says so.

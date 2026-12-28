@@ -519,11 +519,6 @@ pub fn specFit() bool {
     return read("ZINC_SPEC_FIT", bool, switchedOn);
 }
 
-/// ZINC_SPEC_KEEP=1: with ZINC_SPEC_FIT=1, what serve's rounds taught is kept between starts.
-pub fn specKeep() bool {
-    return read("ZINC_SPEC_KEEP", bool, switchedOn);
-}
-
 /// ZINC_COPY_SHORT=1: copied text drafts the usual rounds where no long one can run (spec_copy.fill).
 pub fn copyShort() bool {
     return read("ZINC_COPY_SHORT", bool, switchedOn);
