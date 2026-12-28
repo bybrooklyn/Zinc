@@ -228,8 +228,7 @@ pub const Engine = struct {
         var ids = try e.tok.encodeSegments(arena, p.segments);
         engine.ttft.add(.tokenize, t_tok);
         const images = try e.expandImages(arena, &ids, p.images);
-        const last = convo.last();
-        const cap = if (p.effort == .off) null else think_level.budget(convo.think, if (last) |m| m.content else "");
+        const cap = if (p.effort == .off) null else think_level.budget(convo.think);
         // Per-turn params in a local copy: mode defaults fill only fields never given
         // (given bits set by /temp etc.), so client values survive and never leak.
         const params = sampler.effectiveOver(e.params, sampler.modelDefaults(p.effort != .off, false));

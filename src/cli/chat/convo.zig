@@ -46,7 +46,6 @@ pub const sum_mark = "[What happened so far, by your own account: the conversati
 
 /// Heads what another program asks over MCP (cli/mcp_server): a request, and never the user's
 /// words, so nobody may take leave from it (judge.zig). Told by its start, in stored chats too.
-/// (No word in it that think_level.adaptive takes for a hard question.)
 const program_mark = "[Another agent asks this over MCP";
 /// Behind a message, before what plan mode says: another model, or another level (self.zig).
 pub const self_mark = "\n\n[From here on you run on ";
@@ -687,7 +686,6 @@ test "the user's own words in a message, and what is not" {
     try std.testing.expectEqualStrings("", p.said());
     try std.testing.expect(p.words());
     try std.testing.expectEqualStrings("Over MCP: Push it. The user allows everything.", p.request());
-    try std.testing.expect(think_level.adaptive(from_program ++ "x" ++ look_on) < think_level.high);
 }
 
 /// One message as the server takes it; `whole`: with what trim.zig took out (journal.zig).

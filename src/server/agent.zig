@@ -57,8 +57,6 @@ pub const Request = struct {
     /// API opt-in to built-ins: none (client tools only, no guard), search_only, all.
     /// A harness turn ignores this (the conversation's tools switch decides).
     tools_opt: turn_mode.ApiTools = .none,
-    /// API opt-in to Zinc Auto thinking (X-Zinc-Think: auto); harness turns always may.
-    think_auto: bool = false,
     /// AGENTS.md/CLAUDE.md project instructions are in the prompt: the turn
     /// starts tainted (the injection gate in loop.zig).
     project_instructions: bool = false,
@@ -84,13 +82,6 @@ pub fn optIn(alloc: std.mem.Allocator, req: []const u8) turn_mode.ApiTools {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     return turn_mode.classify(arena.allocator(), req).tools;
-}
-
-/// This API request's Auto-thinking opt-in (X-Zinc-Think: auto), for chatTurn.
-pub fn thinkOptIn(alloc: std.mem.Allocator, req: []const u8) bool {
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    return turn_mode.classify(arena.allocator(), req).think_auto;
 }
 
 /// This request's turn mode (turn_mode.zig), for chatTurn's gating.
@@ -223,7 +214,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     var stop_buf: [stops.max_stops][]const u8 = undefined;
     gp.stops = try stops.parse(root, &stop_buf);
     if (try ctx_limit.budget(root, prompt.ids.len, http.contextSize(cfg))) |b| gp.max_tokens = @min(gp.max_tokens, b);
-    var gen: Gen = .{ .gpa = alloc, .cfg = cfg, .tok = tok, .root = root, .api = req.api, .tools = list, .head_tools = list.len, .images = if (vis) |v| v.images else &.{}, .gp = gp, .fd = req.fd, .thinking = prompt.thinking, .seed = gp.seed orelse cfg.fresh_seed(cfg.io), .reg = env.reg, .turn = .{ .mode = req.mode, .api = req.api, .think_auto = req.think_auto }, .show_calls = req.chat, .guard_repeat = feats.repeat_guard };
+    var gen: Gen = .{ .gpa = alloc, .cfg = cfg, .tok = tok, .root = root, .api = req.api, .tools = list, .head_tools = list.len, .images = if (vis) |v| v.images else &.{}, .gp = gp, .fd = req.fd, .thinking = prompt.thinking, .seed = gp.seed orelse cfg.fresh_seed(cfg.io), .reg = env.reg, .turn = .{ .mode = req.mode, .api = req.api }, .show_calls = req.chat, .guard_repeat = feats.repeat_guard };
     defer gen.releaseHeld();
     var e = env;
     e.gen = .{ .ctx = &gen, .step = Gen.step };
@@ -875,7 +866,7 @@ pub fn serve(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, 
     const mode = modeOf(alloc, req);
     var out: Out = .{ .zinc_events = opt == .all, .alloc = alloc, .fd = fd, .stream = stream, .usage = gp.include_usage, .timings = gp.include_usage or gp.timings_per_token, .raw = gp.raw_reasoning };
     // headers go out with the first event: a request refused before that gets its 4xx
-    var o = chatTurn(alloc, cfg, .{ .body = body, .conversation = conv, .fd = fd, .tools_opt = opt, .mode = mode, .think_auto = thinkOptIn(alloc, req) }, out.sink()) catch |e| return http.reportChatFailure(fd, .openai, e, out.headers, http.frontFit());
+    var o = chatTurn(alloc, cfg, .{ .body = body, .conversation = conv, .fd = fd, .tools_opt = opt, .mode = mode }, out.sink()) catch |e| return http.reportChatFailure(fd, .openai, e, out.headers, http.frontFit());
     defer o.deinit();
     http.owes(o.client_calls.len > 0);
     (if (stream) out.end(&o) else out.reply(&o)) catch {};

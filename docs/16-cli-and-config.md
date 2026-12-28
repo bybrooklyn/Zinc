@@ -93,7 +93,7 @@ With a temperature above 0, a fixed seed does not fix the text while drafting is
 - **Pictures.** PNG, JPEG or WebP as base64 data, up to 8,192 pixels a side and 16 million in all. Web addresses are refused. A request holds 16 MiB.
 - **Zinc's own tools.** Off unless asked for: [docs/29](29-tools-and-ui.md).
 
-`zinc` and the web page think by the message (`auto`, or `X-Zinc-Think: auto` from another client): 512 tokens for a greeting, 1K for a short question or a story, 2K for a longer one, 4K for code, math and long text, 8K for a long message about code. `/think` and `/config` change it.
+On `auto` (the default in `zinc` and the web page) the model decides how long it thinks; `high`'s 8K is only a brake. In `zinc`, later steps of a reply are capped by what the last one did. `/think` and `/config` change it.
 
 ## Files
 
