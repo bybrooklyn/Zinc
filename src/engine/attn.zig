@@ -788,28 +788,19 @@ fn attendGroup(comptime R: type, kv: R, c: *const Config, sel: []const u32, n_to
     var row: [16]V16 = undefined;
     var n: usize = 0;
     var it = Visible{ .sel = sel, .gsz = c.idx_group, .tail_start = tail_start, .n_tok = n_tok };
+    const four = quad orelse debug_env.attnQuad();
     while (it.next()) |t| : (n += 1) {
         decodeChunk(R, kv, kv.K, t, g, row[0..nb]);
-        for (0..cnt) |r| {
-            const qh = q[(h0 + r) * hd ..][0..hd];
-            var s: f32 = 0;
-            if (R == Paged(u8, .nvfp4)) {
-                // dotRow: acc += (q*block)*block_scale per block, *g at the end.
-                const b = kv.at(kv.K, t, g);
-                const g4 = b[nb * 8 + nb ..][0..4];
-                const gg: f32 = @bitCast(std.mem.readInt(u32, g4, .little));
-                var acc4: V16 = @splat(0);
-                for (0..nb) |i| {
-                    const p4 = @as(V16, qh[i * 16 ..][0..16].*) * row[i];
-                    acc4 += p4 * @as(V16, @splat(fp8.decode(b[hd / 2 + i])));
-                }
-                s = @reduce(.Add, acc4) * gg;
-            } else {
-                var acc: V16 = @splat(0);
-                for (row[0..nb], 0..) |k, i| acc += @as(V16, qh[i * 16 ..][0..16].*) * k;
-                s = @reduce(.Add, acc);
+        var r: usize = 0;
+        if (four) while (r + 4 <= cnt) : (r += 4) {
+            for (headDots(R, 4, kv, t, g, q[(h0 + r) * hd ..], hd, row[0..nb]), r..) |s0, k| {
+                const s = s0 * scale;
+                w_all[(h0 + k) * n_vis + n] = s;
+                max_s[k] = @max(max_s[k], s);
             }
-            s *= scale;
+        };
+        while (r < cnt) : (r += 1) {
+            const s = headDots(R, 1, kv, t, g, q[(h0 + r) * hd ..], hd, row[0..nb])[0] * scale;
             w_all[(h0 + r) * n_vis + n] = s;
             max_s[r] = @max(max_s[r], s);
         }
@@ -846,6 +837,37 @@ fn attendGroup(comptime R: type, kv: R, c: *const Config, sel: []const u32, n_to
         }
     }
     _ = grouped_rows.fetchAdd(2 * n, .monotonic); // once a task: never a shared line a row
+}
+
+/// ZINC_ATTN_QUAD=1 (off), or this, true: four of a group's heads against each K row at once.
+pub var quad: ?bool = null;
+
+/// The dots of W heads (q, hd apart) with token t's decoded K row, each in attendHead's terms and order. The
+/// heads' sums are chains of their own, so a core works on all of them while one waits for its last add.
+inline fn headDots(comptime R: type, comptime W: usize, kv: R, t: usize, g: usize, q: []const f32, hd: usize, row: []const V16) [W]f32 {
+    var acc: [W]V16 = @splat(@splat(0));
+    var out: [W]f32 = undefined;
+    if (R == Paged(u8, .nvfp4)) {
+        // dotRow: acc += (q*block)*block_scale per block, *g at the end.
+        const nb = row.len;
+        const b = kv.at(kv.K, t, g);
+        const g4 = b[nb * 8 + nb ..][0..4];
+        const gg: f32 = @bitCast(std.mem.readInt(u32, g4, .little));
+        for (row, 0..) |k, i| {
+            const sc: V16 = @splat(fp8.decode(b[hd / 2 + i]));
+            inline for (0..W) |h| {
+                const p4 = @as(V16, q[h * hd + i * 16 ..][0..16].*) * k;
+                acc[h] += p4 * sc;
+            }
+        }
+        inline for (0..W) |h| out[h] = @reduce(.Add, acc[h]) * gg;
+    } else {
+        for (row, 0..) |k, i| inline for (0..W) |h| {
+            acc[h] += @as(V16, q[h * hd + i * 16 ..][0..16].*) * k;
+        };
+        inline for (0..W) |h| out[h] = @reduce(.Add, acc[h]);
+    }
+    return out;
 }
 
 /// The tokens a query sees, in attendHead's order: the selected groups', then the open tail.
