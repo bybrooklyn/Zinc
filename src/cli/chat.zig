@@ -1661,6 +1661,9 @@ test "what is said before the chat has its screen is said again on it; a mistake
 test "a chat begins with what /config has set, and a settings file that cannot be read is said" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
+    // quietly() makes the saved tools switch the process's: a later test's PUT would then reach every server
+    const tools_were = tools_mod.settings.source;
+    defer tools_mod.settings.source = tools_were;
     var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer ar.deinit();
     const a = ar.allocator();
