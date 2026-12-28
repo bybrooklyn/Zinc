@@ -83,7 +83,7 @@ A DSpine2 drafter is not part of the package. It is Tencent's, 1.1 GB, Apache-2.
 
 What runs worse than it could (the card lost, a picture read on the CPU, a chat gone to 4 bits, experts read from the disk) is said in one line each by `zinc` when it begins and by `zn status`, and stands under `fallbacks` in `/health`. A server that lost the card starts itself again to get it back, when nothing has run for 10 s and the card has room, at most once in 30 minutes (Linux).
 
-Switching drafting on or off can change the sampled text for a fixed seed: batched verification and single steps round logits differently, which decides close choices.
+With a temperature above 0, a fixed seed does not fix the text while drafting is on: a drafted token and an undrafted one use the random draw differently, DSpine2 draws its guesses from the same generator, and the length of the drafts follows the clock. Each token's chances stay the model's. At temperature 0 drafting left every logit as it was on an NVIDIA card (one prompt, 519 tokens).
 
 ## What a request may ask for
 
