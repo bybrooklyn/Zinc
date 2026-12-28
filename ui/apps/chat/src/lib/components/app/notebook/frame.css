@@ -173,8 +173,9 @@
 
 
 @media (max-width: 767px) {
-	.nb-column { padding: 16px 16px 36px; }
-	.nb-foot { padding: 0 16px max(12px, env(safe-area-inset-bottom)) 16px; }
+	.nb-column { padding: 16px 14px 36px; }
+	.nb-foot { padding: 0 14px max(12px, env(safe-area-inset-bottom)); }
+	.nb-start .nb-foot { padding-inline: 14px; }
 	.nb-sidebar { position: fixed; inset: 0 auto 0 0; z-index: 50; width: min(300px, 82vw); padding-top: max(26px, env(safe-area-inset-top)); background: var(--nb-ground); transition: transform 280ms var(--nb-ease), visibility 280ms; }
 	.nb-rail { visibility: hidden; transform: translateX(-100%); }
 	.nb-fold { opacity: 1; }

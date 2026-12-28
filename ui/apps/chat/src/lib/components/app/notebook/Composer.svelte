@@ -271,7 +271,7 @@
 				{disabled}
 				{onkeydown}
 				{onpaste}
-				placeholder={loading || !start ? 'Write your next message' : 'Ask Zinc'}
+				placeholder={!loading && start ? 'Ask Zinc' : deviceStore.isMobile ? 'Write a message' : 'Write your next message'}
 				rows="1"
 			></textarea>
 			{#if full}<div class="nb-tools"><ZincContextGauge /></div>{/if}

@@ -1,6 +1,6 @@
 /* The thinking menu and its bulb, as agreed: it opens out of the bulb and closes into it, a
    highlight glides between the rows, the check draws itself, each level moves once. */
-.nb-think.nb-think { --to-y: 6px; --cut: inset(60% 55% 0 0 round 26px); width: 318px; max-width: calc(100vw - 24px); padding: 8px; border: 0; border-radius: 26px; background: var(--nb-field); box-shadow: none; color: var(--nb-text); font: 15.5px/1.35 var(--nb-font); transform-origin: 66px 100%; clip-path: inset(0 0 0 0 round 26px); }
+.nb-think.nb-think { --to-y: 6px; --cut: inset(60% 55% 0 0 round 26px); width: 318px; max-width: calc(100vw - 28px); padding: 8px; border: 0; border-radius: 26px; background: var(--nb-field); box-shadow: none; color: var(--nb-text); font: 15.5px/1.35 var(--nb-font); transform-origin: 66px 100%; clip-path: inset(0 0 0 0 round 26px); }
 .nb-think.nb-think[data-side='bottom'] { --to-y: -6px; --cut: inset(0 55% 60% 0 round 26px); transform-origin: 66px 0; }
 .nb-think.nb-think[data-state='open'] { animation: nb-think-fade 160ms var(--nb-ease), nb-think-open 360ms var(--nb-ease); }
 .nb-think.nb-think[data-state='closed'] { animation: nb-think-gone 200ms var(--nb-ease) forwards, nb-think-close 320ms var(--nb-ease) forwards; }
