@@ -16,6 +16,7 @@ const Image = @import("../engine/session.zig").Image;
 const shutdown = @import("../sys/shutdown.zig");
 const max_streams = @import("../engine/batch_dev.zig").max_streams;
 const turnMarks = @import("../engine/prefix_cache.zig").turnMarks;
+const caller = @import("../engine/tenant.zig");
 const Saver = @import("../engine/disk_saver.zig").Saver;
 
 /// What every slot's Session gets (serve's settings).
@@ -131,8 +132,9 @@ pub const Slots = struct {
                 if (free == null) free = i;
                 continue;
             });
-            const h = prefixLen(x.history.items, prompt);
-            const p = prefixLen(x.snap_tokens.items, prompt);
+            const mine = x.tenant == caller.current;
+            const h = if (mine) prefixLen(x.history.items, prompt) else 0;
+            const p = if (mine) prefixLen(x.snap_tokens.items, prompt) else 0;
             const spans = x.st.spans.items.len;
             const snap_spans = if (x.snap) |sn| @min(sn.spans_len, spans) else 0;
             const n = @max(
@@ -217,8 +219,9 @@ pub const Slots = struct {
                 if (free == null) free = i;
                 continue;
             });
-            const h = prefixLen(x.history.items, prompt);
-            const p = prefixLen(x.snap_tokens.items, prompt);
+            const mine = x.tenant == caller.current;
+            const h = if (mine) prefixLen(x.history.items, prompt) else 0;
+            const p = if (mine) prefixLen(x.snap_tokens.items, prompt) else 0;
             const spans = x.st.spans.items.len;
             const snap_spans = if (x.snap) |sn| @min(sn.spans_len, spans) else 0;
             var n = @max(
@@ -227,7 +230,7 @@ pub const Slots = struct {
             );
             if (n == 0) { // no exact extension: this chat with an early turn rewritten goes on in its
                 // slot, and the prefix cache restores the shared part (a draft: its home slot)
-                const l = @max(Session.lcp(x.history.items, prompt), Session.lcp(x.snap_tokens.items, prompt));
+                const l = if (mine) @max(Session.lcp(x.history.items, prompt), Session.lcp(x.snap_tokens.items, prompt)) else 0;
                 if (self.rewritten(x, prompt, l, spec) and (spec or imagesMatch(x, images, l, spans) and (x.snap == null or imagesMatch(x, images, l, snap_spans))))
                     n = l;
             }

@@ -409,6 +409,11 @@ draft head and the same rule for how many words it drafts:
 The whole Mac had at most 8.6 GB wired and at least 4.8 GB free or easily freed; with the processor alone 1.9 GB and 10.9.
 Nothing was swapped out. Two replies are few: the processor's two at 1,000 tokens were 18.3 and 20.2.
 
+**Copied text** (`ZINC_COPY_SHORT`, on where the GPU checks drafts; `0`: off): when the reply writes again what the chat already
+holds, the round's 3 drafts come from that text, not from the head. M4, 16 GB, a file rewrite with one rename, two turns each by
+turns: 25.8 -> 29.0 tok/s; code and prose as before; the same text. Longer rounds for such text were tried and gain nothing
+(`docs/reports/21`).
+
 **What a round costs when hardly anything is read** (eight words over and over; the median of 78 one-row rounds with 4 to 15
 experts missing, none from the drive): 43 ms, 0.9 of it reads. Each kernel by itself, one row: the trunk's matrices 26.7 ms (565
 launches), the experts 6.2 (120), the other 606 small launches 6.2; beside them the n-grams on the processor 1.6 and the gaps

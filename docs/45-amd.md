@@ -129,6 +129,9 @@ The MTP head drafts on Radeon and Arc cards. DSpine2, which made Qwen4 faster on
 AMD or Intel card has run it, so it is off. To try it: `zn pull --drafter`, then start with `ZINC_DS2_VK=1`. The start line says
 `DSpine2 on` or `MTP on`. The same text comes out either way; only the speed differs.
 
+How many of its drafts a round checks is priced by what all chats' rounds taught (`ZINC_SPEC_FIT=0`: each chat anew). Measured
+on NVIDIA only (RTX 3070 Ti, 8 tasks, two turns each): 1.055 of the old pick pooled, no task slower, the same text.
+
 ## When the card stops
 
 A driver that resets the card, or a job that never ends (`ZINC_GPU_TIMEOUT_S`, 30 s), ends the card's use and not your chat: the reply

@@ -3,7 +3,8 @@
 //! prefix pair (ka of the first branch, kb of the second) is priced by the experts its
 //! nodes are guessed to add (spec_route.Table; resident and cached ones cost nothing; a
 //! node overlapping the set so far adds little), and the pair with the most expected
-//! tokens per ms wins. Fewer or other drafts only: output never changes.
+//! tokens per ms wins. Fewer or other drafts only: the chances of the reply stay the model's
+//! as long as no drawn token has a say in whether its own position is verified (Model.drawn).
 const std = @import("std");
 const cost = @import("spec_cost.zig");
 const sr = @import("spec_route.zig");
@@ -25,6 +26,10 @@ pub const Model = struct {
     miss: f64 = 1, // share of routed experts not in VRAM (an unknown token's)
     beta: f64 = 0.6, // unknown tokens' overlap (spec_cost.Costs.beta)
     recall: f64 = 1, // share of a row's experts its guess holds: the rest priced as unknown
+    /// The first branch's drafts were drawn, not the likeliest (spec.Dice). Whether position j
+    /// is in the round may then depend on drafts 0..j-1 only: the chain ends at the first
+    /// length that pays no better than the one before it, and a second branch trims nothing.
+    drawn: bool = false,
 };
 
 pub const Pick = struct { ka: usize, kb: usize, guess: f64 };
@@ -68,6 +73,8 @@ pub fn choose(m: *const Model, prev: u32, root: u32, a: []const u32, b: []const 
     for (sa[0..m.L]) |*s| s.* = @splat(0);
     var da = add(m, &sa, prev, root, 0);
     var best: Pick = .{ .ka = a.len, .kb = 0, .guess = 0 };
+    const falls = m.drawn and b.len == 0;
+    const least = if (m.drawn and b.len > 0) a.len else min_a;
     var top: f64 = -1;
     for (0..a.len + 1) |ka| {
         if (ka > 0) da += add(m, &sa, if (ka == 1) root else a[ka - 2], a[ka - 1], ka);
@@ -76,13 +83,13 @@ pub fn choose(m: *const Model, prev: u32, root: u32, a: []const u32, b: []const 
         for (0..b.len + 1) |kb| {
             // B alone is a chain from the root; beside A its root row repeats A's
             if (kb > 0) d += add(m, &sb, if (kb == 1) root else b[kb - 2], b[kb - 1], kb);
-            if (ka < min_a or kb < min_b) continue;
+            if (ka < least or kb < min_b) continue;
             const t = if (kb == 0) cost.chainTokens(m.pa, ka) else if (ka == 0) cost.chainTokens(m.pb, kb) else cost.treeTokens(m.pa, ka, m.pb, kb);
             const v = t / (m.base[rows(ka, kb)] + m.expert_ms * m.ratio * d);
             if (v > top) {
                 top = v;
                 best = .{ .ka = ka, .kb = kb, .guess = d };
-            }
+            } else if (falls) return best; // looking further would read the draft at ka
         }
     }
     return best;
@@ -131,4 +138,55 @@ test "choose: drops drafts that bring new experts, keeps ones that reuse the set
     // unknown tokens: the n^beta prior
     p = choose(&m, 0, 999, &.{998}, &.{}, 0, 0);
     try tt.expectApproxEqAbs(2 * (2 + 2 * (std.math.pow(f64, 2, 0.6) - 1)), p.guess, 1e-9);
+}
+
+/// What position `j` of a round comes out as: the drafts are drawn from q, position i is
+/// checked against draft i (sampler.verifySampled), a position past the round is drawn anew.
+fn emitted(m: Model, p: [3]f64, q: [3]f64, conf: bool) [3]f64 {
+    var rest: f64 = 0; // q above p: what a rejection is redrawn over
+    var left: [3]f64 = undefined;
+    for (&left, p, q) |*r, x, y| {
+        r.* = @max(0, x - y);
+        rest += r.*;
+    }
+    var out: [3]f64 = @splat(0);
+    for (0..3) |x0| for (0..3) |x1| {
+        var pa = [2]f64{ 0.3, 0.3 };
+        if (conf) pa = .{ q[x0], q[x1] };
+        var model = m;
+        model.pa = &pa;
+        const ka = choose(&model, 0, 100, &.{ @intCast(x0), @intCast(x1) }, &.{}, 0, 0).ka;
+        const w = q[x0] * q[x1];
+        for (&out, 0..) |*o, t| {
+            if (ka == 0) {
+                o.* += w * p[t]; // not in this round: the next one's own draw
+                continue;
+            }
+            const keep = @min(1, p[x1] / q[x1]);
+            o.* += w * ((if (t == x1) keep else 0) + (1 - keep) * left[t] / rest);
+        }
+    };
+    return out;
+}
+
+test "choose: drawn drafts leave the next position's chances as they are" {
+    const gpa = tt.allocator;
+    var log = try sr.Log.init(gpa, 1, 64, 2, 1);
+    defer log.deinit(gpa);
+    var t = try sr.Table.init(gpa, 1, 2, 6);
+    defer t.deinit(gpa);
+    t.learn(100, &.{ 1, 2 }); // the root
+    t.learn(0, &.{ 10, 11 });
+    t.learn(1, &.{ 20, 21 });
+    t.learn(2, &.{ 1, 2 }); // free: the root's
+    const base = [_]f64{ 0, 10, 10, 10 };
+    const p = [3]f64{ 0.5, 0.3, 0.2 };
+    const q = [3]f64{ 0.2, 0.2, 0.6 };
+    var m: Model = .{ .L = 1, .k = 2, .log = &log, .table = &t, .pa = &.{0.3}, .pb = &.{0.3}, .base = &base, .expert_ms = 3, .drawn = true };
+    for ([_]bool{ false, true }) |conf| for (emitted(m, p, q, conf), p) |got, want| try tt.expectApproxEqAbs(want, got, 1e-9);
+    // the best length of all would not: it reads the draft it may then leave out
+    m.drawn = false;
+    var off: f64 = 0;
+    for (emitted(m, p, q, false), p) |got, want| off = @max(off, @abs(got - want));
+    try tt.expect(off > 0.01);
 }

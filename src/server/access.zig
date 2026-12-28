@@ -95,6 +95,11 @@ fn guest(peer: Peer) bool {
     return peer == .tailscale or peer == .neighbour;
 }
 
+/// A guest who sent no key: it is told no more than it needs to chat.
+pub fn keylessGuest(c: Caller) bool {
+    return guest(c.peer) and !c.keyed;
+}
+
 /// Who sent a request, for routes that decide more (settings_api: bind changes, MCP view).
 pub const Caller = struct { peer: Peer = .other, keyed: bool = false };
 
@@ -118,6 +123,17 @@ pub fn owner(key: ?[]const u8, peer_in: Peer, addr_in: [16]u8, req: []const u8) 
     const c = caller(key, peer_in, req);
     if (c.peer == .loopback) return .{ .peer = .loopback, .addr = @splat(0), .keyed = false };
     return .{ .peer = c.peer, .addr = addr_in, .keyed = c.keyed };
+}
+
+/// Whose cache a request uses (engine/tenant.zig). 0: the owner, this user's own programs and
+/// every caller with the key. Else a number for this one guest; `uid` tells apart the other
+/// users of this computer, who all come from the same address.
+pub fn tenantOf(o: Owner, uid: u32) u64 {
+    if (o.peer == .loopback or o.keyed) return 0;
+    var h: std.hash.Wyhash = .init(@backingInt(o.peer));
+    h.update(&o.addr);
+    if (o.peer == .neighbour) h.update(std.mem.asBytes(&uid));
+    return h.final() | 1;
 }
 
 /// A guest without the key chats only: Zinc's own tools (`"zinc_tools": true`,
@@ -659,4 +675,13 @@ test "toolsVerdict: a keyless Tailscale peer may chat plain but not run Zinc too
     // a forwarded Tailscale request counts as .other: ordinary check() applies the key
     const fwd = "POST /v1/chat/completions HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n{}";
     try std.testing.expectEqual(Verdict.ok, toolsVerdict(null, .tailscale, fwd));
+}
+
+test "tenantOf: the owner is 0, each guest its own number" {
+    const t = std.testing;
+    try t.expectEqual(0, tenantOf(.{}, 5));
+    try t.expectEqual(0, tenantOf(.{ .peer = .other, .keyed = true }, 0));
+    const a = tenantOf(.{ .peer = .neighbour }, 1001);
+    try t.expect(a != 0 and a != tenantOf(.{ .peer = .neighbour }, 1002));
+    try t.expect(tenantOf(.{ .peer = .tailscale, .addr = @splat(1) }, 0) != tenantOf(.{ .peer = .tailscale, .addr = @splat(2) }, 0));
 }

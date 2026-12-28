@@ -12,6 +12,7 @@ const Image = @import("session.zig").Image;
 const conv_store = @import("conv_store.zig");
 const mem = @import("../mem/mem.zig");
 const Saver = @import("disk_saver.zig").Saver;
+const caller = @import("tenant.zig");
 
 pub const Entry = struct {
     tokens: []u32,
@@ -20,6 +21,7 @@ pub const Entry = struct {
     bytes: usize,
     used: u64,
     len: usize,
+    tenant: u64 = 0, // whose (tenant.zig)
     uses: u64 = 0, // restores
     kind: Kind = .marked,
     /// Left by a chat that nobody goes on with (Session.aside): never written to disk.
@@ -122,7 +124,7 @@ pub fn hashOf(tokens: []const u32) u64 {
     return h;
 }
 
-const Key = struct { hash: u64, len: usize };
+const Key = struct { hash: u64, len: usize, tenant: u64 };
 
 pub const Cache = struct {
     gpa: std.mem.Allocator,
@@ -143,6 +145,8 @@ pub const Cache = struct {
     /// and a long prompt's slices grow to 4096 tokens anyway (chunkPlan). 0: `every` throughout.
     wide_from: usize = 8192,
     wide_every: usize = 4096,
+    /// Whose the next put, match or claim is (tenant.zig).
+    tenant: u64 = 0,
     clock: u64 = 0,
     held: usize = 0,
     copies: usize = 0, // held's copied state; the rest KV pages (the ledger's notes, mem.zig)
@@ -211,7 +215,7 @@ pub const Cache = struct {
             if (images.len > 0 and images[0].start < n) break;
             for (prompt[at..n]) |t| h = (h ^ (t +% 1)) *% fnv;
             at = n;
-            const e = c.by_key.get(.{ .hash = h, .len = n }) orelse continue;
+            const e = c.by_key.get(.{ .hash = h, .len = n, .tenant = c.tenant }) orelse continue;
             if (std.mem.eql(u32, e.tokens, prompt[0..n])) best = e;
         }
         if (best) |e| {
@@ -317,7 +321,7 @@ pub const Cache = struct {
         if (tokens.len < c.min_len) return true;
         if (kind == .pinned and c.pin(tokens)) return true;
         c.clock += 1;
-        const e = c.by_key.get(.{ .hash = hashOf(tokens), .len = tokens.len }) orelse return false;
+        const e = c.by_key.get(.{ .hash = hashOf(tokens), .len = tokens.len, .tenant = c.tenant }) orelse return false;
         if (!std.mem.eql(u32, e.tokens, tokens)) return false;
         e.used = c.clock;
         if (!c.aside) e.aside = false; // another chat has the same start
@@ -373,11 +377,11 @@ pub const Cache = struct {
         errdefer c.gpa.destroy(e);
         const own = try c.gpa.dupe(u32, tokens);
         errdefer c.gpa.free(own);
-        e.* = .{ .tokens = own, .hash = h, .snap = snap, .bytes = bytesOf(&snap), .used = c.clock, .len = tokens.len, .kind = kind, .aside = c.aside, .base = c.base };
+        e.* = .{ .tokens = own, .hash = h, .snap = snap, .bytes = bytesOf(&snap), .used = c.clock, .len = tokens.len, .kind = kind, .aside = c.aside, .base = c.base, .tenant = c.tenant };
         try c.pages.ensureUnusedCapacity(c.gpa, @intCast(pageCount(&e.snap)));
         try c.addLen(tokens.len); // before anything is published: an entry match cannot reach is not kept
-        try c.by_key.put(c.gpa, .{ .hash = h, .len = tokens.len }, e);
-        errdefer _ = c.by_key.remove(.{ .hash = h, .len = tokens.len });
+        try c.by_key.put(c.gpa, .{ .hash = h, .len = tokens.len, .tenant = e.tenant }, e);
+        errdefer _ = c.by_key.remove(.{ .hash = h, .len = tokens.len, .tenant = e.tenant });
         try c.entries.append(c.gpa, e);
         c.puts += 1;
         c.account(e, 1);
@@ -414,7 +418,7 @@ pub const Cache = struct {
 
     /// The entry ending exactly at the end of `tokens`, if held (marked used).
     fn find(c: *Cache, tokens: []const u32) ?*Entry {
-        const e = c.by_key.get(.{ .hash = hashOf(tokens), .len = tokens.len }) orelse return null;
+        const e = c.by_key.get(.{ .hash = hashOf(tokens), .len = tokens.len, .tenant = c.tenant }) orelse return null;
         if (!std.mem.eql(u32, e.tokens, tokens)) return null;
         c.clock += 1;
         e.used = c.clock;
@@ -447,7 +451,7 @@ pub const Cache = struct {
     /// Chat `chat` goes on over these: what `prompt` starts with is its now.
     pub fn claim(c: *Cache, prompt: []const u32, chat: u32) void {
         if (chat == 0) return;
-        for (c.entries.items) |e| if (e.len <= prompt.len and e.snap.chat != chat and std.mem.eql(u32, e.tokens, prompt[0..e.len])) {
+        for (c.entries.items) |e| if (e.tenant == c.tenant and e.len <= prompt.len and e.snap.chat != chat and std.mem.eql(u32, e.tokens, prompt[0..e.len])) {
             e.snap.chat = chat;
         };
     }
@@ -528,14 +532,14 @@ pub const Cache = struct {
     }
 
     pub fn extended(c: *const Cache, e: *const Entry) bool {
-        for (c.entries.items) |x| if (x.len > e.len and std.mem.eql(u32, x.tokens[0..e.len], e.tokens)) return true;
+        for (c.entries.items) |x| if (x.tenant == e.tenant and x.len > e.len and std.mem.eql(u32, x.tokens[0..e.len], e.tokens)) return true;
         return false;
     }
 
     /// Entry `at` freed.
     fn remove(c: *Cache, at: usize) void {
         const e = c.entries.swapRemove(at);
-        _ = c.by_key.remove(.{ .hash = e.hash, .len = e.len });
+        _ = c.by_key.remove(.{ .hash = e.hash, .len = e.len, .tenant = e.tenant });
         c.account(e, -1);
         const n = e.len;
         c.drop(e);
@@ -559,7 +563,7 @@ pub const Cache = struct {
 
     fn spillOut(c: *Cache, e: *Entry, prune_shorter: bool) void {
         const s = c.spill orelse return;
-        if (e.aside and e.uses == 0) return;
+        if (e.tenant != 0 or (e.aside and e.uses == 0)) return; // the files are the owner's
         if (!c.cost.reloadWins(e.len, e.bytes)) return;
         if (c.saver) |sv| {
             // off the caller's thread: clone the snapshot (KV forked, copies copied)

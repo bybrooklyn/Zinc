@@ -1,5 +1,5 @@
 //! What a block drafter's rounds cost and how far its confidence can be trusted, learned over all
-//! chats of this program on this PC (ZINC_SPEC_FIT=1). A chat's own numbers (spec.Depth) start
+//! chats of this program on this PC (ZINC_SPEC_FIT=0: not). A chat's own numbers (spec.Depth) start
 //! over with each chat: the first rounds then trust the drafter's word, which promises more than
 //! it holds in the middle, and every round size has its own noisy time. Here one line covers all
 //! sizes: ms = a + b rows + c experts read, and each tenth of confidence keeps its share that held.
@@ -100,7 +100,7 @@ pub var force: ?bool = null;
 /// The decode loop's thread learns and reads; another loop has its own.
 threadlocal var kept: Fit = .{};
 
-/// The program's fit, null while the switch is off.
+/// The program's fit, null where the switch turns it off.
 pub fn get() ?*Fit {
     return if (force orelse debug_env.specFit()) &kept else null;
 }
@@ -151,4 +151,26 @@ test "the pick asks the fit when it is on, for a block drafter only" {
     force = true;
     const other: Depth = .{};
     try t.expectApproxEqAbs(other.p[0], other.confAccept(0, 0.55), 1e-6);
+}
+
+test "the fit is on for a block drafter unless ZINC_SPEC_FIT=0" {
+    const Depth = @import("spec.zig").Depth;
+    const env = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, over: c_int) c_int;
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const was = std.c.getenv("ZINC_SPEC_FIT");
+    defer {
+        _ = if (was) |v| env.setenv("ZINC_SPEC_FIT", v, 1) else env.unsetenv("ZINC_SPEC_FIT");
+        debug_env.resetForTest();
+    }
+    const d: Depth = .{ .fixed_draft = true };
+    _ = env.unsetenv("ZINC_SPEC_FIT");
+    debug_env.resetForTest();
+    try t.expect(d.fitted() != null);
+    try t.expect((Depth{}).fitted() == null); // (the MTP head's: its own numbers)
+    _ = env.setenv("ZINC_SPEC_FIT", "0", 1);
+    debug_env.resetForTest();
+    try t.expect(d.fitted() == null);
 }

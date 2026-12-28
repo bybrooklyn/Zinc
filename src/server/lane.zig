@@ -47,6 +47,7 @@ pub const Ticket = struct {
     preempt: ?*const std.atomic.Value(bool) = null,
     /// Its chat (conv_store.chatKey; 0: not known): what is kept of it goes when that is deleted.
     chat: u32 = 0,
+    tenant: u64 = 0, // whose request (tenant.zig); Scheduler.submit sets it
     background: bool = false, // it runs while nothing else does
     yielded: bool = false, // (the scheduler's: held just now, no rounds)
     // shared, under lock

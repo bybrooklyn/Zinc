@@ -11,6 +11,7 @@ const batch = @import("../engine/batch.zig");
 const BatchDev = @import("../engine/batch_dev.zig").BatchDev;
 const prefix_cache = @import("../engine/prefix_cache.zig");
 const PrefixCache = prefix_cache.Cache;
+const caller = @import("../engine/tenant.zig");
 const sampler = @import("../tok/sampler.zig");
 const repeat_guard = @import("../tok/repeat_guard.zig");
 const ttft = @import("../engine/ttft.zig");
@@ -169,10 +170,10 @@ pub const Scheduler = struct {
         const s: *Scheduler = @ptrCast(@alignCast(ctx));
         const store = s.slots.settings.conv orelse return false;
         for (s.slots.sessions) |*x| if (x.*) |*ss| {
-            if (ss.aside == .no and ss.st.spans.items.len == 0 and s.within(e, ss.history.items, store.min_tokens)) return true;
+            if (ss.tenant == e.tenant and ss.aside == .no and ss.st.spans.items.len == 0 and s.within(e, ss.history.items, store.min_tokens)) return true;
         };
         for (s.active.items) |t| {
-            if (!t.once and !t.spec and t.images.len == 0 and s.within(e, t.prompt, store.min_tokens)) return true;
+            if (t.tenant == e.tenant and !t.once and !t.spec and t.images.len == 0 and s.within(e, t.prompt, store.min_tokens)) return true;
         }
         return false;
     }
@@ -188,11 +189,12 @@ pub const Scheduler = struct {
     fn worthIdle(ctx: *anyopaque, e: *const prefix_cache.Entry) bool {
         const s: *Scheduler = @ptrCast(@alignCast(ctx));
         const turn = s.slots.settings.turn orelse return true;
+        if (e.tenant != 0) return false;
         if (e.base) return true;
         if (e.aside) return false;
         for (s.slots.sessions) |*x| if (x.*) |*ss| {
             const chat = ss.history.items;
-            if (ss.aside != .no or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) continue;
+            if (ss.tenant != 0 or ss.aside != .no or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) continue;
             if (ss.st.spans.items.len > 0) return !s.cache.extended(e);
             const said = prefix_cache.lastSaid(chat, turn);
             if (e.len > said) continue;
@@ -322,6 +324,7 @@ pub const Scheduler = struct {
             s.setWarmed(r);
             return true;
         }
+        caller.current = 0; // the owner's own
         const slot = s.slots.pickIndex(ids, &.{}) catch |e| {
             if (e == error.AllBusy) return s.putBack(ids);
             r.err = e;
@@ -378,6 +381,7 @@ pub const Scheduler = struct {
 
     fn submit(ctx: *anyopaque, t: *Ticket) void {
         const s: *Scheduler = @ptrCast(@alignCast(ctx));
+        t.tenant = caller.current; // (submit runs on the request's thread)
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
         s.incoming.append(s.gpa, t) catch {
@@ -605,6 +609,8 @@ pub const Scheduler = struct {
         if (t.cancel.load(.acquire)) return s.done(t, error.ClientDisconnected);
         var real = s.realActive();
         for (list) |x| real = real or !x.spec;
+        caller.current = t.tenant;
+        defer caller.current = 0;
         const slot = (if (real) error.Busy else s.slots.pickSpecImages(t.prompt, t.images)) catch |e| {
             s.spec_skipped += 1;
             return s.done(t, e);
@@ -663,6 +669,7 @@ pub const Scheduler = struct {
                 n += 1;
                 continue;
             }
+            caller.current = t.tenant;
             const slot = s.slots.pickIndex(t.prompt, t.images) catch |e| {
                 if (e == error.AllBusy) { // a seat frees one soon
                     list.items[n] = t;
@@ -777,12 +784,14 @@ pub const Scheduler = struct {
         ss.prefixes = &s.cache;
         ss.images = t.images;
         defer ss.images = &.{};
+        caller.current = t.tenant;
+        defer caller.current = 0;
         ttft.ensure();
         const t_look = ttft.now();
         const part = s.near(t.prompt); // before reuse replaces this slot's state
         const r = try ss.reuse(t.prompt);
         ttft.add(.lookup, t_look);
-        s.cache.claim(t.prompt, t.chat);
+        s.claim(t);
         ttft.note(t.prompt.len - r.start, r.start, 0, "");
         var grant = @min(t.max_tokens, ss.max_context - t.prompt.len);
         if (t.spec) { // no switch to NVFP4, no refusal that forgets: a draft that does not fit is skipped
@@ -863,6 +872,12 @@ pub const Scheduler = struct {
             best = @max(best, o.near(prompt));
         };
         return best;
+    }
+
+    fn claim(s: *Scheduler, t: *const Ticket) void {
+        s.cache.tenant = t.tenant;
+        defer s.cache.tenant = 0;
+        s.cache.claim(t.prompt, t.chat);
     }
 
     /// The kind of t's prefix-cache mark at `at` (null: none there).
@@ -1405,6 +1420,7 @@ pub const Scheduler = struct {
                 s.done(t, error.ClientDisconnected);
                 continue; // active shrank
             }
+            caller.current = t.tenant;
             const slot = s.slots.pickIndex(t.prompt, t.images) catch |e| {
                 if (e != error.AllBusy) { // only AllBusy retries: any other error ends it
                     s.retireReleased(t); // its slot is free: finish() would touch another request's session
@@ -1431,9 +1447,11 @@ pub const Scheduler = struct {
         ss.prefixes = &s.cache;
         ss.images = t.images;
         defer ss.images = &.{};
+        caller.current = t.tenant;
+        defer caller.current = 0;
         const part = s.near(t.prompt);
         const r = try ss.reuse(t.prompt);
-        s.cache.claim(t.prompt, t.chat);
+        s.claim(t);
         // the parked prefix was fed on the old slot: this slot's state is what reuse left
         // (below the reused end it is refed from there, past it nothing is fed twice)
         t.fed = r.start;

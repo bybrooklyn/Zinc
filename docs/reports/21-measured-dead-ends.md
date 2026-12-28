@@ -46,6 +46,8 @@ worked out from recorded runs, not timed on the model.
 | Draft a tool call from the command in the thinking | replay: 0.4 %; the call leaves the thinking's wording after about 6 tokens | idea only |
 | Coarse and fine experts by the router's rank | worked out: 67 to 84 % of today's bytes, bar 50 %; does not fit a 16 GB Mac | idea only |
 | Let the whole Mac wire 58 % of its memory, not 48 (M4, 16 GB) | with 11 GB free 19.8 against 20.3 tok/s, two turns each; +5 to 9 % only on a Mac with everything closed. A turn swapped out 50 MB | `archive/mac-wired` |
+| Keep what DSpine2's cost fit learned between starts (`ZINC_SPEC_KEEP`) | RTX 3070 Ti, 8 tasks, two turns: the same speed as `ZINC_SPEC_FIT` alone (0.994 without the long prompt, whose one slow run, 54 beside 116 tok/s, is likely a stall, not proven) | `archive/spec-keep` |
+| Rounds of up to 16 rows for copied text on a Mac's GPU (`ZINC_COPY_ROWS`) | M4 16 GB, a file rewrite, two turns: 4 rows 35.0 and 35.4 tok/s, 8 rows 31.1 and 34.0, 16 rows 33.3 and 34.1; rounds 186, 103, 65. About 28 ms a row, nearly no fixed part to share | `archive/copy-rows` |
 | Read experts that several rows use only once (Mac) | 0.7 ms of a round of about 100 ms | idea only |
 | DSpine2 as the drafter on a Mac | estimate: 26 against 28.6 tok/s for the small head | idea only |
 | DSpine2 on the Mac's Neural Engine (also the small draft head there) | worked out, not run: a pass reads 763 to 948 MB of int8 weights, about 25 ms at the measured 40 GB/s: -7 to +7 % against the small head, bar +10 %. Would need a pass under 11 ms at 3 drafts. It cannot run beside the round it drafts for | idea only |

@@ -47,6 +47,18 @@ fn switchedOn(value: ?[:0]const u8) bool {
     return v.len > 0 and !std.mem.eql(u8, v, "0");
 }
 
+fn saidOnOff(value: ?[:0]const u8) ?bool {
+    const v = value orelse return null;
+    return if (v.len == 0) null else switchedOn(v);
+}
+
+test "a switch with its own default: unset and empty say nothing" {
+    try std.testing.expectEqual(null, saidOnOff(null));
+    try std.testing.expectEqual(null, saidOnOff(""));
+    try std.testing.expectEqual(false, saidOnOff("0"));
+    try std.testing.expectEqual(true, saidOnOff("1"));
+}
+
 fn present(value: ?[:0]const u8) bool {
     return value != null;
 }
@@ -519,9 +531,15 @@ pub fn subagents() ?usize {
     return std.fmt.parseInt(usize, std.mem.span(v), 10) catch null;
 }
 
-/// ZINC_SPEC_FIT=1: drafts priced by what all chats' rounds taught (engine/spec_fit.zig).
+/// Drafts priced by what all chats' rounds taught (engine/spec_fit.zig); ZINC_SPEC_FIT=0: each chat anew.
 pub fn specFit() bool {
-    return read("ZINC_SPEC_FIT", bool, switchedOn);
+    return read("ZINC_SPEC_FIT", bool, notZero);
+}
+
+/// ZINC_COPY_SHORT: copied text drafts the usual rounds where no long one can run (spec_copy.fill).
+/// Null: not said, so on where the GPU is a Mac's (session.copyShortOn).
+pub fn copyShort() ?bool {
+    return read("ZINC_COPY_SHORT", ?bool, saidOnOff);
 }
 
 pub fn longLookup() bool {

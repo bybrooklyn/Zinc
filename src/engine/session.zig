@@ -18,6 +18,7 @@ const Constraint = @import("../tok/grammar_constraint.zig").Constraint;
 const Tokenizer = @import("../tok/bpe.zig").Tokenizer;
 const constrained = @import("constrained.zig");
 const prefix_cache = @import("prefix_cache.zig");
+const caller = @import("tenant.zig");
 const pf_cut = @import("pf_cut.zig");
 const pf_marks = @import("pf_marks.zig");
 const PrefixCache = prefix_cache.Cache;
@@ -160,6 +161,8 @@ pub const Session = struct {
     background: bool = false, // "zinc_background": lane.Ticket.background
     /// And of which chat it is (conv_store.chatKey; 0: not known). A slot has it in its State.
     chat: u32 = 0,
+    /// Whose tokens this state holds (tenant.zig), since its last reuse.
+    tenant: u64 = 0,
     /// The chat held was asked so: `going` between its tool calls, `over` once it has its
     /// answer. Then its state is in no one's way and is never filed.
     aside: enum { no, going, over } = .no,
@@ -242,7 +245,7 @@ pub const Session = struct {
     /// Whether saveConv has a state to file.
     pub fn convPending(self: *const Session) bool {
         const cs = self.conv orelse return false;
-        if (self.aside == .over) return false;
+        if (self.aside == .over or self.tenant != 0) return false;
         const sn = if (self.snap) |*x| x else return false;
         const n = self.snap_tokens.items.len;
         return n >= cs.min_tokens and n != self.conv_saved and n == sn.pos and sn.spans_len == 0 and !sn.kv_f32;
@@ -252,7 +255,7 @@ pub const Session = struct {
     /// than `have` tokens and reading it beats prefilling the difference.
     /// wiped: a load failed after the state was forgotten (nothing in memory is left).
     fn convRestore(self: *Session, prompt: []const u32, have: usize) enum { no, yes, wiped } {
-        if (@import("exact.zig").on()) return .no;
+        if (@import("exact.zig").on() or self.tenant != 0) return .no; // the files are the owner's
         const cost: prefix_cache.Cost = if (self.prefixes) |pc| pc.cost else .{};
         const spill = if (self.prefixes) |pc| pc.spill else null;
         var cs: *ConvStore = undefined;
@@ -312,13 +315,21 @@ pub const Session = struct {
     /// cache or the disk cache (the rest is to prefill); the prompt's new images go into
     /// the state. kept: the state is the last one, or the snapshot's (not rebuilt).
     pub fn reuse(self: *Session, prompt: []const u32) !struct { start: usize, kept: bool, hit: bool = false } {
+        if (self.tenant != caller.current) { // another caller's tokens: none of them count
+            self.forget();
+            self.tenant = caller.current;
+        }
         const images = self.images;
         var start: usize = 0;
         var kept = true;
         var src: prefix_cache.Source = .slot;
         var own = if ((extends(self.history.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.history.items, prompt))) and self.imagesMatch(self.history.items.len)) self.history.items.len else 0;
         // not one a switched conversation left (kv_room): this one starts in its own codec
-        const shared = if (self.prefixes) |pc| (if (pc.match(prompt, images)) |e| (if (e.snap.codec == self.kv_base) e else null) else null) else null;
+        const shared = if (self.prefixes) |pc| blk: {
+            pc.tenant = self.tenant;
+            defer pc.tenant = 0;
+            break :blk if (pc.match(prompt, images)) |e| (if (e.snap.codec == self.kv_base) e else null) else null;
+        } else null;
         var snap_len = if (self.snap != null and self.snap.?.intact() and (extends(self.snap_tokens.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.snap_tokens.items, prompt)))) self.snap_tokens.items.len else 0;
         self.restored_tokens = 0;
         self.restore_ns = 0;
@@ -354,7 +365,7 @@ pub const Session = struct {
         } else {
             self.forget();
             kept = false;
-            if (self.disk) |d| {
+            if (if (self.tenant == 0) self.disk else null) |d| {
                 const hit = disk_cache.load(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch null;
                 // a cached state has no images: no use if the prompt has one inside it
                 if (hit != null and (images.len == 0 or images[0].start >= hit.?)) {
@@ -427,7 +438,7 @@ pub const Session = struct {
             const x: *Inside = @ptrCast(@alignCast(p));
             const pc = x.ss.prefixes.?;
             x.ss.say(pc, x.prompt, snap.pos);
-            defer pc.aside, pc.base = .{ false, false };
+            defer pc.aside, pc.base, pc.tenant = .{ false, false, 0 };
             pc.adopt(snap, x.prompt[0..snap.pos], if (isFixed(x.fixed, snap.pos)) .marked else .periodic) catch {};
         }
     };
@@ -478,6 +489,7 @@ pub const Session = struct {
 
     /// How much of `prompt` this state's last prompt or history shares (before reuse).
     pub fn near(self: *const Session, prompt: []const u32) usize {
+        if (self.tenant != caller.current) return 0;
         return @max(lcp(self.history.items, prompt), lcp(self.snap_tokens.items, prompt));
     }
 
@@ -508,7 +520,7 @@ pub const Session = struct {
         if (self.st.kv_codec != self.kv_base) return;
         const pc = self.prefixes.?;
         self.say(pc, prompt, self.st.pos);
-        defer pc.aside, pc.base = .{ false, false };
+        defer pc.aside, pc.base, pc.tenant = .{ false, false, 0 };
         pc.putKind(&self.st, prompt[0..self.st.pos], kind) catch {};
     }
 
@@ -520,6 +532,7 @@ pub const Session = struct {
         const short = ends[1] > 0 and ends[0] - ends[1] < 80;
         pc.base = pos > 0 and (pos == ends[1] or (pos == ends[0] and !short));
         pc.aside = self.aside != .no and pos > ends[0];
+        pc.tenant = self.tenant;
     }
 
     pub const Warmed = enum { held, disk, prefilled };
@@ -650,7 +663,7 @@ pub const Session = struct {
         try self.snap_tokens.appendSlice(self.gpa, prompt);
         self.unfile();
         // only after real work: a routine turn that added a little should not rewrite 300 MB
-        if (self.disk) |d| if (prompt.len - start >= 1024) {
+        if (self.disk) |d| if (self.tenant == 0 and prompt.len - start >= 1024) {
             if (d.saver) |sv| sv.offer(&self.st, prompt, d.dir, d.variant) else disk_cache.save(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch {};
         };
     }
@@ -1043,6 +1056,28 @@ pub const Session = struct {
         return if (self.copy) |*c| c else null;
     }
 
+    /// Tests: ZINC_COPY_SHORT, whatever the environment says.
+    pub var copy_short_test: ?bool = null;
+
+    /// Whether copied text fills usual rounds: as asked, else where a Mac's GPU checks drafts (measured there).
+    pub fn copyShortOn(asked: ?bool, mac_gpu: bool) bool {
+        return asked orelse mac_gpu;
+    }
+
+    /// Copied text as the drafts of a usual round (ZINC_COPY_SHORT): out filled, or false.
+    pub fn copyFill(self: *Session, history: []const u32, out: []u32) bool {
+        const mac_gpu = @import("../gpu/hal.zig").metal and verify_dev.metal_rounds;
+        if (!copyShortOn(copy_short_test orelse debug_env.copyShort(), mac_gpu) or out.len == 0) return false;
+        const c = self.longCopy() orelse return false;
+        return c.fill(history, out) catch false;
+    }
+
+    /// How many rows of out copyFill takes: a Mac's GPU computes no more than these at once.
+    pub fn fillRows(n: usize) usize {
+        const drafts = @import("metal_drafts.zig");
+        return if (@import("../gpu/hal.zig").metal) @min(n, drafts.most) else n;
+    }
+
     fn isStop(self: *const Session, token: u32, stop_id: ?u32) bool {
         return token == self.model.cfg.eos_token_id or token == stop_id;
     }
@@ -1188,7 +1223,9 @@ pub const Session = struct {
             var draft_ns: u64 = 0; // (always timed: Depth reads it)
             if (options.mix) |mx| mx.skip(); // (plan sets it when the mix drafts)
             const forced = if (self.constraint) |c| c.forced() else &.{};
-            const proposed = if (forced.len > 0 and out.len > 0) blk: {
+            // where no long round runs, copied text fills this one: not the drafter's to price or score
+            const copied = d.long and (self.st.dev == null or @import("../gpu/hal.zig").metal) and self.constraint == null and gate.paused == 0 and self.copyFill(self.history.items, out[0..fillRows(@min(out.len, options.max_draft))]);
+            const proposed = if (copied) fillRows(@min(out.len, options.max_draft)) else if (forced.len > 0 and out.len > 0) blk: {
                 const n = @min(forced.len, out.len); // the grammar's forced run: drafts that hold
                 @memcpy(out[0..n], forced[0..n]);
                 break :blk n;
@@ -1214,10 +1251,10 @@ pub const Session = struct {
                 break :blk count;
             } else 0;
             var conf_buf: [32]f32 = undefined; // the drafts' confidences, if the drafter has them
-            const conf: []const f32 = if (proposed > 0 and forced.len == 0 and d.confidence != null) conf_buf[0..d.confidence.?(d.ctx, conf_buf[0..@min(conf_buf.len, proposed)])] else &.{};
+            const conf: []const f32 = if (proposed > 0 and forced.len == 0 and !copied and d.confidence != null) conf_buf[0..d.confidence.?(d.ctx, conf_buf[0..@min(conf_buf.len, proposed)])] else &.{};
             gate.paused -|= 1;
             var alt_n: usize = 0;
-            if (tree and out.len > 0) {
+            if (tree and out.len > 0 and !copied) {
                 const a = options.alt.?;
                 const got = @min(a.propose(a.ctx, self.history.items, alt_out[0..out.len]), out.len);
                 while (alt_n < got and alt_out[alt_n] < V) alt_n += 1; // up to an invalid ID
@@ -1243,8 +1280,8 @@ pub const Session = struct {
             // Adaptive rounds already ran it; fixed-depth and mix rounds opt in through
             // ZINC_SPEC_EVICT (on by default, =0 off) on a second Sel that also learns
             // routing for Depth's calibration (its rows end below).
-            var drafted = proposed; // the first drafter's drafts verified (its score's count)
-            const sel = if (forced.len == 0 and self.constraint == null) blk: {
+            var drafted = if (copied) 0 else proposed; // the first drafter's drafts verified (its score's count)
+            const sel = if (forced.len == 0 and !copied and self.constraint == null) blk: {
                 if (options.adapt and options.mix == null) break :blk self.specSel();
                 if (spec_sel.Sel.onSetup()) break :blk self.selFixed(); // fixed-depth and mix rounds
                 break :blk null;
@@ -1253,7 +1290,7 @@ pub const Session = struct {
             if (sel) |s| {
                 const was_k = k;
                 const was_kb = alt.len;
-                const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf);
+                const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf, if (dice) |x| x.made > 0 else false);
                 const cut = a.k < was_k or a.kb < was_kb;
                 if (cut) self.spec_stats.sel_trimmed += 1;
                 k = a.k;
@@ -1303,7 +1340,7 @@ pub const Session = struct {
             }
             // the head's feed is part of a round's time (plain rounds feed it too)
             const feed_ns = Gpu.now() - feed_start;
-            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, proposed, distinct);
+            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, if (copied) 0 else proposed, distinct);
             if (self.st.decode_profile) |profile| {
                 const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
                 timing.total_ns += self.decodeElapsed(round_start);
@@ -2398,6 +2435,31 @@ test "a client stop string ends speculative generation normally, as it does plai
     }
 }
 
+test "copied text fills the processor's draft rounds, plain decoding's tokens" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    const prompt: [60]u32 = @splat(305); // (the tiny model goes on with 305)
+    var plain = try Session.init(gpa, &model, null);
+    defer plain.deinit();
+    const want = try plain.generate(gpa, &prompt, 24, null, .{});
+    defer gpa.free(want);
+    Session.copy_short_test = true;
+    defer Session.copy_short_test = null;
+    var s = try Session.init(gpa, &model, null);
+    defer s.deinit();
+    var draft: TestDrafter = .{ .continuation = want, .prompt = &prompt, .vocab = @intCast(model.cfg.vocab_size), .mode = .wrong };
+    s.speculative = .{ .drafter = .{ .ctx = &draft, .propose = TestDrafter.propose, .long = true } };
+    const got = try s.generate(gpa, &prompt, 24, null, .{});
+    defer gpa.free(got);
+    try testing.expectEqualSlices(u32, want, got);
+    try testing.expectEqualSlices(u32, plain.history.items, s.history.items);
+    try testing.expect(s.spec_stats.accepted > 0); // (the drafter's own are all wrong)
+}
+
 /// The tiny model's random MTP head; the checkpoint reads the file bytes in `arena`.
 pub const TinyMtp = struct {
     arena: std.heap.ArenaAllocator,
@@ -2420,6 +2482,33 @@ pub const TinyMtp = struct {
         self.arena.deinit();
     }
 };
+
+test "copied text fills a Mac GPU's usual rounds unless ZINC_COPY_SHORT=0, elsewhere only when asked" {
+    try testing.expect(Session.copyShortOn(null, true) and !Session.copyShortOn(null, false));
+    try testing.expect(!Session.copyShortOn(false, true) and Session.copyShortOn(true, false));
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var s = try Session.init(gpa, &model, null);
+    defer s.deinit();
+    var h: [120]u32 = undefined; // 80 words, then the first 40 of them again
+    for (&h, 0..) |*x, i| x.* = @intCast((i % 80) * 3 + 1);
+    var out: [3]u32 = undefined;
+    const was = verify_dev.metal_rounds;
+    defer verify_dev.metal_rounds = was;
+    defer Session.copy_short_test = null;
+    for ([_]bool{ false, true }) |drafted| {
+        verify_dev.metal_rounds = drafted;
+        for ([_]?bool{ false, true }) |asked| {
+            Session.copy_short_test = asked;
+            try testing.expectEqual(asked.?, s.copyFill(&h, &out));
+        }
+    }
+    try testing.expectEqualSlices(u32, h[40..43], &out);
+}
 
 test "MTP sibling branch: the first draft's runner-up and its chain, once, for its history" {
     const gpa = testing.allocator;

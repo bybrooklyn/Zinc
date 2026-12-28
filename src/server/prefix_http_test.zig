@@ -151,3 +151,120 @@ test "prefix cache over HTTP: the same one request at a time (ZINC_SERIAL)" {
     const cfg: http.ServerConfig = .{ .io = testing.io, .slots = &slots, .tokenizer = &r.tok, .max_tokens = 4, .default_sample = .{}, .queue_timeout_ms = 30_000 };
     try checkAll(cfg, &cache);
 }
+
+/// cache_n of one reply to `system` and `user`; `key`: sent as the bearer token.
+fn cached(cfg: http.ServerConfig, key: []const u8, system: []const u8, user: []const u8) !usize {
+    const alloc = testing.allocator;
+    const req = try std.fmt.allocPrint(alloc, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n{s}{s}{s}\r\n" ++
+        "{{\"max_tokens\":2,\"messages\":[{{\"role\":\"system\",\"content\":\"{s}\"}},{{\"role\":\"user\",\"content\":\"{s}\"}}]}}", .{ if (key.len > 0) "Authorization: Bearer " else "", key, if (key.len > 0) "\r\n" else "", system, user });
+    defer alloc.free(req);
+    const reply = try send(alloc, cfg, req);
+    defer alloc.free(reply);
+    try testing.expect(std.mem.indexOf(u8, reply, "200 OK") != null);
+    return field(reply, "\"cache_n\":");
+}
+
+/// A scheduler over `r` with two slots, and the three kinds of caller.
+const Callers = struct {
+    slots: Slots,
+    s: *Scheduler,
+    own: http.ServerConfig,
+    guest: http.ServerConfig,
+    other_guest: http.ServerConfig,
+    remote: http.ServerConfig,
+
+    fn init(c: *Callers, r: *Rig) !void {
+        const alloc = testing.allocator;
+        c.slots = try Slots.init(alloc, &r.model, .{ .max_context = 4096, .turn = r.tok.special_to_id.get("<|im_start|>") }, 2, std.math.maxInt(usize));
+        c.s = try Scheduler.create(alloc, testing.io, &c.slots, .{ .chunk = 64 });
+        try c.s.start();
+        c.own = .{ .io = testing.io, .slots = &c.slots, .scheduler = c.s, .tokenizer = &r.tok, .max_tokens = 4, .default_sample = .{}, .queue_timeout_ms = 30_000, .api_key = "made-up", .test_peer = .loopback };
+        c.guest = c.own;
+        c.guest.test_peer = .neighbour;
+        c.other_guest = c.guest;
+        c.other_guest.test_peer_addr = @splat(9);
+        c.remote = c.own;
+        c.remote.test_peer = .other;
+    }
+
+    fn deinit(c: *Callers) void {
+        c.s.destroy();
+        c.slots.deinit();
+    }
+};
+
+test "prefix cache over HTTP: a guest without the key reuses only what it sent itself" {
+    var r: Rig = undefined;
+    try r.init(testing.allocator);
+    defer r.deinit();
+    var c: Callers = undefined;
+    try c.init(&r);
+    defer c.deinit();
+    try testing.expectEqual(0, try cached(c.own, "", sys, "hello"));
+    try testing.expect(try cached(c.own, "", sys, "zebra") >= sys.len); // the owner, as ever
+    try testing.expectEqual(0, try cached(c.guest, "", sys, "hello"));
+    try testing.expect(try cached(c.guest, "", sys, "quick") >= sys.len); // its own
+    try testing.expectEqual(0, try cached(c.other_guest, "", sys, "hello"));
+    // the key from another machine is the owner's
+    try testing.expect(try cached(c.remote, "made-up", sys, "vivid") >= sys.len);
+    try testing.expect(try cached(c.own, "", sys, "mango") >= sys.len);
+}
+
+test "prefix cache over HTTP: a guest's count does not depend on the owner's prompt" {
+    var r: Rig = undefined;
+    try r.init(testing.allocator);
+    defer r.deinit();
+    var got: [2]usize = undefined;
+    for ([_][]const u8{ "m", "z" }, &got) |next, *g| { // the owner's text goes on with m
+        var c: Callers = undefined;
+        try c.init(&r);
+        defer c.deinit();
+        _ = try cached(c.own, "", sys ++ "mango", "hi");
+        var a: [sys.len + 5]u8 = undefined;
+        var b: [sys.len + 5]u8 = undefined;
+        _ = try cached(c.guest, "", try std.fmt.bufPrint(&a, "{s}{s}wwww", .{ sys, next }), "hi");
+        g.* = try cached(c.guest, "", try std.fmt.bufPrint(&b, "{s}{s}vvvv", .{ sys, next }), "hi");
+    }
+    try testing.expectEqual(got[1], got[0]);
+}
+
+test "health tells a guest without the key only that the server is up" {
+    var r: Rig = undefined;
+    try r.init(testing.allocator);
+    defer r.deinit();
+    var c: Callers = undefined;
+    try c.init(&r);
+    defer c.deinit();
+    _ = try cached(c.own, "", sys, "hello");
+    const req = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const mine = try send(testing.allocator, c.own, req);
+    defer testing.allocator.free(mine);
+    for ([_][]const u8{ "\"sessions\":", "\"prefix_cache\":", "\"tokens_generated\":" }) |k| try testing.expect(std.mem.indexOf(u8, mine, k) != null);
+    const theirs = try send(testing.allocator, c.guest, req);
+    defer testing.allocator.free(theirs);
+    try testing.expect(std.mem.indexOf(u8, theirs, "\"engine\":\"zinc\"") != null and std.mem.indexOf(u8, theirs, "\"model_loaded\":") != null);
+    for ([_][]const u8{ "sessions", "prefix", "tokens", "waiting", "pid", "uptime", "tok_s" }) |k| try testing.expect(std.mem.indexOf(u8, theirs, k) == null);
+}
+
+test "the owner's hits and cached_tokens are what they were" {
+    var r: Rig = undefined;
+    try r.init(testing.allocator);
+    defer r.deinit();
+    var c: Callers = undefined;
+    try c.init(&r);
+    defer c.deinit();
+    var got: [3][2]usize = undefined;
+    for (&got, [_][]const u8{ sys, sys, sys ++ "mango" }, [_][]const u8{ "hello", "zebra", "vivid" }) |*g, system, user| {
+        const req = try std.fmt.allocPrint(testing.allocator, "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n\r\n" ++
+            "{{\"max_tokens\":2,\"messages\":[{{\"role\":\"system\",\"content\":\"{s}\"}},{{\"role\":\"user\",\"content\":\"{s}\"}}]}}", .{ system, user });
+        defer testing.allocator.free(req);
+        const reply = try send(testing.allocator, c.own, req);
+        defer testing.allocator.free(reply);
+        g.* = .{ try field(reply, "\"cache_n\":"), try field(reply, "\"cached_tokens\":") };
+    }
+    const h = try send(testing.allocator, c.own, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    defer testing.allocator.free(h);
+    // as counted before callers were told apart
+    try testing.expectEqual([3][2]usize{ .{ 0, 0 }, .{ 441, 441 }, .{ 0, 0 } }, got);
+    try testing.expectEqual(1, try field(h, "\"shared\":{\"hits\":"));
+}
