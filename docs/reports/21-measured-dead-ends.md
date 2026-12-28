@@ -47,5 +47,7 @@ worked out from recorded runs, not timed on the model.
 | Let the whole Mac wire 58 % of its memory, not 48 (M4, 16 GB) | with 11 GB free 19.8 against 20.3 tok/s, two turns each; +5 to 9 % only on a Mac with everything closed. A turn swapped out 50 MB | `archive/mac-wired` |
 | Read experts that several rows use only once (Mac) | 0.7 ms of a round of about 100 ms | idea only |
 | DSpine2 as the drafter on a Mac | estimate: 26 against 28.6 tok/s for the small head | idea only |
+| Run the last test ahead in a copy of the project after an edit | 188 benchmark runs, 799 commands: the next command was the last test again 78 times, 16.5 s in all (median 116 ms, longest 624 ms). Small test suites; count again on a project with slow tests | idea only |
+| Run a read-only call while its arguments are still written | the same runs: 491 `read_file` 0.2 s in all, 107 `search` 0.0 s; after the last argument only the closing tags are still to be written | idea only |
 | "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
 | A rule for bulk edits by `sed` in the instructions | no gain in 6 of 6 runs | removed |
