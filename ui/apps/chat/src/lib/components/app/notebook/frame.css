@@ -1,26 +1,28 @@
 /* Where everything sits: sizes and distances as drawn (1440 by 900). */
 .nb-frame { display: flex; height: 100dvh; overflow: hidden; background: var(--nb-ground); color: var(--nb-text); font-family: var(--nb-font); }
 .nb-frame button { cursor: pointer; }
+/* two sizes of icon button: a main one like the message field's, a small one inside a row */
+.nb-frame { --nb-main: 40px; --nb-small: 32px; }
 .nb-frame button:disabled { cursor: default; }
 
 /* the list: flat on the ground */
 .nb-sidebar { display: flex; flex-direction: column; flex: none; width: 250px; padding: 20px 12px 14px; min-height: 0; font: 14.5px/1.55 var(--nb-font); color: var(--nb-dim); }
 .nb-sidebar nav { display: flex; flex-direction: column; }
 .nb-brand { display: flex; align-items: center; gap: 4px; flex: none; height: 40px; margin-bottom: 12px; }
-.nb-nav { display: flex; align-items: center; gap: 11px; flex: none; height: 36px; padding: 0 10px; border-radius: 12px; white-space: nowrap; text-align: left; color: inherit; }
+.nb-nav { display: flex; align-items: center; gap: 11px; flex: none; height: var(--nb-main); padding: 0 10px; border-radius: 12px; white-space: nowrap; text-align: left; color: inherit; }
 .nb-nav:hover, .nb-nav:focus-visible { background: var(--nb-hover); color: var(--nb-text); }
 .nb-nav svg { flex: none; }
-.nb-z { position: relative; top: 1px; gap: 10px; height: 28px; margin-block: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: var(--nb-text); }
-.nb-fold { display: grid; place-items: center; flex: none; width: 36px; height: 36px; margin: 0 0 0 auto; border-radius: 12px; color: var(--nb-dim); transition: opacity 140ms ease-out, background-color 140ms ease-out; }
+.nb-z { position: relative; top: 1px; gap: 10px; margin-block: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: var(--nb-text); }
+.nb-fold { display: grid; place-items: center; flex: none; width: var(--nb-main); height: var(--nb-main); margin: 0 0 0 auto; border-radius: 12px; color: var(--nb-dim); transition: opacity 140ms ease-out, background-color 140ms ease-out; }
 .nb-fold:hover, .nb-fold:focus-visible { background: var(--nb-hover); color: var(--nb-text); }
 .nb-rail .nb-fold { margin: 0; }
 .nb-chats { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow: hidden auto; white-space: nowrap; margin-top: 18px; }
-.nb-chats li { position: relative; display: flex; align-items: center; flex: none; height: 36px; border-radius: 12px; }
-.nb-chats a { flex: 1; min-width: 0; height: 100%; overflow: hidden; padding: 0 40px 0 12px; border-radius: 12px; line-height: 36px; text-overflow: ellipsis; white-space: nowrap; -webkit-touch-callout: none; }
+.nb-chats li { position: relative; display: flex; align-items: center; flex: none; height: var(--nb-main); border-radius: 12px; }
+.nb-chats a { flex: 1; min-width: 0; height: 100%; overflow: hidden; padding: 0 42px 0 12px; border-radius: 12px; line-height: var(--nb-main); text-overflow: ellipsis; white-space: nowrap; -webkit-touch-callout: none; }
 .nb-chats a:focus-visible, .nb-chats .nb-more:focus-visible { outline-offset: -2px; }
 .nb-chats li:hover, .nb-chats li:focus-within, .nb-chats li.nb-open { background: var(--nb-hover); color: var(--nb-text); }
 .nb-chats li.nb-on { background: var(--nb-on); color: var(--nb-bright); }
-.nb-chats .nb-more { position: absolute; right: 8px; top: 5px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: none; color: inherit; opacity: 0; }
+.nb-chats .nb-more { position: absolute; right: 4px; top: 4px; display: grid; place-items: center; width: var(--nb-small); height: var(--nb-small); border-radius: 10px; background: none; color: inherit; opacity: 0; }
 .nb-chats .nb-more svg { width: 18px; height: 18px; }
 .nb-dot { position: absolute; right: 18px; width: 6px; height: 6px; border-radius: 50%; background: var(--nb-orange); pointer-events: none; }
 .nb-chats li:hover .nb-dot, .nb-chats li:focus-within .nb-dot { opacity: 0; }
@@ -32,7 +34,7 @@
 .nb-rail .nb-nav > span { transition-duration: 90ms; }
 .nb-rail .nb-chats { transition-duration: 100ms; }
 .nb-rail { width: 64px; }
-.nb-rail .nb-nav:not(.nb-z) { width: 40px; }
+.nb-rail .nb-nav { width: var(--nb-main); }
 .nb-nav > span { white-space: nowrap; }
 .nb-rail .nb-nav > span { opacity: 0; }
 .nb-rail .nb-nav { overflow: hidden; }
@@ -128,9 +130,9 @@
 /* figures and keys under a message: there on hover, taking no room */
 .nb-turn, .nb-reply { position: relative; }
 .nb-actions { display: flex; align-items: center; gap: 4px; font: 13.5px/18px var(--nb-font); color: var(--nb-icon); }
-.nb-turn > .nb-actions { position: absolute; top: 100%; right: 4px; height: 22px; opacity: 0; z-index: 1; }
+.nb-turn > .nb-actions { position: absolute; top: 100%; right: 0; height: var(--nb-small); opacity: 0; z-index: 1; }
 .nb-reply > .nb-actions { flex-wrap: wrap; margin: 6px 0 0 -8px; }
-.nb-reply > .nb-actions > button, .nb-reply .zs-sources > button { display: flex; align-items: center; justify-content: center; gap: 8px; height: 34px; min-width: 34px; padding: 0 8px; border-radius: 11px; transition: background-color 160ms, color 160ms; }
+.nb-reply > .nb-actions > button, .nb-reply .zs-sources > button { display: flex; align-items: center; justify-content: center; gap: 8px; height: var(--nb-small); min-width: var(--nb-small); padding: 0 7px; border-radius: 10px; transition: background-color 160ms, color 160ms; }
 .nb-reply > .nb-actions > button:hover, .nb-reply .zs-sources > button:hover { background: var(--nb-hover-row); color: var(--nb-text); }
 .nb-reply .zs-sources { font: 13.5px/1.6 var(--nb-font); color: var(--nb-icon); }
 .nb-reply .zs-sources:has(ol) { flex-basis: 100%; }
@@ -143,10 +145,12 @@
 @media (hover: hover) { .nb-reply > .nb-actions.nb-quiet { opacity: 0; } .nb-reply:hover > .nb-actions.nb-quiet, .nb-reply > .nb-actions.nb-quiet:focus-within { opacity: 1; } }
 .nb-turn:hover .nb-actions, .nb-turn > .nb-actions:focus-within { opacity: 1; }
 .nb-actions button:hover { color: var(--nb-text); }
+.nb-turn > .nb-actions button svg { width: 18px; height: 18px; }
+.nb-turn > .nb-actions button { display: grid; place-items: center; width: var(--nb-small); height: var(--nb-small); border-radius: 10px; }
 
 /* the field */
 .nb-files { padding-bottom: 12px; }
-.nb-down { position: absolute; top: -42px; left: 50%; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 10px; background: var(--nb-field); color: var(--nb-dim); z-index: 2; }
+.nb-down { position: absolute; top: -42px; left: 50%; display: grid; place-items: center; width: var(--nb-small); height: var(--nb-small); border-radius: 10px; background: var(--nb-field); color: var(--nb-dim); z-index: 2; }
 
 /* a new chat (proposed/start-page.png, not agreed yet: all of it is here): one line and the
    field in the middle of the sheet; the field moves down with the first message */
@@ -161,7 +165,12 @@
 
 /* the second sheet: the chat's files */
 .nb-panel { position: relative; display: flex; flex-direction: column; flex: none; width: var(--nb-wide, min(640px, 44vw)); max-width: 70vw; outline: none; min-width: 0; margin: 14px 0 0 10px; overflow: hidden; background: var(--nb-sheet); border-radius: 22px 0 0 22px; font-family: var(--nb-font); color: var(--nb-text); }
-.nb-panel .zs-tabs { display: flex; align-items: center; gap: 14px; padding: 20px 24px 14px; font-size: 15px; color: var(--nb-dim); }
+.nb-panel .zs-tabs .zs-get, .nb-panel .nb-find .zs-get { display: grid; place-items: center; flex: none; width: var(--nb-main); height: var(--nb-main); margin-inline: -4px; padding: 0; border-radius: 12px; }
+.nb-panel .nb-find .zs-get { width: var(--nb-small); height: var(--nb-small); margin: 0; border-radius: 10px; }
+.nb-panel .zs-tabs .zs-get .zs-icon, .nb-panel .nb-find .zs-get .zs-icon { width: 20px; height: 20px; stroke-width: 1.7; }
+.nb-panel .nb-find .zs-get .zs-icon { width: 18px; height: 18px; }
+.nb-panel .zs-tabs .zs-get:hover:not(:disabled), .nb-panel .nb-find .zs-get:hover { background: var(--nb-hover-row); color: var(--nb-text); }
+.nb-panel .zs-tabs { display: flex; align-items: center; gap: 14px; padding: 10px 14px 6px; font-size: 15px; color: var(--nb-dim); }
 .nb-panel .zs-tablist { display: flex; flex: 1; min-width: 0; gap: 26px; overflow-x: auto; }
 .nb-panel .zs-tablist button { flex: none; color: var(--nb-dim); }
 .nb-panel .zs-tablist button[aria-selected='true'] { color: var(--nb-bright); font-weight: 600; }

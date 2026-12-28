@@ -105,7 +105,7 @@
 			<Icon name="zinc" size={22} /><span>Zinc</span>
 		</button>
 		{#if open}
-			<button aria-label="Close sidebar" class="nb-fold" onclick={() => (uiStore.isSidebarExpanded = false)} title="Close sidebar" type="button"><Icon name="panel" size={19} /></button>
+			<button aria-label="Close sidebar" class="nb-fold" onclick={() => (uiStore.isSidebarExpanded = false)} title="Close sidebar" type="button"><Icon name="panel" /></button>
 		{/if}
 	</div>
 	<nav>
