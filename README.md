@@ -105,11 +105,17 @@ Telemetry is off unless you turn it on. [What a report holds](docs/telemetry.md)
 
 ## The model
 
-**The default model is Qwen's own [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B).**
+**The default model is Qwen's [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), as Qwen made it.**
+
+Zinc 1.0 to 1.2 shipped a copy of it with its refusals removed. A computer that has that one keeps it, and Zinc says how to get the new one (42 GB more). To have the former one on a new computer:
+
+```sh
+zn pull Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B
+```
 
 The original is 112 GB, Zinc's version 42 GB. What every token needs stays on the graphics card, the experts run on the processor, and a 22 GB table is read from the SSD as it goes.
 
-Quality is the distance to the uncompressed model (KL, lower is better): code 0.033, math 0.019, prose 0.123, measured on 1.1.1.
+Quality is the distance to the uncompressed model (KL, lower is better): code 0.033, math 0.019, prose 0.123, measured on 1.1.1 with the former default.
 
 Zinc is written in Zig and C, for CUDA, Vulkan, HIP and Metal. HIP has not run the model yet.
 
@@ -126,4 +132,4 @@ Zinc is written in Zig and C, for CUDA, Vulkan, HIP and Metal. HIP has not run t
 
 [Quickstart](docs/quickstart.md) · [Docs](docs/README.md) · [Contributing](CONTRIBUTING.md) (AI-assisted work is welcome, under the DCO) · [Sponsor](https://github.com/sponsors/bybrooklyn)
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Bundled: Wuffs (Apache-2.0 OR MIT), the llama.cpp chat UI (MIT). The DSpine2 drafter follows Tencent's sglang_dspine (Apache-2.0). The model weights are Qwen's, modified by OBLITERATUS (Apache-2.0).
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Bundled: Wuffs (Apache-2.0 OR MIT), the llama.cpp chat UI (MIT). The DSpine2 drafter follows Tencent's sglang_dspine (Apache-2.0). The model weights are Qwen's (Apache-2.0). The former default's were modified by OBLITERATUS.
