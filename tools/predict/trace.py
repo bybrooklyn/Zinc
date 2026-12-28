@@ -21,14 +21,15 @@ def load(path):
     while off < len(b):
         kind = chr(b[off]); n, = struct.unpack_from("<I", b, off + 1); off += 5
         if kind == "T":
-            # interleaved per layer: [x H f16][K ids u16][K w f16] per layer
+            # per layer: [x H f16] then K pairs [id u16][weight f16]
             x = np.empty((L, H), np.float32); sel = np.empty((L, K), np.uint16); w = np.empty((L, K), np.float32)
             lb = 2 * H + 4 * K
             for li in range(L):
                 base = off + li * lb
                 x[li] = np.frombuffer(b, "<f2", H, base).astype(np.float32)
-                sel[li] = np.frombuffer(b, "<u2", K, base + 2 * H)
-                w[li] = np.frombuffer(b, "<f2", K, base + 2 * H + 2 * K).astype(np.float32)
+                pairs = np.frombuffer(b, "<u2", 2 * K, base + 2 * H)  # id, weight, id, weight, ...
+                sel[li] = pairs[0::2]
+                w[li] = pairs[1::2].view("<f2").astype(np.float32)
             off += n * lb
             toks_x.append(x); toks_sel.append(sel); toks_w.append(w)
         elif kind == "M":

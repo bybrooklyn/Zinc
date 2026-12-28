@@ -40,7 +40,8 @@ with open(out, "wb") as f:
         f.write(b"T"); f.write(struct.pack("<I", L))
         for li in range(L):  # interleaved per layer, as the writer does
             f.write(X[t, li].astype("<f2").tobytes())
-            f.write(sel[t, li].astype("<u2").tobytes()); f.write(wts[t, li].astype("<f2").tobytes())
+            for e, wt in zip(sel[t, li], wts[t, li]):  # id, weight pairs
+                f.write(struct.pack("<He", int(e), float(wt)))
         f.write(b"M"); f.write(struct.pack("<III", 1, int(sel[t, 0, 0]), t))
         f.write(heads[t].astype("<f2").tobytes()); f.write(X[t, -1].astype("<f2").tobytes())
 print(f"wrote {out}: {N} tokens L={L} E={E} K={K} H={H}")
