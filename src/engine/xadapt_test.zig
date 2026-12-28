@@ -27,6 +27,7 @@ const Run = struct {
     logits: []f32,
     toks: [n_tok]u32,
     held: [n_tok]u64,
+    res: [n_tok]usize = @splat(0), // resident layers
     shrink_us: u64,
 
     fn deinit(r: Run) void {
@@ -36,6 +37,11 @@ const Run = struct {
 
 /// Greedy decode from an 8-token prompt with a 2-slot cache; each step's budget code from
 /// `sched` (taken after that step's fills, so it shows from the next step on).
+/// The widest half a slot takes.
+var widest_bits: [2]u8 = .{ 4, 4 };
+/// No cache at all: every routed expert on the CPU.
+var no_cache = false;
+
 fn gen(w: *Wide, gpu: *Gpu, sched: []const Step) !Run {
     const gpa = t.allocator;
     const m = &w.model;
@@ -47,27 +53,33 @@ fn gen(w: *Wide, gpu: *Gpu, sched: []const Step) !Run {
     const d = try qwen4.devstep.Dev.init(gpa, gpu, m);
     defer d.deinit();
     if (d.xc) |x| x.deinit();
-    const sb = xcache.XCache.slotBytes(c.hidden_size, c.moe_inter);
-    d.xc = (try xcache.XCache.init(gpa, gpu, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, 2 * m.layers.len * sb, c.top_k, .{})).?;
+    const sb = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, widest_bits);
+    d.xc = (try xcache.XCache.init(gpa, gpu, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, 2 * m.layers.len * sb, c.top_k, .{ .bits = widest_bits })).?;
     try t.expectEqual(@as(usize, 2), d.xc.?.quota);
+    try d.xc.?.takeModel(m.layers); // (wide layers' kernels; nothing for the other files)
+    if (no_cache) {
+        d.xc.?.deinit();
+        d.xc = null;
+    }
     try d.push(&st);
     st.dev = d;
-    const a = try xadapt.Adapt.create(gpa, d.xc.?, m, 0, .{});
-    defer a.destroy();
+    const a: ?*xadapt.Adapt = if (d.xc) |x| try xadapt.Adapt.create(gpa, x, m, 0, .{}) else null;
+    defer if (a) |v| v.destroy();
     var r: Run = .{ .logits = try gpa.alloc(f32, n_tok * V), .toks = undefined, .held = undefined, .shrink_us = 0 };
     errdefer r.deinit();
     var prng = std.Random.DefaultPrng.init(0xada);
     var tok: u32 = 1;
     for (0..n_tok) |i| {
-        for (sched) |s| if (s.at == i) a.setBudget(s.b);
+        for (sched) |s| if (s.at == i) a.?.setBudget(s.b);
         if (i < 8) tok = prng.random().uintLessThan(u32, 320);
         const l = (try m.step(&st, tok, true)).?;
         @memcpy(r.logits[i * V ..][0..V], l);
         tok = @intCast(std.mem.indexOfMax(f32, l));
         r.toks[i] = tok;
-        r.held[i] = d.xc.?.heldBytes();
+        r.held[i] = if (d.xc) |x| x.heldBytes() else 0;
+        r.res[i] = if (a) |v| v.nres else 0;
     }
-    r.shrink_us = a.st.max_shrink_us;
+    r.shrink_us = if (a) |v| v.st.max_shrink_us else 0;
     try t.expect(!gpu.failed);
     return r;
 }
@@ -122,6 +134,44 @@ test "adaptive VRAM: grow and shrink mid-generation keep the tokens; same schedu
     for (base.logits, a.logits) |x, y| worst = @max(worst, @abs(x - y));
     std.debug.print("adaptive VRAM: {d} of {d} greedy tokens differ from the fixed cache; worst logit diff {e:.2}; held {d}..{d} KB; shrink {d} us\n", .{ diff, n_tok, worst, a.held[70] >> 10, a.held[50] >> 10, a.shrink_us });
     try t.expectEqual(@as(usize, 0), diff);
+}
+
+test "adaptive VRAM: layers with halves of every format, all resident and as they go back to slots, give the CPU's bits" {
+    const xr = @import("xroute.zig");
+    const xr_saved = .{ xr.on, xr.pipe, xr.loop };
+    defer xr.on, xr.pipe, xr.loop = xr_saved;
+    const gpu = Gpu.init(t.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (hal.Backend.vmmGranularity() == 0 or hal.api != .cuda or hal.hip) return error.SkipZigTest;
+    var w: Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    const xmix = @import("xmix_test.zig");
+    try xmix.kindsFile(&w, null, 7, &xmix.wide_kinds, &(xmix.wide_kinds ++ .{ .tcq3r, .tcq4 }));
+    _ = try offload.upload(gpu, &w.model, .{ .reserve = 0 });
+    xadapt.policy = codes;
+    defer xadapt.policy = placement.split;
+    xadapt.fill_step = 3; // (a layer over several steps)
+    defer xadapt.fill_step = 4;
+    widest_bits = .{ 8, 8 };
+    defer widest_bits = .{ 4, 4 };
+    // every expert on the CPU
+    no_cache = true;
+    const cpu_ = gen(&w, gpu, &.{});
+    no_cache = false;
+    const cpu = try cpu_;
+    defer cpu.deinit();
+    // every layer resident; then, as when a chat grows past the room, layers go back to slots, two come again, all
+    // go, and at last every one is resident once more
+    const L = w.model.layers.len;
+    const sched = [_]Step{ .{ .at = 0, .b = code(L, 0) }, .{ .at = 30, .b = code(1, 4) }, .{ .at = 45, .b = code(2, 8) }, .{ .at = 60, .b = code(0, 1) }, .{ .at = 70, .b = code(L, 0) } };
+    const a = try gen(&w, gpu, &sched);
+    defer a.deinit();
+    try t.expectEqual(L, a.res[29]);
+    try t.expectEqual(1, a.res[44]);
+    try t.expectEqual(0, a.res[69]);
+    try t.expectEqual(L, a.res[n_tok - 1]);
+    try t.expectEqualSlices(u32, @ptrCast(cpu.logits), @ptrCast(a.logits));
 }
 
 test "adaptive VRAM: a refused allocation shrinks on the step thread and retries" {

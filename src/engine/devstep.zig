@@ -1693,7 +1693,7 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
     if (hal.metal) return null; // one memory: nothing to copy (xwrap.zig)
     if (model.layers.len == 0 or model.layers[0].moe.bp == null or !gpu.act8) return null;
     const c = &model.cfg;
-    const per = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, bpx.widest(model)) * c.num_experts;
+    const per = xcache.XCache.planBytes(c.hidden_size, c.moe_inter, model) * c.num_experts;
     const cap = placement.cacheMax() orelse std.math.maxInt(u64);
     var nres = @min(residentLayers(gpu, model), cap / per);
     const room = ((cap - nres * per) / xcache.slab_bytes * xcache.slab_bytes) >> 20; // MB the slots may take, whole slabs
@@ -1732,6 +1732,9 @@ fn makeCache(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !?*xcache.X
         x.deinit();
         return null;
     };
+    var left: usize = 0;
+    for (model.layers) |*l| left += @intFromBool(l.moe.bp != null and !bpx.cacheable(l.moe.bp.?));
+    if (left > 0) std.debug.print("expert cache: {d} of {d} layers mix formats no kernels here run together; their experts run on the CPU\n", .{ left, model.layers.len });
     if (gpa.alloc(?bpx.Layer, model.layers.len)) |bps| {
         defer gpa.free(bps);
         for (bps, model.layers) |*b, *l| b.* = l.moe.bp;
@@ -1764,7 +1767,7 @@ fn plannedMb(p: placement.Plan, free: u64, nres: usize, per: u64, slot: u64, lay
 }
 
 fn planned(p: placement.Plan, gpu: *Gpu, model: *const Model, nres: usize, per: u64) u64 {
-    const slot = xcache.XCache.slotBytesBits(model.cfg.hidden_size, model.cfg.moe_inter, bpx.widest(model));
+    const slot = xcache.XCache.planBytes(model.cfg.hidden_size, model.cfg.moe_inter, model);
     return plannedMb(p, gpu.freeVram(), nres, per, slot, model.layers.len);
 }
 
@@ -1774,9 +1777,17 @@ fn residentLayers(gpu: *Gpu, model: *const Model) usize {
     const want: usize = if (libc.getenv("ZINC_XRES_LAYERS")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch 0 else if (placement.current) |p| p.xres_layers else 0;
     if (want == 0) return 0;
     const c = &model.cfg;
-    const per = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, bpx.widest(model)) * c.num_experts;
     const keep = placement.headroom + placement.keepBytes() + placement.mtp_pending + (if (placement.current) |p| p.attn_bytes else 0);
-    return @min(want, model.layers.len, (gpu.freeVram() -| keep) / per);
+    const room = gpu.freeVram() -| keep;
+    const bits = bpx.widest(model);
+    var n: usize = 0;
+    var sum: u64 = 0;
+    for (model.layers[0..@min(want, model.layers.len)]) |*l| {
+        sum += if (l.moe.bp) |bp| xcache.XCache.residentBytes(c.hidden_size, c.moe_inter, bits, bp) else 0;
+        if (sum > room) break;
+        n += 1;
+    }
+    return n;
 }
 
 /// Whether every per-token weight is in VRAM (the device step needs all of them).

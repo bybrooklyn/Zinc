@@ -10,6 +10,7 @@ const bpx = @import("bpx.zig");
 const xl = @import("xlayout.zig");
 const xcache = @import("xcache.zig");
 const det = @import("determinism_test.zig");
+const placement = @import("placement.zig");
 const Kind = bpx.Kind;
 const mh = xcache.max_hits;
 const none: u32 = 0xffffffff;
@@ -23,16 +24,31 @@ fn randomMat(rnd: std.Random, k: Kind, data: []u8, scales: []u16) void {
     }
 }
 
-/// A file of one layer a kinds entry (two halves alike) or per expert `four` of 8 at tcq4 (null), its layers.
+/// A wide layer's half formats. Expert i of the wide layers takes pair i % 25 of them (gate_up, down), so four layers
+/// of 8 experts have every pair.
+pub const wide_kinds = [_]Kind{ .bp2, .tcq3r, .tcq4, .q6, .q8s };
+fn widePair(i: usize) [2]Kind {
+    const p = i * 7 % 25; // (7: each layer gets both narrow and wide halves)
+    return .{ wide_kinds[p / 5], wide_kinds[p % 5] };
+}
+/// The kinds entry that stands for a wide layer.
+const wide_mark: [2]Kind = .{ .q8, .q8 };
+
+/// A file of one layer a kinds entry (two halves alike), or per expert one of 3 at tcq4 (null) or wide (wide_mark), its layers.
 const Rig = struct { l: bpx.Layout, bytes: []align(4096) u8, layers: []?bpx.Layer };
 fn rig(a: std.mem.Allocator, rnd: std.Random, H: usize, I: usize, E: usize, kinds: []const ?[2]Kind) !Rig {
     var l: bpx.Layout = .{ .layers = kinds.len, .experts = E, .hidden = H, .inter = I };
     const ge = try a.alloc(Kind, kinds.len * E);
     const de = try a.alloc(Kind, kinds.len * E);
+    var nw: usize = 0; // wide experts so far
     for (kinds, 0..) |k, li| for (0..E) |e| {
         const one: Kind = if (e % 3 == 1) .tcq4 else .tcq3r;
-        ge[li * E + e] = if (k) |x| x[0] else one;
-        de[li * E + e] = if (k) |x| x[1] else one;
+        const w = widePair(nw);
+        if (k) |x| if (x[0] == .q8) {
+            nw += 1;
+        };
+        ge[li * E + e] = if (k) |x| (if (x[0] == .q8) w[0] else x[0]) else one;
+        de[li * E + e] = if (k) |x| (if (x[0] == .q8) w[1] else x[1]) else one;
         if (e == 0) l.plan.gu[li] = ge[li * E];
         if (e == 0) l.plan.dn[li] = de[li * E];
     };
@@ -334,18 +350,144 @@ test "the VRAM cache runs tcq3r and tcq4 experts of one layer as the CPU does, b
     }
 }
 
+test "a wide layer: halves of any two of bp2, tcq3r, tcq4, q6 and q8s; alike experts keep their own kernels" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(1);
+    const r = try rig(a, prng.random(), 256, 128, 8, &.{ wide_mark, .{ .bp2, .tcq3r }, .{ .tcq3r, .tcq4 }, .{ .q8s, .q8s }, .{ .bp2, .q6 }, .{ .tcq3r, .q8s }, null });
+    const m = r.layers;
+    try t.expect(bpx.isWide(m[0].?) and m[0].?.cacheable_.?);
+    // alike, but tcq3r beside a format that is no trellis: no other kernels
+    try t.expect(bpx.isWide(m[1].?) and bpx.isWide(m[5].?));
+    for ([_]usize{ 2, 3, 4, 6 }) |li| try t.expect(!bpx.isWide(m[li].?) and m[li].?.cacheable_.?);
+    try t.expectEqual(@as(u6, 0o01), bpx.wideCode(m[1].?, 0));
+    try t.expectEqual(@as(u6, 0o14), bpx.wideCode(m[5].?, 0));
+    // a half in a format the wide kernels lack leaves the layer to the CPU
+    const n = try rig(a, prng.random(), 256, 128, 8, &.{.{ .bp2, .q4 }});
+    var two = n.layers[0].?;
+    var gu = try a.dupe(bpx.XMat, two.gu);
+    gu[1] = m[2].?.gu[1];
+    two.gu = gu;
+    two.cacheable_ = null;
+    try t.expect(!bpx.isWide(two) and !bpx.cacheable(two));
+}
+
+test "a wide layer: the plan counts its packed bytes and puts every layer in VRAM when they fit" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(1);
+    const E = 8;
+    const r = try rig(a, prng.random(), 2048, 512, E, &.{ wide_mark, wide_mark, wide_mark, wide_mark });
+    const L = r.layers.len;
+    const Lay = struct { moe: struct { bp: ?bpx.Layer } };
+    var ls: [4]Lay = undefined;
+    for (&ls, r.layers) |*v, b| v.* = .{ .moe = .{ .bp = b } };
+    const model: struct { layers: []Lay } = .{ .layers = &ls };
+    const widest = bpx.widest(model);
+    try t.expectEqual([2]u8{ 8, 8 }, widest);
+    var packed_: u64 = 0;
+    for (r.layers) |b| packed_ += xcache.XCache.residentBytes(2048, 512, widest, b.?);
+    const mean = xcache.XCache.planBytes(2048, 512, model);
+    try t.expect(mean < xcache.XCache.slotBytesBits(2048, 512, widest));
+    try t.expect(L * E * mean >= packed_ and L * E * mean < packed_ + L * E * 256);
+    const z: placement.Sizes = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = mean, .layers = L, .experts = E, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 };
+    try t.expectEqual(L, placement.split(z, L * E * mean, .{}).layers);
+    try t.expect(placement.split(z, L * E * mean - 1, .{}).layers < L);
+}
+
+test "the VRAM cache runs wide layers as the CPU does, bit for bit (every pair of bp2, tcq3r, tcq4, q6, q8s; slots, packed resident layers)" {
+    if (hal.metal or hal.hip or hal.vulkan()) return testkit.skip("wide layers are CUDA's", .{});
+    const gpa = t.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return testkit.noGpu("no device", .{});
+    defer gpu.deinit();
+    gpu.act8 = true;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(13);
+    const rnd = prng.random();
+    const E = Bed.E;
+    const saved = .{ xcache.one_size, xcache.slab_bytes };
+    defer {
+        xcache.one_size = saved[0];
+        xcache.slab_bytes = saved[1];
+    }
+    for ([_][2]usize{ .{ 2048, 512 }, .{ 2048, 512 }, .{ 256, 128 }, .{ 1024, 384 } }, [_]bool{ true, false, true, false }, [_]usize{ 4 << 20, 4 << 20, 4 << 20, 4 << 20 }) |shape, one, slab| {
+        xcache.slab_bytes = slab; // (several slabs a class, and each class at least one)
+        const H, const I = shape;
+        xcache.one_size = one;
+        // wide layers beside a tcq3r/tcq4 one and a uniform bp3/q4 one, which keep their own kernels in the same pool
+        const r = try rig(a, rnd, H, I, E, &.{ wide_mark, null, wide_mark, .{ .bp3, .q4 }, .{ .q6, .q6 }, wide_mark, .{ .bp2, .tcq3r }, wide_mark });
+        const L = r.layers.len;
+        try t.expect(bpx.isWide(r.layers[0].?) and !bpx.isWide(r.layers[1].?) and !bpx.isWide(r.layers[4].?) and bpx.isWide(r.layers[6].?));
+        const x = (try xcache.XCache.init(gpa, gpu, L, E, H, I, L * E * xcache.XCache.slotBytesBits(H, I, .{ 8, 8 }), mh, .{ .fills = E, .bits = .{ 8, 8 } })).?;
+        defer x.deinit();
+        try x.takeFormats(r.layers);
+        if (!x.region.fixed) try t.expectEqual(!one, x.two != null);
+        if (x.two) |w| try t.expectEqual(@as(usize, 15), w.sh.n);
+        var d = try Bed.init(a, rnd, x);
+        defer d.deinit();
+        var n: usize = 0;
+        for (r.layers, 0..) |ob, li| {
+            const bp = ob.?;
+            d.cpu(bp);
+            try d.fill(li, bp);
+            const held = try d.check(li, bp, false);
+            if (one) try t.expectEqual(E, held);
+            n += held;
+            try x.makeResident(li, bp, .experts);
+            try t.expectEqual(E, try d.check(li, bp, true));
+        }
+        // (fifteen sizes in whole slabs: a class may end a slab short)
+        try t.expect(n >= if (one) L * E - 4 else L * E * 3 / 4);
+        // a wide resident layer takes its experts' own bytes, not a slot each
+        const packed_ = xcache.XCache.residentBytes(H, I, .{ 8, 8 }, r.layers[0].?);
+        try t.expectEqual(packed_, x.rlen[0]);
+        try t.expect(packed_ < E * x.slot_bytes);
+        for (x.res) |*p| {
+            hal.Backend.syncStream(gpu.stream) catch {};
+            hal.Backend.free(p.*);
+            p.* = 0;
+        }
+        for ([_]usize{ 5, 7, 2, E }) |q| {
+            try x.setQuota(0, q);
+            var left: usize = 0;
+            for (r.layers, 0..) |ob, li| {
+                d.cpu(ob.?);
+                left += try d.check(li, ob.?, false);
+                try d.fill(li, ob.?);
+                _ = try d.check(li, ob.?, false);
+            }
+            try t.expect(left > 0);
+        }
+        try t.expect(!gpu.failed);
+    }
+}
+
 /// The wide tiny model's experts as random tcq3r and tcq4 ones, both in every layer (from `seed`).
 pub fn trellisFile(w: *det.Wide, rotation: ?u64, seed: u64) !void {
+    const k = [_]Kind{ .tcq3r, .tcq4, .tcq3r };
+    return kindsFile(w, rotation, seed, &k, &k);
+}
+
+/// The wide tiny model with expert e of every layer in gu[e % gu.len] and dn[e % dn.len], random weights.
+pub fn kindsFile(w: *det.Wide, rotation: ?u64, seed: u64, gu: []const Kind, dn: []const Kind) !void {
     const a = w.arena.allocator();
     var l = bpx.Layout.forModel(&w.model);
     const n = l.layers * l.experts;
-    const ks = try a.alloc(Kind, n);
-    for (ks, 0..) |*k, i| k.* = if (i % 3 == 1) .tcq4 else .tcq3r;
-    l.plan.gu_e = ks;
-    l.plan.dn_e = ks;
+    const ge = try a.alloc(Kind, n);
+    const de = try a.alloc(Kind, n);
+    for (ge, de, 0..) |*g, *d, i| {
+        g.* = gu[i % gu.len];
+        d.* = dn[i % dn.len];
+    }
+    l.plan.gu_e = ge;
+    l.plan.dn_e = de;
     for (0..l.layers) |li| {
-        l.plan.gu[li] = ks[li * l.experts];
-        l.plan.dn[li] = ks[li * l.experts];
+        l.plan.gu[li] = ge[li * l.experts];
+        l.plan.dn[li] = de[li * l.experts];
     }
     const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), l.fileBytes());
     @memset(bytes, 0);
@@ -394,6 +536,50 @@ test "a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as wi
             try t.expectEqualSlices(u32, @ptrCast(off), @ptrCast(on));
         };
         det.all_resident = true; // routed on the GPU, the tables naming experts
+        const res = try det.run(&w, gpu, pool, 0, null);
+        det.all_resident = false;
+        defer gpa.free(res);
+        try t.expectEqualSlices(u32, @ptrCast(off), @ptrCast(res));
+    }
+    try t.expect(!gpu.failed);
+}
+
+test "a whole model with halves in bp2, tcq3r, tcq4, q6 and q8s in every layer decodes on the GPU's cache as with every expert on the CPU, bit for bit" {
+    if (hal.metal or hal.hip or hal.vulkan()) return testkit.skip("wide layers are CUDA's", .{});
+    const gpa = t.allocator;
+    const gpu = Gpu.init(gpa, 0) catch return testkit.noGpu("no device", .{});
+    defer gpu.deinit();
+    const xroute = @import("xroute.zig");
+    const saved = .{ xcache.one_size, xroute.on, det.cache_opts, xcache.slab_bytes };
+    defer {
+        xcache.one_size = saved[0];
+        xroute.on = saved[1];
+        det.cache_opts = saved[2];
+        xcache.slab_bytes = saved[3];
+        det.all_resident = false;
+    }
+    det.cache_opts.bits = .{ 8, 8 };
+    const pool = try @import("pool.zig").Pool.create(gpa, t.io, 4);
+    defer pool.destroy();
+    for ([_]?u64{ null, 0x5eed }) |rotation| {
+        var w: det.Wide = undefined;
+        try w.init();
+        defer w.deinit();
+        try kindsFile(&w, rotation, 7, &wide_kinds, &(wide_kinds ++ .{ .tcq3r, .tcq4 }));
+        for (w.model.layers) |*l| try t.expect(bpx.isWide(l.moe.bp.?) and bpx.cacheable(l.moe.bp.?));
+        _ = try @import("offload.zig").upload(gpu, &w.model, .{ .reserve = 0 });
+        const off = try det.run(&w, gpu, pool, 0, null);
+        defer gpa.free(off);
+        for ([_]usize{ 2, 5, 8 }) |slots| for ([_]bool{ true, false }) |one| for ([_]bool{ false, true }) |routed| {
+            xcache.one_size = one;
+            xroute.on = routed;
+            var s: [2]u64 = undefined;
+            const on = try det.run(&w, gpu, pool, slots, &s);
+            defer gpa.free(on);
+            try t.expect(s[0] > 0 and (det.last_xr[0] > 0) == routed);
+            try t.expectEqualSlices(u32, @ptrCast(off), @ptrCast(on));
+        };
+        det.all_resident = true; // routed on the GPU, the tables naming experts, the layers packed
         const res = try det.run(&w, gpu, pool, 0, null);
         det.all_resident = false;
         defer gpa.free(res);

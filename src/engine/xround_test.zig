@@ -54,6 +54,9 @@ fn cudaGpu() !*Gpu {
     return @import("../testkit.zig").skip("xround's kernels are CUDA only", .{});
 }
 
+/// The widest half a slot takes.
+var widest_bits: [2]u8 = .{ 4, 4 };
+
 /// The cache's slots filled with each layer's first experts, as fills would leave them.
 fn seedSlots(d: *devstep.Dev, m: *const model_zig.Model) !void {
     const x = d.xc.?;
@@ -61,9 +64,7 @@ fn seedSlots(d: *devstep.Dev, m: *const model_zig.Model) !void {
         const bp = l.moe.bp.?;
         if (!bpx.cacheable(bp)) continue;
         for (x.s.base[li]..x.s.base[li + 1], 0..) |sl, e| {
-            x.stage(&bp.gu[e], &bp.dn[e], x.rowbuf[0..x.slot_bytes]);
-            try hal.Backend.upload(x.pool + x.phys[sl] * x.stride, x.rowbuf[0..x.slot_bytes], d.gpu.stream);
-            try hal.Backend.syncStream(d.gpu.stream);
+            try x.fillSlot(li, e, sl, bp);
             x.s.owner[sl] = @intCast(e);
             x.s.slot_of[li * x.experts + e] = @intCast(sl);
         }
@@ -76,8 +77,8 @@ fn make(gpu: *Gpu, m: *model_zig.Model, slots: usize) !*devstep.Dev {
     errdefer d.deinit();
     if (d.xc) |x| x.deinit();
     d.xc = null;
-    const sb = xcache.XCache.slotBytes(c.hidden_size, c.moe_inter);
-    d.xc = (try xcache.XCache.init(t.allocator, gpu, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, slots * m.layers.len * sb, c.top_k, .{})).?;
+    const sb = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, widest_bits);
+    d.xc = (try xcache.XCache.init(t.allocator, gpu, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, slots * m.layers.len * sb, c.top_k, .{ .bits = widest_bits })).?;
     try d.xc.?.takeModel(m.layers);
     if (m.layers[0].moe.bp.?.rot != null) d.xc.?.rot = try @import("xrot.zig").XRot.init(t.allocator, gpu, c.hidden_size, c.moe_inter) orelse return error.SkipZigTest;
     return d;
@@ -235,6 +236,31 @@ test "rounds routed on the GPU with tcq3r and tcq4 experts in every layer are th
     defer r.deinit();
     try @import("xmix_test.zig").trellisFile(&r.w, null, 7);
     try sweep(&r);
+}
+
+test "rounds routed on the GPU with halves of every format in every layer are the CPU routing's, bit for bit" {
+    const xmix = @import("xmix_test.zig");
+    const one = xcache.one_size;
+    defer {
+        xcache.one_size = one;
+        widest_bits = .{ 4, 4 };
+    }
+    widest_bits = .{ 8, 8 };
+    xcache.one_size = true; // (every slot filled by hand: seedSlots)
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try xmix.kindsFile(&r.w, null, 7, &xmix.wide_kinds, &(xmix.wide_kinds ++ .{ .tcq3r, .tcq4 }));
+    for (r.w.model.layers) |*l| try t.expect(bpx.isWide(l.moe.bp.?));
+    try sweep(&r);
+    // slots filled by the rounds themselves, and a layer resident, packed. (The tiny model's pool is one slab of the
+    // driver's 2 MiB, so one slot size: xmix_test.zig has the several sizes.)
+    xcache.one_size = false;
+    for ([_]usize{ 3, r.w.model.cfg.num_experts }) |slots| {
+        var g = try both(r.gpu, &r.w.model, r.pool, .{ .on = true, .n = 0, .slots = slots, .res = 2 });
+        defer g.a.deinit();
+        try t.expect(g.cached > 0 and g.stats[2] > 0);
+    }
 }
 
 test "rounds routed on the GPU: layers the cache cannot take, and resident ones, between the routed ones" {
