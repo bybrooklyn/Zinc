@@ -144,6 +144,10 @@ pub const Adapt = struct {
     pub fn decide(a: *Adapt, now: u64, v: Vram) void {
         if (!a.mu.tryLock()) return; // mid-resize: the ledger and `held` disagree for now
         defer a.mu.unlock();
+        a.decideLocked(now, v);
+    }
+
+    fn decideLocked(a: *Adapt, now: u64, v: Vram) void {
         const h = a.held.load(.monotonic);
         const out = v.total -| v.free -| (mem.vramHeld() + mem.kernels.load(.monotonic));
         const o = others(h);
@@ -203,24 +207,28 @@ pub const Adapt = struct {
                 slots = @min(x.experts, (b -| a.residentSum(k)) / sb * sb / @max(1, (x.layers - k) * x.stride));
             }
         }
-        // under a cap, a layer being filled sits beside the slots of every layer not yet
-        // resident (its own until it is published): fewer slots meanwhile, whole slabs
-        if (a.cache_max != none and layers > a.nres and a.nres < a.max_layers and !a.x.region.fixed) {
+        // a layer being filled sits beside the slots of every layer not yet resident (its own
+        // until it is published), whole slabs: under a cap fewer slots meanwhile; where all
+        // layers are to be resident, as many as fit, not none while they fill one by one
+        const all = layers == a.x.layers;
+        if ((a.cache_max != none or all) and layers > a.nres and a.nres < a.max_layers and !a.x.region.fixed and a.w.xcache_mb == null) {
             const x = a.x;
-            const left = a.cache_max -| a.residentSum(a.nres + 1);
+            const left = @min(a.cache_max, b) -| a.residentSum(a.nres + 1);
             const sb = @max(1, x.region.slab);
-            slots = @min(slots, left / sb * sb / @max(1, (x.layers - a.nres) * x.stride));
+            const fit = @min(x.experts, left / sb * sb / @max(1, (x.layers - a.nres) * x.stride));
+            slots = if (all) fit else @min(slots, fit);
         }
         return .{ .layers = layers, .slots = slots };
     }
 
-    /// The start's resident layers that stay where budget b leaves all but a few layers whole
-    /// (missingFew): a short prompt's buffers then cost the layers they need, and the layers
-    /// come back. Null: by the policy (all slots).
+    /// The start's resident layers that stay where the start made all but a few layers whole
+    /// (missingFew) and budget b takes no more than a few of those: a short prompt's buffers
+    /// then cost the layers they need, and the layers come back. Null: by the policy (all slots).
     fn nearWhole(a: *const Adapt, b: u64) ?usize {
         var k = a.home;
         while (k > 0 and a.residentSum(k) > b) k -= 1;
-        return if (missingFew(a.x.layers, k)) k else null;
+        const L = a.x.layers;
+        return if (missingFew(L, a.home) and missingFew(L, L - (a.home - k))) k else null;
     }
 
     /// VRAM the leading n layers take resident.
@@ -392,8 +400,12 @@ pub const Adapt = struct {
 
     fn decideHook(ctx: *anyopaque, now: u64) void {
         const a: *Adapt = @ptrCast(@alignCast(ctx));
+        // free VRAM read under mu: read before a shrink and set against the ledger after it,
+        // the freed gigabytes counted as another program's and took the whole cache
+        if (!a.mu.tryLock()) return;
+        defer a.mu.unlock();
         const m = B.memInfo() orelse return;
-        a.decide(now, .{ .free = m.free, .total = m.total });
+        a.decideLocked(now, .{ .free = m.free, .total = m.total });
     }
 
     fn applyHook(ctx: *anyopaque) bool {
