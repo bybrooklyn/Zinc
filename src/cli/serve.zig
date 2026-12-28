@@ -472,6 +472,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
 
     const pool = try engine.Pool.create(gpa, io, threads);
     defer pool.destroy();
+    engine.ane.warm(gpa, io);
     var settings: slots.Settings = .{ .pool = pool, .max_context = ctx };
     // --spec N: draft up to N tokens a step by prompt lookup, verified in one batched pass
     if (mtp_path == null and dflash_dir == null) settings.lookup_depth = spec_n orelse engine.spec.default_lookup_depth;

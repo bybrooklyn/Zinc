@@ -86,6 +86,7 @@ pub const gptq_probe = @import("gptq_probe.zig");
 pub const xtune_probe = @import("xtune_probe.zig");
 pub const testdata = @import("testdata.zig");
 pub const qch_mod = @import("qch.zig");
+pub const ane = @import("ane.zig");
 pub const diag = @import("diag.zig");
 pub const startup = @import("startup.zig");
 pub const trunk_cache = @import("trunk_cache.zig");
@@ -370,6 +371,7 @@ pub const Model = struct {
 
     pub fn deinit(self: *Model) void {
         for (self.layers) |*l| if (l.ple) |*p| ple.release(p); // threads read the mappings
+        ane.forget();
         self.arena.deinit();
         self.* = undefined;
     }
@@ -585,6 +587,8 @@ test {
     _ = @import("gen_limit.zig");
     _ = @import("ktune.zig");
     _ = @import("xtier.zig");
+    _ = @import("ane.zig");
+    _ = @import("ane_mil.zig");
     _ = @import("xtier_plan.zig");
     _ = @import("xtier_model.zig");
     _ = @import("xtier_model.zig");

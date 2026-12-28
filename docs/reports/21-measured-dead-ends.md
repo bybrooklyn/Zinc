@@ -51,5 +51,6 @@ worked out from recorded runs, not timed on the model.
 | DSpine2 on the Mac's Neural Engine (also the small draft head there) | worked out, not run: a pass reads 763 to 948 MB of int8 weights, about 25 ms at the measured 40 GB/s: -7 to +7 % against the small head, bar +10 %. Would need a pass under 11 ms at 3 drafts. It cannot run beside the round it drafts for | idea only |
 | Run the last test ahead in a copy of the project after an edit | 188 benchmark runs, 799 commands: the next command was the last test again 78 times, 16.5 s in all (median 116 ms, longest 624 ms). Small test suites; count again on a project with slow tests | idea only |
 | Run a read-only call while its arguments are still written | the same runs: 491 `read_file` 0.2 s in all, 107 `search` 0.0 s; after the last argument only the closing tags are still to be written | idea only |
+| The experts' 4-bit product of a prompt on Apple's SME2 matrix unit (M4) | all 10 threads 1.00x of today with one or two on the unit, 32 rows, 690 G multiply-adds a second both ways; one thread 1.9x to 2.0x; same bits. Memory is the limit. Bar 1.5x | `archive/sme-experts` |
 | "Plan in a few words, take the first way" in the instructions | one task fell to 1 of 3; no text that shortens thinking comes back | removed |
 | A rule for bulk edits by `sed` in the instructions | no gain in 6 of 6 runs | removed |

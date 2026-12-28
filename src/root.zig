@@ -26,6 +26,7 @@ pub const tcq = @import("quant/tcq.zig");
 pub const barrier = @import("cpu/barrier.zig");
 pub const kern = @import("cpu/kern.zig");
 pub const kern_bench = @import("cpu/kern_bench.zig");
+pub const trunk_sme_bench = @import("engine/trunk_sme_bench.zig");
 pub const sys_os = @import("sys/os.zig");
 pub const libc = @import("sys/pc.zig").c;
 pub const sys_pc = @import("sys/pc.zig");

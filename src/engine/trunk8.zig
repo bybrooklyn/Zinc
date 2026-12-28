@@ -7,6 +7,7 @@ const std = @import("std");
 const kern = @import("../cpu/kern.zig");
 const mat = @import("mat.zig");
 const Mat = mat.Mat;
+const sme = @import("trunk_sme.zig");
 const Pool = @import("pool.zig").Pool;
 
 pub const max_cols = 16384; // trunk_neon.c's stack buffers
@@ -112,10 +113,15 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
     const k = takes(m) orelse return false;
     if (n == 0) return true;
     const ng = m.cols / 64;
-    const pairs = (n + 1) / 2;
+    // the matrix unit takes whole blocks of 32 tokens (zeros past n)
+    const units: u8 = if (sme.built and k.mm != null) sme.units(m.cols, n) else 0;
+    const blocks = if (units > 0) (n + 31) / 32 else 0;
+    const pairs = if (units > 0) blocks * 16 else (n + 1) / 2;
     // every token's int8 values (in pairs for mm) and scales, once for all rows
     const qb = std.mem.alignForward(usize, 2 * m.cols, 128);
-    const buf = pool.room(pairs * (qb + 4 * ng * @sizeOf(f32))) orelse return false;
+    const nq = std.mem.alignForward(usize, pairs * (qb + 4 * ng * @sizeOf(f32)), 64);
+    const nx = blocks * ng * (sme.group_bytes + 32 * @sizeOf(f32));
+    const buf = pool.room(nq + nx + if (units > 0) sme.Job.space(m.cols, units) else 0) orelse return false;
     const Job = struct {
         k: *const Kernels,
         m: Mat,
@@ -124,6 +130,9 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
         y: []f32,
         q: []i8,
         s: []f32,
+        xp: ?[*]i8,
+        xs: [*]f32,
+        pairs: usize,
         qb: usize,
         ng: usize,
         chunk: usize,
@@ -131,25 +140,34 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
         fn quant(p: *anyopaque, i: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
             const C = j.m.cols;
-            var a: [2]Act = undefined;
-            for (i * 8..@min((j.n + 1) / 2, i * 8 + 8)) |pr| {
-                for (0..2) |b| if (2 * pr + b < j.n) a[b].of(j.x[(2 * pr + b) * C ..][0..C]) else {
-                    @memset(a[b].q[0..C], 0);
-                    @memset(a[b].scale[0..j.ng], 0);
+            var a: [4]Act = undefined;
+            for (i * 8..@min(j.pairs, i * 8 + 8)) |pr| {
+                const two = a[2 * (pr % 2) ..][0..2];
+                for (two, 0..) |*act, b| if (2 * pr + b < j.n) act.of(j.x[(2 * pr + b) * C ..][0..C]) else {
+                    @memset(act.q[0..C], 0);
+                    @memset(act.scale[0..j.ng], 0);
                 };
                 const q = j.q[pr * j.qb ..][0..j.qb];
                 const s = j.s[pr * 4 * j.ng ..][0 .. 4 * j.ng];
-                if (j.k.mm) |mm| mm.pair(&a[0].q, &a[1].q, &a[0].scale, &a[1].scale, C, q.ptr, s.ptr) else for (0..2) |b| {
-                    @memcpy(q[b * C ..][0..C], a[b].q[0..C]);
-                    @memcpy(s[b * j.ng ..][0..j.ng], a[b].scale[0..j.ng]);
+                if (j.k.mm) |mm| mm.pair(&two[0].q, &two[1].q, &two[0].scale, &two[1].scale, C, q.ptr, s.ptr) else for (0..2) |b| {
+                    @memcpy(q[b * C ..][0..C], two[b].q[0..C]);
+                    @memcpy(s[b * j.ng ..][0..j.ng], two[b].scale[0..j.ng]);
                 }
+                if (!sme.built) continue;
+                const xp = j.xp orelse continue;
+                if (pr % 2 == 0) continue;
+                const t = 2 * pr - 2; // the four tokens in a
+                const block0 = t / 32 * j.ng;
+                sme.zinc_sme_pack4(&a[0].q, &a[1].q, &a[2].q, &a[3].q, C, xp + block0 * sme.group_bytes, t % 32 / 4);
+                for (&a, 0..) |*act, b| for (0..j.ng) |g| {
+                    j.xs[(block0 + g) * 32 + t % 32 + b] = act.scale[g];
+                };
             }
         }
 
-        fn work(p: *anyopaque, i: usize) void {
+        fn rows(p: *anyopaque, r0: usize, r1: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
-            const r0 = i * j.chunk;
-            const rows = @min(j.m.rows, r0 + j.chunk) - r0;
+            const n_rows = r1 - r0;
             const st = j.m.rowBytes();
             const w = j.m.data.ptr + r0 * st;
             var t: usize = 0;
@@ -158,19 +176,31 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
                 const q = j.q[t / 2 * j.qb ..].ptr;
                 const s = j.s[t / 2 * 4 * j.ng ..].ptr;
                 const o = j.y[t * j.m.rows + r0 ..].ptr;
-                if (j.k.mm) |mm| mm.run(w, st, rows, j.m.cols, nb, q, s, o, j.m.rows) else for (0..nb) |b| {
-                    j.k.dot(w, st, rows, j.m.cols, q + b / 2 * j.qb + b % 2 * j.m.cols, s + b / 2 * 4 * j.ng + b % 2 * j.ng, o + b * j.m.rows);
+                if (j.k.mm) |mm| mm.run(w, st, n_rows, j.m.cols, nb, q, s, o, j.m.rows) else for (0..nb) |b| {
+                    j.k.dot(w, st, n_rows, j.m.cols, q + b / 2 * j.qb + b % 2 * j.m.cols, s + b / 2 * 4 * j.ng + b % 2 * j.ng, o + b * j.m.rows);
                 }
             }
         }
+
+        fn work(p: *anyopaque, i: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            const r0 = i * j.chunk;
+            rows(p, r0, @min(j.m.rows, r0 + j.chunk));
+        }
     };
     const want = @max(1, @min(m.rows / 8, (pool.threads.len + 1) * 8));
-    var job: Job = .{ .k = k, .m = m, .n = n, .x = x, .y = y, .q = @ptrCast(buf[0 .. pairs * qb]), .s = @alignCast(std.mem.bytesAsSlice(f32, buf[pairs * qb ..][0 .. pairs * 4 * ng * @sizeOf(f32)])), .qb = qb, .ng = ng, .chunk = std.mem.alignForward(usize, (m.rows + want - 1) / want, 2) };
+    const xp: ?[*]i8 = if (units > 0) @ptrCast(buf.ptr + nq) else null;
+    const xs: [*]f32 = @ptrCast(@alignCast(buf.ptr + nq + blocks * ng * sme.group_bytes));
+    var job: Job = .{ .k = k, .m = m, .n = n, .x = x, .y = y, .q = @ptrCast(buf[0 .. pairs * qb]), .s = @alignCast(std.mem.bytesAsSlice(f32, buf[pairs * qb ..][0 .. pairs * 4 * ng * @sizeOf(f32)])), .xp = xp, .xs = xs, .pairs = pairs, .qb = qb, .ng = ng, .chunk = std.mem.alignForward(usize, (m.rows + want - 1) / want, 2) };
     pool.run((pairs + 7) / 8, &job, Job.quant);
-    pool.run((m.rows + job.chunk - 1) / job.chunk, &job, Job.work);
+    if (units > 0) {
+        var u: sme.Job = .{ .w = m.data.ptr, .stride = m.rowBytes(), .rows = m.rows, .cols = m.cols, .n = n, .y = y.ptr, .xp = xp.?, .xs = xs, .rest = .{ .ctx = &job, .rows = Job.rows }, .units = units, .left = .init(@as(u64, m.rows) << 32) };
+        u.run(pool, @alignCast(buf[nq + nx ..]));
+    } else pool.run((m.rows + job.chunk - 1) / job.chunk, &job, Job.work);
     return true;
 }
 
 test {
     _ = @import("trunk8_test.zig");
+    _ = @import("trunk_sme_test.zig");
 }
