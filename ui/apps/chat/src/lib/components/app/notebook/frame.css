@@ -153,7 +153,8 @@
 .nb-panel .zs-panel-body { flex: 1; min-height: 0; overflow: auto; }
 .nb-panel .zs-panel-body > .zs-label { padding: 0 24px; font-size: 14px; color: var(--nb-dim); }
 .nb-panel .zs-row { height: 22px; line-height: 22px; }
-.nb-panel .zs-num { width: 46px; min-width: 46px; padding-right: 16px; font: 12.5px/22px var(--nb-mono); }
+.nb-panel .zs-num { width: 46px; min-width: 46px; margin: 0; padding: 0 16px 0 0; font: 12.5px/22px var(--nb-mono); }
+.nb-panel .zs-num + code { padding-left: 0; }
 .nb-panel .zs-caret { width: 8px; height: 16px; vertical-align: -3px; background: var(--nb-orange); }
 .nb-panel .zs-foot { display: flex; justify-content: space-between; gap: 16px; padding: 14px 24px; font-size: 14px; color: var(--nb-dim); }
 .nb-panel .zs-foot .zs-writing-note { color: var(--nb-live); }
