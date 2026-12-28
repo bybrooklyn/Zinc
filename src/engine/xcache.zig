@@ -407,8 +407,13 @@ pub const XCache = struct {
         x.rcls[li] = p;
     }
 
-    fn isWideLayer(x: *const XCache, li: usize) bool {
+    pub fn isWideLayer(x: *const XCache, li: usize) bool {
         return li < x.wide.len and x.wide[li];
+    }
+
+    /// VRAM layer li takes resident, as this cache makes it.
+    pub fn residentSize(x: *const XCache, li: usize, bp: bpx.Layer) u64 {
+        return if (x.isWideLayer(li)) residentBytes(x.hidden, x.inter, x.bits, bp) else x.experts * x.slot_bytes;
     }
 
     /// The map of the packed resident layer at pool_ (tables name experts), 0: pool_ is no such layer.
@@ -654,6 +659,17 @@ pub const XCache = struct {
 
     /// makeResident for a wide layer: each expert at its own size, back to back, and its map.
     fn makePacked(x: *XCache, li: usize, bp: bpx.Layer, acct: mem.Vram) !void {
+        const p = try hal.Backend.allocFor(acct, try x.packMap(li, bp));
+        errdefer hal.Backend.free(p);
+        for (0..x.experts) |e| {
+            try x.packExpert(li, e, bp, p, x.rowbuf, x.gpu.stream);
+            try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
+        }
+        x.res[li] = p;
+    }
+
+    /// Wide layer li's places as a packed resident layer (rat, and rmap in VRAM): its bytes in all.
+    pub fn packMap(x: *XCache, li: usize, bp: bpx.Layer) !u64 {
         if (x.rmap.len == 0) {
             const rmap = try x.gpa.alloc(Ptr, x.layers);
             errdefer x.gpa.free(rmap);
@@ -669,26 +685,28 @@ pub const XCache = struct {
         if (x.rat[li].len == 0) x.rat[li] = try x.gpa.alloc(u32, x.experts);
         const at = x.rat[li];
         var bytes: u64 = 0;
-        for (at, bp.gu, bp.dn) |*v, g, d| {
+        for (at, bp.gu, bp.dn, 0..) |*v, g, d, e| {
             const at_ = bytes / wide_align;
             if (at_ > id_mask) return error.Unsupported;
-            v.* = @intCast(at_ | @as(u64, @as(u8, bpx.wideClass(g.kind).?) << 3 | bpx.wideClass(d.kind).?) << id_shift);
+            v.* = @intCast(at_ | @as(u64, bpx.wideCode(bp, e)) << id_shift);
             bytes += std.mem.alignForward(u64, expertBytes(x.hidden, x.inter, g.kind, d.kind), wide_align);
         }
         if (x.rmap[li] == 0) x.rmap[li] = try x.gpu.allocFor(.scratch, x.experts);
         try hal.Backend.upload(x.rmap[li], std.mem.sliceAsBytes(at), x.gpu.stream);
         try hal.Backend.syncStream(x.gpu.stream);
-        const p = try hal.Backend.allocFor(acct, bytes);
-        errdefer hal.Backend.free(p);
-        for (at, bp.gu, bp.dn) |v, *g, *d| {
-            const o = offsets(x.hidden, x.inter, .{ g.kind.bits(), d.kind.bits() });
-            if (o[4] > x.rowbuf.len) return error.Unsupported;
-            stageAt(o, g, d, x.rowbuf[0..o[4]]);
-            try hal.Backend.upload(p + @as(u64, v & id_mask) * wide_align, x.rowbuf[0..o[4]], x.gpu.stream);
-            try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
-        }
         x.rlen[li] = bytes;
-        x.res[li] = p;
+        return bytes;
+    }
+
+    /// Expert e of wide layer li to its place in the packed layer at p (after packMap), through b on `stream`; b
+    /// stays in use until the stream has read it.
+    pub fn packExpert(x: *XCache, li: usize, e: usize, bp: bpx.Layer, p: Ptr, b: []u8, stream: hal.Stream) !void {
+        const g = &bp.gu[e];
+        const d = &bp.dn[e];
+        const o = offsets(x.hidden, x.inter, .{ g.kind.bits(), d.kind.bits() });
+        if (o[4] > b.len) return error.Unsupported;
+        stageAt(o, g, d, b[0..o[4]]);
+        try hal.Backend.upload(p + @as(u64, x.rat[li][e] & id_mask) * wide_align, b[0..o[4]], stream);
     }
 
     /// n routed entries of layer li (decode, verify rows included).

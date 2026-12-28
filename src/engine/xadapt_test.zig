@@ -36,6 +36,9 @@ const Run = struct {
 
 /// Greedy decode from an 8-token prompt with a 2-slot cache; each step's budget code from
 /// `sched` (taken after that step's fills, so it shows from the next step on).
+/// The widest half a slot takes.
+var widest_bits: [2]u8 = .{ 4, 4 };
+
 fn gen(w: *Wide, gpu: *Gpu, sched: []const Step) !Run {
     const gpa = t.allocator;
     const m = &w.model;
@@ -47,9 +50,10 @@ fn gen(w: *Wide, gpu: *Gpu, sched: []const Step) !Run {
     const d = try qwen4.devstep.Dev.init(gpa, gpu, m);
     defer d.deinit();
     if (d.xc) |x| x.deinit();
-    const sb = xcache.XCache.slotBytes(c.hidden_size, c.moe_inter);
-    d.xc = (try xcache.XCache.init(gpa, gpu, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, 2 * m.layers.len * sb, c.top_k, .{})).?;
+    const sb = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, widest_bits);
+    d.xc = (try xcache.XCache.init(gpa, gpu, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, 2 * m.layers.len * sb, c.top_k, .{ .bits = widest_bits })).?;
     try t.expectEqual(@as(usize, 2), d.xc.?.quota);
+    try d.xc.?.takeModel(m.layers); // (wide layers' kernels; nothing for the other files)
     try d.push(&st);
     st.dev = d;
     const a = try xadapt.Adapt.create(gpa, d.xc.?, m, 0, .{});
@@ -122,6 +126,34 @@ test "adaptive VRAM: grow and shrink mid-generation keep the tokens; same schedu
     for (base.logits, a.logits) |x, y| worst = @max(worst, @abs(x - y));
     std.debug.print("adaptive VRAM: {d} of {d} greedy tokens differ from the fixed cache; worst logit diff {e:.2}; held {d}..{d} KB; shrink {d} us\n", .{ diff, n_tok, worst, a.held[70] >> 10, a.held[50] >> 10, a.shrink_us });
     try t.expectEqual(@as(usize, 0), diff);
+}
+
+test "adaptive VRAM: layers with halves of every format are filled packed, and keep the tokens as they come and go" {
+    const xr = @import("xroute.zig");
+    const xr_saved = .{ xr.on, xr.pipe, xr.loop };
+    defer xr.on, xr.pipe, xr.loop = xr_saved;
+    const gpu = Gpu.init(t.allocator, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    if (hal.Backend.vmmGranularity() == 0 or hal.api != .cuda or hal.hip) return error.SkipZigTest;
+    var w: Wide = undefined;
+    try w.init();
+    defer w.deinit();
+    const xmix = @import("xmix_test.zig");
+    try xmix.kindsFile(&w, null, 7, &xmix.wide_kinds, &(xmix.wide_kinds ++ .{ .tcq3r, .tcq4 }));
+    _ = try offload.upload(gpu, &w.model, .{ .reserve = 0 });
+    xadapt.policy = codes;
+    defer xadapt.policy = placement.split;
+    xadapt.fill_step = 3; // (a layer over several steps)
+    defer xadapt.fill_step = 4;
+    widest_bits = .{ 8, 8 };
+    defer widest_bits = .{ 4, 4 };
+    const base = try gen(&w, gpu, &.{});
+    defer base.deinit();
+    const sched = [_]Step{ .{ .at = 20, .b = code(0, 8) }, .{ .at = 40, .b = code(2, 8) }, .{ .at = 60, .b = code(0, 1) }, .{ .at = 80, .b = code(1, 3) } };
+    const a = try gen(&w, gpu, &sched);
+    defer a.deinit();
+    try t.expectEqualSlices(u32, &base.toks, &a.toks);
+    try t.expect(a.held[50] != a.held[30] and a.held[70] < a.held[50]);
 }
 
 test "adaptive VRAM: a refused allocation shrinks on the step thread and retries" {
