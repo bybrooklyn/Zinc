@@ -1056,12 +1056,18 @@ pub const Session = struct {
         return if (self.copy) |*c| c else null;
     }
 
-    /// Tests: ZINC_COPY_SHORT on, whatever the environment says.
+    /// Tests: ZINC_COPY_SHORT, whatever the environment says.
     pub var copy_short_test: ?bool = null;
+
+    /// Whether copied text fills usual rounds: as asked, else where a Mac's GPU checks drafts (measured there).
+    pub fn copyShortOn(asked: ?bool, mac_gpu: bool) bool {
+        return asked orelse mac_gpu;
+    }
 
     /// Copied text as the drafts of a usual round (ZINC_COPY_SHORT): out filled, or false.
     pub fn copyFill(self: *Session, history: []const u32, out: []u32) bool {
-        if (!(copy_short_test orelse debug_env.copyShort()) or out.len == 0) return false;
+        const mac_gpu = @import("../gpu/hal.zig").metal and verify_dev.metal_rounds;
+        if (!copyShortOn(copy_short_test orelse debug_env.copyShort(), mac_gpu) or out.len == 0) return false;
         const c = self.longCopy() orelse return false;
         return c.fill(history, out) catch false;
     }
@@ -2476,6 +2482,33 @@ pub const TinyMtp = struct {
         self.arena.deinit();
     }
 };
+
+test "copied text fills a Mac GPU's usual rounds unless ZINC_COPY_SHORT=0, elsewhere only when asked" {
+    try testing.expect(Session.copyShortOn(null, true) and !Session.copyShortOn(null, false));
+    try testing.expect(!Session.copyShortOn(false, true) and Session.copyShortOn(true, false));
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    var s = try Session.init(gpa, &model, null);
+    defer s.deinit();
+    var h: [120]u32 = undefined; // 80 words, then the first 40 of them again
+    for (&h, 0..) |*x, i| x.* = @intCast((i % 80) * 3 + 1);
+    var out: [3]u32 = undefined;
+    const was = verify_dev.metal_rounds;
+    defer verify_dev.metal_rounds = was;
+    defer Session.copy_short_test = null;
+    for ([_]bool{ false, true }) |drafted| {
+        verify_dev.metal_rounds = drafted;
+        for ([_]?bool{ false, true }) |asked| {
+            Session.copy_short_test = asked;
+            try testing.expectEqual(asked.?, s.copyFill(&h, &out));
+        }
+    }
+    try testing.expectEqualSlices(u32, h[40..43], &out);
+}
 
 test "MTP sibling branch: the first draft's runner-up and its chain, once, for its history" {
     const gpa = testing.allocator;
