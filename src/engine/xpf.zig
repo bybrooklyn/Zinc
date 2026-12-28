@@ -11,6 +11,8 @@
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const hal = @import("../gpu/hal.zig");
+const xpf_wide = @import("xpf_wide.zig");
+const xcache = @import("xcache.zig");
 const B = hal.Backend;
 const Gpu = @import("gpu.zig").Gpu;
 const bpx = @import("bpx.zig");
@@ -181,7 +183,7 @@ const fmt_base: Fmt = .{ .bp3, .q4 };
 
 fn fmtOf(l: bpx.Layer, q46: bool) ?Fmt {
     if (l.gu.len == 0 or l.dn.len == 0) return null;
-    if (bpx.onMix(l)) return if ((q46 or hal.vulkan()) and rowTrellis(l)) fmtMix(&.{l}).? else null; // (one layer's: init takes every layer's)
+    if (bpx.onMix(l)) return if ((q46 or hal.vulkan()) and rowTrellis(l)) fmtMix(&.{l}, null).? else null; // (one layer's: init takes every layer's)
     const f: Fmt = .{ l.gu[0].kind, l.dn[0].kind };
     if (std.meta.eql(f, fmt_base)) return f;
     if (!q46) return null;
@@ -197,23 +199,59 @@ fn rowTrellis(l: bpx.Layer) bool {
 }
 
 /// With a layer that has tcq3r experts (on Vulkan any trellis: bpx.onMix), the streamer takes every row trellis layer, each expert in its own
-/// format, and this is the larger format of each half: the VRAM cache's slot (XPf.mix). Else null.
-fn fmtMix(layers: []const ?bpx.Layer) ?Fmt {
+/// format, and this is the larger format of each half: the VRAM cache's slot (XPf.mix). Wide layers it takes (`wide`: their shape)
+/// go the same way, and widen it. Else null.
+fn fmtMix(layers: []const ?bpx.Layer, wide: ?struct { E: usize, H: usize, I: usize }) ?Fmt {
     var any = false;
     var f: Fmt = .{ .tcq3r, .tcq3r };
     for (layers) |ol| {
         const l = ol orelse continue;
-        if (!rowTrellis(l)) continue;
-        any = any or bpx.onMix(l);
-        for (l.gu, l.dn) |g, d| {
-            if (g.kind == .tcq4) f[0] = .tcq4;
-            if (d.kind == .tcq4) f[1] = .tcq4;
-        }
+        const w = if (wide) |d| bpx.isWide(l) and xpf_wide.eligible(l, d.E, d.H, d.I, rot_max) else false;
+        if (!rowTrellis(l) and !w) continue;
+        any = any or bpx.onMix(l) or w;
+        for (l.gu, l.dn) |g, d| for (&f, [2]bpx.Kind{ g.kind, d.kind }) |*v, k| {
+            if (k.bits() > v.bits()) v.* = k;
+        };
     }
     return if (any) f else null;
 }
 
-/// Bytes an expert in each span: gate_up tiles and scales, down tiles and scales.
+/// A wide layer's experts in a packed resident layer: `at` is XCache.rat's map (place / wide_align | formats).
+const Packed = struct {
+    at: []const u32,
+    start: []const u32,
+    H: usize,
+    I: usize,
+    len: usize,
+
+    pub fn get(p: Packed, e: usize) ?xpf_wide.Expert {
+        const v = p.at[e];
+        const count = p.start[e + 1] - p.start[e];
+        if (count == 0) return null;
+        const code = [2]u32{ v >> 29, (v >> xcache.XCache.id_shift) & 7 };
+        const gu: u64 = @as(u64, v & xcache.XCache.id_mask) * xcache.XCache.wide_align;
+        const dn = gu + xcache.XCache.offsets(p.H, p.I, .{ xpf_wide.bitsOf(code[0]), xpf_wide.bitsOf(code[1]) })[2];
+        return .{ .code = code, .tiles = .{ @intCast(gu / 128), @intCast(dn / 128) }, .sc = .{ @intCast(gu / 16), @intCast(dn / 16) }, .first = p.start[e], .count = count };
+    }
+};
+
+/// A wide layer's experts in a streamed piece, placed as places() and issue() lay them out.
+const Piece = struct {
+    x: *const XPf,
+    li: usize,
+    ids: []const u16,
+    pst: []const u32,
+    len: usize,
+
+    pub fn get(p: Piece, j: usize) ?xpf_wide.Expert {
+        const count = p.pst[j + 1] - p.pst[j];
+        if (count == 0) return null;
+        const c = p.x.wcode[p.li * p.x.E + p.ids[j]];
+        const at: u32 = @intCast(j);
+        return .{ .code = .{ c >> 3, c & 7 }, .tiles = .{ p.x.ppos[j], p.x.ppos[p.x.pe + 1 + j] }, .sc = .{ at, at }, .first = p.pst[j], .count = count };
+    }
+};
+
 fn perOf(f: Fmt, H: usize, I: usize) [4]usize {
     return .{ 2 * I / 8 * (H / 128) * f[0].tileBytes(), 2 * I * (H / 128) * 2, H / 8 * (I / 128) * f[1].tileBytes(), H * (I / 128) * 2 };
 }
@@ -228,7 +266,7 @@ fn q46On() bool {
 pub fn expertBytesOf(layers: []const ?bpx.Layer, E: usize, H: usize, I: usize) ?usize {
     const q46 = q46On();
     if (!q46 and !hal.vulkan()) return null;
-    if (fmtMix(layers)) |f| {
+    if (fmtMix(layers, if (q46 and !hal.vulkan()) .{ .E = E, .H = H, .I = I } else null)) |f| {
         var n: usize = 0;
         for (perOf(f, H, I)) |p| n += p;
         return n;
@@ -336,6 +374,11 @@ pub const XPf = struct {
     res_stride: usize = 0,
     res_off: [4]usize = .{ 0, 0, 0, 0 },
     n_res: usize = 0,
+    wide: []bool = &.{}, // model layer is a wide one (xpf_wide.zig), resident or streamed
+    wcode: []u8 = &.{}, // [model layer][E] a wide layer's formats: gate_up's code << 3 | down's
+    rat: ?*const [][]u32 = null, // XCache.rat: where a packed layer's experts lie, and in what formats
+    k_wide: ?xpf_wide.Kernels = null,
+    wlists: []xpf_wide.Lists = &.{}, // a wide layer's work lists, a piece each (resident: the first)
     ring: Ptr = 0,
     copy: hal.Stream = null,
     ev_free: [max_ring]hal.Event = @splat(null),
@@ -382,7 +425,7 @@ pub const XPf = struct {
     tn: usize = TN, // slots per work item (64 on sm_120/Vulkan TC, 32 otherwise)
     xpf_smem: u32 = 0, // dynamic smem for 3-stage sm_120 expert kernels
 
-    pub const Res = struct { ptrs: []const Ptr, stride: usize, off: [4]usize };
+    pub const Res = struct { ptrs: []const Ptr, stride: usize, off: [4]usize, rat: ?*const [][]u32 = null };
 
     /// Layers launched (tests check the experts streamed).
     pub var launches: usize = 0;
@@ -408,9 +451,15 @@ pub const XPf = struct {
         if (E > xl.max_experts) return refuse("experts past the stack buffers");
         const P = cap * k;
         if (P == 0 or P > 65535 or H % 128 != 0 or I % 128 != 0) return refuse("chunk or expert shape out of range");
+        const any_wide = for (layers) |l| {
+            if (l) |ly| if (bpx.isWide(ly)) break true;
+        } else false;
         // the streamer's formats: the first eligible layer's; layers in others stay on the CPU
         const q46 = o.q46 and !hal.vulkan(); // (Vulkan streams BP3/Q4 and the trellises)
-        const mixed = if (q46 or hal.vulkan()) fmtMix(layers) else null;
+        // (wide layers: CUDA's tensor cores, resident or streamed; streamed ones as the trellis mix, q46)
+        const k_wide = if (any_wide and !hal.vulkan() and !hal.metal) try xpf_wide.load(gpu) else null;
+        const wide_streams = k_wide != null and q46;
+        const mixed = if (q46 or hal.vulkan()) fmtMix(layers, if (wide_streams) .{ .E = E, .H = H, .I = I } else null) else null;
         const fmt: Fmt = mixed orelse for (layers) |l| {
             if (layerEligibleAs(l, E, H, I, null, q46)) break fmtOf(l.?, q46).?;
         } else fmt_base;
@@ -423,7 +472,8 @@ pub const XPf = struct {
         const pe = @max(1, @min(o.piece, @max(1, eg)));
         const ppl = if (eg > 0) (eg + pe - 1) / pe else 1;
         const slot_bytes = pe * (per[0] + per[1] + per[2] + per[3]);
-        const wmax = P / TN + E;
+        // (wide layers keep two work lists a chunk, one a half)
+        const wmax = (P / TN + E) * @as(usize, if (any_wide) 2 else 1);
         const tab_words = 4 * wmax + 3 * P;
         const gu_b: usize = if (!no_alias_gu and 2 * I <= H) 0 else 8 * I;
         const act = P / k * (H + H / 16) + P * (gu_b + I + I / 16 + 4 * H) + 4 * tab_words + 4;
@@ -454,11 +504,33 @@ pub const XPf = struct {
         x.res_seeds = try gpa.alloc(?[2]u32, layers.len);
         @memset(x.res_seeds, null);
         const can_res = res != null and !hal.metal;
+        x.wide = try gpa.alloc(bool, layers.len);
+        @memset(x.wide, false);
+        x.k_wide = k_wide;
+        if (k_wide != null) {
+            x.wcode = try gpa.alloc(u8, layers.len * E);
+            x.wlists = try gpa.alloc(xpf_wide.Lists, ppl);
+            for (layers, 0..) |ol, li| if (xpf_wide.eligible(ol, E, H, I, rot_max)) {
+                for (x.wcode[li * E ..][0..E], 0..) |*v, e| v.* = bpx.wideCode(ol.?, e);
+            };
+            if (can_res) x.rat = res.?.rat;
+        }
         var n: usize = 0;
         for (layers, x.lix, 0..) |l, *ix, li| {
             ix.* = -1;
             const streams = if (x.mix) mixEligible(l, E, H, I) else layerEligibleAs(l, E, H, I, fmt, q46);
-            if (streams or gu4Resident(l, E, H, I)) {
+            if (x.k_wide != null and xpf_wide.eligible(l, E, H, I, rot_max)) {
+                x.wide[li] = true;
+                x.res_elig[li] = x.rat != null;
+                if (x.rat != null and li < res.?.ptrs.len and res.?.ptrs[li] != 0) {
+                    x.res[li] = res.?.ptrs[li];
+                    x.res_seeds[li] = if (l.?.rot) |r| .{ r.gu_seed, r.dn_seed } else null;
+                    x.n_res += 1;
+                } else if (eg > 0 and wide_streams and backToBack(l.?, E, H, I)) {
+                    ix.* = @intCast(n);
+                    n += 1;
+                }
+            } else if (streams or gu4Resident(l, E, H, I)) {
                 x.res_elig[li] = true;
                 x.res_gu4[li] = gu4Resident(l, E, H, I);
                 if (can_res and li < res.?.ptrs.len and res.?.ptrs[li] != 0) {
@@ -841,6 +913,9 @@ pub const XPf = struct {
         x.gpa.free(x.res);
         x.gpa.free(x.res_elig);
         x.gpa.free(x.res_gu4);
+        x.gpa.free(x.wide);
+        x.gpa.free(x.wcode);
+        x.gpa.free(x.wlists);
         x.gpa.free(x.res_seeds);
         x.gpa.free(x.spans);
         x.gpa.free(x.toff);
@@ -1332,12 +1407,18 @@ pub const XPf = struct {
         @memcpy(wts[0..P], @as([]const u32, @ptrCast(b.wts[0..P])));
         @memset(inv[0..P], 0xffffffff);
         for (order[0..q], 0..) |sl, i| inv[sl] = @intCast(i);
+        const li_ = x.li_of(ix);
+        const wide = li_ < x.wide.len and x.wide[li_];
         var nw: u32 = 0;
         for (0..x.ppl) |j| {
             x.wstart[j] = nw;
             const e0 = j * x.pe;
-            x.places(ix, e0, @min(x.eg, e0 + x.pe) - e0);
-            for (e0..@min(x.eg, e0 + x.pe)) |p| {
+            x.places(ix, e0, @min(x.eg, e0 + x.pe) -| e0);
+            if (wide) {
+                const np = @min(x.eg, e0 + x.pe) -| e0;
+                x.wlists[j] = .fill(work[4 * nw ..], Piece{ .x = x, .li = li_, .ids = ids[e0..][0..np], .pst = pst[e0..][0 .. np + 1], .len = np });
+                nw += x.wlists[j].len();
+            } else for (e0..@min(x.eg, e0 + x.pe)) |p| {
                 var t = pst[p];
                 while (t < pst[p + 1]) : (t += @intCast(x.tn)) {
                     const cnt: u32 = @intCast(@min(x.tn, pst[p + 1] - t));
@@ -1396,7 +1477,8 @@ pub const XPf = struct {
                 var cols: u32 = @intCast(H);
                 var scs = [2]u64{ x.per[1], x.per[3] }; // (mix's kernels: from one place's scales to the next)
                 var p1 = [_]?*anyopaque{ &w, &sc, &wk, &pq, &ps, &ord, &kk, &out, &rows, &cols, &scs[0] };
-                try gpu.launch(x.k_[2], .{ rows / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, p1[0..if (x.mix) 11 else 10]);
+                const wio: xpf_wide.Io = .{ .xq = pq, .xs = ps, .out = out, .rows = rows, .cols = cols, .order = ord, .k = kk };
+                if (wide) try xpf_wide.launch(gpu, x.k_wide.?, x.wlists[j], 0, .{ .w = w, .sc = sc, .sc_stride = scs[0], .resident = false }, wk, wio) else try gpu.launch(x.k_[2], .{ rows / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, p1[0..if (x.mix) 11 else 10]);
                 var g = if (x.aliasGu()) x.yk + p0 * 4 * H else x.gu + p0 * 8 * I;
                 var all = x.all;
                 var a = x.aq + p0 * I;
@@ -1418,7 +1500,8 @@ pub const XPf = struct {
                 var rows2: u32 = @intCast(H);
                 var cols2: u32 = @intCast(I);
                 var p3 = [_]?*anyopaque{ &wd, &sd2, &wk, &aq, &asd, &yk, &rows2, &cols2, &scs[1] };
-                try gpu.launch(x.k_[5], .{ rows2 / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, p3[0..if (x.mix) 9 else 8]);
+                const dio: xpf_wide.Io = .{ .xq = aq, .xs = asd, .out = yk, .rows = rows2, .cols = cols2, .order = ord, .k = kk };
+                if (wide) try xpf_wide.launch(gpu, x.k_wide.?, x.wlists[j], 1, .{ .w = wd, .sc = sd2, .sc_stride = scs[1], .resident = false }, wk, dio) else try gpu.launch(x.k_[5], .{ rows2 / 64, nwj, 1 }, .{ 256, 1, 1 }, x.xpf_smem, p3[0..if (x.mix) 9 else 8]);
             }
             try gpu.segEnd();
             try B.recordEvent(x.ev_free[s], gpu.stream);
@@ -1448,7 +1531,8 @@ pub const XPf = struct {
         @memcpy(wts[0..P], @as([]const u32, @ptrCast(b.wts[0..P])));
         for (order[0..P], 0..) |sl, i| inv[sl] = @intCast(i);
         var nw: u32 = 0;
-        for (0..x.E) |e| {
+        const wide: ?xpf_wide.Lists = if (x.wide[li]) .fill(work, Packed{ .at = x.rat.?.*[li], .start = b.start, .H = H, .I = I, .len = x.E }) else null;
+        if (wide == null) for (0..x.E) |e| {
             var t = b.start[e];
             const end = b.start[e + 1];
             const at: u32 = if (x.mix) @intCast(e * x.res_stride / 128) else 0; // both halves' tiles a slot apart
@@ -1457,7 +1541,7 @@ pub const XPf = struct {
                 work[4 * nw ..][0..4].* = if (x.mix) mixItem(e, x.res_four[li * x.E + e] & 1 != 0, x.res_four[li * x.E + e] & 2 != 0, t, cnt, at, at) else .{ @intCast(e), t, cnt, 0 };
                 nw += 1;
             }
-        }
+        };
         try gpu.put(x.tab, @ptrCast(x.host));
         var px = xd;
         var pq = x.xq;
@@ -1473,7 +1557,14 @@ pub const XPf = struct {
             var p = [_]?*anyopaque{ &px, &pq, &ps, &flat };
             try gpu.launch(x.k_[0], .{ @intCast((n * H / 64 + 7) / 8), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
         }
-        if (nw > 0) {
+        if (wide) |lists| {
+            const at: xpf_wide.Half = .{ .w = x.res[li], .sc = x.res[li], .sc_stride = 16, .resident = true };
+            const ord = x.tab + 16 * x.wmax;
+            const Iu: u32 = @intCast(I);
+            try xpf_wide.launch(gpu, x.k_wide.?, lists, 0, at, x.tab, .{ .xq = x.xq, .xs = x.xs, .out = x.gu, .rows = 2 * Iu, .cols = @intCast(H), .order = ord, .k = @intCast(x.k) });
+            try x.resAct(P, seeds);
+            try xpf_wide.launch(gpu, x.k_wide.?, lists, 1, at, x.tab, .{ .xq = x.aq, .xs = x.as, .out = x.yk, .rows = @intCast(H), .cols = Iu, .order = ord, .k = @intCast(x.k) });
+        } else if (nw > 0) {
             const base = x.res[li];
             var w = base + x.res_off[0];
             var sc = base + x.res_off[1];
@@ -1486,19 +1577,7 @@ pub const XPf = struct {
             var stride: u64 = x.res_stride;
             var p1 = [_]?*anyopaque{ &w, &sc, &wk, &pq, &ps, &ord, &kk, &out, &rows, &cols, &stride };
             try gpu.launch(if (x.res_gu4[li]) x.k_res_gu4 else x.k_res[0], .{ rows / (if (x.res_gu4[li]) x.res_rows[0] else 64), nw, 1 }, .{ 256, 1, 1 }, x.xpf_smem, &p1);
-            var g = x.gu;
-            var all = x.all;
-            var a = x.aq;
-            var as = x.as;
-            var Iu: u32 = @intCast(I);
-            if (seeds) |sd| {
-                var seed = sd[1];
-                var p2 = [_]?*anyopaque{ &g, &all, &a, &as, &Iu, &seed };
-                try gpu.launch(x.k_[4], .{ @intCast(P), 1, 1 }, .{ @intCast(@min(1024, I / 2)), 1, 1 }, 0, &p2);
-            } else {
-                var p2 = [_]?*anyopaque{ &g, &all, &a, &as, &Iu };
-                try gpu.launch(x.k_[3], .{ @intCast((I / 64 + 7) / 8), @intCast(P), 1 }, .{ 256, 1, 1 }, 0, &p2);
-            }
+            try x.resAct(P, seeds);
             var wd = base + x.res_off[2];
             var sd2 = base + x.res_off[3];
             var aq = x.aq;
@@ -1511,6 +1590,23 @@ pub const XPf = struct {
         }
         x.pend = null;
         pp.mark(.xker);
+    }
+
+    /// act over every slot's gate_up of a resident layer, quantized for down.
+    fn resAct(x: *XPf, P: usize, seeds: ?[2]u32) !void {
+        var g = x.gu;
+        var all = x.all;
+        var a = x.aq;
+        var as = x.as;
+        var Iu: u32 = @intCast(x.I);
+        if (seeds) |sd| {
+            var seed = sd[1];
+            var p = [_]?*anyopaque{ &g, &all, &a, &as, &Iu, &seed };
+            try x.gpu.launch(x.k_[4], .{ @intCast(P), 1, 1 }, .{ @intCast(@min(1024, x.I / 2)), 1, 1 }, 0, &p);
+        } else {
+            var p = [_]?*anyopaque{ &g, &all, &a, &as, &Iu };
+            try x.gpu.launch(x.k_[3], .{ @intCast((x.I / 64 + 7) / 8), @intCast(P), 1 }, .{ 256, 1, 1 }, 0, &p);
+        }
     }
 
     /// Layer p's late copies: how long they copied, and how long they queued behind earlier
@@ -1582,7 +1678,7 @@ fn refuse(why: []const u8) ?*XPf {
 /// Whether a model layer's experts can run on GPU prefill from VRAM where the expert cache
 /// holds them all: the streamable formats, and on Vulkan Q4 gate_up too (k_xpf_gu4_res).
 pub fn resEligible(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
-    return layerEligible(l, E, H, I) or gu4Resident(l, E, H, I);
+    return layerEligible(l, E, H, I) or gu4Resident(l, E, H, I) or (!hal.vulkan() and xpf_wide.eligible(l, E, H, I, rot_max));
 }
 
 /// Vulkan's Q4 gate_up and down, which run resident but never stream (the ring's slots are BP3's).
@@ -1606,6 +1702,7 @@ pub fn layerEligible(l: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
 /// layerEligible in formats `want` (null: any GPU prefill takes, `q46` as Opts.q46).
 fn layerEligibleAs(l: ?bpx.Layer, E: usize, H: usize, I: usize, want: ?Fmt, q46: bool) bool {
     const ly = l orelse return false;
+    if (bpx.isWide(ly)) return false; // (experts of several sizes: resident only, xpf_wide.zig)
     const f = fmtOf(ly, q46) orelse return false;
     if (bpx.onMix(ly)) return want == null and mixEligible(ly, E, H, I);
     if (want) |w| if (!std.meta.eql(f, w)) return false;
@@ -1616,6 +1713,12 @@ fn layerEligibleAs(l: ?bpx.Layer, E: usize, H: usize, I: usize, want: ?Fmt, q46:
 fn mixEligible(ol: ?bpx.Layer, E: usize, H: usize, I: usize) bool {
     const l = ol orelse return false;
     if (l.gu.len != E or l.dn.len != E or !rowTrellis(l) or !(l.rot == null or (H <= rot_max and I <= rot_max))) return false;
+    return backToBack(l, E, H, I);
+}
+
+/// Every expert of the layer of the model's shape, its matrices back to back in the file.
+fn backToBack(l: bpx.Layer, E: usize, H: usize, I: usize) bool {
+    if (l.gu.len != E or l.dn.len != E) return false;
     var at = [4][*]const u8{ l.gu[0].data, @ptrCast(l.gu[0].scales), l.dn[0].data, @ptrCast(l.dn[0].scales) };
     for (l.gu, l.dn) |g, d| {
         if (g.rows != 2 * I or g.cols != H or g.n_groups != H / 128 or g.n_row_tiles != 2 * I / 8) return false;

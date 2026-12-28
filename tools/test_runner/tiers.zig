@@ -55,6 +55,7 @@ const gpu = [_][]const u8{
     "expert kernels by format",
     "engine.xhost_test.",
     "engine.xpf_test.",
+    "engine.xpf_wide_test.",
     "engine.q8g_test.",
     "gpu.hal.test.",
     "gpu.hip_test.",
