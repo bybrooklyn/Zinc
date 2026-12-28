@@ -20,16 +20,21 @@ export function useDraftMessages(options: UseDraftMessagesOptions) {
 		}
 	});
 
+	let left = '';
 	beforeNavigate(() => {
 		const chatId = options.getChatId();
-		draftMessagesStore.saveDraftMessage(chatId, options.getMessage(), options.getFiles());
+		left = options.getMessage();
+		draftMessagesStore.saveDraftMessage(chatId, left, options.getFiles());
 	});
 
 	afterNavigate((navigation) => {
 		if (navigation?.from != null) {
 			const chatId = options.getChatId();
 			const draft = draftMessagesStore.getDraftMessage(chatId);
-			options.setMessage(draft.message);
+			// what was typed while the page changed stays, after the draft
+			const now = options.getMessage();
+			const typed = now === left ? '' : now.startsWith(left) ? now.slice(left.length) : now;
+			options.setMessage(draft.message + typed);
 			options.setFiles(draft.files);
 		}
 	});
