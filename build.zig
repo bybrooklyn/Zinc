@@ -81,6 +81,7 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/gpu/hip_hal.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/gpu/intel_hal.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/gpu/metal_hal.c"), .flags = native_flags }); // empty off Apple
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/ane_hal.c"), .flags = native_flags }); // empty off Apple
     lib.addCSourceFile(.{ .file = b.path("src/gpu/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
     if (metal_sim) addMetalSim(b, lib);
     // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror

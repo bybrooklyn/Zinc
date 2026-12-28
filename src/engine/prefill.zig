@@ -10,6 +10,7 @@ const State = @import("state.zig").State;
 const hyper = @import("hyper.zig");
 const gdn = @import("gdn.zig");
 const attn = @import("attn.zig");
+const ane = @import("ane.zig");
 const ple = @import("ple.zig");
 const moe = @import("moe.zig");
 const xgpu = @import("xgpu.zig");
@@ -335,8 +336,11 @@ fn gdnPart(cfg: *const Config, st: *State, li: usize, g: *const gdn.Gdn, gs: *gd
     const vd = nv * cfg.v_head_dim;
     const cd = 2 * cfg.num_k_heads * cfg.k_head_dim + vd;
     const xs = ch.xs[0 .. n * H];
-    st.matmat(g.qkv, n, xs, ch.raw[0 .. n * cd]);
-    st.matmat(g.z, n, xs, ch.z[0 .. n * vd]);
+    // (one Neural Engine call for both, where it takes them)
+    if (!ane.run(st, &.{ g.qkv, g.z }, n, xs, &.{ ch.raw[0 .. n * cd], ch.z[0 .. n * vd] })) {
+        st.matmat(g.qkv, n, xs, ch.raw[0 .. n * cd]);
+        st.matmat(g.z, n, xs, ch.z[0 .. n * vd]);
+    }
     st.matmat(g.a, n, xs, ch.ga[0 .. n * nv]);
     st.matmat(g.b, n, xs, ch.gb[0 .. n * nv]);
     const t0 = now();
@@ -361,10 +365,10 @@ fn attnPart(cfg: *const Config, st: *State, a: *const attn.Attn, as: *attn.AttnS
     const kv_dim = cfg.num_kv_heads * cfg.head_dim;
     const id = (cfg.idx_heads + 1) * cfg.idx_head_dim;
     const xs = ch.xs[0 .. n * H];
-    st.matmat(a.q, n, xs, ch.qg[0 .. n * 2 * q_dim]);
-    st.matmat(a.k, n, xs, ch.kk[0 .. n * kv_dim]);
-    st.matmat(a.v, n, xs, ch.vv[0 .. n * kv_dim]);
-    st.matmat(a.idx, n, xs, ch.iq[0 .. n * id]);
+    const into = [_][]f32{ ch.qg[0 .. n * 2 * q_dim], ch.kk[0 .. n * kv_dim], ch.vv[0 .. n * kv_dim], ch.iq[0 .. n * id] };
+    if (!ane.run(st, &.{ a.q, a.k, a.v, a.idx }, n, xs, &into)) {
+        for ([_]@TypeOf(a.q){ a.q, a.k, a.v, a.idx }, into) |w, y| st.matmat(w, n, xs, y);
+    }
     const t0 = now();
     if (st.gdn_round) |r| host_keep.keepKeys(cfg, r, li, ch.iq, n);
     try attn.chunk(cfg, st, a, as, li, p0, n, ch.qg[0 .. n * 2 * q_dim], ch.kk[0 .. n * kv_dim], ch.vv[0 .. n * kv_dim], ch.iq[0 .. n * id], ch.o[0 .. n * q_dim]);
