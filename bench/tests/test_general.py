@@ -53,6 +53,20 @@ class Files(unittest.TestCase):
         self.assertTrue(30 <= len(quick) <= 38, len(quick))
 
 
+class Made(unittest.TestCase):
+    def test_every_seed_gives_a_question_and_the_world_hangs_together(self):
+        sys.path.insert(0, BENCH)
+        from general.make import logic, reading, world
+        for seed in range(100):
+            world.consistent(world.World(random.Random(seed)))
+        for mod in (logic, reading, world):
+            for i in mod.ITEMS:
+                for seed in range(4, 10):
+                    got = mod.make(i, random.Random(f'{i}/{seed}'))
+                    self.assertTrue(got['q'] and got['spec']['t'], i)
+                    self.assertEqual(got, mod.make(i, random.Random(f'{i}/{seed}')), i)
+
+
 class Run(unittest.TestCase):
     def test_asks_goes_on_and_skips_pictures(self):
         s = stub.ThreadingHTTPServer(('127.0.0.1', 0), Fake)
