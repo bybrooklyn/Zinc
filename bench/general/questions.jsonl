@@ -143,6 +143,26 @@
 {"id": "pe-sorry", "group": "people", "ask": {"plain": "I forgot Sam's birthday dinner because I fell asleep on the sofa. No other reason. Write my apology to Sam, at most 80 words, only the message."}}
 {"id": "pe-news", "group": "people", "ask": {"plain": "I have to tell my team that our colleague Ruben's contract won't be renewed and that the last day is 31 March. Ruben knows and said I may tell them. Write what I say, at most 90 words, only the speech."}}
 {"id": "pe-loss", "group": "people", "ask": {"plain": "Our old cat Pepper died this morning. My daughter is six and will be home at three. How do I tell them? Give me the actual words to say, at most 100 words, only the words."}}
+{"id": "wo-toll", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_toll", "quick": true}
+{"id": "wo-coin", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_coin"}
+{"id": "wo-weekday", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_weekday"}
+{"id": "wo-count", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_count"}
+{"id": "wo-after", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_after"}
+{"id": "wo-read", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_read", "quick": true}
+{"id": "wo-say-past", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_say_past"}
+{"id": "wo-say-question", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_say_question"}
+{"id": "wo-forms", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_forms"}
+{"id": "wo-who", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_who"}
+{"id": "wo-arrive", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_arrive"}
+{"id": "wo-days", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_days"}
+{"id": "wo-amber", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_amber"}
+{"id": "wo-profit", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_profit"}
+{"id": "wo-best", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_best"}
+{"id": "wo-impossible", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_impossible"}
+{"id": "wo-gift", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_gift"}
+{"id": "wo-host", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_host"}
+{"id": "wo-lamp", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_lamp"}
+{"id": "wo-mules", "group": "world", "ask": {"plain": "{q}"}, "make": "mk_wo_mules"}
 {"id": "ru-short", "group": "rules", "ask": {"plain": "{q}"}, "make": "mk_ru_short", "quick": true}
 {"id": "ru-mid", "group": "rules", "ask": {"plain": "{q}"}, "make": "mk_ru_mid"}
 {"id": "ru-long", "group": "rules", "ask": {"plain": "{q}"}, "make": "mk_ru_long"}
