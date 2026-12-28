@@ -201,3 +201,16 @@
 /* quoted words: set in and dimmer, no box, no mark, nothing that moves */
 .nb-text .markdown-content blockquote, .nb-text .markdown-content blockquote:hover { margin: 12px 0; padding: 0 0 0 20px; border: 0; border-radius: 0; background: none; transform: none; font-style: normal; color: var(--nb-dim); }
 .nb-text .markdown-content blockquote::before { content: none; }
+
+/* a call that waits for a yes */
+.nb-ask { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; padding: 16px 18px; border: 1px solid var(--nb-card-edge); border-radius: 14px; background: var(--nb-card); font: 14px/1.6 var(--nb-font); color: var(--nb-dim); animation: nb-in 300ms var(--nb-ease); }
+.nb-ask p { margin: 0; }
+.nb-ask-title { font-size: 16px; font-weight: 600; color: var(--nb-bright); overflow-wrap: anywhere; }
+.nb-ask-address { overflow-wrap: anywhere; word-break: break-all; }
+.nb-ask pre { max-height: 220px; overflow: auto; margin: 0; font: 13px/1.6 var(--nb-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--nb-text); }
+.nb-ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.nb-ask-buttons button { min-height: 36px; padding: 0 14px; border: 1px solid var(--nb-card-edge); border-radius: 11px; color: var(--nb-text); }
+.nb-ask-buttons button:hover { background: var(--nb-hover-row); }
+.nb-ask-buttons .nb-ask-yes, .nb-ask-buttons .nb-ask-yes:hover { border-color: var(--nb-orange); background: var(--nb-orange); color: #1a1816; font-weight: 600; }
+.nb-ask-buttons .nb-ask-no { border-color: transparent; }
+@media (max-width: 767px) { .nb-ask-buttons button { min-height: 42px; } }

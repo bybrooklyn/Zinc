@@ -5,13 +5,14 @@ import type { Source, ToolStep } from '#lib/types/database.d.ts';
 import { segments } from '../zinc/steps/timeline.ts';
 import { arg, kindOf, label, present, stateOf } from '../zinc/steps/labels.ts';
 import { site } from '../zinc/steps/web.ts';
+import { hostOf, refused } from './ask.ts';
 
 export type Item =
 	| { kind: 'text'; key: string; text: string }
 	| { kind: 'thought'; key: string; text: string }
 	| { kind: 'step'; key: string; steps: ToolStep[]; thought?: string };
 
-export const isWeb = (t: ToolStep) => !t.waiting && (kindOf(t.name) === 'search' || kindOf(t.name) === 'fetch');
+export const isWeb = (t: ToolStep) => !t.waiting && !refused(t) && (kindOf(t.name) === 'search' || kindOf(t.name) === 'fetch');
 
 export function items(content: string, parts: string[] | undefined, steps: ToolStep[], reasoning: string): Item[] {
 	const out: Item[] = [];
@@ -100,8 +101,14 @@ export function line(steps: ToolStep[], /** the turn is over */ over = false): L
 	const path = arg(t, 'path') || t.file?.path || '';
 	// a description written in the present does not stand once the step is done
 	const said = /^\w{3,}ing\b/i.test(own) ? '' : own;
+	if (kind === 'fetch' && (state === 'waiting' || refused(t))) {
+		const host = hostOf(arg(t, 'url')) || 'the page';
+		const live = !over && state === 'waiting';
+		return { what: live ? `Wants to open ${host}` : `Didn't open ${host}`, icon: 'globe', live, failed: false };
+	}
 	// the model's own words first, then zn's, then plain ones
 	let what = label(t);
+	if (refused(t)) return { what: `${label({ ...t, ok: true })}: you did not allow it`, icon, live: false, failed: false };
 	if (over && live) what = `${own ? present(own) : what}, which did not finish`;
 	else if (live) what = own ? present(own) : t.summary || what;
 	else if (state === 'ok') {

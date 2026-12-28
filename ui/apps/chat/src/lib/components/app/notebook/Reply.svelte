@@ -3,7 +3,7 @@
 	// being written. Once the answer begins, the work folds into one line above it.
 	import { SvelteMap } from 'svelte/reactivity';
 	import { ChevronRight, Copy, Ellipsis, RefreshCw } from '@lucide/svelte';
-	import { ChatMessageActionCardPermissionRequest, ChatMessageSources } from '#lib/components/app/index.ts';
+	import { ChatMessageSources } from '#lib/components/app/index.ts';
 	import RichContent from '../zinc/rich/RichContent.svelte';
 	import FileList from '../zinc/steps/FileList.svelte';
 	import Notice from '../zinc/steps/Notice.svelte';
@@ -18,8 +18,10 @@
 	import { chatStore, conversationsStore, settingsStore } from '#lib/stores/index.ts';
 	import type { DatabaseMessage, ToolStep } from '#lib/types/index.ts';
 	import { copyToClipboard } from '#lib/utils/index.ts';
+	import Ask from './Ask.svelte';
 	import Card from './Card.svelte';
 	import Step from './Step.svelte';
+	import { plainly, refused } from './ask.ts';
 	import { badges } from './badges.ts';
 	import { words as softly } from './motion.ts';
 	import { isWeb, items, line, type Item } from './entries.ts';
@@ -149,17 +151,18 @@
 		<Step line={line(e.steps, !isStreaming)} onclick={() => { if (file) panel.show(file); chosen.set(e.key, file ? !chosen.get(e.key) : !open); }} open={file ? undefined : open} />
 		<!-- opened by hand: details that open by themselves show no thought -->
 		{#if e.thought && chosen.get(e.key)}<div class="nb-thought">{e.thought}</div>{/if}
-		{#if open}
-			{#if isWeb(first)}
+		{#if first.waiting}
+			<Ask onDecision={(d) => chatStore.approve(first, d)} step={first} />
+		{:else if open}
+			{#if refused(first) && kindOf(first.name) === 'fetch'}
+				<ul class="nb-web"><li class="nb-ask-address">{plainly(arg(first, 'url'))}</li></ul>
+			{:else if isWeb(first)}
 				<ul class="nb-web">
 					{#each e.steps as s (s.id)}<li>{webLine(s)}</li>{/each}
 				</ul>
 			{:else}
 				<Card {sheet} step={first} />
 			{/if}
-		{/if}
-		{#if first.waiting}
-			<ChatMessageActionCardPermissionRequest onDecision={(d) => chatStore.approve(first, d)} toolName={first.name} untrusted={first.reason === 'untrusted_content'} />
 		{/if}
 	{/if}
 {/snippet}

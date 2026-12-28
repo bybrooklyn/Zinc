@@ -72,7 +72,7 @@ export async function play(script: Op[], msg: Msg, r: Run): Promise<void> {
 			if (op.approve) {
 				zinc({ type: 'tool_approval', ...step });
 				if ((await r.approve(id)) === 'deny') {
-					Object.assign(step, { ok: false, summary: 'Denied', ms: 0, preview: '' });
+					Object.assign(step, { ok: false, summary: op.tool === 'fetch_url' ? 'Blocked (tainted turn)' : 'Denied', ms: 0, preview: '' });
 					steps.push(step);
 					sync();
 					zinc({ type: 'tool_end', ...step });
@@ -332,12 +332,20 @@ const PONDER: Op[] = [
 	{ say: 'Take the second one.' }
 ];
 
+// after a page was read, an address of the model's own needs a yes
+const SHOP: Op[] = [
+	search('raspberry pi price', 2),
+	{ tool: 'fetch_url', args: { url: 'https://www.pishop.us/search?search_query=raspberry+pi+5+16gb&section=product' }, approve: true, wait: 400, end: { summary: 'Read www.pishop.us' } },
+	{ say: 'That is what I could find about the price.' }
+];
+
 export function scriptFor(text: string): Op[] | undefined {
 	const t = text.toLowerCase();
 	if (/replaces the "cp"/.test(t)) return DRAWING;
 	if (/^howdy/.test(t)) return HOWDY;
 	if (/think it over/.test(t)) return THINKS;
 	if (/ponder/.test(t)) return PONDER;
+	if (/price the pi/.test(t)) return SHOP;
 	if (/\bcp\b/.test(t)) return CP;
 	if (/fail the test/.test(t)) return FAIL;
 	if (/approv/.test(t)) return APPROVE;
