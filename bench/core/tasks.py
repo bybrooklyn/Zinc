@@ -10,7 +10,7 @@
 Every line with the canary is left out of the working copy, and a name that begins with dot_ gets its dot: an agent
 sees an ordinary project, and git and text tools leave our template of a .gitignore or .env alone."""
 import hashlib, json, os, re, shutil, subprocess
-from . import CANARY, pack, read
+from . import CANARY, pack, read, sets
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tasks')
 CATEGORIES = ('coding', 'care', 'long', 'knowledge')
@@ -110,7 +110,7 @@ def load(names=None):
         return every
     out = []
     for n in names:
-        hit = [t for t in every if n in (t.id, t.category, t.half) or t.id.startswith(n + '-')]
+        hit = sets.members(n, every) or [t for t in every if n in (t.id, t.category, t.half) or t.id.startswith(n + '-')]
         if not hit:
             raise SystemExit(f'zbench: no task "{n}" (zbench list shows them)')
         out += [t for t in hit if t not in out]
