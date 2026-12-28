@@ -132,6 +132,7 @@ pub const Model = struct {
     qch: ?qch_mod.Qch = null,
 
     pub fn init(gpa: std.mem.Allocator, ckpt: *const Checkpoint, config_json: []const u8) !Model {
+        @import("../sys/crumb.zig").at(.load, 0);
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
@@ -382,6 +383,7 @@ pub const Model = struct {
 
     pub fn stepWithOutput(self: *const Model, st: *State, token: u32, want_logits: bool, output: ?RestrictedOutput) !?[]const f32 {
         if (token >= self.cfg.vocab_size) return Error.TokenOutOfRange; // the device step reads the embedding row unchecked
+        @import("../sys/crumb.zig").at(.decode, st.pos);
         if (st.dev) |d| {
             if (st.trace == null) {
                 const start = st.decodeNow();

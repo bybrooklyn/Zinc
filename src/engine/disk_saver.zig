@@ -196,6 +196,7 @@ pub const Saver = struct {
     }
 
     fn run(s: *Saver) void {
+        @import("../sys/crumb.zig").role = "disk saver";
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         while (true) {

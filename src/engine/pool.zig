@@ -257,6 +257,7 @@ pub const Pool = struct {
     }
 
     fn worker(self: *Pool, core: ?topo.Mask) void {
+        @import("../sys/crumb.zig").role = "pool";
         _ = prio.set(.decode);
         if (core) |m| _ = topo.pin(m);
         var seen: u32 = 0;
