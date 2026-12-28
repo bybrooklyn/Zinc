@@ -53,10 +53,24 @@ fn fixedOf(z: placement.Sizes, p: Params) u64 {
     return if (p.trunk_on_gpu) @max(p.fixed -| z.trunk[0], runtime_floor) else p.fixed;
 }
 
-/// What the runtime (CUDA context's host side, scratch, stacks) keeps once the trunk is on the GPU: a
-/// floor until the RSS-vs-plan measurement (design step M0) gives the real figure. Without it the
-/// budget would leave ~0.3 GB for all of that and a 16 GiB box could over-commit.
-pub const runtime_floor: u64 = GiB;
+/// What stays in RAM once the trunk is on the GPU, measured on an 8 GiB card under `zn serve`: the
+/// driver's pinned rings 1.0 GiB, the runtime's own 1.3, recurrent state. That is what the trunk's
+/// host pages gave back: nothing goes to the experts. (Booked as 1 GiB, a 9 GiB budget took 10.8.)
+pub const runtime_floor: u64 = 5 * GiB / 2;
+
+/// Whether `bytes` of experts may be locked, floored or copied into RAM with `avail` free before the
+/// card is set up: afterwards 4 GiB stay free beside the runtime and pinned rings and 1 GiB of
+/// conversations. (Locked without this, `zn serve` was killed by the kernel with 13 GiB locked.)
+pub fn mayHold(avail: u64, bytes: u64) bool {
+    return avail >= bytes +| (placement.ram_margin + runtime_floor + GiB);
+}
+
+test "mayHold: 13 GiB of experts stay unlocked with 19 GiB free, are held with 27" {
+    const experts = 13 * GiB;
+    try t.expect(!mayHold(19 * GiB, experts));
+    try t.expect(mayHold(27 * GiB, experts));
+    try t.expect(!mayHold(0, std.math.maxInt(u64))); // no overflow
+}
 
 pub const Budget = struct {
     total: u64,
@@ -254,26 +268,34 @@ test "budget: monotonic, sums within N, minimums, refusal" {
     try t.expect(prev.sessions > 20 * GiB);
 }
 
+test "budget: a GPU run books the pinned rings and the runtime, not only the trunk it gave up" {
+    const z = placement.qwen4;
+    const gp = try split(z, 9 * GiB, 1 << 20, .{ .trunk_on_gpu = true });
+    try t.expect(gp.fixed >= 1022 * MiB + 1290 * MiB); // as measured: staging, runtime
+    try t.expect(gp.fixed + gp.ple + gp.kv + gp.experts + gp.sessions <= gp.total);
+}
+
 test "budget: trunk on GPU frees its host bytes to experts; CPU split unchanged" {
     const z = placement.qwen4;
-    const cpu = try split(z, 12 * GiB, 1 << 20, .{});
-    const gp = try split(z, 12 * GiB, 1 << 20, .{ .trunk_on_gpu = true });
-    try t.expectEqual((Params{}).fixed, cpu.fixed);
+    const p: Params = .{ .fixed = 4 * GiB }; // above the floor, so there is something to free
+    const cpu = try split(z, 12 * GiB, 1 << 20, p);
+    const gp = try split(z, 12 * GiB, 1 << 20, .{ .fixed = p.fixed, .trunk_on_gpu = true });
+    try t.expectEqual(p.fixed, cpu.fixed);
     const freed = cpu.fixed - gp.fixed; // the trunk, less what the runtime floor keeps
     try t.expectEqual(runtime_floor, gp.fixed);
     try t.expectEqual(cpu.experts + freed, gp.experts);
     try t.expect(gp.hot_per_layer > cpu.hot_per_layer);
-    try t.expectEqual(minimum(z, .{}) - freed, minimum(z, .{ .trunk_on_gpu = true }));
+    try t.expectEqual(minimum(z, p) - freed, minimum(z, .{ .fixed = p.fixed, .trunk_on_gpu = true }));
     // whole file resident: the freed bytes go to sessions, so the KV fit grows
-    const cpu_big = try split(z, 40 * GiB, 1 << 20, .{});
-    const gpu_big = try split(z, 40 * GiB, 1 << 20, .{ .trunk_on_gpu = true });
+    const cpu_big = try split(z, 40 * GiB, 1 << 20, p);
+    const gpu_big = try split(z, 40 * GiB, 1 << 20, .{ .fixed = p.fixed, .trunk_on_gpu = true });
     try t.expectEqual(cpu_big.experts, gpu_big.experts);
     try t.expectEqual(cpu_big.sessions + freed, gpu_big.sessions);
     try t.expect(fitAt(gpu_big, z.conv_tok) > fitAt(cpu_big, z.conv_tok));
     var buf: [512]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try format(gp, null, &w);
-    try t.expect(std.mem.indexOf(u8, w.buffered(), "fixed 1.00 GB") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "fixed 2.50 GB") != null);
 }
 
 test "a Mac's keep is one number" {

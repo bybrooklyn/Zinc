@@ -33,7 +33,20 @@ fn field(line: []const u8, key: []const u8) ?f32 {
     return std.fmt.parseFloat(f32, rest[0..end]) catch null;
 }
 
-pub const Mem = struct { total: u64 = 0, avail: u64 = 0, swap_total: u64 = 0, swap_free: u64 = 0 };
+pub const Mem = struct {
+    total: u64 = 0,
+    avail: u64 = 0,
+    swap_total: u64 = 0,
+    swap_free: u64 = 0,
+    sreclaimable: u64 = 0,
+
+    /// What is not to be counted as free when memory is to be held: half the reclaimable slab
+    /// (a scanned disk fills it, and it gives back no contiguous blocks) and half of the swap in
+    /// use (a full computer). The display driver could not allocate with 12.8 GB "available".
+    pub fn doubtful(m: Mem) u64 {
+        return m.sreclaimable / 2 + (m.swap_total -| m.swap_free) / 2;
+    }
+};
 
 /// Bytes from /proc/meminfo; null without MemAvailable.
 pub fn meminfo(text: []const u8) ?Mem {
@@ -43,6 +56,7 @@ pub fn meminfo(text: []const u8) ?Mem {
         .avail = avail * 1024,
         .swap_total = (kv(text, "SwapTotal:") orelse 0) * 1024,
         .swap_free = (kv(text, "SwapFree:") orelse 0) * 1024,
+        .sreclaimable = (kv(text, "SReclaimable:") orelse 0) * 1024,
     };
 }
 
@@ -101,4 +115,9 @@ test "signals parse from fixture files" {
     const e = events(@embedFile("testdata/memory.events"));
     try t.expectEqual(Events{ .high = 12, .max = 3, .oom = 1 }, e); // not oom_kill
     try t.expectEqualStrings("/a/b.scope", cgroupDir("0::/a/b.scope\n").?);
+}
+
+test "meminfo: slab and swap in use count half against what may be held" {
+    const m = meminfo("MemTotal: 32000000 kB\nMemAvailable: 13000000 kB\nSReclaimable: 9000000 kB\nSwapTotal: 30000000 kB\nSwapFree: 25000000 kB\n").?;
+    try std.testing.expectEqual(@as(u64, 7000000 * 1024), m.doubtful());
 }

@@ -511,9 +511,12 @@ fn attach(io: std.Io, ckpt: *engine.Checkpoint, m: *engine.Model, mapped: []cons
     const bg = background and builtinLinux() and !envIs("ZINC_WARM", "0");
     // (a chip that shares the RAM holds the experts itself: a locked or copied set would be a second one)
     const shares = engine.placement_shared.chip != null and !envIs("ZINC_EXPERTS_RAM", "1");
-    const locked = !partial and !shares and try lockExperts(mapped, out);
-    const floored = !locked and !partial and !shares and bg and try floorHere(mapped.len, out);
-    const ram = !locked and !floored and !shares and wantRam(io, mapped.len, out);
+    // (Linux: what would leave little RAM free stays file pages, which the kernel can take back)
+    const room = !builtinLinux() or envIs("ZINC_EXPERTS_RAM", "1") or engine.ram_budget.mayHold(availableRam(io) -| doubtfulRam(io), mapped.len);
+    if (!room and !partial and !shares) try out.print("zn: experts not locked: {d:.1} GiB of RAM to count on, and 4 GiB are to stay free beside them\n", .{@as(f64, @floatFromInt(availableRam(io) -| doubtfulRam(io))) / (1 << 30)});
+    const locked = room and !partial and !shares and try lockExperts(mapped, out);
+    const floored = room and !locked and !partial and !shares and bg and try floorHere(mapped.len, out);
+    const ram = room and !locked and !floored and !shares and wantRam(io, mapped.len, out);
     const later = ram and bg;
     const bytes = if (ram and !later) toRam(ckpt, mapped, out) catch mapped else mapped;
     if (bg and (locked or floored)) engine.warm.plan(mapped, if (floored) .charge else .populate);
@@ -640,13 +643,12 @@ test "the bitplane line names the kernels in use, not always AVX-512" {
     try std.testing.expect(std.mem.indexOf(u8, w2.buffered(), "AVX-512") == null);
 }
 
-/// When the lock fails: copy the experts into anonymous memory (2 MB pages where the kernel has
-/// them) and drop the file's page cache. File pages get unmapped and dropped under memory
-/// pressure, thousands of refaults a token; hot anonymous pages stay (decode 4-8 -> 12-23
-/// tok/s on the loaded desktop, 6 s at startup). ZINC_EXPERTS_RAM=0 keeps the file mapping,
-/// =1 copies even on a small machine; by default as placement.zig plans: when available RAM
-/// (cgroup limit included) plus some swap (ramSlack) holds the file + 2 GB. Unlike a lock or
-/// a cgroup floor, the copy can itself be swapped out under extreme pressure.
+/// Copy the experts into anonymous memory (2 MB pages where the kernel has them) and drop the
+/// file's page cache. File pages get unmapped and dropped under memory pressure, thousands of
+/// refaults a token; hot anonymous pages stay (decode 4-8 -> 12-23 tok/s on a loaded desktop,
+/// 6 s at startup). But they cannot be taken back, only swapped: on Linux ZINC_EXPERTS_RAM=1
+/// asks for it (a failed or skipped lock keeps the file's pages); on Windows placement.zig
+/// decides.
 /// The whole mapping goes to `ckpt`, which unmaps it with the file mappings.
 fn toRam(ckpt: *engine.Checkpoint, file: []const u8, out: *std.Io.Writer) ![]const u8 {
     const huge = 2 << 20;
@@ -767,21 +769,17 @@ fn plePlanned(out: *std.Io.Writer) !usize {
     return engine.ram_budget.current.?.ple >> 20;
 }
 
-test "--ram: trunk on GPU re-splits (experts up by the freed trunk, line follows)" {
+test "--ram: an uploaded trunk gives the experts nothing: pinned rings and runtime take its room" {
     if (!builtinLinux()) return error.SkipZigTest; // trunkReleased: dontNeed frees pages on Linux only
     const rb = engine.ram_budget;
     const saved = .{ rb.request, rb.current, experts_mode };
     defer rb.request, rb.current, experts_mode = saved;
-    defer if (engine.xtier.current) |t| t.setBudget(0);
     var buf: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     rb.request = 12 << 30;
     rb.current = null;
-    experts_mode = "mapped";
     try ramBudget(null, engine.placement.qwen4.experts_file, &w, false);
     const old = rb.current.?;
-    // a mapped tier at the old budget: it must come up by the trunk bytes
-    const tier_budget = old.experts;
     const gpa = std.testing.allocator;
     var ckpt = engine.Checkpoint.init(gpa);
     defer ckpt.deinit();
@@ -789,18 +787,8 @@ test "--ram: trunk on GPU re-splits (experts up by the freed trunk, line follows
     var mdl = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
     defer mdl.deinit();
     try trunkReleased(&w, &mdl);
-    const b = rb.current.?;
-    // the trunk leaves `fixed`, down to the runtime floor (ram_budget.runtime_floor)
-    try std.testing.expectEqual(rb.runtime_floor, b.fixed);
-    const freed = old.fixed - b.fixed;
-    try std.testing.expectEqual(old.experts + freed, b.experts);
-    try std.testing.expectEqual(tier_budget, old.experts); // tier raised below when present
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "RAM budget") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "fixed 1.00 GB") != null);
-    // second call is a no-op (already re-split)
-    const again = rb.current.?;
-    try trunkReleased(&w, &mdl);
-    try std.testing.expectEqual(again.experts, rb.current.?.experts);
+    try std.testing.expectEqual(old.experts, rb.current.?.experts);
+    try std.testing.expectEqual(rb.runtime_floor, rb.current.?.fixed);
 }
 
 test "--ram: the PLE share keeps the plan made for the attached experts file" {
@@ -827,6 +815,8 @@ test "--ram: the PLE share keeps the plan made for the attached experts file" {
 fn wantRam(io: std.Io, len: usize, out: *std.Io.Writer) bool {
     if (onMac()) return envIs("ZINC_EXPERTS_RAM", "1"); // a copy is memory macOS can only swap
     if (pagedTier()) return false;
+    // (an anonymous copy cannot be taken back: the kernel has killed for 13 GiB of it)
+    if (builtinLinux() and !envIs("ZINC_EXPERTS_RAM", "1")) return false;
     if (engine.ram_budget.current) |b| return b.experts >= len;
     var z = std.mem.zeroes(engine.placement.Sizes);
     z.experts_file = len;
@@ -906,6 +896,13 @@ pub fn availableRam(io: std.Io) u64 {
     // at most what our cgroup and every ancestor still allow (each level's memory.max is
     // enforced; reclaimable page cache counted free, as MemAvailable counts it)
     return engine.kv_room.capped(avail, "");
+}
+
+/// The part of MemAvailable not to lock or copy experts into (psi.Mem.doubtful); 0 if unknown.
+fn doubtfulRam(io: std.Io) u64 {
+    var buf: [8192]u8 = undefined;
+    const text = std.Io.Dir.cwd().readFile(io, "/proc/meminfo", &buf) catch return 0;
+    return (psi.meminfo(text) orelse return 0).doubtful();
 }
 
 /// MemTotal from /proc/meminfo; 0 if unknown.

@@ -619,6 +619,17 @@ fn recurrentBytes(model: *const engine.Model) usize {
     return rec;
 }
 
+/// The prefix cache's budget beside the slots' `budget`: a quarter of it, at least `floor` (an agent's
+/// system prompt and tools). Under a RAM budget (`capped`) no floor: it stays a quarter.
+pub fn prefixShare(budget: usize, floor: usize, capped: bool) usize {
+    return if (capped) budget / 4 else @max(budget / 4, floor);
+}
+
+test "prefixShare: no floor under a RAM budget" {
+    try std.testing.expectEqual(@as(usize, 250), prefixShare(1000, 900, true));
+    try std.testing.expectEqual(@as(usize, 900), prefixShare(1000, 900, false));
+}
+
 /// The default budget: half the RAM free after loading, at least one working-size
 /// conversation (placement.working), at most `n` of `ctx` (a cap, not a reservation).
 pub fn defaultBudget(model: *const engine.Model, ctx: usize, n: usize, avail: usize) usize {

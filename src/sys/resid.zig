@@ -1,6 +1,6 @@
 //! How the experts stay in RAM, best first, none needing root: mlock (if RLIMIT_MEMLOCK
 //! allows), a cgroup floor (our own cgroup, or a systemd user scope zn re-runs in), a copy
-//! into anonymous memory (swappable under extreme pressure), else file-mapped.
+//! into anonymous memory (Linux: only with ZINC_EXPERTS_RAM=1), else file-mapped.
 const std = @import("std");
 const libc = @import("pc.zig").c;
 const cgroup = @import("cgroup.zig");

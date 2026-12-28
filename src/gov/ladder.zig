@@ -39,6 +39,7 @@ pub const Config = struct {
     step_ms: u64 = 10_000, // between rungs when tight
     crit_step_ms: u64 = 2_000, // when critical
     idle_unlock_ms: u64 = 10 * 60_000,
+    lock_line: u64 = lock_line,
 };
 
 /// The sample alone: 0 ok, 1 between (holds the level), 2 tight, 3 critical.
@@ -108,6 +109,26 @@ pub const Ladder = struct {
         l.changed = now_ms;
     }
 };
+
+/// With less free RAM than this, locked experts are let go (before the kernel has to kill).
+pub const lock_line: u64 = 4 << 30;
+
+/// Whether the experts' lock is off for want of RAM, given whether it was: `avail` is MemAvailable
+/// (locked pages are not in it, unlocked ones are), `experts` their bytes. Taken again only when
+/// locking them would leave the line and 2 GiB more.
+pub fn lockShort(short: bool, avail: u64, experts: u64, line: u64) bool {
+    return if (short) avail -| experts < line +| (2 << 30) else avail < line;
+}
+
+test "lockShort: let go under 4 GiB, take back only with room for the experts again" {
+    const e = 13 * G;
+    const l = lock_line;
+    try t.expect(!lockShort(false, 5 * G, e, l)); // locked, 5 GiB free: stays
+    try t.expect(lockShort(false, 3 * G, e, l)); // under the line: let go
+    try t.expect(lockShort(true, 3 * G + e, e, l)); // the pages count as available now: still short
+    try t.expect(lockShort(true, 5 * G + e, e, l));
+    try t.expect(!lockShort(true, 7 * G + e, e, l));
+}
 
 /// Unlock the experts after `idle_unlock_ms` with no request, unless RAM is plentiful.
 pub fn unlockIdle(c: Config, level: Level, idle_ms: u64) bool {

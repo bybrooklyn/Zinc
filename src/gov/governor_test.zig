@@ -152,6 +152,7 @@ test "governor: idle experts unlock under pressure and lock again on a request" 
     defer g.deinit();
     pin.x = &g.xl.?;
     g.cfg.idle_unlock_ms = 0;
+    g.cfg.lock_line = 0; // the idle unlock alone
     try f.set(20, 0); // plenty: stay locked
     g.tick(false, 1000);
     try t.expect(g.xl.?.locked.load(.monotonic));
@@ -203,6 +204,7 @@ test "governor: a cgroup floor is lowered when idle under pressure, set again on
     var g = gov.Governor.init(t.io, .{ .experts = &buf, .floor_cg = cg, .floor = 5000, .root = f.root });
     defer g.deinit();
     g.cfg.idle_unlock_ms = 0;
+    g.cfg.lock_line = 0;
     try f.set(3, 6);
     g.tick(false, 3000);
     try t.expect(!g.xl.?.locked.load(.monotonic));
@@ -396,4 +398,33 @@ test "governor: the trunk retry waits while the server is paused" {
     try t.expectEqual(@as(u32, 0), S.calls);
     idle.state.store(.active, .release); // resumed
     try t.expect(g.trunkTick(S.run));
+}
+
+test "governor: under 4 GiB free the lock goes during a request, and stays off until there is room" {
+    var f: Fake = .{ .tmp = undefined };
+    try f.init();
+    defer f.tmp.cleanup();
+    const len = 1 << 20;
+    const m = try vmem.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer vmem.munmap(m);
+    if (!xlock.lockOnFault(m)) return error.SkipZigTest;
+    defer _ = xlock.munlock(m);
+    var g = gov.Governor.init(t.io, .{ .experts = m, .root = f.root });
+    defer g.deinit();
+    g.enter();
+    try f.set(6, 0);
+    g.tick(false, 1000);
+    try t.expect(g.xl.?.locked.load(.monotonic));
+    try f.set(3, 0);
+    g.tick(false, 2000); // a request is running
+    try t.expect(!g.xl.?.locked.load(.monotonic));
+    g.leave();
+    g.enter(); // the next one does not lock again
+    try t.expect(!g.xl.?.locked.load(.monotonic));
+    g.leave();
+    try f.set(8, 0);
+    g.tick(false, 3000);
+    g.enter();
+    try t.expect(g.xl.?.locked.load(.monotonic));
+    g.leave();
 }

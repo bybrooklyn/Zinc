@@ -137,12 +137,14 @@ serve evicts conversations, it does not spill: the spill store is still not wire
 `kv/pages.zig`, so the 1M context is reachable but its KV is in RAM; since issue #73 a reply
 that grows evicts the idle conversations as it goes, and with a budget the replies running
 at once share its KV share, counted as admission counts it: they are cut, finish length,
-where it is full; the prefix cache has its own budget; serial serving, ZINC_SERIAL=1, has
+where it is full; the prefix cache has its own budget, a quarter of the KV and
+other-conversations shares; serial serving, ZINC_SERIAL=1, has
 no such check mid-reply); tiers are capped by
 `vm.max_map_count` (above); `--ram` plans RAM only, VRAM is planned as before.
 
 Plan at 8, 12 and 16 GB on the real model's sizes (12.97 GiB of experts; computed, modelled;
-`zn plan --ram N` prints the line; the fixed 2.5 GB is an assumption):
+`zn plan --ram N` prints the line). The fixed 2.5 GB is what a GPU run keeps too: the pinned
+rings (1.0 GB) and the runtime (1.3 GB) take the room the trunk's host pages give back.
 
 | budget | experts resident | hot per layer | PLE cache | KV | other conversations | fixed |
 |---|---|---|---|---|---|---|
@@ -163,3 +165,12 @@ systemd-run --user --scope -p MemoryMax=14G zn serve   # forces a tier; /health 
 ZINC_IDLE_RELEASE_MIN=1 zn serve          # idle a minute: RSS drops; next request: time it
 zn pause; grep Rss /proc/$(pgrep -f 'zn serve')/smaps_rollup; zn resume
 ```
+
+## Held experts and free RAM
+
+Without `--ram` the experts are locked (or floored) only when 4 GiB stay free beside them, the
+runtime with its pinned rings (2.5 GiB) and a session (1 GiB): about 20.5 GiB available for Qwen4.
+While `zn serve` runs, the lock is dropped as soon as less than 4 GiB are available, also during a
+request, and taken again on a later request once it would leave 6 GiB. Unlocked experts are pages
+of the `.q4x`, which the kernel can drop and read again. Half of the reclaimable slab and half of the
+swap in use do not count as free in either decision.
