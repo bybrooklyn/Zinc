@@ -1,6 +1,6 @@
-//! The trunk's int8 matrices for a prompt on Apple's matrix unit (cpu/sme_dots.S), behind ZINC_SME=1:
-//! two threads drive the unit (one a cluster), for the shapes where that beat the i8mm kernel on an M4
-//! (`zn bench sme`: 1.19x to 1.60x at 1,024 tokens, 0.89x for 8192 x 256). The unit gives the int32 dots of 64 columns
+//! The trunk's int8 matrices for a prompt on Apple's matrix unit (cpu/sme_dots.S), on by default on macOS where the
+//! chip has SME2 (ZINC_SME=0: off; elsewhere ZINC_SME=1). Two threads drive the unit, one a cluster, for
+//! the shapes where that beat the i8mm kernel on an M4 (docs/32). The unit gives the int32 dots of 64 columns
 //! only; the float arithmetic on them is NEON's, as trunk_neon.c's, so the bits are the same. That is
 //! about as much work as the unit's thread can feed, so it goes to the other threads, which also take
 //! rows of their own from the far end with the i8mm kernel.
@@ -28,21 +28,27 @@ const pairs = 2; // blocks of 32 tokens a call of the unit
 pub var forced: ?u8 = null;
 var asked: std.atomic.Value(u8) = .init(255);
 
-/// Narrow matrices stay with NEON (8192 x 256: 0.89x); so do short pieces (the unit works in
-/// blocks of 32 tokens; 256 is a guess until the bench's short rows are read).
+/// Narrow matrices stay with NEON (8192 x 256: 0.74x to 0.90x at every size); so do pieces under 64
+/// tokens (not measured, and the unit works in blocks of 32).
 const min_cols = 2048;
-const min_tokens = 256;
+const min_tokens = 64;
+
+/// The shapes the unit takes: n tokens through a matrix of this width.
+pub fn suits(cols: usize, n: usize) bool {
+    return cols >= min_cols and n >= min_tokens;
+}
 
 /// Threads that drive the unit for a prompt of n tokens through a matrix of this width; 0: not taken.
 pub fn units(cols: usize, n: usize) u8 {
     if (!built) return 0;
     if (forced) |f| return if (kern.smeOk()) f else 0;
-    if (cols < min_cols or n < min_tokens) return 0;
+    if (!suits(cols, n)) return 0;
     var a = asked.load(.monotonic);
     if (a == 255) {
-        a = if (debug_env.sme() and kern.smeOk()) 2 else 0;
+        const set = debug_env.sme();
+        a = if ((set orelse (builtin.os.tag == .macos)) and kern.smeOk()) 2 else 0;
         asked.store(a, .monotonic);
-        if (a > 0) std.debug.print("zn: prompts use Apple's matrix unit for the trunk (ZINC_SME)\n", .{});
+        if (a > 0 and set != null) std.debug.print("zn: prompts use Apple's matrix unit for the trunk (ZINC_SME)\n", .{});
     }
     return a;
 }

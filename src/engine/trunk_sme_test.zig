@@ -57,3 +57,13 @@ test "trunk_sme: a prompt on the matrix unit equals the plain loop bit for bit" 
         }
     }
 }
+
+test "trunk_sme: the unit takes wide matrices from 64 tokens on, never narrow ones or short pieces" {
+    for ([_]usize{ 2048, 4096, 8192 }) |cols| {
+        try t.expect(sme.suits(cols, 64));
+        try t.expect(sme.suits(cols, 1024));
+        try t.expect(!sme.suits(cols, 63));
+        try t.expect(!sme.suits(cols, 1));
+    }
+    try t.expect(!sme.suits(256, 1024)); // 8192 x 256
+}

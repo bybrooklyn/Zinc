@@ -210,6 +210,25 @@ find it there. While it is loaded the expert tier is 0.46 GB smaller.
 seen (`docs/reports/22`). SDOT for a token, SMMLA for two rows by two tokens of a prompt; both give the bits of a
 plain loop. `ZINC_TRUNK_ACT8=0`: the float path, which is x86's; `=1` there: the plain loop, slow, to measure a KL.
 
+**Apple's matrix unit** (SME2, M4 and later; `trunk_sme.zig`, `cpu/sme_dots.S`, `cpu/trunk_sme.c`) does those products for
+a prompt, the same bits. On by default on macOS where `hw.optional.arm.FEAT_SME2` and `SME_I8I32` are 1 and the streaming
+vector is 64 bytes; `ZINC_SME=0` off. It takes matrices of 2,048 columns or more from 64 tokens on: two threads drive the
+unit (there is one a cluster) for its int32 dots of 64 columns, NEON on the others does the float part, and they take
+rows of their own with SMMLA. Replies (1 to 4 rows) never use it. M4, 27 December, `zn bench sme`, 10 threads, packing
+included, 64 to 1,024 tokens, against SMMLA alone, two runs:
+
+| rows x columns | times SMMLA alone |
+|---|---|
+| 8192 x 2048, 4096 x 2048, 2048 x 4096 | 1.39 to 1.78 |
+| 256 x 8192 | 1.21 to 1.60 |
+| 8192 x 256 (stays with SMMLA) | 0.74 to 0.90 |
+
+The real model, 4,050 tokens read in 1,024-token pieces on the processor, off/on/on/off: 98 and 91 against 105 and 101
+tok/s (+9.0 %), the same answer. `zn kld` against itself, 383 positions of a 3,072-token prompt: the logits are the same
+byte for byte. Pieces of 65 to 95 tokens are not measured (the unit computes in blocks of 32 tokens). Where the Neural
+Engine is on (`ZINC_ANE=1`), it takes its matrices first; the unit gets what the engine leaves to the processor. The
+experts' 4-bit product did not gain on the unit (docs/reports/21).
+
 `ZINC_WARM_WRITE=K` (1 on a Mac, 0 elsewhere, where it is not measured): while a long prompt is read, the experts that written tokens used
 (the server's history, xtier_keep.zig) get a say of K times the prompt's own, so that the reply after the
 read finds them in memory. It changes which experts are kept, not what is computed. M4 with 16 GB, 27 December,

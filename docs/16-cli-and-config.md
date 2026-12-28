@@ -216,6 +216,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_ANE_SKIP` | With `ZINC_ANE=1`: matrix sizes that stay on the processor, as `2048x4096,512x2048`. |
 | `ZINC_ANE_SCALE` | With `ZINC_ANE=1`: `0` gives the engine weights and activations unscaled (else each weight row and token is scaled by a power of two and the answer scaled back). |
 | `ZINC_KLD_SELF` | `zn kld --save F`: `write` saves this run's logits after reading the text as a prompt (every 8th position), `read` compares with them; `ref` takes `F` as a directory of BF16 reference windows and reads each on the processor, on the Neural Engine, and on the processor with float activations in its place, for `ZINC_KLD_SECONDS` (420). |
+| `ZINC_SME` | Apple's matrix unit (SME2) multiplies a prompt's large trunk matrices: the processor's own bits (docs/32, "Apple's matrix unit"). On by default on macOS where the chip has it; `0` off. |
 | `ZINC_PF_NEXT` | A prompt read on the processor asks the drive for the next layer's experts early (docs/32). On by default on macOS, off elsewhere; `0` or `1` decides. |
 | `ZINC_METAL_DRAFT` | Mac with `ZINC_XGPU=1`: `1` lets the small draft head (`mtp-small.safetensors`) guess up to three words ahead on the CPU, and the GPU checks them in one go. Default: off, being measured. |
 | `ZINC_METAL_FILL` | Mac with the GPU on. A tiny kernel runs beside a reply or a prompt, because macOS takes the GPU's clock down to a quarter in the gaps between launches. It ends 50 ms after the last launch. `0`: off. Default: on. |

@@ -655,8 +655,13 @@ pub fn isa() ?[:0]const u8 {
     return read("ZINC_ISA", ?[:0]const u8, ownedString);
 }
 
-pub fn sme() bool {
-    return read("ZINC_SME", bool, switchedOn);
+/// ZINC_SME: 0 off, anything else on; unset (null) the default (engine/trunk_sme.zig).
+pub fn sme() ?bool {
+    return read("ZINC_SME", ?bool, struct {
+        fn parse(v: ?[:0]const u8) ?bool {
+            return if (v == null) null else switchedOn(v);
+        }
+    }.parse);
 }
 
 pub fn realTok() ?[:0]const u8 {
