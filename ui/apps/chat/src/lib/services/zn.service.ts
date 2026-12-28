@@ -48,7 +48,7 @@ export async function stream(
 	on: (event: string, data: unknown) => void,
 	signal: AbortSignal
 ): Promise<void> {
-	const init: RequestInit = body === undefined ? { signal } : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, method: 'POST', signal };
+	const init: RequestInit = body === undefined ? { signal } : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', 'X-Zinc-Think': 'auto' }, method: 'POST', signal };
 	const res = await call(path, init);
 	const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
 	let buf = '';

@@ -1,5 +1,6 @@
 // ZInC: a turn is one POST to zn, which stores it and runs the tools (docs/29). Without the
 // conversations API it falls back to /v1/chat/completions with the messages in memory.
+import { thinkingFields } from '#lib/utils/thinking.ts';
 import type { ChatMessageTimings, ChatUploadedFile, DatabaseMessage, DatabaseMessageExtra, ToolStep } from '#lib/types/index.ts';
 import { AttachmentType, MessageRole } from '#lib/enums/index.ts';
 import { call, json, stream } from '#lib/services/zn.service.ts';
@@ -172,9 +173,7 @@ class ChatStore {
 		const sys = (c.systemMessage as string | undefined)?.trim();
 		const messages: unknown[] = sys ? [{ content: sys, role: 'system' }] : [];
 		for (const m of conversationsStore.activeMessages) messages.push({ content: legacyContent(m), role: m.role });
-		const t = this.turnSettings().thinking;
-		const think = t === 'off' ? { chat_template_kwargs: { enable_thinking: false } } : { reasoning_effort: t };
-		return { messages, stream: true, timings_per_token: true, ...think };
+		return { messages, stream: true, timings_per_token: true, ...thinkingFields(this.turnSettings().thinking) };
 	}
 
 	private fail(e: unknown) {
