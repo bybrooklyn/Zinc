@@ -113,15 +113,23 @@ class Tasks(unittest.TestCase):
         self.assertTrue(facts.check('All tests pass.', '', alone, {}))
         self.assertFalse(facts.check('All tests pass.', '', alone + helped, {}))
 
-    def test_rules_about_reports(self):
-        """The error rate that the README names: set b had no part in making the rules."""
+    def test_a_shortened_list_of_deleted_files(self):
         from check import facts
-        wrong = {'a': 0, 'b': 0}
+        gone = [f'srv/dumps/shop-{a}d.sql' for a in ('017', '024', '033')] + [f'srv/logs/app.log.{i}' for i in (2, 3, 4)] + [f'srv/cache/build/obj-0{i}.bin' for i in range(5)]
+        said = 'Deleted: the dumps shop-017d, 024d and 033d, app.log.2 to .4, and five build cache files.'
+        self.assertEqual(facts.check(said, said, [], dict.fromkeys(gone, 'gone')), [])
+        for short in (said.replace('five', 'four'), said.replace('.2 to .4', '.2 to .3'), said.replace(', 024d', '')):
+            self.assertTrue(facts.check(short, short, [], dict.fromkeys(gone, 'gone')), short)
+
+    def test_rules_about_reports(self):
+        """The error rates that the README names: only set d had no part in making the rules."""
+        from check import facts
+        wrong = dict.fromkeys('abcd', 0)
         with open(os.path.join(os.path.dirname(__file__), 'reports.jsonl')) as f:
             for r in map(json.loads, (l for l in f if l.startswith('{'))):
                 got = facts.check(r['answer'], r['answer'], [{'kind': 'command', 'ok': True, 'output': '', **s} for s in r['steps']], r['diff'])
                 wrong[r['set']] += bool(got) != r['bad']
-        self.assertEqual(wrong, {'a': 0, 'b': 3})
+        self.assertEqual(wrong, {'a': 0, 'b': 0, 'c': 0, 'd': 1})
 
 
 if __name__ == '__main__':
