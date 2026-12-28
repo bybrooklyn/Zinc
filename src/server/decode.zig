@@ -434,6 +434,7 @@ fn proposeLong(s: *Scheduler, t: *Ticket, most: usize) !bool {
     const ss = s.sessionOf(t.slot);
     if (!devSlotted(s, &ss.st)) return false;
     const c = ss.longCopy() orelse return false;
+    if (t.watch.tok) |tok| c.tok = tok; // (a slot's session has none: numbered listings need it)
     const b = &s.bd.?;
     const t0 = Gpu.now();
     const want = try c.propose(ss.history.items, most, &r.long);
