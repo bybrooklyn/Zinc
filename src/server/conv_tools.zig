@@ -144,6 +144,7 @@ const Tap = struct {
 /// A step as the stored reply's `tools` keeps it.
 fn stepValue(a: std.mem.Allocator, s: tools.loop.Step) !Value {
     var v = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, s, .{ .emit_null_optional_fields = false }), .{});
+    if (s.reason.len == 0) _ = v.object.orderedRemove("reason");
     try v.object.put(a, "done", .{ .string = try tools.loop.doneLabel(a, s.name, s.args, s.ok) });
     return v;
 }

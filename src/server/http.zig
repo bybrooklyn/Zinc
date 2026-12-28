@@ -5123,6 +5123,7 @@ test {
     _ = @import("unused.zig");
     _ = @import("unused_test.zig");
     _ = @import("conv_api.zig");
+    _ = @import("link_judge.zig");
     _ = @import("conv_turn.zig");
     _ = @import("draft.zig");
     _ = @import("compact.zig");

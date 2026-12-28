@@ -154,7 +154,12 @@ fn elsewhere(a: Allocator, c: *const @import("../providers/conn.zig").Conn, w: ?
     if (w) |y| y.paid(c.by, "", r.stats.cost);
     if (r.stats.interrupted) return .{ .why = if (stop(ctx)) "The check was broken off." else "The check took too long." };
     const s = std.mem.trim(u8, r.text, " \r\n\t\"'`.");
-    for (answers, 0..) |y, i| if (std.mem.eql(u8, s, y[0])) return .{ .allow = i == 0, .told = i == 1, .why = y[1] };
+    return word(s);
+}
+
+/// What one of `answers`, as said, comes to; anything else is no clear answer.
+pub fn word(said: []const u8) Answer {
+    for (answers, 0..) |x, i| if (std.mem.eql(u8, said, x[0])) return .{ .allow = i == 0, .told = i == 1, .why = x[1] };
     return .{ .why = "The check gave no clear answer." };
 }
 
@@ -166,8 +171,7 @@ pub fn read(a: Allocator, reply: []const u8) Answer {
     const r = std.json.parseFromSliceLeaky(R, a, reply[at + 4 ..], .{ .ignore_unknown_fields = true }) catch return odd;
     if (r.choices.len != 1) return odd;
     const said = std.json.parseFromSliceLeaky([]const u8, a, r.choices[0].message.content, .{}) catch return odd;
-    for (answers, 0..) |x, i| if (std.mem.eql(u8, said, x[0])) return .{ .allow = i == 0, .told = i == 1, .why = x[1] };
-    return odd;
+    return word(said);
 }
 
 fn now() i64 {

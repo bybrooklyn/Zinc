@@ -1585,6 +1585,16 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   non-streamed) gets a refusal instead: the model sees `blocked: this turn read
   untrusted content; <tool> needs approval` and nothing runs. Taint is only ever
   added (`o.tainted = req.tainted or o.tainted`), never reset mid-turn.
+- **The web chat in auto mode asks nothing about an address** (`tools/link_gate.zig`, `server/link_judge.zig`); manual
+  mode, `zn chat` and API callers ask as described here. What the rule below would ask about:
+  - an address with a key or much text in it: not opened. A search with a key in it: not sent.
+  - a stranger's plain address: the judge (`cli/chat/judge.zig`) gets the user's own messages and the address, nothing
+    else, as one side request of the turn (`once`, no thinking, 8 s). Only `allow` opens it, and the host stays a
+    stranger. No answer, another answer, or a server without a scheduler: not opened.
+  The model reads why ("not opened: …. Go on without it, or use another source."). `tool_end` and the stored step have
+  `ok:false`, `summary` "Not opened" (a search: "Not sent") and `reason`: `holds_key`, `carries_text` or `unsure`.
+  A redirect is followed as before (each hop's address is checked for private networks); the rule judges the address
+  the model asked for.
 - Which addresses are asked about (`tools/url_out.zig`, `asks`; one rule for `fetch_url` on
   Zinc's server and in the terminal, in every mode). A page can tell the model to put what it
   knows into an address.

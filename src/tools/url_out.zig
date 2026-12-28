@@ -144,6 +144,17 @@ pub fn carries(url: []const u8) bool {
     return false;
 }
 
+/// Of what `carries`: much text rather than a key.
+pub fn carriesText(url: []const u8) bool {
+    const rest = after(url);
+    if (std.mem.indexOfScalar(u8, place(url), '@') != null or ofKnown(url)) return false;
+    if (url.len > long_url) return true;
+    if (std.mem.indexOfScalar(u8, rest, '?')) |q| if (rest.len - q > long_query) return true;
+    var it = std.mem.tokenizeAny(u8, rest, "/?#&=.:,;+@");
+    while (it.next()) |t| if (std.mem.indexOfScalar(u8, t, '%') != null and t.len >= key_len * 3) return true;
+    return false;
+}
+
 /// The same for the words of a search, which go to whoever runs the search engine. `said`: the
 /// user's own messages; a search that stands in them is theirs.
 pub fn wordsCarry(q: []const u8, said: []const []const u8) bool {
