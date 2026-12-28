@@ -290,7 +290,8 @@ test "conversations over HTTP: a client that leaves does not stop the turn; reat
     try check(stats(msgs[1]).get("stopped").?.bool, "the stored reply is marked stopped");
     const said = msgs[1].object.get("content").?.string.len + (if (msgs[1].object.get("reasoning")) |r| r.string.len else 0);
     try check(said > 0, "the stored reply has text");
-    try check(std.mem.startsWith(u8, try f.call(cfg, "GET", try f.path("/zinc/conversations/{s}/stream", .{id}), ""), "HTTP/1.1 404"), "no stream is left after the turn (404)");
+    try check(std.mem.startsWith(u8, try f.call(cfg, "GET", try f.path("/zinc/conversations/{s}/stream", .{id}), ""), "HTTP/1.1 204"), "no stream is left after the turn (204)");
+    try check(std.mem.startsWith(u8, try f.call(cfg, "GET", "/zinc/conversations/c000000000000000000000000000/stream", ""), "HTTP/1.1 404"), "no such conversation (404)");
 }
 
 test "conversations over HTTP: the access rule" {

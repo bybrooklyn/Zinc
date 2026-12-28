@@ -3656,7 +3656,7 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
     if (conv_turn.route(req)) |r| if (verdict(cfg, req, fd) == .ok) return conv_turn.serve(alloc, cfg, req, fd, r.kind, r.id);
     if (@import("draft.zig").route(req)) |id| if (verdict(cfg, req, fd) == .ok) return @import("draft.zig").serve(alloc, cfg, req, fd, id);
     if (std.mem.startsWith(u8, req, "GET ")) if (conv_api.split(std.mem.sliceTo(requestPath(req), '?'))) |sp| if (std.mem.eql(u8, sp.rest, "/stream") and verdict(cfg, req, fd) == .ok)
-        return conv_turn.follow(fd, sp.id);
+        return conv_turn.follow(alloc, cfg.conv_store, fd, sp.id);
     if (serveStatic(alloc, cfg, req, fd)) return;
     // B7 (C9): stream /zinc/files downloads instead of holding the file in RAM
     if (serveFileDownload(alloc, cfg, req, fd)) return;

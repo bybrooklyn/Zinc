@@ -1318,12 +1318,15 @@ fn hostOf(url: []const u8) []const u8 {
     return after[0 .. std.mem.indexOfAny(u8, after, "/:?#") orelse after.len];
 }
 
+/// Why the gate asks: `text` is what the model reads on a no, `reason` what a page shows.
+const Gate = struct { text: []u8, reason: []const u8 };
+
 /// The injection gate (owner: ENFORCE): a fetch_url that hosts.zig wants asked about, a search
 /// with a key in it, and once the turn read untrusted content any mcp__* call, need approval in
 /// every mode (auto/manual alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
 /// for its host in this conversation. Returns the refusal reason when gated; else `obj` has the
 /// address as the page wrote it that gave it.
-fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?[]u8 {
+fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?Gate {
     if (std.mem.eql(u8, name, "fetch_url")) {
         const url = tool.str(obj.*, "url") orelse "";
         if (o.urlAllowed(url)) return null;
@@ -1337,14 +1340,15 @@ fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name:
             },
         };
         const host = hostOf(url);
-        return try std.fmt.allocPrint(a, "blocked: {s}; fetch_url to {s} needs approval", .{ why.text(), if (host.len > 0) host else url });
+        const text = try std.fmt.allocPrint(a, "blocked: {s}; fetch_url to {s} needs approval", .{ why.text(), if (host.len > 0) host else url });
+        return .{ .text = text, .reason = if (why == .secret) "holds_key" else "untrusted_text" };
     }
     if (std.mem.eql(u8, name, "web_search")) {
         if (!url_out.wordsCarry(tool.str(obj.*, "query") orelse "", o.said)) return null;
-        return try a.dupe(u8, "blocked: the search looks like it holds a key; web_search needs approval");
+        return .{ .text = try a.dupe(u8, "blocked: the search looks like it holds a key; web_search needs approval"), .reason = "holds_key" };
     }
     if (!o.tainted) return null;
-    if (std.mem.startsWith(u8, name, "mcp__")) return try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; {s} needs approval", .{name});
+    if (std.mem.startsWith(u8, name, "mcp__")) return .{ .text = try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; {s} needs approval", .{name}), .reason = "untrusted_text" };
     return null;
 }
 
@@ -1396,12 +1400,21 @@ fn hookStop(o: *const Outcome, sink: Sink, a: std.mem.Allocator, id: []const u8,
     return .{ .step = step, .text = why };
 }
 
+/// How far the widest yes to this question goes, as the code below holds it: a gated page
+/// opens its site for the chat, any other gated call runs once, and in manual mode "always"
+/// covers the tool for the chat (a plain "allow" is once).
+fn yesCovers(gated: bool, name: []const u8) []const u8 {
+    if (!gated) return "tool_in_chat";
+    return if (std.mem.eql(u8, name, "fetch_url")) "site_in_chat" else "once";
+}
+
 /// The approval round trip (`tool_approval` out, wait, deny/always back), shared by
 /// the manual ask and the injection gate. `gated_reason` (non-null: gate) or null
 /// (manual): decides the no-ask refusal text and whether "always" is remembered.
 /// Returns .allow to run, or the finished blocked/denied call (step returned).
-fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: []const u8, name: []const u8, args: Value, obj: std.json.ObjectMap, gated_reason: ?[]u8) !union(enum) { allow, blocked: Step } {
+fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: []const u8, name: []const u8, args: Value, obj: std.json.ObjectMap, gate: ?Gate) !union(enum) { allow, blocked: Step } {
     const a = o.arena.allocator();
+    const gated_reason: ?[]u8 = if (gate) |g| g.text else null;
     var step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
     if (!sink.can_ask) {
         if (gated_reason) |r| {
@@ -1414,7 +1427,7 @@ fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: 
         try sendEnd(a, sink, step);
         return .{ .blocked = step };
     }
-    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .id = id, .after = o.after, .name = name, .args = args, .description = step.description, .conversation = conversation }, .{});
+    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .id = id, .after = o.after, .name = name, .args = args, .description = step.description, .conversation = conversation, .reason = if (gate) |g| g.reason else "manual_mode", .scope = yesCovers(gate != null, name) }, .{});
     // registered before it is announced: a decision sent the instant it arrives finds it
     const pend = try approvals.register(id, conversation, name);
     sink.send(.{ .zinc = ev }) catch |e| {

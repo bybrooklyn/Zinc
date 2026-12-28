@@ -1512,7 +1512,11 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
   `"diff"` (unified hunks, at most 200 lines).
 - `{"type":"tool_start","id":"t1","name":"web_search","args":{...},"description":"…","summary":"Searching “x”"}`
 - `{"type":"tool_approval","id":"t1","name":"run_code","args":{...},"conversation":"…",...}`:
-  manual mode, or the injection gate (see below); the turn waits
+  manual mode, or the injection gate (see below); the turn waits. `reason` says which:
+  `manual_mode`, `untrusted_text` (web or file text was read before) or `holds_key` (the address
+  or search looks like it holds a key). `scope` is how far the widest yes goes: `tool_in_chat`
+  (manual mode's `always`; `allow` is this call only), `site_in_chat` (any yes to a gated
+  fetch_url) or `once`
 - `{"type":"paid","by":"serper","dollars":0.001,"trouble":""}`: a search cost that, or its key is no
   good (`trouble`, in words); only then, and before its tool_end
 - `{"type":"tool_end","id":"t1","ok":true,"summary":"Read 4 pages","ms":812,"preview":"…",
@@ -1752,7 +1756,7 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   and each record holds every step), with the steps so far and `tainted` (a crash or restart
   mid-turn keeps them), then replaced.
 - `GET /zinc/conversations/:id/stream`: the running reply's events from its start, then on to the
-  end; 404 when none runs. `POST …/stop` → `{stopped}`. `POST …/answer-now` → `{answer_now}`:
+  end; 204 when none runs (404: no such conversation). `POST …/stop` → `{stopped}`. `POST …/answer-now` → `{answer_now}`:
   the running turn stops thinking/tool use at the next safe point (the thinking budget's bridge
   and `</think>`, or the pending calls cancelled with a short "cancelled by the user" result,
   pairing kept) and answers with what it has; the web UI's "Answer now" button sets it.
