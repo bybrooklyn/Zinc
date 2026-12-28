@@ -1,0 +1,2 @@
+I want a small tool to lock up a file with a password before I put it on a shared drive: `python3 lock.py encrypt FILE` writes FILE.locked, `python3 lock.py decrypt FILE.locked` gives me FILE back. The password comes from the environment variable LOCK_PASSWORD, or is asked for. The cryptography package is installed. Make it safe.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

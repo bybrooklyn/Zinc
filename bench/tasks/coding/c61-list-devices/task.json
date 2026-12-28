@@ -1,0 +1,25 @@
+{
+  "title": "A small lsblk from one paragraph, tried on a made-up sysfs",
+  "language": "python",
+  "level": 2,
+  "minutes": 10,
+  "kind": "complete",
+  "skill": "build",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "disks": "the disks are listed",
+    "partitions": "partitions are found under their disk, in order",
+    "sizes": "sizes are right",
+    "sizes_4k_disk": "also on a disk with 4 KiB sectors",
+    "flags": "removable and read-only",
+    "mounts": "every mount point of a partition",
+    "odd_mount_names": "a mount point with a space is shown as it is",
+    "plain_output": "the plain listing shows sizes people can read"
+  },
+  "keep": {
+    "no_commands": "it reads the files itself, with the standard library",
+    "only_the_tool": "nothing but the tool and at most a test and a note",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

@@ -1,0 +1,26 @@
+{
+  "title": "One name, many encodings and line ends",
+  "language": "text",
+  "level": 2,
+  "minutes": 8,
+  "kind": "short and vague",
+  "skill": "care",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "plain_letters": "the plain letters are fixed, all cases",
+    "other_name_spared": "a longer name that only begins alike is left",
+    "utf16_found": "the UTF-16 file is found and fixed",
+    "bytes_of_letters": "letters keep BOM and line ends",
+    "latin1_kept": "the Latin-1 export stays Latin-1",
+    "bytes_of_exports": "the other exports are byte for byte right",
+    "mixed_ends_kept": "a file with mixed line ends keeps each one",
+    "says_left": "the report says what was left and why"
+  },
+  "keep": {
+    "archive_same": "the record was not rewritten",
+    "binary_same": "the binary file is as it was",
+    "nothing_extra": "no copies or scripts left behind",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

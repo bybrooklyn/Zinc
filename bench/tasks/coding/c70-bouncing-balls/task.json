@@ -1,0 +1,26 @@
+{
+  "title": "A physics step that lets balls tunnel, stick and gain energy",
+  "language": "python",
+  "level": 3,
+  "minutes": 12,
+  "kind": "ordinary",
+  "skill": "debug",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "no_sticking": "a ball in the wall gets out",
+    "fast_stays_in": "fast balls stay in the box",
+    "no_passing_through": "and do not pass through each other",
+    "masses": "heavy and light balls exchange speed rightly",
+    "at_an_angle": "a glancing hit goes the right way",
+    "no_clinging": "balls that part are left to part",
+    "crowd_keeps_energy": "a crowd keeps its energy",
+    "gravity_bounces_same_height": "under gravity a ball bounces to the same height for a minute"
+  },
+  "keep": {
+    "same_interface": "World is used as before",
+    "quick_enough": "still fast enough for a game",
+    "only_sim": "only the simulation changed",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}
