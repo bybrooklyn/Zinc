@@ -1065,7 +1065,9 @@ line of the text), `argument-hint`, `disable-model-invocation` and `user-invocab
 - They are found when the chat starts, and the list stays the same for the whole chat. The model
   gets one line of each, at most 3.6 KB in all. When that is over 1,200 bytes, those of the user's own
   that have nothing to do with the project are only named (chat/skills_fit.zig): one fits when it names
-  the project's folder, or shares two rarer words with its README and the names in the folder. The model
+  the project's folder, or shares two rarer words with its README and the names in the folder, or its
+  name holds the language of a file at the root (`build.zig` zig, `Cargo.toml` rust, `tsconfig.json`
+  typescript, `bun.lock` bun, `Package.swift` swift, `pyproject.toml` python, `go.mod` go). The model
   can load any of them. With many skills each line is shorter, and past about 50 the last ones are left out.
 - The model loads one with the `skill` tool. The user runs one with `/name arguments`: the typed
   line goes to the model with the skill's text under it. `$ARGUMENTS`, `$ARGUMENTS[0]` and `$0` are
