@@ -9,6 +9,7 @@
 		SettingsChatImportExportTab,
 		SettingsChatMobileHeader,
 		ZincAdminSettings,
+		ZincRememberKey,
 		ZincMcpSettings,
 		ZincNotifySetting
 	} from '#lib/components/app/index.ts';
@@ -270,6 +271,7 @@
 								localConfig={settingsStore.config}
 								onConfigChange={handleConfigChange}
 							/>
+							<ZincRememberKey />
 						</SettingsGroup>
 
 						{#if conversationsStore.mode === 'full'}

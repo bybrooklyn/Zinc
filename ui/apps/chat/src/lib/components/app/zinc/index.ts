@@ -8,3 +8,4 @@ export { default as ZincMcpSettings } from './ZincMcpSettings.svelte';
 export { default as ZincContextGauge } from './ZincContextGauge.svelte';
 export { default as RichContent } from './rich/RichContent.svelte';
 export { default as ZincControls } from './ZincControls.svelte';
+export { default as ZincRememberKey } from './ZincRememberKey.svelte';

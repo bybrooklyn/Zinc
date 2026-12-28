@@ -29,6 +29,7 @@ Added, in upstream's components and style (`components/app/zinc/` unless named):
   errors beside the message, Continue after a cut reply. `zinc/panel/`: the chat's files beside it.
 - Under an answer only the pages it cites (`ChatMessageSources`); figures in one line.
 - Three looks (Settings, "Look": Notebook, Workbench, Midnight): tokens in `styles/looks.css`.
+- The API key lives in sessionStorage unless "Remember on this device" is on (#177).
 - A desktop's folded sidebar is a bar of icons. A device zn refuses to store for (403) keeps its
   chats in this browser (`stores/conversations/local.ts`).
 - Settings sections Admin (`/zinc/admin`, restart) and MCP servers (`/zinc/mcp`); in General,
