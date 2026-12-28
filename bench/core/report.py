@@ -87,7 +87,7 @@ def build(out, note=''):
     if len({frozenset(by[s]) for s in names}) > 1:
         o += ['', 'The systems did not all do the same tasks, so these numbers cannot be compared with each other. The differences below use only tasks that both did.']
 
-    o += ['', '## Differences', '', f'In percentage points of the points won, over the tasks that both did. "Not proven": the 95% interval holds zero, or there are fewer than {stats.ENOUGH} tasks. The worst for Zinc stands first.', '']
+    o += ['', '## Differences', '', f'In percentage points of the points won, over the tasks that both did. "Not proven": the 95% interval holds zero, or there are fewer than {stats.ENOUGH} tasks. With several comparisons one of them looks good by luck: those are held against all the others (Holm). The worst for Zinc stands first.', '']
     mine = [s for s in names if s.startswith('zinc@')] or names[:1]
     rows, runs = [], {s: {t: [x['score'] for x in rs] for t, rs in by[s].items()} for s in names}
     for a in mine:
@@ -99,14 +99,16 @@ def build(out, note=''):
                 if not d:
                     continue
                 turns = {x['session'] for x in every[a]} & {x['session'] for x in every[b]}
-                word = ('behind' if d[0] < 0 else 'ahead') if d[4] else 'not proven'
                 data['differences'].append({'a': a, 'b': b, 'category': c or 'all', 'difference': d[0], 'low': d[1], 'high': d[2], 'tasks': d[3], 'proven': d[4], 'by_turns': bool(turns), 'chance': stats.chance(score(a, c), score(b, c)),
                                             'sees': None if c else stats.sees(runs[a], runs[b])})
-                rows.append((d[0], [a, b, c or 'all', f'{100 * d[0]:+.0f} ({100 * d[1]:+.0f} to {100 * d[2]:+.0f})', d[3], word + ('' if turns else ', not run by turns')]))
+                rows.append((d[0], [a, b, c or 'all', f'{100 * d[0]:+.0f} ({100 * d[1]:+.0f} to {100 * d[2]:+.0f})', d[3], '' if turns else ', not run by turns'], data['differences'][-1]))
     for some in ([d for d in data['differences'] if d['category'] == 'all'], [d for d in data['differences'] if d['category'] != 'all']):
         for i, p in stats.together({i: d['chance'] for i, d in enumerate(some)}).items():
             some[i]['together'] = p
-    o.append(table(['System', 'Against', 'Category', 'Difference', 'Tasks', 'Result'], [r for _, r in sorted(rows, key=lambda x: x[0])]) if rows else 'Only one system, or no task in common.')
+    for _, row, d in rows:  # only now it is known what holds among all the comparisons
+        way = 'behind' if d['difference'] < 0 else 'ahead'
+        row[-1] = ('not proven', f'{way} alone, not proven among all the comparisons', way)[page.sure(d)] + row[-1]
+    o.append(table(['System', 'Against', 'Category', 'Difference', 'Tasks', 'Result'], [r for _, r, _ in sorted(rows, key=lambda x: x[0])]) if rows else 'Only one system, or no task in common.')
 
     med = lambda v: statistics.median(v) if v else 0
     for title, words, head, rows_ in sections:
