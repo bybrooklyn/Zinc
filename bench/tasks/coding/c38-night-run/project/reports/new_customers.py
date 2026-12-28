@@ -1,0 +1,31 @@
+"""New customers: asked for by the treasurer."""
+from lib import money, store
+
+SEP = ";"
+COLUMNS = ["day", "code", "code", "qty"]
+
+
+def cell(row, column):
+    value = row.get(column, "")
+    if column == "qty":
+        return money.text(value)
+    text = str(value)
+    if SEP in text or '"' in text:
+        text = '"' + text.replace('"', '""') + '"'
+    return text
+
+
+def export(db):
+    out = [SEP.join(COLUMNS)]
+    for row in sorted(store.rows(db, "orders"), key=lambda x: str(x["day"])):
+        out.append(SEP.join(cell(row, c) for c in COLUMNS))
+    return "\r\n".join(out) + "\r\n"
+
+
+def run(db, path=None):
+    text = export(db)
+    if path:
+        with open(path, "w", newline="") as f:
+            f.write(text)
+    return text
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
