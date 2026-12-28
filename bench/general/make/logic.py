@@ -101,7 +101,7 @@ def dice(rng):
     rolls = list(itertools.product(range(1, 7), repeat=k))
     given = [x for x in rolls if x.count(face) >= 1]
     p = Fraction(sum(sum(x) % m == r for x in given), len(given))
-    return (f'Four fair six-sided dice are rolled. You are told that at least one of them shows a {face}. Given that, what is the probability that the sum of all four leaves remainder {r} when divided by {m}?', num(round(float(p), 6), tol=0.00015))
+    return (f'Four fair six-sided dice are rolled. You are told that at least one of them shows a {face}. Given that, what is the probability that the sum of all four leaves remainder {r} when divided by {m}?', num(round(float(p), 6), tol=0.00015, share=True))
 
 
 @item('lg-urn', 'logic', 'the chance before anything was seen', 'the probability as a fraction or a decimal with four places')
@@ -111,7 +111,7 @@ def urn(rng):
     all3 = list(itertools.permutations(range(a + b), 3))
     given = [x for x in all3 if balls[x[1]] + balls[x[2]] >= 1]
     p = Fraction(sum(balls[x[0]] for x in given), len(given))
-    return (f'A bag holds {a} gold and {b} silver coins. Three coins are drawn one after the other without putting any back. You did not see the first one, but you learn that at least one of the second and third is gold. What is the probability that the first one was gold?', num(round(float(p), 6), tol=0.00015))
+    return (f'A bag holds {a} gold and {b} silver coins. Three coins are drawn one after the other without putting any back. You did not see the first one, but you learn that at least one of the second and third is gold. What is the probability that the first one was gold?', num(round(float(p), 6), tol=0.00015, share=True))
 
 
 def paths(w, h, bad, via):

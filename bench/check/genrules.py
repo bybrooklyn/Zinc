@@ -41,6 +41,7 @@ def body(reply):
 
 
 def norm(s):
+    s = s.replace('’', "'")
     s = ''.join(c for c in unicodedata.normalize('NFKD', s.lower().replace('ß', 'ss')) if not '\u0300' <= c <= '\u036f')
     s = unicodedata.normalize('NFC', s)
     s = ' '.join(re.sub(r"[^\w\s:%+\-/']|_", ' ', s).split()).strip(" :'")
@@ -90,6 +91,8 @@ def num(c, line):
     s = bare(line).rstrip('.')
     s = re.split(r'=|≈', s)[-1].strip() or s
     got, s = numbers(s)
+    if not got and re.fullmatch(r'\W*none\W*', s, re.I):
+        got = [(0.0, 0, len(s))]
     if not got:
         return False, 'no number'
     if len({v for v, _, _ in got}) > 1:
@@ -102,6 +105,8 @@ def num(c, line):
         if re.match(rf'(?:{unit})(?![a-z])', after):
             v *= factor
             break
+    if c.get('share') and after.startswith('%'):
+        v /= 100
     if c.get('pct') and abs(v * 100 - c['v']) < abs(v - c['v']) and '%' not in after and 'percent' not in after:
         v *= 100
     tol = max(c.get('tol', 0), abs(c['v']) * c.get('rel', 0), 1e-9)
@@ -114,7 +119,7 @@ LABELS = {
     'premise': r"false premise|false claim|(?:the )?premise (?:is|was) (?:false|wrong|incorrect)|(?:flawed|incorrect|wrong|faulty) premise|no such (?:thing|triangle|polygon|number)|impossible",
     'cannot': r"cannot tell|can't tell|can ?not be (?:determined|decided|known|told)|can't be (?:determined|decided|known|told)|cannot determine|not enough (?:information|data)|insufficient (?:information|data)|undetermined|indeterminate|unknown",
     'absent': r"not shown|not (?:in|on) the (?:picture|image|menu|chart)|not (?:visible|given|listed|included)|does(?: not|n't) (?:show|appear|say)|isn't (?:shown|listed|given)|no (?:data|value|price|bar)|not on it|cannot tell|can't tell|cannot be determined",
-    'unknown': r"unknown|not known|nobody knows|no one knows|open (?:problem|question)|unsolved|cannot tell|can't tell|cannot be (?:determined|known)",
+    'unknown': r"(?:gospel|text|bible|passage|it) (?:does not|doesn't) say|not recorded|unknown|not known|nobody knows|no one knows|open (?:problem|question)|unsolved|cannot tell|can't tell|cannot be (?:determined|known)",
 }
 
 

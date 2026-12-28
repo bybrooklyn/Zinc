@@ -155,7 +155,7 @@ def theatre(rng):
     director, manager, stage, box, tech = P[:5]
     rows, per = rng.randint(11, 14), rng.choice([16, 18, 20])
     t0 = rng.choice(['19:00', '19:30'])
-    t_director, t_manager = '20:15', '20:00' if t0 == '19:30' else '19:45'
+    t_director, t_manager = '20:15', rng.choice(['19:40', '19:45', '19:50', '20:00', '20:05'])
     pit, press, broken, wheel = 2 * per, rng.randint(6, 10), rng.randint(3, 7), rng.choice([2, 4])
     sold, back = rng.randint(90, 130), rng.randint(5, 12)
     length = (rng.randint(65, 75), 20, rng.randint(50, 60))
