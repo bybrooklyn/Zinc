@@ -37,6 +37,17 @@ test('an old chat: steps first, the parts as paragraphs', () => {
 	expect(shape(segments('One.Two.', ['One.', 'Two.'], [step({ id: 'a', name: 'x' })]))).toEqual(['a', 'One.\n\nTwo.']);
 });
 
+test('a stored reply with a blank line between its parts keeps the order', () => {
+	const tools = [step({ id: 'a', name: 'x', after: 1 }), step({ id: 'b', name: 'x', after: 2 })];
+	expect(shape(segments('One.\n\nTwo.\n\nDone.', ['One.', 'Two.', 'Done.'], tools))).toEqual(['One.', 'a', 'Two.', 'b', 'Done.']);
+});
+
+test('a reply stored by 1.2: joined parts, steps with no count', () => {
+	const tools = [step({ id: 'a', name: 'web_search' })];
+	expect(shape(segments('Looking.Found it.', ['Looking.', 'Found it.'], tools))).toEqual(['a', 'Looking.\n\nFound it.']);
+	expect(shape(segments('Found it.', undefined, tools))).toEqual(['a', 'Found it.']);
+});
+
 test('parts join with a paragraph break when no step is between', () => {
 	expect(shape(segments('One.Two.', ['One.', 'Two.'], []))).toEqual(['One.\n\nTwo.']);
 });
