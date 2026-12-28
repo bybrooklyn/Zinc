@@ -264,7 +264,7 @@
 
 					<div class="mt-2 space-y-3 text-caption text-muted-foreground">
 						<div class="space-y-2">
-							<p class="mb-4 font-medium">Start ZInC's server:</p>
+							<p class="mb-4 font-medium">Start Zinc's server:</p>
 
 							<div class="rounded bg-muted/50 px-2 py-1 font-mono text-caption">
 								<p>zn serve</p>
