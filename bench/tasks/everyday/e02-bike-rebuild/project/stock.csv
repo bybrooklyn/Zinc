@@ -1,0 +1,27 @@
+shop,sku,part,description,price_gbp
+Spoke & Co,SC-FW15B,front wheel,"29in front wheel, 15x110 Boost, 6-bolt, presta",68.00
+Spoke & Co,SC-FW15,front wheel,"29in front wheel, 15x100, 6-bolt, presta",49.00
+Spoke & Co,SC-RW148,rear wheel,"29in rear wheel, 12x148, HG freehub, 6-bolt",92.00
+Spoke & Co,SC-CS11,cassette,"11 speed 11-46 cassette, HG",46.00
+Spoke & Co,SC-CS12,cassette,"12 speed 10-51 cassette, XD",58.00
+Spoke & Co,SC-CH11,chain,"11 speed chain",24.00
+Spoke & Co,SC-SH11,shifter,"11 speed shifter, Kite pull",34.00
+Spoke & Co,SC-RD11,rear derailleur,"11 speed derailleur, Kite pull",52.00
+Spoke & Co,SC-RT180,rotor,"180 mm rotor, 6-bolt",17.00
+Spoke & Co,SC-TY23,tyre,"29 x 2.3 tyre",31.00
+Spoke & Co,SC-TU,tube,"29 x 1.9-2.4 tube, presta",6.50
+Spoke & Co,SC-PD4,brake pads,"pads for Talon T4 caliper",11.00
+Cog Cellar,CC-1101,front wheel,"29in front wheel, Boost 110x15, centre-lock, presta",59.00
+Cog Cellar,CC-2201,cassette,"11 speed 11-42 cassette, HG",39.00
+Cog Cellar,CC-2202,cassette,"10 speed 11-42 cassette, HG",27.00
+Cog Cellar,CC-3301,chain,"11 speed chain",19.00
+Cog Cellar,CC-4401,shifter,"11 speed shifter, Sparrow pull",22.00
+Cog Cellar,CC-5501,rotor,"180 mm rotor, centre-lock",14.00
+Cog Cellar,CC-5502,rotor,"203 mm rotor, 6-bolt",13.00
+Cog Cellar,CC-6601,tyre,"29 x 2.25 tyre",24.00
+Cog Cellar,CC-6602,tyre,"29 x 2.5 tyre",19.00
+Cog Cellar,CC-7701,tube,"29 x 1.9-2.4 tube, schrader",4.00
+Cog Cellar,CC-7702,tube,"29 x 2.0-2.5 tube, presta",5.50
+Cog Cellar,CC-8801,brake pads,"pads for Talon T2 caliper",7.00
+Cog Cellar,CC-8802,brake pads,"pads for Talon T4 caliper",12.50
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -1,0 +1,34 @@
+product,ingredient,pack_size,unit,price_gbp
+"Field carrots 1kg",carrots,1000,g,0.70
+"Brown onions 6",onions,6,pc,0.95
+"Root ginger 100g",ginger,100,g,0.60
+"Budget stock cubes 10",stock cubes,10,pc,0.55
+"Greenfield stock cubes 8",stock cubes,8,pc,1.20
+"Olive oil 500ml",olive oil,500,ml,3.80
+"Chickpeas tin 240g",chickpeas,240,g,0.50
+"Tahini jar 270g",tahini,270,g,2.60
+"Lemons 4",lemons,4,pc,1.10
+"Flatbreads 4",flatbreads,4,pc,1.15
+"Bakery bread 400g",bread,400,g,1.30
+"Green pesto 190g",pesto,190,g,1.70
+"Tomatoes 500g",tomatoes,500,g,1.25
+"Risotto rice 500g",risotto rice,500,g,1.55
+"Mushrooms 250g",mushrooms,250,g,0.95
+"Hard cheese wedge 200g",hard cheese,200,g,2.40
+"Butter 250g",butter,250,g,2.10
+"Egg noodles 300g",noodles,300,g,1.00
+"Peanut butter 340g",peanut butter,340,g,1.80
+"Peppers 3",peppers,3,pc,1.45
+"Soy sauce 150ml",soy sauce,150,ml,0.90
+"Chicken thighs 500g",chicken thighs,500,g,2.35
+"White potatoes 1.5kg",potatoes,1500,g,1.40
+"Apples 6 (about 900g)",apples,900,g,1.65
+"Plain flour 1kg",flour,1000,g,0.85
+"Value porridge oats 500g",oats,500,g,0.75
+"Jumbo oats 500g",oats,500,g,1.35
+"Sugar 1kg",sugar,1000,g,1.10
+"Value dark chocolate 100g",dark chocolate,100,g,0.60
+"Plain dark chocolate 100g",dark chocolate,100,g,1.45
+"Eggs 6",eggs,6,pc,1.60
+"Ground almonds 200g",ground almonds,200,g,2.90
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
