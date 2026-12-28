@@ -276,7 +276,12 @@ pub fn zincTestGlobal(i: usize) ?Global {
     };
 }
 
-export fn zinc_test_global(i: usize, name_out: *[*:0]const u8, hash_out: *u64) bool {
+// For the test runner and the VRAM tools; libzinc exports only zinc.h's functions.
+comptime {
+    if (!@hasDecl(@import("root"), "zinc_library")) @export(&zinc_test_global, .{ .name = "zinc_test_global" });
+}
+
+fn zinc_test_global(i: usize, name_out: *[*:0]const u8, hash_out: *u64) callconv(.c) bool {
     const g = zincTestGlobal(i) orelse return false;
     name_out.* = g.name.ptr;
     hash_out.* = g.hash;

@@ -7,13 +7,16 @@
 #if defined(__aarch64__)
 #if defined(__APPLE__)
 #define SYM(n) _##n
+#define HIDDEN(n) .private_extern SYM(n) // not one of libzinc's exports
 #else
 #define SYM(n) n
+#define HIDDEN(n)
 #endif
 	.arch armv9-a+sme2
 	.text
 	.p2align 4
 	.globl SYM(zinc_sme_dots)
+	HIDDEN(zinc_sme_dots)
 SYM(zinc_sme_dots):
 	/* streaming mode clears the vector registers: keep d8-d15 */
 	stp d8, d9, [sp, #-64]!
@@ -60,6 +63,7 @@ SYM(zinc_sme_dots):
 
 /* the streaming vector length in bytes (SME must be there) */
 	.globl SYM(zinc_sme_svl)
+	HIDDEN(zinc_sme_svl)
 SYM(zinc_sme_svl):
 	rdsvl x0, #1
 	ret

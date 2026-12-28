@@ -73,6 +73,10 @@ sizes itself to what is free when it opens. `ram_limit_bytes`, `vram_keep_bytes`
 while nothing runs. `zinc_close` gives back the rest; the graphics driver may keep some
 memory and threads of its own until the process ends.
 
+**There is no memory governor.** `zn serve` watches free memory while it runs and gives some back;
+the library does not. Your program must set the limits itself and leave RAM free for everything
+else on the computer.
+
 ## What the library leaves alone, and what it does not
 
 It writes nothing to stdout or stderr (set `options.log` to see its messages), installs no
@@ -83,7 +87,7 @@ It does read files and write some: the model, Zinc's cache of prepared weights u
 `~/.zinc/cache` when there is a graphics card, and nothing else. It reads the same `ZINC_*`
 environment variables as `zn`. It does not read `zn`'s saved `config.json`.
 
-A crash inside the engine takes your program with it: Zig cannot unwind, so a bug ends in an
+A panic inside the engine ends your program: Zig cannot unwind, so a bug ends in an
 abort, with the message in your log. A model file that is truncated or replaced while it is
 open ends the process too (SIGBUS). If that matters, run the engine in a process of its own.
 
@@ -99,8 +103,7 @@ it again. A card that was never tried with this driver (AMD and Intel) is not us
   back when another program wants it.
 - Release downloads of the library: build it yourself.
 - Windows (`zinc.dll`) and macOS (`libzinc.dylib`) cross-build but have never been run. Only
-  Linux is tested. The macOS library also exports internal symbols, and both export one test hook
-  (`zinc_test_global`): use only what `zinc.h` declares.
+  Linux is tested.
 
 ## Licence
 
