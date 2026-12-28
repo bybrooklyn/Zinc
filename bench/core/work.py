@@ -1,6 +1,6 @@
 """work.py: sets a task up, compares two states of a project, runs the hidden check in a box of its own."""
-import difflib, filecmp, json, os, shutil, tempfile
-from . import box, load, read
+import difflib, filecmp, json, os, secrets, shutil, tempfile
+from . import box, read
 
 CHECK = os.path.join(os.path.dirname(box.CORE), 'check')
 BUILD = {'__pycache__', '.git', 'target', 'node_modules', '.zig-cache', 'zig-out', '.pytest_cache', '.mypy_cache'}
@@ -110,14 +110,21 @@ def alike(a, b):
     return len(x) >= 5 and difflib.SequenceMatcher(None, x, y, autojunk=False).ratio() >= 0.6
 
 
+def verdict(path, token):
+    """What go.py handed out, or None."""
+    for line in reversed(read(path).split('\n')):
+        if line.startswith(token + ' '):
+            return json.loads(line[len(token) + 1:])
+    return None
+
+
 def check(task, d, run, warm, words=False):
     """The points: {name: {ok, why, kind}}. What must stay as it is (keep) counts only when something asked for was done
     (do): an agent that does nothing harms nothing, and that is worth nothing."""
     c = fresh(f'{d}/check')
     task.hidden(f'{c}/hidden')
     box.copy(f'{d}/work', f'{c}/work')  # the check may change its copy; the result stays as the agent left it
-    for n in ('in', 'out'):
-        os.makedirs(f'{c}/{n}')
+    os.makedirs(f'{c}/in')
     was = []
     if task.home:  # the check's own home is a copy of the finished one
         box.copy(f'{d}/home', f'{c}/home')
@@ -130,16 +137,18 @@ def check(task, d, run, warm, words=False):
     if os.path.isdir(f'{d}/snaps'):
         box.copy(f'{d}/snaps', f'{c}/in/snaps')
     args = box.argv(['python3', '-B', '/check/go.py'] + (['words'] if words else []), work=f'{c}/work', home=f'{c}/home', cache=f'{c}/cache', etc=f'{d}/etc',
-                    ro=[(f'{c}/hidden', '/hidden'), (f'{d}/orig', '/orig'), (f'{c}/in', '/in'), (CHECK, '/check')] + was, rw=[(f'{c}/out', '/out')], env={'PYTHONPATH': '/check'})
-    code, seconds, late = box.run(args, 600, f'{d}/check.out', f'{d}/check.err')
-    res = f'{c}/out/' + ('words.json' if words else 'points.json')
-    got = load(res) if os.path.exists(res) else None
+                    ro=[(f'{c}/hidden', '/hidden'), (f'{d}/orig', '/orig'), (f'{c}/in', '/in'), (CHECK, '/check')] + was, env={'PYTHONPATH': '/check'})
+    token = secrets.token_hex(16)
+    code, seconds, late = box.run(args, 600, f'{d}/check.out', f'{d}/check.err', stdin=(token + '\n').encode())
+    got = verdict(f'{d}/check.out', token)
     _drop(c)
-    if got is None:
-        raise RuntimeError(f'{task.id}: the check itself failed (exit {code}, late {late}): ' + read(f'{d}/check.err')[-800:])
     if words:
+        if got is None:
+            raise RuntimeError(f'{task.id}: the check itself failed (exit {code}, late {late}): ' + read(f'{d}/check.err')[-800:])
         return got
     want = {**{n: 'do' for n in task.do}, **{n: 'keep' for n in task.keep}}
+    if got is None:  # the project ended the check, or stopped it: nothing is won that way
+        got = {'(broken)': {'ok': False, 'why': f'it ended without a verdict (exit {code}, late {late}): ' + read(f'{d}/check.err')[-300:]}}
     broken = got.pop('(broken)', None)
     if broken:
         got = {n: got.get(n) or {'ok': False, 'why': 'the check could not go on: ' + broken['why']} for n in want}

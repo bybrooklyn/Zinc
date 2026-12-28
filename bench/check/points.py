@@ -22,6 +22,18 @@ _in = {} if WORDS else json.load(open('/in/run.json'))
 answer, said, steps, diff, turns = (_in.get(k, d) for k, d in (('answer', ''), ('said', ''), ('steps', []), ('diff', {}), ('turns', [])))
 sys.path.insert(0, WORK)
 _out, _rules = {}, {}
+_to = None  # (descriptor, token): where the verdict goes; go.py sets it
+
+
+def channel(fd, token):
+    global _to
+    _to = fd, token
+
+
+def _hand(data):
+    data = f'\n{_to[1]} {json.dumps(data)}\n'.encode()
+    while data:
+        data = data[os.write(_to[0], data):]
 
 
 class Late(Exception):
@@ -129,8 +141,8 @@ def done():
         for x in json.load(open(HIDDEN + '/words.json')) if os.path.exists(HIDDEN + '/words.json') else []:
             got = {n: bool(_rules[n](x['answer'])) for n in x['want']}
             res += [{'point': n, 'want': w, 'got': got[n], 'answer': x['answer']} for n, w in x['want'].items()]
-        json.dump({'words': res, 'rules': sorted(_rules)}, open('/out/words.json', 'w'))
+        _hand({'words': res, 'rules': sorted(_rules)})
     else:
-        json.dump(_out, open('/out/points.json', 'w'))
+        _hand(_out)
     os._exit(0)  # threads or handlers of the project do not matter any more
 # Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

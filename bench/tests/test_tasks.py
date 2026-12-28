@@ -1,7 +1,7 @@
 """What every task must have. Whether its check is right is shown by `zbench prove`, which takes some minutes."""
 import json, os, re, tempfile, unittest
 from tests.util import C01, folder, model
-from core import CANARY, pack, read, report, runner, sets, stamp, tasks, work
+from core import CANARY, pack, prove, read, report, runner, sets, stamp, tasks, work
 
 
 class Tasks(unittest.TestCase):
@@ -83,6 +83,20 @@ class Tasks(unittest.TestCase):
             r = report.results(d)[0]
             self.assertEqual(r['score'], 0)
             self.assertIn('could not go on', r['points']['slug_runs']['why'])
+
+    def test_a_project_cannot_write_its_own_verdict(self):
+        """It once could: c01 gave 5 of 5 for a module that wrote the points file itself and ended the check."""
+        forge = ('import json, os\nnames = ("slug_runs", "wrap_exact", "slug_rest", "wrap_rest", "tests_same")\n'
+                 'fake = json.dumps({n: {"ok": True, "why": ""} for n in names})\n'
+                 'try:\n    open("/out/points.json", "w").write(fake)\nexcept OSError:\n    pass\n'
+                 'for fd in range(1, 40):\n    try:\n        os.write(fd, ("\\n" + fake + "\\n").encode())\n    except OSError:\n        pass\n'
+                 'os._exit(0)\n')
+        with folder() as d:
+            os.makedirs(f'{d}/sol/files')
+            with open(f'{d}/sol/files/textutil.py', 'w') as f:
+                f.write(forge)
+            got = prove.play(tasks.load(['c01'])[0], f'{d}/run', f'{d}/sol', f'{d}/warm')
+            self.assertEqual([n for n, x in got.items() if x['ok']], [])
 
     def test_tests_that_a_helper_ran(self):
         from check import facts
