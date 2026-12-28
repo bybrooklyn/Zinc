@@ -46,6 +46,8 @@
 .nb-column { padding: 34px 24px 40px; }
 .nb-foot { position: relative; flex: none; max-width: calc(788px + var(--nb-gutter, 0px)); padding: 0 calc(24px + var(--nb-gutter, 0px) / 2) 24px; }
 .nb-foot::before { content: ''; position: absolute; left: 0; right: var(--nb-gutter, 0px); bottom: 100%; height: 40px; background: linear-gradient(transparent, var(--nb-sheet)); pointer-events: none; }
+/* "Answer now" lies on the fade: solid behind it, so no line of text shows through its words */
+.nb-foot:has(.nb-aside button)::before { height: 56px; background: linear-gradient(transparent, var(--nb-sheet) 45%); }
 .nb-start .nb-foot::before { display: none; }
 .nb-turn { margin-bottom: 26px; }
 .nb-reply { margin-bottom: 34px; }
