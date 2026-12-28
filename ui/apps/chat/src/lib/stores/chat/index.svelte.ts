@@ -304,7 +304,8 @@ class ChatStore {
 			return;
 		}
 		if (!String(ev.type).startsWith('tool_')) return; // start and newer kinds
-		const tools = (m.tools ??= []);
+		m.tools ??= []; // two lines: `??=` hands back the plain array, not the reactive one
+		const tools = m.tools;
 		applyTool(tools, ev as ToolEvent, m.content.length, Date.now());
 		const id = (ev as ToolEvent).id;
 		const step = tools.find((t) => t.id === id) ?? tools.findLast((t) => t.ok === undefined);

@@ -35,7 +35,7 @@
 		{:else}<ChevronRight aria-hidden="true" class="zs-icon zs-chevron" />{/if}
 		<span class="zs-what">{label(step)}{#if busy}<span class="sr-only">, running</span>{/if}</span>
 		<span class="zs-meta">
-			{[lines ? `${lines} lines` : '', ms !== undefined && state !== 'skipped' ? duration(ms) : ''].filter(Boolean).join(', ')}
+			{[lines ? `${lines} lines` : '', ms !== undefined && ms >= 100 && state !== 'skipped' ? duration(ms) : ''].filter(Boolean).join(', ')}
 		</span>
 	</button>
 	{#if open}

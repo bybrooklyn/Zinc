@@ -17,7 +17,11 @@ export function applyTool(tools: ToolStep[], ev: ToolEvent, at: number, now: num
 	}
 	if (type === 'tool_writing') {
 		if (fields.name) step.name = fields.name;
-		if (field) (step.input ??= {})[field] = (step.input[field] ?? '') + (delta ?? '');
+		if (field) {
+			// not `??=` in one go: on a reactive step that hands back the plain object
+			step.input ??= {};
+			step.input[field] = (step.input[field] ?? '') + (delta ?? '');
+		}
 		step.writing = true;
 		return;
 	}

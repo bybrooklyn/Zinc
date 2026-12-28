@@ -39,7 +39,7 @@
 			{label}
 			{#if hint}<span class="text-caption text-muted-foreground">{hint}</span>{/if}
 		</span>
-		<Switch aria-label={label} {checked} onCheckedChange={set} size="md" />
+		<Switch aria-label={label} {checked} class="data-[state=checked]:bg-(--action-primary)!" onCheckedChange={set} size="md" />
 	</label>
 {/snippet}
 

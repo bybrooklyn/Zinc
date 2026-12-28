@@ -38,20 +38,21 @@
 			<FileHead {path} added={step.file?.added} removed={step.file?.removed} />
 			<DiffView diff={step.diff!} {path} />
 		</div>
-	{:else if content && !step.dropped && shown !== path}
+	{:else if content && !step.dropped}
 		<div class="zs-box">
 			<FileHead {path} added={live ? undefined : step.file?.added} writing={step.writing} />
-			<CodeView fold={12} lang={path} live={!!step.writing} text={content} />
+			<!-- the file beside the chat is not shown twice -->
+			{#if shown !== path}<CodeView fold={12} lang={path} live={!!step.writing} text={content} />{/if}
 		</div>
 	{/if}
 {:else if kind === 'run'}
 	{#each split.files as f, i (i)}
-		{#if shown !== f.path}
-			<div class="zs-box">
-				<FileHead path={f.path} writing={step.writing} note={f.append ? 'added to the end' : undefined} />
+		<div class="zs-box">
+			<FileHead path={f.path} writing={step.writing} note={f.append ? 'added to the end' : undefined} />
+			{#if shown !== f.path}
 				<CodeView fold={12} lang={f.path} live={!!step.writing && i === split.files.length - 1} text={f.content} />
-			</div>
-		{/if}
+			{/if}
+		</div>
 	{/each}
 	{#if split.rest || stdout || done.stderr || (exit !== undefined && exit !== 0)}
 		<div class="zs-box">
