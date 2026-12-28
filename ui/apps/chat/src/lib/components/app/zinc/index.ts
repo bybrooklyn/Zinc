@@ -1,4 +1,3 @@
-export { default as ZincToolbar } from './ZincToolbar.svelte';
 export { default as ZincSetupWizard } from './ZincSetupWizard.svelte';
 export { default as ZincStatsPanel } from './ZincStatsPanel.svelte';
 export { default as ZincImportOld } from './ZincImportOld.svelte';
