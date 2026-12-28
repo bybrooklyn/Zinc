@@ -426,6 +426,10 @@ pub var idle: ?*AttnDev = null;
 /// Marks of the host rows a mirror copied (Rows.mark): never the same twice.
 var stamps = std.atomic.Value(u64).init(0);
 
+/// A prompt is copying the kept mirror's rows (prefill_dev): VRAM it asks for comes from the expert
+/// cache first (xadapt.give), else the mirror is gone before its rows are read.
+pub var lent: bool = false;
+
 /// Free the kept mirror. True if it held VRAM. Never while its stream decodes: attach takes it out of `idle`.
 pub fn dropIdle() bool {
     const a = idle orelse return false;
@@ -850,6 +854,29 @@ pub const AttnDev = struct {
     fn keptRows(a: *const AttnDev, as: *AttnState, n: usize) usize {
         const kv = a.kvRows(as);
         return @min(n, a.pos, kv[0].kept(a.stamp), kv[1].kept(a.stamp), as.groups.kept(a.stamp) * a.m.gsz);
+    }
+
+    /// Whether a may stand in for st's host rows in a prompt: it holds st's rows, sound (stale only
+    /// by hostMoved, so kept) and in st's codec. prefix tells which of its rows still hold.
+    pub fn soundFor(a: *const AttnDev, st: *const State) bool {
+        if (a.off or a.cap == 0 or a.st != st or st.kv_f32 or !(a.kept or !a.stale)) return false;
+        return a.nv4 == (st.kv_codec == .nvfp4) and a.i8 == (st.kv_codec == .int8);
+    }
+
+    /// Layer li's K and V on the card, and how many leading rows (of n) the host still has as the
+    /// mirror copied them (rows 0: none to use).
+    pub const Prefix = struct { k: Ptr, v: Ptr, rows: usize };
+
+    pub fn prefix(a: *const AttnDev, li: usize, as: *const AttnState, n: usize) Prefix {
+        const none: Prefix = .{ .k = 0, .v = 0, .rows = 0 };
+        if (li >= a.layers.len) return none;
+        const x = a.layers[li] orelse return none;
+        if (!x.on) return none;
+        const kr = if (a.i8) &as.k8 else if (a.nv4) &as.k4 else &as.k;
+        const vr = if (a.i8) &as.v8 else if (a.nv4) &as.v4 else &as.v;
+        const sh = if (a.i8) a.m.shapeI8(false) else a.m.shape(a.nv4, false);
+        if (kr.row_bytes != sh.kvRow() or vr.row_bytes != kr.row_bytes) return none;
+        return .{ .k = x.k, .v = x.v, .rows = @min(n, a.pos, kr.kept(a.stamp), vr.kept(a.stamp)) };
     }
 
     /// A layer's host rows from token lo (keys from group lo/gsz) and open group up.

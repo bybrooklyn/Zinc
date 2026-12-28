@@ -625,3 +625,131 @@ test "a conversation's mirror kept between requests: the same logits, only the n
     };
     try testing.expect(!gpu.failed);
 }
+
+/// What a follow-up prompt left: the last attention layer's K and V on the card, and its logits.
+const FollowUp = struct {
+    kv: []u8,
+    logits: []f32,
+
+    fn deinit(f: FollowUp, gpa: std.mem.Allocator) void {
+        gpa.free(f.kv);
+        gpa.free(f.logits);
+    }
+};
+
+/// A conversation as zn serve runs it: a prompt, a reply's steps, the mirror kept between
+/// requests, then a short prompt, over the kept mirror's rows (`kept`) or all from RAM.
+/// `cut`: the conversation goes back to before the reply's mirror was built and reads other
+/// tokens, so the kept mirror holds rows that are no longer its own. `spoil`: a kept row is
+/// overwritten on the card. `other`: another conversation reads a short prompt in between (a
+/// chat switch): it takes no rows from this one's mirror, and leaves it usable.
+fn followUp(gpa: std.mem.Allocator, m: *const model_zig.Model, gpu: *Gpu, dev: *devstep.Dev, codec: @import("state.zig").KvCodec, kept: bool, cut: bool, spoil: bool, other: bool) !FollowUp {
+    const attn_dev = @import("attn_dev.zig");
+    const batch_dev = @import("batch_dev.zig");
+    const pd = @import("prefill_dev.zig");
+    const PfAttn = @import("pf_attn.zig").PfAttn;
+    const hal = @import("../gpu/hal.zig");
+    batch_dev.keep_mirrors = true;
+    defer batch_dev.keep_mirrors = null;
+    const was = .{ pd.keep_mirror_below, PfAttn.max_slots };
+    defer pd.keep_mirror_below, PfAttn.max_slots = was;
+    pd.keep_mirror_below = if (kept) 4096 else 0;
+    PfAttn.max_slots = 1; // (slot 0 ends with the last attention layer's rows)
+    var bd = BatchDev.init(gpa, dev, m);
+    bd.margin = 0;
+    defer bd.deinit();
+    var st = try State.init(gpa, m);
+    defer st.deinit();
+    st.gpu = gpu;
+    st.trunk = dev;
+    st.kv_codec = codec;
+    var prng = std.Random.DefaultPrng.init(31);
+    var toks: [400]u32 = undefined;
+    for (&toks) |*t| t.* = 8 + prng.random().uintLessThan(u32, 300);
+    _ = try m.prefill(&st, toks[0..90], false, null);
+    var snap = try @import("snapshot.zig").Snapshot.init(gpa, &st);
+    defer snap.deinit();
+    try snap.save(&st);
+    _ = try m.prefill(&st, toks[90..170], true, null);
+    try bd.attach(&st);
+    for (0..6) |i| _ = try bd.single(m, &st, toks[170 + i], false);
+    try bd.detach(&st);
+    const a = attn_dev.idle orelse return error.NoMirrorKept;
+    if (other) {
+        var st2 = try State.init(gpa, m);
+        defer st2.deinit();
+        st2.gpu = gpu;
+        st2.trunk = dev;
+        st2.kv_codec = codec;
+        const was_copied = PfAttn.copied;
+        _ = try m.prefill(&st2, toks[230..300], false, null);
+        try testing.expectEqual(was_copied, PfAttn.copied);
+        try testing.expect(attn_dev.idle == a);
+    }
+    if (cut) {
+        try snap.restore(&st);
+        _ = try m.prefill(&st, toks[200..266], false, null);
+    }
+    var li: usize = a.layers.len;
+    while (li > 0) : (li -= 1) if (a.has(li - 1)) break;
+    if (spoil) {
+        const junk: [64]u8 = @splat(0x55);
+        const rb = (if (a.i8) a.m.shapeI8(false) else a.m.shape(a.nv4, false)).kvRow();
+        try hal.Backend.upload(a.layers[li - 1].?.k + 10 * rb, &junk, gpu.stream);
+        try hal.Backend.syncStream(gpu.stream);
+    }
+    const before = PfAttn.copied;
+    st.pf_ahead = 1; // (keeps the prompt's K/V on the card to read back)
+    defer pd.dropSel(&st);
+    const logits = (try m.prefill(&st, toks[300..370], true, null)).?;
+    try testing.expectEqual(kept, PfAttn.copied > before);
+    const x = dev.pfa orelse return error.NoPrefillAttention;
+    const out = try gpa.dupe(f32, logits);
+    errdefer gpa.free(out);
+    const bytes = st.pos * m.cfg.num_kv_heads * m.cfg.head_dim * 2;
+    const kv = try gpa.alloc(u8, 2 * bytes);
+    errdefer gpa.free(kv);
+    for (0..2) |i| try hal.Backend.download(kv[i * bytes ..][0..bytes], x.kv[i], gpu.stream);
+    try hal.Backend.syncStream(gpu.stream);
+    x.deinit();
+    dev.pfa = null;
+    return .{ .kv = kv, .logits = out };
+}
+
+test "a short prompt on a kept mirror's rows: the K/V and logits of a fresh copy from RAM" {
+    const gpa = testing.allocator;
+    const hal = @import("../gpu/hal.zig");
+    if (hal.vulkan() or hal.metal) return error.SkipZigTest; // CUDA's mirror
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(tiny.model);
+    var m = try model_zig.Model.init(gpa, &ckpt, tiny.config);
+    defer m.deinit();
+    _ = try offload.upload(gpu, &m, .{ .reserve = 0 });
+    const dev = try devstep.Dev.init(gpa, gpu, &m);
+    defer dev.deinit();
+    dev.xpf_off = true;
+    devstep.gpu_attn = true;
+    defer devstep.gpu_attn = false;
+    for ([_]@import("state.zig").KvCodec{ .int8, .bf16, .nvfp4 }) |codec| for ([_]bool{ false, true }) |cut| {
+        errdefer std.debug.print("codec {t}, cut back {}\n", .{ codec, cut });
+        const fresh = try followUp(gpa, &m, gpu, dev, codec, false, cut, false, false);
+        defer fresh.deinit(gpa);
+        const got = try followUp(gpa, &m, gpu, dev, codec, true, cut, false, false);
+        defer got.deinit(gpa);
+        try testing.expectEqualSlices(u8, fresh.kv, got.kv);
+        try testing.expectEqualSlices(u32, @ptrCast(fresh.logits), @ptrCast(got.logits));
+        // after a chat switch: the same
+        const back = try followUp(gpa, &m, gpu, dev, codec, true, cut, false, true);
+        defer back.deinit(gpa);
+        try testing.expectEqualSlices(u8, fresh.kv, back.kv);
+        try testing.expectEqualSlices(u32, @ptrCast(fresh.logits), @ptrCast(back.logits));
+        // one wrong row on the card shows
+        const bad = try followUp(gpa, &m, gpu, dev, codec, true, cut, true, false);
+        defer bad.deinit(gpa);
+        try testing.expect(!std.mem.eql(u8, fresh.kv, bad.kv));
+    };
+    try testing.expect(!gpu.failed);
+}
