@@ -886,7 +886,7 @@ const Allow = struct {
 };
 
 /// One gated call's outcome: approvals asked, whether it ran, the model-facing text.
-const GateRes = struct { approvals: usize, ok: bool, text: []const u8, starts: usize, tainted: bool };
+const GateRes = struct { log: []const u8, approvals: usize, ok: bool, text: []const u8, starts: usize, tainted: bool };
 
 fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("settings.zig").Mode, tainted: bool, can_ask: bool, allowed_url: ?[]const u8, instructions_tainted: bool, parallel: bool) !GateRes {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -921,7 +921,7 @@ fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("settings.zig"
     if (allowed_url) |u| try o.allowUrl(u);
     try loop.runInto(&o, .{ .tok = &tok, .gen = .{ .ctx = &s, .step = Script.step }, .reg = &reg, .tenv = &tenv, .mode = mode, .parallel = parallel }, .{ .prompt = try tok.encode(aa, "hi"), .thinking = false, .conversation = "m1", .project_instructions = instructions_tainted }, if (can_ask) .{ .ctx = &d, .f = Allow.f, .tick = Allow.tick } else .{ .ctx = &ev, .f = Events.f, .can_ask = false });
     const log = if (can_ask) d.log.log.items else ev.log.items;
-    return .{ .approvals = std.mem.count(u8, log, "\"type\":\"tool_approval\""), .ok = o.steps.len > 0 and o.steps[0].ok, .text = try a.dupe(u8, if (o.steps.len > 0) o.steps[0].text else ""), .starts = std.mem.count(u8, log, "\"type\":\"tool_start\""), .tainted = o.tainted };
+    return .{ .log = try a.dupe(u8, log), .approvals = std.mem.count(u8, log, "\"type\":\"tool_approval\""), .ok = o.steps.len > 0 and o.steps[0].ok, .text = try a.dupe(u8, if (o.steps.len > 0) o.steps[0].text else ""), .starts = std.mem.count(u8, log, "\"type\":\"tool_start\""), .tainted = o.tainted };
 }
 
 /// How many approvals one call of `name` asks for in `mode`, with untrusted content in or not.
@@ -988,6 +988,22 @@ test "taint gate: an allowed URL does not ask, a new one does; instructions tain
     const rm = try gateAsks(a, "mcp__s__t", .auto, false, true, null, true, false);
     try testing.expectEqual(@as(usize, 1), rm.approvals);
     try testing.expect(rm.ok);
+}
+
+test "tool_approval says why it asks and how far a yes goes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { []const u8, @import("settings.zig").Mode, bool, []const u8 }{
+        .{ "fetch_url", .auto, true, "\"reason\":\"untrusted_text\",\"scope\":\"site_in_chat\"" },
+        .{ "fetch_key", .auto, false, "\"reason\":\"holds_key\",\"scope\":\"site_in_chat\"" },
+        .{ "search_key", .auto, false, "\"reason\":\"holds_key\",\"scope\":\"once\"" },
+        .{ "mcp__s__t", .auto, true, "\"reason\":\"untrusted_text\",\"scope\":\"once\"" },
+        .{ "run_code", .manual, false, "\"reason\":\"manual_mode\",\"scope\":\"tool_in_chat\"" },
+    }) |case| {
+        const r = try gateAsks(a, case[0], case[1], case[2], true, null, false, false);
+        try testing.expect(std.mem.indexOf(u8, r.log, case[3]) != null);
+    }
 }
 
 test "taint gate: a client that cannot ask is refused with the reason, nothing runs" {

@@ -1512,7 +1512,11 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
   `"diff"` (unified hunks, at most 200 lines).
 - `{"type":"tool_start","id":"t1","name":"web_search","args":{...},"description":"…","summary":"Searching “x”"}`
 - `{"type":"tool_approval","id":"t1","name":"run_code","args":{...},"conversation":"…",...}`:
-  manual mode, or the injection gate (see below); the turn waits
+  manual mode, or the injection gate (see below); the turn waits. `reason` says which:
+  `manual_mode`, `untrusted_text` (web or file text was read before) or `holds_key` (the address
+  or search looks like it holds a key). `scope` is how far the widest yes goes: `tool_in_chat`
+  (manual mode's `always`; `allow` is this call only), `site_in_chat` (any yes to a gated
+  fetch_url) or `once`
 - `{"type":"paid","by":"serper","dollars":0.001,"trouble":""}`: a search cost that, or its key is no
   good (`trouble`, in words); only then, and before its tool_end
 - `{"type":"tool_end","id":"t1","ok":true,"summary":"Read 4 pages","ms":812,"preview":"…",
