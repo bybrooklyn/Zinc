@@ -784,10 +784,10 @@ test "two-branch rounds cut or swapped by spec_sel (its pick or random) give pla
 test "k_top takes what the sampler's top_k takes: the best first, ties the lower id, NaN and -inf never" {
     if (hal.metal or hal.vulkan()) return error.SkipZigTest; // (no kernel there: the server keeps the rows)
     const gpa = testing.allocator;
-    var gpu = Gpu.init() catch return error.SkipZigTest;
+    const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
     var d: @import("devstep.zig").Dev = undefined;
-    d.gpu = &gpu;
+    d.gpu = gpu;
     d.k_top = null;
     const V = 70_001;
     const rows = 4;
@@ -804,11 +804,11 @@ test "k_top takes what the sampler's top_k takes: the best first, ties the lower
     x[2 * V + 6] = std.math.nan(f32);
     x[3 * V + 1] = std.math.nan(f32);
     const top_most = @import("round_dev.zig").top_most;
-    const dx = try gpu.alloc(rows * V);
+    const dx = try gpu.allocF32(rows * V);
     defer gpu.freeDev(dx);
-    const part = try gpu.alloc(rows * @import("round_dev.zig").argmax_split * top_most * 2);
+    const part = try gpu.allocF32(rows * @import("round_dev.zig").argmax_split * top_most * 2);
     defer gpu.freeDev(part);
-    const out = try gpu.alloc(rows * top_most * 2);
+    const out = try gpu.allocF32(rows * top_most * 2);
     defer gpu.freeDev(out);
     try gpu.put(dx, x);
     const order = try gpa.alloc(u32, V);
@@ -818,7 +818,7 @@ test "k_top takes what the sampler's top_k takes: the best first, ties the lower
         try @import("round_dev.zig").top(&d, dx, V, rows, K, part, out);
         try gpu.get(got[0 .. rows * K * 2], out);
         for (0..rows) |r| {
-            const row = x[r * V ..][0..V];
+            const row: []f32 = x[r * V ..][0..V];
             var m: usize = 0;
             for (row, 0..) |v, id| if (!std.math.isNan(v) and v != -std.math.inf(f32)) {
                 order[m] = @intCast(id);
