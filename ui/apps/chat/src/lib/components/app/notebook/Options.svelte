@@ -1,75 +1,83 @@
 <script lang="ts">
-	// One button by the field for how long Zinc thinks; a sheet on a phone. Its tools are always on.
-	import * as Drawer from '#lib/llama-ui/components/ui/drawer/index.ts';
+	// The bulb by the field: how long Zinc thinks. A menu of four that opens out of the bulb.
 	import * as Popover from '#lib/llama-ui/components/ui/popover/index.ts';
-	import { Switch } from '#lib/llama-ui/components/ui/switch/index.ts';
-	import { Lightbulb } from '@lucide/svelte';
 	import { deviceStore, settingsStore } from '#lib/stores/index.ts';
-	import { LEVELS, word } from '../zinc/controls.ts';
-	import Icon from './Icon.svelte';
+	import { LEVELS, levelOf, type Level } from '../zinc/controls.ts';
+	import Bulb from './Bulb.svelte';
+	import './think.css';
 
 	let { disabled = false, start = false }: { disabled?: boolean; /** on the start page it opens downward, clear of the line above */ start?: boolean } = $props();
 
-	const c = $derived(settingsStore.config);
-	const decides = $derived(!LEVELS.some((l) => l.value === c.zincThinking));
-	const level = $derived(decides ? 2 : LEVELS.findIndex((l) => l.value === c.zincThinking));
-	const changed = $derived(word(c) !== 'Auto');
-	const pick = (n: number) => settingsStore.updateConfig('zincThinking', LEVELS[n].value);
+	const now = $derived(levelOf(settingsStore.config));
+	const label = $derived(`Thinking: ${LEVELS.find((l) => l.level === now)!.label}`);
 	let open = $state(false);
+	let chosen = $state(0);
+	let menu = $state<HTMLDivElement>();
+	let over = $state<{ level: Level; run: number; top: number; height: number; glide: boolean }>();
+	let runs = 0;
+	let closing = 0;
+
+	const rows = () => [...(menu?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
+	const field = () => document.querySelector<HTMLTextAreaElement>('.nb-line textarea');
+
+	function point(level: Level, row: HTMLElement) {
+		over = { level, run: ++runs, top: row.offsetTop, height: row.offsetHeight, glide: !!over };
+	}
+	function pick(level: Level) {
+		settingsStore.updateConfig('zincThinking', LEVELS.find((l) => l.level === level)!.value);
+		chosen++;
+		clearTimeout(closing);
+		closing = window.setTimeout(() => (open = false), 330);
+	}
+	function keys(e: KeyboardEvent) {
+		const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+		if (!step) return;
+		e.preventDefault();
+		const all = rows();
+		all[(all.indexOf(document.activeElement as HTMLButtonElement) + step + all.length) % all.length]?.focus();
+	}
+	const focusChosen = () => rows().find((r) => r.ariaChecked === 'true')?.focus();
 </script>
 
-{#snippet trigger(props: Record<string, unknown>)}
-	<button {...props} aria-label="Thinking" class="nb-btn" {disabled} title={changed ? word(c) : 'Thinking'} type="button">
-		<Icon name="options" />
-		{#if changed}<span aria-hidden="true" class="nb-changed"></span>{/if}
-	</button>
-{/snippet}
-
-{#snippet row(Picture: typeof Lightbulb, label: string, checked: boolean, set: (on: boolean) => void, hint = '')}
-	<label class="nb-opt">
-		<Picture aria-hidden="true" size={20} strokeWidth={1.7} />
-		<span>{label}{#if hint}<small>{hint}</small>{/if}</span>
-		<Switch aria-label={label} {checked} onCheckedChange={set} />
-	</label>
-{/snippet}
-
-{#snippet panel()}
-	<h3>Thinking</h3>
-	{@render row(Lightbulb, 'Zinc decides', decides, (on) => settingsStore.updateConfig('zincThinking', on ? 'auto' : 'medium'), 'As much as the question needs')}
-	<!-- faint while Zinc decides; touching it takes over -->
-	<div class={['nb-slide', decides && 'nb-faint']}>
-		<input
-			aria-label="How long Zinc thinks"
-			aria-valuetext={decides ? 'Zinc decides' : LEVELS[level].label}
-			max={LEVELS.length - 1}
-			min="0"
-			oninput={(e) => pick(Number(e.currentTarget.value))}
-			onpointerdown={(e) => decides && pick(Number(e.currentTarget.value))}
-			step="1"
-			style:--at="{(level / (LEVELS.length - 1)) * 100}%"
-			type="range"
-			value={level}
-		/>
-		<div aria-hidden="true"><span>Off</span><span>{decides || level === 0 || level === 4 ? 'Medium' : LEVELS[level].label}</span><span>Very high</span></div>
-	</div>
-{/snippet}
-
-{#if deviceStore.isMobile}
-	{@render trigger({ onclick: () => (open = true), 'aria-expanded': open })}
-	<Drawer.Root bind:open>
-		<Drawer.Content class="nb-opts nb-opts-sheet">
-			<Drawer.Title class="sr-only">Thinking</Drawer.Title>
-			<div>{@render panel()}</div>
-		</Drawer.Content>
-	</Drawer.Root>
-{:else}
-	<Popover.Root bind:open>
-		<Popover.Trigger {disabled}>
-			{#snippet child({ props })}
-				{@render trigger(props)}
-			{/snippet}
-		</Popover.Trigger>
-		<!-- its right edge on the field's: the button stands 53 px in from it -->
-		<Popover.Content align="start" alignOffset={-51} aria-label="Thinking" class="nb-opts" side={start ? 'bottom' : 'top'} sideOffset={19}>{@render panel()}</Popover.Content>
-	</Popover.Root>
-{/if}
+<Popover.Root bind:open onOpenChange={(o) => o && (over = undefined)}>
+	<Popover.Trigger {disabled}>
+		{#snippet child({ props })}
+			<button {...props} aria-haspopup="menu" aria-label={label} class="nb-btn" {disabled} onkeydown={(e) => e.key === 'ArrowDown' && (e.preventDefault(), (over = undefined), (open = true))} title={label} type="button">
+				<Bulb level={now} run={chosen} />
+			</button>
+		{/snippet}
+	</Popover.Trigger>
+	<!-- its left edge on the field's: the button stands 51 px in from it -->
+	<Popover.Content
+		align="start"
+		alignOffset={-51}
+		aria-label="Thinking"
+		class="nb-think"
+		onCloseAutoFocus={(e) => (e.preventDefault(), field()?.focus())}
+		onOpenAutoFocus={(e) => (e.preventDefault(), requestAnimationFrame(focusChosen))}
+		side={start && !deviceStore.isMobile ? 'bottom' : 'top'}
+		sideOffset={19}
+	>
+		<div bind:this={menu} class="nb-levels" onkeydown={keys} onpointerleave={() => (over = undefined)} role="menu" tabindex="-1">
+			{#if over && !deviceStore.isMobile}
+				<i aria-hidden="true" class={['nb-glide', over.glide && 'nb-moves']} style:height="{over.height}px" style:translate="0 {over.top}px"></i>
+			{/if}
+			{#each LEVELS as l, n (l.level)}
+				<button
+					aria-checked={now === l.level}
+					class="nb-level"
+					onclick={() => pick(l.level)}
+					onfocus={(e) => point(l.level, e.currentTarget)}
+					onpointerenter={(e) => point(l.level, e.currentTarget)}
+					role="menuitemradio"
+					style="--n:{n}"
+					type="button"
+				>
+					<Bulb level={l.level} run={over?.level === l.level ? over.run : 0} />
+					<span>{l.label}<small>{l.hint}</small></span>
+					<svg aria-hidden="true" class="nb-check" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" viewBox="0 0 24 24" width="20"><path d="M5 12.5l4.5 4.5L19 7.5" pathLength="1" /></svg>
+				</button>
+			{/each}
+		</div>
+	</Popover.Content>
+</Popover.Root>

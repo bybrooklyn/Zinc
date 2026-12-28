@@ -119,7 +119,7 @@
 		{@const first = e.steps[0]}
 		{@const file = sheet ? fileOf(first) : ''}
 		{@const open = isWeb(first) ? !!chosen.get(e.key) : !file && isOpen(e.key, first)}
-		<Step line={line(e.steps)} onclick={() => (file ? panel.show(file) : chosen.set(e.key, !open))} open={file ? undefined : open} />
+		<Step line={line(e.steps, !isStreaming)} onclick={() => (file ? panel.show(file) : chosen.set(e.key, !open))} open={file ? undefined : open} />
 		{#if open}
 			{#if isWeb(first)}
 				<ul class="nb-web">

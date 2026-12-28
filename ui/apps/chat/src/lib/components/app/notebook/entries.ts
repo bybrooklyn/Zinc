@@ -88,7 +88,7 @@ function webLine(steps: ToolStep[]): Line {
 	return { what, icon: 'globe', site: first && { name: first[0], icon: first[1] }, live: busy, failed };
 }
 
-export function line(steps: ToolStep[]): Line {
+export function line(steps: ToolStep[], /** the turn is over */ over = false): Line {
 	const t = steps.at(-1)!;
 	if (isWeb(t)) return webLine(steps);
 	const state = stateOf(t);
@@ -99,7 +99,8 @@ export function line(steps: ToolStep[]): Line {
 	const path = arg(t, 'path') || t.file?.path || '';
 	// the model's own words first, then zn's, then plain ones
 	let what = label(t);
-	if (live) what = own ? present(own) : t.summary || what;
+	if (over && live) what = `${own ? present(own) : what}, which did not finish`;
+	else if (live) what = own ? present(own) : t.summary || what;
 	else if (state === 'ok') {
 		what = own || t.done || what;
 		if (!own && (kind === 'write' || kind === 'edit') && path) {
@@ -112,5 +113,5 @@ export function line(steps: ToolStep[]): Line {
 		const why = t.summary && !/^Exit /.test(t.summary) ? `: ${t.summary}` : '';
 		what = `${what.replace(/: failed( \(.*\))?$/, '')}, which did not work${why}`;
 	} else if (state === 'waiting') what = `${own ? present(own) : what}, waiting for your permission`;
-	return { what, icon, live: live || state === 'waiting', failed: state === 'failed' };
+	return { what, icon, live: !over && (live || state === 'waiting'), failed: state === 'failed' };
 }

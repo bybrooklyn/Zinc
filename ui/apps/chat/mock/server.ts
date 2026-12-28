@@ -292,7 +292,7 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 	const m = req.method;
 	if (p === '/zinc/mock/reset') return (convs.clear(), always.clear(), seed(), await seedScripted(), J({ ok: true }));
 	const icon = p.match(/^\/zinc\/favicon\/(.+)$/);
-	if (icon) return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" rx="3" fill="hsl(${[...icon[1]].reduce((n, c) => n + c.charCodeAt(0), 0) % 360} 35% 50%)"/></svg>`, { headers: { 'Content-Type': 'image/svg+xml' } });
+	if (icon) return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" rx="3" fill="hsl(${[...icon[1]].reduce((n, c) => n + c.charCodeAt(0), 0) % 360} 35% 50%)"/><text x="8" y="12" font-size="11" font-family="sans-serif" text-anchor="middle" fill="#fff">${icon[1].replace(/^www\./, '')[0].toUpperCase().replace(/[<&]/, '')}</text></svg>`, { headers: { 'Content-Type': 'image/svg+xml' } });
 	const wf = p.match(/^\/zinc\/files\/w\/([^/]+)\/(.+)$/);
 	if (wf) {
 		const text = written.get(`${wf[1]}/${decodeURIComponent(wf[2])}`);

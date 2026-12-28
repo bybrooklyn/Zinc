@@ -13,7 +13,7 @@ import { parseRun } from '../src/lib/components/app/zinc/steps/result.ts';
 import { segments } from '../src/lib/components/app/zinc/steps/timeline.ts';
 import { tokenLines } from '../src/lib/components/app/zinc/steps/tokens.ts';
 import { webLabel, webLine } from '../src/lib/components/app/zinc/steps/web.ts';
-import { word } from '../src/lib/components/app/zinc/controls.ts';
+import { levelOf } from '../src/lib/components/app/zinc/controls.ts';
 import type { DatabaseMessage, ToolStep } from '../src/lib/types/database.d.ts';
 
 const step = (o: Partial<ToolStep> & { name: string }): ToolStep => ({ id: o.id ?? o.name, ok: true, ...o });
@@ -159,9 +159,8 @@ test('files of a chat', () => {
 	expect(f).toEqual([{ path: 'a.rs', content: undefined, writing: false, added: undefined, url: '/zinc/files/w/c1/a.rs' }]);
 });
 
-test('the composer button says what differs', () => {
-	expect(word({})).toBe('Auto');
-	expect(word({ zincThinking: 'high' })).toBe('Thinks: high');
+test('the bulb shows the stored thinking', () => {
+	expect(['auto', 'off', 'low', 'medium', 'high', 'xhigh', undefined].map((t) => levelOf({ zincThinking: t }))).toEqual(['au', 'no', 'me', 'me', 'hi', 'hi', 'au']);
 });
 
 test('a running step is said in the present', () => {

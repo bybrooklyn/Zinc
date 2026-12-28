@@ -57,7 +57,7 @@
 :root .nb-text .markdown-content p { margin: 0 0 12px; }
 :root .nb-text .markdown-content :is(div):has(table) { margin: 0; }
 :root .nb-text .markdown-content table { display: table; width: 100%; margin: 2px 0 18px; border: 0; border-collapse: collapse; border-radius: 0; background: none; font-size: 15.5px; }
-:root .nb-text .markdown-content :is(th, td) { border: 0; border-bottom: 1px solid var(--nb-hover-row); padding: 10px 16px 10px 0; background: none; text-align: left; vertical-align: top; }
+:root .nb-text .markdown-content :is(th, td) { line-height: 1.6; border: 0; border-bottom: 1px solid var(--nb-hover-row); padding: 10px 16px 10px 0; background: none; text-align: left; vertical-align: top; }
 :root .nb-text .markdown-content th { border-bottom-color: var(--nb-th); padding-block: 9px; font-weight: 600; }
 :root .nb-text .markdown-content tr { background: none; }
 :root .nb-text .markdown-content tbody tr:hover td { background: none; }
@@ -76,3 +76,19 @@
 /* a file's card shows its last six lines */
 :root[data-look] .nb-work .nb-filecard .zs-code > .zs-scroll { max-height: 126px; }
 :root[data-look] .nb-work .nb-filecard .zs-above::before { content: none; }
+
+.nb-more > summary { list-style: none; }
+.nb-more > summary::after { content: '\203a'; display: inline-block; margin-left: 8px; transition: rotate 220ms var(--nb-ease); }
+.nb-more[open] > summary::after { rotate: 90deg; }
+.nb-more > summary::-webkit-details-marker { display: none; }
+:root[data-look] [data-slot$='dialog-content'] textarea { resize: none; field-sizing: content; }
+/* settings: the close stands level with its title */
+@media (min-width: 768px) { :root[data-look] [data-slot='dialog-content'] .sticky > [data-slot='dialog-close'] { top: -6px; right: 0; } }
+
+/* a phone scrolls a wide table sideways rather than squeezing its cells */
+@container (max-width: 699px) { :root .nb-text .markdown-content :is(th, td) { min-width: 7.5em; } }
+
+/* code wears the demo's two colours: the keywords and the rest */
+:root[data-look] :is(.nb-card, .nb-panel) { --zs-str: var(--nb-code-text); --zs-type: var(--nb-code-text); }
+:root[data-look] .nb-card .zs-code { color: var(--nb-code-text); }
+:root[data-look] .nb-text .markdown-content .code-block-wrapper :is(.hljs-string, .hljs-type, .hljs-built_in, .hljs-regexp, .hljs-symbol, .hljs-title, .hljs-number) { color: inherit; }
