@@ -8,6 +8,7 @@ const fallbacks = @import("fallbacks.zig");
 const ctx_limit = @import("ctx_limit.zig");
 const grammar_req = @import("../tok/grammar_req.zig");
 const live_call = @import("live_call.zig");
+const Groups = @import("../tools/groups.zig").Groups;
 const stream_decoder = @import("../tok/stream_decoder.zig");
 const bpe = @import("../tok/bpe.zig");
 const tools = @import("../tools/tools.zig");
@@ -159,6 +160,13 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
                 o.next_source = o.cites.base;
             };
         }
+        // web off: nothing is searched ahead either
+        if (!Groups.fromOff(root.get("zinc_groups_off")).web) {
+            const own = try a.create(tools.tool.Env);
+            own.* = env.tenv.*;
+            own.prefetch = null;
+            env.tenv = own;
+        }
         // a chat goes on until the model is done
         if (req.chat or env.rounds) {
             env.long = true;
@@ -166,7 +174,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
             env.context = http.contextSize(cfg);
             env.live = req.chat;
         }
-        if (req.mode == .harness) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
+        if (req.mode == .harness and Groups.fromOff(root.get("zinc_groups_off")).web) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
         const sub = try a.create(tools.tool.Registry);
         sub.* = .{ .gpa = a };
         const opt: turn_mode.ApiTools = if (req.mode == .harness) .all else blk: {
@@ -265,6 +273,7 @@ fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.
     var list: std.ArrayList(Value) = .empty;
     if (root.get("tools")) |t| if (t == .array) for (t.array.items) |x| if (!turn_mode.isServerToolEntry(x)) try list.append(a, x);
     const all = rt.tools();
+    const groups = Groups.fromOff(root.get("zinc_groups_off"));
     if (opt != .none) for (try all.values(a), all.list.items) |b, t| {
         const name = t.name;
         if (opt == .search_only and !webOnlyTool(name)) continue;
@@ -273,6 +282,7 @@ fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.
         // a chat's own tool: an API client gets it only by naming it
         if (t.chat and !chat_turn and (only == null or only.? != .array)) continue;
         if (hasTool(list.items, name)) continue;
+        if (!groups.allows(name)) continue;
         if (!t.unlisted) try list.append(a, b);
         if (added) |r| {
             try r.add(t);
@@ -1137,6 +1147,19 @@ test "a chat's own tools: in a conversation, never for an API client that did no
         try std.testing.expectEqual(c[2], hasTool(list, "write_file"));
         try std.testing.expectEqual(c[2], hasTool(list, "edit_file"));
     }
+}
+
+test "a turn's switches take their tools away, and only those" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = a } };
+    try tools.builtins.addAll(&rt.reg);
+    var root = (try std.json.parseFromSliceLeaky(Value, a, "{\"zinc_groups_off\":[\"web\",\"files\"]}", .{})).object;
+    var sub: tools.tool.Registry = .{ .gpa = a };
+    const list = try withToolsOpt(a, &rt, &root, &sub, false, .all, true);
+    for ([_][]const u8{ "web_search", "fetch_url", "write_file", "edit_file" }) |n| try std.testing.expect(!hasTool(list, n) and sub.find(n) == null);
+    for ([_][]const u8{ "run_code", "read_file" }) |n| try std.testing.expect(hasTool(list, n) and sub.find(n) != null);
 }
 
 test "search_only opt-in (web_fetch entry) adds web_search + fetch_url only; raw entry dropped" {

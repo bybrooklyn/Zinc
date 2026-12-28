@@ -369,6 +369,11 @@ pub fn requestBodyFiles(a: std.mem.Allocator, msgs: []const Value, s: TurnSettin
         try j.objectField(k);
         try j.write(v);
     };
+    var off: [4][]const u8 = undefined;
+    if (!s.prompt.groups.all()) {
+        try j.objectField("zinc_groups_off");
+        try j.write(s.prompt.groups.off(&off));
+    }
     try j.objectField("messages");
     try j.beginArray();
     if (s.system.len > 0) try j.write(.{ .role = "system", .content = s.system });
@@ -511,6 +516,10 @@ pub fn settingsFor(a: std.mem.Allocator, cfg: http.ServerConfig, req_settings: ?
     if (cs.str(o.object, "instructions")) |v| s.prompt.instructions = v;
     if (o.object.get("tools")) |v| if (v == .bool) {
         s.tools = v.bool;
+    };
+    // the composer's switches: {"web":false,…}; what is not said is on
+    if (o.object.get("tool_groups")) |g| if (g == .object) inline for (.{ "web", "code", "files", "apps" }) |k| if (g.object.get(k)) |v| if (v == .bool) {
+        @field(s.prompt.groups, k) = v.bool;
     };
     if (o.object.get("rich")) |v| if (v == .bool) {
         s.rich = v.bool;

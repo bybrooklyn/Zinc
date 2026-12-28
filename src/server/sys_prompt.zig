@@ -3,6 +3,7 @@
 //! new chat shares the stable part as a prefix (serve warms it: warm_prompt.zig).
 const std = @import("std");
 const guard = @import("../tools/guard.zig");
+const Groups = @import("../tools/groups.zig").Groups;
 
 /// The editable part's default.
 pub const base =
@@ -50,6 +51,8 @@ pub const Options = struct {
     verbosity: Verbosity = .balanced,
     /// The user's instructions, last.
     instructions: []const u8 = "",
+    /// The turn's switches (not a setting): the tools it has.
+    groups: Groups = .{},
 };
 
 /// The stable system text; "" when there is nothing to send.

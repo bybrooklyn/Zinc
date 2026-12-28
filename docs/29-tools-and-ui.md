@@ -1731,7 +1731,10 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   delta.reasoning_content), `event: zinc` records (`start` {conversation,user,assistant}, the tool
   events, `stored` {id,stats}, `title`), the final chunk with `timings`, `[DONE]`. Per-turn
   `settings`: instructions, thinking, temperature, top_p, top_k, max_tokens, seed, tools (bool),
-  tool_choice, rich (bool: the web UI's opt-in rich answers add `src/server/rich.zig` as a system
+  tool_choice, tool_groups (`{"web":bool,"code":bool,"files":bool,"apps":bool}`, the composer's
+  switches, all on by default: web_search and fetch_url (and fetching pasted URLs), run_code,
+  write_file and edit_file, MCP tools; read_file and search_files are always there; the same
+  switches give the same prompt bytes), rich (bool: the web UI's opt-in rich answers add `src/server/rich.zig` as a system
   message; docs/research/openui-2026-12.md). 409 while a turn runs in that conversation.
 - A turn runs through the tool loop when serve has tools and the settings have them on. The
   client leaving does not stop it (reload and reattach); `POST …/stop` or a server stop ends it at
