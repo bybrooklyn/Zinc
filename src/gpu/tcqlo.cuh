@@ -7,10 +7,10 @@
 __device__ __forceinline__ unsigned xloSel(unsigned m, unsigned a, unsigned b) { return (a & m) | (b & ~m); }
 // the path word before column 0: P[-1 - j] at bit 31 - 4 j
 __device__ __forceinline__ unsigned xloStart(unsigned sc) {
-    unsigned o = 0;
-#pragma unroll
-    for (int j = 0; j < 8; j++) o |= (sc >> (8 + j) & 1u) << (31 - 4 * j);
-    return o;
+    unsigned o = __brev(sc) >> 16 & 0xFFu; // state bit j at bit 7 - j, spread to bit 4 (7 - j) + 3
+    o = (o | o << 12) & 0x000F000Fu;
+    o = (o | o << 6) & 0x03030303u;
+    return ((o | o << 3) & 0x11111111u) << 3;
 }
 __device__ __forceinline__ float xloScale(unsigned sc) { return __half2float(__ushort_as_half((unsigned short)((sc & 0xFFu) << 7))); }
 

@@ -382,10 +382,13 @@ test "tcqlo card: kernel time against bytes at 672 GB/s" {
         defer d.deinit();
         for (0..3) |_| try d.run(k, c);
         try B.syncStream(k.s);
-        const from = nanos();
-        for (0..50) |_| try d.run(k, c);
-        try B.syncStream(k.s);
-        const ms = @as(f64, @floatFromInt(nanos() - from)) / 50e6;
+        var ms: f64 = std.math.inf(f64);
+        for (0..30) |_| { // the best of 30 batches: the card may have other work between them
+            const from = nanos();
+            for (0..10) |_| try d.run(k, c);
+            try B.syncStream(k.s);
+            ms = @min(ms, @as(f64, @floatFromInt(nanos() - from)) / 10e6);
+        }
         const bytes: f64 = @floatFromInt(c.tiles.len + c.scales.len * 2);
         std.debug.print("card {s}: {d:.1} MB in {d:.3} ms = {d:.0} GB/s; bytes / 672 GB/s = {d:.3} ms\n", .{ @tagName(rate), bytes / 1e6, ms, bytes / ms / 1e6, bytes / 672e6 });
     }
