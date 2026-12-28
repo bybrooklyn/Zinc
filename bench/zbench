@@ -57,7 +57,7 @@ def cmd_run(a):
         print(f'Paid with the {key.source}. ${budget.spent:.2f} of the limit are spent already.')
     os.makedirs(a.out, exist_ok=True)
     try:
-        code = runner.run(a.out, [runner.System(s, known, key, budget) for s in a.system], todo, a.repeats, a.note, until=clock(a.until))
+        code = runner.run(a.out, [runner.System(s, known, key, budget) for s in a.system], todo, a.repeats, a.note, until=clock(a.until), slack=a.time)
     except (runner.Stop, cloud.Refused) as e:
         raise SystemExit(f'zbench: {e}')
     print('Report: ' + report.build(a.out) if report.results(a.out) else 'No finished run yet.')
@@ -133,6 +133,7 @@ q.add_argument('--model', action='append', default=[], metavar='NAME=URL[,ctx=N]
 q.add_argument('--about', action='append', default=[], metavar='NAME=TEXT', help='for the report: which model file, which settings')
 q.add_argument('--tasks', help='ids, or coding, care, long, separated by commas (default: all)')
 q.add_argument('--repeats', type=int, default=3)
+q.add_argument('--time', type=float, default=runner.SLACK, metavar='N', help='each time limit of a task, times N (default %(default)s); a results folder holds one N')
 q.add_argument('--note', default='', help='a line for the report')
 q.add_argument('--until', metavar='HH:MM', help='begin no run after this time; the same command goes on later')
 q.add_argument('--limit', type=float, metavar='DOLLARS', help='paid models: the most that this results folder may cost, over all runs')

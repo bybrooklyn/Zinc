@@ -61,7 +61,10 @@ class System:
         return lines[0][:120]
 
 
-def one(s, task, d, warm):
+SLACK = 3  # times the minutes of task.json: far more than the work needs, so that a slow model is not scored by the clock
+
+
+def one(s, task, d, warm, slack=SLACK):
     """One run; the result, or a reason why it counts for nothing (interrupted)."""
     r = {'bench': VERSION, 'language': task.meta['language'], 'half': task.half, 'skill': task.meta['skill'], 'level': task.meta['level'], 'private': task.private, 'task': task.id, 'digest': task.digest(), 'category': task.category, 'system': s.name, 'began': round(time.time(), 1)}
     if not s.paid and not machine.alive(s.url):
@@ -81,7 +84,7 @@ def one(s, task, d, warm):
         os.unlink(sock)
     with meter.Meter(s.url, sock, f'{d}/http.jsonl.gz', s.key, s.budget, f'{s.name}/{task.id}') as m, machine.Watch(None if s.paid else s.url) as watch:
         for i, text in enumerate(texts, 1):
-            limit, out = task.minutes * 60, f'{d}/transcript-{i:02d}.jsonl'
+            limit, out = round(task.minutes * 60 * slack), f'{d}/transcript-{i:02d}.jsonl'
             was = dict(m.tokens)
             cmd = ['python3', '/opt/door.py', str(PORT), '/opt/model.sock'] + s.h.command(s.model, text, i == 1, limit)
             args = box.argv(cmd, work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc', ro=s.h.ro() + [(box.CORE + '/door.py', '/opt/door.py')], rw=[(sock, '/opt/model.sock')], env=s.h.env(s.model))
@@ -154,14 +157,14 @@ def order(systems, tasks, repeats):
                 yield r, t, s
 
 
-def start(out, systems, note):
+def start(out, systems, note, slack=SLACK):
     """Writes the systems down. A folder holds one version of each: another one under the same name would mix results."""
     path = f'{out}/setup.json'
     old = load(path) if os.path.exists(path) else {'bench': VERSION, 'systems': {}, 'sessions': []}
     for s in systems:
         with open(s.h.path, 'rb') as f:  # two builds can call themselves the same version
             sha = hashlib.file_digest(f, 'sha256').hexdigest()[:16]
-        new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'program': sha, 'model': s.info}
+        new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'program': sha, 'model': s.info, 'time': slack}
         if s.skills:
             new['skills'] = s.skills.digest
         if old['systems'].setdefault(s.name, new) != new:
@@ -174,7 +177,7 @@ def start(out, systems, note):
     return n
 
 
-def run(out, systems, tasks, repeats, note='', say=print, until=None):
+def run(out, systems, tasks, repeats, note='', say=print, until=None, slack=SLACK):
     """0 all done, 3 the model went away, 4 the money limit, 5 the model did not answer, 6 `until` (seconds since 1970) has
     come and no run began after it. The same command goes on."""
     out = os.path.abspath(out)
@@ -194,7 +197,7 @@ def run(out, systems, tasks, repeats, note='', say=print, until=None):
         if why:
             raise Stop(why + '. Nothing was started.')
     os.makedirs(f'{out}/runs', exist_ok=True)
-    warm, session = f'{out}/warm', start(out, systems, note)
+    warm, session = f'{out}/warm', start(out, systems, note, slack)
     todo = [(r, t, s) for r, t, s in order(systems, tasks, repeats) if not finished(f'{out}/runs/{s.name}/{t.id}/{r}', t)]
     say(f'{len(todo)} runs to do, {len(systems) * len(tasks) * repeats - len(todo)} are done already')
     silent, left = {s.name: 0 for s in systems}, 0  # runs without an answer: in a row for each system, and in all
@@ -216,7 +219,7 @@ def run(out, systems, tasks, repeats, note='', say=print, until=None):
         d = f'{out}/box/{secrets.token_hex(8)}'
         os.makedirs(d)
         try:
-            res = one(s, t, d, warm)
+            res = one(s, t, d, warm, slack)
         except NoAnswer as e:
             aside(str(e), 'no answer')
             silent[s.name] += 1

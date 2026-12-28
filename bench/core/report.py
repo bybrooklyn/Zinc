@@ -123,6 +123,11 @@ def build(out, note=''):
                      f'{med([r["steps"] for r in every[s]]):.0f}', f'{med([r["failed_steps"] for r in every[s]]):.0f}', f'{sum(r["late"] for r in every[s])}/{len(every[s])}', f'{sum(r["dollars"] for r in every[s]):.2f}'] for s in names]))
     if any(r['uncounted'] for r in res):
         o += ['', 'Some answers came without a token count from the server; those are missing here.']
+    cut = {s: sorted(collections.Counter(r['task'] for r in every[s] if r['late']).items()) for s in names}
+    data['cut'] = {s: dict(c) for s, c in cut.items()}
+    slack = ', '.join(sorted({f'{setup["systems"][s].get("time", 1):g}' for s in names}))
+    o += ['', '## Runs that the clock ended', '', f'The time limit of each task, times {slack}. A run that the clock ended is scored on what was there, so for it speed is in the score.', '']
+    o.append(table(['System', 'Runs', 'Tasks (times)'], [[s, sum(n for _, n in cut[s]), ', '.join(f'{t} ({n})' for t, n in cut[s])] for s in names if cut[s]]) if any(cut.values()) else 'None.')
     long = {s: [r for r in every[s] if len(r['turn_seconds']) >= 6] for s in names}
     if any(long.values()):
         o += ['', 'Long work, median seconds for a message, the first three against the last three:', '']

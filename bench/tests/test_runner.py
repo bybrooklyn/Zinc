@@ -154,7 +154,7 @@ class Runner(unittest.TestCase):
         ts = tasks.load(['c01'])
         ts[0].minutes = -0.2  # 3 s with the runner's extra time
         with folder() as d, model([{'match': '', 'turns': [[{'run': 'sleep 100 & echo $!; sleep 60'}, {'say': 'x'}]]}]) as url:
-            self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=lambda *_: None), 0)
+            self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=lambda *_: None, slack=1), 0)
             r = report.results(d)[0]
             self.assertTrue(r['late'] and r['seconds'] < 9 and r['score'] == 0)
 
