@@ -353,9 +353,15 @@ fn keepAlive(ctx: *anyopaque) anyerror!void {
     });
 }
 
+fn keepAliveStop(ctx: *anyopaque) anyerror!void {
+    const k: *const KeepAlive = @ptrCast(@alignCast(ctx));
+    if (shutdown.requested()) return error.ShuttingDown;
+    try checkConnection(k.fd);
+}
+
 pub fn setHook(lm: *engine.Session, k: *const KeepAlive) void {
     armWire(k.fd);
-    lm.st.chunk_hook = .{ .ctx = @ptrCast(@constCast(k)), .f = keepAlive };
+    lm.st.chunk_hook = .{ .ctx = @ptrCast(@constCast(k)), .f = keepAlive, .stop = keepAliveStop };
 }
 
 pub const ParsedToolCall = tool_call.Parsed;
@@ -1604,6 +1610,11 @@ fn bufferedHook(ctx: *anyopaque) anyerror!void {
     try tickJson(f.*);
 }
 
+fn bufferedStop(ctx: *anyopaque) anyerror!void {
+    const f: *const libc.fd_t = @ptrCast(@alignCast(ctx));
+    try checkConnection(f.*);
+}
+
 fn generateBuffered(fd: ?libc.fd_t, lm: *engine.Session, alloc: std.mem.Allocator, prompt: []const u32, max_tokens: usize, stop_id: ?u32, sample: sampler.SampleParams, tok: ?*const bpe.Tokenizer, stop_list: []const []const u8) ![]u32 {
     const Buffer = struct {
         fd: ?libc.fd_t,
@@ -1636,7 +1647,7 @@ fn generateBuffered(fd: ?libc.fd_t, lm: *engine.Session, alloc: std.mem.Allocato
     // a long prefill notices a client that left between chunks, not only at the first token,
     // and sends early headers + whitespace keep-alives (tickJson) while it runs
     var hook_fd = fd orelse -1;
-    if (fd != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook_fd), .f = bufferedHook };
+    if (fd != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook_fd), .f = bufferedHook, .stop = bufferedStop };
     defer if (fd != null) {
         lm.st.chunk_hook = null;
     };

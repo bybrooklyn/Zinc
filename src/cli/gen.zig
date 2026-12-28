@@ -335,7 +335,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     // Ctrl+C: a prefill stops between chunks (exit 130), a reply at the next token (exit 0)
     try shutdown.install();
     defer shutdown.uninstall();
-    session.st.chunk_hook = .{ .ctx = @ptrCast(&pr), .f = shutdown.chunkCheck };
+    session.st.chunk_hook = .{ .ctx = @ptrCast(&pr), .f = shutdown.chunkCheck, .stop = shutdown.chunkCheck };
     defer session.st.chunk_hook = null;
     if (budget) |*b| session.think = b;
     const produced = session.generateStream(arena, ids, max_tokens, im_end, .{}, &pr, Printer.onToken) catch |e| {

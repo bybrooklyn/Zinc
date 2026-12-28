@@ -683,9 +683,9 @@ const Gen = struct {
             if (active) |x| x.deinit(g.gpa);
         }
         // keep-alives between prefill chunks: the sink's tick (it also sees a client that left)
-        var hook: Reading = .{ .sink = sink, .lm = lm, .total = prompt.len };
+        var hook: Reading = .{ .sink = sink, .lm = lm, .total = prompt.len, .fd = g.fd };
         if (g.fd) |f| http.armWire(f); // not reset after: sent early headers commit the status
-        if (sink.tick != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook), .f = Reading.chunk };
+        if (sink.tick != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook), .f = Reading.chunk, .stop = Reading.look };
         defer lm.st.chunk_hook = null;
         var usage: engine.Session.GenerationUsage = .{ .begin_ns = engine.Session.monoNs() }; // (ttft: from the step's start)
         lm.generation_usage = &usage;
@@ -706,7 +706,7 @@ const Gen = struct {
             g.fit = lm.last_fit;
             http.noteFrontFit(lm.last_fit);
             // (at a server stop the web UI's turn keeps what came: its sink is stopped then)
-            if (e != error.StopSequence and !(e == error.ShuttingDown and sink.isStopped())) return e;
+            if (e != error.StopSequence and !((e == error.ShuttingDown or e == error.ClientDisconnected) and sink.isStopped())) return e;
         };
         http.noteRate(usage);
         try live.dec.feed(live.filt.rest(), &live, Live.onEvent);
@@ -737,6 +737,14 @@ const Reading = struct {
     lm: *const engine.Session,
     total: usize,
     said: usize = 0,
+    fd: ?libc.fd_t = null,
+
+    /// /stop, or the client gone, inside a chunk.
+    fn look(ctx: *anyopaque) anyerror!void {
+        const r: *Reading = @ptrCast(@alignCast(ctx));
+        if (r.sink.isStopped()) return error.ClientDisconnected;
+        if (r.fd) |f| try http.checkConnection(f);
+    }
 
     fn chunk(ctx: *anyopaque) anyerror!void {
         const r: *Reading = @ptrCast(@alignCast(ctx));

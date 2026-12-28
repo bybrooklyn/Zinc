@@ -559,7 +559,7 @@ pub const Session = struct {
             try self.roomForWarm(prefix.len, start);
             const hook = self.st.chunk_hook;
             defer self.st.chunk_hook = hook;
-            self.st.chunk_hook = .{ .ctx = self, .f = stopped };
+            self.st.chunk_hook = .{ .ctx = self, .f = stopped, .stop = stopped };
             _ = try self.model.prefillFed(&self.st, prefix[start..], false, self.output, null);
         }
         self.history.shrinkRetainingCapacity(start);

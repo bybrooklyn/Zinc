@@ -33,7 +33,7 @@ pub fn check() Interrupted!void {
     if (requested()) return error.Interrupted;
 }
 
-/// For `State.chunk_hook`: a long prefill stops between chunks.
+/// For `State.chunk_hook` (as f and as stop): a long prefill stops.
 pub fn chunkCheck(_: *anyopaque) anyerror!void {
     try check();
 }

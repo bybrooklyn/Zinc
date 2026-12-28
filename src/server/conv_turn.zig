@@ -201,7 +201,7 @@ pub fn generate(t: *Turn) !void {
     lm.think = if (think) |*b| b else null;
     defer lm.think = null;
     var g: Gen = .{ .t = t, .lm = lm, .dec = .initWithThinking(t.a, prompt.thinking) };
-    lm.st.chunk_hook = .{ .ctx = &g, .f = Gen.onChunk };
+    lm.st.chunk_hook = .{ .ctx = &g, .f = Gen.onChunk, .stop = Gen.lookStop };
     defer lm.st.chunk_hook = null;
     // conversations are harness turns (zn's own UI): the repeat guard may end a loop
     lm.guard_repeat = true;
@@ -252,6 +252,10 @@ const Gen = struct {
     fn onChunk(ctx: *anyopaque) anyerror!void {
         const g: *Gen = @ptrCast(@alignCast(ctx));
         g.t.sink.send(": keep-alive\n\n");
+        if (g.halt()) return error.ClientDisconnected;
+    }
+    fn lookStop(ctx: *anyopaque) anyerror!void {
+        const g: *Gen = @ptrCast(@alignCast(ctx));
         if (g.halt()) return error.ClientDisconnected;
     }
     fn onToken(g: *Gen, id: u32) !void {

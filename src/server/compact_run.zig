@@ -192,9 +192,13 @@ fn modelWriter(ctx: *anyopaque, a: Alloc, span: []const Value, attempt: u8) anye
             if (aborted(g.env)) return error.Aborted;
             if (g.sink) |k| k.send(": keep-alive\n\n");
         }
+        fn look(p: *anyopaque) anyerror!void {
+            const g: *@This() = @ptrCast(@alignCast(p));
+            if (aborted(g.env)) return error.Aborted;
+        }
     };
     var gate: Gate = .{ .env = env, .sink = env.sink };
-    lm.st.chunk_hook = .{ .ctx = &gate, .f = Gate.hook };
+    lm.st.chunk_hook = .{ .ctx = &gate, .f = Gate.hook, .stop = Gate.look };
     defer lm.st.chunk_hook = null;
     const Ids = struct {
         gate: *Gate,
