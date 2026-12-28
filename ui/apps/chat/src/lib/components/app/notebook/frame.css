@@ -165,7 +165,7 @@ button.nb-copied::after { content: ''; position: absolute; top: 50%; left: 50%; 
 /* the field's bottom edge stays where it is while it grows, so the two are set from below */
 .nb-start .nb-foot { flex: 1; justify-content: flex-end; gap: 30px; max-width: none; padding: 0 60px calc(50dvh - 51px); }
 .nb-start .nb-composer { width: 100%; max-width: 740px; margin-inline: auto; }
-.nb-start .nb-aside, .nb-start .nb-down { display: none; }
+.nb-start .nb-down { display: none; }
 .nb-hello { text-align: center; font: 500 30px/1.2 var(--nb-font); letter-spacing: -0.015em; color: var(--nb-text); transition: opacity 160ms var(--nb-ease); }
 /* a menu with no room below covers the question: the question steps back */
 :root:has(.nb-think[data-state='open'][data-side='top']) .nb-start .nb-hello { opacity: 0; }
