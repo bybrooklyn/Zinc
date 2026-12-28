@@ -51,6 +51,8 @@ zn claude     # Claude Code on your own model (or codex, pi, hermes, opencode)
 
 The model is a 42 GB download, on NVIDIA cards another 1.1 GB for faster writing: [Qwen's Qwen4-35B-A3B](#the-model).
 
+By default Zinc drafts ahead to write faster on NVIDIA and on a Mac. On AMD and Intel cards it does not; [you can turn it on](docs/45-amd.md#drafting-try-it-on-your-card).
+
 [Quickstart](docs/quickstart.md) · [Build from source](docs/quickstart.md#work-on-zinc) · [Commands and settings](docs/16-cli-and-config.md)
 
 ## What you need
