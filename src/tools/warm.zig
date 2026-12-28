@@ -412,7 +412,7 @@ pub const Pool = struct {
         // reap (kill/wait close stdout/stderr themselves). Closing stdin first is the
         // old shutdown order for a live shell; the reaped flag avoids a double close.
         if (!s.reaped and ch.id != null) {
-            if (!childExited(p.io, ch.id.?)) ch.kill(p.io) else _ = ch.wait(p.io) catch {};
+            if (!childExited(p.io, ch.id.?)) sb.killBox(&ch, p.io) else _ = ch.wait(p.io) catch {};
         }
         stopShellScope(p, s);
         if (s.driver) |d| {
@@ -687,7 +687,7 @@ pub const Pool = struct {
             break :blk try std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe, .inherit_files = pass });
         };
         errdefer if (!handed) {
-            child.kill(io);
+            sb.killBox(&child, io);
             _ = child.wait(io) catch {};
         };
         const key_c = try p.gpa.dupe(u8, req.key);
@@ -773,31 +773,15 @@ fn innerPidRetry(bwrap_pid_anything: anytype, io: std.Io, mid_out: *i32) i32 {
     const bwrap_pid: i32 = if (@TypeOf(bwrap_pid_anything) == i32) @as(i32, bwrap_pid_anything) else @as(i32, @intCast(@intFromPtr(bwrap_pid_anything)));
     var tries: usize = 0;
     while (tries < 100) : (tries += 1) {
-        const mid = innerPid(bwrap_pid);
+        const mid = sb.firstChild(bwrap_pid);
         if (mid > 0) {
             mid_out.* = mid;
-            const leaf = innerPid(mid);
+            const leaf = sb.firstChild(mid);
             if (leaf > 0) return leaf;
         }
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
     }
     return -1;
-}
-
-/// Host pid of the interpreter inside bwrap (bwrap's direct child), or -1.
-fn innerPid(bwrap_pid: i32) i32 {
-    if (builtin.os.tag != .linux) return -1;
-    var path_buf: [64]u8 = undefined;
-    const path = bufPrintZ(&path_buf, "/proc/{d}/task/{d}/children", .{ bwrap_pid, bwrap_pid }) orelse return -1;
-    const fd = libc.open(path.ptr, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
-    if (fd < 0) return -1;
-    defer _ = libc.close(fd);
-    var buf: [64]u8 = undefined;
-    const n = libc.read(fd, &buf, buf.len);
-    if (n <= 0) return -1;
-    var it = std.mem.tokenizeScalar(u8, buf[0..@intCast(n)], ' ');
-    const first = it.next() orelse return -1;
-    return std.fmt.parseInt(i32, first, 10) catch -1;
 }
 
 /// utime+stime+cutime+cstime (clock ticks) of `pid`, or null.
@@ -1283,7 +1267,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
         // the shell is suspect (or gone): kill it whole; run() replaces it. Give a
         // just-exited shell a grace first so its real exit code survives (137 otherwise).
         var ch = s.child;
-        if (ch.id != null and !childExitedWait(io, ch.id.?, 200)) ch.kill(io);
+        if (ch.id != null and !childExitedWait(io, ch.id.?, 200)) sb.killBox(&ch, io);
         s.child = ch;
         if (ch.id == null) s.reaped = true;
         died = true;
