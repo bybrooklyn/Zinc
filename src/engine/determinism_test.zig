@@ -171,7 +171,7 @@ pub fn runN(w: *Wide, gpu: ?*Gpu, pool: ?*Pool, slots: usize, stats: ?*[2]u64, n
         if (d.xc) |x| x.deinit();
         d.xc = null;
         const c = &m.cfg;
-        const sb = xcache.XCache.slotBytes(c.hidden_size, c.moe_inter);
+        const sb = xcache.XCache.slotBytesBits(c.hidden_size, c.moe_inter, cache_opts.bits);
         if (slots > 0) d.xc = try xcache.XCache.init(gpa, g, m.layers.len, c.num_experts, c.hidden_size, c.moe_inter, slots * m.layers.len * sb, c.top_k, cache_opts);
         if (slots > 0) try testing.expectEqual(slots, d.xc.?.quota);
         if (resident_mask != 0) {
