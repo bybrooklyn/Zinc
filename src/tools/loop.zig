@@ -11,6 +11,7 @@ const tool_call = @import("../server/tool_call.zig");
 const tool = @import("tool.zig");
 const hosts = @import("hosts.zig");
 const url_out = @import("url_out.zig");
+const link_gate = @import("link_gate.zig");
 const approvals = @import("approvals.zig");
 const settings = @import("settings.zig");
 const prefetch = @import("prefetch.zig");
@@ -161,6 +162,9 @@ pub const Env = struct {
     long: bool = false,
     /// A web chat: run_code's output is shown while it runs.
     live: bool = false,
+    /// A web chat: in auto mode no address is asked about, Zinc decides (link_gate.zig).
+    decides: bool = false,
+    judge: ?link_gate.Judge = null,
     /// The context in tokens (0: unknown): a long turn stops calling tools before it is full.
     context: usize = 0,
     approval_timeout_ms: u64 = 10 * 60 * 1000,
@@ -212,6 +216,8 @@ pub const Step = struct {
     summary: []const u8,
     ms: u64,
     preview: []const u8,
+    /// Why Zinc did not do it (link_gate.zig), for the page; "" for every other step.
+    reason: []const u8 = "",
     /// The whole result the model saw (for storing the turn; not in tool_end).
     text: []const u8 = "",
     sources: []const tool.Source = &.{},
@@ -307,6 +313,8 @@ pub const Outcome = struct {
     /// URLs fetch_url may get after untrusted content without asking: the user's message's
     /// (exact match). What a search or a page gave is in hosts.zig.
     allowed_urls: std.ArrayList([]const u8) = .empty,
+    /// Addresses only the judge let through: opening one does not make its host known.
+    judged: std.ArrayList([]const u8) = .empty,
     /// The name in hosts.zig of a turn that belongs to no conversation.
     alone: []const u8 = "",
 
@@ -1319,18 +1327,31 @@ fn hostOf(url: []const u8) []const u8 {
 }
 
 /// Why the gate asks: `text` is what the model reads on a no, `reason` what a page shows.
-const Gate = struct { text: []u8, reason: []const u8 };
+/// `closed`: nobody is asked, it does not run.
+const Gate = struct { text: []u8, reason: []const u8, closed: bool = false };
 
 /// The injection gate (owner: ENFORCE): a fetch_url that hosts.zig wants asked about, a search
 /// with a key in it, and once the turn read untrusted content any mcp__* call, need approval in
 /// every mode (auto/manual alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
 /// for its host in this conversation. Returns the refusal reason when gated; else `obj` has the
 /// address as the page wrote it that gave it.
-fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?Gate {
+fn gateReason(a: std.mem.Allocator, o: *Outcome, env: Env, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?Gate {
+    const decides = env.decides and env.mode != .manual;
     if (std.mem.eql(u8, name, "fetch_url")) {
         const url = tool.str(obj.*, "url") orelse "";
         if (o.urlAllowed(url)) return null;
-        const why = switch (try hosts.weigh(a, url, .{ .chat = try o.chat(conversation), .foreign = o.foreign and !o.pages_free, .said = o.said })) {
+        const look: hosts.Look = .{ .chat = try o.chat(conversation), .foreign = o.foreign and !o.pages_free, .said = o.said };
+        if (decides) switch (try link_gate.decide(a, url, look, conversation, env.judge)) {
+            .no => |n| return .{ .text = try a.dupe(u8, n.text()), .reason = @tagName(n), .closed = true },
+            .open => |u| {
+                if (u.judged) try o.judged.append(a, try a.dupe(u8, u.url));
+                if (std.mem.eql(u8, u.url, url)) return null;
+                obj.* = try obj.clone(a); // the call itself stays as the model wrote it
+                try obj.put(a, "url", .{ .string = u.url });
+                return null;
+            },
+        };
+        const why = switch (try hosts.weigh(a, url, look)) {
             .ask => |why| why,
             .open => |u| {
                 if (std.mem.eql(u8, u, url)) return null;
@@ -1345,6 +1366,7 @@ fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name:
     }
     if (std.mem.eql(u8, name, "web_search")) {
         if (!url_out.wordsCarry(tool.str(obj.*, "query") orelse "", o.said)) return null;
+        if (decides) return .{ .text = try a.dupe(u8, "not sent: the search looks like it holds a key. Search without it."), .reason = "holds_key", .closed = true };
         return .{ .text = try a.dupe(u8, "blocked: the search looks like it holds a key; web_search needs approval"), .reason = "holds_key" };
     }
     if (!o.tainted) return null;
@@ -1398,6 +1420,14 @@ fn hookStop(o: *const Outcome, sink: Sink, a: std.mem.Allocator, id: []const u8,
     const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "Stopped by a hook", .ms = 0, .preview = try tool.clip(a, why, 300), .text = why };
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = why };
+}
+
+/// What Zinc itself decided not to do: the model reads why, nobody is asked.
+fn closedStep(o: *const Outcome, sink: Sink, a: std.mem.Allocator, id: []const u8, name: []const u8, args: Value, obj: std.json.ObjectMap, gate: Gate) !Called {
+    const summary = if (std.mem.eql(u8, name, "fetch_url")) "Not opened" else "Not sent";
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = summary, .ms = 0, .preview = "", .reason = gate.reason, .text = gate.text, .description = tool.str(obj, "description") orelse "" };
+    try sendEnd(a, sink, step);
+    return .{ .step = step, .text = gate.text };
 }
 
 /// How far the widest yes to this question goes, as the code below holds it: a gated page
@@ -1516,7 +1546,11 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
                 };
             }
         }
-        const gated = try gateReason(a, o, conversation, t.name, &e.obj);
+        const gated = try gateReason(a, o, env, conversation, t.name, &e.obj);
+        if (gated) |g| if (g.closed) {
+            sk.* = try closedStep(o, sink, a, id, t.name, args, obj, g);
+            continue;
+        };
         const manual = gated == null and env.mode == .manual and !t.free and !approvals.alwaysAllowed(conversation, t.name);
         if (gated != null or manual) {
             switch (try askApproval(o, env, conversation, sink, id, t.name, args, obj, gated)) {
@@ -1863,7 +1897,8 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
         if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| return hookStop(o, sink, a, id, t.name, args, why);
         if (cutNow(sink)) |why| return cancelledStep(o, sink, id, name, arguments, why); // no hook said yes
     }
-    const gated = try gateReason(a, o, conversation, t.name, &obj);
+    const gated = try gateReason(a, o, env, conversation, t.name, &obj);
+    if (gated) |g| if (g.closed) return closedStep(o, sink, a, id, t.name, args, obj, g);
     const manual = gated == null and env.mode == .manual and !t.free and !approvals.alwaysAllowed(conversation, t.name);
     if (ask and (gated != null or manual)) {
         switch (try askApproval(o, env, conversation, sink, id, t.name, args, obj, gated)) {
@@ -1949,7 +1984,10 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
 fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.json.ObjectMap, sources: []const tool.Source, links: []const []const u8) !void {
     if (std.mem.eql(u8, t.name, "web_search")) for (sources) |src| hosts.found(try o.chat(conversation), src.url);
     if (std.mem.eql(u8, t.name, "fetch_url")) {
-        hosts.visited(try o.chat(conversation), tool.str(obj, "url") orelse "");
+        const opened = tool.str(obj, "url") orelse "";
+        for (o.judged.items) |u| {
+            if (std.mem.eql(u8, u, opened)) break;
+        } else hosts.visited(try o.chat(conversation), opened);
         hosts.offer(try o.chat(conversation), links);
     }
     if (!t.untrusted) return;
@@ -1996,10 +2034,11 @@ pub fn doneLabel(a: std.mem.Allocator, name: []const u8, args: Value, ok: bool) 
 }
 
 fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .done = try doneLabel(a, s.name, s.args, s.ok), .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description }, .{ .emit_null_optional_fields = false }) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .done = try doneLabel(a, s.name, s.args, s.ok), .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description, .reason = if (s.reason.len > 0) s.reason else null }, .{ .emit_null_optional_fields = false }) });
 }
 
 test {
+    _ = link_gate;
     _ = @import("loop_test.zig");
     _ = @import("loop_limit_test.zig");
 }

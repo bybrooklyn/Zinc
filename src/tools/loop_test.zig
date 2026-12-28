@@ -919,9 +919,30 @@ fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("settings.zig"
     o.tainted = tainted;
     o.foreign = tainted;
     if (allowed_url) |u| try o.allowUrl(u);
-    try loop.runInto(&o, .{ .tok = &tok, .gen = .{ .ctx = &s, .step = Script.step }, .reg = &reg, .tenv = &tenv, .mode = mode, .parallel = parallel }, .{ .prompt = try tok.encode(aa, "hi"), .thinking = false, .conversation = "m1", .project_instructions = instructions_tainted }, if (can_ask) .{ .ctx = &d, .f = Allow.f, .tick = Allow.tick } else .{ .ctx = &ev, .f = Events.f, .can_ask = false });
+    try loop.runInto(&o, .{ .tok = &tok, .gen = .{ .ctx = &s, .step = Script.step }, .reg = &reg, .tenv = &tenv, .mode = mode, .parallel = parallel, .decides = deciding }, .{ .prompt = try tok.encode(aa, "hi"), .thinking = false, .conversation = "m1", .project_instructions = instructions_tainted }, if (can_ask) .{ .ctx = &d, .f = Allow.f, .tick = Allow.tick } else .{ .ctx = &ev, .f = Events.f, .can_ask = false });
     const log = if (can_ask) d.log.log.items else ev.log.items;
     return .{ .log = try a.dupe(u8, log), .approvals = std.mem.count(u8, log, "\"type\":\"tool_approval\""), .ok = o.steps.len > 0 and o.steps[0].ok, .text = try a.dupe(u8, if (o.steps.len > 0) o.steps[0].text else ""), .starts = std.mem.count(u8, log, "\"type\":\"tool_start\""), .tainted = o.tainted };
+}
+
+/// Set by a test of the web chat's turns.
+var deciding = false;
+
+test "web chat in auto mode: no question about an address or a search, MCP and manual still ask" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    deciding = true;
+    defer deciding = false;
+    const cases = [_][3][]const u8{ .{ "fetch_key", "holds_key", "Not opened" }, .{ "search_key", "holds_key", "Not sent" }, .{ "fetch_url", "unsure", "Not opened" } };
+    for (cases) |c| for ([_]bool{ false, true }) |parallel| {
+        const r = try gateAsks(a, c[0], .auto, true, true, null, false, parallel);
+        try testing.expectEqual(@as(usize, 0), r.approvals);
+        try testing.expect(!r.ok and r.starts == 0);
+        try testing.expect(std.mem.startsWith(u8, r.text, "not "));
+        for (c[1..]) |want| try testing.expect(std.mem.indexOf(u8, r.log, want) != null);
+    };
+    try testing.expectEqual(@as(usize, 1), try asks("mcp__s__t", .auto, true));
+    try testing.expectEqual(@as(usize, 1), try asks("fetch_key", .manual, true));
 }
 
 /// How many approvals one call of `name` asks for in `mode`, with untrusted content in or not.

@@ -3,6 +3,7 @@
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const http = @import("http.zig");
+const link_judge = @import("link_judge.zig");
 const reqlog = @import("reqlog.zig");
 const fallbacks = @import("fallbacks.zig");
 const ctx_limit = @import("ctx_limit.zig");
@@ -226,6 +227,11 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     defer gen.releaseHeld();
     var e = env;
     e.gen = .{ .ctx = &gen, .step = Gen.step };
+    var web: link_judge.Web = .{ .a = alloc, .cfg = cfg, .sink = sink };
+    if (req.chat) {
+        e.decides = true; // the web chat asks nothing about an address
+        e.judge = web.judged();
+    }
     // streamed prefill is harness-only: /v1 opt-in turns stay faithful
     const harness_turn = turn_mode.features(.{ .mode = req.mode }).zinc_prompt or req.mode == .harness;
     if (harness_turn) e.prefill = .{ .ctx = &gen, .begin = Gen.pfBegin, .try_begin = Gen.pfTryBegin, .feed = Gen.pfFeed, .finish = Gen.pfFinish, .release_for_tool = Gen.pfReleaseForTool, .rollback = Gen.pfRollback };
