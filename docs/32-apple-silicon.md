@@ -223,6 +223,23 @@ layers fit the window and macOS reports no memory pressure. M4 with 16 GB, 27 De
 off: 74.2 and 72.2 tok/s without, 78.5 and 77.9 with (+6.8 %); the experts' threads waited 32.6 % of the prompt's time
 without, 26.8 % with; the same answer in all four. `ZINC_PF_PROF=1` prints that wait, a line a prompt.
 
+**The Neural Engine** (`ZINC_ANE=1`, off; `engine/ane.zig`, `gpu/ane_hal.c`, public Core ML only). Where the processor
+reads a prompt, a piece's trunk matrices (a GDN layer's `qkv` and `z`, attention's `q k v idx`, the PLE's two, the
+output matrices) go to the engine: one model a shape, written by `ane_mil.zig`, weights as a second input. Each call
+dequantizes its rows from the package into an fp16 surface, so no second copy of the trunk is kept (about 120 MB of
+surfaces). Pieces of 128 to 1,024 tokens are padded to 256 or 1,024; a padded call costs a full one. M4, macOS 27, a
+probe with random matrices at 1,024 tokens: 3,200 to 3,600 G multiply-adds a second with dequantizing, against 609 G
+on the processor; rms error 0.0003 against fp32 with the same int8 weights (int8 activations, as the processor has:
+0.007). Baked fp16 weights were faster (4,400 to 5,400 G) but are a second copy twice the trunk's size; baked int8
+with a scale per 64 did not reach the engine; our rows as an int8 input, scales applied in the graph, 2,100 to 2,300 G.
+The engine's rate holds with processor and GPU busy (6,500 to 6,300 G, baked weights). While the engine runs one call,
+the next two weight surfaces are dequantized (the order of a layer's matrices is learned from the first piece).
+The real model, M4 16 GB, 4,050 tokens read in 1,024-token pieces, off/on/on/off: 107 and 105 against 133 and 134
+tok/s (+26 %), and with the next build 101 and 99 against 119 and 119 (+19 %). The logits are not the processor's:
+against it, mean KL 0.019, p99 0.16, the same top token at 93.7 % of 383 positions (two piece sizes on the processor
+give the same bits). Which of the two is nearer to the BF16 original is not measured yet (`ZINC_KLD_SELF=ref`), so it
+stays off.
+
 ## 5. Speed
 
 Bytes a token: the int8 trunk ~2.4 GB (all of it is read each token, lm_head included) plus

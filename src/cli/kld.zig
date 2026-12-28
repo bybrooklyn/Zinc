@@ -857,7 +857,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
             try out.print("zn kld: the text is only {d} tokens\n", .{all.len});
             return fail(out);
         }
-        if (self_mode != null) return kld_self.run(io, gpa, &model, &st, all[0..tokens], o.save.?, out);
+        if (self_mode) |how| return kld_self.run(io, gpa, &ckpt, &model, &st, all[0..tokens], o.save.?, how, out);
         // Ctrl+C stops between chunks; no reference file is left half-written
         const cwd = std.Io.Dir.cwd();
         const tmp = try std.fmt.allocPrint(arena, "{s}.new", .{o.save.?});
