@@ -195,6 +195,12 @@ extern "c" fn zinc_trunk_mm([*]const u8, usize, usize, usize, usize, [*]const i8
 const arm = builtin.cpu.arch == .aarch64;
 extern "c" fn zinc_arm_features() c_uint;
 
+/// Apple's matrix unit, as sme_dots.S wants it (M4 and later; no SME before).
+pub fn smeOk() bool {
+    if (!arm or builtin.os.tag == .windows) return false;
+    return zinc_arm_features() & 4 != 0;
+}
+
 /// The tables this CPU can run, fastest first (scalar last).
 pub fn available(buf: *[5]*const Table) []*const Table {
     var n: usize = 0;

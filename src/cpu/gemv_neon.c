@@ -23,13 +23,17 @@ static unsigned flag(const char *name) {
 #include <sys/auxv.h>
 #endif
 
-/* bit 0: dotprod, bit 1: i8mm */
+size_t zinc_sme_svl(void); /* sme_dots.S */
+
+/* bit 0: dotprod, bit 1: i8mm, bit 2: SME2 with 64-byte streaming vectors (what sme_dots.S is written for) */
 unsigned zinc_arm_features(void) {
 #if defined(__APPLE__)
-    return flag("hw.optional.arm.FEAT_DotProd") | flag("hw.optional.arm.FEAT_I8MM") << 1;
+    unsigned sme = flag("hw.optional.arm.FEAT_SME2") && zinc_sme_svl() == 64;
+    return flag("hw.optional.arm.FEAT_DotProd") | flag("hw.optional.arm.FEAT_I8MM") << 1 | sme << 2;
 #else
     unsigned long h = getauxval(AT_HWCAP), h2 = getauxval(AT_HWCAP2);
-    return (unsigned)(((h >> 20) & 1) | ((h2 >> 13) & 1) << 1); /* HWCAP_ASIMDDP, HWCAP2_I8MM */
+    unsigned sme = ((h2 >> 37) & 1) && zinc_sme_svl() == 64; /* HWCAP2_SME2 */
+    return (unsigned)(((h >> 20) & 1) | ((h2 >> 13) & 1) << 1) | sme << 2; /* HWCAP_ASIMDDP, HWCAP2_I8MM */
 #endif
 }
 #endif
