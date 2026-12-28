@@ -20,5 +20,10 @@
 	{:else}
 		<Icon name={line.icon} />
 	{/if}
-	<span>{line.what}</span>
+	{#if line.path}
+		{@const at = line.what.indexOf(line.path)}
+		<span>{line.what.slice(0, at)}<span class="nb-path">{line.path}</span>{line.what.slice(at + line.path.length)}{#if line.note}<em class="nb-note">{line.note}</em>{/if}</span>
+	{:else}
+		<span>{line.what}{#if line.note}<em class="nb-note">{line.note}</em>{/if}</span>
+	{/if}
 </button>

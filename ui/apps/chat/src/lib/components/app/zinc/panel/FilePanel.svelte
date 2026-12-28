@@ -77,6 +77,7 @@
 	let box = $state<HTMLInputElement>();
 	const found = $derived(finding && text !== undefined ? findLines(text, query) : []);
 	const current = $derived(found.length ? found[((hit % found.length) + found.length) % found.length] : undefined);
+	const jump = $derived(current === undefined ? panel.jump : { line: current });
 	async function keys(e: KeyboardEvent) {
 		if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
 			e.preventDefault();
@@ -156,7 +157,7 @@
 				<img alt={file!.path} class="zs-img" src={got.src} />
 			{:else if text !== undefined}
 				{#key file?.path ?? OUTPUT}
-					<CodeView fill find={finding ? query : ''} jump={current} line={22} lang={file?.path} live={!!file?.writing} numbers={panel.active !== OUTPUT} {text} />
+					<CodeView fill find={finding ? query : ''} {jump} line={22} lang={panel.active === OUTPUT ? 'output' : file?.path} live={!!file?.writing} numbers={panel.active !== OUTPUT} {text} />
 				{/key}
 			{:else}
 				<p class="zs-label">{!file ? 'No files in this chat yet.' : (got?.error ?? (file.url ? 'Reading the file' : 'This file can only be read in the chat’s workspace.'))}</p>

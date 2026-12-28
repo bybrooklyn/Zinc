@@ -45,11 +45,7 @@
 .zs-caret { display: inline-block; width: 0.5em; height: 1em; vertical-align: -0.15em; margin-left: 1px; background: var(--zs-live); }
 .zs-more { display: block; width: 100%; padding: 0.25rem 1rem; text-align: left; cursor: pointer; font: 0.8rem/1.5 var(--zs-ui-font); color: var(--zs-quiet); }
 .zs-more:hover { color: var(--foreground); }
-.zs-diff { width: max-content; min-width: 100%; }
 .zs-sign { flex: none; width: 1.5rem; text-align: right; user-select: none; }
-.zs-add { background: var(--zs-add-bg); }
-.zs-del { background: var(--zs-del-bg); }
-.zs-gap { padding: 0.125rem 1rem; color: var(--zs-num); }
 
 .zs-code .hljs-keyword, .zs-code .hljs-selector-tag, .zs-code .hljs-literal, .zs-code .hljs-built_in, .zs-code .hljs-name { color: var(--zs-kw); }
 .zs-code .hljs-string, .zs-code .hljs-regexp, .zs-code .hljs-addition, .zs-code .hljs-symbol { color: var(--zs-str); }
@@ -98,3 +94,6 @@
 /* a step that takes long heats up, as the working line does */
 .zs-step.zs-warm .zs-line { color: var(--zs-warm); }
 .zs-step.zs-hot .zs-line { color: var(--zs-hot); }
+.zs-foot-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.zs-foot-row .zs-more { width: auto; }
+.zs-after { padding: 0.25rem 1rem; font: 0.8rem/1.5 var(--zs-ui-font); color: var(--zs-quiet); }

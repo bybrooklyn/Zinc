@@ -3,6 +3,7 @@
 	import { Lines } from './lines.ts';
 	import { languageOf, load, tokens } from './highlight.ts';
 	import type { Token } from './tokens.ts';
+	import { outputTokens } from './out.ts';
 
 	interface Props {
 		text: string;
@@ -21,9 +22,11 @@
 		start?: number;
 		/** words to mark, and the line (from 0) to bring into view */
 		find?: string;
-		jump?: number;
+		jump?: { line: number };
+		/** a note that stands in the line of "Show all" */
+		after?: string;
 	}
-	let { text, lang = '', live = false, numbers = true, fold, fill = false, start = 1, line = 20, find = '', jump }: Props = $props();
+	let { text, lang = '', live = false, numbers = true, fold, fill = false, start = 1, line = 20, find = '', jump, after }: Props = $props();
 
 	const LINE = $derived(line);
 	const CHUNK = 100;
@@ -33,7 +36,8 @@
 		const n = doc.sync(text);
 		return { n: live && text.endsWith('\n') ? doc.lines.length : n, length: text.length };
 	});
-	const language = $derived(languageOf(lang));
+	const output = $derived(lang === 'output');
+	const language = $derived(output ? undefined : languageOf(lang));
 	let ready = $state('');
 	$effect(() => {
 		const l = language;
@@ -54,10 +58,10 @@
 	const cache = new Map<number, { src: string; lang: string; lines: Token[][] }>();
 	function chunk(i: number): Token[][] {
 		const src = doc.lines.slice(i * CHUNK, (i + 1) * CHUNK).join('\n');
-		const l = ready === language ? (language ?? '') : '';
+		const l = output ? 'output' : ready === language ? (language ?? '') : '';
 		let c = cache.get(i);
 		if (!c || c.src !== src || c.lang !== l) {
-			c = { src, lang: l, lines: l ? tokens(src, l) : src.split('\n').map((t) => [{ text: t }]) };
+			c = { src, lang: l, lines: output ? outputTokens(src.split('\n')) : l ? tokens(src, l) : src.split('\n').map((t) => [{ text: t }]) };
 			cache.set(i, c);
 		}
 		return c.lines;
@@ -75,10 +79,12 @@
 		return out;
 	});
 
+	// once the text reaches that far (it may still be on its way)
+	const reached = $derived(jump !== undefined && view.n > jump.line);
 	$effect(() => {
-		if (jump === undefined || !box) return;
+		if (!jump || !reached || !box) return;
 		follow = false;
-		box.scrollTop = Math.max(0, jump * LINE - box.clientHeight / 3);
+		box.scrollTop = Math.max(0, jump.line * LINE - box.clientHeight / 3);
 		top = box.scrollTop;
 	});
 	// marked over the text as it is drawn: nothing in the page is changed for it
@@ -143,6 +149,11 @@
 		</div>
 	</div>
 	{#if folded}
-		<button class="zs-more" onclick={() => (showAll = true)} type="button">Show all {view.n} lines</button>
+		<div class="zs-foot-row">
+			<button class="zs-more" onclick={() => (showAll = true)} type="button">Show all {view.n} lines</button>
+			{#if after}<span class="zs-after">{after}</span>{/if}
+		</div>
+	{:else if after}
+		<div class="zs-after">{after}</div>
 	{/if}
 </div>

@@ -63,6 +63,10 @@ export interface Line {
 	site?: { name: string; icon?: string };
 	live: boolean;
 	failed: boolean;
+	/** the file in `what`: it is what one clicks */
+	path?: string;
+	/** quiet words behind the line */
+	note?: string;
 }
 
 export const domainOf = (s: Source) => (s.domain ?? site(s.url)).replace(/^www\./, '');
@@ -106,22 +110,39 @@ export function line(steps: ToolStep[], /** the turn is over */ over = false): L
 		const live = !over && state === 'waiting';
 		return { what: live ? `Wants to open ${host}` : `Didn't open ${host}`, icon: 'globe', live, failed: false };
 	}
+	// a file step always reads the same way, never in the model's words
+	if ((kind === 'write' || kind === 'edit') && path && state !== 'waiting' && state !== 'skipped' && !refused(t)) {
+		const f = t.file;
+		const changed = kind === 'edit' || (f?.removed ?? 0) > 0;
+		const n = f?.lines ?? f?.added ?? lineCount(t);
+		const count = n ? `${n} ${n === 1 ? 'line' : 'lines'}` : '';
+		const done = state === 'ok';
+		let what: string;
+		if (changed) what = `${done ? 'Changed' : 'Changing'} ${path}${done && f?.added !== undefined ? `, ${f.added} added, ${f.removed ?? 0} removed` : ''}`;
+		else what = `${done ? 'Wrote' : 'Writing'} ${count && state !== 'failed' ? `${count} to ` : ''}${path}`;
+		const note = state === 'failed' ? 'did not work' : over && live ? 'did not finish' : undefined;
+		return { what, path, icon: 'pen', live: !over && live, failed: false, ...(note && { note }) };
+	}
 	// the model's own words first, then zn's, then plain ones
 	let what = label(t);
 	if (refused(t)) return { what: `${label({ ...t, ok: true })}: you did not allow it`, icon, live: false, failed: false };
 	if (over && live) what = `${own ? present(own) : what}, which did not finish`;
 	else if (live) what = own ? present(own) : t.summary || what;
-	else if (state === 'ok') {
-		what = said || t.done || label({ ...t, description: '', args: { ...(t.args as Record<string, unknown>), description: '' } });
-		if (!said && (kind === 'write' || kind === 'edit') && path) {
-			const f = t.file;
-			const lines = f?.lines ?? f?.added ?? lineCount(t);
-			if (f?.removed) what += `, ${f.added} added, ${f.removed} removed`;
-			else if (lines) what += `, ${lines} ${lines === 1 ? 'line' : 'lines'}`;
-		}
-	} else if (state === 'failed') {
-		const why = t.summary && !/^Exit /.test(t.summary) ? `: ${t.summary}` : '';
-		what = `${what.replace(/: failed( \(.*\))?$/, '')}, which did not work${why}`;
-	} else if (state === 'waiting') what = `${own ? present(own) : what}, waiting for your permission`;
-	return { what, icon, live: !over && (live || state === 'waiting'), failed: state === 'failed' };
+	else if (state === 'ok') what = said || t.done || label({ ...t, description: '', args: { ...(t.args as Record<string, unknown>), description: '' } });
+	else if (state === 'failed') what = label({ ...t, ok: true });
+	else if (state === 'waiting') what = `${own ? present(own) : what}, waiting for your permission`;
+	return { what, icon, live: !over && (live || state === 'waiting'), failed: false, ...(state === 'failed' && { note: 'did not work' }) };
+}
+
+const AHEAD = /^(now|next|then|so|okay|ok|alright|first|time to|let me|let's|i'?ll|i will|i need to|i should|i'm going to|i am going to)\b/i;
+const wordsOf = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+
+/** a step's thought is worth showing unless it only says what comes next or what `above` said */
+export function news(thought: string, above: string): boolean {
+	const said = new Set(wordsOf(above));
+	return thought.split(/(?<=[.!?:])\s+|\n+/).some((sentence) => {
+		const words = wordsOf(sentence);
+		if (!words.length || AHEAD.test(sentence.trim())) return false;
+		return words.filter((w) => said.has(w)).length < words.length * 0.7;
+	});
 }

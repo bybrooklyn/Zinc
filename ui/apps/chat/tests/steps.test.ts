@@ -1,10 +1,12 @@
+import { news } from '../src/lib/components/app/notebook/entries.ts';
+import { changedAt } from '../src/lib/components/app/zinc/steps/files.ts';
+import { outputTokens } from '../src/lib/components/app/zinc/steps/out.ts';
 import { items, line } from '../src/lib/components/app/notebook/entries.ts';
 import { expect, test } from 'bun:test';
 import { applyTool } from '../src/lib/components/app/zinc/steps/apply.ts';
 import { next } from '../src/lib/components/app/zinc/steps/activity.ts';
 import { cited, mark } from '../src/lib/components/app/zinc/steps/cites.ts';
 import { cutWhy, stripNote } from '../src/lib/components/app/zinc/steps/cut.ts';
-import { foldContext, parseDiff } from '../src/lib/components/app/zinc/steps/diff.ts';
 import { trouble } from '../src/lib/components/app/zinc/steps/errors.ts';
 import { filesOf, mainFile } from '../src/lib/components/app/zinc/steps/files.ts';
 import { heredocs } from '../src/lib/components/app/zinc/steps/heredoc.ts';
@@ -121,12 +123,6 @@ test('here-documents are files', () => {
 	expect(heredocs('python3 - <<EOF\nprint(1)\nEOF').files).toEqual([]);
 });
 
-test('a diff with its unchanged lines folded', () => {
-	const d = '--- a\n+++ b\n@@ -20,10 +20,10 @@\n a\n b\n c\n d\n e\n f\n g\n h\n i\n-old\n+new\n';
-	const rows = foldContext(parseDiff(d));
-	expect(rows.map((r) => r.type)).toEqual(['gap', 'fold', 'ctx', 'ctx', 'ctx', 'del', 'add']);
-	expect(rows.at(-1)).toMatchObject({ text: 'new', new: 29 });
-});
 
 test('lines grow without starting over', () => {
 	const l = new Lines();
@@ -186,12 +182,41 @@ test("the panel's main file is the one with the most written", () => {
 
 test('a finished step does not keep a present description', () => {
 	const step = { id: 'a', name: 'write_file', args: { path: 'src/main.rs' }, description: 'Writing src/main.rs', ok: true, file: { path: 'src/main.rs', added: 218, removed: 0, lines: 218 } };
-	expect(line([step as never], true).what).toBe('Wrote src/main.rs, 218 lines');
-	expect(line([{ ...step, done: 'Saved the program' } as never], true).what).toBe('Saved the program, 218 lines');
+	expect(line([step as never], true).what).toBe('Wrote 218 lines to src/main.rs');
+	expect(line([{ ...step, done: 'Saved the program' } as never], true).what).toBe('Wrote 218 lines to src/main.rs');
 });
 
 test('a thought has no line: it goes with the step after it, the last before the answer', () => {
 	const tools = [step({ id: 'a', name: 'run_code', at: 4, thoughtAt: 2 }), step({ id: 'b', name: 'run_code', at: 8, thoughtAt: 4 })];
 	const out = items('One.Two.Done.', undefined, tools, 'xxyyzz');
 	expect(out.map((e) => (e.kind === 'step' ? `${e.key}:${e.thought}` : `${e.kind}:${e.text}`))).toEqual(['text:One.', 'a:xx', 'text:Two.', 'b:yy', 'thought:zz', 'text:Done.']);
+});
+
+test('a file step reads one way, a failed step keeps its words and is marked', () => {
+	const file = (o: object) => step({ name: 'write_file', args: { path: 'a.rs', content: 'x\ny\n' }, description: 'Created the manifest', ...o });
+	expect(line([file({ ok: true })]).what).toBe('Wrote 2 lines to a.rs');
+	expect(line([file({ ok: undefined, writing: true })]).what).toBe('Writing 3 lines to a.rs');
+	expect(line([file({ name: 'edit_file', ok: true, file: { path: 'a.rs', added: 182, removed: 37 } })]).what).toBe('Changed a.rs, 182 added, 37 removed');
+	expect(line([file({ ok: false })])).toMatchObject({ what: 'Writing a.rs', note: 'did not work', path: 'a.rs' });
+	const run = line([step({ name: 'run_code', description: 'Rebuilt it', ok: false, summary: 'Exit 101 in 4 s' })]);
+	expect(run).toMatchObject({ what: 'Rebuilt it', note: 'did not work' });
+});
+
+test('a thought that only looks ahead or repeats is not shown', () => {
+	expect(news("Next, I'll build it in the sandbox and test it.", '')).toBe(false);
+	expect(news('The binary copies symlinks correctly.', 'The binary copies symlinks correctly now.')).toBe(false);
+	expect(news('Windows refuses a symlink without developer mode. Now I will test it.', 'It builds.')).toBe(true);
+});
+
+test('where a diff first changes', () => {
+	expect(changedAt('--- a\n+++ b\n@@ -10,4 +12,5 @@\n one\n two\n-old\n+new')).toBe(13);
+	expect(changedAt('')).toBeUndefined();
+});
+
+test('output colours: the program\'s own, else errors, warnings and places; no escape is shown', () => {
+	const [own, err, warn, plain] = outputTokens(['\x1b[1;31merror\x1b[0m: no', 'error[E0308]: at src/main.rs:12:5', 'warning: unused\r', 'ok \x1b]0;t\x07done\x1b[K']);
+	expect(own).toEqual([{ text: 'error', cls: 'nb-o-err' }, { text: ': no', cls: undefined }]);
+	expect(err).toEqual([{ text: 'error[E0308]: at ', cls: 'nb-o-err' }, { text: 'src/main.rs:12:5', cls: 'nb-o-file' }]);
+	expect(warn[0].cls).toBe('nb-o-warn');
+	expect(plain.map((t) => t.text).join('')).toBe('ok done');
 });

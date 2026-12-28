@@ -61,3 +61,17 @@ export function filesOf(steps: ToolStep[], conv?: string): ChatFile[] {
 export function mainFile(files: ChatFile[]): string | undefined {
 	return files.filter((f) => f.tool || !isBuildOutput(f.path)).reduce<ChatFile | undefined>((best, f) => ((f.added ?? 0) > (best?.added ?? -1) ? f : best), undefined)?.path;
 }
+
+/** the first line (from 0) a unified diff changes, in the new file */
+export function changedAt(diff: string): number | undefined {
+	const lines = diff.split('\n');
+	const head = lines.findIndex((l) => l.startsWith('@@'));
+	const start = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(lines[head] ?? '');
+	if (!start) return undefined;
+	let n = Number(start[1]);
+	for (const l of lines.slice(head + 1)) {
+		if (l.startsWith('+') || l.startsWith('-')) break;
+		n++;
+	}
+	return Math.max(0, n - 1);
+}

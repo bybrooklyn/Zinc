@@ -120,7 +120,7 @@ class ChatStore {
 			attachments = full ? await Promise.all(files.map(upload)) : [];
 			if (!conv) {
 				conv = await conversationsStore.createConversation();
-				await goto(RouterService.chat(conv.id));
+				await goto(RouterService.chat(conv.id), { reset: false });
 			}
 		} catch (e) {
 			const t = trouble(messageOf(e));
