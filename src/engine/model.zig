@@ -624,6 +624,8 @@ test {
     _ = @import("chain_test.zig");
     _ = @import("spec_cost.zig");
     _ = @import("spec_route.zig");
+    _ = @import("spec_bare.zig");
+    _ = @import("spec_copy.zig");
     _ = @import("spec_pick.zig");
     _ = @import("spec_sel_test.zig");
     _ = @import("qmat_test.zig");

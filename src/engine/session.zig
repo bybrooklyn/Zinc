@@ -1039,7 +1039,9 @@ pub const Session = struct {
     pub fn longCopy(self: *Session) ?*spec.Copy {
         if (@import("exact.zig").on()) return null; // (its length is picked by time)
         if (self.copy == null and debug_env.longLookup()) self.copy = spec.Copy.init(self.gpa);
-        return if (self.copy) |*c| c else null;
+        const c = if (self.copy) |*x| x else return null;
+        if (self.stops.tok) |t| c.tok = t; // (the request's: numbered listings need it)
+        return c;
     }
 
     fn isStop(self: *const Session, token: u32, stop_id: ?u32) bool {
