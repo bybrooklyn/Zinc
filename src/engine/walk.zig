@@ -1,6 +1,7 @@
 //! Layer-major walk for GPTQ calibration: every token's HC streams stay in RAM and advance
 //! one layer at a time over all tokens (teacher-forced: the original weights). Tokens are
-//! cut in windows, each a sequence with its own state, processed in chunks in token order.
+//! cut in windows, or at `bounds`, each a sequence with its own state, processed in chunks in
+//! token order.
 const std = @import("std");
 const libc = @import("../sys/pc.zig").c;
 const Model = @import("model.zig").Model;
@@ -14,6 +15,9 @@ pub const Walk = struct {
     ids: []const u32,
     window: usize,
     per: usize,
+    /// Where each sequence ends, rising, the last the token count; empty: every `window`.
+    /// None is longer than `window`.
+    bounds: []const usize = &.{},
     streams: []f32, // [n][hidden * hc]
     ch: prefill.Chunk,
     /// Index of the chunk's first token, for collectors.
@@ -67,6 +71,10 @@ pub const Walk = struct {
         st.reset(m);
         for (ids, 0..) |tok, t| {
             st.embed(m.embed, tok, t % window, x);
+            // (ZINC_NUDGE=1, as a step's: how far rounding alone carries a text)
+            if (@import("debug_env").nudge()) for (x) |*v| {
+                v.* = std.math.nextAfter(f32, v.*, std.math.inf(f32));
+            };
             for (0..c.hc_count) |s| if (t < keep) @memcpy(streams[t * H4 + s * H ..][0..H], x);
             if (t >= keep) {
                 const io = st.io();
@@ -159,9 +167,12 @@ pub const Walk = struct {
             d.gpu.graphs_on = graphs;
         };
         var w0: usize = 0;
-        while (w0 < n) : (w0 += w.window) {
+        var seq: usize = 0;
+        while (w0 < n) : (seq += 1) {
             w.st.reset(w.m);
-            const end = @min(n, w0 + w.window);
+            const end = if (w.bounds.len == 0) @min(n, w0 + w.window) else w.bounds[seq];
+            if (end <= w0 or end > n or end - w0 > w.window) return error.InvalidWindow;
+            defer w0 = end;
             var p = w0;
             while (p < end) {
                 const k = @min(w.per, end - p);
@@ -208,6 +219,33 @@ test "the layer-major walk gives prefill's final streams" {
     defer w.deinit();
     for (0..model.layers.len) |li| try w.layer(li);
     for (want, w.streams) |a, b| try std.testing.expectApproxEqAbs(a, b, 1e-5 * (1 + @abs(a)));
+}
+
+test "walk bounds: sequences of unequal length, each as if alone" {
+    const gpa = std.testing.allocator;
+    const mz = @import("model.zig");
+    var ckpt = mz.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(mz.testdata.model);
+    var model = try mz.Model.init(gpa, &ckpt, mz.testdata.config);
+    defer model.deinit();
+    var st = try State.init(gpa, &model);
+    defer st.deinit();
+    var ids: [170]u32 = undefined;
+    for (&ids, 0..) |*t, i| t.* = @intCast((i * 13 + 1) % model.cfg.vocab_size);
+    const H4 = model.cfg.hidden_size * model.cfg.hc_count;
+    var both = try Walk.init(gpa, &model, &st, &ids, 100, 30);
+    defer both.deinit();
+    both.bounds = &.{ 70, 170 };
+    for (0..model.layers.len) |li| try both.layer(li);
+    for ([_][2]usize{ .{ 0, 70 }, .{ 70, 170 } }) |b| {
+        var one = try Walk.init(gpa, &model, &st, ids[b[0]..b[1]], 100, 30);
+        defer one.deinit();
+        for (0..model.layers.len) |li| try one.layer(li);
+        for (one.streams, both.streams[b[0] * H4 .. b[1] * H4]) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-5 * (1 + @abs(x)));
+    }
+    both.bounds = &.{ 60, 170 }; // the second is longer than the window
+    try std.testing.expectError(error.InvalidWindow, both.layer(0));
 }
 
 test "a kept spill file is deleted on deinit and on a failed init" {

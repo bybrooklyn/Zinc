@@ -1576,6 +1576,12 @@ pub const Gpu = struct {
         if ((p - r.host) % r.host_row != 0 or m.data.len % r.host_row != 0) return null;
         return .{ .dev = r.dev + (p - r.host) / r.host_row * r.dev_row, .q8 = true, .gl = r.gl, .fact = r.fact, .group_rows = r.group_rows, .q6 = r.q6, .q4 = r.q4, .wrapped = r.wrapped, .begins = r.owned and p == r.host };
     }
+    /// True when m's copy in VRAM is packed to int8 or less.
+    pub fn quantized(self: *const Gpu, m: Mat) bool {
+        const h = self.findHit(m) orelse return false;
+        return h.q8 or h.q6 or h.q4;
+    }
+
     /// y = m x on the GPU when `m` is resident. False: the caller computes it.
     pub fn matvec(self: *Gpu, m: Mat, x: []const f32, y: []f32) bool {
         return self.matmat(m, 1, x, y);

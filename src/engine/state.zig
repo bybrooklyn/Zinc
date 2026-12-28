@@ -129,6 +129,8 @@ pub const State = struct {
     /// that left); an error stops the prefill.
     chunk_hook: ?Hook = null,
     weight_probe: ?WeightProbe = null,
+    /// The BF16 experts whose matrices are resident multiply on the card (kld --save-hidden).
+    card_experts: bool = false,
     /// Gather expert input statistics during prefill (zn calib).
     calib: ?*Calib = null,
     /// Gets every routed expert's inputs during prefill (GPTQ Hessians; bf16 experts only).

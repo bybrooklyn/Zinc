@@ -38,6 +38,15 @@ const usage =
     \\
     \\       zn kld --model DIR --experts-a A --experts-b B --ref-topk OUT [--json OUT] [--rows N] [--resamples N] [--seed N]
     \\       zn kld --model DIR --experts A --env-a KV=V --env-b KV=W --ref-topk OUT [--rows N]
+    \\       zn kld --model DIR --texts DIR --save-hidden OUT [--tokens 12800]
+    \\       zn kld --model DIR --experts FILE|none --ref-hidden OUT [--json OUT] [--baseline JSON]
+    \\  Exact KL over the whole vocabulary: the reference keeps the hidden numbers lm_head
+    \\  reads (8 KB a position at width 2048) and one copy of the BF16 lm_head; the texts go
+    \\  through one layer at a time, so the experts are read once. NAME.from
+    \\  beside NAME.txt: the first token scored (all before it is context). Intervals are over
+    \\  texts; --baseline (the --json of another run) adds the paired difference.
+    \\  --experts none: the original weights, with the reference's settings.
+    \\
     \\  Paired mode (docs/04): A and B on the SAME cached rows; per-row delta B-A with a
     \\  paired bootstrap 95% interval (rows; a window-block interval rides along), plus
     \\  the top-1-agreement delta. --rows N caps the rows a domain (default 65536, sized
@@ -578,7 +587,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
         engine.placement.mtp_pending = sm;
         @import("../engine/attn_dev.zig").max_cap = sa;
     }
-    var o: struct { model: ?[]const u8 = null, text: ?[]const u8 = null, save: ?[]const u8 = null, experts: ?[]const u8 = null, ref: ?[]const u8 = null, xsens: ?[]const u8 = null, json: ?[]const u8 = null, texts: ?[]const u8 = null, save_topk: ?[]const u8 = null, ref_topk: ?[]const u8 = null, baseline: ?[]const u8 = null, route_bias: ?f32 = null, experts_a: ?[]const u8 = null, experts_b: ?[]const u8 = null, env_a: ?[]const u8 = null, env_b: ?[]const u8 = null, bf16_layer: ?[]const u8 = null, experts_from: ?[]const u8 = null, alloc: ?[]const u8 = null } = .{};
+    var o: struct { model: ?[]const u8 = null, text: ?[]const u8 = null, save: ?[]const u8 = null, experts: ?[]const u8 = null, ref: ?[]const u8 = null, xsens: ?[]const u8 = null, json: ?[]const u8 = null, texts: ?[]const u8 = null, save_topk: ?[]const u8 = null, ref_topk: ?[]const u8 = null, baseline: ?[]const u8 = null, route_bias: ?f32 = null, experts_a: ?[]const u8 = null, experts_b: ?[]const u8 = null, env_a: ?[]const u8 = null, env_b: ?[]const u8 = null, bf16_layer: ?[]const u8 = null, experts_from: ?[]const u8 = null, alloc: ?[]const u8 = null, save_hidden: ?[]const u8 = null, ref_hidden: ?[]const u8 = null } = .{};
     var rows_cap: usize = @import("kld_paired.zig").default_rows;
     var pairs_resamples: usize = @import("kld_paired.zig").default_resamples;
     var pairs_seed: u64 = @import("kld_paired.zig").default_seed;
@@ -614,6 +623,10 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
             o.save_topk = v;
         } else if (std.mem.eql(u8, a, "--ref-topk")) {
             o.ref_topk = v;
+        } else if (std.mem.eql(u8, a, "--save-hidden")) {
+            o.save_hidden = v;
+        } else if (std.mem.eql(u8, a, "--ref-hidden")) {
+            o.ref_hidden = v;
         } else if (std.mem.eql(u8, a, "--baseline")) {
             o.baseline = v;
         } else if (std.mem.eql(u8, a, "--experts-a")) {
@@ -658,8 +671,16 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     const topk_cmp = o.ref_topk != null;
     const paired_mode = o.experts_a != null or o.experts_b != null or o.env_a != null or o.env_b != null;
     const plain = o.text != null or o.save != null or o.ref != null;
-    const saving = (o.text != null and o.save != null and o.ref == null and !topk_save and !topk_cmp) or (topk_save and !plain and !topk_cmp);
-    const comparing = (o.ref != null and o.text == null and o.save == null and !topk_save and !topk_cmp) or (topk_cmp and !plain and !topk_save and !paired_mode);
+    // the hidden-number modes stand alone
+    const hid_save = o.texts != null and o.save_hidden != null;
+    const hid_cmp = o.ref_hidden != null;
+    const hid = o.save_hidden != null or hid_cmp;
+    if (hid and (plain or o.save_topk != null or topk_cmp or paired_mode or (hid_save and hid_cmp) or (!hid_save and !hid_cmp) or skip > 0 or prefill_n > 0)) return bad(out);
+    if (hid_save and o.experts != null and !isNone(o.experts)) return bad(out); // a reference has the BF16 experts
+    const saving = hid_save or (!hid and ((o.text != null and o.save != null and o.ref == null and !topk_save and !topk_cmp) or (topk_save and !plain and !topk_cmp)));
+    const comparing = hid_cmp or (!hid and ((o.ref != null and o.text == null and o.save == null and !topk_save and !topk_cmp) or (topk_cmp and !plain and !topk_save and !paired_mode)));
+    // the original weights against their own saved numbers: load them as the reference was
+    const as_ref = saving or (hid_cmp and isNone(o.experts));
     if (o.route_bias != null and !comparing) return bad(out); // a reference must stay unbiased
     if (tokens_given) dom.tokens = tokens;
     dom.batch = batch;
@@ -669,7 +690,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
 
     var ckpt: engine.Checkpoint = undefined;
     defer load.ple_exact = false;
-    load.ple_exact = saving; // a reference reads the exact PLE rows
+    load.ple_exact = as_ref; // a reference reads the exact PLE rows
     var model = load.model(io, gpa, arena, o.model.?, &ckpt, out) catch return fail(out);
     defer ckpt.deinit();
     defer model.deinit();
@@ -714,7 +735,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
     // and the BF16 trunk, however little VRAM is free (the tier would pick int8)
     const want = engine.placement.want;
     defer engine.placement.want = want;
-    if (saving) {
+    if (as_ref) {
         if (std.c.getenv("ZINC_GPU_WEIGHTS")) |v| if (!std.mem.eql(u8, std.mem.span(v), "bf16")) {
             try out.print("zn kld: the reference needs the BF16 trunk (unset ZINC_GPU_WEIGHTS)\n", .{});
             return fail(out);
@@ -771,7 +792,7 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
         paired_qchs = .{ qa, qb };
         break :blk .{ ba, bb };
     };
-    if (comparing and !topk_cmp) {
+    if (comparing and !topk_cmp and !hid_cmp) {
         ref = ckpt.mapFile(io, o.ref.?) catch {
             try out.print("zn kld: cannot open '{s}'\n", .{o.ref.?});
             return fail(out);
@@ -833,10 +854,26 @@ fn runWithResult(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, a
         defer shutdown.uninstall();
         return pairedRun(io, gpa, arena, &ckpt, &model, &st, dev, gpu, .{ .experts = o.experts, .ref_topk = o.ref_topk, .json = o.json, .experts_a = o.experts_a, .experts_b = o.experts_b, .env_a = o.env_a, .env_b = o.env_b, .bf16_layers = bf16_layers, .qchs = paired_qchs }, pairs_seed, pairs_resamples, rows_cap, xbytes, paired_bytes, out);
     }
+    if (hid_cmp) {
+        const lm = ckpt.mapFile(io, try std.fs.path.join(arena, &.{ o.ref_hidden.?, "lm_head.bin" })) catch {
+            try out.print("zn kld: cannot open '{s}/lm_head.bin'\n", .{o.ref_hidden.?});
+            return fail(out);
+        };
+        try shutdown.install();
+        defer shutdown.uninstall();
+        return @import("kld_hidden.zig").compare(io, arena, &model, &st, pool, lm, o.ref_hidden.?, fp, o.json, o.baseline, res, out);
+    }
     if (topk_cmp) {
         try shutdown.install();
         defer shutdown.uninstall();
         return doms.compare(io, arena, &model, &st, o.ref_topk.?, fp, batch, o.json, o.baseline, out);
+    }
+    if (hid_save) {
+        const tok_json = load.modelFile(io, arena, o.model.?, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse return fail(out);
+        var tok = try bpe.Tokenizer.loadHuggingFaceJson(arena, tok_json);
+        try shutdown.install();
+        defer shutdown.uninstall();
+        return @import("kld_hidden.zig").save(io, arena, &model, &st, dev, &tok, o.texts.?, o.save_hidden.?, fp, dom.tokens, out);
     }
     if (topk_save) {
         const tok_json = load.modelFile(io, arena, o.model.?, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse return fail(out);
@@ -1402,6 +1439,7 @@ test {
     _ = @import("kld_topk.zig");
     _ = @import("kld_paired.zig");
     _ = @import("kld_domains.zig");
+    _ = @import("kld_hidden.zig");
 }
 
 test "Ctrl+C stops kld at the next chunk" {

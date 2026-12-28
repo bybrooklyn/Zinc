@@ -537,7 +537,7 @@ pub fn metalGemm() bool {
     return read("ZINC_METAL_GEMM", bool, switchedOn);
 }
 
-/// ZINC_NUDGE=1: each written token's input on the CPU moved by the last bit, to see how far rounding alone
+/// ZINC_NUDGE=1: each written token's input on the CPU (a step, or a prompt on the host path) moved by the last bit, to see how far rounding alone
 /// carries a text (against what another engine changes).
 pub fn nudge() bool {
     return read("ZINC_NUDGE", bool, switchedOn);

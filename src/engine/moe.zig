@@ -542,6 +542,7 @@ fn projectExpert(st: *const State, w: matmat.W, n: usize, x: []const f32, y: []f
     if (st.weight_probe) |p| {
         if (w == .m and p.project(p.ctx, st, w.m, n, x, y)) return;
     }
+    if (st.card_experts and w == .m) if (st.gpu) |g| if (g.matmat(w.m, n, x, y)) return;
     matmat.run(st.pool, w, n, x, y);
 }
 
