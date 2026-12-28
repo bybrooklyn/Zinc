@@ -532,24 +532,26 @@ fn primeLive(a: Alloc, env: *Env, conv: *const cs.Conv) void {
     // aborted prime is fine: give way to an arriving request
     primeWithAbort(a, env.cfg, view, env.s, env.conv_id, env.abort) catch {};
 }
+/// A chunk hook that gives the model up when `ab` says so.
+pub const AbortGate = struct {
+    ab: Abort,
+    pub fn hook(p: *anyopaque) anyerror!void {
+        const g: *@This() = @ptrCast(@alignCast(p));
+        if (g.ab.f(g.ab.ctx)) return error.Aborted;
+    }
+};
+
 pub fn primeWithAbort(a: Alloc, cfg: http.ServerConfig, msgs: []const Value, s: ct.TurnSettings, conv: []const u8, ab: ?Abort) !void {
     const ids = (try ct.liveIds(a, cfg, msgs, s, conv)) orelse return;
     const lm = try http.sessionFor(cfg, ids, &.{});
     defer http.doneWith(cfg);
     if (ids.len >= lm.max_context) return;
     lm.chat = http.chatMark(conv);
-    const Gate = struct {
-        ab: Abort,
-        fn hook(p: *anyopaque) anyerror!void {
-            const g: *@This() = @ptrCast(@alignCast(p));
-            if (g.ab.f(g.ab.ctx)) return error.Aborted;
-        }
-    };
-    var gate: ?Gate = if (ab) |x| .{ .ab = x } else null;
+    var gate: ?AbortGate = if (ab) |x| .{ .ab = x } else null;
     // function-scope defer: a defer inside the if-block would clear the hook before generate runs
     const prev_hook = lm.st.chunk_hook;
     defer lm.st.chunk_hook = prev_hook;
-    if (gate) |*g| lm.st.chunk_hook = .{ .ctx = g, .f = Gate.hook };
+    if (gate) |*g| lm.st.chunk_hook = .{ .ctx = g, .f = AbortGate.hook };
     _ = try lm.generate(a, ids, 0, null, .{ .temperature = 0 });
 }
 
