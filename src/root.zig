@@ -192,6 +192,7 @@ test {
     _ = @import("engine/pf_wait.zig");
     _ = @import("engine/pf_stop.zig");
     _ = @import("engine/pf_piece.zig");
+    _ = @import("engine/xpeek.zig");
     _ = @import("engine/attn_quad_test.zig");
     _ = @import("tools/sandbox_files.zig"); // its tests ran in no build
     _ = @import("engine/likely.zig");

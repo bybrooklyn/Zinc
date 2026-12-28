@@ -186,6 +186,9 @@ most in serve after a prompt of 2,966 tokens; the program itself 0.25 GB; the sa
   the restart points at 1,024, 2,048, 3,072 and 4,096 cut them, the last of 65 tokens (34.2 s for 30.4 in another run,
   with the Neural Engine). `ZINC_PF_JOIN=1` joins such a tail to the piece before it, at the price of the restart point
   there. Off: not timed, and a piece over 1,024 does not fit a fixed-shape Neural Engine model.
+- **Guessing the next layer** (`ZINC_PEEK=K`, off; `xpeek.zig`): while the GPU writes, the next layer's router on this
+  layer's input names K experts a row, and those not wired are asked of the drive after every read this layer needs. A
+  guess only moves a read forward, so the output is the same. Not measured on a Mac; a replay said +9 % a round at 8.
 - **Esc** (and a client that left, or shutdown) is looked at between the layers of a piece, not only between pieces
   (`pf_stop.zig`): the recurrent state is copied before a piece and put back, so the chat goes on as if that piece had
   never begun. Not yet timed on a Mac.

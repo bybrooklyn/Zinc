@@ -11,6 +11,8 @@ const hal = @import("../gpu/hal.zig");
 const Gpu = @import("gpu.zig").Gpu;
 const Dev = @import("devstep.zig").Dev;
 const xgpu = @import("xgpu.zig");
+const xpeek = @import("xpeek.zig");
+const Ahead = @import("xahead.zig").Ahead;
 const check = @import("xgpu_check.zig");
 const stop = @import("xgpu_stop_test.zig");
 const reads = @import("xgpu_read.zig");
@@ -18,7 +20,7 @@ extern "c" fn zinc_sim_wired() i64;
 
 const ntok = 20;
 const Way = enum { cpu_beside, file, rests, taken, mapped };
-const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0, computed: u64 = 0 };
+const Seen = struct { logits: [ntok][]f32, layers: u64 = 0, missed: u64 = 0, computed: u64 = 0, guessed: u64 = 0, used: u64 = 0 };
 
 fn run(a: std.mem.Allocator, way: Way) !Seen {
     var s: stop.Filed = undefined;

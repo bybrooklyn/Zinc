@@ -56,7 +56,7 @@ pub const Gap = struct { row: usize, i: usize, r: usize };
 
 const Task = struct {
     r: u16,
-    what: enum(u8) { half, piece, compute }, // at: which half; which of the four parts; which gap
+    what: enum(u8) { half, piece, compute, peek }, // at: which half; which of the four parts; which gap
     at: u16,
     j: u16 = 0,
 };
@@ -84,21 +84,29 @@ pub const Job = struct {
 
     /// All experts of e are in their places, or their outputs in the GPU's (here).
     pub fn run(j: *Job, input: Ptr) void {
-        if (j.n == 0) return;
+        const peek = if (j.x.peek) |*p| if (p.n > 0) p else null else null;
+        if (j.n == 0) return if (peek) |p| p.post(j.x.t.ahead.?, j.x.experts);
         var w = way();
         if (@import("xgpu_check.zig").left > 0) w.here = false; // (it compares the GPU's own stages)
         const log = round_log.wanted();
         const t0 = os.monoNs();
         if (w.here) j.look(input);
         if (log and w.here) round_log.since(.looking, t0);
-        for (0..j.n) |r| if (!j.here[r]) j.split(@intCast(r), w.piece);
-        for (j.gaps, 0..) |g, i| if (j.here[g.r]) {
-            _ = j.put(.{ .r = @intCast(g.r), .what = .compute, .at = @intCast(i) }); // (there is room: split leaves it)
-        };
+        if (!j.plan(w.piece, peek != null)) if (peek) |p| p.post(j.x.t.ahead.?, j.x.experts);
         const start = os.monoNs();
         const n = if (xgpu.calm) @min(j.n_tasks, w.threads) else @min(j.n_tasks, most_threads);
         if (j.x.pool) |p| p.run(n, j, some) else some(j, 0);
         if (log) j.seen.tell(start, os.monoNs(), n, j.here[0..j.n]);
+    }
+
+    /// What the threads take, in order: every read and sum this layer needs, then (false: no room for it)
+    /// the word about the next layer's, so that the drive has these before it hears of those.
+    fn plan(j: *Job, size: usize, peek: bool) bool {
+        for (0..j.n) |r| if (!j.here[r]) j.split(@intCast(r), size);
+        for (j.gaps, 0..) |g, i| if (j.here[g.r]) {
+            _ = j.put(.{ .r = @intCast(g.r), .what = .compute, .at = @intCast(i) }); // (there is room: split leaves it)
+        };
+        return !peek or j.put(.{ .r = 0, .what = .peek, .at = 0 });
     }
 
     fn split(j: *Job, r: u16, size: usize) void {
@@ -158,6 +166,10 @@ pub const Job = struct {
 
     fn do(j: *Job, t: Task) usize {
         const x = j.x;
+        if (t.what == .peek) {
+            x.peek.?.post(x.t.ahead.?, x.experts);
+            return 0;
+        }
         if (t.what == .compute) {
             j.in.compute(x, j.li, j.e[t.r], j.gaps[t.at]);
             return 0;
@@ -218,6 +230,7 @@ const Seen = struct {
 
     fn did(s: *Seen, slot: usize, t: Task, bytes: usize, t0: u64, t1: u64) void {
         s.ended[slot] = t1;
+        if (t.what == .peek) return;
         const drive = t.what != .compute and slow(bytes, t1 - t0);
         if (drive) s.from_drive[t.r].store(true, .monotonic);
         _ = s.ns[if (t.what == .compute) 2 else @intFromBool(drive)].fetchAdd(t1 - t0, .monotonic);
@@ -268,6 +281,18 @@ test "the pieces of a range are all of it, once, and no two need the same page" 
             try std.testing.expectEqual(r.len, at);
         }
     }
+}
+
+test "the next layer's guess goes out after every read this one needs" {
+    var j: Job = .{ .x = undefined, .li = 0, .n = 3 };
+    j.here[1] = true;
+    j.gaps = &.{.{ .row = 0, .i = 0, .r = 1 }};
+    try std.testing.expect(j.plan(0, true));
+    try std.testing.expectEqual(@as(usize, 6), j.n_tasks); // two halves of two experts, one sum, the guess
+    for (j.tasks[0 .. j.n_tasks - 1]) |t| try std.testing.expect(t.what != .peek);
+    try std.testing.expect(j.tasks[j.n_tasks - 1].what == .peek);
+    var none: Job = .{ .x = undefined, .li = 0 };
+    try std.testing.expect(none.plan(0, false) and none.n_tasks == 0);
 }
 
 test "a slow piece came from the drive, a short one never counts as slow" {

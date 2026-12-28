@@ -210,6 +210,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_TOP_OUT` | File: a line a written word, its id and the 64 likeliest ids with their logits, `z` the logarithm of the sum over all, to compare two engines (`--spec 0`, plain steps). |
 | `ZINC_PF_SIDE` | Mac with the GPU on: `cpu` or `gpu` reads prompts; unset: the faster one, measured once a run. |
 | `ZINC_PREFILL_CHUNK` | Tokens of a prompt that go through the model at once; unset: 512, and 1,024 on a Mac whose processor reads, with 8 GB or more to be had (docs/32). A larger piece reads cold experts fewer times and takes more memory. |
+| `ZINC_PEEK` | `K`: a Mac whose GPU writes guesses K experts a row of the next layer and reads them early (docs/32). Off: not measured. |
 | `ZINC_PF_JOIN` | `1`: where the processor reads, a last piece of a quarter or less joins the one before, past a restart point in between (which is then not saved). Off: not timed. |
 | `ZINC_ANE` | Mac, off: `1` multiplies a prompt's large trunk matrices on the Neural Engine through Core ML (docs/32, "The Neural Engine"). The engine computes in fp16: not the processor's bits. Being measured. |
 | `ZINC_ANE_PROF` | A line for each Neural Engine call: the time to fill its surfaces, to run and to read the answer. |
