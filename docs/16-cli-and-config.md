@@ -187,7 +187,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 
 | Variable | Effect |
 |---|---|
-| `ZINC_EXPERTS_RAM` | `0`: keep the experts file mapped; `1`: copy it into anonymous RAM even on a small machine (on Linux the only way to a copy: it cannot be taken back, only swapped). Windows copies by default when the file plus 2 GiB fit. |
+| `ZINC_EXPERTS_RAM` | `0`: keep the experts file mapped; `1`: when it is not locked or floored, copy it into anonymous RAM even on a small machine (on Linux the only way to a copy: it cannot be taken back, only swapped). Windows copies by default when the file plus 2 GiB fit. |
 | `ZINC_NO_MLOCK` | Do not try to lock the experts in RAM: they stay pages of the file. |
 | `ZINC_NO_XREG` | Off switch: do not register (page-lock with the GPU driver) the experts' RAM at load. By default the cache's fills copy straight from the registered RAM (four uploads a slot) instead of staging through a pinned buffer; if the driver refuses, one `zn: experts not registered for fills` line is printed and the staging copy is used. While the experts still move into RAM (`zn serve` at start) the same line is printed, and the next prompt that streams experts asks again. |
 | `ZINC_GPU_WEIGHTS` | `bf16` or `q8` for the trunk in VRAM; default int8. `q8` keeps hyper+GDN bf16 when they fit. |
