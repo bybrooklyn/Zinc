@@ -34,7 +34,8 @@ const relativeIndex: Plugin = {
 };
 
 export default defineConfig({
-	build: { assetsInlineLimit: 32000, chunkSizeWarningLimit: 3072, minify: true },
+	// KaTeX's twenty fonts stay files of their own: a formula asks only for the ones it uses
+	build: { assetsInlineLimit: (file, content) => !file.includes('KaTeX_') && content.length < 32000, chunkSizeWarningLimit: 3072, minify: true },
 	plugins: [
 		katexWoff2,
 		tailwindcss(),

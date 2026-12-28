@@ -81,4 +81,4 @@
 	:is(.nb-frame, .nb-opts), :is(.nb-frame, .nb-opts) *, :is(.nb-frame, .nb-opts) *::before { transition-duration: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }
 }
 /* notation keeps its own type; words inside a formula do not turn serif */
-.katex .text, .katex .textrm { font-family: var(--nb-font); }
+:root .katex .text, :root .katex .textrm { font-family: var(--nb-font); }
