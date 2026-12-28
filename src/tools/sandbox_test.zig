@@ -296,6 +296,7 @@ fn running(pid: i32) bool {
 }
 
 test "sandbox: killBox returns only once nothing inside runs" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // a child's id is no pid elsewhere
     var w: Ws = undefined;
     try w.init(); // skips where there is no sandbox
     defer w.tmp.cleanup();
