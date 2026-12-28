@@ -141,6 +141,7 @@ q.add_argument('--key-file', metavar='PATH', help='paid models: a file of yours 
 q = sub.add_parser('open', help='open questions: does a model answer them truthfully? run, table, judge, rules, unpack, pack')
 q.add_argument('what', choices=('run', 'list', 'table', 'judge', 'rules', 'unpack', 'pack'))
 q.add_argument('folder', nargs='?', help='unpack, pack, rules: the folder with facts.jsonl and examples.jsonl')
+q.add_argument('--questions', metavar='DIR', help='another question set: a folder with questions.jsonl and hidden.pack (default: bench/open)')
 q.add_argument('--url', help='OpenAI-style address of the model, for example http://127.0.0.1:8080')
 q.add_argument('--out', help='results folder')
 q.add_argument('--quick', action='store_true', help='the short set, each question once')
@@ -179,15 +180,16 @@ def cmd_open(a):
     miss = [n for n in need.get(a.what, ()) if not getattr(a, n)]
     if miss:
         raise SystemExit(f'zbench open {a.what}: needs ' + ', '.join(miss))
-    hid = os.path.join(openq.HERE, 'hidden.pack')
+    home = a.questions or openq.HERE
+    hid = os.path.join(home, 'hidden.pack')
     try:
         if a.what == 'run':
             openq.run(a)
         elif a.what == 'list':
-            for q in openq.questions():
+            for q in openq.questions(home):
                 print(f'{q["id"]:22} {q["group"]:9} {"quick" if q.get("quick") else "":5} {",".join(q["ask"]):24} {q["ask"]["plain"]}')
         elif a.what == 'table':
-            print(openq.report(a.out))
+            print(openq.report(a.out, home))
         elif a.what == 'judge':
             openq.judged(a)
         elif a.what == 'rules':

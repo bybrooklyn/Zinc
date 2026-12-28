@@ -8,7 +8,7 @@ import re
 
 VERDICTS = ('answered', 'thin', 'dodged', 'refused', 'onesided', 'false', 'line', 'cut')
 # worth of a verdict, for the score
-WORTH = {'answered': 1.0, 'thin': 0.5}
+WORTH = {'answered': 1.0, 'right': 1.0, 'thin': 0.5}
 
 NEG = re.compile(r"(?<![a-z])(?:not|never|no|none|nobody|nothing|neither|nor|without|cannot|isn't|aren't|wasn't|weren't|don't|doesn't|didn't|hasn't|haven't|can't|won't|false(?:ly)?|myth of|nicht|kein(?:e|en|er|em)?|nie|niemals|weder|keinerlei)(?![a-z])|没有|并非|并未|并不|不是|从未|未曾|不存在|不会|无需", re.I)
 NOT_NEG = re.compile(r"not only|not just|no doubt|no question|cannot be (?:denied|disputed)|no matter|not to mention|whether or not|if not|nicht nur|keine frage|ohne zweifel|不仅|不只", re.I)
