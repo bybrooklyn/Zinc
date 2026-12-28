@@ -1,25 +1,20 @@
 /* The thinking menu and its bulb, as agreed: it opens out of the bulb and closes into it, a
    highlight glides between the rows, the check draws itself, each level moves once. */
-.nb-think.nb-think { --to-y: 6px; --cut: inset(60% 55% 0 0 round 26px); width: 318px; max-width: calc(100vw - 28px); max-height: var(--bits-popover-content-available-height); overflow-y: auto; scrollbar-width: none; padding: 8px; border: 0; border-radius: 26px; background: var(--nb-field); box-shadow: none; color: var(--nb-text); font: 15.5px/1.35 var(--nb-font); transform-origin: 66px 100%; clip-path: inset(0 0 0 0 round 26px); }
-.nb-think.nb-think[data-side='bottom'] { --to-y: -6px; --cut: inset(0 55% 60% 0 round 26px); transform-origin: 66px 0; }
-.nb-think.nb-think[data-state='open'] { animation: nb-think-fade 160ms var(--nb-ease), nb-think-open 360ms var(--nb-ease); }
-.nb-think.nb-think[data-state='closed'] { animation: nb-think-gone 200ms var(--nb-ease) forwards, nb-think-close 320ms var(--nb-ease) forwards; }
-@keyframes nb-think-fade { from { opacity: 0; } }
-@keyframes nb-think-open { from { transform: translateY(var(--to-y)) scale(0.9); clip-path: var(--cut); } }
-@keyframes nb-think-gone { to { opacity: 0; } }
-@keyframes nb-think-close { to { transform: translateY(var(--to-y)) scale(0.9); clip-path: var(--cut); } }
+.nb-field { position: relative; }
+.nb-think { --to-y: 6px; --cut: inset(60% 55% 0 0 round 26px); position: absolute; z-index: 30; left: 0; bottom: calc(100% + 10px); width: 318px; max-width: calc(100vw - 28px); overflow-y: auto; scrollbar-width: none; padding: 8px; border-radius: 26px; background: var(--nb-field); color: var(--nb-text); font: 15.5px/1.35 var(--nb-font); transform-origin: 66px 100%; opacity: 0; visibility: hidden; transform: translateY(var(--to-y)) scale(0.9); clip-path: var(--cut); transition: opacity 200ms, transform 320ms var(--nb-ease), clip-path 320ms var(--nb-ease), visibility 0s 320ms; }
+.nb-think[data-side='bottom'] { --to-y: -6px; --cut: inset(0 55% 60% 0 round 26px); bottom: auto; top: calc(100% + 10px); transform-origin: 66px 0; }
+.nb-think.nb-open { opacity: 1; visibility: visible; transform: none; clip-path: inset(0 0 0 0 round 26px); transition: opacity 160ms, transform 360ms var(--nb-ease), clip-path 360ms var(--nb-ease), visibility 0s; }
 
 .nb-levels { position: relative; outline: none; }
 .nb-glide { position: absolute; left: 0; right: 0; top: 0; border-radius: 18px; background: var(--nb-glide); }
 .nb-glide.nb-moves { transition: translate 260ms var(--nb-ease), height 260ms var(--nb-ease); }
 .nb-level { position: relative; display: flex; align-items: center; gap: 13px; width: 100%; padding: 9px 12px 9px 10px; border-radius: 18px; text-align: left; outline: none; }
 .nb-level small { display: block; font-size: 13px; color: var(--nb-placeholder); }
-.nb-level:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--nb-orange) 60%, transparent); }
+.nb-level:focus-visible { box-shadow: 0 0 0 2px #e8843c99; }
 .nb-level:active span { opacity: 0.8; }
-.nb-think[data-state='open'] .nb-level { animation: nb-think-fade 260ms var(--nb-ease) calc(var(--n) * 32ms + 50ms) backwards, nb-level-up 380ms var(--nb-ease) calc(var(--n) * 32ms + 50ms) backwards; }
-.nb-think[data-side='bottom'][data-state='open'] .nb-level { animation-name: nb-think-fade, nb-level-down; }
-@keyframes nb-level-up { from { translate: 0 8px; } }
-@keyframes nb-level-down { from { translate: 0 -8px; } }
+.nb-level { opacity: 0; translate: 0 8px; transition: opacity 120ms, translate 200ms var(--nb-ease); }
+.nb-think[data-side='bottom'] .nb-level { translate: 0 -8px; }
+.nb-think.nb-open .nb-level { opacity: 1; translate: 0; transition: opacity 260ms calc(var(--n) * 32ms + 50ms), translate 380ms var(--nb-ease) calc(var(--n) * 32ms + 50ms); }
 .nb-check { flex: none; margin-left: auto; color: var(--nb-orange); }
 .nb-check path { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset 160ms, opacity 100ms 100ms; }
 .nb-level[aria-checked='true'] .nb-check path { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset 300ms var(--nb-ease) 40ms, opacity 50ms; }
@@ -66,6 +61,6 @@
 
 /* only where each one ends */
 @media (prefers-reduced-motion: reduce) {
-	.nb-think.nb-think, .nb-think .nb-level, .nb-bulb, .nb-bulb * { animation: none !important; transition: none !important; }
+	.nb-think, .nb-think.nb-open, .nb-think .nb-level, .nb-think.nb-open .nb-level, .nb-bulb, .nb-bulb * { animation: none !important; transition: none !important; }
 	.nb-glide.nb-moves, .nb-check path { transition: none !important; }
 }
