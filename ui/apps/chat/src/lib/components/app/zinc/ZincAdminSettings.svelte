@@ -7,7 +7,6 @@
 	import SettingsGroup from '#lib/components/app/settings/SettingsGroup.svelte';
 	import { json } from '#lib/services/zn.service.ts';
 	import { onMount } from 'svelte';
-	import { toast } from 'svelte-sonner';
 
 	type Value = string | number | boolean;
 	const LABELS: Record<string, [string, string]> = {
@@ -26,6 +25,7 @@
 	let status = $state<unknown>(null);
 	let tsAddress = $state<string | null>(null);
 	let error = $state('');
+	let said = $state('');
 
 	onMount(async () => {
 		try {
@@ -40,12 +40,13 @@
 	});
 
 	async function save(restart: boolean) {
+		said = '';
 		try {
 			await json('/zinc/admin', 'PUT', $state.snapshot(cfg));
 			if (restart) await json('/zinc/admin/restart', 'POST', {});
-			toast.success(restart ? 'Restarting…' : 'Saved; restart to apply');
+			said = restart ? 'Restarting…' : 'Saved. Restart to apply.';
 		} catch (e) {
-			toast.error((e as Error).message);
+			said = (e as Error).message;
 		}
 	}
 </script>
@@ -97,6 +98,7 @@
 			<Button onclick={() => save(false)} variant="outline">Save</Button>
 			<Button onclick={() => save(true)}>Save and restart</Button>
 		</div>
+		<p class="text-body-sm text-muted-foreground" role="status">{said}</p>
 	{:else}
 		<p class="text-body-sm text-muted-foreground">{error || 'Loading…'}</p>
 	{/if}

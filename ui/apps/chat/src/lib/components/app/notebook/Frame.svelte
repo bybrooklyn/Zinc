@@ -9,12 +9,14 @@
 	import Icon from './Icon.svelte';
 	import Sidebar from './Sidebar.svelte';
 	import { startChat } from './field.ts';
+	import { watchLink } from './link-page.ts';
 	import './notebook.css';
 	import './frame.css';
 	import './composer.css';
 	import './dialogs.css';
 
 	let { children }: { children: Snippet } = $props();
+	watchLink();
 
 	// on a phone the open list is a step in the history, so back closes it
 	function openList() {

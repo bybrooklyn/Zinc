@@ -145,6 +145,10 @@
 @media (hover: hover) { .nb-reply > .nb-actions.nb-quiet { opacity: 0; } .nb-reply:hover > .nb-actions.nb-quiet, .nb-reply > .nb-actions.nb-quiet:focus-within { opacity: 1; } }
 .nb-turn:hover .nb-actions, .nb-turn > .nb-actions:focus-within { opacity: 1; }
 .nb-actions button:hover { color: var(--nb-text); }
+/* a copy is said on its button */
+button.nb-copied { position: relative; }
+button.nb-copied > svg { visibility: hidden; }
+button.nb-copied::after { content: ''; position: absolute; top: 50%; left: 50%; width: 6px; height: 11px; border: solid currentColor; border-width: 0 1.7px 1.7px 0; transform: translate(-50%, -65%) rotate(45deg); }
 .nb-turn > .nb-actions button svg { width: 18px; height: 18px; }
 .nb-turn > .nb-actions button { display: grid; place-items: center; width: var(--nb-small); height: var(--nb-small); border-radius: 10px; }
 

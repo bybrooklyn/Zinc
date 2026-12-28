@@ -56,8 +56,8 @@
 .zs-activity.zs-warm { color: var(--zs-warm); }
 .zs-activity.zs-hot { color: var(--zs-hot); }
 .zs-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; font: 0.9rem/1.5 var(--zs-ui-font); color: var(--zs-quiet); }
-.zs-notice.zs-bad { color: var(--zs-bad); }
-.zs-notice details { flex-basis: 100%; color: var(--zs-quiet); }
+.zs-notice .zs-act { color: var(--nb-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.zs-notice details[open] { flex-basis: 100%; }
 .zs-notice summary { cursor: pointer; }
 .zs-notice code { overflow-wrap: anywhere; font: 0.8rem/1.6 var(--zs-mono); }
 .zs-files { display: flex; flex-direction: column; gap: 0.25rem; font: 0.9rem/1.5 var(--zs-ui-font); }

@@ -12,6 +12,7 @@
 	import { hapticTap, isIMEComposing, shouldTypeToFocus } from '#lib/utils/index.ts';
 	import { tick, untrack } from 'svelte';
 	import Icon from './Icon.svelte';
+	import NoticeLine from './NoticeLine.svelte';
 	import Options from './Options.svelte';
 	import { decide, seen } from './held.ts';
 	import { held } from './held.svelte.ts';
@@ -255,6 +256,7 @@
 
 <form class="nb-composer" onsubmit={(e) => (e.preventDefault(), submit())}>
 	<div class="nb-aside">
+		<NoticeLine />
 		{#if canAnswerNow}<button onclick={() => chatStore.answerNow()} type="button">Answer now</button>{/if}
 	</div>
 	<div class="nb-field">

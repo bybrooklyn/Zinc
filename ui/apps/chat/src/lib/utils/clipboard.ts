@@ -1,15 +1,16 @@
-import { toast } from 'svelte-sonner';
+import { notices } from '#lib/components/app/notebook/notices.svelte.ts';
+import { copied } from './clipboard-mark.ts';
 
 export async function copyToClipboard(
 	text: string,
-	successMessage = 'Copied to clipboard',
-	errorMessage = 'Failed to copy to clipboard'
+	_successMessage = 'Copied',
+	errorMessage = 'Couldn’t copy.'
 ): Promise<boolean> {
 	try {
 		// Try modern clipboard API first (secure contexts only)
 		if (navigator.clipboard && navigator.clipboard.writeText) {
 			await navigator.clipboard.writeText(text);
-			toast.success(successMessage);
+			copied();
 			return true;
 		}
 		// Fallback for non-secure contexts
@@ -24,22 +25,22 @@ export async function copyToClipboard(
 		const successful = document.execCommand('copy');
 		document.body.removeChild(textArea);
 		if (successful) {
-			toast.success(successMessage);
+			copied();
 			return true;
 		} else {
 			throw new Error('execCommand failed');
 		}
 	} catch (error) {
 		console.error('Failed to copy to clipboard:', error);
-		toast.error(errorMessage);
+		notices.say({ text: errorMessage });
 		return false;
 	}
 }
 
 export async function copyCodeToClipboard(
 	rawCode: string,
-	successMessage = 'Code copied to clipboard',
-	errorMessage = 'Failed to copy code'
+	_successMessage = 'Code copied',
+	errorMessage = 'Couldn’t copy.'
 ): Promise<boolean> {
-	return copyToClipboard(rawCode, successMessage, errorMessage);
+	return copyToClipboard(rawCode, _successMessage, errorMessage);
 }

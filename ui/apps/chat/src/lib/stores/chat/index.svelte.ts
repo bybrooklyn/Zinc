@@ -3,7 +3,7 @@
 import { thinkingFields } from '#lib/utils/thinking.ts';
 import type { ChatMessageTimings, ChatUploadedFile, DatabaseMessage, DatabaseMessageExtra, ToolStep } from '#lib/types/index.ts';
 import { AttachmentType, MessageRole } from '#lib/enums/index.ts';
-import { call, json, stream } from '#lib/services/zn.service.ts';
+import { call, json, lostLink, stream } from '#lib/services/zn.service.ts';
 import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
 import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
 import { replyDone, replyStarted } from '#lib/components/app/zinc/zinc-notify.ts';
@@ -18,7 +18,7 @@ import { lineCount } from '#lib/components/app/notebook/entries.ts';
 import { filesOf, mainFile } from '#lib/components/app/zinc/steps/files.ts';
 import { titleOf } from '#lib/stores/conversations/local.ts';
 import { panel } from '#lib/components/app/zinc/panel/panel.svelte.ts';
-import { toast } from 'svelte-sonner';
+import { notices } from '#lib/components/app/notebook/notices.svelte.ts';
 import { ReadAhead } from '#lib/components/app/zinc/read-ahead/read-ahead.ts';
 
 type Delta = { choices?: { delta?: { content?: string; reasoning_content?: string } }[]; timings?: ChatMessageTimings; error?: { message?: string } };
@@ -111,7 +111,8 @@ class ChatStore {
 		return { thinking: c.zincThinking ?? 'auto', tools: true, ...sampling, ...(c.zincRich === true ? { rich: true } : {}) };
 	}
 
-	async sendMessage(content: string, files: ChatUploadedFile[] = []): Promise<void> {
+	/** false: it was not sent, and belongs back in the field */
+	async sendMessage(content: string, files: ChatUploadedFile[] = []): Promise<boolean> {
 		const full = conversationsStore.mode === 'full';
 		this.ahead.clear(); // the send is the real request: the draft in flight ends
 		let conv = conversationsStore.activeConversation;
@@ -124,8 +125,9 @@ class ChatStore {
 			}
 		} catch (e) {
 			const t = trouble(messageOf(e));
-			toast.error(t.text, { description: t.detail });
-			return;
+			// (a lost connection says itself)
+			if (!(e instanceof TypeError)) notices.say({ text: t.text, detail: t.detail });
+			return false;
 		}
 		const msgs = conversationsStore.activeMessages;
 		const user: DatabaseMessage = {
@@ -148,6 +150,7 @@ class ChatStore {
 			full ? `/zinc/conversations/${encodeURIComponent(conv.id)}/messages` : '/v1/chat/completions',
 			full ? { attachments: attachments.map((a) => a.id), content, settings: this.turnSettings() } : this.legacyBody()
 		);
+		return true;
 	}
 
 	async regenerateMessageWithBranching(messageId?: string): Promise<void> {
@@ -191,7 +194,7 @@ class ChatStore {
 		const conversation = conversationsStore.activeConversation?.id;
 		await json('/zinc/tools/approve', 'POST', { conversation, decision, id: step.id }).catch((e) => {
 			step.waiting = true;
-			toast.error('Your answer did not reach Zinc.', { description: messageOf(e) });
+			notices.say({ text: 'Your answer didn’t reach Zinc.', detail: messageOf(e) });
 		});
 	}
 
@@ -262,8 +265,14 @@ class ChatStore {
 			conversationsStore.touch(convId);
 			void conversationsStore.save(convId, msgs);
 		};
+		// Zinc went away under it: what was written stays, and says so
+		const cut = () => {
+			flush();
+			m.timings = { ...m.timings, stopped: true, shutdown: true };
+			lostLink();
+		};
 		try {
-			await stream(
+			const whole = await stream(
 				path,
 				body,
 				(event, data) => {
@@ -298,9 +307,12 @@ class ChatStore {
 				},
 				ctl.signal
 			);
+			if (!whole && !over && !ctl.signal.aborted && (m.content || m.reasoningContent || m.tools?.length || reached)) cut();
 		} catch (e) {
-			if (!over && !quietIfNone && !(e instanceof DOMException && e.name === 'AbortError')) {
-				m.error = trouble(messageOf(e));
+			const gone = e instanceof TypeError && !ctl.signal.aborted;
+			if (!over && gone && (reached || (quietIfNone && (m.content || m.reasoningContent)))) cut();
+			else if (!over && !quietIfNone && !(e instanceof DOMException && e.name === 'AbortError')) {
+				m.error = gone ? { text: 'Not sent: Zinc wasn’t answering.', detail: messageOf(e) } : trouble(messageOf(e));
 				this.retries.set(m.id, async () => {
 					// a message zn never took is sent again as it was; else the reply is made again
 					if (reached || conversationsStore.mode !== 'full') return this.regenerateMessageWithBranching(m.id);

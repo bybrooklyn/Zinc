@@ -9,7 +9,6 @@
 	import SettingsGroup from '#lib/components/app/settings/SettingsGroup.svelte';
 	import { json } from '#lib/services/zn.service.ts';
 	import { onMount } from 'svelte';
-	import { toast } from 'svelte-sonner';
 
 	interface Server {
 		name: string;
@@ -54,23 +53,26 @@
 	const toolsOf = (name: string) =>
 		tools.filter((t) => t.server === name || t.name.startsWith(`mcp__${name}__`));
 
+	let said = $state('');
+
 	onMount(async () => {
 		try {
 			rows = (await json<{ servers: Server[] }>('/zinc/mcp')).servers.map(toRow);
 			await loadTools();
 		} catch (e) {
-			toast.error((e as Error).message);
+			said = (e as Error).message;
 		}
 		loaded = true;
 	});
 
 	async function save() {
+		said = '';
 		try {
 			await json('/zinc/mcp', 'PUT', { servers: $state.snapshot(rows).map(fromRow) });
-			toast.success('MCP servers saved');
+			said = 'Saved.';
 			await loadTools();
 		} catch (e) {
-			toast.error((e as Error).message);
+			said = (e as Error).message;
 		}
 	}
 </script>
@@ -110,4 +112,5 @@
 		</Button>
 		<Button onclick={save}>Save</Button>
 	</div>
+	<p class="text-body-sm text-muted-foreground" role="status">{said}</p>
 </SettingsGroup>

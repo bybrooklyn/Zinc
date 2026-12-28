@@ -9,7 +9,7 @@ import { linearOld, OLD_ASKED, readOldChats, type OldChat } from '#lib/utils/old
 import { goto } from '#lib/utils/navigation.ts';
 import { browser } from '$app/env';
 import { resolve } from '$app/paths';
-import { toast } from 'svelte-sonner';
+import { notices } from '#lib/components/app/notebook/notices.svelte.ts';
 
 /** a message as zn stores it */
 export interface ZnMessage {
@@ -181,7 +181,7 @@ class ConversationsStore {
 		try {
 			await localChats.put($state.snapshot(c) as LocalChat);
 		} catch {
-			toast.error('This chat could not be saved in the browser.');
+			notices.say({ text: 'This chat couldn’t be saved in the browser.' });
 		}
 	}
 
@@ -202,7 +202,7 @@ class ConversationsStore {
 			this.conversations = this.conversations.filter((c) => c.id !== convId);
 			if (this.activeConversation?.id === convId) await this.openNewChat();
 		} catch (e) {
-			toast.error(`Could not delete: ${(e as Error).message}`);
+			notices.say({ text: 'Couldn’t delete the chat.', detail: (e as Error).message });
 		}
 	}
 
@@ -239,7 +239,7 @@ class ConversationsStore {
 			return saveBlob(new Blob([text]), `${name}.${format}`);
 		}
 		await download(`/zinc/conversations/${encodeURIComponent(convId)}/export?format=${format}`, `${name}.${format}`).catch(
-			(e) => toast.error(`Could not export: ${(e as Error).message}`)
+			(e) => notices.say({ text: 'Couldn’t export the chat.', detail: (e as Error).message })
 		);
 	}
 
@@ -257,8 +257,7 @@ class ConversationsStore {
 		if (!yes) return;
 		let failed = 0;
 		for (const c of this.oldChats) await json('/zinc/conversations/import', 'POST', $state.snapshot(c)).catch(() => failed++);
-		if (failed) toast.error(`${failed} of ${this.oldChats.length} old chats could not be imported.`);
-		else toast.success(`Imported ${this.oldChats.length} chats.`);
+		if (failed) notices.say({ text: `${failed} of ${this.oldChats.length} old chats couldn’t be imported.` });
 		await this.loadConversations();
 	}
 
