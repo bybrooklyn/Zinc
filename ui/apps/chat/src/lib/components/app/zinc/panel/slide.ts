@@ -35,6 +35,12 @@ export function slide(node: HTMLElement) {
 	return () => {
 		// asked again when the movement turns round: measure, then put back where it was
 		const was = [node, ...column()].map((el) => [el, el.style.cssText] as const);
+		// opening from shut, the lines are read as they were then; else as they are now, before
+		// measuring moves anything
+		const fresh = !node.inert && !was[0][1].includes('margin-right');
+		let keep = fresh ? undefined : anchor();
+		const box = document.querySelector('.nb-scroll');
+		const at = box?.scrollTop ?? 0;
 		unpin();
 		node.style.marginRight = '';
 		const space = node.offsetWidth + parseFloat(getComputedStyle(node).marginLeft);
@@ -42,15 +48,14 @@ export function slide(node: HTMLElement) {
 		const open = measure();
 		node.style.marginRight = `${-space}px`;
 		const shut = measure();
-		// opening from shut, the lines are read as they were
-		const fresh = !node.inert && !was[0][1].includes('margin-right');
-		let keep = fresh ? anchor() : undefined;
+		if (fresh) keep = anchor();
 		node.style.marginRight = '';
 		// where a margin of nothing puts them (the scrollbar's room)
 		const base = column().map((el) => ((el.style.marginLeft = '0'), place(el)));
 		for (const [el, css] of was) el.style.cssText = css;
-		keep ??= anchor();
-		const hold = keep;
+		// a measured width with less to scroll would have cut the place off
+		if (box) box.scrollTop = at;
+		const hold = keep!;
 		const between = (a: number, b: number, t: number) => `${a + (b - a) * t}px`;
 		return {
 			duration: MS,

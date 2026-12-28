@@ -24,19 +24,21 @@ export function anchor(): () => void {
 	let top = 0;
 	// just clicked: the text has taken its new width by now, so where it stood then
 	if (clicked?.el.isConnected && performance.now() - clicked.at < 500) ({ el, top } = clicked);
+	// the line clicked before, while it is on the screen (closing keeps it too)
+	else if (clicked && seen(clicked.el)) ({ el } = clicked);
 	// at the end it stays at the end
 	else if (box.scrollHeight - box.clientHeight - box.scrollTop < 40) {
 		return () => {
 			col.style.paddingBottom = '';
 			box.scrollTop = box.scrollHeight;
 		};
-	} else {
-		el = clicked && seen(clicked.el) ? clicked.el : document.elementFromPoint(r.left + r.width / 2, r.top + 80)?.closest('.nb-column *');
-		if (el) top = el.getBoundingClientRect().top;
-	}
+	} else el = document.elementFromPoint(r.left + r.width / 2, r.top + 80)?.closest('.nb-column *');
+	if (el && !top) top = el.getBoundingClientRect().top;
 	return () => {
 		col.style.paddingBottom = '';
 		if (!el?.isConnected) return;
+		// the chat must not run to its end meanwhile
+		box.dispatchEvent(new CustomEvent('nbhold'));
 		let by = el.getBoundingClientRect().top - top;
 		// a line near the end needs room under it to stay where it is
 		const short = box.scrollTop + by - (box.scrollHeight - box.clientHeight);
