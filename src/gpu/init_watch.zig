@@ -115,7 +115,7 @@ fn say(ms: u64) void {
     const s: u32 = @intCast(@max(1, ms / 1000));
     const line = message(&buf, @atomicLoad(What, &label, .acquire), s);
     if (test_sink) |f| return f(line);
-    _ = libc.write(2, line.ptr, line.len); // one raw write: main's writers are not ours
+    @import("../sys/host.zig").writeErr(line); // one raw write: main's writers are not ours
 }
 
 /// ZINC_TEST_GPU_HANG=S (tests): the first guarded call waits S seconds, as a stuck driver.

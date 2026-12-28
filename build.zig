@@ -39,60 +39,7 @@ pub fn build(b: *std.Build) void {
     opts.addOption([]const u8, "commit", commit);
     opts.addOption([]const u8, "version", @import("build.zig.zon").version); // `zn --version`
     lib.addOptions("build_info", opts);
-    lib.addIncludePath(b.path("src"));
-    if (target.result.os.tag == .windows) {
-        for ([_][]const u8{ "ws2_32", "kernel32", "advapi32", "userenv" }) |l| lib.linkSystemLibrary(l, .{});
-    } else {
-        lib.linkSystemLibrary("dl", .{});
-        lib.linkSystemLibrary("m", .{});
-        lib.linkSystemLibrary("pthread", .{});
-    }
-
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_bp2_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_bp3_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q4_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q8_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq4_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq3r_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp2.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp3.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_q4.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_tcq3r.c"), .flags = native_flags }); // AVX-512, else empty
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp2_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp3_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q4_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemm_bpx_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q8_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq3r.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx2.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_split_avx512.c"), .flags = native_flags });
-    // AVX2 expert kernels (x86-64 v3): only functions that still run without AVX-512
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_avx2.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemm_avx2.c"), .flags = native_flags });
-    // aarch64 kernels (empty elsewhere); kern.zig picks one at run time
-    for ([_][]const u8{ "gemv_neon.c", "gemv_neon_dot.c", "gemv_neon_i8mm.c", "trunk_neon.c", "trunk_sme.c" }) |f|
-        lib.addCSourceFile(.{ .file = b.path(b.fmt("src/cpu/{s}", .{f})), .flags = native_flags });
-    if (target.result.cpu.arch == .aarch64 and target.result.os.tag != .windows) lib.addAssemblyFile(b.path("src/cpu/sme_dots.S"));
-    lib.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/sys/mac_mem.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/cuda_hal.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/hip_hal.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/intel_hal.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/metal_hal.c"), .flags = native_flags }); // empty off Apple
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/ane_hal.c"), .flags = native_flags }); // empty off Apple
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
-    if (metal_sim) addMetalSim(b, lib);
-    // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror
-    lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = &.{ "-std=c99", "-O2" } });
-    if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) { // SysV asm
-        lib.addAssemblyFile(b.path("src/cpu/gemv_bp2_zen5.S"));
-        lib.addAssemblyFile(b.path("src/cpu/gemv_bp3_zen5.S"));
-        lib.addAssemblyFile(b.path("src/cpu/gemv_q4_zen5.S"));
-        lib.addAssemblyFile(b.path("src/cpu/gemm_zen5.S"));
-    }
+    addEngine(b, lib, target, .{ .oracle = oracle_flags, .native = native_flags, .metal_sim = metal_sim });
     const uipack_tests = addUi(b, lib);
     if (b.graph.host.result.os.tag != .windows) uipack_tests.dependOn(&b.addRunArtifact(b.addTest(.{ // the runner's own part
         .name = "envsnap",
@@ -114,6 +61,7 @@ pub fn build(b: *std.Build) void {
     // ELF: zlib-compress the debug sections (51 of 89 MB uncompressed); stack traces keep file:line
     if (target.result.os.tag == .linux and !strip) exe.compress_debug_sections = .zlib;
     b.installArtifact(exe);
+    @import("tools/build_capi.zig").add(b, target, optimize, lib, exe);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -568,6 +516,67 @@ const Tests = struct {
         return &r.step;
     }
 };
+
+const EngineFlags = struct { oracle: []const []const u8, native: []const []const u8, metal_sim: bool };
+
+/// The engine's include path, system libraries and C and assembly files.
+fn addEngine(b: *std.Build, lib: *std.Build.Module, target: std.Build.ResolvedTarget, f: EngineFlags) void {
+    lib.addIncludePath(b.path("src"));
+    if (target.result.os.tag == .windows) {
+        for ([_][]const u8{ "ws2_32", "kernel32", "advapi32", "userenv" }) |l| lib.linkSystemLibrary(l, .{});
+    } else {
+        lib.linkSystemLibrary("dl", .{});
+        lib.linkSystemLibrary("m", .{});
+        lib.linkSystemLibrary("pthread", .{});
+    }
+
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_bp2_oracle.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_bp3_oracle.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q4_oracle.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q8_oracle.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq_oracle.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq4_oracle.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq3r_oracle.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp2.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp3.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_q4.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_tcq3r.c"), .flags = f.native }); // AVX-512, else empty
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp2_avx512.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp3_avx512.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q4_avx512.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemm_bpx_avx512.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q8_avx512.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq_avx512.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx512.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq3r.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx2.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_split_avx512.c"), .flags = f.native });
+    // AVX2 expert kernels (x86-64 v3): only functions that still run without AVX-512
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_avx2.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemm_avx2.c"), .flags = f.native });
+    // aarch64 kernels (empty elsewhere); kern.zig picks one at run time
+    for ([_][]const u8{ "gemv_neon.c", "gemv_neon_dot.c", "gemv_neon_i8mm.c", "trunk_neon.c", "trunk_sme.c" }) |n|
+        lib.addCSourceFile(.{ .file = b.path(b.fmt("src/cpu/{s}", .{n})), .flags = f.native });
+    if (target.result.cpu.arch == .aarch64 and target.result.os.tag != .windows) lib.addAssemblyFile(b.path("src/cpu/sme_dots.S"));
+    lib.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/sys/zn_log.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/sys/mac_mem.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/cuda_hal.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/hip_hal.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/intel_hal.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/metal_hal.c"), .flags = f.native }); // empty off Apple
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/ane_hal.c"), .flags = f.native }); // empty off Apple
+    lib.addCSourceFile(.{ .file = b.path("src/gpu/vulkan_hal.c"), .flags = f.native }); // empty on Apple
+    if (f.metal_sim) addMetalSim(b, lib);
+    // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror
+    lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = &.{ "-std=c99", "-O2" } });
+    if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) { // SysV asm
+        lib.addAssemblyFile(b.path("src/cpu/gemv_bp2_zen5.S"));
+        lib.addAssemblyFile(b.path("src/cpu/gemv_bp3_zen5.S"));
+        lib.addAssemblyFile(b.path("src/cpu/gemv_q4_zen5.S"));
+        lib.addAssemblyFile(b.path("src/cpu/gemm_zen5.S"));
+    }
+}
 
 /// -Dmetal-sim: metal_hal.c's calls answered by src/gpu/metal/sim, with every .metal kernel
 /// compiled as C++ (gen.zig).

@@ -8,6 +8,8 @@
 #if !defined(__APPLE__)
 #include "vulkan_os.h"
 #include "vk_defs.h"
+#include "sys/zn_log.h"
+int zn_vk_plain; // cooperative matrices off (cli/gpu_trial.zig, embedded)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -274,7 +276,7 @@ static bool make_device(void) {
     vkGetPhysicalDeviceFeatures2(pd, &f);
     if (!f12.f[F12_bufferDeviceAddress] || !f12.f[F12_timelineSemaphore] || !f12.f[F12_storageBuffer8BitAccess] ||
         !f11.f[F11_storageBuffer16BitAccess] || !f12.f[F12_shaderInt8] || !f.f[F_shaderInt64] || !f12.f[F12_shaderFloat16]) {
-        fprintf(stderr, "zn: Vulkan device %s lacks a needed feature (device addresses, timeline semaphores, 8/16-bit storage, int8/int64/fp16)\n", props.properties.deviceName);
+        zn_errf("zn: Vulkan device %s lacks a needed feature (device addresses, timeline semaphores, 8/16-bit storage, int8/int64/fp16)\n", props.properties.deviceName);
         return false;
     }
     has_dot = v13 && f13.f[F13_shaderIntegerDotProduct] && !getenv("ZINC_VK_NO_DOT");
@@ -282,7 +284,7 @@ static bool make_device(void) {
     sg32 = has_sgctl && sg_min <= 32 && sg_max >= 32 && (sg_stages & SHADER_STAGE_COMPUTE) && !getenv("ZINC_VK_NO_SG32"); /* (tests: the driver's own size, 64 on AMD) */
     /* the coop kernels take a subgroup as 32 lanes and use the Vulkan memory model */
     bool f16_ok = false;
-    coop_k = coop_ext && fc.f[0] && f12.f[F12_vulkanMemoryModel] && (sg32 || sg_size == 32) && !getenv("ZINC_VK_NO_COOP") ? coop_probe(&f16_ok) : 0;
+    coop_k = coop_ext && fc.f[0] && f12.f[F12_vulkanMemoryModel] && (sg32 || sg_size == 32) && !zn_vk_plain && !getenv("ZINC_VK_NO_COOP") ? coop_probe(&f16_ok) : 0;
     has_coop = coop_k != 0;
     has_coop_f16 = f16_ok;
     has_bf16 = has_ext(pd, "VK_KHR_shader_bfloat16");
@@ -402,7 +404,7 @@ bool zinc_vk_init(int ordinal) {
         vkGetPhysicalDeviceMemoryProperties2(pd, &memp);
         if (make_device()) {
             if (!sg32 && sg_size < 32) {
-                fprintf(stderr, "zn: Vulkan device %s: subgroups of %u, the kernels need 32 or more\n", props.properties.deviceName, sg_size);
+                zn_errf("zn: Vulkan device %s: subgroups of %u, the kernels need 32 or more\n", props.properties.deviceName, sg_size);
             } else {
                 cur = ordinal;
                 if (getenv("ZINC_VK_EAGER")) eager = atoi(getenv("ZINC_VK_EAGER"));

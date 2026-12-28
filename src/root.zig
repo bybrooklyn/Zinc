@@ -1,4 +1,20 @@
 pub const config = @import("config.zig");
+// what the C ABI (capi/) takes besides
+pub const host = @import("sys/host.zig");
+pub const reply = @import("server/reply.zig");
+pub const turn_mode = @import("server/turn_mode.zig");
+pub const request_cancel = @import("server/request_cancel.zig");
+pub const slots = @import("server/slots.zig");
+pub const scheduler = @import("server/scheduler.zig");
+pub const load = @import("cli/load.zig");
+pub const attn_dev = @import("engine/attn_dev.zig");
+pub const batch_dev = @import("engine/batch_dev.zig");
+pub const ctx_limit = @import("server/ctx_limit.zig");
+pub const win_mem = @import("sys/win_mem.zig");
+pub const ple = @import("engine/ple.zig");
+pub const gpu_opt = @import("cli/gpu_opt.zig");
+pub const small_head = @import("cli/small_head.zig");
+pub const draft_pick = @import("cli/draft_pick.zig");
 pub const debug_env = @import("debug_env");
 pub const build_info = @import("build_info"); // version and commit, set by build.zig
 pub const shutdown = @import("sys/shutdown.zig");

@@ -1,5 +1,8 @@
 //! `zn serve`: parses its flags, loads the model and its parts, and starts the server.
 const std = @import("std");
+const draft_pick = @import("draft_pick.zig");
+const autoHead = draft_pick.autoHead;
+const autoFits = draft_pick.autoFits;
 const libc = @import("../sys/pc.zig").c;
 const Vocab = @import("../tok/grammar_vocab.zig").Vocab;
 const engine = @import("../engine/model.zig");
@@ -382,7 +385,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // mtp "auto": a DSpine2 drafter that is already here (it drafts more than the MTP head), else
     // the head that is, if the plan has room for all of it. On Vulkan only for who asks
     // (ZINC_DS2_VK=1): not measured on a real AMD or Intel card yet
-    const ds_card = if (hal.vulkan()) envOn("ZINC_DS2_VK") else hal.api == .cuda and !hal.hip;
+    const ds_card = draft_pick.dsCard();
     const ds_auto = mtp_path == null and dflash_dir == null and saved.mtp == .auto and spec_n == null and gpu_spec.mode != .off and ds_card and !envOn("ZINC_SERIAL");
     if (ds_auto) dflash_dir = try @import("pull_drafter.zig").find(io, arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) }));
     if (mtp_path == null and saved.mtp == .on and dflash_dir == null and spec_n != 0) mtp_path = try onHead(io, arena, home, model_dir, &ckpt);
@@ -935,20 +938,6 @@ fn countMcp(reg: *const tools.tool.Registry) usize {
 /// "mtp": "on": the head that is here, else the pulled one's path, whose failure to load says so.
 fn onHead(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []const u8, ckpt: *const engine.Checkpoint) ![]const u8 {
     return try autoHead(io, arena, home, model_dir, ckpt) orelse std.fmt.allocPrint(arena, "{s}/{s}/models/mtp.safetensors", .{ home, config.dataDirName(io, home) });
-}
-
-/// The MTP head already on this machine: the package's own, else the one `zn pull --mtp` made.
-fn autoHead(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: []const u8, ckpt: *const engine.Checkpoint) !?[]const u8 {
-    if (load.isPackage(ckpt)) return if (@import("../zir/mount.zig").present(ckpt, "mtp")) model_dir else null;
-    const path = try std.fmt.allocPrint(arena, "{s}/{s}/models/mtp.safetensors", .{ home, config.dataDirName(io, home) });
-    std.Io.Dir.cwd().access(io, path, .{}) catch return null;
-    return path;
-}
-
-/// Drafting pays where it was measured: CUDA, the head and its experts in VRAM.
-fn autoFits(gpu: bool) bool {
-    const p = engine.placement.current orelse return false;
-    return gpu and hal.api == .cuda and !hal.hip and p.mtp_x;
 }
 
 /// Serve without the head: the room planned for it goes to the experts.

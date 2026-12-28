@@ -118,7 +118,7 @@ static bool stage_room(Stream *s, uint64_t want) {
 static bool copy_cmd(Stream *s, uint64_t dst, uint64_t src, uint64_t n) {
     Buf *d = find(dst), *a = find(src);
     if (!d || !a || dst + n > d->addr + d->size || src + n > a->addr + a->size) {
-        fprintf(stderr, "zn: Vulkan copy: an address is not in a GPU buffer\n");
+        zn_errf("zn: Vulkan copy: an address is not in a GPU buffer\n");
         return false;
     }
     VkBufferCopy r = { src - a->addr, dst - d->addr, n };

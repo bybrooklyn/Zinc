@@ -1,0 +1,9 @@
+/* the library's exports: exactly include/zinc.h's functions (tools/capi_test.py holds them equal) */
+{
+global:
+    zinc_abi_version; zinc_version; zinc_last_error; zinc_options_init; zinc_params_init;
+    zinc_open; zinc_close; zinc_chat; zinc_complete; zinc_tokenize; zinc_detokenize;
+    zinc_cancel; zinc_trim; zinc_stats_json;
+local:
+    *;
+};

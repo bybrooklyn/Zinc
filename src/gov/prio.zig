@@ -14,6 +14,7 @@ pub const helper_nice = 10;
 
 /// Apply `role` to the calling thread; false if it could not (no permission, not Linux).
 pub fn set(role: Role) bool {
+    if (@import("../sys/host.zig").embedded) return true; // the host's priority is its own
     if (comptime builtin.os.tag.isDarwin()) return zinc_mac_role(@backingInt(role));
     if (role == .decode) return true; // nothing to change elsewhere
     if (builtin.os.tag != .linux) return false;
