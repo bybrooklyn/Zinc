@@ -38,6 +38,7 @@ pub const Copy = struct {
     heads: std.AutoHashMapUnmanaged(u64, u32) = .empty, // key_len tokens -> the last end
     prev: std.ArrayList(u32) = .empty, // [end] the end before it with the same hash
     at: ?Place = null, // where the next token is expected
+    shy: bool = false, // (sure) the last drafts from here were not all taken
     lost: ?struct { src: usize, out: usize, weak: bool } = null, // the last mismatch: in the source, in the history; of a start that did not hold
     run: f64 = 0, // tokens copied in a row
     went: f64 = 0, // tokens copied from trusted places before this run, and how often those broke off (decayed)
@@ -124,24 +125,35 @@ pub const Copy = struct {
         return n;
     }
 
-    /// Where no long round can be had (a Mac's GPU takes four rows; the processor; several chats):
-    /// out filled from a place that held, as the drafts of a usual round. False: the usual
-    /// drafter's turn.
+    /// Where no long round can be had (a Mac's GPU; the processor; several chats): out filled
+    /// from a place that held, as the drafts of a usual round. False: the usual drafter's turn.
     pub fn fill(c: *Copy, history: []const u32, out: []u32) !bool {
+        return out.len > 0 and try c.run_of(history, out) == out.len;
+    }
+
+    /// The same for a round that may be long (ZINC_COPY_ROWS): as many of out as are sure, `base`
+    /// at most after a round that did not take all (`shy`). Under `base`: 0, the usual drafter's.
+    pub fn sure(c: *Copy, history: []const u32, base: usize, out: []u32) !usize {
+        const n = try c.run_of(history, out[0..if (c.shy) @min(base, out.len) else out.len]);
+        return if (n < @min(base, out.len)) 0 else n;
+    }
+
+    /// Into out the source's tokens while all of them together should hold: how many.
+    fn run_of(c: *Copy, history: []const u32, out: []u32) !usize {
         try c.follow(history);
         if (c.at == null) c.start();
-        var p = c.at orelse return false;
-        if (c.fresh != null or out.len == 0) return false;
+        var p = c.at orelse return 0;
+        if (c.fresh != null) return 0;
         var hold: f64 = 1;
         for (out, 0..) |*t, i| {
-            const x = c.expect(p, out[0..i]) orelse return false;
+            const x = c.expect(p, out[0..i]) orelse return i;
             if (x.edit) |e| hold *= c.edits[e].chance();
             hold *= 1 - (1 + c.broke) / (1 + c.broke + c.went + c.run + @as(f64, @floatFromInt(i)));
-            if (hold < short_hold) return false;
+            if (hold < short_hold) return i;
             t.* = x.tok;
             p = x.next;
         }
-        return true;
+        return out.len;
     }
 
     /// A long round of `rows` took ns and kept `accepted` drafts. grew: it also made buffers.
@@ -196,6 +208,7 @@ pub const Copy = struct {
         c.at = null;
         c.lost = null;
         c.fresh = null;
+        c.shy = false;
         c.n_edits = 0;
         c.need = first_match;
     }
@@ -425,6 +438,23 @@ test "short rounds take the source's tokens once a place held, and only then" {
     try testing.expectEqualSlices(u32, src[first_match + holds ..][0..3], &out);
     try h.append(testing.allocator, 7); // off the source
     try testing.expect(!try c.fill(h.items, &out));
+}
+
+test "a long round takes what is sure, and the usual rows after one that missed" {
+    var prng = std.Random.DefaultPrng.init(13);
+    var src: [300]u32 = undefined;
+    for (&src) |*x| x.* = 100 + prng.random().uintLessThan(u32, 5000);
+    var c = Copy.init(testing.allocator);
+    defer c.deinit();
+    var h: std.ArrayList(u32) = .empty;
+    defer h.deinit(testing.allocator);
+    try h.appendSlice(testing.allocator, &src);
+    try h.appendSlice(testing.allocator, src[0..100]);
+    var out: [15]u32 = undefined;
+    try testing.expectEqual(@as(usize, 15), try c.sure(h.items, 3, &out));
+    try testing.expectEqualSlices(u32, src[100..115], &out);
+    c.shy = true;
+    try testing.expectEqual(@as(usize, 3), try c.sure(h.items, 3, &out));
 }
 
 test "text that repeats itself is drafted past the history's end" {

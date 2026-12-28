@@ -7,8 +7,13 @@ const xgpu = @import("xgpu.zig");
 const xtier = @import("xtier.zig");
 const State = @import("state.zig").State;
 
-/// The most drafts a round: with the word before them they are the rows xgpu.zig takes at once.
-pub const most = xgpu.most_rows - 1;
+/// The most drafts a round of the drafter's: with the word before them they are xgpu.zig's usual rows.
+pub const most = xgpu.usual_rows - 1;
+
+/// The most drafts a round of copied text: more than `most` with ZINC_COPY_ROWS.
+pub fn copyMost() usize {
+    return xgpu.roomRows() - 1;
+}
 
 /// Tests: on or off, whatever the environment says.
 pub var on_test: ?bool = null;

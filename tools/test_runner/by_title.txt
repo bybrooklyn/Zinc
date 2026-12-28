@@ -39,6 +39,7 @@ engine.xgpu_test.test.Metal: experts on the GPU are wired up to the cap of the w
 engine.xgpu_test.test.Metal: experts on the GPU read in small pieces, or computed by the processor where they lie: the same bits
 engine.xgpu_test.test.Metal: part of the experts on the GPU, the missing ones read meanwhile: the bits of the CPU beside it
 engine.xgpu_test.test.Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not
+engine.xgpu_test.test.Metal: the long rounds of ZINC_COPY_ROWS on the GPU, up to 16 rows, give the bits of steps
 engine.xhost_test.test.page-locked experts: other memory between two of them, freed and handed out again, still uploads right on the GPU
 engine.xmix_test.test.a whole model with bp2, tcq3r, tcq4 and q6 experts in every layer decodes on the GPU's cache as with every expert on the CPU, bit for bit
 engine.xmix_test.test.a whole model with tcq3r and tcq4 experts decodes on the GPU's cache as with every expert on the CPU, bit for bit
@@ -57,6 +58,7 @@ server.replay_test.test.replay: out of memory again and again retires the device
 server.replay_test.test.replay: the GPU trunk, a dead device retires it and every stream goes on on the host
 server.replay_test.test.replay: the GPU trunk, a failed keep after the walk changes no token
 server.replay_test.test.replay: the GPU trunk, out of memory keeps the device (plain, batched, drafts)
+server.scheduler_test.test.Metal: serve's own rounds take long runs of copied text on the GPU, with plain decoding's words
 server.scheduler_test.test.grow park: device kept sel long state is dropped on park (Low)
 server.scheduler_test.test.scheduler: 4/8/16 concurrent streams under VRAM pressure all complete (greedy)
 server.scheduler_test.test.scheduler: VRAM pressure at admission runs 4 streams on the host path, no NotAttached

@@ -1720,3 +1720,60 @@ test "pause gets in within a few ticks while a stream keeps the loop busy (#155)
     try testing.expect(c.got.items.len > gap); // the reply carries on after unpause
     try testing.expect(c.err == null);
 }
+
+/// The continuation the next test knows, wrong once in a while.
+const Known = struct {
+    var want: []const u32 = &.{};
+    var prompt: usize = 0;
+    fn sure(history: []const u32, out: []u32) usize {
+        const at = history.len - prompt; // words so far, the pending one the last
+        const n = @min(out.len, want.len -| at);
+        @memcpy(out[0..n], want[at..][0..n]);
+        if (n > 9 and at % 3 == 0) out[9] = (out[9] + 1) % 250; // (a round cut back)
+        return n;
+    }
+};
+
+test "Metal: serve's own rounds take long runs of copied text on the GPU, with plain decoding's words" {
+    if (comptime !@import("../gpu/hal.zig").metal) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const gdn_round = @import("../engine/gdn_round.zig");
+    const xgpu = @import("../engine/xgpu.zig");
+    const drafts = @import("../engine/metal_drafts.zig");
+    gdn_round.snap = true;
+    defer gdn_round.snap = null;
+    xgpu.rows_test = 16;
+    defer xgpu.rows_test = null;
+    drafts.open();
+    defer drafts.close();
+    var rig: Rig = undefined;
+    try rig.init(gpa, true);
+    defer rig.deinit();
+    defer devstep.gpu_attn = false;
+    devstep.gpu_attn = true;
+    var mtp: @import("../engine/session.zig").TinyMtp = undefined;
+    try mtp.init(gpa, &rig.model);
+    defer mtp.deinit(gpa);
+    var one = [_]Client{.{ .prompt = long[0..14], .max = 60 }};
+    defer one[0].got.deinit(gpa);
+    const want = try alone(gpa, &rig, &one[0]);
+    defer gpa.free(want);
+    var set = rig.settings();
+    var d = mtp.drafter.drafter();
+    d.long = true;
+    set.speculative = .{ .drafter = d, .max_draft = 3 };
+    var slots = try Slots.init(gpa, &rig.model, set, 1, std.math.maxInt(usize));
+    defer slots.deinit();
+    const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 5 });
+    defer s.destroy();
+    if (s.bd) |*b| b.margin = 0;
+    try s.start();
+    Known.want = want;
+    Known.prompt = 14;
+    Session.sure_test = Known.sure;
+    defer Session.sure_test = null;
+    try runAll(s, &rig.model, &one);
+    try testing.expectEqual(@as(?anyerror, null), one[0].err);
+    try testing.expectEqualSlices(u32, want, one[0].got.items);
+    try testing.expect(s.far_rounds > 0 and s.far_rows > 4 * s.far_rounds);
+}

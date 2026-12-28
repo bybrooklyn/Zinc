@@ -182,6 +182,19 @@ test "Metal: experts on the GPU read in small pieces, or computed by the process
 }
 
 test "Metal: rounds of several rows with part of the experts on the GPU give the bits of steps, cut back or not" {
+    try rowsAsSteps(.{ 2, 3, 1, 4, 5, 2 }); // (5: more than fit together)
+}
+
+test "Metal: the long rounds of ZINC_COPY_ROWS on the GPU, up to 16 rows, give the bits of steps" {
+    xgpu.rows_test = 16;
+    defer xgpu.rows_test = null;
+    const verify_dev = @import("verify_dev.zig");
+    verify_dev.metal_rounds = true; // (past the PLE ring's frames)
+    defer verify_dev.metal_rounds = false;
+    try rowsAsSteps(.{ 16, 3, 9, 1, 13, 5 });
+}
+
+fn rowsAsSteps(sizes: [6]usize) !void {
     if (comptime !hal.metal) return error.SkipZigTest;
     const verify_dev = @import("verify_dev.zig");
     const gdn_round = @import("gdn_round.zig");
@@ -195,7 +208,7 @@ test "Metal: rounds of several rows with part of the experts on the GPU give the
     defer xwrap.room_test = null;
     defer if (comptime stop.sim) stop.zinc_sim_async(false);
     const gpa = testing.allocator;
-    var toks: [40]u32 = undefined;
+    var toks: [96]u32 = undefined;
     for (&toks, 0..) |*t, i| t.* = @intCast(7 + i * 37 % 290);
     var want: ?[]f32 = null; // [toks][V], of single steps
     defer if (want) |w| gpa.free(w);
@@ -222,18 +235,19 @@ test "Metal: rounds of several rows with part of the experts on the GPU give the
         defer st.dev = null;
         xtier.current = s.f.t;
         defer xtier.current = null;
-        const rows = try gpa.alloc(f32, 5 * V);
+        const rows = try gpa.alloc(f32, 16 * V);
         defer gpa.free(rows);
         if (want == null) want = try gpa.alloc(f32, toks.len * V);
         var at: usize = 0;
         var r: usize = 0;
-        while (at + 5 <= toks.len) : (r += 1) {
+        while (at + @as(usize, if (rounds) 16 else 1) <= toks.len) : (r += 1) { // (steps: all of want)
             for (0..s.f.t.hot.len) |i| { // experts come and go
                 const hot = i % 5 != r % 5 and i % 2 == 0;
                 if (s.f.t.hot[i] != hot) _ = xpaged.apply(s.f.t, s.f.t.paged.?, i, hot);
             }
-            const n = if (rounds) ([_]usize{ 2, 3, 1, 4, 5, 2 })[r % 6] else 1; // (5: more than fit together)
-            const kept = if (r % 4 == 1) n - 1 else n;
+            const n = if (rounds) sizes[r % 6] else 1;
+            // (long ones cut far back too, past the PLE ring's frames)
+            const kept = if (r % 4 == 1) n - 1 else if (r % 4 == 2 and n > 5) n / 2 else n;
             if (n == 1) {
                 const lg = (try m.step(&st, toks[at], true)).?;
                 if (rounds) try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want.?[at * V ..][0..V]), std.mem.sliceAsBytes(lg)) else @memcpy(want.?[at * V ..][0..V], lg);

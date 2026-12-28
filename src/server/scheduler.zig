@@ -98,6 +98,8 @@ pub const Scheduler = struct {
     trees: u64 = 0, // rounds with a second branch
     undrafted: u64 = 0, // rounds whose drafts had no room to be verified
     long_rounds: u64 = 0, // rounds of a long copied run (spec_copy)
+    far_rounds: u64 = 0, // a Mac's: rounds of copied text past the usual rows (ZINC_COPY_ROWS)
+    far_rows: u64 = 0,
     // read-ahead (drafts, docs/29): set by a real request's submit, ends the drafts running
     preempt: std.atomic.Value(bool) = .init(false),
     spec_runs: u64 = 0, // drafts that ran to the end
@@ -1474,12 +1476,20 @@ pub const Scheduler = struct {
     }
 
     /// End t's request (normally or cancelled): its state stays consistent for the next turn.
+    /// The log's count of the long rounds so far, after a reply that had some or could have.
+    fn tellFar(s: *Scheduler) void {
+        if (builtin.is_test or @import("debug_env").copyRows() == 0 or @import("../gpu/hal.zig").metal == false) return;
+        const mean = if (s.far_rounds > 0) @as(f64, @floatFromInt(s.far_rows)) / @as(f64, @floatFromInt(s.far_rounds)) else 0;
+        std.debug.print("zn: long rounds of copied text so far: {d}, {d:.1} rows each\n", .{ s.far_rounds, mean });
+    }
+
     pub fn finish(s: *Scheduler, t: *Ticket) void {
         if (t.slot_released) { // parked: the slot is another request's now, never touch it
             s.retireReleased(t);
             return s.done(t, error.ClientDisconnected);
         }
         const ss = s.sessionOf(t.slot);
+        s.tellFar();
         if (s.bd) |*b| b.detach(&ss.st) catch {
             ss.forget();
         };

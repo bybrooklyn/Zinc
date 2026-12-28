@@ -1053,6 +1053,19 @@ pub const Session = struct {
         return c.fill(history, out) catch false;
     }
 
+    /// Tests: these in place of what spec_copy is sure of.
+    pub var sure_test: ?*const fn ([]const u32, []u32) usize = null;
+
+    /// Drafts of copied text for a long round on a Mac's GPU (ZINC_COPY_ROWS): how many of out, 0 none.
+    pub fn copySure(self: *Session, history: []const u32, out: []u32) usize {
+        if (@import("builtin").is_test) if (sure_test) |f| {
+            _ = self.longCopy();
+            return f(history, out);
+        };
+        const c = self.longCopy() orelse return 0;
+        return c.sure(history, @import("metal_drafts.zig").most, out) catch 0;
+    }
+
     /// How many rows of out copyFill takes: a Mac's GPU computes no more than these at once.
     pub fn fillRows(n: usize) usize {
         const drafts = @import("metal_drafts.zig");
@@ -1144,21 +1157,24 @@ pub const Session = struct {
         self.spec_depth.fixed_draft = options.drafter.taps;
         @import("metal_drafts.zig").price(&self.st, &self.spec_depth);
         const paths: usize = if (tree) 2 else 1;
-        const tokens = try alloc.alloc(u32, cap + 2);
+        // copied text may draft past the drafter's depth, on a Mac whose GPU takes more rows
+        const wide: usize = if (!@import("../gpu/hal.zig").metal or self.st.dev == null or tree or !options.drafter.long or self.constraint != null or !verify_dev.metal_rounds) 0 else @min(@import("metal_drafts.zig").copyMost(), budget - 2, verify_dev.Verify.maxAlone(&self.st) - 1);
+        const span = if (wide > @import("metal_drafts.zig").most) @max(cap, wide) else cap;
+        const tokens = try alloc.alloc(u32, span + 2);
         defer alloc.free(tokens);
         const alt_out = try alloc.alloc(u32, if (tree) cap else 0);
         defer alloc.free(alt_out);
-        const own_buf = try alloc.alloc(u32, cap);
+        const own_buf = try alloc.alloc(u32, span);
         defer alloc.free(own_buf);
         const nodes = try alloc.alloc(u32, if (tree) 2 * (cap + 1) else 0);
         defer alloc.free(nodes);
-        const chain = try alloc.alloc(u32, cap + 1); // a chain round's nodes, for recycling
+        const chain = try alloc.alloc(u32, span + 1); // a chain round's nodes, for recycling
         defer alloc.free(chain);
-        const logits = try alloc.alloc(f32, try std.math.mul(usize, paths * (cap + 1), V));
+        const logits = try alloc.alloc(f32, try std.math.mul(usize, paths * (span + 1), V));
         defer alloc.free(logits);
         // the main model's final streams of each verified position, for an MTP drafter
         const d = options.drafter;
-        const rows = try alloc.alloc(f32, if (d.accept != null and !d.taps) paths * (cap + 1) * self.st.streams.len else 0);
+        const rows = try alloc.alloc(f32, if (d.accept != null and !d.taps) paths * (span + 1) * self.st.streams.len else 0);
         defer alloc.free(rows);
         var snapshot: ?Snapshot = null;
         defer if (snapshot) |*snap| snap.deinit();
@@ -1195,7 +1211,8 @@ pub const Session = struct {
                     continue;
                 }
             };
-            const out = tokens[1..][0..@min(cap, budget - produced - 1)];
+            const out = tokens[1..][0..@min(span, budget - produced - 1)];
+            const usual = @min(out.len, cap); // the drafter's
             const history_len = self.history.items.len;
             try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
             self.history.appendAssumeCapacity(last);
@@ -1205,13 +1222,16 @@ pub const Session = struct {
             if (options.mix) |mx| mx.skip(); // (plan sets it when the mix drafts)
             const forced = if (self.constraint) |c| c.forced() else &.{};
             // where no long round runs, copied text fills this one: not the drafter's to price or score
-            const copied = d.long and (self.st.dev == null or @import("../gpu/hal.zig").metal) and self.constraint == null and gate.paused == 0 and self.copyFill(self.history.items, out[0..fillRows(@min(out.len, options.max_draft))]);
-            const proposed = if (copied) fillRows(@min(out.len, options.max_draft)) else if (forced.len > 0 and out.len > 0) blk: {
+            const may_copy = d.long and (self.st.dev == null or @import("../gpu/hal.zig").metal) and self.constraint == null and gate.paused == 0;
+            const sure = if (may_copy and span > cap) self.copySure(self.history.items, out[0..@min(out.len, wide)]) else 0;
+            const short = fillRows(@min(usual, options.max_draft));
+            const copied = sure > 0 or (may_copy and self.copyFill(self.history.items, out[0..short]));
+            const proposed = if (copied) (if (sure > 0) sure else short) else if (forced.len > 0 and out.len > 0) blk: {
                 const n = @min(forced.len, out.len); // the grammar's forced run: drafts that hold
                 @memcpy(out[0..n], forced[0..n]);
                 break :blk n;
             } else if (out.len > 0 and gate.paused == 0) blk: {
-                const most = @min(out.len, options.max_draft);
+                const most = @min(usual, options.max_draft);
                 if (options.adapt) self.spec_depth.atContext(self.st.pos);
                 if (options.prior) |pr| self.spec_depth.seed(pr);
                 const want = if (options.mix) |mx| (if (mx.plan(&self.spec_depth, most, tree, self.history.items).a) |a| a.k else 0) else if (options.adapt) self.spec_depth.pick(most) else most;
@@ -1237,7 +1257,7 @@ pub const Session = struct {
             var alt_n: usize = 0;
             if (tree and out.len > 0 and !copied) {
                 const a = options.alt.?;
-                const got = @min(a.propose(a.ctx, self.history.items, alt_out[0..out.len]), out.len);
+                const got = @min(a.propose(a.ctx, self.history.items, alt_out[0..usual]), usual);
                 while (alt_n < got and alt_out[alt_n] < V) alt_n += 1; // up to an invalid ID
             }
             self.history.shrinkRetainingCapacity(history_len);
@@ -1295,10 +1315,10 @@ pub const Session = struct {
                 return e;
             };
             const verify_ns = Gpu.now() - verify_start;
-            // two branches that went as one (no mirror, no room): the mix stops planning trees
+            // two branches that went as one (no mirror, no span): the mix stops planning trees
             if (options.mix) |mx| if (k > 0 and alt.len > 0 and !round.tree) mx.treeFailed();
             const distinct = if (sel) |s| s.end(&self.spec_depth, &self.st) else null;
-            // a round's rows as verified (drafts dropped for want of room: a plain step)
+            // a round's rows as verified (drafts dropped for want of span: a plain step)
             const rows_n = if (!round.verified_draft) 1 else if (round.tree) k + alt.len + 2 else k + 1;
             self.recycle(options, params, round, if (round.tree) nodes[0..rows_n] else chain[0..rows_n], logits);
             // each drafter scored by how many of its own drafts lead what came out
@@ -1321,7 +1341,12 @@ pub const Session = struct {
             }
             // the head's feed is part of a round's time (plain rounds feed it too)
             const feed_ns = Gpu.now() - feed_start;
-            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, if (copied) 0 else proposed, distinct);
+            // (a long round of copied text is not one of the drafter's sizes)
+            const long_copy = sure > 0 and rows_n > @import("metal_drafts.zig").most + 1;
+            if (copied and span > cap) if (self.copy) |*c| {
+                c.shy = own_accepted < own.len;
+            };
+            if (options.adapt and !long_copy) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, if (copied) 0 else proposed, distinct);
             if (self.st.decode_profile) |profile| {
                 const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
                 timing.total_ns += self.decodeElapsed(round_start);
@@ -1349,7 +1374,7 @@ pub const Session = struct {
                 round_log.add(one);
             }
             if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
-            if (copy) |c| c.usual(round.consumed, Gpu.now() - start_ns);
+            if (copy) |c| if (!long_copy) c.usual(round.consumed, Gpu.now() - start_ns);
             if (try self.emitRound(tokens[1 .. round.consumed + 1], stop_id, &produced, &last, ctx, on_token)) return produced;
         }
         return produced;
