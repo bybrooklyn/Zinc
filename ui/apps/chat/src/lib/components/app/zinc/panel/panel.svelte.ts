@@ -18,6 +18,8 @@ class Panel {
 	/** the chat it is open for */
 	chat = $state<string | null>(null);
 	active = $state('');
+	/** asked for under Files: build output is listed too */
+	all = $state(false);
 	private closed = typeof localStorage === 'undefined' ? new Set<string>() : load();
 	/** the file last written */
 	private written = '';
@@ -27,6 +29,7 @@ class Panel {
 	open(chat: string, path: string): void {
 		this.chat = chat;
 		this.active = path;
+		this.all = !path;
 		this.picked = chat;
 		if (this.closed.delete(chat)) this.save();
 	}
@@ -47,6 +50,7 @@ class Panel {
 		if (this.chat === chat && this.picked === chat) return;
 		if (this.chat === chat && this.written === path) return;
 		this.written = path;
+		this.all = false;
 		this.chat = chat;
 		this.active = path;
 	}

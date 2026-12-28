@@ -157,7 +157,7 @@ test('the same work keeps its clock', () => {
 
 test('files of a chat', () => {
 	const f = filesOf([step({ name: 'write_file', args: { path: 'a.rs', content: 'x\ny\n' } }), step({ id: 'e', name: 'edit_file', args: { path: 'a.rs' } })], 'c1');
-	expect(f).toEqual([{ path: 'a.rs', content: undefined, writing: false, added: undefined, url: '/zinc/files/w/c1/a.rs' }]);
+	expect(f).toEqual([{ path: 'a.rs', content: undefined, writing: false, tool: true, at: 2, added: undefined, url: '/zinc/files/w/c1/a.rs' }]);
 });
 
 test('the bulb shows the stored thinking', () => {

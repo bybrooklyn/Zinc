@@ -41,7 +41,7 @@
 /* the sheet */
 .nb-sheet { display: flex; flex-direction: column; flex: 1; min-width: 0; margin-top: 14px; overflow: hidden; background: var(--nb-sheet); border-radius: 22px 0 0 0; }
 .nb-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; container-type: inline-size; }
-.nb-scroll { scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--nb-track) transparent; flex: 1; min-height: 0; overflow-y: auto; }
+.nb-scroll { overflow-x: hidden; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--nb-track) transparent; flex: 1; min-height: 0; overflow-y: auto; }
 .nb-column, .nb-foot { display: flex; flex-direction: column; width: 100%; max-width: 788px; margin-inline: auto; }
 .nb-column { padding: 34px 24px 40px; }
 .nb-foot { position: relative; flex: none; max-width: calc(788px + var(--nb-gutter, 0px)); padding: 0 calc(24px + var(--nb-gutter, 0px) / 2) 24px; }
@@ -147,7 +147,7 @@
 :root:has(.nb-think[data-state='open'][data-side='top']) .nb-start .nb-hello { opacity: 0; }
 
 /* the second sheet: the chat's files */
-.nb-panel { display: flex; flex-direction: column; flex: none; width: min(640px, 44vw); min-width: 0; margin: 14px 0 0 10px; overflow: hidden; background: var(--nb-sheet); border-radius: 22px 0 0 0; font-family: var(--nb-font); color: var(--nb-text); }
+.nb-panel { position: relative; display: flex; flex-direction: column; flex: none; width: var(--nb-wide, min(640px, 44vw)); max-width: 70vw; outline: none; min-width: 0; margin: 14px 0 0 10px; overflow: hidden; background: var(--nb-sheet); border-radius: 22px 0 0 22px; font-family: var(--nb-font); color: var(--nb-text); }
 .nb-panel .zs-tabs { display: flex; align-items: center; gap: 14px; padding: 20px 24px 14px; font-size: 15px; color: var(--nb-dim); }
 .nb-panel .zs-tablist { display: flex; flex: 1; min-width: 0; gap: 26px; overflow-x: auto; }
 .nb-panel .zs-tablist button { flex: none; color: var(--nb-dim); }
@@ -164,7 +164,7 @@
 .nb-panel .zs-foot { display: flex; justify-content: space-between; gap: 16px; padding: 14px 24px; font-size: 14px; color: var(--nb-dim); }
 .nb-panel .zs-foot .zs-writing-note { color: var(--nb-live); }
 @media (max-width: 1299px) {
-	.nb-panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; width: min(640px, 92vw); box-shadow: -12px 0 32px rgb(0 0 0 / 0.3); }
+	.nb-panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; width: min(640px, 92vw); max-width: none; box-shadow: -12px 0 32px rgb(0 0 0 / 0.3); }
 }
 
 /* no hover under a finger: a long press opens the menu, the open chat shows its dots */
@@ -216,3 +216,18 @@
 .nb-ask-buttons .nb-ask-yes, .nb-ask-buttons .nb-ask-yes:hover { border-color: var(--nb-orange); background: var(--nb-orange); color: #1a1816; font-weight: 600; }
 .nb-ask-buttons .nb-ask-no { border-color: transparent; }
 @media (max-width: 767px) { .nb-ask-buttons button { min-height: 42px; } }
+
+/* beside the files both surfaces are rounded where they face each other, and the scrollbar stays
+   out of the corners */
+@media (min-width: 1300px) {
+	.nb-frame:has(> .nb-panel) > .nb-sheet { border-radius: 22px; }
+	.nb-frame:has(> .nb-panel) .nb-chat:not(.nb-start) .nb-scroll { margin-block: 16px 0; }
+	.nb-frame:has(> .nb-panel) .nb-chat:not(.nb-start) .nb-column { padding-top: 18px; }
+}
+.nb-grip { position: absolute; z-index: 1; top: 22px; bottom: 22px; left: 0; width: 8px; cursor: col-resize; touch-action: none; }
+.nb-grip:hover, .nb-grip:active, .nb-grip:focus-visible { background: linear-gradient(90deg, var(--nb-orange) 2px, transparent 2px); outline: none; }
+.nb-find { display: flex; align-items: center; gap: 12px; margin: 0 24px 10px; font-size: 14px; color: var(--nb-dim); }
+.nb-find input { flex: 1; min-width: 0; height: 32px; padding: 0 12px; border: 1px solid var(--nb-card-edge); border-radius: 10px; background: var(--nb-card); color: var(--nb-text); font: 13.5px var(--nb-mono); }
+::highlight(nb-find) { background: color-mix(in srgb, var(--nb-orange) 45%, transparent); }
+@media (max-width: 1299px) { .nb-grip { display: none; } }
+.nb-find input:focus, .nb-find input:focus-visible { outline: none; border-color: var(--nb-orange); box-shadow: none; }

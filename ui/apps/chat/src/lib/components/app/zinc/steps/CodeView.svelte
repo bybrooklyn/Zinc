@@ -19,8 +19,11 @@
 		/** a line's height in px */
 		line?: number;
 		start?: number;
+		/** words to mark, and the line (from 0) to bring into view */
+		find?: string;
+		jump?: number;
 	}
-	let { text, lang = '', live = false, numbers = true, fold, fill = false, start = 1, line = 20 }: Props = $props();
+	let { text, lang = '', live = false, numbers = true, fold, fill = false, start = 1, line = 20, find = '', jump }: Props = $props();
 
 	const LINE = $derived(line);
 	const CHUNK = 100;
@@ -70,6 +73,40 @@
 			out.push({ n: i, tokens: lines[i % CHUNK] ?? [] });
 		}
 		return out;
+	});
+
+	$effect(() => {
+		if (jump === undefined || !box) return;
+		follow = false;
+		box.scrollTop = Math.max(0, jump * LINE - box.clientHeight / 3);
+		top = box.scrollTop;
+	});
+	// marked over the text as it is drawn: nothing in the page is changed for it
+	$effect(() => {
+		void rows;
+		const q = find.toLowerCase();
+		if (!q || !box || !('highlights' in CSS)) return;
+		const marks = new Highlight();
+		for (const code of box.querySelectorAll('.zs-row code')) {
+			const walk = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+			const nodes: [Node, number][] = [];
+			let all = '';
+			for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+				nodes.push([n, all.length]);
+				all += n.textContent;
+			}
+			const at = (i: number) => nodes.findLast(([, from]) => from <= i)!;
+			for (let i = all.toLowerCase().indexOf(q); i >= 0; i = all.toLowerCase().indexOf(q, i + q.length)) {
+				const [a, from] = at(i);
+				const [b, to] = at(i + q.length - 1);
+				const range = new Range();
+				range.setStart(a, i - from);
+				range.setEnd(b, i + q.length - to);
+				marks.add(range);
+			}
+		}
+		CSS.highlights.set('nb-find', marks);
+		return () => void CSS.highlights.delete('nb-find');
 	});
 
 	function onscroll() {
