@@ -115,6 +115,33 @@ pub fn usage(s: Snapshot, cut: bool) u64 {
     return n;
 }
 
+/// `usage(snapshotCut(..))` for a check during a run: one stat an entry, no file opened, no name kept.
+pub fn measure(a: std.mem.Allocator, io: std.Io, root: []const u8, cut: *bool) !u64 {
+    var d = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
+    defer d.close(io);
+    var w = try d.walkSelectively(a);
+    defer {
+        while (w.stack.items.len > 1) w.leave(io);
+        w.deinit();
+    }
+    var n: u64 = 0;
+    var seen: usize = 0;
+    while (w.next(io) catch null) |e| : (seen += 1) {
+        if (seen >= max_walk) {
+            cut.* = true;
+            break;
+        }
+        if (e.kind == .directory) {
+            enterNoFollow(a, io, &w, e) catch {};
+            continue;
+        }
+        if (e.kind != .file and e.kind != .unknown) continue;
+        const st = e.dir.statFile(io, e.basename, .{ .follow_symlinks = false }) catch continue;
+        if (st.kind == .file) n +|= st.size;
+    }
+    return n;
+}
+
 /// Free bytes on the filesystem holding `path`; null where unknown (not Linux). A var so a test can fake it.
 pub var freeFn: *const fn ([]const u8) ?u64 = realFree;
 
@@ -133,8 +160,12 @@ fn realFree(path: []const u8) ?u64 {
 /// past `max_walk` at the start (`blind`, only when the disk's free bytes are known) is a lower bound:
 /// `quota - quota/16` or the bytes seen, so a run may write files up to quota/16, and `diskFull` bounds the rest.
 pub fn usageQ(s: Snapshot, cut: bool, blind: bool, quota: u64) u64 {
-    if (!cut) return usage(s, false);
-    return if (blind) @max(usage(s, false), quota - quota / 16) else std.math.maxInt(u64);
+    return asQuota(usage(s, false), cut, blind, quota);
+}
+
+fn asQuota(bytes: u64, cut: bool, blind: bool, quota: u64) u64 {
+    if (!cut) return bytes;
+    return if (blind) @max(bytes, quota - quota / 16) else std.math.maxInt(u64);
 }
 
 /// A blind run's bound: the disk lost more than `quota` free bytes since `free0`.
@@ -148,6 +179,56 @@ pub fn diskFull(path: []const u8, free0: ?u64, quota: u64) bool {
 pub fn walkGap(walk_ms: i64) i64 {
     return std.math.clamp(8 * walk_ms, 50, 2000);
 }
+
+/// The quota while a program runs. A walk costs in proportion to the tree, so it comes after `walkGap`;
+/// the disk's free bytes (one syscall, every 50 ms) bring it forward once they fell, since the last walk,
+/// by more than the room that walk left. Other programs' writes then cost one walk, not one every 50 ms.
+pub const Watch = struct {
+    work: []const u8,
+    quota: u64,
+    /// Usage as the run began: a run that started over quota may still delete.
+    start: u64,
+    blind: bool,
+    free0: ?u64,
+    next_check: i64 = 0,
+    next_walk: i64 = 0,
+    free_then: ?u64,
+    room: u64,
+    walks: u32 = 0,
+
+    pub fn init(work: []const u8, quota: u64, start: u64, blind: bool, free0: ?u64) Watch {
+        return .{ .work = work, .quota = quota, .start = start, .blind = blind, .free0 = free0, .free_then = free0, .room = roomAt(quota, start) };
+    }
+
+    /// Never under quota/16: a nearly full workspace on a busy disk would walk without a pause.
+    fn roomAt(quota: u64, used: u64) u64 {
+        return @max(quota -| used, quota / 16);
+    }
+
+    /// True: the run filled its quota and is to be killed.
+    pub fn over(w: *Watch, a: std.mem.Allocator, io: std.Io) bool {
+        const t0 = nowMs(io);
+        if (t0 < w.next_check) return false;
+        w.next_check = t0 + 50;
+        if (w.blind and diskFull(w.work, w.free0, w.quota)) return true;
+        if (t0 < w.next_walk and !diskFull(w.work, w.free_then, w.room)) return false;
+        w.free_then = freeFn(w.work); // before the walk: what is written during it counts for the next
+        w.walks += 1;
+        var cut = false;
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        const bytes = measure(arena.allocator(), io, w.work, &cut);
+        const t1 = nowMs(io);
+        w.next_walk = t1 + walkGap(t1 - t0);
+        const u = asQuota(bytes catch return false, cut, w.blind, w.quota);
+        w.room = roomAt(w.quota, u);
+        return u >= w.quota and u > w.start;
+    }
+
+    fn nowMs(io: std.Io) i64 {
+        return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
+    }
+};
 
 /// Files new or changed since `before`, contents included while under `budget` bytes in all.
 pub fn changed(a: std.mem.Allocator, io: std.Io, root: []const u8, before: Snapshot, budget: usize) ![]File {
@@ -215,4 +296,65 @@ test "sandbox_files: a FIFO in the workspace is skipped, never opened for readin
     try t.expectEqualStrings("reg", ch[0].name);
     const snap = try snapshot(arena.allocator(), t.io, root);
     try t.expect(!snap.contains("pipe"));
+}
+
+test "sandbox_files: measure counts what a snapshot counts (#196)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "a/b");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "top", .data = "12345" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "a/b/deep", .data = "123" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "locked", .data = "1234567" });
+    try tmp.dir.setFilePermissions(t.io, "locked", .fromMode(0), .{});
+    try tmp.dir.symLink(t.io, "/etc/passwd", "out", .{});
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(t.io, &buf)];
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var cut = false;
+    const snap = try snapshotCut(arena.allocator(), t.io, root, &cut);
+    try t.expectEqual(@as(u64, 15), usage(snap, cut));
+    try t.expectEqual(@as(u64, 15), try measure(arena.allocator(), t.io, root, &cut));
+    try t.expect(!cut);
+    max_walk = 2;
+    defer max_walk = 100_000;
+    _ = try measure(arena.allocator(), t.io, root, &cut);
+    try t.expect(cut);
+}
+
+var disk_free: u64 = 0;
+fn setFree(_: []const u8) ?u64 {
+    return disk_free;
+}
+
+test "sandbox_files: a fall in free disk larger than the room left brings the walk forward, once (#196)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(t.io, &buf)];
+    const saved = freeFn;
+    freeFn = setFree;
+    defer freeFn = saved;
+    disk_free = 1 << 30;
+    var w: Watch = .init(root, 1600, 0, false, disk_free);
+    try t.expect(!w.over(t.allocator, t.io)); // the first walk: empty
+    try t.expectEqual(@as(u32, 1), w.walks);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "big", .data = &@as([2000]u8, @splat('x')) });
+    w.next_walk = std.math.maxInt(i64); // as after the walk of a huge tree
+    disk_free -= 1000; // under the room (1600): no walk
+    w.next_check = 0;
+    try t.expect(!w.over(t.allocator, t.io));
+    try t.expectEqual(@as(u32, 1), w.walks);
+    disk_free -= 1000; // past it
+    w.next_check = 0;
+    try t.expect(w.over(t.allocator, t.io));
+    try t.expectEqual(@as(u32, 2), w.walks);
+    w.next_walk = std.math.maxInt(i64); // and the disk stays low: nothing new to look at
+    w.next_check = 0;
+    _ = w.over(t.allocator, t.io);
+    try t.expectEqual(@as(u32, 2), w.walks);
 }

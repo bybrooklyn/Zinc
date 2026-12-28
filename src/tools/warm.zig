@@ -1183,7 +1183,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
         var tail_len: usize = 0;
         var chunk: [65536]u8 = undefined;
         var next_check: i64 = p.nowMs();
-        var next_walk: i64 = next_check;
+        var watch: ws.Watch = .init(s.work, limits.quota_bytes, used, blind, free0);
         while (true) {
             if (have_rc) break :pump; // found in a discarded (past-cap) chunk
             if (std.mem.indexOf(u8, out.items[search_from..], marker)) |at0| {
@@ -1234,27 +1234,9 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                     if (used_s >= @as(f64, @floatFromInt(limits.cpu_s))) cpu_hit = true;
                 };
                 if (cpu_hit) break :pump;
-                if (limits.quota_bytes > 0) {
-                    const low = ws.diskFull(s.work, free0, limits.quota_bytes); // cheap: every 50 ms
-                    if (blind and low) {
-                        quota_hit = true;
-                        break :pump;
-                    }
-                    if (low or p.nowMs() >= next_walk) { // low: this run or another program wrote a lot, so look now
-                        var qa = std.heap.ArenaAllocator.init(a);
-                        defer qa.deinit();
-                        var c2 = false;
-                        const w0 = p.nowMs();
-                        const sn = ws.snapshotCut(qa.allocator(), io, s.work, &c2) catch null;
-                        next_walk = p.nowMs() + ws.walkGap(p.nowMs() - w0); // big trees: walk in proportion to its cost
-                        if (sn) |snap| {
-                            const u = ws.usageQ(snap, c2, blind, limits.quota_bytes);
-                            if (u >= limits.quota_bytes and u > used) {
-                                quota_hit = true;
-                                break :pump;
-                            }
-                        }
-                    }
+                if (limits.quota_bytes > 0 and watch.over(a, io)) {
+                    quota_hit = true;
+                    break :pump;
                 }
             }
             if (libc.poll(&fds, fds.len, 50) < 0) continue;

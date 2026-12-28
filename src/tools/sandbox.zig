@@ -359,7 +359,7 @@ pub fn baseArgv(ar: std.mem.Allocator, bwrap: []const u8, filter: i32, L: Limits
 }
 
 /// Reads both pipes until EOF and exit, capped, discarding the rest. True on the deadline.
-/// Re-measures the workspace every 50 ms; past quota AND grown since the run started, kills the child
+/// Watches the workspace (`ws.Watch`); past quota AND grown since the run started, kills the child
 /// (quota_hit). A run that starts over quota already has RLIMIT_FSIZE 0 (no writes), so it may still
 /// delete: killing it at the first check made deleting racy (2026-12-09 flake).
 fn pump(a: std.mem.Allocator, io: std.Io, child: *std.process.Child, out: *std.ArrayList(u8), err: *std.ArrayList(u8), truncated: *bool, deadline: i64, cap: usize, work: []const u8, quota: u64, start_used: u64, blind: bool, free0: ?u64, quota_hit: *bool, emit: ?@import("tool.zig").Ctx.Emit) !bool {
@@ -377,35 +377,14 @@ fn pump(a: std.mem.Allocator, io: std.Io, child: *std.process.Child, out: *std.A
     };
     var exited = pidfd < 0;
     var buf: [65536]u8 = undefined;
-    var next_check: i64 = now(io);
-    var next_walk: i64 = next_check;
+    var watch: ws.Watch = .init(work, quota, start_used, blind, free0);
     while (fds[0].fd >= 0 or fds[1].fd >= 0 or !exited) {
         const left = deadline - now(io);
         if (left <= 0) return true;
         if (libc.poll(&fds, fds.len, @intCast(@min(left, 50))) < 0) continue;
-        // quota enforcement mid-run: walk the workspace without failing the pump on errors
-        if (now(io) >= next_check) {
-            next_check = now(io) + 50;
-            const low = ws.diskFull(work, free0, quota); // cheap: every 50 ms
-            if (blind and low) {
-                quota_hit.* = true;
-                return true;
-            }
-            if (low or now(io) >= next_walk) { // low: this run or another program wrote a lot, so look now
-                const w0 = now(io);
-                var arena = std.heap.ArenaAllocator.init(a);
-                defer arena.deinit();
-                var c2 = false;
-                const snap = ws.snapshotCut(arena.allocator(), io, work, &c2) catch null;
-                next_walk = now(io) + ws.walkGap(now(io) - w0); // big trees: walk in proportion to its cost
-                if (snap) |s| {
-                    const u = ws.usageQ(s, c2, blind, quota);
-                    if (u >= quota and u > start_used) {
-                        quota_hit.* = true;
-                        return true;
-                    }
-                }
-            }
+        if (watch.over(a, io)) {
+            quota_hit.* = true;
+            return true;
         }
         for (fds[0..2], [2]*std.ArrayList(u8){ out, err }, 0..) |*p, list, idx| {
             if (p.fd < 0 or p.revents == 0) continue;
