@@ -13,7 +13,7 @@ const Kind = bpx.Kind;
 /// The next lower format (null for BP2): q8s -> q6 -> q4 -> bp3 -> bp2; the legacy q8 -> q4.
 pub fn lower(k: Kind) ?Kind {
     return switch (k) {
-        .bp2 => null,
+        .bp2, .tcq15t, .tcq2t, .tcq25t => null, // (no plain rounding into the low-rate trellises)
         .bp3, .tcq3, .tcq3r => .bp2,
         .q4, .tcq4 => .bp3,
         .q8 => .q4,
