@@ -514,11 +514,11 @@ fn attach(io: std.Io, ckpt: *engine.Checkpoint, m: *engine.Model, mapped: []cons
     // (a chip that shares the RAM holds the experts itself: a locked or copied set would be a second one)
     const shares = engine.placement_shared.chip != null and !envIs("ZINC_EXPERTS_RAM", "1");
     // (Linux: what would leave little RAM free stays file pages, which the kernel can take back)
-    const room = !builtinLinux() or envIs("ZINC_EXPERTS_RAM", "1") or engine.ram_budget.mayHold(availableRam(io) -| doubtfulRam(io), mapped.len);
+    const room = !builtinLinux() or engine.ram_budget.mayHold(availableRam(io) -| doubtfulRam(io), mapped.len);
     if (!room and !partial and !shares) try out.print("zn: experts not locked: {d:.1} GiB of RAM to count on, and 4 GiB are to stay free beside them\n", .{@as(f64, @floatFromInt(availableRam(io) -| doubtfulRam(io))) / (1 << 30)});
     const locked = room and !partial and !shares and try lockExperts(mapped, out);
     const floored = room and !locked and !partial and !shares and bg and try floorHere(mapped.len, out);
-    const ram = room and !locked and !floored and !shares and wantRam(io, mapped.len, out);
+    const ram = mayCopy(room, envIs("ZINC_EXPERTS_RAM", "1")) and !locked and !floored and !shares and wantRam(io, mapped.len, out);
     const later = ram and bg;
     const bytes = if (ram and !later) toRam(ckpt, mapped, out) catch mapped else mapped;
     if (bg and (locked or floored)) engine.warm.plan(mapped, if (floored) .charge else .populate);
@@ -905,6 +905,18 @@ fn doubtfulRam(io: std.Io) u64 {
     var buf: [8192]u8 = undefined;
     const text = std.Io.Dir.cwd().readFile(io, "/proc/meminfo", &buf) catch return 0;
     return (psi.meminfo(text) orelse return 0).doubtful();
+}
+
+/// A copy of the experts needs the room a lock needs, or ZINC_EXPERTS_RAM=1: asking for a copy
+/// never gets the pages locked or floored.
+fn mayCopy(room: bool, asked: bool) bool {
+    return room or asked;
+}
+
+test "mayCopy: ZINC_EXPERTS_RAM=1 passes the room check for the copy only" {
+    try std.testing.expect(mayCopy(false, true));
+    try std.testing.expect(!mayCopy(false, false));
+    try std.testing.expect(mayCopy(true, false));
 }
 
 /// MemTotal from /proc/meminfo; 0 if unknown.
