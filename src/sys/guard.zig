@@ -221,6 +221,11 @@ pub fn checkCpu() u8 {
     return cpu_exit;
 }
 
+/// The CPU features this build assumes and this CPU lacks ("" none), for an embedding program.
+pub fn lacks(buf: []u8) []const u8 {
+    return if (x86) missingNames(buf, builtin.cpu.features, nativeSnap()) else "";
+}
+
 fn wrc(s: []const u8) void {
     var off: usize = 0;
     while (off < s.len) {

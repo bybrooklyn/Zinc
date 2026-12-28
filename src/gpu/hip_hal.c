@@ -6,6 +6,7 @@
 
 #include "sys/dl.h"
 #include <errno.h>
+#include "sys/zn_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,7 +90,7 @@ static void note_err(const char *site, hipError_t r) {
         if (logged[c / 8] >> (c % 8) & 1) return;
         logged[c / 8] |= (unsigned char)(1u << (c % 8));
     }
-    fprintf(stderr, "zn: hip: %s: hipError_t %d\n", site, r);
+    zn_errf("zn: hip: %s: hipError_t %d\n", site, r);
 }
 static void bind(void) {
     if (G.ready && tl_dev != G.dev && G.SetDevice && G.SetDevice(G.dev) == 0) tl_dev = G.dev;
@@ -405,7 +406,7 @@ static char *compile(const char *src, int nh, const char **names, const char **t
         size_t ls = 0;
         G.RtcLogSize(p, &ls);
         char *log = ls ? calloc(1, ls + 1) : NULL;
-        if (log && G.RtcLog(p, log) == 0) fprintf(stderr, "zn: hipRTC failed:\n%.4000s\n", log);
+        if (log && G.RtcLog(p, log) == 0) zn_errf("zn: hipRTC failed:\n%.4000s\n", log);
         free(log);
     }
     G.RtcDestroy(&p);

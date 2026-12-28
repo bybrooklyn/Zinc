@@ -124,7 +124,7 @@ test "plain style has ASCII glyphs and no escapes" {
 /// One write to stderr. std.debug.print panics in a `zn` child whose ZINC_PARENT_PID was
 /// unset (sys/child.zig leaves holes in the environment block it reads).
 pub fn writeErr(text: []const u8) void {
-    _ = libc.write(2, text.ptr, text.len);
+    @import("host.zig").writeErr(text);
 }
 
 /// Tests only: with ZINC_UI_DEMO=FILE, append "@@TAG@@ text @@END@@" to FILE (for captures).

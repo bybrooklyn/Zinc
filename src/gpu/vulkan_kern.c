@@ -100,7 +100,7 @@ static const Entry *from_dir(const Entry *e) {
     fclose(f);
     if (!ok) return free(b), free(o), e;
     *o = (Entry){ e->name, b, (size_t)n };
-    fprintf(stderr, "zn: Vulkan kernel %s from %s\n", e->name, path);
+    zn_errf("zn: Vulkan kernel %s from %s\n", e->name, path);
     return o;
 }
 
@@ -121,7 +121,7 @@ void *zinc_vk_get_func(void *mp, const char *name) {
     snprintf(f->name, sizeof f->name, "%s", name);
     bool ok = reflect(w, e->len / 4, f) && f->push <= props.properties.limits.maxPushConstantsSize;
     if (f->coop && !(f->coop_f16 ? has_coop_f16 : has_coop)) return free(w), free(f), NULL; /* (no cooperative matrices here) */
-    if (!ok) fprintf(stderr, "zn: Vulkan kernel %s: parameters unreadable or over %u bytes\n", name, props.properties.limits.maxPushConstantsSize);
+    if (!ok) zn_errf("zn: Vulkan kernel %s: parameters unreadable or over %u bytes\n", name, props.properties.limits.maxPushConstantsSize);
     VkShaderModuleCreateInfo si = { ST_SHADER_MODULE_CREATE_INFO, NULL, 0, e->len, w };
     VkPushConstantRange pr = { SHADER_STAGE_COMPUTE, 0, (f->push + 3) & ~3u };
     VkPipelineLayoutCreateInfo li = { ST_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, pr.size ? 1u : 0u, &pr };
@@ -169,14 +169,14 @@ static void isa_dump(const char *kname, VkPipeline p, uint32_t bx, uint32_t smem
     uint32_t ns = 64;
     for (uint32_t i = 0; i < ns; i++) st[i] = (VkPipelineExecutableStatisticKHR){ ST_PEXEC_STATISTIC, NULL, {0}, {0}, 0, {0} };
     if (gs(dev, &ei, &ns, st) < 0) return;
-    fprintf(stderr, "zn vk isa: %s block %u smem %u:", kname, bx, smem);
+    zn_errf("zn vk isa: %s block %u smem %u:", kname, bx, smem);
     for (uint32_t i = 0; i < ns; i++) {
-        if (st[i].format == 0) fprintf(stderr, " %s=%u", st[i].name, st[i].value.b32);
-        else if (st[i].format == 1) fprintf(stderr, " %s=%lld", st[i].name, (long long)st[i].value.i64);
-        else if (st[i].format == 2) fprintf(stderr, " %s=%llu", st[i].name, (unsigned long long)st[i].value.u64);
-        else fprintf(stderr, " %s=%.3g", st[i].name, st[i].value.f64);
+        if (st[i].format == 0) zn_errf(" %s=%u", st[i].name, st[i].value.b32);
+        else if (st[i].format == 1) zn_errf(" %s=%lld", st[i].name, (long long)st[i].value.i64);
+        else if (st[i].format == 2) zn_errf(" %s=%llu", st[i].name, (unsigned long long)st[i].value.u64);
+        else zn_errf(" %s=%.3g", st[i].name, st[i].value.f64);
     }
-    fprintf(stderr, "\n");
+    zn_errf("\n");
     const char *dir = getenv("ZINC_VK_ISA");
     uint32_t nr = 0;
     if (!gr || !dir || !*dir || gr(dev, &ei, &nr, NULL) != 0 || nr == 0) return;
@@ -227,14 +227,14 @@ static VkPipeline pipeline(Func *f, uint32_t bx, uint32_t by, uint32_t bz, uint3
                                        f->layout, 0, -1 };
     VkPipeline p = 0;
     if (vkCreateComputePipelines(dev, (uint64_t)0, 1, &ci, NULL, &p) != 0) {
-        fprintf(stderr, "zn: Vulkan kernel %s did not build for block %ux%ux%u\n", f->name, bx, by, bz);
+        zn_errf("zn: Vulkan kernel %s did not build for block %ux%ux%u\n", f->name, bx, by, bz);
         return 0;
     }
     pipe_creations++;
     if (isa_on) isa_dump(f->name, p, bx, smemWords(smem) * 4), isa_dumps++;
     if (f->npipes == MAXPIPE) { /* keep up to 64 slots; past that, reuse the new one uncached (no destroy: a submitted command buffer may still use it) */
         static bool warned;
-        if (!warned) { warned = true; fprintf(stderr, "zn: Vulkan kernel %s: over %d pipeline shapes, extra pipelines uncached\n", f->name, MAXPIPE); }
+        if (!warned) { warned = true; zn_errf("zn: Vulkan kernel %s: over %d pipeline shapes, extra pipelines uncached\n", f->name, MAXPIPE); }
         return p;
     }
     memcpy(f->pipes[f->npipes].key, key, sizeof key);
@@ -276,7 +276,7 @@ static void prof_print(void) {
     int nr = 0;
     double per = props.properties.limits.timestampPeriod, total = 0;
     if (!t || !rows || vkGetQueryPoolResults(dev, prof_qp, 0, prof_n * 2, (size_t)prof_n * 16, t, 8, QUERY_RESULT_64 | QUERY_RESULT_WAIT) != 0) {
-        fprintf(stderr, "zn vk prof: no results\n");
+        zn_errf("zn vk prof: no results\n");
         free(t), free(rows);
         return;
     }
@@ -306,24 +306,24 @@ static void prof_print(void) {
             if (q < npair) pairs[q].ms += us * 1e-3, pairs[q].n++;
         }
         if (us >= 1000 && nlong++ < maxlong) /* where in the round, and when */
-            fprintf(stderr, "zn vk prof long gap: %.2f ms at %.1f ms, dispatch %u: %s -> %s\n", us * 1e-3, (double)(int64_t)(t[2 * i] - t[0]) * per * 1e-6, i, prof_name[i - 1], prof_name[i]);
+            zn_errf("zn vk prof long gap: %.2f ms at %.1f ms, dispatch %u: %s -> %s\n", us * 1e-3, (double)(int64_t)(t[2 * i] - t[0]) * per * 1e-6, i, prof_name[i - 1], prof_name[i]);
     }
     for (int k = 0; k < 2; k++) {
-        fprintf(stderr, "zn vk prof gaps: %s", k ? "between buffers" : "inside a buffer");
-        for (int b = 0; b < 5; b++) fprintf(stderr, " | %s %.1f ms %llu", (const char *[]){ "<20us", "<100us", "<500us", "<2ms", "more" }[b], gap[k][b], (unsigned long long)gn[k][b]);
-        fprintf(stderr, "\n");
+        zn_errf("zn vk prof gaps: %s", k ? "between buffers" : "inside a buffer");
+        for (int b = 0; b < 5; b++) zn_errf(" | %s %.1f ms %llu", (const char *[]){ "<20us", "<100us", "<500us", "<2ms", "more" }[b], gap[k][b], (unsigned long long)gn[k][b]);
+        zn_errf("\n");
     }
     for (int j = 0; j < 16; j++) { /* the 16 costliest pairs */
         int m = -1;
         for (int q = 0; q < npair; q++) if (pairs[q].n && (m < 0 || pairs[q].ms > pairs[m].ms)) m = q;
         if (m < 0) break;
-        fprintf(stderr, "zn vk prof wait: %7.1f ms %5u x %s -> %s\n", pairs[m].ms, pairs[m].n, pairs[m].a, pairs[m].b);
+        zn_errf("zn vk prof wait: %7.1f ms %5u x %s -> %s\n", pairs[m].ms, pairs[m].n, pairs[m].a, pairs[m].b);
         pairs[m].n = 0;
     }
     qsort(rows, (size_t)nr, sizeof *rows, prof_cmp);
-    fprintf(stderr, "zn vk prof: %u dispatches, %.1f ms of GPU time in them\n", prof_n, total * 1e-6);
+    zn_errf("zn vk prof: %u dispatches, %.1f ms of GPU time in them\n", prof_n, total * 1e-6);
     for (int r = 0; r < nr && r < 40; r++)
-        fprintf(stderr, "zn vk prof: %-24s %9.1f ms %5.1f%% %8llu calls %8.1f us avg\n", rows[r].name, rows[r].ns * 1e-6, total > 0 ? 100 * rows[r].ns / total : 0,
+        zn_errf("zn vk prof: %-24s %9.1f ms %5.1f%% %8llu calls %8.1f us avg\n", rows[r].name, rows[r].ns * 1e-6, total > 0 ? 100 * rows[r].ns / total : 0,
             (unsigned long long)rows[r].n, rows[r].n ? rows[r].ns * 1e-3 / (double)rows[r].n : 0);
     free(t), free(rows);
 }
@@ -362,7 +362,7 @@ static void prof_init(void) {
             prof_name = calloc(PROF_MAX, sizeof *prof_name);
             prof_cb = calloc(PROF_MAX, sizeof *prof_cb);
             if (getenv("ZINC_VK_PROF_SKIP")) prof_skip = atol(getenv("ZINC_VK_PROF_SKIP")), prof_early = true;
-            if (prof_name && prof_cb && vkCreateQueryPool(dev, &qi, NULL, &prof_qp) == 0) prof_on = 1, atexit(prof_print); else fprintf(stderr, "zn vk prof: no query pool\n");
+            if (prof_name && prof_cb && vkCreateQueryPool(dev, &qi, NULL, &prof_qp) == 0) prof_on = 1, atexit(prof_print); else zn_errf("zn vk prof: no query pool\n");
         }
     }
 }
@@ -390,7 +390,7 @@ bool zinc_vk_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned bx
     const VkPhysicalDeviceLimits *l = &props.properties.limits;
     if (bx * by * bz > l->maxComputeWorkGroupInvocations || smem > l->maxComputeSharedMemorySize || gy > l->maxComputeWorkGroupCount[1] ||
         gz > l->maxComputeWorkGroupCount[2] || gx > l->maxComputeWorkGroupCount[0]) {
-        fprintf(stderr, "zn: Vulkan launch of %s over the device's limits\n", f->name);
+        zn_errf("zn: Vulkan launch of %s over the device's limits\n", f->name);
         lock(&mu);
         Stream *s = st(sp);
         if (s->cap) s->cap->failed = true;

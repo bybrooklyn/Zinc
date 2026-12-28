@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "sys/zn_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,7 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static id nsstr(const char *s) { return M1(id, cls_("NSString"), "stringWithUTF8String:", const char *, s); }
 static const char *cstr(id s) { return s ? M0(const char *, s, "UTF8String") : ""; }
 static void say_err(const char *what, id err) {
-    fprintf(stderr, "zn: Metal %s: %s\n", what, err ? cstr(M0(id, err, "localizedDescription")) : "(no detail)");
+    zn_errf("zn: Metal %s: %s\n", what, err ? cstr(M0(id, err, "localizedDescription")) : "(no detail)");
 }
 
 /* ---- buffers: sorted by base; a pointer resolves to the last base at or below it ---- */
@@ -820,7 +821,7 @@ bool zinc_mtl_launch(void *fp, unsigned gx, unsigned gy, unsigned gz, unsigned b
                 pthread_mutex_unlock(&mu);
             } else nulls |= 1u << i;
             if (!ok) {
-                fprintf(stderr, "zn: Metal launch: parameter %d (%#lx) is not in a GPU buffer\n", i, (unsigned long)v);
+                zn_errf("zn: Metal launch: parameter %d (%#lx) is not in a GPU buffer\n", i, (unsigned long)v);
                 return false;
             }
             M3(void, enc, "setBuffer:offset:atIndex:", id, b, NSUInteger, off, NSUInteger, (NSUInteger)i);

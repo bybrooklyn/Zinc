@@ -9,7 +9,7 @@ static uint64_t used_bytes;
 static volatile bool lost;
 
 static bool lose(const char *why) {
-    if (!lost) fprintf(stderr, "zn: the graphics card is lost: %s\n", why);
+    if (!lost) zn_errf("zn: the graphics card is lost: %s\n", why);
     lost = true;
     return false;
 }
@@ -70,7 +70,7 @@ static bool make_buf(uint64_t bytes, int at, Buf *o) {
     if (r != 0) {
         vkDestroyBuffer(dev, o->buf, NULL);
         uint32_t lim = props.properties.limits.maxMemoryAllocationCount; /* one allocation a buffer; some drivers allow more */
-        if (nbufs >= lim) fprintf(stderr, "zn: Vulkan: allocation failed with %zu buffers; the driver promises only %u\n", nbufs, lim);
+        if (nbufs >= lim) zn_errf("zn: Vulkan: allocation failed with %zu buffers; the driver promises only %u\n", nbufs, lim);
         return false;
     }
     if (vkBindBufferMemory(dev, o->buf, o->mem, 0) != 0 || (host && vkMapMemory(dev, o->mem, 0, rq.size, 0, &o->map) != 0)) {
@@ -341,7 +341,7 @@ static bool submit_cb(Stream *s, VkCommandBuffer cb, bool on_xfer, uint64_t *out
     s->nw = 0;
     if (r != 0) { /* nothing will signal v: no wait may hang on it */
         if (r == DEVICE_LOST) lose("the driver reset it after a fault or a job that took too long");
-        else fprintf(stderr, "zn: Vulkan submit failed (%d)\n", r);
+        else zn_errf("zn: Vulkan submit failed (%d)\n", r);
         s->submitted--;
         return false;
     }

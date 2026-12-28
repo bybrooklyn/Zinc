@@ -3,6 +3,7 @@
 #if defined(__APPLE__)
 #include <dlfcn.h>
 #include <stdint.h>
+#include "sys/zn_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +69,7 @@ static bool ready(void) {
 static id nsstr(const char *s) { return M1(id, cls_("NSString"), "stringWithUTF8String:", const char *, s); }
 static void say(const char *what, id err) {
     const char *why = err ? M0(const char *, M0(id, err, "localizedDescription"), "UTF8String") : "(no detail)";
-    fprintf(stderr, "zn: Neural Engine: %s: %s\n", what, why);
+    zn_errf("zn: Neural Engine: %s: %s\n", what, why);
 }
 static id number(NSInteger v) { return M1(id, cls_("NSNumber"), "numberWithLong:", NSInteger, v); }
 static id dictionary(id key, id value) { return M2(id, cls_("NSDictionary"), "dictionaryWithObject:forKey:", id, value, id, key); }
@@ -185,7 +186,7 @@ bool zn_ane_run(zn_ane *a, int k) {
     else { /* the answer must be in our surface */
         id v = M1(id, out, "featureValueForName:", id, nsstr("y"));
         ok = M0(void *, M0(id, v, "multiArrayValue"), "pixelBuffer") == a->pb[3];
-        if (!ok) fprintf(stderr, "zn: Neural Engine: the answer did not come in our surface\n");
+        if (!ok) zn_errf("zn: Neural Engine: the answer did not come in our surface\n");
     }
     if (a->built) {
         M2(signed char, M0(id, cls_("NSFileManager"), "defaultManager"), "removeItemAtURL:error:", id, a->built, id *, NULL);

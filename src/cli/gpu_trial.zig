@@ -31,6 +31,7 @@ pub fn passes(gpa: std.mem.Allocator, io: std.Io, ordinal: c_int, out: *std.Io.W
     const key = try keyOf(a, &f);
     const path = try pathOf(a, io);
     const old = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 10)) catch "";
+    if (@import("../sys/host.zig").embedded) return embedded(kept(old, key), ordinal != hal.auto_ordinal, out);
     const v = kept(old, key) orelse blk: {
         try out.writeAll("zn: first start with this graphics card and driver: trying them out (some seconds, only once)\n");
         try out.flush();
@@ -41,6 +42,19 @@ pub fn passes(gpa: std.mem.Allocator, io: std.Io, ordinal: c_int, out: *std.Io.W
     if (v == .no_matrices) _ = pc.setenv(no_coop, "1", 1);
     if (text(v)) |s| try out.print("zn: {s}\n", .{s});
     return v != .bad;
+}
+
+/// A library starts no child of its host and sets no variable: only the kept answer counts. An
+/// untried card is used when it was asked for by number.
+extern var zn_vk_plain: c_int;
+fn embedded(v: ?Verdict, asked: bool, out: *std.Io.Writer) !bool {
+    const got = v orelse {
+        if (!asked) try out.writeAll("this graphics card and driver were not tried yet: using the processor (run `zn gen` once, or name the card by its number)\n");
+        return asked;
+    };
+    if (got == .no_matrices) zn_vk_plain = 1;
+    if (text(got)) |s| try out.print("{s}\n", .{s});
+    return got != .bad or asked;
 }
 
 /// The answer kept for this card (zn doctor); null: it was not tried yet.

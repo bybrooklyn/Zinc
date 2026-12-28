@@ -2,6 +2,7 @@
 #include "cuda_hal.h"
 
 #include "sys/dl.h"
+#include "sys/zn_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,7 +94,7 @@ static void note_err(const char *site, CUresult r) {
         if (logged[c / 8] >> (c % 8) & 1) return;
         logged[c / 8] |= (unsigned char)(1u << (c % 8));
     }
-    fprintf(stderr, "zn: cuda: %s: CUresult %d\n", site, r);
+    zn_errf("zn: cuda: %s: CUresult %d\n", site, r);
 }
 int zinc_cuda_last_error(void) {
     return tl_err;
