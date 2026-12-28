@@ -201,6 +201,7 @@ fn runCode(_: *const Tool, c: *Ctx, args: Obj) anyerror!tool.Result {
     if (r.killed_oom) try end.writer.writeAll(" (likely out of memory)");
     if (r.truncated) try end.writer.writeAll("\n[output cut]");
     if (r.quota_full) try end.writer.writeAll("\n[the workspace is at its 1 GiB quota: runs cannot write until files are deleted]");
+    if (r.cwd.len > 0) try end.writer.print("\nThe shell is now in {s}, not in the workspace (/work): the next call starts there.", .{r.cwd});
     if (r.files.len > 0) try end.writer.writeAll("\nnew or changed workspace files (shown to the user):");
     for (r.files) |f| try end.writer.print(" {s}", .{f.name});
     const text = try runText(a, r.stdout, r.stderr, end.written(), c.env.max_result);

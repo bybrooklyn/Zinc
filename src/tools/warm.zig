@@ -1117,6 +1117,8 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
     const used = ws.usageQ(before, cut, blind, limits.quota_bytes);
     const fsize: u64 = if (limits.quota_bytes == 0) limits.file_bytes else @min(limits.file_bytes, limits.quota_bytes -| used);
 
+    var cwd_buf: [end_room]u8 = undefined;
+    var cwd_len: usize = 0;
     var marker_buf: [33]u8 = undefined;
     var rnd: [16]u8 = undefined;
     io.random(&rnd);
@@ -1142,8 +1144,8 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
         // but nothing inside can eat the command stream; $? is the group's code.
         // an empty/whitespace command is not a valid brace group: `:` makes it one
         const body = if (std.mem.trim(u8, code, " \t\r\n").len == 0) ":" else code;
-        framed.print(a, "ulimit -S -f {d} 2>/dev/null; {{\n{s}\n}} </dev/null\n__zinc_rc=$?\nprintf '\\n%s%d\\n' '{s}' \"$__zinc_rc\"\n", .{
-            (fsize + 1023) / 1024, body, marker,
+        framed.print(a, "ulimit -S -f {d} 2>/dev/null; {{\n{s}\n}} </dev/null\n__zinc_rc=$?\n__zinc_at=${{PWD//$'\\n'/ }}\nprintf '\\n%s%d %s\\n' '{s}' \"$__zinc_rc\" \"${{__zinc_at:0:{d}}}\"\n", .{
+            (fsize + 1023) / 1024, body, marker, max_cwd,
         }) catch return failed(a);
     } else {
         framed.print(a, "#@ {d} {d} {s}\n{s}\n", .{ code.len, fsize, marker, code }) catch return failed(a);
@@ -1179,7 +1181,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
         var search_from: usize = 0;
         // stdout past the cap is discarded but still scanned: the marker search
         // must not stop at the cap (a big-output command would wait out the wall).
-        var tail: [128]u8 = undefined; // last-bytes tail for cross-chunk marker search
+        var tail: [33 + end_room]u8 = undefined; // last-bytes tail for cross-chunk marker search
         var tail_len: usize = 0;
         var chunk: [65536]u8 = undefined;
         var next_check: i64 = p.nowMs();
@@ -1190,7 +1192,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                 const at = search_from + at0;
                 const rest = out.items[at + marker.len ..];
                 if (std.mem.indexOfScalar(u8, rest, '\n')) |nl| {
-                    exit_code = std.fmt.parseInt(i32, rest[0..nl], 10) catch 0;
+                    exit_code = endLine(rest[0..nl], &cwd_buf, &cwd_len);
                     have_rc = true;
                     var end = at;
                     if (end > 0 and out.items[end - 1] == '\n') end -= 1; // our separator
@@ -1205,12 +1207,12 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                 // and scan the rest in a tail; the marker search continues past
                 // the cap in the discard path below
                 truncated = true;
-                const keep = @min(out.items.len, marker.len + 64);
+                const keep = @min(out.items.len, marker.len + end_room);
                 std.mem.copyForwards(u8, &tail, out.items[out.items.len - keep ..]);
                 tail_len = keep;
                 search_from = 0;
             } else {
-                search_from = out.items.len -| (marker.len + 64);
+                search_from = out.items.len -| (marker.len + end_room);
             }
             if (out_eof and err_eof) {
                 died = true;
@@ -1270,7 +1272,7 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                     // past the cap: discard, but keep scanning for the marker in
                     // the kept tail plus this chunk (marker can straddle reads)
                     truncated = true;
-                    var probe_buf: [65536 + 128]u8 = undefined;
+                    var probe_buf: [65536 + 33 + end_room]u8 = undefined;
                     @memcpy(probe_buf[0..tail_len], tail[0..tail_len]);
                     @memcpy(probe_buf[tail_len..][0..@intCast(n)], chunk[0..@intCast(n)]);
                     const probe = probe_buf[0 .. tail_len + @as(usize, @intCast(n))];
@@ -1278,12 +1280,12 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
                     if (std.mem.indexOf(u8, probe, marker)) |at0| {
                         const after = probe[at0 + marker.len ..];
                         if (std.mem.indexOfScalar(u8, after, '\n')) |nl| {
-                            exit_code = std.fmt.parseInt(i32, after[0..nl], 10) catch 0;
+                            exit_code = endLine(after[0..nl], &cwd_buf, &cwd_len);
                             have_rc = true;
                             out.shrinkRetainingCapacity(@min(out.items.len, limits.output_bytes));
                         }
                     } else {
-                        const keep = @min(probe.len, marker.len + 64);
+                        const keep = @min(probe.len, marker.len + end_room);
                         std.mem.copyForwards(u8, &tail, probe[probe.len - keep ..]);
                         tail_len = keep;
                     }
@@ -1371,8 +1373,23 @@ fn execShell(p: *Pool, s: *Shell, a: std.mem.Allocator, code: []const u8, limits
             .truncated = truncated,
             .quota_full = full,
             .scoped = s.cg != null,
+            .cwd = owned(a, cwd_buf[0..cwd_len]),
         },
     };
+}
+
+/// The longest folder an end line carries.
+const max_cwd = 200;
+/// What of the end line a search keeps: the marker, the code and the folder (in bytes).
+const end_room = 4 * max_cwd + 16;
+
+/// The line after the marker: the exit code, and the folder (kept when not the workspace).
+fn endLine(line: []const u8, buf: []u8, len: *usize) i32 {
+    const sp = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
+    const at = line[@min(sp + 1, line.len)..];
+    len.* = if (std.mem.eql(u8, at, "/work")) 0 else @min(at.len, buf.len);
+    @memcpy(buf[0..len.*], at[0..len.*]);
+    return std.fmt.parseInt(i32, line[0..sp], 10) catch 0;
 }
 
 /// After the marker: stderr written just before it may still sit in the pipe.
@@ -1456,7 +1473,11 @@ const py_driver =
     \\        os.dup2(saved_in, 0)
     \\    os.write(1, out_buf.getvalue().encode())
     \\    os.write(2, err_buf.getvalue().encode())
-    \\    os.write(1, ("\n" + marker + str(rc) + "\n").encode())
+    \\    try:
+    \\        at = os.getcwd().replace("\n", " ")[:200]
+    \\    except OSError:
+    \\        at = "a folder that was deleted"
+    \\    os.write(1, ("\n" + marker + str(rc) + " " + at + "\n").encode("utf-8", "replace"))
     \\def main():
     \\    while True:
     \\        hdr = b""

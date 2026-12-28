@@ -57,8 +57,11 @@ pub const Result = struct {
     quota_full: bool = false,
     /// The run had a user scope (total memory/task/CPU limits).
     scoped: bool = false,
+    /// Where a warm shell stands after the run, when that is not the workspace.
+    cwd: []const u8 = "",
 
     pub fn deinit(r: *Result, a: std.mem.Allocator) void {
+        a.free(r.cwd);
         a.free(r.stdout);
         a.free(r.stderr);
         ws.freeFiles(a, r.files);

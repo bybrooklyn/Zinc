@@ -121,8 +121,9 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   `~/.zinc/workspaces/<conversation>/` read-write, rest of the system read-only or absent,
   CPU/RAM/time limits; returns stdout/stderr/exit code and new files. Per conversation one
   persistent warm shell (bash; python lazily) in a single bwrap (src/tools/warm.zig):
-  cwd, env and variables persist between calls, each command ends at a random sentinel
-  with its exit code, and a timed-out or dead shell is killed and replaced. Calls cost a
+  cwd, env and variables persist between calls (a result says where the shell is whenever
+  that is not the workspace, /work), each command ends at a random sentinel with its exit
+  code and that folder, and a timed-out or dead shell is killed and replaced. Calls cost a
   pipe round-trip (~2 ms), not a fresh scope+bwrap+interpreter. The bash is
   started at a harness turn's start, while the model still writes, one for a
   conversation; shells idle 10 min or past the cap (4) are closed, evicting the
