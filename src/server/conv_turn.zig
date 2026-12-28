@@ -703,6 +703,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     // the turn is over with its last word: the conversation takes its next message, and what
     // follows (the title, warming) gives way to any request
     cr.markIdle();
+    live.append(b, "data: [DONE]\n\n"); // a re-attached stream ends here (this client's follows the title)
     sink.live = null;
     live.finish(b);
     released = true;
