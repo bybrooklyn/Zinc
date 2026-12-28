@@ -202,9 +202,9 @@ pub const Turn = struct {
 };
 
 pub const Step = struct {
+    id: []const u8,
     /// Content parts written before this step (docs/29): the order of text and steps.
     after: usize = 0,
-    id: []const u8,
     name: []const u8,
     args: Value,
     ok: bool,

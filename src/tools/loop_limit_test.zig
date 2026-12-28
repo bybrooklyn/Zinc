@@ -189,13 +189,12 @@ const Shown = struct {
     fn step(ctx: *anyopaque, a: std.mem.Allocator, _: []const u32, _: loop.Choice, _: loop.Sink) anyerror!loop.StepOut {
         const s: *Shown = @ptrCast(@alignCast(ctx));
         s.n += 1;
-        if (s.n > 1) return .{ .ids = try s.tok.encode(a, "done"), .calls = &.{} };
-        const calls = try a.alloc([]const u8, 2);
-        calls[0] = "<function=run_code>\n</function>";
-        calls[1] = "<function=nope>\n</function>";
-        const ids = try a.alloc([]const u8, 2);
-        ids[0] = "tfirst";
-        ids[1] = "tsecond";
+        if (s.n > 2) return .{ .ids = try s.tok.encode(a, "done"), .calls = &.{} };
+        // a tool that is not there, then one that is
+        const calls = try a.alloc([]const u8, 1);
+        calls[0] = if (s.n == 1) "<function=nope>\n</function>" else "<function=run_code>\n</function>";
+        const ids = try a.alloc([]const u8, 1);
+        ids[0] = if (s.n == 1) "tsecond" else "tfirst";
         return .{ .ids = try s.tok.encode(a, "x"), .calls = calls, .call_ids = ids };
     }
 };
@@ -226,8 +225,8 @@ test "a call keeps the id it was shown with, one that is no step is dropped, out
     defer o.deinit();
     const log = ev.log.items;
     try testing.expectEqualStrings("tfirst", o.steps[0].id);
-    try testing.expectEqual(@as(usize, 1), o.steps[0].after);
-    try testing.expect(std.mem.indexOf(u8, log, "\"id\":\"tfirst\",\"after\":1") != null);
+    try testing.expectEqual(@as(usize, 2), o.steps[0].after);
+    try testing.expect(std.mem.indexOf(u8, log, "\"id\":\"tfirst\",\"after\":2") != null);
     try testing.expect(std.mem.indexOf(u8, log, "\"type\":\"tool_start\",\"id\":\"tfirst\"") != null);
     try testing.expect(std.mem.indexOf(u8, log, "{\"type\":\"tool_drop\",\"id\":\"tsecond\"") != null);
     var got: std.ArrayList(u8) = .empty;
