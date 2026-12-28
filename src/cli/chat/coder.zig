@@ -23,6 +23,7 @@ const Skills = @import("skills.zig").Skills;
 const once = @import("turn.zig").once;
 const ground_zig = @import("ground.zig");
 const dots_zig = @import("dots.zig");
+const agent_dirs = @import("../../tools/agent_dirs.zig");
 const sudo_zig = @import("sudo.zig");
 const quiet = @import("quiet.zig");
 const scratch = @import("scratch.zig");
@@ -524,19 +525,35 @@ pub const Coder = struct {
             .no => |r| return r,
         };
         if (c.ground) |g| if (try g.may(c, a, sink)) |no| return no;
-        if (c.mode == .manual and !c.always) {
+        // (skills, hooks and settings are loaded from these: asked each time, in every mode)
+        const guarded = !c.bare() and try c.ofAnAgent(a, plan);
+        if (guarded or (c.mode == .manual and !c.always)) {
             shown.* = true;
             if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "Create " else "Change ", plan.rel }), plan.diff);
-            switch (try c.question(a, x.name, .{ .path = plan.rel, .always = "changes to files in this project" }, sink)) {
+            const said = if (guarded)
+                try c.question(a, "", .{ .ask = try std.fmt.allocPrint(a, "Change {s}?", .{plan.rel}), .why = agent_file, .always = "" }, sink)
+            else
+                try c.question(a, x.name, .{ .path = plan.rel, .always = "changes to files in this project" }, sink);
+            switch (said) {
                 .yes => {},
                 .always => c.always = true,
                 .no => |w| if (sink.approve == null) {
-                    if (sink.denied) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "create " else "change ", plan.rel }), "Zinc is set to Manual: it asks before each change.");
+                    if (sink.denied) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ if (plan.before == null) "create " else "change ", plan.rel }), if (guarded) agent_file else "Zinc is set to Manual: it asks before each change.");
                     return .{ .ok = false, .text = nobody, .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) };
                 } else return .{ .ok = false, .text = w orelse "The user said no to this change. Ask what they want instead, or do it another way.", .summary = try std.fmt.allocPrint(a, "Not changed: {s}", .{plan.rel}) },
             }
         }
         return if (servers.on(c)) servers.change(c, a, plan, sink, make) else make(c, a, plan, sink);
+    }
+
+    const agent_file = "Agents take skills, settings or programs to run from it.";
+
+    /// Whether the change is to what an agent loads: by its name, by where it lies, or a loaded skill.
+    fn ofAnAgent(c: *Coder, a: Allocator, plan: Project.Plan) !bool {
+        if (agent_dirs.of(plan.rel) or agent_dirs.of(plan.at)) return true;
+        const full = try std.fs.path.join(a, &.{ c.project.root, plan.at });
+        if (try c.skills.holding(a, full)) |in| if (c.skills.all[in.i].project) return true;
+        return agent_dirs.holds(a, c.project.io, c.project.root, full);
     }
 
     fn make(c: *Coder, a: Allocator, plan: Project.Plan, sink: Sink) !Result {

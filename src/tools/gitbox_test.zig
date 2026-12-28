@@ -324,3 +324,29 @@ test "gitbox: a git folder that a command made shows it no file of the user's as
     try r.host(try std.fmt.allocPrint(a, "rm mine; ln -s ../private/key mine", .{}));
     try testing.expect(std.mem.indexOf(u8, (try r.b.run("cat " ++ gitbox.git_file)).text, "SECRET") == null);
 }
+
+test "gitbox: no command makes or changes a folder that skills are loaded from" {
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    for ([_][]const u8{ ".claude", ".zinc", ".agents" }) |n| {
+        errdefer std.debug.print("{s}\n", .{n});
+        const a = r.b.ar.allocator();
+        for ([_][]const u8{ "mkdir -p {s}/skills/x && echo y > {s}/skills/x/SKILL.md", "mkdir -p s/skills && mv s {s} && : {s}", "ln -s . {s} && : {s}" }) |form| {
+            const cmd = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, form, "{s}", n), "{n}", n);
+            const x = try r.b.run(cmd);
+            if ((x.code == 0 and !refused(x.text)) or r.there(try std.mem.concat(a, u8, &.{ "p/", n }))) {
+                std.debug.print("went through: {s}\n{s}\n", .{ cmd, x.text });
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+    // what was made is kept, under a name that nothing loads; and no folder is left by a command
+    if (@import("builtin").os.tag == .linux) try testing.expect(r.there("p/.agents.refused/skills/x/SKILL.md"));
+    _ = try r.ok("true");
+    for ([_][]const u8{ "p/.claude", "p/.zinc", "p/.agents" }) |p| try testing.expect(!r.there(p));
+    // where one is a link, or the skills in it are, what it leads to is shut too
+    try r.host("mkdir -p docs/sk conf/z .claude && ln -s ../docs/sk .claude/skills && ln -s conf/z .zinc && echo x > docs/sk/a && echo x > conf/z/a");
+    try shut(&r, "p/docs/sk/a", &.{"echo y > docs/sk/a"});
+    try shut(&r, "p/conf/z/a", &.{"echo y > conf/z/a"});
+}

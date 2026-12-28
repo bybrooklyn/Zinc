@@ -152,3 +152,17 @@ test "auto: what a command needs that it only has as the user" {
         try testing.expectEqual(t[1], (try rules.outside(g.ar.allocator(), &g.at, t[0])).needs);
     }
 }
+
+test "auto: the folders that skills are loaded from are asked about, by any way there" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // links
+    var g: Rig = undefined;
+    try auto(&g);
+    defer g.deinit();
+    for ([_][]const u8{ "h/p/.claude", "h/p/cfg/skills", "h/p/docs/sk", "h/.agents/skills" }) |d| try g.tmp.dir.createDirPath(io, d);
+    try g.tmp.dir.symLink(io, "cfg", "h/p/.agents", .{ .is_directory = true });
+    try g.tmp.dir.symLink(io, "../docs/sk", "h/p/.claude/skills", .{ .is_directory = true });
+    g.at.since = std.Io.Clock.real.now(io).nanoseconds + std.time.ns_per_s;
+    try testing.expectEqual(@as(usize, 0), try all(&g, ask, &.{
+        "echo x > .agents/skills/x", "echo x > .AGENTS/skills/x", "echo x > sub/.agents/skills/x", "echo x > ~/.agents/skills/x", "echo x > docs/sk/a", "mkdir -p sub/.agents/skills",
+    }));
+}

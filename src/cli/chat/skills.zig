@@ -11,7 +11,7 @@ const text_mod = @import("text.zig");
 const Chat = @import("repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 
-const places = [_][]const u8{ ".zinc/skills", ".claude/skills", ".agents/skills" };
+pub const places = @import("../../tools/agent_dirs.zig").skills;
 const max_file = 1 << 20;
 const max_text = 48 << 10; // as read_file gives at most
 const max_skills = 200;

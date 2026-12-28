@@ -8,6 +8,7 @@ const libc = @import("../sys/pc.zig").c;
 const sandbox = @import("sandbox.zig");
 const seccomp = @import("seccomp.zig");
 const gitbox = @import("gitbox.zig");
+const agent_dirs = @import("agent_dirs.zig");
 const apart = @import("../sys/apart.zig");
 const net_zig = @import("sandbox_net.zig");
 const held_zig = @import("held.zig");
@@ -209,11 +210,13 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     try std.Io.Dir.cwd().createDirPath(io, o.cache);
     if (o.tmp) |t| try std.Io.Dir.cwd().createDirPath(io, t);
     var keep: std.ArrayList([]const u8) = .empty; // settings that make programs run outside, and the scripts these name
-    for ([_][]const u8{ ".claude", ".zinc" }) |n| try keep.append(a, try std.fs.path.join(a, &.{ o.root, n }));
+    try keep.appendSlice(a, try agent_dirs.shut(a, io, o.root));
     try keep.appendSlice(a, o.fixed);
     var box: gitbox.Box = if (o.ground) .{ .io = io, .root = o.root, .off = true } else try gitbox.plan(a, io, o.root, keep.items);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)
     box.held = o.held;
+    // (and none is made where there is none)
+    if (!o.ground and !o.look) for (agent_dirs.names) |n| try box.never(a, try std.fs.path.join(a, &.{ o.root, n }));
     // (the project as it is open here: a path can lead elsewhere by the time bwrap looks)
     const by_fd = held_zig.binds(a, io, bwrap);
     const own: ?held_zig.Held = if (by_fd and o.held == null) held_zig.Held.of(io, o.root) catch return error.FolderMoved else null;

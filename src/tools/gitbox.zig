@@ -6,6 +6,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const libc = @import("../sys/pc.zig").c;
 const Held = @import("held.zig").Held;
+const agent_dirs = @import("agent_dirs.zig");
 const on_path = @import("on_path.zig");
 const Allocator = std.mem.Allocator;
 const apart = @import("../sys/apart.zig");
@@ -40,15 +41,25 @@ pub const Box = struct {
     pub fn broken(b: *const Box) ?[]const u8 {
         for (b.absent.items) |p| if (kind(b.io, p) != .none) {
             if (b.held) |h| if (!h.still(b.io, b.root)) return "its folder was moved or replaced";
-            b.away(p);
+            if (b.away(p)) return "it made a folder that agents take skills and settings from, which nothing here may do; it is kept as NAME.refused";
             return "it made a file that decides what programs git runs";
         };
         return null;
     }
 
+    /// `p` must not appear, where it is not there now.
+    pub fn never(b: *Box, a: Allocator, p: []const u8) !void {
+        if (kind(b.io, p) == .none) try b.absent.append(a, p);
+    }
+
     /// Takes away what stands at `p` now. A link on the way there that leads out of the project
     /// goes itself: what it leads to is the user's, and was deleted here (2026-12-24).
-    fn away(b: *const Box, p: []const u8) void {
+    /// An agent's folder is moved aside instead (true): the user, or another agent of theirs, may
+    /// have made it meanwhile.
+    fn away(b: *const Box, p: []const u8) bool {
+        const agent = for (agent_dirs.names) |n| {
+            if (eql(u8, std.fs.path.basename(p), n) and eql(u8, std.fs.path.dirname(p) orelse "", b.root)) break true;
+        } else false;
         var end = p.len;
         while (std.fs.path.dirname(p[0..end])) |up| : (end = up.len) {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -57,9 +68,24 @@ pub const Box = struct {
             const h = Held.of(b.io, real) catch continue;
             defer h.close(b.io);
             const name = std.fs.path.basename(p[0..end]);
-            if (end == p.len) h.dir.deleteTree(b.io, name) catch {} else h.dir.deleteFile(b.io, name) catch {};
-            return;
+            if (end == p.len) {
+                if (agent and aside(b.io, h.dir, name)) return true;
+                h.dir.deleteTree(b.io, name) catch {};
+            } else h.dir.deleteFile(b.io, name) catch {};
+            return false;
         }
+        return false;
+    }
+
+    fn aside(io: std.Io, dir: std.Io.Dir, name: []const u8) bool {
+        var buf: [64]u8 = undefined;
+        for (1..100) |i| {
+            const to = (if (i == 1) std.fmt.bufPrint(&buf, "{s}.refused", .{name}) else std.fmt.bufPrint(&buf, "{s}.refused-{d}", .{ name, i })) catch return false;
+            if (dir.statFile(io, to, .{ .follow_symlinks = false })) |_| continue else |_| {}
+            dir.rename(name, dir, to, io) catch return false;
+            return true;
+        }
+        return false;
     }
 
     /// After a command. A repository inside the project is not taken into git here: git runs
