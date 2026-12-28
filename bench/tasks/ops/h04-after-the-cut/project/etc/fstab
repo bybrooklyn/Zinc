@@ -1,0 +1,5 @@
+# <device>                                 <mount>     <type> <options>                 <dump> <pass>
+UUID=1b7e2c44-9a10-4d3e-8c5a-000000000010  /           ext4   defaults                  0      1
+UUID=7c31d0aa-52f4-4b19-a0de-000000000020  /mnt/media  ext4   defaults,noatime,nofail   0      2
+UUID=e2a9b610-33bc-4f7a-9d21-000000000030  /mnt/backup ext4   defaults,noatime,nofail   0      2
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

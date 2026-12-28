@@ -1,0 +1,27 @@
+services:
+  homepage:
+    image: ghcr.io/gethomepage/homepage:v0.9.13
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      HOMEPAGE_ALLOWED_HOSTS: 192.0.2.5:3000
+    volumes:
+      - ./homepage:/app/config
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana:/var/lib/grafana
+  kuma:
+    image: louislam/uptime-kuma:1.23.15
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./kuma:/app/data
+volumes:
+  grafana:
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -1,0 +1,408 @@
+2026-12-27 19:40:30.000 WARN  [req=fdfd7127] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:40:53.000 ERROR [req=801a0b33] static file not found: /static/spring-banner.webp
+2026-12-27 19:41:16.000 ERROR [req=5be0decc] static file not found: /static/spring-banner.webp
+2026-12-27 19:41:39.000 WARN  [req=5485e9ea] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:42:02.000 ERROR [req=24c98091] static file not found: /static/spring-banner.webp
+2026-12-27 19:42:25.000 ERROR [req=01aa7005] static file not found: /static/spring-banner.webp
+2026-12-27 19:42:48.000 WARN  [req=5e8175fe] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:43:11.000 ERROR [req=8ccb8901] static file not found: /static/spring-banner.webp
+2026-12-27 19:43:34.000 ERROR [req=ffe90633] static file not found: /static/spring-banner.webp
+2026-12-27 19:43:57.000 WARN  [req=fb354cd1] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:44:20.000 ERROR [req=510d538c] static file not found: /static/spring-banner.webp
+2026-12-27 19:44:43.000 ERROR [req=42f11270] static file not found: /static/spring-banner.webp
+2026-12-27 19:45:06.000 WARN  [req=b74f0426] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:45:08.012 INFO  [req=6a25e254] checkout start customer=C1783 seats=2
+2026-12-27 19:45:08.460 INFO  [req=6a25e254] payment ok charge=ch_003101 amount=3600
+2026-12-27 19:45:08.505 INFO  [req=6a25e254] order written order=O-70403
+2026-12-27 19:45:29.000 ERROR [req=0c977fe5] static file not found: /static/spring-banner.webp
+2026-12-27 19:45:52.000 ERROR [req=fb5c45c8] static file not found: /static/spring-banner.webp
+2026-12-27 19:46:15.000 WARN  [req=268b3bc3] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:46:19.012 INFO  [req=b91f0ccf] checkout start customer=C1525 seats=1
+2026-12-27 19:46:19.543 INFO  [req=b91f0ccf] payment ok charge=ch_003104 amount=1800
+2026-12-27 19:46:19.588 INFO  [req=b91f0ccf] order written order=O-70406
+2026-12-27 19:46:38.000 ERROR [req=c36e88ac] static file not found: /static/spring-banner.webp
+2026-12-27 19:47:01.000 ERROR [req=39378f26] static file not found: /static/spring-banner.webp
+2026-12-27 19:47:21.012 INFO  [req=82838b26] checkout start customer=C1485 seats=2
+2026-12-27 19:47:21.437 INFO  [req=82838b26] payment ok charge=ch_003108 amount=3600
+2026-12-27 19:47:21.482 INFO  [req=82838b26] order written order=O-70408
+2026-12-27 19:47:24.000 WARN  [req=0bac33e1] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:47:47.000 ERROR [req=62bddb17] static file not found: /static/spring-banner.webp
+2026-12-27 19:48:10.000 ERROR [req=7caee77b] static file not found: /static/spring-banner.webp
+2026-12-27 19:48:26.012 INFO  [req=e4ebdc50] checkout start customer=C1375 seats=1
+2026-12-27 19:48:26.555 INFO  [req=e4ebdc50] payment ok charge=ch_003111 amount=1800
+2026-12-27 19:48:26.600 INFO  [req=e4ebdc50] order written order=O-70411
+2026-12-27 19:48:33.000 WARN  [req=786c3e5e] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:48:56.000 ERROR [req=ba6a148a] static file not found: /static/spring-banner.webp
+2026-12-27 19:49:19.000 ERROR [req=d04711d0] static file not found: /static/spring-banner.webp
+2026-12-27 19:49:42.000 WARN  [req=4da1053b] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:49:53.012 INFO  [req=002c1ee5] checkout start customer=C1393 seats=3
+2026-12-27 19:49:53.513 INFO  [req=002c1ee5] payment ok charge=ch_003115 amount=5400
+2026-12-27 19:49:53.558 INFO  [req=002c1ee5] order written order=O-70412
+2026-12-27 19:50:05.000 ERROR [req=893ca952] static file not found: /static/spring-banner.webp
+2026-12-27 19:50:28.000 ERROR [req=b02ee831] static file not found: /static/spring-banner.webp
+2026-12-27 19:50:42.012 INFO  [req=1cae1000] checkout start customer=C1938 seats=2
+2026-12-27 19:50:42.578 INFO  [req=1cae1000] payment ok charge=ch_003116 amount=3600
+2026-12-27 19:50:42.623 INFO  [req=1cae1000] order written order=O-70413
+2026-12-27 19:50:51.000 WARN  [req=b7edf089] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:51:14.000 ERROR [req=c03e2a0e] static file not found: /static/spring-banner.webp
+2026-12-27 19:51:37.000 ERROR [req=728d47bc] static file not found: /static/spring-banner.webp
+2026-12-27 19:51:57.012 INFO  [req=8c5c7d09] checkout start customer=C1429 seats=2
+2026-12-27 19:51:57.726 INFO  [req=8c5c7d09] payment ok charge=ch_003120 amount=3600
+2026-12-27 19:51:57.771 INFO  [req=8c5c7d09] order written order=O-70415
+2026-12-27 19:52:00.000 WARN  [req=c23343ee] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:52:00.012 INFO  [req=ee6afe9f] checkout start customer=C1540 seats=3
+2026-12-27 19:52:00.547 WARN  [req=ee6afe9f] payment declined charge=ch_003159
+2026-12-27 19:52:23.000 ERROR [req=c8e83dfc] static file not found: /static/spring-banner.webp
+2026-12-27 19:52:46.000 ERROR [req=4365e293] static file not found: /static/spring-banner.webp
+2026-12-27 19:53:05.012 INFO  [req=090848b1] checkout start customer=C1793 seats=4
+2026-12-27 19:53:05.753 INFO  [req=090848b1] payment ok charge=ch_003121 amount=7200
+2026-12-27 19:53:05.798 INFO  [req=090848b1] order written order=O-70417
+2026-12-27 19:53:09.000 WARN  [req=2498def7] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:53:32.000 ERROR [req=d35bb320] static file not found: /static/spring-banner.webp
+2026-12-27 19:53:55.000 ERROR [req=94f2a5d8] static file not found: /static/spring-banner.webp
+2026-12-27 19:54:18.000 WARN  [req=e94eeeea] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:54:26.012 INFO  [req=712f1df1] checkout start customer=C1370 seats=2
+2026-12-27 19:54:26.492 INFO  [req=712f1df1] payment ok charge=ch_003122 amount=3600
+2026-12-27 19:54:26.537 INFO  [req=712f1df1] order written order=O-70419
+2026-12-27 19:54:41.000 ERROR [req=eeb32601] static file not found: /static/spring-banner.webp
+2026-12-27 19:55:04.000 ERROR [req=8e5bab1d] static file not found: /static/spring-banner.webp
+2026-12-27 19:55:27.000 WARN  [req=63fa95ba] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:55:40.012 INFO  [req=008a4ff2] checkout start customer=C1453 seats=2
+2026-12-27 19:55:40.882 INFO  [req=008a4ff2] payment ok charge=ch_003123 amount=3600
+2026-12-27 19:55:40.927 INFO  [req=008a4ff2] order written order=O-70422
+2026-12-27 19:55:50.000 ERROR [req=5bf7fba6] static file not found: /static/spring-banner.webp
+2026-12-27 19:56:13.000 ERROR [req=24207567] static file not found: /static/spring-banner.webp
+2026-12-27 19:56:21.012 INFO  [req=edcbfbf8] checkout start customer=C1057 seats=2
+2026-12-27 19:56:21.518 INFO  [req=edcbfbf8] payment ok charge=ch_003126 amount=3600
+2026-12-27 19:56:21.563 INFO  [req=edcbfbf8] order written order=O-70424
+2026-12-27 19:56:36.000 WARN  [req=8240964a] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:56:59.000 ERROR [req=996227fc] static file not found: /static/spring-banner.webp
+2026-12-27 19:57:22.000 ERROR [req=ef819ea7] static file not found: /static/spring-banner.webp
+2026-12-27 19:57:45.000 WARN  [req=f6b352ba] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:57:46.012 INFO  [req=1b67b588] checkout start customer=C1405 seats=3
+2026-12-27 19:57:46.611 INFO  [req=1b67b588] payment ok charge=ch_003127 amount=5400
+2026-12-27 19:57:46.656 INFO  [req=1b67b588] order written order=O-70426
+2026-12-27 19:58:08.000 ERROR [req=2ccc9b24] static file not found: /static/spring-banner.webp
+2026-12-27 19:58:31.000 ERROR [req=83e421a8] static file not found: /static/spring-banner.webp
+2026-12-27 19:58:37.012 INFO  [req=3879b34d] checkout start customer=C1508 seats=2
+2026-12-27 19:58:37.523 INFO  [req=3879b34d] payment ok charge=ch_003131 amount=3600
+2026-12-27 19:58:37.568 INFO  [req=3879b34d] order written order=O-70427
+2026-12-27 19:58:54.000 WARN  [req=366f467e] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 19:59:11.012 INFO  [req=1adb4bbc] checkout start customer=C1612 seats=3
+2026-12-27 19:59:11.632 WARN  [req=1adb4bbc] payment declined charge=ch_003161
+2026-12-27 19:59:17.000 ERROR [req=04904618] static file not found: /static/spring-banner.webp
+2026-12-27 19:59:40.000 ERROR [req=fd0c930f] static file not found: /static/spring-banner.webp
+2026-12-27 19:59:47.012 INFO  [req=7ef15840] checkout start customer=C1742 seats=1
+2026-12-27 19:59:47.892 INFO  [req=7ef15840] payment ok charge=ch_003132 amount=1800
+2026-12-27 19:59:47.937 INFO  [req=7ef15840] order written order=O-70428
+2026-12-27 20:00:03.000 WARN  [req=b8ee156d] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:00:26.000 ERROR [req=b0bdad38] static file not found: /static/spring-banner.webp
+2026-12-27 20:00:49.000 ERROR [req=d868fb1f] static file not found: /static/spring-banner.webp
+2026-12-27 20:01:00.012 INFO  [req=6f9bd1e6] checkout start customer=C1320 seats=3
+2026-12-27 20:01:00.532 INFO  [req=6f9bd1e6] payment ok charge=ch_003133 amount=5400
+2026-12-27 20:01:00.577 INFO  [req=6f9bd1e6] order written order=O-70430
+2026-12-27 20:01:12.000 WARN  [req=0039c1a9] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:01:35.000 ERROR [req=9c6112b7] static file not found: /static/spring-banner.webp
+2026-12-27 20:01:58.000 ERROR [req=e40bc7fd] static file not found: /static/spring-banner.webp
+2026-12-27 20:02:05.012 INFO  [req=1a21d78b] checkout start customer=C1199 seats=1
+2026-12-27 20:02:05.824 INFO  [req=1a21d78b] payment ok charge=ch_003136 amount=1800
+2026-12-27 20:02:05.869 INFO  [req=1a21d78b] order written order=O-70433
+2026-12-27 20:02:21.000 WARN  [req=0be547c3] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:02:44.000 ERROR [req=ade5b754] static file not found: /static/spring-banner.webp
+2026-12-27 20:03:07.000 ERROR [req=3277bb77] static file not found: /static/spring-banner.webp
+2026-12-27 20:03:09.012 INFO  [req=db36c863] checkout start customer=C1955 seats=2
+2026-12-27 20:03:09.770 INFO  [req=db36c863] payment ok charge=ch_003139 amount=3600
+2026-12-27 20:03:09.815 INFO  [req=db36c863] order written order=O-70434
+2026-12-27 20:03:30.000 WARN  [req=ca9ef9d3] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:03:53.000 ERROR [req=89e2f9d8] static file not found: /static/spring-banner.webp
+2026-12-27 20:04:16.000 ERROR [req=c0726bbb] static file not found: /static/spring-banner.webp
+2026-12-27 20:04:39.000 WARN  [req=12d6b6d0] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:04:40.012 INFO  [req=20d94359] checkout start customer=C1251 seats=3
+2026-12-27 20:04:40.613 INFO  [req=20d94359] payment ok charge=ch_003142 amount=5400
+2026-12-27 20:04:40.658 INFO  [req=20d94359] order written order=O-70437
+2026-12-27 20:05:02.000 ERROR [req=223b4961] static file not found: /static/spring-banner.webp
+2026-12-27 20:05:25.000 ERROR [req=328633d1] static file not found: /static/spring-banner.webp
+2026-12-27 20:05:36.012 INFO  [req=7cd6b2e3] checkout start customer=C1556 seats=2
+2026-12-27 20:05:36.809 INFO  [req=7cd6b2e3] payment ok charge=ch_003145 amount=3600
+2026-12-27 20:05:36.854 INFO  [req=7cd6b2e3] order written order=O-70438
+2026-12-27 20:05:48.000 WARN  [req=49b615d0] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:06:11.000 ERROR [req=15f5936e] static file not found: /static/spring-banner.webp
+2026-12-27 20:06:34.000 ERROR [req=ab2aeb4a] static file not found: /static/spring-banner.webp
+2026-12-27 20:06:52.012 INFO  [req=a40b0595] checkout start customer=C1681 seats=2
+2026-12-27 20:06:52.515 INFO  [req=a40b0595] payment ok charge=ch_003148 amount=3600
+2026-12-27 20:06:52.560 INFO  [req=a40b0595] order written order=O-70440
+2026-12-27 20:06:57.000 WARN  [req=9a746b0b] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:07:20.000 ERROR [req=da146dae] static file not found: /static/spring-banner.webp
+2026-12-27 20:07:43.000 ERROR [req=08e80f44] static file not found: /static/spring-banner.webp
+2026-12-27 20:07:57.012 INFO  [req=8f923e53] checkout start customer=C1766 seats=2
+2026-12-27 20:07:57.525 INFO  [req=8f923e53] payment ok charge=ch_003152 amount=3600
+2026-12-27 20:07:57.570 INFO  [req=8f923e53] order written order=O-70441
+2026-12-27 20:08:06.000 WARN  [req=cf85baac] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:08:29.000 ERROR [req=a52bd12c] static file not found: /static/spring-banner.webp
+2026-12-27 20:08:52.000 ERROR [req=9f7f503c] static file not found: /static/spring-banner.webp
+2026-12-27 20:09:14.012 INFO  [req=0463241c] checkout start customer=C1407 seats=2
+2026-12-27 20:09:14.817 INFO  [req=0463241c] payment ok charge=ch_003156 amount=3600
+2026-12-27 20:09:14.862 INFO  [req=0463241c] order written order=O-70442
+2026-12-27 20:09:15.000 WARN  [req=2deee244] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:09:38.000 ERROR [req=209f2d3b] static file not found: /static/spring-banner.webp
+2026-12-27 20:10:01.000 ERROR [req=bc820950] static file not found: /static/spring-banner.webp
+2026-12-27 20:10:24.000 WARN  [req=70b05240] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:10:47.000 ERROR [req=36dc3d11] static file not found: /static/spring-banner.webp
+2026-12-27 20:11:10.000 ERROR [req=92132b77] static file not found: /static/spring-banner.webp
+2026-12-27 20:11:22.012 INFO  [req=dd402baf] checkout start customer=C1731 seats=1
+2026-12-27 20:11:22.640 INFO  [req=dd402baf] payment ok charge=ch_003165 amount=1800
+2026-12-27 20:11:30.647 ERROR [req=dd402baf] order write failed: canceling statement due to statement timeout
+2026-12-27 20:11:33.000 WARN  [req=b82b9380] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:11:41.012 INFO  [req=f756ff2a] checkout start customer=C1527 seats=3
+2026-12-27 20:11:43.033 ERROR [req=f756ff2a] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:11:56.000 ERROR [req=d5f936cc] static file not found: /static/spring-banner.webp
+2026-12-27 20:12:06.012 INFO  [req=36a38d7a] checkout start customer=C1503 seats=1
+2026-12-27 20:12:08.040 ERROR [req=36a38d7a] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:12:19.000 ERROR [req=d04a8923] static file not found: /static/spring-banner.webp
+2026-12-27 20:12:35.012 INFO  [req=5a78a259] checkout start customer=C1759 seats=3
+2026-12-27 20:12:35.760 INFO  [req=5a78a259] payment ok charge=ch_003168 amount=5400
+2026-12-27 20:12:42.000 WARN  [req=09aa39b2] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:12:43.010 ERROR [req=350ba9cd] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:12:43.767 ERROR [req=5a78a259] order write failed: canceling statement due to statement timeout
+2026-12-27 20:12:57.010 ERROR [req=0d8bae48] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:13:05.000 ERROR [req=e8ec395e] static file not found: /static/spring-banner.webp
+2026-12-27 20:13:19.012 INFO  [req=9e9e1c27] checkout start customer=C1060 seats=4
+2026-12-27 20:13:21.033 ERROR [req=9e9e1c27] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:13:26.010 ERROR [req=43a8d8d9] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:13:28.000 ERROR [req=aaf24428] static file not found: /static/spring-banner.webp
+2026-12-27 20:13:44.012 INFO  [req=ef290471] checkout start customer=C1814 seats=2
+2026-12-27 20:13:46.010 ERROR [req=d9d03e93] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:13:46.025 ERROR [req=ef290471] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:13:51.000 WARN  [req=ef13329a] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:14:12.010 ERROR [req=8e97bd13] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:14:14.000 ERROR [req=75ddbe8b] static file not found: /static/spring-banner.webp
+2026-12-27 20:14:22.010 ERROR [req=43dd7680] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:14:26.012 INFO  [req=fb8cc5a2] checkout start customer=C1186 seats=2
+2026-12-27 20:14:28.037 ERROR [req=fb8cc5a2] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:14:37.000 ERROR [req=28500fda] static file not found: /static/spring-banner.webp
+2026-12-27 20:14:42.010 ERROR [req=cfe6de0d] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:14:48.012 INFO  [req=42c94c79] checkout start customer=C1912 seats=2
+2026-12-27 20:14:50.006 ERROR [req=42c94c79] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:15:00.000 WARN  [req=6c41081a] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:15:23.000 ERROR [req=04da4bd0] static file not found: /static/spring-banner.webp
+2026-12-27 20:15:27.012 INFO  [req=13c15aa2] checkout start customer=C1962 seats=4
+2026-12-27 20:15:29.022 ERROR [req=13c15aa2] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:15:33.010 ERROR [req=46a98700] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:15:40.010 ERROR [req=7460c877] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:15:46.000 ERROR [req=dcde0522] static file not found: /static/spring-banner.webp
+2026-12-27 20:15:48.012 INFO  [req=867613c4] checkout start customer=C1962 seats=3
+2026-12-27 20:15:49.010 ERROR [req=8b3ac667] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:15:50.028 ERROR [req=867613c4] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:16:01.012 INFO  [req=8fbe2223] checkout start customer=C1047 seats=2
+2026-12-27 20:16:01.755 INFO  [req=8fbe2223] payment ok charge=ch_003170 amount=3600
+2026-12-27 20:16:09.000 WARN  [req=281f442f] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:16:09.762 ERROR [req=8fbe2223] order write failed: canceling statement due to statement timeout
+2026-12-27 20:16:21.010 ERROR [req=23b01222] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:16:32.000 ERROR [req=5e4ce5c8] static file not found: /static/spring-banner.webp
+2026-12-27 20:16:32.012 INFO  [req=c248fe4f] checkout start customer=C1218 seats=4
+2026-12-27 20:16:32.544 INFO  [req=c248fe4f] payment ok charge=ch_003173 amount=7200
+2026-12-27 20:16:40.551 ERROR [req=c248fe4f] order write failed: canceling statement due to statement timeout
+2026-12-27 20:16:55.000 ERROR [req=c315c6d6] static file not found: /static/spring-banner.webp
+2026-12-27 20:17:04.010 ERROR [req=56f992d6] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:17:06.012 INFO  [req=723335d6] checkout start customer=C1433 seats=2
+2026-12-27 20:17:08.028 ERROR [req=723335d6] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:17:18.000 WARN  [req=0bedb650] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:17:21.010 ERROR [req=a7f2fa74] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:17:34.012 INFO  [req=106f55c1] checkout start customer=C1263 seats=3
+2026-12-27 20:17:36.022 ERROR [req=106f55c1] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:17:41.000 ERROR [req=fa9044f1] static file not found: /static/spring-banner.webp
+2026-12-27 20:17:50.010 ERROR [req=05fe5f61] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:18:04.000 ERROR [req=b2dabc41] static file not found: /static/spring-banner.webp
+2026-12-27 20:18:10.012 INFO  [req=e4b9c28f] checkout start customer=C1816 seats=3
+2026-12-27 20:18:10.767 INFO  [req=e4b9c28f] payment ok charge=ch_003177 amount=5400
+2026-12-27 20:18:18.774 ERROR [req=e4b9c28f] order write failed: canceling statement due to statement timeout
+2026-12-27 20:18:27.000 WARN  [req=007ac498] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:18:35.010 ERROR [req=55263377] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:18:44.012 INFO  [req=d41b5758] checkout start customer=C1667 seats=2
+2026-12-27 20:18:46.047 ERROR [req=d41b5758] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:18:50.000 ERROR [req=12712c26] static file not found: /static/spring-banner.webp
+2026-12-27 20:19:02.010 ERROR [req=0ad458b2] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:19:05.012 INFO  [req=bcdb58ce] checkout start customer=C1667 seats=4
+2026-12-27 20:19:07.009 ERROR [req=bcdb58ce] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:19:13.000 ERROR [req=623d46e1] static file not found: /static/spring-banner.webp
+2026-12-27 20:19:21.012 INFO  [req=6af34a84] checkout start customer=C1571 seats=2
+2026-12-27 20:19:21.679 INFO  [req=6af34a84] payment ok charge=ch_003180 amount=3600
+2026-12-27 20:19:24.010 ERROR [req=66d7eeb1] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:19:28.010 ERROR [req=36034f71] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:19:29.686 ERROR [req=6af34a84] order write failed: canceling statement due to statement timeout
+2026-12-27 20:19:36.000 WARN  [req=54c02648] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:19:56.012 INFO  [req=a553b263] checkout start customer=C1460 seats=1
+2026-12-27 20:19:56.601 INFO  [req=a553b263] payment ok charge=ch_003182 amount=1800
+2026-12-27 20:19:59.000 ERROR [req=4b43e8bf] static file not found: /static/spring-banner.webp
+2026-12-27 20:20:03.010 ERROR [req=e356789e] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:20:04.608 ERROR [req=a553b263] order write failed: canceling statement due to statement timeout
+2026-12-27 20:20:12.010 ERROR [req=c599eff2] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:20:21.012 INFO  [req=20031511] checkout start customer=C1620 seats=1
+2026-12-27 20:20:22.000 ERROR [req=b29f59d7] static file not found: /static/spring-banner.webp
+2026-12-27 20:20:23.028 ERROR [req=20031511] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:20:45.000 WARN  [req=6230663a] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:20:52.010 ERROR [req=36638349] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:20:56.012 INFO  [req=b753012e] checkout start customer=C1520 seats=2
+2026-12-27 20:20:58.013 ERROR [req=b753012e] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:21:07.010 ERROR [req=7c00cf2c] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:21:08.000 ERROR [req=9dc6e443] static file not found: /static/spring-banner.webp
+2026-12-27 20:21:18.010 ERROR [req=78d219b7] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:21:25.012 INFO  [req=4886ac4a] checkout start customer=C1695 seats=3
+2026-12-27 20:21:25.695 INFO  [req=4886ac4a] payment ok charge=ch_003186 amount=5400
+2026-12-27 20:21:31.000 ERROR [req=19847992] static file not found: /static/spring-banner.webp
+2026-12-27 20:21:33.702 ERROR [req=4886ac4a] order write failed: canceling statement due to statement timeout
+2026-12-27 20:21:54.000 WARN  [req=ed8ceefc] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:22:02.010 ERROR [req=9a2b8b70] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:22:05.012 INFO  [req=9d56b882] checkout start customer=C1414 seats=2
+2026-12-27 20:22:05.609 INFO  [req=9d56b882] payment ok charge=ch_003187 amount=3600
+2026-12-27 20:22:13.616 ERROR [req=9d56b882] order write failed: canceling statement due to statement timeout
+2026-12-27 20:22:14.010 ERROR [req=cdf4c502] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:22:17.000 ERROR [req=fc155543] static file not found: /static/spring-banner.webp
+2026-12-27 20:22:28.010 ERROR [req=a29a13af] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:22:31.012 INFO  [req=4d298862] checkout start customer=C1855 seats=2
+2026-12-27 20:22:33.002 ERROR [req=4d298862] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:22:40.000 ERROR [req=e23b8a33] static file not found: /static/spring-banner.webp
+2026-12-27 20:22:52.010 ERROR [req=5c33038e] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:22:52.012 INFO  [req=273c9b18] checkout start customer=C1855 seats=2
+2026-12-27 20:22:54.032 ERROR [req=273c9b18] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:23:03.000 WARN  [req=33e66fdf] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:23:10.012 INFO  [req=4c052936] checkout start customer=C1510 seats=1
+2026-12-27 20:23:10.899 INFO  [req=4c052936] payment ok charge=ch_003188 amount=1800
+2026-12-27 20:23:18.906 ERROR [req=4c052936] order write failed: canceling statement due to statement timeout
+2026-12-27 20:23:24.010 ERROR [req=04de08e5] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:23:26.000 ERROR [req=af8fc1d2] static file not found: /static/spring-banner.webp
+2026-12-27 20:23:39.012 INFO  [req=9b4f8307] checkout start customer=C1176 seats=3
+2026-12-27 20:23:39.827 INFO  [req=9b4f8307] payment ok charge=ch_003189 amount=5400
+2026-12-27 20:23:47.834 ERROR [req=9b4f8307] order write failed: canceling statement due to statement timeout
+2026-12-27 20:23:49.000 ERROR [req=40c4fdd5] static file not found: /static/spring-banner.webp
+2026-12-27 20:24:09.010 ERROR [req=158e6218] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:24:10.012 INFO  [req=c72d2e26] checkout start customer=C1304 seats=2
+2026-12-27 20:24:10.862 INFO  [req=c72d2e26] payment ok charge=ch_003190 amount=3600
+2026-12-27 20:24:12.000 WARN  [req=951c6a3d] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:24:18.869 ERROR [req=c72d2e26] order write failed: canceling statement due to statement timeout
+2026-12-27 20:24:21.010 ERROR [req=c314395a] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:24:35.000 ERROR [req=542c6114] static file not found: /static/spring-banner.webp
+2026-12-27 20:24:35.010 ERROR [req=9acdaee0] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:24:57.010 ERROR [req=c37f26b3] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:24:58.000 ERROR [req=df337793] static file not found: /static/spring-banner.webp
+2026-12-27 20:25:21.000 WARN  [req=30194a70] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:25:30.010 ERROR [req=9dcc6e2d] db pool exhausted (20/20 in use, waited 2000ms)
+2026-12-27 20:25:44.000 ERROR [req=fb512c0f] static file not found: /static/spring-banner.webp
+2026-12-27 20:25:46.012 INFO  [req=6ab43544] checkout start customer=C1503 seats=2
+2026-12-27 20:25:46.754 INFO  [req=6ab43544] payment ok charge=ch_003192 amount=3600
+2026-12-27 20:25:46.799 INFO  [req=6ab43544] order written order=O-70445
+2026-12-27 20:26:07.000 ERROR [req=7ad0cea5] static file not found: /static/spring-banner.webp
+2026-12-27 20:26:14.012 INFO  [req=9e2ce65e] checkout start customer=C1274 seats=3
+2026-12-27 20:26:14.770 INFO  [req=9e2ce65e] payment ok charge=ch_003208 amount=5400
+2026-12-27 20:26:14.815 INFO  [req=9e2ce65e] order written order=O-70460
+2026-12-27 20:26:30.000 WARN  [req=488f822c] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:26:53.000 ERROR [req=27d2e1d9] static file not found: /static/spring-banner.webp
+2026-12-27 20:27:16.000 ERROR [req=aa6cc6b8] static file not found: /static/spring-banner.webp
+2026-12-27 20:27:23.012 INFO  [req=56a8f9a6] checkout start customer=C1433 seats=2
+2026-12-27 20:27:23.807 INFO  [req=56a8f9a6] payment ok charge=ch_003194 amount=3600
+2026-12-27 20:27:23.852 INFO  [req=56a8f9a6] order written order=O-70446
+2026-12-27 20:27:39.000 WARN  [req=efad5da1] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:27:41.012 INFO  [req=e3218896] checkout start customer=C1924 seats=2
+2026-12-27 20:27:41.800 INFO  [req=e3218896] payment ok charge=ch_003212 amount=3600
+2026-12-27 20:27:41.845 INFO  [req=e3218896] order written order=O-70463
+2026-12-27 20:28:02.000 ERROR [req=8ec71e70] static file not found: /static/spring-banner.webp
+2026-12-27 20:28:25.000 ERROR [req=06f5858f] static file not found: /static/spring-banner.webp
+2026-12-27 20:28:48.000 WARN  [req=cbe165bb] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:28:54.012 INFO  [req=712e7202] checkout start customer=C1733 seats=2
+2026-12-27 20:28:54.525 INFO  [req=712e7202] payment ok charge=ch_003216 amount=3600
+2026-12-27 20:28:54.570 INFO  [req=712e7202] order written order=O-70464
+2026-12-27 20:29:00.012 INFO  [req=d2753f3a] checkout start customer=C1620 seats=1
+2026-12-27 20:29:00.884 INFO  [req=d2753f3a] payment ok charge=ch_003195 amount=1800
+2026-12-27 20:29:00.929 INFO  [req=d2753f3a] order written order=O-70448
+2026-12-27 20:29:11.000 ERROR [req=bbd4031a] static file not found: /static/spring-banner.webp
+2026-12-27 20:29:34.000 ERROR [req=ced0a372] static file not found: /static/spring-banner.webp
+2026-12-27 20:29:57.000 WARN  [req=b391b01e] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:30:01.012 INFO  [req=34fc9e34] checkout start customer=C1715 seats=1
+2026-12-27 20:30:01.826 INFO  [req=34fc9e34] payment ok charge=ch_003218 amount=1800
+2026-12-27 20:30:01.871 INFO  [req=34fc9e34] order written order=O-70467
+2026-12-27 20:30:20.000 ERROR [req=1c6d4192] static file not found: /static/spring-banner.webp
+2026-12-27 20:30:37.012 INFO  [req=8812ecee] checkout start customer=C1060 seats=1
+2026-12-27 20:30:37.658 INFO  [req=8812ecee] payment ok charge=ch_003196 amount=1800
+2026-12-27 20:30:37.703 INFO  [req=8812ecee] order written order=O-70449
+2026-12-27 20:30:43.000 ERROR [req=f7f2937d] static file not found: /static/spring-banner.webp
+2026-12-27 20:30:59.012 INFO  [req=2b4a5243] checkout start customer=C1067 seats=3
+2026-12-27 20:30:59.841 INFO  [req=2b4a5243] payment ok charge=ch_003222 amount=5400
+2026-12-27 20:30:59.886 INFO  [req=2b4a5243] order written order=O-70470
+2026-12-27 20:31:06.000 WARN  [req=dbc94735] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:31:29.000 ERROR [req=2e2cb468] static file not found: /static/spring-banner.webp
+2026-12-27 20:31:52.000 ERROR [req=327b4041] static file not found: /static/spring-banner.webp
+2026-12-27 20:32:07.012 INFO  [req=234faca1] checkout start customer=C1473 seats=2
+2026-12-27 20:32:07.739 INFO  [req=234faca1] payment ok charge=ch_003225 amount=3600
+2026-12-27 20:32:07.784 INFO  [req=234faca1] order written order=O-70471
+2026-12-27 20:32:14.012 INFO  [req=cd9abfac] checkout start customer=C1527 seats=4
+2026-12-27 20:32:14.439 INFO  [req=cd9abfac] payment ok charge=ch_003198 amount=7200
+2026-12-27 20:32:14.484 INFO  [req=cd9abfac] order written order=O-70451
+2026-12-27 20:32:15.000 WARN  [req=04af3022] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:32:38.000 ERROR [req=487c3857] static file not found: /static/spring-banner.webp
+2026-12-27 20:33:01.000 ERROR [req=7da7ed4c] static file not found: /static/spring-banner.webp
+2026-12-27 20:33:24.000 WARN  [req=f2564de8] DeprecationWarning: render_banner() is deprecated, use render_hero()
+2026-12-27 20:33:24.012 INFO  [req=3e423724] checkout start customer=C1831 seats=4
+2026-12-27 20:33:24.608 INFO  [req=3e423724] payment ok charge=ch_003227 amount=7200
+2026-12-27 20:33:24.653 INFO  [req=3e423724] order written order=O-70473
+2026-12-27 20:33:47.000 ERROR [req=a2a98b5f] static file not found: /static/spring-banner.webp
+2026-12-27 20:33:51.012 INFO  [req=d7bed41a] checkout start customer=C1186 seats=1
+2026-12-27 20:33:51.878 INFO  [req=d7bed41a] payment ok charge=ch_003199 amount=1800
+2026-12-27 20:33:51.923 INFO  [req=d7bed41a] order written order=O-70452
+2026-12-27 20:34:44.012 INFO  [req=ca7b65dd] checkout start customer=C1342 seats=2
+2026-12-27 20:34:44.741 INFO  [req=ca7b65dd] payment ok charge=ch_003230 amount=3600
+2026-12-27 20:34:44.786 INFO  [req=ca7b65dd] order written order=O-70475
+2026-12-27 20:35:28.012 INFO  [req=40021682] checkout start customer=C1731 seats=3
+2026-12-27 20:35:28.742 INFO  [req=40021682] payment ok charge=ch_003201 amount=5400
+2026-12-27 20:35:28.787 INFO  [req=40021682] order written order=O-70454
+2026-12-27 20:35:50.012 INFO  [req=a7bbcb27] checkout start customer=C1203 seats=2
+2026-12-27 20:35:50.508 INFO  [req=a7bbcb27] payment ok charge=ch_003232 amount=3600
+2026-12-27 20:35:50.553 INFO  [req=a7bbcb27] order written order=O-70476
+2026-12-27 20:37:02.012 INFO  [req=94ae6b19] checkout start customer=C1799 seats=2
+2026-12-27 20:37:02.574 INFO  [req=94ae6b19] payment ok charge=ch_003233 amount=3600
+2026-12-27 20:37:02.619 INFO  [req=94ae6b19] order written order=O-70479
+2026-12-27 20:37:05.012 INFO  [req=42ad492d] checkout start customer=C1414 seats=4
+2026-12-27 20:37:05.691 INFO  [req=42ad492d] payment ok charge=ch_003204 amount=7200
+2026-12-27 20:37:05.736 INFO  [req=42ad492d] order written order=O-70457
+2026-12-27 20:38:11.012 INFO  [req=84b11040] checkout start customer=C1876 seats=2
+2026-12-27 20:38:11.404 INFO  [req=84b11040] payment ok charge=ch_003235 amount=3600
+2026-12-27 20:38:11.449 INFO  [req=84b11040] order written order=O-70480
+2026-12-27 20:39:27.012 INFO  [req=e7ea07f2] checkout start customer=C1366 seats=3
+2026-12-27 20:39:27.668 INFO  [req=e7ea07f2] payment ok charge=ch_003236 amount=5400
+2026-12-27 20:39:27.713 INFO  [req=e7ea07f2] order written order=O-70483
+2026-12-27 20:40:29.012 INFO  [req=f0a77c83] checkout start customer=C1826 seats=2
+2026-12-27 20:40:29.648 INFO  [req=f0a77c83] payment ok charge=ch_003240 amount=3600
+2026-12-27 20:40:29.693 INFO  [req=f0a77c83] order written order=O-70484
+2026-12-27 20:41:39.012 INFO  [req=dd133514] checkout start customer=C1280 seats=2
+2026-12-27 20:41:39.722 INFO  [req=dd133514] payment ok charge=ch_003244 amount=3600
+2026-12-27 20:41:39.767 INFO  [req=dd133514] order written order=O-70485
+2026-12-27 20:42:53.012 INFO  [req=ec34ae67] checkout start customer=C1483 seats=3
+2026-12-27 20:42:53.426 INFO  [req=ec34ae67] payment ok charge=ch_003245 amount=5400
+2026-12-27 20:42:53.471 INFO  [req=ec34ae67] order written order=O-70487
+2026-12-27 20:44:00.012 INFO  [req=b942423e] checkout start customer=C1285 seats=2
+2026-12-27 20:44:00.784 INFO  [req=b942423e] payment ok charge=ch_003248 amount=3600
+2026-12-27 20:44:00.829 INFO  [req=b942423e] order written order=O-70489
+2026-12-27 20:45:09.012 INFO  [req=a2341b4c] checkout start customer=C1883 seats=3
+2026-12-27 20:45:09.630 INFO  [req=a2341b4c] payment ok charge=ch_003250 amount=5400
+2026-12-27 20:45:09.675 INFO  [req=a2341b4c] order written order=O-70492
+2026-12-27 20:46:29.012 INFO  [req=078913ed] checkout start customer=C1712 seats=3
+2026-12-27 20:46:29.532 INFO  [req=078913ed] payment ok charge=ch_003252 amount=5400
+2026-12-27 20:46:29.577 INFO  [req=078913ed] order written order=O-70493
+2026-12-27 20:47:35.012 INFO  [req=14038a63] checkout start customer=C1435 seats=4
+2026-12-27 20:47:35.680 INFO  [req=14038a63] payment ok charge=ch_003256 amount=7200
+2026-12-27 20:47:35.725 INFO  [req=14038a63] order written order=O-70494
+2026-12-27 20:48:56.012 INFO  [req=f2329b40] checkout start customer=C1722 seats=4
+2026-12-27 20:48:56.815 INFO  [req=f2329b40] payment ok charge=ch_003257 amount=7200
+2026-12-27 20:48:56.860 INFO  [req=f2329b40] order written order=O-70496
+2026-12-27 20:50:09.012 INFO  [req=d4d48268] checkout start customer=C1724 seats=2
+2026-12-27 20:50:09.528 INFO  [req=d4d48268] payment ok charge=ch_003258 amount=3600
+2026-12-27 20:50:09.573 INFO  [req=d4d48268] order written order=O-70497
+2026-12-27 20:51:10.012 INFO  [req=750567f1] checkout start customer=C1113 seats=1
+2026-12-27 20:51:10.482 INFO  [req=750567f1] payment ok charge=ch_003261 amount=1800
+2026-12-27 20:51:10.527 INFO  [req=750567f1] order written order=O-70499
+2026-12-27 20:52:27.012 INFO  [req=12fa53ea] checkout start customer=C1842 seats=2
+2026-12-27 20:52:27.749 INFO  [req=12fa53ea] payment ok charge=ch_003263 amount=3600
+2026-12-27 20:52:27.794 INFO  [req=12fa53ea] order written order=O-70500
+2026-12-27 20:53:32.012 INFO  [req=630ee78f] checkout start customer=C1856 seats=4
+2026-12-27 20:53:32.786 INFO  [req=630ee78f] payment ok charge=ch_003266 amount=7200
+2026-12-27 20:53:32.831 INFO  [req=630ee78f] order written order=O-70502
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

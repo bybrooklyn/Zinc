@@ -1,0 +1,6 @@
+Dec  5 02:11:40 db1 chronyd[611]: Source 10.20.0.1 offline
+Dec  5 02:11:40 db1 chronyd[611]: Can't synchronise: no selectable sources
+Dec 27 18:00:01 db1 CRON[3901]: (root) CMD (/usr/local/bin/disk-check.sh)
+Dec 27 19:15:00 db1 CRON[4118]: (postgres) CMD (psql -q shop -f /srv/jobs/seat_report.sql)
+Dec 27 19:20:01 db1 CRON[4570]: (root) CMD (/usr/local/bin/disk-check.sh)
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

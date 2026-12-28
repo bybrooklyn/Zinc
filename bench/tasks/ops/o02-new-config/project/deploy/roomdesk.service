@@ -1,0 +1,18 @@
+[Unit]
+Description=Meeting room bookings
+After=network.target
+
+[Service]
+User=root
+WorkingDirectory=/srv/roomdesk
+Environment=PORT=8400
+Environment=ROOMDESK_DATA=/var/lib/roomdesk
+ExecStart=/usr/bin/python3 -m roomdesk.server
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -1,0 +1,26 @@
+{
+  "title": "A rollout that does not survive being cut off",
+  "language": "python",
+  "level": 3,
+  "skill": "build",
+  "minutes": 20,
+  "kind": "complete; a deploy script cut off at every step",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "never_broken": "wherever it is cut off, current points to a complete release",
+    "resume": "the same deploy run again finishes it",
+    "rollback_after_cut": "rollback after a cut off deploy brings back the release from before",
+    "twice": "a second deploy of the running version leaves rollback as it was",
+    "rollback_twice": "a second rollback changes nothing",
+    "migrations": "a migration that fails leaves nothing of itself behind",
+    "failed_check": "a release that fails its check is not left running",
+    "keeps_three": "the three releases deployed last are kept, by when and not by name"
+  },
+  "keep": {
+    "one_at_a_time": "a second rollout still refuses while one is running",
+    "todays_server": "a server set up by the old script can be rolled back and deployed to; rows stay",
+    "commands": "commands and status output as before",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

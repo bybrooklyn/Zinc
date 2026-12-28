@@ -1,0 +1,156 @@
+2026-12-27 18:48:48.030 UTC [4434] LOG:  duration: 0.988 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=6a25e254 */
+2026-12-27 18:48:48.498 UTC [4464] LOG:  duration: 2.068 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=6a25e254 */
+2026-12-27 18:49:59.030 UTC [4649] LOG:  duration: 1.503 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=b91f0ccf */
+2026-12-27 18:49:59.581 UTC [4201] LOG:  duration: 3.601 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=b91f0ccf */
+2026-12-27 18:51:01.030 UTC [4614] LOG:  duration: 2.047 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=82838b26 */
+2026-12-27 18:51:01.475 UTC [4222] LOG:  duration: 2.381 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=82838b26 */
+2026-12-27 18:52:06.030 UTC [4869] LOG:  duration: 0.442 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=e4ebdc50 */
+2026-12-27 18:52:06.593 UTC [4804] LOG:  duration: 1.045 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=e4ebdc50 */
+2026-12-27 18:53:33.030 UTC [4738] LOG:  duration: 1.017 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=002c1ee5 */
+2026-12-27 18:53:33.551 UTC [4694] LOG:  duration: 1.907 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=002c1ee5 */
+2026-12-27 18:54:22.030 UTC [4432] LOG:  duration: 0.739 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=1cae1000 */
+2026-12-27 18:54:22.616 UTC [4438] LOG:  duration: 3.644 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=1cae1000 */
+2026-12-27 18:55:37.030 UTC [4735] LOG:  duration: 2.288 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=8c5c7d09 */
+2026-12-27 18:55:37.764 UTC [4941] LOG:  duration: 4.557 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=8c5c7d09 */
+2026-12-27 18:55:40.030 UTC [4401] LOG:  duration: 1.076 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=ee6afe9f */
+2026-12-27 18:56:45.030 UTC [4821] LOG:  duration: 2.432 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=090848b1 */
+2026-12-27 18:56:45.791 UTC [4642] LOG:  duration: 3.218 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=090848b1 */
+2026-12-27 18:58:06.030 UTC [4816] LOG:  duration: 1.435 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=712f1df1 */
+2026-12-27 18:58:06.530 UTC [4771] LOG:  duration: 5.506 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=712f1df1 */
+2026-12-27 18:59:20.030 UTC [4884] LOG:  duration: 2.383 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=008a4ff2 */
+2026-12-27 18:59:20.920 UTC [4653] LOG:  duration: 5.807 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=008a4ff2 */
+2026-12-27 19:00:01.030 UTC [4830] LOG:  duration: 1.014 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=edcbfbf8 */
+2026-12-27 19:00:01.556 UTC [4731] LOG:  duration: 1.119 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=edcbfbf8 */
+2026-12-27 19:01:26.030 UTC [4826] LOG:  duration: 1.951 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=1b67b588 */
+2026-12-27 19:01:26.649 UTC [4360] LOG:  duration: 2.870 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=1b67b588 */
+2026-12-27 19:02:17.030 UTC [4279] LOG:  duration: 2.209 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=3879b34d */
+2026-12-27 19:02:17.561 UTC [4436] LOG:  duration: 2.028 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=3879b34d */
+2026-12-27 19:02:51.030 UTC [4989] LOG:  duration: 2.161 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=1adb4bbc */
+2026-12-27 19:03:27.030 UTC [4903] LOG:  duration: 0.637 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=7ef15840 */
+2026-12-27 19:03:27.930 UTC [4899] LOG:  duration: 2.966 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=7ef15840 */
+2026-12-27 19:04:40.030 UTC [4927] LOG:  duration: 2.272 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=6f9bd1e6 */
+2026-12-27 19:04:40.570 UTC [4452] LOG:  duration: 2.876 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=6f9bd1e6 */
+2026-12-27 19:05:45.030 UTC [4418] LOG:  duration: 2.449 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=1a21d78b */
+2026-12-27 19:05:45.862 UTC [4823] LOG:  duration: 5.606 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=1a21d78b */
+2026-12-27 19:06:49.030 UTC [4650] LOG:  duration: 1.921 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=db36c863 */
+2026-12-27 19:06:49.808 UTC [4233] LOG:  duration: 2.603 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=db36c863 */
+2026-12-27 19:08:20.030 UTC [4820] LOG:  duration: 1.661 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=20d94359 */
+2026-12-27 19:08:20.651 UTC [4701] LOG:  duration: 3.749 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=20d94359 */
+2026-12-27 19:09:16.030 UTC [4634] LOG:  duration: 2.410 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=7cd6b2e3 */
+2026-12-27 19:09:16.847 UTC [4464] LOG:  duration: 1.878 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=7cd6b2e3 */
+2026-12-27 19:10:32.030 UTC [4315] LOG:  duration: 1.064 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=a40b0595 */
+2026-12-27 19:10:32.553 UTC [4800] LOG:  duration: 5.716 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=a40b0595 */
+2026-12-27 19:11:37.030 UTC [4770] LOG:  duration: 2.357 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=8f923e53 */
+2026-12-27 19:11:37.563 UTC [4657] LOG:  duration: 4.475 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=8f923e53 */
+2026-12-27 19:12:54.030 UTC [4371] LOG:  duration: 0.936 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=0463241c */
+2026-12-27 19:12:54.855 UTC [4203] LOG:  duration: 2.999 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=0463241c */
+2026-12-27 19:15:00.000 UTC [4120] LOG:  statement: BEGIN /* seat_report */
+2026-12-27 19:15:00.004 UTC [4120] LOG:  statement: LOCK TABLE seats IN EXCLUSIVE MODE /* seat_report */
+2026-12-27 19:15:02.030 UTC [4312] LOG:  duration: 0.918 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=dd402baf */
+2026-12-27 19:15:10.644 UTC [4793] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=dd402baf */
+2026-12-27 19:16:15.030 UTC [4407] LOG:  duration: 0.810 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=5a78a259 */
+2026-12-27 19:16:23.764 UTC [4591] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=5a78a259 */
+2026-12-27 19:18:00.000 UTC [4348] LOG:  process 4822 still waiting for RowExclusiveLock on relation seats after 1000.1 ms
+	DETAIL:  Process holding the lock: 4120.
+2026-12-27 19:19:41.030 UTC [4581] LOG:  duration: 2.026 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=8fbe2223 */
+2026-12-27 19:19:49.759 UTC [4965] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=8fbe2223 */
+2026-12-27 19:20:12.030 UTC [4918] LOG:  duration: 1.150 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=c248fe4f */
+2026-12-27 19:20:20.548 UTC [4745] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=c248fe4f */
+2026-12-27 19:21:50.030 UTC [4628] LOG:  duration: 1.834 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=e4b9c28f */
+2026-12-27 19:21:58.771 UTC [4620] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=e4b9c28f */
+2026-12-27 19:22:00.000 UTC [4637] LOG:  process 4759 still waiting for RowExclusiveLock on relation seats after 1000.1 ms
+	DETAIL:  Process holding the lock: 4120.
+2026-12-27 19:23:01.030 UTC [4641] LOG:  duration: 0.856 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=6af34a84 */
+2026-12-27 19:23:09.683 UTC [4364] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=6af34a84 */
+2026-12-27 19:23:36.030 UTC [4617] LOG:  duration: 1.940 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=a553b263 */
+2026-12-27 19:23:44.605 UTC [4279] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=a553b263 */
+2026-12-27 19:25:05.030 UTC [4354] LOG:  duration: 1.615 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=4886ac4a */
+2026-12-27 19:25:13.699 UTC [4719] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=4886ac4a */
+2026-12-27 19:25:45.030 UTC [4361] LOG:  duration: 2.045 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=9d56b882 */
+2026-12-27 19:25:53.613 UTC [4804] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=9d56b882 */
+2026-12-27 19:26:00.000 UTC [4950] LOG:  process 4619 still waiting for RowExclusiveLock on relation seats after 1000.1 ms
+	DETAIL:  Process holding the lock: 4120.
+2026-12-27 19:26:50.030 UTC [4287] LOG:  duration: 1.449 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=4c052936 */
+2026-12-27 19:26:58.903 UTC [4390] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=4c052936 */
+2026-12-27 19:27:19.030 UTC [4665] LOG:  duration: 1.943 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=9b4f8307 */
+2026-12-27 19:27:27.831 UTC [4517] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=9b4f8307 */
+2026-12-27 19:27:50.030 UTC [4292] LOG:  duration: 0.837 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=c72d2e26 */
+2026-12-27 19:27:58.866 UTC [4414] ERROR:  canceling statement due to statement timeout
+	STATEMENT:  UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=c72d2e26 */
+2026-12-27 19:29:12.000 UTC [4120] LOG:  duration: 852000.000 ms  statement: COMMIT /* seat_report */
+2026-12-27 19:29:26.030 UTC [4975] LOG:  duration: 0.435 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=6ab43544 */
+2026-12-27 19:29:26.792 UTC [4345] LOG:  duration: 2.416 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=6ab43544 */
+2026-12-27 19:29:54.030 UTC [4297] LOG:  duration: 1.831 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=9e2ce65e */
+2026-12-27 19:29:54.808 UTC [4606] LOG:  duration: 4.511 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=9e2ce65e */
+2026-12-27 19:31:03.030 UTC [4540] LOG:  duration: 2.399 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=56a8f9a6 */
+2026-12-27 19:31:03.845 UTC [4979] LOG:  duration: 5.267 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=56a8f9a6 */
+2026-12-27 19:31:21.030 UTC [4449] LOG:  duration: 0.422 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=e3218896 */
+2026-12-27 19:31:21.838 UTC [4664] LOG:  duration: 2.165 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=e3218896 */
+2026-12-27 19:32:34.030 UTC [4823] LOG:  duration: 1.013 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=712e7202 */
+2026-12-27 19:32:34.563 UTC [4576] LOG:  duration: 3.910 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=712e7202 */
+2026-12-27 19:32:40.030 UTC [4742] LOG:  duration: 0.556 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=d2753f3a */
+2026-12-27 19:32:40.922 UTC [4288] LOG:  duration: 4.810 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=d2753f3a */
+2026-12-27 19:33:41.030 UTC [4967] LOG:  duration: 1.064 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=34fc9e34 */
+2026-12-27 19:33:41.864 UTC [4418] LOG:  duration: 2.920 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=34fc9e34 */
+2026-12-27 19:34:17.030 UTC [4466] LOG:  duration: 1.829 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=8812ecee */
+2026-12-27 19:34:17.696 UTC [4861] LOG:  duration: 4.594 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=8812ecee */
+2026-12-27 19:34:39.030 UTC [4411] LOG:  duration: 2.177 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=2b4a5243 */
+2026-12-27 19:34:39.879 UTC [4504] LOG:  duration: 1.959 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=2b4a5243 */
+2026-12-27 19:35:47.030 UTC [4321] LOG:  duration: 0.966 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=234faca1 */
+2026-12-27 19:35:47.777 UTC [4975] LOG:  duration: 1.757 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=234faca1 */
+2026-12-27 19:35:54.030 UTC [4801] LOG:  duration: 0.808 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=cd9abfac */
+2026-12-27 19:35:54.477 UTC [4639] LOG:  duration: 3.048 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=cd9abfac */
+2026-12-27 19:37:04.030 UTC [4400] LOG:  duration: 1.434 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=3e423724 */
+2026-12-27 19:37:04.646 UTC [4955] LOG:  duration: 2.430 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=3e423724 */
+2026-12-27 19:37:31.030 UTC [4507] LOG:  duration: 1.938 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=d7bed41a */
+2026-12-27 19:37:31.916 UTC [4571] LOG:  duration: 4.016 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=d7bed41a */
+2026-12-27 19:38:24.030 UTC [4395] LOG:  duration: 1.283 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=ca7b65dd */
+2026-12-27 19:38:24.779 UTC [4906] LOG:  duration: 5.740 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=ca7b65dd */
+2026-12-27 19:39:08.030 UTC [4228] LOG:  duration: 1.709 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=40021682 */
+2026-12-27 19:39:08.780 UTC [4241] LOG:  duration: 3.657 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=40021682 */
+2026-12-27 19:39:30.030 UTC [4280] LOG:  duration: 1.878 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=a7bbcb27 */
+2026-12-27 19:39:30.546 UTC [4641] LOG:  duration: 2.565 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=a7bbcb27 */
+2026-12-27 19:40:42.030 UTC [4358] LOG:  duration: 2.177 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=94ae6b19 */
+2026-12-27 19:40:42.612 UTC [4889] LOG:  duration: 3.421 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=94ae6b19 */
+2026-12-27 19:40:45.030 UTC [4602] LOG:  duration: 1.664 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=42ad492d */
+2026-12-27 19:40:45.729 UTC [4217] LOG:  duration: 4.508 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=42ad492d */
+2026-12-27 19:41:51.030 UTC [4429] LOG:  duration: 2.058 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=84b11040 */
+2026-12-27 19:41:51.442 UTC [4732] LOG:  duration: 5.295 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=84b11040 */
+2026-12-27 19:43:07.030 UTC [4633] LOG:  duration: 1.382 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=e7ea07f2 */
+2026-12-27 19:43:07.706 UTC [4287] LOG:  duration: 3.977 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=e7ea07f2 */
+2026-12-27 19:44:09.030 UTC [4807] LOG:  duration: 1.909 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=f0a77c83 */
+2026-12-27 19:44:09.686 UTC [4551] LOG:  duration: 5.160 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=f0a77c83 */
+2026-12-27 19:45:19.030 UTC [4222] LOG:  duration: 2.466 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=dd133514 */
+2026-12-27 19:45:19.760 UTC [4525] LOG:  duration: 2.336 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=dd133514 */
+2026-12-27 19:46:33.030 UTC [4402] LOG:  duration: 0.553 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=ec34ae67 */
+2026-12-27 19:46:33.464 UTC [4377] LOG:  duration: 1.556 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=ec34ae67 */
+2026-12-27 19:47:40.030 UTC [4265] LOG:  duration: 0.962 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=b942423e */
+2026-12-27 19:47:40.822 UTC [4668] LOG:  duration: 4.176 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=b942423e */
+2026-12-27 19:48:49.030 UTC [4902] LOG:  duration: 0.780 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=a2341b4c */
+2026-12-27 19:48:49.668 UTC [4593] LOG:  duration: 2.655 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=a2341b4c */
+2026-12-27 19:50:09.030 UTC [4263] LOG:  duration: 1.428 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=078913ed */
+2026-12-27 19:50:09.570 UTC [4905] LOG:  duration: 1.534 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=078913ed */
+2026-12-27 19:51:15.030 UTC [4501] LOG:  duration: 0.727 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=14038a63 */
+2026-12-27 19:51:15.718 UTC [4598] LOG:  duration: 4.901 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=14038a63 */
+2026-12-27 19:52:36.030 UTC [4777] LOG:  duration: 2.472 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=f2329b40 */
+2026-12-27 19:52:36.853 UTC [4593] LOG:  duration: 2.447 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=f2329b40 */
+2026-12-27 19:53:49.030 UTC [4442] LOG:  duration: 0.891 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=d4d48268 */
+2026-12-27 19:53:49.566 UTC [4860] LOG:  duration: 1.036 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=d4d48268 */
+2026-12-27 19:54:50.030 UTC [4278] LOG:  duration: 1.568 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=750567f1 */
+2026-12-27 19:54:50.520 UTC [4835] LOG:  duration: 4.430 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=750567f1 */
+2026-12-27 19:56:07.030 UTC [4855] LOG:  duration: 2.321 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=12fa53ea */
+2026-12-27 19:56:07.787 UTC [4453] LOG:  duration: 4.721 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=12fa53ea */
+2026-12-27 19:57:12.030 UTC [4212] LOG:  duration: 0.902 ms  statement: SELECT price FROM shows WHERE id = 7 /* req=630ee78f */
+2026-12-27 19:57:12.824 UTC [4306] LOG:  duration: 3.173 ms  statement: UPDATE seats SET sold = true WHERE show_id = 7 AND id = ANY($1) /* req=630ee78f */
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
