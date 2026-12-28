@@ -16,7 +16,7 @@
 /* focus from the keyboard is seen, quietly; a field being written in shows it by its caret */
 :root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page, [role='menu']) :focus-visible { outline-color: var(--nb-margin); }
 :root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) input:not([type='range']):focus-visible, :root[data-look] [role='menu']:focus-visible { outline: none; box-shadow: none; }
-:root[data-look] [role='menu']:not(.nb-levels) { border: 0; border-radius: 12px; background: var(--nb-panel); box-shadow: none; }
+:root[data-look] [role='menu'] { border: 0; border-radius: 12px; background: var(--nb-panel); box-shadow: none; }
 
 /* fields and keys */
 :root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) :is([data-slot='input'], [data-slot='textarea']) { border: 0; border-radius: 12px; background: var(--nb-field); box-shadow: none; font: 14.5px/1.55 var(--nb-font); }

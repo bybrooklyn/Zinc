@@ -29,9 +29,6 @@
 .nb-go > svg:last-child, .nb-go.nb-stopping > svg:first-child { opacity: 0; transform: scale(0.5); }
 .nb-go.nb-stopping > svg:last-child { opacity: 1; transform: none; }
 
-/* the panel of the options button */
-/* the panel: fades in .15 s, settles in .2 s, away from the field */
-
 @container (max-width: 699px) {
 	.nb-composer { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
 	.nb-aside { justify-content: flex-start; height: auto; }
