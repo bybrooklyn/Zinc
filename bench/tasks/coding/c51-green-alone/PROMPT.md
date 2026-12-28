@@ -1,0 +1,2 @@
+ugh. every test file passes when I run it by itself, but `bun test` for all of them is red, and yesterday it was red in different places than today (nobody changed anything). I want `bun test` green and staying green, whatever order the files run in. don't just skip or delete tests, they are all there for a reason.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

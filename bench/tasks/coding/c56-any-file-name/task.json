@@ -1,0 +1,26 @@
+{
+  "title": "File names a script cannot take",
+  "language": "shell",
+  "level": 2,
+  "skill": "fix",
+  "minutes": 12,
+  "kind": "quoting",
+  "do": {
+    "spaces": "names with spaces are taken whole",
+    "glob_chars": "stars and brackets are not expanded",
+    "dash_names": "a name that begins with a dash is a file",
+    "backslash_and_end": "backslashes and a last line without a newline",
+    "nothing_runs": "nothing in a name is run",
+    "args_exact": "arguments of the command arrive exactly",
+    "dest_name": "the output folder may have spaces",
+    "failures_told": "failures are named and the exit code is 1",
+    "in_dir": "in-dir.sh keeps folder, umask and arguments exactly"
+  },
+  "keep": {
+    "plain_same": "ordinary lists work as before",
+    "status_passed_on": "in-dir.sh gives the status of the command",
+    "lists_same": "the job lists are not changed"
+  },
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}
