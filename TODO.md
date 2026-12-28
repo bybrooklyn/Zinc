@@ -18,7 +18,7 @@ In this order, one at a time. Nothing here starts before Qwen4-35B-A3B is finish
 1. [ ] **Qwen4-35B-A3B, fully:** the speed and expert work above.
 2. [ ] **[Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)** (Apache 2.0): for coding and agents. Dense, without experts, so every token reads all of its weights: about 14 GB at 4 bits. DFlash2 drafters are public. The first model beside Qwen4, so this is where the engine learns to run more than one.
 3. [ ] **[Nemotron 3.5 Bolt E4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB):** small enough to sit on the GPU whole, with a public DFlash drafter.
-4. [ ] **Nemotron Cascade 3 30B-A3B:** a coding model with experts, which the expert cache suits. Needs Mamba-2 layers. No drafter found yet.
+4. [ ] **[Nemotron Cascade 3 30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B):** a coding model with experts, which the expert cache suits. Needs Mamba-2 layers. No drafter found yet. Check its licence before shipping files.
 5. [ ] **[NemoChonk Nano 95B-A7B](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)** (Mistral 5 Nano): 512 experts a layer, about 45 GiB of them at 4 bits, and its own kind of linear attention. Has an MTP drafter. Check its licence before shipping files.
 
 ## Code
