@@ -80,7 +80,9 @@ class ConversationsStore {
 		if (!browser) return Promise.resolve();
 		this.initPromise ??= (async () => {
 			const status = await probe('/zinc/conversations');
-			this.mode = status === 200 ? 'full' : status === 403 ? 'local' : 'legacy';
+			// Zinc not there (or only a proxy): that says nothing about its kind, so ask again later
+			const unheard = status < 0 || status >= 502;
+			this.mode = status === 200 || unheard ? 'full' : status === 403 ? 'local' : 'legacy';
 			if (this.mode === 'local')
 				for (const c of await localChats.all().catch(() => [])) this.local.set(c.id, c);
 			this.oldChats = await readOldChats();
@@ -88,6 +90,7 @@ class ConversationsStore {
 				this.mode === 'full' && this.oldChats.length > 0 && !localStorage.getItem(OLD_ASKED);
 			await this.loadConversations();
 			this.isInitialized = true;
+			if (unheard) this.initPromise = null;
 		})();
 		return this.initPromise;
 	}

@@ -3,7 +3,6 @@
 	import { ArrowDown } from '@lucide/svelte';
 	import {
 		ChatScreenDragOverlay,
-		ChatScreenServerError,
 		DialogConversationDelete,
 		ServerLoadingSplash
 	} from '#lib/components/app/index.ts';
@@ -156,7 +155,6 @@
 				<button aria-label="Scroll to bottom" class="nb-down" onclick={() => stick.scrollToBottom('smooth')} type="button"><ArrowDown size={16} /></button>
 			{/if}
 			{#if empty}<h1 class="nb-hello">What are we making today?</h1>{/if}
-			<ChatScreenServerError />
 			<Composer
 				bind:uploadedFiles={upload.uploadedFiles}
 				disabled={!!serverStore.error}

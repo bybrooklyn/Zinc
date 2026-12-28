@@ -12,8 +12,14 @@ export class ApiError extends Error {
 }
 
 /** who is told that Zinc did not answer (notebook/link-page.ts) */
-let lost = () => {};
-export const onLost = (f: () => unknown) => void (lost = () => void f());
+// a call can fail before anybody listens (the first ones of a load): that is told afterwards
+let missed = false;
+let lost = () => void (missed = true);
+export const onLost = (f: () => unknown) => {
+	lost = () => void f();
+	if (missed) lost();
+	missed = false;
+};
 export const lostLink = () => lost();
 
 /** any answer of its own is alive, a refused key too; a proxy's 502 is not */
@@ -53,7 +59,7 @@ export async function probe(path: string): Promise<number> {
 		if (!res.ok) return res.status;
 		return (res.headers.get('content-type') ?? '').includes('json') ? 200 : 0;
 	} catch {
-		return 0;
+		return -1; // no answer at all
 	}
 }
 
