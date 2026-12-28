@@ -56,8 +56,7 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
   - Vision without tensor cores is several times slower per image.
   - A 1060 3 GB cannot hold the int8 trunk (2.2 GiB + 0.7 headroom). It still runs, with
     attention and part of the trunk on the CPU.
-- **Not supported:** Maxwell (sm_5x, no dp4a) or older; the old `src/gpu/ptx/*.ptx` scaffold
-  (`gpu/kernels.zig`, which the engine does not load).
+- **Not supported:** Maxwell (sm_5x, no dp4a) or older.
 - **To do on real hardware:** run the GPU tests and `zn bench model` on a Pascal card, and
   check JIT time. The `hal.zig` "M5 HAL" test will fail there, because it asserts
   `has_fp16_mma` and loads an sm_80 PTX. Clang's codegen speed against nvcc's is also
