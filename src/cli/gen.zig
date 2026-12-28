@@ -13,6 +13,7 @@ const pyjson = @import("../tok/pyjson.zig");
 const gpu_opt = @import("gpu_opt.zig");
 const load = @import("load.zig");
 const shutdown = @import("../sys/shutdown.zig");
+const hal = @import("../gpu/hal.zig");
 const think_level = @import("../tok/think_level.zig");
 const think_budget = @import("../engine/think_budget.zig");
 
@@ -231,6 +232,7 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         session.speculative = .{ .drafter = mix.primary(), .alt = mix.second(), .mix = &mix, .max_draft = if (spec_n) |n| @min(n, engine.spec.Depth.max) else engine.spec.Depth.max, .adapt = true };
     }
     // prompt lookup alone (with MTP loaded, MTP drafts alone)
+    if (spec_n == null and gpu != null and hal.vulkan()) lookup_depth = engine.spec.lookupDefault(true);
     if (lookup_depth > 0 and dflash_dir == null and drafter_path == null and mtp_path == null) {
         session.lookup = try engine.spec.Lookup.init(gpa, lookup_depth, .{});
         session.lookup.?.adapt = lookup_adapt;
