@@ -452,11 +452,13 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // before it allocates (the oom_hook shrinks once here, not on a mid-chunk refusal); what
     // is held (buffers, a mirror, a kept slice's K/V) is not asked for again (D5).
     {
+        // (and the margin for other programs on top: the buffers come out of the cache)
         const need = fitBytes(d, b, c, @min(tokens.len, per));
         const free = @import("placement.zig").avail(gpu);
-        if (need > free) {
-            if (hal.oom_hook) |h| _ = h(@intCast(need - free)); // (the kept mirror goes first)
-            if (d.ad) |a| a.dropMirror();
+        const spare = if (@import("xadapt.zig").active != null) @import("xadapt.zig").ringKeep() -| @import("placement.zig").keepBytes() else 0;
+        if (need > 0 and need + spare > free) {
+            @import("xadapt.zig").makeRoom(@intCast(need + spare - free)); // (the kept mirror goes first)
+            if (need > free) if (d.ad) |a| a.dropMirror();
         }
     }
     laps.mark("room");

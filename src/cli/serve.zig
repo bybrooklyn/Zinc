@@ -937,7 +937,16 @@ fn startAdapt(gpa: std.mem.Allocator, dev: ?*engine.devstep.Dev, model: *const e
     const keep = engine.xadapt.keepFor();
     const a = engine.xadapt.Adapt.create(gpa, x, model, nres, .{ .headroom = keep }) catch return null;
     a.setCap(vram_cap);
-    std.debug.print("zn: VRAM keep {d} MiB free for other programs ({s})\n", .{ keep >> 20, if (engine.placement.keepSet() != null) "set: vram keep" else if (hal.displayOn()) |d| (if (d) "a display runs on this GPU" else "no display") else "display unknown" });
+    const taken = if (engine.placement.keepSet() == null and hal.displayOn() != null) engine.xadapt.measured() else null;
+    std.debug.print("zn: VRAM keep {d} MiB free for other programs ({s}", .{ keep >> 20, if (engine.placement.keepSet() != null) "set: vram keep" else if (hal.displayOn()) |d| (if (d) "a display runs on this GPU" else "no display") else "display unknown" });
+    if (taken) |t| std.debug.print("; measured, {d} MiB taken at start", .{t >> 20});
+    std.debug.print(")\n", .{});
+    // prefill's gathered K/V (long prompts only) is asked of the cache when it is read, not
+    // held free from the start (xpf.planner, below)
+    if (taken != null) if (engine.placement.current) |*p| {
+        p.gather_bytes = 0;
+        @import("../engine/pf_attn.zig").PfAttn.gather_vram = null;
+    };
     if (engine.placement.cacheMax()) |c| std.debug.print("zn: VRAM experts at most {d} MiB (set: expert cache max)\n", .{c >> 20});
     engine.xadapt.active = a;
     hal.oom_hook = engine.xadapt.oomHook;
@@ -982,7 +991,7 @@ fn governor(arena: std.mem.Allocator, io: std.Io, model: *engine.Model, sessions
         .floor = load.floor_bytes,
         .copied = std.mem.eql(u8, load.experts_mode, "ram"),
         .vram_free = if (has_gpu) S.vram else null,
-        .vram_keep = gov.Governor.headroom_bytes, // 512 MiB: matches the shrink watermark (gov/vram)
+        .vram_keep = if (adapt) |a| a.ctl.cfg.headroom else gov.Governor.headroom_bytes, // the shrink watermark (gov/vram)
         .vram_adapt = if (adapt) |a| a.hook() else null,
         .trunk_retry = if (gpu_opt.pending.missing > 0) gpu_opt.retryPending else null,
         .idle = blk: {

@@ -63,7 +63,7 @@ What Zinc notes by itself from chat to chat lies in `~/.zinc/memory`; `/memory` 
 | `--kv-nvfp4-after N\|never` | 131072 | Past N tokens it may go over to 4 bits, when RAM would not hold it else. |
 | `--sessions N` | 3 | Conversations held at once, 1 to 64. |
 | `--gpu auto\|off\|N`, `--threads N` | auto, half the logical CPUs | |
-| `--vram-keep MIB` | 256, or 512 with a display on the card | VRAM left to other programs. |
+| `--vram-keep MIB` | measured: a quarter of what was taken at start, 256 to 512 with a display on the card, 128 to 256 without | VRAM left to other programs. Where it cannot be measured (not CUDA on Linux, WSL, several cards): 256, or 512 with a display. |
 | `--expert-cache-max MIB` | no cap | The most VRAM the experts may take; `0`: none. |
 | `--image-max-pixels N` | 4,194,304 | Larger pictures are made smaller. 1,048,576 where the CPU reads them. |
 | `--compact-at N` | 131072 | Where a stored conversation is shortened, less under `--ram`; `0`: never. [docs/28](28-saved-conversations.md) |
@@ -157,7 +157,7 @@ A flag goes before a variable, and a variable before this file. Unknown keys are
 | `ZINC_GPU_CHECK` | `0`: use a Vulkan card without trying it first ([docs/45](45-amd.md#the-first-start-tries-the-driver)). |
 | `ZINC_GPU_TIMEOUT_S` | How long queued work on the card may take before Zinc gives it up. Default 30; `0`: no end. |
 | `ZINC_NO_LITE` | `1`: no RAM limit of Zinc's own on a computer with under 20 GiB. |
-| `ZINC_VRAM_KEEP_MB` | VRAM (MiB, or `3G`) zn leaves free for other programs, as `serve --vram-keep`. Default: 256 MiB with no display on the GPU, 512 with one. Set, the startup plan, the trunk upload and its retry, the cache's first size, the attention mirror and the MTP head's experts all leave it free (docs/26 §11.1). |
+| `ZINC_VRAM_KEEP_MB` | VRAM (MiB, or `3G`) zn leaves free for other programs, as `serve --vram-keep`. Default: as `--vram-keep`. Set, the startup plan, the trunk upload and its retry, the cache's first size, the attention mirror and the MTP head's experts all leave it free (docs/26 §11.1). |
 | `ZINC_XCACHE_MAX_MB` | The most VRAM (MiB, or `3G`) the routed experts may hold, the cache's slots and resident layers together, as `serve --expert-cache-max`; `0`: no VRAM expert cache. Default: no cap. It also bounds `ZINC_XCACHE_MB`. |
 | `ZINC_PLE_VRAM` | Vulkan only. `1`: the n-gram table moves at startup to VRAM the CPU can address, where 24 GiB stay free after it (graphics that share a large RAM), so no row waits on the drive. Default: it stays a mapped file. |
 | `ZINC_PLE_CACHE_MB` | PLE n-gram rows kept in RAM (as stored, 256 B a BF16 row); `0` off. Default 8% of total RAM, at most 4096 (512 if the total is unknown). Decode's read-ahead threads come with it. |

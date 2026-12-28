@@ -52,6 +52,7 @@ pub const Adapt = struct {
     z: placement.Sizes,
     w: placement.Want,
     nres: usize, // layers [0, nres) resident
+    home: usize, // of them, what the start's build made
     max_layers: usize, // the leading layers that can be (up to 4-bit formats)
     ctl: vram.Ctl,
     budget: std.atomic.Value(u64) = .init(none),
@@ -81,7 +82,7 @@ pub const Adapt = struct {
         errdefer gpa.destroy(a);
         var ml: usize = 0;
         while (ml < model.layers.len and bpx.cacheable(model.layers[ml].moe.bp.?)) ml += 1;
-        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = if (x.wide.len > 0) XCache.planBytes(x.hidden, x.inter, model) else x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
+        a.* = .{ .gpa = gpa, .x = x, .model = model, .nres = nres, .home = @min(nres, ml), .max_layers = ml, .ctl = vram.Ctl.init(cfg, gov.nowMs()), .sbuf = &.{}, .cache_max = placement.cacheMax() orelse none, .w = placement.want.fromEnv(), .z = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = if (x.wide.len > 0) XCache.planBytes(x.hidden, x.inter, model) else x.slot_bytes, .layers = x.layers, .experts = x.experts, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 } };
         const n = nbuf * x.slot_bytes;
         a.sbuf = if (B.allocHostRing(n)) |r| blk: {
             a.pin = r;
@@ -192,8 +193,16 @@ pub const Adapt = struct {
         var w = a.w;
         w.adaptive = true; // runtime budgets only: 1-7 slots in 64 MB grains (placement.Want)
         const s = policy(a.z, b, w);
-        const layers = if (a.w.xres_layers != null) a.nres else @min(s.layers, a.max_layers);
+        var layers = if (a.w.xres_layers != null) a.nres else @min(s.layers, a.max_layers);
         var slots = if (a.w.xcache_mb != null or a.x.region.fixed) a.x.quota else a.quotaFor(s.slots, layers);
+        if (a.w.slots_only and a.w.xres_layers == null and a.w.xcache_mb == null and !a.x.region.fixed and layers < a.home) {
+            if (nearWhole(a, b)) |k| {
+                const x = a.x;
+                const sb = @max(1, x.region.slab);
+                layers = k;
+                slots = @min(x.experts, (b -| a.residentSum(k)) / sb * sb / @max(1, (x.layers - k) * x.stride));
+            }
+        }
         // under a cap, a layer being filled sits beside the slots of every layer not yet
         // resident (its own until it is published): fewer slots meanwhile, whole slabs
         if (a.cache_max != none and layers > a.nres and a.nres < a.max_layers and !a.x.region.fixed) {
@@ -203,6 +212,15 @@ pub const Adapt = struct {
             slots = @min(slots, left / sb * sb / @max(1, (x.layers - a.nres) * x.stride));
         }
         return .{ .layers = layers, .slots = slots };
+    }
+
+    /// The start's resident layers that stay where budget b leaves all but a few layers whole
+    /// (missingFew): a short prompt's buffers then cost the layers they need, and the layers
+    /// come back. Null: by the policy (all slots).
+    fn nearWhole(a: *const Adapt, b: u64) ?usize {
+        var k = a.home;
+        while (k > 0 and a.residentSum(k) > b) k -= 1;
+        return if (missingFew(a.x.layers, k)) k else null;
     }
 
     /// VRAM the leading n layers take resident.
@@ -254,7 +272,9 @@ pub const Adapt = struct {
         var q = x.quota;
         if (t.slots < q) q = t.slots else if (t.slots > q) {
             const per = @max(1, (x.layers - a.nres) * x.stride);
-            q = if (idle) t.slots else @min(t.slots, q + @max(1, grow_step / per));
+            // slots that take dropped layers' place are no growth: all at once, or a short prompt
+            // leaves a few slots a layer where every expert was on the card
+            q = if (idle or a.nres < qn) t.slots else @min(t.slots, q + @max(1, grow_step / per));
         }
         shrank = shrank or q < x.quota;
         if (q != x.quota or qn != a.nres) a.setQuota(q);
@@ -522,17 +542,76 @@ pub fn mtpGrant(bytes: u64) bool {
     return false;
 }
 
-/// VRAM left free for the desktop and other programs (one margin a pool):
-/// the operator's (placement.keepSet: --vram-keep, ZINC_VRAM_KEEP_MB, config), else
-/// 0.25 GiB on a card with no display, 0.5 GiB with one or when it cannot be told.
+/// VRAM left free for the desktop and other programs (one margin a pool): the operator's
+/// (placement.keepSet: --vram-keep, ZINC_VRAM_KEEP_MB, config); else measured (margin) from
+/// what was taken when zn planned; else, where that says nothing, 0.25 GiB on a card with no
+/// display, 0.5 GiB with one or when it cannot be told.
 pub fn keepFor() u64 {
     if (placement.keepSet()) |k| return k;
-    return if (hal.displayOn() == false) 256 * MiB else 512 * MiB;
+    const display = hal.displayOn();
+    if (measured()) |taken| if (display) |d| return margin(taken, d);
+    return if (display == false) 256 * MiB else 512 * MiB;
+}
+
+/// A quarter of what was taken when zn planned (the desktop, other programs and zn's bare
+/// context): a busy desktop moves more. Never under 256 MiB with a display (128 without), never
+/// over what is left free where nothing is measured (512, 256).
+pub fn margin(taken: u64, display: bool) u64 {
+    const lo: u64 = if (display) 256 * MiB else 128 * MiB;
+    return std.mem.alignForward(u64, std.math.clamp(taken / 4, lo, 2 * lo), 16 * MiB);
+}
+
+/// VRAM taken when zn planned; null where free VRAM does not say what another program can
+/// still have: not CUDA on Linux (Windows and WSL page VRAM), several cards, no plan.
+pub fn measured() ?u64 {
+    if (comptime @import("builtin").os.tag != .linux) return null;
+    if (hal.metal or hal.hip or hal.api != .cuda or B.deviceCount() != 1 or wsl()) return null;
+    const free = (placement.current orelse return null).vram orelse return null;
+    const m = B.memInfo() orelse return null;
+    return m.total -| free;
+}
+
+fn wsl() bool {
+    var u: std.posix.utsname = std.posix.uname();
+    return std.ascii.findIgnoreCase(std.mem.sliceTo(&u.release, 0), "microsoft") != null;
+}
+
+/// VRAM asked of the cache ahead of an allocation on the step thread (oomHook), again while
+/// the governor's poll holds the adapter.
+pub fn makeRoom(bytes: usize) void {
+    const a = active orelse return;
+    for (0..50) |_| {
+        const oom = a.st.oom;
+        if (oomHook(bytes) or a.st.oom != oom or a.x.gpu.mode != .direct) return;
+        const ts: libc.timespec = .{ .sec = 0, .nsec = std.time.ns_per_ms };
+        _ = libc.nanosleep(&ts, null);
+    }
+}
+
+/// A twentieth of the layers (one at least) may miss before all of them go to slots: on
+/// Qwen4-35B 38 of 40 layers hold 95% of expert uses, as many as slots for all layers gave.
+fn missingFew(layers: usize, resident: usize) bool {
+    return layers - resident <= @max(1, layers / 20);
+}
+
+test "missingFew: two layers of forty, one of a small model" {
+    try std.testing.expect(missingFew(40, 40) and missingFew(40, 38));
+    try std.testing.expect(!missingFew(40, 37) and !missingFew(40, 0));
+    try std.testing.expect(missingFew(2, 1) and !missingFew(3, 1));
 }
 
 test {
     _ = @import("xadapt_test.zig");
     _ = @import("vram_share_test.zig");
+}
+
+test "margin: a quarter of what others hold, within its limits" {
+    try std.testing.expectEqual(@as(u64, 256 * MiB), margin(0, true));
+    try std.testing.expectEqual(@as(u64, 256 * MiB), margin(1000 * MiB, true));
+    try std.testing.expectEqual(@as(u64, 384 * MiB), margin(1536 * MiB, true));
+    try std.testing.expectEqual(@as(u64, 512 * MiB), margin(6000 * MiB, true));
+    try std.testing.expectEqual(@as(u64, 128 * MiB), margin(200 * MiB, false));
+    try std.testing.expectEqual(@as(u64, 256 * MiB), margin(6000 * MiB, false));
 }
 
 test "keepFor: the operator's keep when set" {
