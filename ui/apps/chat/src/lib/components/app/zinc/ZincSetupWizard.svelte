@@ -164,7 +164,7 @@
 			class="w-full max-w-lg space-y-5 rounded-xl border border-border bg-background p-6 shadow-xl"
 		>
 			<div>
-				<h1 class="text-xl font-semibold">Set up ZInC</h1>
+				<h1 class="text-xl font-semibold">Set up Zinc</h1>
 				<p class="text-body-sm text-muted-foreground">
 					The model is not set up yet{status.data_dir ? ` in ${status.data_dir}` : ''}.
 				</p>

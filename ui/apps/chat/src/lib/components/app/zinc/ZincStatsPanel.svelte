@@ -90,7 +90,7 @@
 			</div>
 		{/if}
 		{@render row('RAM', `${bytes(m.used)} / ${bytes(m.total)}`, m.total ? m.used / m.total : 0)}
-		{@render row('ZInC RSS', bytes(m.process_rss))}
+		{@render row('Zinc RSS', bytes(m.process_rss))}
 		{#if m.swap_total}
 			{@render row(
 				'Swap',
