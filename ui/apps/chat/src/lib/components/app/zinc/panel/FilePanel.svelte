@@ -80,6 +80,10 @@
 	let box = $state<HTMLInputElement>();
 	const found = $derived(finding && text !== undefined ? findLines(text, query) : []);
 	const current = $derived(found.length ? found[((hit % found.length) + found.length) % found.length] : undefined);
+	function settled(e: Event) {
+		unpin();
+		(e.currentTarget as HTMLElement).style.marginRight = '';
+	}
 	const jump = $derived(current === undefined ? panel.jump : { line: current });
 	async function keys(e: KeyboardEvent) {
 		if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
@@ -178,7 +182,7 @@
 
 {#if open}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex: it takes Ctrl+F -->
-	<aside aria-label="Files" class="zs-panel nb-panel" onintroend={unpin} onkeydown={keys} onoutroend={unpin} style:--nb-wide={width ? `${width}px` : undefined} tabindex="-1" transition:slide>
+	<aside aria-label="Files" class="zs-panel nb-panel" onintroend={settled} onkeydown={keys} onoutroend={settled} style:--nb-wide={width ? `${width}px` : undefined} tabindex="-1" transition:slide>
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
 		<div aria-label="Width of the files" aria-orientation="vertical" class="nb-grip" ondblclick={() => setWidth(0)} onkeydown={nudge} onpointerdown={drag} role="separator" tabindex="0"></div>
 		<div class="zs-tabs">
