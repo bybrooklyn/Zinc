@@ -13,7 +13,7 @@ const Value = std.json.Value;
 /// Run `t` with the tools (the caller holds the model, as for any conversation turn).
 pub fn run(t: *ct.Turn, attachments: []const []const u8, tainted: bool) !void {
     var tap: Tap = .{ .t = t };
-    var o = try agent.chatTurn(t.a, t.cfg, .{ .body = t.body, .msgs = t.msgs, .conversation = t.conv_id, .attachments = attachments, .tainted = tainted, .foreign = t.history_foreign, .guard = false, .mode = .harness }, tap.sink());
+    var o = try agent.chatTurn(t.a, t.cfg, .{ .body = t.body, .msgs = t.msgs, .conversation = t.conv_id, .attachments = attachments, .tainted = tainted, .foreign = t.history_foreign, .guard = false, .mode = .harness, .chat = true }, tap.sink());
     defer o.deinit();
     const a = t.a;
     t.content.clearRetainingCapacity();
@@ -140,7 +140,7 @@ const Tap = struct {
 
 /// A step as the stored reply's `tools` keeps it.
 fn stepValue(a: std.mem.Allocator, s: tools.loop.Step) !Value {
-    return std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, s, .{}), .{});
+    return std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, s, .{ .emit_null_optional_fields = false }), .{});
 }
 
 /// A tool_progress record: `line` is model-influenced (it carries the host of a

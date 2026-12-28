@@ -203,6 +203,9 @@ pub const Step = struct {
     text: []const u8 = "",
     sources: []const tool.Source = &.{},
     files: []const tool.FileOut = &.{},
+    /// write_file, edit_file: what changed (tool.Result).
+    file: ?tool.FileChange = null,
+    diff: ?[]const u8 = null,
     /// The model-written `description` arg (a label for the UI; "" when none was given).
     /// Also inside `args`; repeated here so tool_end and stored steps carry it directly.
     description: []const u8 = "",
@@ -1548,6 +1551,10 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         step.text = text;
         step.sources = srcs;
         step.files = files;
+        if (res.file) |x| {
+            step.file = .{ .path = try a.dupe(u8, x.path), .added = x.added, .removed = x.removed, .lines = x.lines };
+            step.diff = try a.dupe(u8, res.diff);
+        }
         o.next_source = o.cites.next();
         try been(o, conversation, e.t, e.obj, srcs, res.links);
         try sendPaid(a, sink, res);
@@ -1733,6 +1740,8 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     step.text = text;
     step.sources = res.sources;
     step.files = res.files;
+    step.file = res.file;
+    if (res.file != null) step.diff = res.diff;
     o.next_source = o.cites.next();
     try been(o, conversation, t, obj, res.sources, res.links);
     try sendPaid(a, sink, res);
@@ -1768,7 +1777,7 @@ fn sendPaid(a: std.mem.Allocator, sink: Sink, r: tool.Result) !void {
 }
 
 fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .description = s.description }, .{}) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description }, .{ .emit_null_optional_fields = false }) });
 }
 
 test {

@@ -13,7 +13,7 @@ const Tool = tool.Tool;
 const Ctx = tool.Ctx;
 const Obj = std.json.ObjectMap;
 
-/// web_search, fetch_url, read_file, search_files, run_code.
+/// web_search, fetch_url, read_file, search_files, run_code, write_file, edit_file.
 pub fn addAll(reg: *tool.Registry) !void {
     try reg.add(.{ .name = "web_search", .description = webtools.search_description, .schema = webtools.search_schema, .verb = "Searching", .subject = "query", .untrusted = true, .free = true, .call = webtools.webSearch });
     try reg.add(.{ .name = "fetch_url", .description = webtools.fetch_description, .schema = webtools.fetch_schema, .verb = "Reading", .subject = "url", .untrusted = true, .free = true, .call = webtools.fetchUrl });
@@ -26,6 +26,7 @@ pub fn addAll(reg: *tool.Registry) !void {
     try reg.add(.{ .name = "run_code", .description = "Run Python or bash in a sandbox: no network, the conversation's workspace as the current directory. Returns stdout, stderr, the exit code and new files.", .schema =
         \\{"type":"object","properties":{"language":{"type":"string","enum":["python","bash"]},"code":{"type":"string"},"description":{"type":"string","description":"what this call does, 3-8 words, past tense"}},"required":["language","code"]}
     , .verb = "Running code", .serial = true, .call = runCode });
+    try @import("ws_files.zig").addAll(reg);
 }
 
 fn need(args: Obj, key: []const u8) ![]const u8 {

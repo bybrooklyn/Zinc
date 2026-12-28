@@ -45,6 +45,8 @@ pub const Request = struct {
     foreign: bool = false,
     /// The stored history `body` came from: its replies' own ids go in (conv_ids.zig).
     msgs: []const Value = &.{},
+    /// A turn of a conversation (the web chat): the tools that are only there are offered.
+    chat: bool = false,
     /// Put tools.guard first; false: the body's system prompt has it (Zinc's chats).
     guard: bool = true,
     /// Turn kind (turn_mode.zig): harness turns prefetch pasted URLs; API turns never do.
@@ -165,7 +167,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
             break :blk bodyOptIn(root);
         };
         const add_guard = req.guard and (req.mode == .harness or opt != .none);
-        list = try withToolsOpt(a, rt, &root, sub, add_guard, opt);
+        list = try withToolsOpt(a, rt, &root, sub, add_guard, opt, req.chat);
         env.reg = sub; // a client tool named like a built-in goes back to the client
     } else { // the entry binds only the free web tools (prepare refuses .all): consent
         // rides the entry and free tools skip approval anyway; settings mode stays.
@@ -247,10 +249,10 @@ fn beforeWords(alloc: std.mem.Allocator, tok: *const bpe.Tokenizer, ids: *[]u32)
 /// of the same name wins); a server-tool entry ({"type":"web_search"}) brings web_search and
 /// fetch_url only. Returns the merged list, also put in `root`; `added` gets the built-ins in it.
 fn withTools(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.ObjectMap, added: ?*tools.tool.Registry, guard: bool) ![]Value {
-    return withToolsOpt(a, rt, root, added, guard, bodyOptIn(root.*));
+    return withToolsOpt(a, rt, root, added, guard, bodyOptIn(root.*), false);
 }
 
-fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.ObjectMap, added: ?*tools.tool.Registry, guard: bool, opt: turn_mode.ApiTools) ![]Value {
+fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.ObjectMap, added: ?*tools.tool.Registry, guard: bool, opt: turn_mode.ApiTools, chat_turn: bool) ![]Value {
     const do_guard = guard and opt != .none;
     if (do_guard) try tools.guard.inject(a, root, if (root.get("zinc_tools_only") != null) tools.guard.short else tools.guard.text);
     var list: std.ArrayList(Value) = .empty;
@@ -259,7 +261,10 @@ fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.
     if (opt != .none) for (try all.values(a), all.list.items) |b, t| {
         const name = t.name;
         if (opt == .search_only and !webOnlyTool(name)) continue;
-        if (root.get("zinc_tools_only")) |only| if (!named(only, name)) continue;
+        const only = root.get("zinc_tools_only");
+        if (only) |x| if (!named(x, name)) continue;
+        // a chat's own tool: an API client gets it only by naming it
+        if (t.chat and !chat_turn and (only == null or only.? != .array)) continue;
         if (hasTool(list.items, name)) continue;
         if (!t.unlisted) try list.append(a, b);
         if (added) |r| {
@@ -313,7 +318,7 @@ pub fn toolBody(a: std.mem.Allocator, cfg: http.ServerConfig, body: []const u8) 
     const v = try std.json.parseFromSliceLeaky(Value, a, body, .{});
     if (v != .object) return error.InvalidRequest;
     var root = v.object;
-    _ = try withToolsOpt(a, rt, &root, null, false, .all);
+    _ = try withToolsOpt(a, rt, &root, null, false, .all, true);
     return std.json.Stringify.valueAlloc(a, Value{ .object = root }, .{});
 }
 
@@ -1089,6 +1094,25 @@ test "a client tool named like a built-in is not run as the built-in" {
     try std.testing.expect(sub.find("run_code") == null and sub.find("read_file") == null);
 }
 
+test "a chat's own tools: in a conversation, never for an API client that did not name them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = a } };
+    try tools.builtins.addAll(&rt.reg);
+    for ([_]struct { []const u8, bool, bool }{
+        .{ "{\"zinc_tools\":true}", false, false },
+        .{ "{\"zinc_tools\":true,\"zinc_tools_only\":[\"web_search\",\"mcp__*\"]}", false, false },
+        .{ "{\"zinc_tools\":true,\"zinc_tools_only\":[\"write_file\",\"edit_file\"]}", false, true },
+        .{ "{}", true, true },
+    }) |c| {
+        var root = (try std.json.parseFromSliceLeaky(Value, a, c[0], .{})).object;
+        const list = try withToolsOpt(a, &rt, &root, null, false, .all, c[1]);
+        try std.testing.expectEqual(c[2], hasTool(list, "write_file"));
+        try std.testing.expectEqual(c[2], hasTool(list, "edit_file"));
+    }
+}
+
 test "search_only opt-in (web_fetch entry) adds web_search + fetch_url only; raw entry dropped" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1104,7 +1128,7 @@ test "search_only opt-in (web_fetch entry) adds web_search + fetch_url only; raw
         const body = try std.fmt.allocPrint(a, "{{\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"tools\":[{s}]}}", .{entry});
         var root = (try std.json.parseFromSliceLeaky(Value, a, body, .{})).object;
         var sub: tools.tool.Registry = .{ .gpa = a };
-        const list = try withToolsOpt(a, &rt, &root, &sub, true, .search_only);
+        const list = try withToolsOpt(a, &rt, &root, &sub, true, .search_only, false);
         const ser = try std.json.Stringify.valueAlloc(a, Value{ .object = root }, .{});
         try std.testing.expect(std.mem.indexOf(u8, ser, "\"web_fetch\":\"") == null and std.mem.indexOf(u8, ser, "\"type\":\"web_fetch\"") == null);
         try std.testing.expect(sub.find("web_search") != null and sub.find("fetch_url") != null);
