@@ -1,6 +1,9 @@
 <script lang="ts">
 	// The chat's files beside it (over it on a narrow screen): a tab each, and the last output.
-	import { Copy, Download, X } from '@lucide/svelte';
+	import { Copy, Download, FolderTree, X } from '@lucide/svelte';
+	import Tree from './Tree.svelte';
+	import { buildPage, isPage } from './page.ts';
+	import { zip } from './zip.ts';
 	import { tick } from 'svelte';
 	import { call, saveBlob } from '#lib/services/zn.service.ts';
 	import { conversationsStore, settingsStore } from '#lib/stores/index.ts';
@@ -119,6 +122,41 @@
 		if (by) (e.preventDefault(), setWidth((e.currentTarget as HTMLElement).parentElement!.offsetWidth + by));
 	};
 
+	// everything the chat made, but for what a build left behind
+	const made = $derived(every.filter((f) => f.tool || !isBuildOutput(f.path)));
+	let tree = $state(false);
+	/** a file of this chat as it is now; else what its step carried */
+	async function read(path: string): Promise<Blob | undefined> {
+		const known = every.find((x) => x.path === path);
+		const url = known?.url ?? (conversationsStore.mode === 'full' && conv ? `/zinc/files/w/${conv}/${path.split('/').map(encodeURIComponent).join('/')}` : undefined);
+		try {
+			if (url) return await (await call(url)).blob();
+		} catch {
+			// not there any more
+		}
+		return known?.content === undefined ? undefined : new Blob([known.content]);
+	}
+	async function saveAll() {
+		const files = [];
+		for (const f of made) {
+			const blob = await read(f.path);
+			if (blob) files.push({ name: f.path, data: new Uint8Array(await blob.arrayBuffer()) });
+		}
+		saveBlob(new Blob([zip(files)], { type: 'application/zip' }), 'files.zip');
+	}
+
+	// an HTML file: its code, or the page it makes
+	let asPage = $state(false);
+	let page = $state<{ of: string; html: string }>();
+	const shown = $derived(asPage && !!file && isPage(file.path) && !file.writing && text !== undefined);
+	$effect(() => {
+		if (!shown) return;
+		const of = file!.path;
+		let gone = false;
+		void buildPage(of, text!, read).then((html) => !gone && (page = { of, html }));
+		return () => void (gone = true);
+	});
+
 	async function save() {
 		if (!file) return;
 		const name = file.path.split('/').pop()!;
@@ -133,6 +171,7 @@
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
 		<div aria-label="Width of the files" aria-orientation="vertical" class="nb-grip" ondblclick={() => setWidth(0)} onkeydown={nudge} onpointerdown={drag} role="separator" tabindex="0"></div>
 		<div class="zs-tabs">
+			<button aria-label="All files" aria-pressed={tree} class="zs-get" onclick={() => (tree = !tree)} title="All files" type="button"><FolderTree class="zs-icon" /></button>
 			<div bind:this={tabs} class="zs-tablist" role="tablist">
 				{#each files as f (f.path)}
 					<button aria-selected={file?.path === f.path} onclick={() => panel.show(f.path)} role="tab" title={f.path} type="button">{f.path.length > 40 ? `…/${f.path.split('/').pop()}` : f.path}</button>
@@ -141,6 +180,12 @@
 					<button aria-selected={panel.active === OUTPUT} onclick={() => panel.show(OUTPUT)} role="tab" type="button">Output</button>
 				{/if}
 			</div>
+			{#if file && isPage(file.path) && panel.active !== OUTPUT}
+				<div class="nb-switch">
+					<button aria-pressed={!asPage} onclick={() => (asPage = false)} type="button">Code</button>
+					<button aria-pressed={asPage} onclick={() => (asPage = true)} type="button">Page</button>
+				</div>
+			{/if}
 			<button aria-label="Copy" class="zs-get" disabled={text === undefined} onclick={() => void copyToClipboard(text!, 'Copied')} title="Copy" type="button"><Copy class="zs-icon" /></button>
 			{#if file}<button aria-label="Download" class="zs-get" onclick={() => void save()} title="Download" type="button"><Download class="zs-icon" /></button>{/if}
 			<button aria-label="Close files" class="zs-get" onclick={() => panel.close()} title="Close" type="button"><X class="zs-icon" /></button>
@@ -152,20 +197,27 @@
 				<button aria-label="Close the search" class="zs-get" onclick={() => (finding = false)} type="button"><X class="zs-icon" /></button>
 			</div>
 		{/if}
-		<div class="zs-panel-body">
-			{#if image && got?.src}
-				<img alt={file!.path} class="zs-img" src={got.src} />
-			{:else if text !== undefined}
-				{#key file?.path ?? OUTPUT}
-					<CodeView fill find={finding ? query : ''} {jump} line={22} lang={panel.active === OUTPUT ? 'output' : file?.path} live={!!file?.writing} numbers={panel.active !== OUTPUT} {text} />
-				{/key}
-			{:else}
-				<p class="zs-label">{!file ? 'No files in this chat yet.' : (got?.error ?? (file.url ? 'Reading the file' : 'This file can only be read in the chat’s workspace.'))}</p>
-			{/if}
+		<div class="nb-body">
+			{#if tree}<Tree active={file?.path} all={saveAll} paths={made.map((f) => f.path)} pick={(p) => panel.show(p)} />{/if}
+			<div class="zs-panel-body">
+				{#if shown && page?.of === file?.path}
+					<iframe class="nb-page" sandbox="allow-scripts" srcdoc={page!.html} title="The page"></iframe>
+				{:else}
+				{#if image && got?.src}
+					<img alt={file!.path} class="zs-img" src={got.src} />
+				{:else if text !== undefined}
+					{#key file?.path ?? OUTPUT}
+						<CodeView fill find={finding ? query : ''} {jump} line={22} lang={panel.active === OUTPUT ? 'output' : file?.path} live={!!file?.writing} numbers={panel.active !== OUTPUT} {text} />
+					{/key}
+				{:else}
+					<p class="zs-label">{!file ? 'No files in this chat yet.' : (got?.error ?? (file.url ? 'Reading the file' : 'This file can only be read in the chat’s workspace.'))}</p>
+				{/if}
+				{/if}
+			</div>
 		</div>
 		{#if file}
 			<div class="zs-foot">
-				<span class={file.writing ? 'zs-writing-note' : ''}>{file.writing ? `Writing, line ${lines}` : lines ? `${lines} lines` : ''}</span>
+				<span class={file.writing ? 'zs-writing-note' : ''}>{file.writing ? `Writing, line ${lines}` : lines ? `${lines} ${lines === 1 ? "line" : "lines"}` : ''}</span>
 				<span>{speed}</span>
 			</div>
 		{/if}
