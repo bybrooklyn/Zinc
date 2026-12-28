@@ -646,7 +646,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     sent.* = true;
     sink.live = b;
     const reply_id = try cs.newId(a, cfg.io.?, 'm');
-    sink.zinc(a, .{ .type = "start", .conversation = id, .user = user_id, .assistant = reply_id });
+    sink.zinc(a, .{ .type = "start", .conversation = id, .user = user_id, .assistant = reply_id, .time = cs.nowMs() });
     var progress: Progress = .{ .store = store, .conv = id, .reply_id = reply_id };
     _ = snap_fail.check("the reply so far", progress.save(a, "", ""));
     // a conversation at the trigger is compacted first (the new message stays in the tail)

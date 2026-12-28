@@ -1959,8 +1959,31 @@ fn sendPaid(a: std.mem.Allocator, sink: Sink, r: tool.Result) !void {
     try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "paid", .by = r.by, .dollars = r.dollars, .trouble = r.trouble }, .{}) });
 }
 
+/// A finished step in words, for a page's list of steps: "Searched “x”", "Ran code".
+/// (The model's own `description` is beside it, when it wrote one.)
+pub fn doneLabel(a: std.mem.Allocator, name: []const u8, args: Value, ok: bool) ![]const u8 {
+    const Words = struct { name: []const u8, did: []const u8, not: []const u8, arg: []const u8 = "" };
+    const w: Words = for ([_]Words{
+        .{ .name = "web_search", .did = "Searched", .not = "search", .arg = "query" },
+        .{ .name = "fetch_url", .did = "Read", .not = "read", .arg = "url" },
+        .{ .name = "read_file", .did = "Read", .not = "read", .arg = "name" },
+        .{ .name = "search_files", .did = "Searched files for", .not = "search files for", .arg = "query" },
+        .{ .name = "write_file", .did = "Wrote", .not = "write", .arg = "path" },
+        .{ .name = "edit_file", .did = "Edited", .not = "edit", .arg = "path" },
+        .{ .name = "run_code", .did = "Ran code", .not = "run code" },
+    }) |x| {
+        if (std.mem.eql(u8, x.name, name)) break x;
+    } else return std.fmt.allocPrint(a, "{s} {s}", .{ if (ok) "Used" else "Could not use", name });
+    // (a program that ran and failed still ran; `ok` says it failed)
+    const ran = ok or std.mem.eql(u8, name, "run_code");
+    const head = if (ran) w.did else try std.fmt.allocPrint(a, "Could not {s}", .{w.not});
+    const v: ?Value = if (args == .object) args.object.get(w.arg) else null;
+    const subject = if (v) |x| if (x == .string) x.string else "" else "";
+    return if (subject.len == 0) head else std.fmt.allocPrint(a, "{s} \u{201c}{s}\u{201d}", .{ head, subject });
+}
+
 fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description }, .{ .emit_null_optional_fields = false }) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .done = try doneLabel(a, s.name, s.args, s.ok), .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description }, .{ .emit_null_optional_fields = false }) });
 }
 
 test {

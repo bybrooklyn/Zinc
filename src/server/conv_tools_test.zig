@@ -71,6 +71,11 @@ test "conversation turns with tools: the step is stored and sent again next turn
     const step = reply.get("tools").?.array.items[0].object;
     try testing.expectEqualStrings("web_search", cs.str(step, "name").?);
     try testing.expect(std.mem.indexOf(u8, cs.str(step, "text").?, "zebras have stripes") != null);
+    // what a page needs after a reload: the step in words and how long the turn took
+    try testing.expectEqualStrings("Searched \u{201c}zebra\u{201d}", cs.str(step, "done").?);
+    try testing.expect(reply.get("stats").?.object.get("total_ms") != null);
+    try testing.expect(std.mem.indexOf(u8, first, "\"done\":\"Searched ") != null);
+    try testing.expect(std.mem.indexOf(u8, first, "\",\"time\":1") != null); // on the start event
     try testing.expect(reply.get("tainted").?.bool);
     try testing.expectEqualStrings("steps", cs.str(reply, "ids_span").?); // replies + tool turns
     // content_parts are stored, aligned, and join to today's content
