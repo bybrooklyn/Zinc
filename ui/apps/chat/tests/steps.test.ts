@@ -1,4 +1,4 @@
-import { line } from '../src/lib/components/app/notebook/entries.ts';
+import { items, line } from '../src/lib/components/app/notebook/entries.ts';
 import { expect, test } from 'bun:test';
 import { applyTool } from '../src/lib/components/app/zinc/steps/apply.ts';
 import { next } from '../src/lib/components/app/zinc/steps/activity.ts';
@@ -188,4 +188,10 @@ test('a finished step does not keep a present description', () => {
 	const step = { id: 'a', name: 'write_file', args: { path: 'src/main.rs' }, description: 'Writing src/main.rs', ok: true, file: { path: 'src/main.rs', added: 218, removed: 0, lines: 218 } };
 	expect(line([step as never], true).what).toBe('Wrote src/main.rs, 218 lines');
 	expect(line([{ ...step, done: 'Saved the program' } as never], true).what).toBe('Saved the program, 218 lines');
+});
+
+test('a thought has no line: it goes with the step after it, the last before the answer', () => {
+	const tools = [step({ id: 'a', name: 'run_code', at: 4, thoughtAt: 2 }), step({ id: 'b', name: 'run_code', at: 8, thoughtAt: 4 })];
+	const out = items('One.Two.Done.', undefined, tools, 'xxyyzz');
+	expect(out.map((e) => (e.kind === 'step' ? `${e.key}:${e.thought}` : `${e.kind}:${e.text}`))).toEqual(['text:One.', 'a:xx', 'text:Two.', 'b:yy', 'thought:zz', 'text:Done.']);
 });

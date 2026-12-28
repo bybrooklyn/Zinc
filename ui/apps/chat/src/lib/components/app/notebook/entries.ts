@@ -1,5 +1,6 @@
-// A reply as lines in the order things happened: what was said, a thought, a step. Several
-// searches or page reads in a row share one line.
+// A reply as lines in the order things happened: what was said and each step, several searches
+// or page reads in a row sharing one. A thought has no line: it goes with the step after it. Only
+// a thought no step followed stands by itself, last before the answer.
 import type { Source, ToolStep } from '#lib/types/database.d.ts';
 import { segments } from '../zinc/steps/timeline.ts';
 import { arg, kindOf, label, present, stateOf } from '../zinc/steps/labels.ts';
@@ -8,7 +9,7 @@ import { site } from '../zinc/steps/web.ts';
 export type Item =
 	| { kind: 'text'; key: string; text: string }
 	| { kind: 'thought'; key: string; text: string }
-	| { kind: 'step'; key: string; steps: ToolStep[] };
+	| { kind: 'step'; key: string; steps: ToolStep[]; thought?: string };
 
 export const isWeb = (t: ToolStep) => !t.waiting && (kindOf(t.name) === 'search' || kindOf(t.name) === 'fetch');
 
@@ -16,13 +17,11 @@ export function items(content: string, parts: string[] | undefined, steps: ToolS
 	const out: Item[] = [];
 	const placed = steps.some((s) => s.thoughtAt !== undefined);
 	let thought = 0;
-	const think = (to: number, key: string) => {
+	const think = (to: number) => {
 		const text = reasoning.slice(thought, to).trim();
 		thought = Math.max(thought, to);
-		if (text) out.push({ kind: 'thought', key: `h${key}`, text });
+		return text;
 	};
-	// a stored chat does not say where each thought fell: all of it stands first
-	if (!placed) think(reasoning.length, 'all');
 	for (const s of segments(content, parts, steps)) {
 		if (s.kind === 'text') {
 			out.push({ kind: 'text', key: `t${out.length}`, text: s.text });
@@ -30,18 +29,20 @@ export function items(content: string, parts: string[] | undefined, steps: ToolS
 		}
 		for (const step of s.steps) {
 			const last = out.at(-1);
+			const before = step.thoughtAt === undefined ? '' : think(step.thoughtAt);
 			if (isWeb(step) && last?.kind === 'step' && isWeb(last.steps[0])) {
 				last.steps.push(step);
+				if (before) last.thought = last.thought ? `${last.thought}\n\n${before}` : before;
 				continue;
 			}
-			if (step.thoughtAt !== undefined) think(step.thoughtAt, step.id);
-			out.push({ kind: 'step', key: step.id, steps: [step] });
+			out.push({ kind: 'step', key: step.id, steps: [step], ...(before && { thought: before }) });
 		}
 	}
-	// what was thought after the last step stands before the words it led to
-	if (placed && reasoning.slice(thought).trim()) {
+	// what no step followed, or all of it where a stored chat does not say when each fell
+	const rest = reasoning.slice(placed ? thought : 0).trim();
+	if (rest) {
 		const end = out.at(-1)?.kind === 'text' ? out.pop() : undefined;
-		think(reasoning.length, 'end');
+		out.push({ kind: 'thought', key: 'h', text: rest });
 		if (end) out.push(end);
 	}
 	return out;

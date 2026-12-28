@@ -46,8 +46,10 @@
 	const t = $derived(message.timings);
 	// a short answer without steps keeps nothing of its short thought
 	const long = $derived((thoughtFor(message.id) ?? 0) >= 5000);
-	const folds = $derived(begun && work.length > 0 && (steps.length > 0 || long));
-	const bare = $derived(!steps.length && !folds && !isStreaming);
+	const folds = $derived(begun && work.length > 0 && steps.length > 0);
+	// without a step, a long thought is offered under the answer's "..."
+	const pondered = $derived(!steps.length && !isStreaming && (long || reasoning.length > 600) ? reasoning.trim() : '');
+	let showThought = $state(false);
 	let unfolded = $state(false);
 
 	// while it runs: since zn started; afterwards zn's own total, never a guess
@@ -75,8 +77,8 @@
 	let peekThought = $state<boolean>();
 	const thoughtOpen = $derived(peekThought ?? Boolean(settingsStore.config.showThoughtInProgress));
 	const current = $derived(reasoning.slice(steps.at(-1)?.thoughtAt ?? 0).trim());
-	// while a thought runs it is the shimmering line, not yet a finished one
-	const lines = $derived(thinking && work.at(-1)?.kind === 'thought' ? work.slice(0, -1) : work);
+	// while it runs a thought is only the shimmering "Thinking" line, which leaves nothing behind
+	const lines = $derived(isStreaming ? work.filter((e) => e.kind !== 'thought') : steps.length ? work : []);
 
 	// a later answer may cite an earlier turn's pages
 	const known = $derived(
@@ -138,13 +140,15 @@
 	{#if e.kind === 'text'}
 		{@render prose(e.text)}
 	{:else if e.kind === 'thought'}
-		<Step line={{ what: 'Thought it through', icon: 'spark', live: false, failed: false }} onclick={() => chosen.set(e.key, !chosen.get(e.key))} open={!!chosen.get(e.key)} />
+		<Step line={{ what: 'Thinking', icon: 'spark', live: false, failed: false }} onclick={() => chosen.set(e.key, !chosen.get(e.key))} open={!!chosen.get(e.key)} />
 		{#if chosen.get(e.key)}<div class="nb-thought">{e.text}</div>{/if}
 	{:else}
 		{@const first = e.steps[0]}
 		{@const file = sheet ? fileOf(first) : ''}
 		{@const open = isWeb(first) ? !!chosen.get(e.key) : !file && isOpen(e.key, first)}
-		<Step line={line(e.steps, !isStreaming)} onclick={() => (file ? panel.show(file) : chosen.set(e.key, !open))} open={file ? undefined : open} />
+		<Step line={line(e.steps, !isStreaming)} onclick={() => { if (file) panel.show(file); chosen.set(e.key, file ? !chosen.get(e.key) : !open); }} open={file ? undefined : open} />
+		<!-- opened by hand: details that open by themselves show no thought -->
+		{#if e.thought && chosen.get(e.key)}<div class="nb-thought">{e.thought}</div>{/if}
 		{#if open}
 			{#if isWeb(first)}
 				<ul class="nb-web">
@@ -168,8 +172,8 @@
 		</button>
 	{/if}
 
-	{#if !bare}
-		<div class={['nb-work', folds && !unfolded && 'nb-folded']} inert={folds && !unfolded}>
+	{#if lines.length}
+		<div class={['nb-work', folds && !unfolded && 'nb-folded', isStreaming && !begun && 'nb-going']} inert={folds && !unfolded}>
 			<div>
 				{#each lines as e (e.key)}{@render item(e)}{/each}
 			</div>
@@ -191,13 +195,15 @@
 	<Notice {isLast} {isStreaming} {message} />
 
 	{#if !isStreaming && message.content}
-		<div class={["nb-actions", !steps.length && !sources.length && message.content.length < 160 && "nb-quiet"]}>
+		<div class={["nb-actions", !asked && !steps.length && !sources.length && message.content.length < 160 && "nb-quiet"]}>
 			<button aria-label="Copy" onclick={() => void copyToClipboard(message.content, 'Message copied to clipboard')} title="Copy" type="button"><Copy size={18} strokeWidth={1.7} /></button>
 			{#if isLast}<button aria-label="Try again" onclick={regenerate} title="Try again" type="button"><RefreshCw size={18} strokeWidth={1.7} /></button>{/if}
-			{#if speed && !settingsStore.config.showMessageStats}<button aria-expanded={asked} aria-label="Figures" onclick={() => (asked = !asked)} title="Figures" type="button"><Ellipsis size={18} strokeWidth={1.7} /></button>{/if}
+			{#if pondered || (speed && !settingsStore.config.showMessageStats)}<button aria-expanded={asked} aria-label="More" onclick={() => (asked = !asked)} title="More" type="button"><Ellipsis size={18} strokeWidth={1.7} /></button>{/if}
 			{#if sources.length}<ChatMessageSources {sources} />{/if}
+			{#if asked && pondered}<button class="nb-show-thought" aria-expanded={showThought} onclick={() => (showThought = !showThought)} type="button">{showThought ? 'Hide thinking' : 'Show thinking'}</button>{/if}
 			{#if speed && (asked || settingsStore.config.showMessageStats)}<span class="nb-figures">{speed}</span>{/if}
 		</div>
+		{#if asked && showThought && pondered}<div class="nb-thought nb-after">{pondered}</div>{/if}
 	{/if}
 </div>
 

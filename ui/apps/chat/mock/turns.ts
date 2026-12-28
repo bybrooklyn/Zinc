@@ -313,10 +313,31 @@ export const STEPS: Op[] = [
 	{ say: 'Your small cp is ready, and it behaved like the real one in all 9 tests. It keeps links as links [2] and copies whole folders.\n\n| What | Yours | Real cp |\n| --- | --- | --- |\n| Size | 412 KB | 151 KB |\n| Runs on | Linux, macOS, Windows | Linux |\n| Progress for big files | Yes | No |\n\nOn Windows, links need developer mode to be on. [3]' }
 ];
 
+// thought, text, step, thought, step: what a real model does, several times
+const think = (text: string): Op[] => [{ think: text }, { pause: 700 }];
+const THINKS: Op[] = [
+	...think('The person wants two computers compared. First the specifications. '),
+	{ say: "I'll look up both machines." },
+	search('mini computer specifications', 2),
+	...think('The maker page is the one to trust for the numbers. '),
+	run('Added up the prices', 'echo $((80 + 599))', ['679']),
+	{ say: 'Prices are in. The power figure is still missing.' },
+	...think('Idle power should be on a support page. '),
+	read('https://support.example.com/power', 'Power use', 2),
+	...think('Both numbers are there now, so I can answer. '),
+	{ say: 'The small board costs less and draws less at rest. The desktop is several times faster.' }
+];
+const PONDER: Op[] = [
+	{ think: 'Weighing both sides of the question before answering it. '.repeat(14) },
+	{ say: 'Take the second one.' }
+];
+
 export function scriptFor(text: string): Op[] | undefined {
 	const t = text.toLowerCase();
 	if (/replaces the "cp"/.test(t)) return DRAWING;
 	if (/^howdy/.test(t)) return HOWDY;
+	if (/think it over/.test(t)) return THINKS;
+	if (/ponder/.test(t)) return PONDER;
 	if (/\bcp\b/.test(t)) return CP;
 	if (/fail the test/.test(t)) return FAIL;
 	if (/approv/.test(t)) return APPROVE;

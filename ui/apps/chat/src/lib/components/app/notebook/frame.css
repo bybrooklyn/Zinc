@@ -54,6 +54,8 @@
 .nb-reply, .nb-reply > .nb-work > div { display: flex; flex-direction: column; min-width: 0; }
 .nb-work { display: grid; grid-template-rows: 1fr; margin-bottom: 18px; transition: grid-template-rows 360ms var(--nb-ease), opacity 250ms ease; }
 @keyframes nb-grow { from { height: 0; margin-bottom: 0; opacity: 0; } }
+/* while the work goes on, the next line stands exactly where "Thinking" stood */
+.nb-work.nb-going { margin-bottom: 0; }
 .nb-work:has(> div:empty) { margin: 0; }
 .nb-work > div { overflow: hidden; min-height: 0; }
 .nb-work.nb-folded { grid-template-rows: 0fr; opacity: 0; }
@@ -122,6 +124,7 @@
 .nb-reply .zs-sites .nb-fav { width: 16px; height: 16px; margin-left: -5px; box-shadow: 0 0 0 2px var(--nb-sheet); font-size: 9px; }
 .nb-reply .zs-sites .nb-fav:first-child { margin-left: 0; }
 .nb-figures { margin-left: 8px; }
+.nb-thought.nb-after { margin: 6px 0 0; }
 @media (hover: hover) { .nb-reply > .nb-actions.nb-quiet { opacity: 0; } .nb-reply:hover > .nb-actions.nb-quiet, .nb-reply > .nb-actions.nb-quiet:focus-within { opacity: 1; } }
 .nb-turn:hover .nb-actions, .nb-turn > .nb-actions:focus-within { opacity: 1; }
 .nb-actions button:hover { color: var(--nb-text); }
