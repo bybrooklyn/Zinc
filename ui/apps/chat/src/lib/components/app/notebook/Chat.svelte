@@ -35,7 +35,7 @@
 	const lastReply = $derived(messages.findLastIndex((m) => m.role === MessageRole.ASSISTANT));
 	const empty = $derived(!page.params.id && !messages.length && !chatStore.isLoading);
 
-	// with the first message the field moves from the middle down to its place (420 ms), and
+	// with the first message the field moves from the middle down to its place (300 ms, as the message rises), and
 	// the line above it fades upward where it stood
 	const field = () => foot?.querySelector<HTMLElement>('.nb-composer');
 	let wasEmpty = false;
@@ -55,7 +55,7 @@
 		const by = from - (el?.getBoundingClientRect().top ?? from);
 		from = undefined;
 		if (still()) return;
-		if (el && by) el.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 420, easing: EASE });
+		if (el && by) el.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 300, easing: EASE });
 		if (!hello) return;
 		const { node, box } = hello;
 		hello = undefined;

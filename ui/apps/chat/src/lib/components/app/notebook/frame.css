@@ -52,7 +52,7 @@
 .nb-turn { margin-bottom: 26px; }
 .nb-reply { margin-bottom: 34px; }
 .nb-reply, .nb-reply > .nb-work > div { display: flex; flex-direction: column; min-width: 0; }
-.nb-work { display: grid; grid-template-rows: 1fr; margin-bottom: 18px; transition: grid-template-rows 360ms var(--nb-ease), opacity 250ms ease; }
+.nb-work { display: grid; grid-template-rows: 1fr; margin-bottom: 18px; transition: grid-template-rows 300ms var(--nb-ease), opacity 300ms var(--nb-ease), margin-bottom 300ms var(--nb-ease); }
 @keyframes nb-grow { from { height: 0; margin-bottom: 0; opacity: 0; } }
 /* while the work goes on, the next line stands exactly where "Thinking" stood */
 .nb-work.nb-going { margin-bottom: 0; }
