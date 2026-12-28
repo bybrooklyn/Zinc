@@ -385,6 +385,11 @@ fn run(init: std.process.Init) !u8 {
             if (try zinc.cli_io.badBenchNoArgs("vram", args[3..], stdout)) |c| return c;
             return zinc.vram_bench.run(init.gpa, stdout);
         }
+        if (args.len > 2 and std.mem.eql(u8, args[2], "sme")) {
+            if (try zinc.cli_io.badBenchNoArgs("sme", args[3..], stdout)) |c| return c;
+            if (@import("builtin").cpu.arch == .aarch64) try zinc.trunk_sme_bench.run(io, init.gpa, stdout) else try stdout.writeAll("bench sme: aarch64 only\n");
+            return 0;
+        }
         if (try zinc.cli_io.badBenchNoArgs("", args[2..], stdout)) |c| return c;
         if (@import("builtin").cpu.arch == .aarch64 or zinc.debug_env.isa() != null) try zinc.kern_bench.run(arena, stdout) else { // the x86 kernels' benches
             try zinc.bp2.runBench(arena, stdout);

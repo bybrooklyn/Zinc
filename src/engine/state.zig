@@ -11,6 +11,7 @@ const Pool = @import("pool.zig").Pool;
 const Gpu = @import("gpu.zig").Gpu;
 const qmat = @import("qmat.zig");
 const mm = @import("matmat.zig");
+const ane = @import("ane.zig");
 const Calib = @import("calib.zig").Calib;
 
 /// Matrices smaller than this many weights are not worth a dispatch.
@@ -395,6 +396,7 @@ pub const State = struct {
         if (self.gpu) |g| {
             if (g.matmats(ms, n, x, ys)) return;
         }
+        if (ane.run(self, ms, n, x, ys)) return;
         for (ms, ys) |m, y| self.matmat(m, n, x, y);
     }
 
@@ -406,6 +408,7 @@ pub const State = struct {
         if (self.gpu) |g| {
             if (g.matmat(m, n, x, y)) return;
         }
+        if (ane.run(self, &.{m}, n, x, &.{y})) return;
         self.matmatCpu(m, n, x, y);
     }
 
