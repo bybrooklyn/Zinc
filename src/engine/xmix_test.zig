@@ -10,6 +10,7 @@ const bpx = @import("bpx.zig");
 const xl = @import("xlayout.zig");
 const xcache = @import("xcache.zig");
 const det = @import("determinism_test.zig");
+const placement = @import("placement.zig");
 const Kind = bpx.Kind;
 const mh = xcache.max_hits;
 const none: u32 = 0xffffffff;
@@ -370,6 +371,30 @@ test "a wide layer: halves of any two of bp2, tcq3r, tcq4, q6 and q8s; alike exp
     two.gu = gu;
     two.cacheable_ = null;
     try t.expect(!bpx.isWide(two) and !bpx.cacheable(two));
+}
+
+test "a wide layer: the plan counts its packed bytes and puts every layer in VRAM when they fit" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var prng = std.Random.DefaultPrng.init(1);
+    const E = 8;
+    const r = try rig(a, prng.random(), 2048, 512, E, &.{ wide_mark, wide_mark, wide_mark, wide_mark });
+    const L = r.layers.len;
+    const Lay = struct { moe: struct { bp: ?bpx.Layer } };
+    var ls: [4]Lay = undefined;
+    for (&ls, r.layers) |*v, b| v.* = .{ .moe = .{ .bp = b } };
+    const model: struct { layers: []Lay } = .{ .layers = &ls };
+    const widest = bpx.widest(model);
+    try t.expectEqual([2]u8{ 8, 8 }, widest);
+    var packed_: u64 = 0;
+    for (r.layers) |b| packed_ += xcache.XCache.residentBytes(2048, 512, widest, b.?);
+    const mean = xcache.XCache.planBytes(2048, 512, model);
+    try t.expect(mean < xcache.XCache.slotBytesBits(2048, 512, widest));
+    try t.expect(L * E * mean >= packed_ and L * E * mean < packed_ + L * E * 256);
+    const z: placement.Sizes = .{ .trunk = .{ 0, 0, 0 }, .mirror_tok = 0, .mtp_dense = 0, .mtp_tok = 0, .slot = mean, .layers = L, .experts = E, .experts_file = 0, .conv_tok = 0, .conv_fixed = 0 };
+    try t.expectEqual(L, placement.split(z, L * E * mean, .{}).layers);
+    try t.expect(placement.split(z, L * E * mean - 1, .{}).layers < L);
 }
 
 test "the VRAM cache runs wide layers as the CPU does, bit for bit (every pair of bp2, tcq3r, tcq4, q6, q8s; slots, packed resident layers)" {
