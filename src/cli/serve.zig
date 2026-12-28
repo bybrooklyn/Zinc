@@ -8,6 +8,7 @@ const http = @import("../server/http.zig");
 const ui_embed = @import("../server/ui_embed.zig");
 const sampler = @import("../tok/sampler.zig");
 const config = @import("../config.zig");
+const draft_default = @import("draft_default.zig");
 const wizard = @import("wizard.zig");
 const gpu_opt = @import("gpu_opt.zig");
 const ui = @import("../sys/ui.zig");
@@ -475,7 +476,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     engine.ane.warm(gpa, io);
     var settings: slots.Settings = .{ .pool = pool, .max_context = ctx };
     // --spec N: draft up to N tokens a step by prompt lookup, verified in one batched pass
-    if (mtp_path == null and dflash_dir == null) settings.lookup_depth = spec_n orelse engine.spec.lookupDefault(gpu != null and hal.vulkan());
+    const on_vulkan = gpu != null and hal.vulkan();
+    settings.lookup_depth = draft_default.lookup(spec_n, on_vulkan, mtp_path != null or dflash_dir != null);
     // --mtp FILE: the MTP head drafts instead, --spec N tokens a round (default 2)
     var mtp: @import("gen.zig").Mtp = .{};
     defer mtp.deinit(gpa);
@@ -487,7 +489,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             mtp.deinit(gpa); // nobody asked for it: serve without
             mtp = .{};
             dropHead(&mtp_path);
-            settings.lookup_depth = engine.spec.lookupDefault(gpu != null and hal.vulkan());
+            settings.lookup_depth = draft_default.lookup(null, on_vulkan, false);
             break :bad null;
         };
     }
@@ -506,10 +508,14 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             dflash = .{};
             dflash_dir = null;
             engine.placement.want.dflash = 0;
-            settings.lookup_depth = engine.spec.lookupDefault(gpu != null and hal.vulkan());
+            settings.lookup_depth = draft_default.lookup(null, on_vulkan, false);
         }
     }
     filt.facts.dspine2 = dflash_dir != null;
+    if (draft_default.warning(on_vulkan, settings.speculative != null or settings.lookup_depth > 0)) |w| {
+        try err.print("zn serve: {s}", .{w});
+        try err.flush();
+    }
     sp.mark("mtp");
     // long prompts' states go to ~/.zinc/cache, conversations to cache/conv, keyed to
     // these weights and experts file
@@ -945,10 +951,9 @@ fn autoHead(io: std.Io, arena: std.mem.Allocator, home: []const u8, model_dir: [
     return path;
 }
 
-/// Drafting pays where it was measured: CUDA, the head and its experts in VRAM.
 fn autoFits(gpu: bool) bool {
     const p = engine.placement.current orelse return false;
-    return gpu and hal.api == .cuda and !hal.hip and p.mtp_x;
+    return draft_default.autoKeeps(gpu, hal.api, hal.hip, p.mtp_x);
 }
 
 /// Serve without the head: the room planned for it goes to the experts.

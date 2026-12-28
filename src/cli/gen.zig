@@ -8,6 +8,7 @@ const bpe = @import("../tok/bpe.zig");
 const sampler = @import("../tok/sampler.zig");
 const chat = @import("../tok/chat.zig");
 const ascii = @import("../tok/ascii.zig");
+const draft_default = @import("draft_default.zig");
 const wizard = @import("wizard.zig");
 const pyjson = @import("../tok/pyjson.zig");
 const gpu_opt = @import("gpu_opt.zig");
@@ -108,7 +109,6 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     if (mtp_path != null and dflash_dir != null and !mix_on) return @import("cli_io.zig").badFlag(out, "gen", "--mtp", usage);
     if (drafter_path != null and (mtp_path != null or dflash_dir != null)) return @import("cli_io.zig").badFlag(out, "gen", "--drafter", usage);
     const no_drafter = spec_n == null and mtp_path == null and dflash_dir == null and drafter_path == null;
-    var lookup_depth = spec_n orelse if (mix_on or (mtp_path == null and dflash_dir == null and drafter_path == null)) engine.spec.default_lookup_depth else 0;
     // default: where `zn pull` puts the checkpoint
     const model_dir = dir orelse try load.defaultModelDir(io, arena, home);
 
@@ -180,7 +180,6 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     defer mtp.deinit(gpa);
     if (no_drafter) if (try @import("small_head.zig").find(io, arena, home, model_dir, gpu != null)) |p| {
         mtp_path = p;
-        lookup_depth = 0;
     };
     if (mtp_path) |path| {
         session.speculative = mtp.load(io, gpa, &model, pool, gpu, path, spec_n orelse 0, &tok) catch |e| {
@@ -225,15 +224,18 @@ fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
     defer if (mix_look) |*l| l.deinit();
     if (mix_on) {
         const dfo = session.speculative.?;
-        mix_look = try engine.spec.Lookup.init(gpa, @max(1, lookup_depth), .{});
+        mix_look = try engine.spec.Lookup.init(gpa, @max(1, spec_n orelse engine.spec.default_lookup_depth), .{});
         mix.add(.lookup, mix_look.?.specOptions().drafter);
         if (mtp.drafter) |*m| mix.add(.mtp, m.drafter());
         mix.add(.dflash, dfo.drafter);
         session.speculative = .{ .drafter = mix.primary(), .alt = mix.second(), .mix = &mix, .max_draft = if (spec_n) |n| @min(n, engine.spec.Depth.max) else engine.spec.Depth.max, .adapt = true };
     }
     // prompt lookup alone (with MTP loaded, MTP drafts alone)
-    if (spec_n == null and gpu != null and hal.vulkan()) lookup_depth = engine.spec.lookupDefault(true);
-    if (lookup_depth > 0 and dflash_dir == null and drafter_path == null and mtp_path == null) {
+    const on_vulkan = gpu != null and hal.vulkan();
+    const head = dflash_dir != null or drafter_path != null or mtp_path != null;
+    const lookup_depth = draft_default.lookup(spec_n, on_vulkan, head);
+    if (draft_default.warning(on_vulkan, head or lookup_depth > 0)) |w| try out.print("zn gen: {s}", .{w});
+    if (lookup_depth > 0 and !head) {
         session.lookup = try engine.spec.Lookup.init(gpa, lookup_depth, .{});
         session.lookup.?.adapt = lookup_adapt;
     }
