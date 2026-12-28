@@ -11,15 +11,15 @@ class H(Harness):
     def prepare(self, home, m):
         npm, url = ('@ai-sdk/anthropic', m.url + '/v1') if m.cloud else ('@ai-sdk/openai-compatible', m.url + '/v1')
         write(home, '.config/opencode/opencode.json', {
-            'provider': {'bench': {'npm': npm, 'name': 'bench', 'options': {'baseURL': url, 'apiKey': 'none'}, 'models': {
+            'provider': {'local': {'npm': npm, 'name': 'local', 'options': {'baseURL': url, 'apiKey': 'none'}, 'models': {
                 m.id: {'name': m.id, 'limit': {'context': m.ctx, 'output': min(m.ctx // 2, 32000)}}}}},
-            'enabled_providers': ['bench'], 'small_model': 'bench/' + m.id, 'autoupdate': False, 'share': 'disabled', 'permission': {'edit': 'allow', 'bash': 'allow'}})
+            'enabled_providers': ['local'], 'small_model': 'local/' + m.id, 'autoupdate': False, 'share': 'disabled', 'permission': {'edit': 'allow', 'bash': 'allow'}})
 
     def env(self, m):
         return {'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1', 'OPENCODE_DISABLE_LSP_DOWNLOAD': '1'}
 
     def command(self, m, prompt, first, seconds):
-        return [self.exe(), 'run', '--standalone', '--auto', '--format', 'json'] + ([] if first else ['-c']) + ['-m', 'bench/' + m.id, prompt]
+        return [self.exe(), 'run', '--standalone', '--auto', '--format', 'json'] + ([] if first else ['-c']) + ['-m', 'local/' + m.id, prompt]
 
     def parse(self, lines):
         steps, texts = [], []

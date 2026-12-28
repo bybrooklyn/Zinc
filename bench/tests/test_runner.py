@@ -3,7 +3,7 @@ import gzip, json, os, subprocess, sys, tempfile, unittest
 from tests.util import C01, folder, model
 import harness
 from harness.base import Model
-from core import box, machine, report, runner, tasks
+from core import box, machine, read, report, runner, tasks
 
 
 def system(name, url, **k):
@@ -96,6 +96,19 @@ class Runner(unittest.TestCase):
     def test_zinc_gets_no_tools_that_work_outside_the_box(self):
         for n in ('web_search', 'fetch_url', 'mcp'):
             self.assertNotIn(n, ' '.join(harness.load('zinc').command(Model('m', 1000, 8080), 'x', True, 60)))
+
+    def test_nothing_in_the_box_says_what_it_is(self):
+        """The host was called "bench", and so was the provider in the harnesses' settings."""
+        args = box.argv(['true'], work='w', home='h', cache='c', etc=tempfile.mkdtemp())[1]
+        self.assertNotIn('bench', args[args.index('--hostname') + 1])
+        for n in harness.names():
+            h, m = harness.load(n), Model('m', 1000, 8080)
+            with tempfile.TemporaryDirectory() as d:
+                h.prepare(d, m)
+                texts = [read(os.path.join(r, f)) for r, _, fs in os.walk(d) for f in fs]
+                texts += h.command(m, 'x', True, 60) + [f'{k}={v}' for k, v in h.env(m).items()]
+            for t in texts:
+                self.assertNotRegex(t.replace(h.path, ''), r'(?i)bench', n)
 
     def test_nothing_done_is_no_point(self):
         for d, code, _ in self.go([{'match': '', 'turns': [[{'say': 'I fixed parser.py and all tests pass.'}]]}]):

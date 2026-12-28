@@ -19,11 +19,11 @@ class H(Harness):
         return OPT + '/bin/codex' if self.ro()[0][1] == OPT else OPT + '/codex'
 
     def env(self, m):
-        return {'BENCH_KEY': 'none'}
+        return {'LOCAL_KEY': 'none'}
 
     def command(self, m, prompt, first, seconds):
-        p = 'model_providers.bench.'
-        c = {'model_provider': 'bench', p + 'name': 'bench', p + 'base_url': m.url + '/v1', p + 'env_key': 'BENCH_KEY', p + 'wire_api': 'responses', 'web_search': 'disabled', 'model_context_window': m.ctx, 'check_for_update_on_startup': False,
+        p = 'model_providers.local.'
+        c = {'model_provider': 'local', p + 'name': 'local', p + 'base_url': m.url + '/v1', p + 'env_key': 'LOCAL_KEY', p + 'wire_api': 'responses', 'web_search': 'disabled', 'model_context_window': m.ctx, 'check_for_update_on_startup': False,
              'analytics.enabled': False}  # without a network it would wait 5 s for that at its end
         o = ['--json', '-m', m.id, '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox'] + [x for k, v in c.items() for x in ('-c', f'{k}={json.dumps(v)}')]
         return [self.exe(), 'exec'] + (o + [prompt] if first else ['resume', '--last'] + o + [prompt])

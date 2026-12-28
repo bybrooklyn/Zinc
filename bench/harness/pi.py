@@ -21,7 +21,7 @@ class H(Harness):
 
     def prepare(self, home, m):
         api = {'baseUrl': m.url, 'api': 'anthropic-messages'} if m.cloud else {'baseUrl': m.url + '/v1', 'api': 'openai-completions'}
-        write(home, self.home + 'models.json', {'providers': {'bench': {**api, 'apiKey': 'none', 'models': [
+        write(home, self.home + 'models.json', {'providers': {'local': {**api, 'apiKey': 'none', 'models': [
             {'id': m.id, 'contextWindow': m.ctx, 'maxTokens': min(m.ctx, 32000 if m.cloud else 131072), 'reasoning': True}]}}})
         write(home, self.home + 'settings.json', {'lastChangelogVersion': '9999.0.0', 'defaultProjectTrust': 'always'})
         write(home, self.home + 'auth.json', {})
@@ -30,7 +30,7 @@ class H(Harness):
         return {self.prefix + 'OFFLINE': '1', self.prefix + 'SKIP_VERSION_CHECK': '1', self.prefix + 'TELEMETRY': '0'}
 
     def command(self, m, prompt, first, seconds):
-        return [self.exe()] + ([] if first else ['-c']) + ['-p', '--mode', 'json', '--model', 'bench/' + m.id, prompt]
+        return [self.exe()] + ([] if first else ['-c']) + ['-p', '--mode', 'json', '--model', 'local/' + m.id, prompt]
 
     def parse(self, lines):
         steps, texts, open_ = [], [], {}

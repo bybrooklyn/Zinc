@@ -217,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def refuse(self, code, text):
-        b = json.dumps({'type': 'error', 'error': {'type': 'zinc_bench', 'message': text}}).encode()
+        b = json.dumps({'type': 'error', 'error': {'type': 'proxy_error', 'message': text}}).encode()
         self.send_response(code)
         for k, v in (('Content-Type', 'application/json'), ('Content-Length', str(len(b))), ('x-should-retry', 'false'), ('Connection', 'close')):
             self.send_header(k, v)
@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
                 j = json.loads(body)
                 model, us = j.get('model', ''), j.get('inference_geo') == 'us'
                 if any(str(x.get('type', '')).startswith(('web_search', 'code_execution', 'web_fetch')) for x in j.get('tools') or []) or j.get('speed'):
-                    raise cloud.Refused("the provider's own tools and fast mode are off in this benchmark")
+                    raise cloud.Refused("the provider's own tools and fast mode are off here")
                 key = m.key.get()
                 if 'count_tokens' not in self.path:
                     most = cloud.worst(model, len(body), int(j.get('max_tokens') or 0), us)

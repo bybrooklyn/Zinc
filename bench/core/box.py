@@ -50,7 +50,7 @@ def tools_env():
 def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory=os.environ.get('ZBENCH_MEMORY', '4G')):
     """What `run` starts: (words before bubblewrap, its options, the command). ro, rw: pairs (path here, path in the box)."""
     limit = _scope() + ['-p', f'MemoryMax={memory}', '-p', 'MemorySwapMax=0', '-p', 'TasksMax=1024', '--'] if _scope() else []
-    a = ['--unshare-all', '--die-with-parent', '--new-session', '--hostname', 'bench', '--uid', '1000', '--gid', '1000', '--clearenv',
+    a = ['--unshare-all', '--die-with-parent', '--new-session', '--hostname', 'devbox', '--uid', '1000', '--gid', '1000', '--clearenv',
           '--ro-bind', '/usr', '/usr', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/etc', '--dir', '/run']
     for d in ('bin', 'sbin', 'lib', 'lib64'):
         if os.path.islink('/' + d):
@@ -62,7 +62,7 @@ def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory=os.envir
     for n in ETC:
         if os.path.exists('/etc/' + n):
             a += ['--ro-bind', '/etc/' + n, '/etc/' + n]
-    for n, text in (('passwd', f'root:x:0:0::/root:/bin/bash\ndev:x:1000:1000::{HOME}:/bin/bash\n'), ('group', 'root:x:0:\ndev:x:1000:\n'), ('hosts', '127.0.0.1 localhost bench\n')):
+    for n, text in (('passwd', f'root:x:0:0::/root:/bin/bash\ndev:x:1000:1000::{HOME}:/bin/bash\n'), ('group', 'root:x:0:\ndev:x:1000:\n'), ('hosts', '127.0.0.1 localhost devbox\n')):
         p = os.path.join(etc, n)
         if not os.path.exists(p):
             os.makedirs(etc, exist_ok=True)
