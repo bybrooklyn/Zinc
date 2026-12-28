@@ -23,7 +23,7 @@ In this order, one at a time. Nothing here starts before Qwen4-35B-A3B is finish
 6. [ ] **[NemoChonk Nano 95B-A7B](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)** (Mistral 5 Nano): 512 experts a layer, about 45 GiB of them at 4 bits, and its own kind of linear attention. Has an MTP drafter. Check its licence before shipping files.
 
 ## Code
-- [ ] Split `src/engine/` into smaller folders, and put the CPU and GPU kernels under `src/kernels/`.
+- [ ] **First thing after the next big release:** split `src/engine/` into smaller folders, and put the CPU and GPU kernels under `src/kernels/`. Merge the open engine branches before it. Only move files and fix paths (#110).
 - [ ] Go through the settings that are still experiments: keep, make an option, or remove.
 - [ ] One test fails on some PCs: `k_inject_rms_q4 equals k_inject_rms_q` (GPU).
 - [ ] On ARM Linux (in an emulator) an experts file made in memory and one made with streaming differ by a step in some weights: `end-to-end: fill vs fillStreamed with --rotate`.
