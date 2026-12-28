@@ -171,7 +171,7 @@ test('a running step is said in the present', () => {
 test('a cut reply says who cut it', () => {
 	const m = (timings: object) => ({ content: 'Half', timings }) as Parameters<typeof cutWhy>[0];
 	expect(cutWhy(m({ stopped: true }))).toBe('Stopped.');
-	expect(cutWhy(m({ stopped: true, shutdown: true }))).toBe('Zinc was shut down.');
+	expect(cutWhy(m({ stopped: true, shutdown: true }))).toBe('Stopped: Zinc was shut down.');
 });
 
 test("the panel's main file is the one with the most written", () => {

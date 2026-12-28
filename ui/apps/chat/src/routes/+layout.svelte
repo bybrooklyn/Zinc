@@ -10,8 +10,7 @@
 	import { initStores } from '#lib/stores/init.ts';
 	import { goto, syncLinkHistoryMode } from '#lib/utils/navigation.ts';
 	import { page } from '$app/state';
-	import { mode, ModeWatcher } from 'mode-watcher';
-	import { Toaster } from 'svelte-sonner';
+	import { ModeWatcher } from 'mode-watcher';
 
 	let { children } = $props();
 
@@ -68,7 +67,6 @@
 
 	<ModeWatcher />
 
-	<Toaster closeButton richColors theme={mode.current} />
 
 	{#if conversationsStore.offerOldImport}
 		<ZincImportOld />

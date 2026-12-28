@@ -6,7 +6,7 @@
 	import type { ToolStep } from '#lib/types/index.ts';
 	import { panel } from '../panel/panel.svelte.ts';
 	import { filesOf } from './files.ts';
-	import { toast } from 'svelte-sonner';
+	import { notices } from '#lib/components/app/notebook/notices.svelte.ts';
 
 	let { steps }: { steps: ToolStep[] } = $props();
 	const conv = $derived(conversationsStore.activeConversation?.id ?? '');
@@ -20,7 +20,7 @@
 			<li>
 				<button class="zs-file" onclick={() => panel.open(conv, f.path)} type="button"><FileText aria-hidden="true" class="zs-icon" />{f.path}</button>
 				{#if f.url}
-					<button aria-label="Download {f.path}" class="zs-get" onclick={() => void download(f.url!, f.path.split('/').pop()!).catch(() => toast.error('That file is not there any more.'))} title="Download" type="button"
+					<button aria-label="Download {f.path}" class="zs-get" onclick={() => void download(f.url!, f.path.split('/').pop()!).catch(() => notices.say({ text: 'That file isn’t there any more.' }))} title="Download" type="button"
 						><Download aria-hidden="true" class="zs-icon" /></button
 					>
 				{/if}

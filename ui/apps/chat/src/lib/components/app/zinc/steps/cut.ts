@@ -28,6 +28,6 @@ export function cutWhy(m: DatabaseMessage): string | undefined {
 	if (note) return note;
 	const t = m.timings;
 	if (t?.truncated) return 'The reply reached its length limit.';
-	if (t?.stopped) return t.shutdown ? 'Zinc was shut down.' : 'Stopped.';
+	if (t?.stopped) return t.shutdown ? 'Stopped: Zinc was shut down.' : 'Stopped.';
 	return undefined;
 }

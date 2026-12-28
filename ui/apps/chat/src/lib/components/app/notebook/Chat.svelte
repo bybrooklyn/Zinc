@@ -77,8 +77,7 @@
 
 	async function send(message: string, files: ChatUploadedFile[]) {
 		stick.glideToBottom();
-		await chatStore.sendMessage(message, $state.snapshot(files));
-		return true;
+		return chatStore.sendMessage(message, $state.snapshot(files));
 	}
 
 	$effect(() => {

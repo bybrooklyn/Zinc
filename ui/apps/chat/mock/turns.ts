@@ -369,6 +369,8 @@ export function scriptFor(text: string): Op[] | undefined {
 			{ tool: 'web_search', args: { query: 'the note from my file' }, blocked: 'unsure' },
 			{ say: 'I could not look those up.' }
 		];
+	const quiet = /quiet for (\d+)/.exec(t);
+	if (quiet) return [{ say: 'Starting. ' }, { pause: Number(quiet[1]) * 1000 }, { say: 'Done.' }];
 	if (/walk me/.test(t)) return [{ think: ['Comparing how cp treats links with what the program does now.', 'Symlinks on Windows need their own call, so the copy must ask which kind it has.', 'The permission bits have to be set after the data is written.'].map((p) => p + ' ' + 'It goes on for a while about the details here. '.repeat(12)).join('\n\n') }, { say: 'Done.' }];
 	if (/headings/.test(t)) return [{ say: 'A line before.\n\n# A first heading\n\nSome text under it, long enough to show the space around a heading on both sides.\n\n## A second heading\n\nMore text between the headings.\n\n### A third heading\n\n- one point\n- another point\n\n#### A fourth heading\n\nThe end.' }];
 	if (/think it over/.test(t)) return THINKS;

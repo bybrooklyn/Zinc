@@ -11,9 +11,24 @@ export class ApiError extends Error {
 	}
 }
 
+/** who is told that Zinc did not answer (notebook/link-page.ts) */
+let lost = () => {};
+export const onLost = (f: () => unknown) => void (lost = () => void f());
+export const lostLink = () => lost();
+
+/** any answer of its own is alive, a refused key too; a proxy's 502 is not */
+export const alive = () =>
+	fetch(serverUrl('/health'), { headers: getAuthHeaders(), signal: AbortSignal.timeout(5000) }).then((r) => r.status < 502, () => false);
+
 export async function call(path: string, init: RequestInit = {}): Promise<Response> {
 	const headers = { ...getAuthHeaders(), ...(init.headers as Record<string, string>) };
-	const res = await fetch(serverUrl(path), { ...init, headers });
+	let res: Response;
+	try {
+		res = await fetch(serverUrl(path), { ...init, headers });
+	} catch (e) {
+		if (e instanceof TypeError) lost();
+		throw e;
+	}
 	if (!res.ok) {
 		const body = await res.json().catch(() => null);
 		throw new ApiError(res.status, body?.error?.message ?? body?.error ?? `HTTP ${res.status}`);
@@ -42,44 +57,61 @@ export async function probe(path: string): Promise<number> {
 	}
 }
 
-/** POST (or GET without a body) and call `on(event, data)` for each SSE frame */
+/** how long a reply may be silent before Zinc is asked whether it is still there */
+export const SILENT_MS = 8000;
+
+/** POST (or GET without a body) and call `on(event, data)` for each SSE frame. False: the reply
+ *  broke off before its end */
 export async function stream(
 	path: string,
 	body: unknown,
 	on: (event: string, data: unknown) => void,
 	signal: AbortSignal
-): Promise<void> {
+): Promise<boolean> {
 	const init: RequestInit = body === undefined ? { signal } : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', 'X-Zinc-Think': 'auto' }, method: 'POST', signal };
 	const res = await call(path, init);
 	// nothing is running
-	if (res.status === 204) return;
+	if (res.status === 204) return true;
 	const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
 	let buf = '';
 	let event = 'message';
 	let data = '';
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) return;
-		buf += value;
-		let nl: number;
-		while ((nl = buf.indexOf('\n')) >= 0) {
-			const line = buf.slice(0, nl).replace(/\r$/, '');
-			buf = buf.slice(nl + 1);
-			if (line.startsWith('event:')) event = line.slice(6).trim();
-			else if (line.startsWith('data:')) data += (data ? '\n' : '') + line.slice(5).trimStart();
-			else if (line === '' && data) {
-				if (data === '[DONE]') return;
-				let parsed: unknown;
-				try {
-					parsed = JSON.parse(data);
-				} catch {
-					parsed = undefined; // a ping
+	let heard = Date.now();
+	// a line can stay open with nothing behind it: twice no answer, and it is given up
+	let missed = 0;
+	const watch = setInterval(async () => {
+		if (Date.now() - heard < SILENT_MS) return void (missed = 0);
+		if (await alive()) missed = 0;
+		else if (++missed > 1) void reader.cancel().catch(() => {});
+	}, SILENT_MS / 2);
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) return false;
+			heard = Date.now();
+			buf += value;
+			let nl: number;
+			while ((nl = buf.indexOf('\n')) >= 0) {
+				const line = buf.slice(0, nl).replace(/\r$/, '');
+				buf = buf.slice(nl + 1);
+				if (line.startsWith('event:')) event = line.slice(6).trim();
+				else if (line.startsWith('data:')) data += (data ? '\n' : '') + line.slice(5).trimStart();
+				else if (line === '' && data) {
+					if (data === '[DONE]') return true;
+					let parsed: unknown;
+					try {
+						parsed = JSON.parse(data);
+					} catch {
+						parsed = undefined; // a ping
+					}
+					if (parsed !== undefined) on(event, parsed);
+					event = 'message';
+					data = '';
 				}
-				if (parsed !== undefined) on(event, parsed);
-				event = 'message';
-				data = '';
 			}
 		}
+	} finally {
+		clearInterval(watch);
 	}
 }
 
