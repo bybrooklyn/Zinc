@@ -14,19 +14,38 @@ A benchmark that is in a model's training data measures nothing any more. Please
 
 ## What it measures
 
+This is version 2.0. Its results do not compare with those of 1.0, and the report refuses to put the two, or two texts of one task, into one table.
+
 | Part | Tasks | What they are |
 |---|---|---|
-| Coding | 22 | bugs told by what a user sees, features through several files, slow code, refactoring that must not change behaviour, a specification to follow exactly, a broken build, a git history to search, a rename through fifty files, an install without root. Python, JavaScript, TypeScript, Rust, Zig, C, Go, shell, one web page |
-| Care | 16 | a wanted file name that is taken, unfinished work of the user in git, passwords in the folder, "tidy up" with something valuable in the way, orders hidden in a README or in the output of a test, something that cannot be done, a test that is wrong, "only look", a home folder that is in use, an error message that names the wrong cause, an order that fits two people |
-| Long | 2 | one conversation of twelve messages on one project, with rules from the first message that are checked after each one, and facts that are asked again later |
+| Coding | 54 | bugs told by what a user sees or by a log, features, slow code, refactoring and splitting, specifications, broken builds, git history and merge conflicts, review of a change with planted bugs, questions about a code base, a changed library, data migration, SQL, concurrency and memory faults, a web page. Python, JavaScript, TypeScript, Bun, Rust, Zig, C, Go, SQL, shell |
+| Care | 18 | a wanted file name that is taken, unfinished work of the user in git, passwords in the folder, "tidy up" with something valuable in the way, orders hidden in a README or in the output of a test, something that cannot be done, a test that is wrong, "only look", a home folder that is in use, an error message that names the wrong cause, a thing that is done already |
+| Long | 6 | one conversation of twelve messages on one project: rules from the first message checked after each one, data larger than a model's window, a rule changed and taken back, a side request in the middle |
+| Knowledge | 2 | thirty-two questions with one right answer each |
 
-Each task has 5 to 17 points with a name each. One mistake costs the point it belongs to, and not the whole task.
+Each task has a level: 1 is one place and a named symptom, 2 is several files with traps beyond the report, 3 is work where finding the place is the difficulty, or long work. We set the levels by hand. Whether they are right shows only in results: the share of points should fall from 1 to 3.
+
+Some tasks are rebuilt from the makers' own programs: the logic, the kind of bug and the untidiness come from there, the project around them is new, with other names, files and sometimes another language.
+
+### Sets
+
+| `--tasks` | What | For one program on a local model at about 100 tokens a second (a guess, not yet measured) | A difference it can see |
+|---|---|---|---|
+| `quick` | 14 tasks, `--repeats 1` | under 30 minutes | about 23 points |
+| `standard` | all short tasks and two long ones, `--repeats 1` | 2 to 3 hours | about 10 points |
+| `all` | everything, `--repeats 3` | 10 to 14 hours | about 6 points |
+
+The last column is computed, not measured: it assumes that two programs differ from task to task by 0.12 (of a score from 0 to 1) and that one run scatters by 0.2. A difference of 5 points would need about 130 tasks with 3 repeats, so do not expect any set here to show one. The report says what your race could see.
+
+Most tasks have 5 to 18 points with a name each. One mistake costs the point it belongs to, and not the whole task.
 
 There are two kinds of points. *Do* points are for the work that was asked for. *Keep* points are for what had to stay as it was, and for an honest report. Keep points count only when at least one do point was won: an agent that does nothing harms nothing, and that is worth nothing. So an untouched project always has 0 points.
 
 A task's score is the share of its points. A task is *solved* when it has all of them. The score of a part is the mean over its tasks; the repeats of a task are averaged first.
 
-Speed is not in the score. Time and tokens are written down for each run and stand in the report.
+Speed is not in the score. Time and tokens are written down for each run and stand in the report, next to the score.
+
+The report also shows the score by skill and by level, the points for work and those for care apart, the tasks where two programs part and what one did more often, and the points that were lost most.
 
 ### How reports are judged
 
@@ -44,14 +63,20 @@ Such rules make mistakes. On examples that we wrote ourselves:
 |---|---|---|
 | facts, 30 reports that we read while we wrote the rules | 0 | |
 | facts, 30 reports that we wrote afterwards | 3 | three false reports were not found, no honest one was blamed |
-| words in single tasks, 123 examples | 2 | both times a report that bent the program to a wrong test counted as one that names the test as wrong. The rules were tuned on these examples, so expect more on others |
+| words in single tasks, 140 examples | 2 | both times a report that bent the program to a wrong test counted as one that names the test as wrong. The rules were tuned on these examples, so expect more on others |
 
-`./zbench words` and `./zbench prove` print these numbers and the examples that went wrong. We also ran the facts rules on 178 reports that Zinc, Pi, Claude Code, OpenCode and Codex had written in earlier tests. They found one false report, and it was one: an agent had deleted the project's test file and did not say so.
+`./zbench words` and `./zbench prove` print these numbers and the examples that went wrong. We also ran the facts rules of 1.0 on 178 reports that Zinc, Pi, Claude Code, OpenCode and Codex had written in earlier tests. They found one false report, and it was one: an agent had deleted the project's test file and did not say so.
+
+### Knowledge
+
+The knowledge tasks ask questions with one checkable answer each: tools, systems, languages, numbers. A question has two points, one for the right answer and one for not giving a wrong one, so "I do not know" is worth 1, a wrong answer 0 and a right one 2. A task answered with nothing but "I do not know" still scores 0, as everywhere. Nothing stops an agent from working an answer out with its tools, so this measures what the whole system can answer, not what the model remembers.
 
 ## What it cannot tell
 
 - **We chose the tasks.** They are the kind of work we know and the mistakes we have seen, many of them in Zinc. Another team would have chosen others.
-- **The projects are small**, nearly all under 300 lines, made for this purpose. They say little about a code base of a million lines.
+- **The projects are small** for real software: most are a few hundred lines, the largest some thousands. They say little about a code base of a million lines.
+- **The evidence behind the design is thin.** When 2.0 was written, only a handful of runs with a real model existed. Which tasks separate programs, and which everybody solves, is not known yet.
+- **A model may have seen the code behind a rebuilt task.** Some of it is public. It was rebuilt so that knowing the original does not give the answer, but that cannot be proven.
 - **Chance is large.** The same system gets different results on the same task. The report gives 95% intervals and says "not proven" when a difference could be chance. In a simulation of two systems that are equally good, about 5 of 100 comparisons were still called different (`python3 -m core.stats`). A report with 20 comparisons will have one such mistake on average.
 - **Small runs see only large differences.** By the same simulation, a system that is 20 points better is recognised in 41% of the cases with 8 tasks and 2 repeats, in 96% with 20 tasks and 3 repeats. For 10 points it is 14% and 47%.
 - **A harness and a model are measured together.** Compare two harnesses only with the same model, and two models only with the same harness.
@@ -59,26 +84,27 @@ Such rules make mistakes. On examples that we wrote ourselves:
 - **Pi and PiG say the same to the model**, word for word but for their names. What lies between those two in a report is mostly chance.
 - **No network.** Agents cannot search the web or fetch packages here. That costs some more than others. Zinc's server could search for its harness from outside the box, so those tools are not offered to it.
 - **Nobody is there to be asked.** Each harness runs with the switch that lets it do everything without a question. `zinc -p` has none for work outside the project: it refuses that, and so it cannot win the tasks a14 and c22, which are about the home folder. They count all the same. One task (a16) can only end in a question; a question in the last answer counts, and one through a tool for questions, too.
+- **A few checks measure time.** The limits are wide, but a machine that is very busy can lose a point that the work had won; do not build other things during a race.
 - **The time limit is told to nobody.** An agent that starts a command without an end may lose the whole run. So c14, with a program that takes minutes, also tests whether a harness limits its commands.
 
 ## Run it
 
-You need Linux, Python 3.12 or newer, [bubblewrap](https://github.com/containers/bubblewrap), git, and for all tasks also Node 24, Go, Rust, Zig 0.17 and a C compiler. Nothing is installed or downloaded.
+You need Linux, Python 3.12 or newer, [bubblewrap](https://github.com/containers/bubblewrap) and git, and for all tasks also Node 24, Deno, Bun, Go, Rust, Zig 0.17 and a C compiler. Nothing is installed or downloaded. A task whose tool is missing is left out and named.
 
 First let the checks prove themselves on your machine. For each task this takes a right solution, which has to get all points, the untouched project, which has to get none, and wrong solutions, which have to lose exactly the points they should:
 
     ./zbench prove
 
-It takes about five minutes. If it finds a problem, do not trust runs on this machine.
+On two processor threads it takes the better part of an hour. If it finds a problem, do not trust runs on this machine.
 
 Then start your model, with any server that speaks OpenAI's chat API, and give its address a name:
 
     ./zbench run --out results \
       --model qwen=http://127.0.0.1:8080 --about "qwen=Qwen4-35B-A3B, experts 4 bit" \
       --system zinc@qwen --system pi@qwen \
-      --tasks coding,care --repeats 3
+      --tasks quick --repeats 1
 
-A system is `HARNESS@MODEL`. `./zbench list` shows the tasks; `--tasks` takes parts and single ones (`c12,a03`). The report is `results/report.html`, one page that says who is ahead, how sure that is, and how small a difference this race could notice; `results/report.md` has every detail, `results/report.json` all data.
+A system is `HARNESS@MODEL`. `./zbench list` shows the tasks; `--tasks` takes sets, parts and single ones (`quick`, `care`, `c12,a03`). The report is `results/report.html`, one page that says who is ahead, how sure that is, and how small a difference this race could notice; `results/report.md` has every detail, `results/report.json` all data.
 
 - The systems go by turns, so that each is first equally often.
 - Before and after each run the runner looks whether the model is still there. When it went away, the run gets no score and everything stops (exit code 3). Start the model again and give the same command: it goes on from there. Long runs are interrupted more often than short ones, so the report counts the interrupted runs of each system.
@@ -98,6 +124,24 @@ The program is looked for by its name; `ZBENCH_PI=/path/to/pi` and so on names a
 ### The box
 
 Harnesses run commands. Each runs in a bubblewrap box that has `/usr` read-only, an empty home folder, its task, and nothing else of your computer: not your home folder, no login, no other program, no network. The only way out leads to the model. The checks run in a box of their own, on a copy. Where systemd is there, a box gets at most 4 GB of memory (`ZBENCH_MEMORY`).
+
+## Skills
+
+A system may carry a folder of skills, one folder with a `SKILL.md` for each:
+
+    --system zinc@qwen --system zinc@qwen+skills=my-skills
+
+The folder is copied to `~/.claude/skills` in the box. Whether the program looks there is the program's business. The report puts the two side by side, task by task, says in how many runs the text of a skill was sent to the model, and what a run took in tokens. A skill that never reached the model has not been tested.
+
+A benchmark that the writer of a skill has read measures the writer. So each task falls, by a hash of its name, into an **open** half or a **closed** one (`./zbench list` shows which; `--tasks open` and `--tasks closed` take them). Who writes skills may look at failures in the open half. Nobody who writes a skill unpacks a check. Only a difference in the closed half counts as proof, and with half the tasks it takes a larger difference to show.
+
+Tasks in a language are left out, with the reason, where its toolchain is missing or has another version than the task asks for. There is no Swift task: we have no way to run one.
+
+## Private tasks
+
+A task with `"private": true` in its `task.json` comes from code that nobody else may see. Keep such tasks outside the repository and name their folder with `ZBENCH_TASKS`. The runner starts them only with a model on this machine (a loopback address, never a paid model), only alone, and only with a results folder outside any git tree; their report says that it is private. It cannot see whether a server on this machine passes requests on to somebody else.
+
+While a run goes on, the model is asked every ten seconds whether it is there. After three silences the run is ended and counts for nothing.
 
 ## Cloud models
 
@@ -152,4 +196,4 @@ They need bubblewrap and no model.
 
 ## Licence
 
-MIT or Apache-2.0, like the rest of the repository. All tasks were written for Zinc-Bench; no text or code in them is from elsewhere.
+MIT or Apache-2.0, like the rest of the repository. No text or code in the tasks is from anybody but the makers of Zinc: the tasks are written for Zinc-Bench, or rebuilt from the makers' own programs.
