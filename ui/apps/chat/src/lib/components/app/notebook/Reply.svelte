@@ -1,6 +1,7 @@
 <script lang="ts">
 	// A reply in the order it happened: a line per step, the words between, the card of a file
 	// being written. Once the answer begins, the work folds into one line above it.
+	import { untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { ChevronRight, Copy, Ellipsis, RefreshCw } from '@lucide/svelte';
 	import { ChatMessageSources } from '#lib/components/app/index.ts';
@@ -23,6 +24,7 @@
 	import Step from './Step.svelte';
 	import { plainly, refused } from './ask.ts';
 	import { badges } from './badges.ts';
+	import { pointOf } from './point.ts';
 	import { words as softly } from './motion.ts';
 	import { isWeb, items, line, news, type Item } from './entries.ts';
 	import { changedAt } from '../zinc/steps/files.ts';
@@ -93,6 +95,20 @@
 	let peekThought = $state<boolean>();
 	const thoughtOpen = $derived(peekThought ?? Boolean(settingsStore.config.showThoughtInProgress));
 	const current = $derived(reasoning.slice(steps.at(-1)?.thoughtAt ?? 0).trim());
+
+	// behind "Thinking" the point of the moment, changed at most every 4 s; it goes with the thought
+	let point = $state('');
+	let pointAt = 0;
+	$effect(() => {
+		if (activity !== 'Thinking') return void ((point = ''), (pointAt = 0));
+		const next = pointOf(current);
+		if (!next || next === untrack(() => point)) return;
+		const show = () => ((point = next), (pointAt = Date.now()));
+		const wait = pointAt + 4000 - Date.now();
+		if (wait <= 0) return void show();
+		const timer = setTimeout(show, wait);
+		return () => clearTimeout(timer);
+	});
 
 	// a later answer may cite an earlier turn's pages
 	const known = $derived(
@@ -195,7 +211,7 @@
 
 	{#if activity}
 		<div role="status">
-			<Step line={{ what: activity, icon: 'spark', live: true, failed: false }} onclick={() => (peekThought = !thoughtOpen)} open={thoughtOpen} />
+			<Step line={{ what: activity, icon: 'spark', live: true, failed: false, aside: point }} onclick={() => (peekThought = !thoughtOpen)} open={thoughtOpen} />
 			{#if thoughtOpen && current && activity === 'Thinking'}<div class="nb-thought">{current}</div>{/if}
 		</div>
 	{/if}

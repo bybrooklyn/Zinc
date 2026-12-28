@@ -67,6 +67,8 @@ export interface Line {
 	path?: string;
 	/** quiet words behind the line */
 	note?: string;
+	/** the point a thought is on */
+	aside?: string;
 }
 
 export const domainOf = (s: Source) => (s.domain ?? site(s.url)).replace(/^www\./, '');
