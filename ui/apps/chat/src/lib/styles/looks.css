@@ -82,9 +82,12 @@
 	/* the step lines float into the margin: the text flows on beside however many there are */
 	:root[data-look='notebook'] .zs-flow { display: flow-root; padding-left: 11.75rem; }
 	:root[data-look='notebook'] .zs-flow > * + * { margin-top: 0.75rem; }
-	:root[data-look='notebook'] :is(.zs-steps, .zs-step:not(.zs-open)) { display: contents; }
+	:root[data-look='notebook'] .zs-step:not(.zs-open) { display: contents; }
+	/* the steps after one paragraph share a place: they start below the last ones, so they never drift.
+	   Not flow-root: the text still flows beside them */
+	:root[data-look='notebook'] .zs-steps { display: block; clear: left; }
 	:root[data-look='notebook'] .zs-step.zs-open { display: block; clear: left; margin-top: 0.75rem; }
-	:root[data-look='notebook'] .zs-line { float: left; clear: left; width: 10rem; margin: 0 0 0.5rem -11.75rem; display: block; text-align: right; }
+	:root[data-look='notebook'] .zs-line { float: left; clear: left; width: 10rem; margin: 0 0 0.25rem -11.75rem; display: block; text-align: right; line-height: 1.35; }
 	:root[data-look='notebook'] .zs-line > * { display: inline; }
 	:root[data-look='notebook'] .zs-line .zs-icon { display: inline-block; vertical-align: -0.125em; margin-right: 0.375rem; }
 	:root[data-look='notebook'] .zs-ok .zs-line .zs-chevron { display: none; }
