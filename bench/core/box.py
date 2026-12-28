@@ -72,9 +72,10 @@ def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory=os.envir
     return limit, a + ['--chdir', WORK], list(cmd)
 
 
-def run(args, seconds, out, err, stdin=None):
+def run(args, seconds, out, err, stdin=None, stop=None):
     """(exit code, seconds taken, whether the time was up). The box ends with everything in it. bubblewrap reads its
-    options from an open file: as arguments, `ps` in the box would show paths of this machine and the task's name."""
+    options from an open file: as arguments, `ps` in the box would show paths of this machine and the task's name. stop: an
+    event that ends the box before its time."""
     limit, options, cmd = args
     with open(out, 'wb') as o, open(err, 'wb') as e, tempfile.TemporaryFile() as f:
         f.write(b''.join(x.encode() + b'\0' for x in options))
@@ -83,9 +84,15 @@ def run(args, seconds, out, err, stdin=None):
         p = subprocess.Popen(limit + ['bwrap', '--args', str(f.fileno()), '--'] + cmd, pass_fds=[f.fileno()], stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=o, stderr=e, env=_outer(), start_new_session=True, close_fds=True)
         late = False
         try:
-            p.communicate(stdin, timeout=seconds)
+            if stop:
+                while p.poll() is None and not stop.wait(0.05) and time.monotonic() - t < seconds:
+                    pass
+                if p.poll() is None:
+                    raise subprocess.TimeoutExpired(cmd, seconds)
+            else:
+                p.communicate(stdin, timeout=seconds)
         except subprocess.TimeoutExpired:
-            late = True
+            late = not (stop and stop.is_set())
             p.send_signal(signal.SIGTERM)
             try:
                 p.wait(5)

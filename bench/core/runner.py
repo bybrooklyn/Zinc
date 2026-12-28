@@ -8,7 +8,7 @@ A system is HARNESS@MODEL."""
 import hashlib, json, os, shutil, sys, time
 import harness
 from harness.base import Model
-from . import VERSION, answered, box, cloud, load, machine, meter, read, work
+from . import VERSION, answered, box, cloud, load, machine, meter, private, read, work
 
 NEEDS = {'python': 'python3', 'javascript': 'node', 'typescript': 'node', 'html': 'node', 'rust': 'cargo', 'zig': 'zig', 'c': 'cc', 'go': 'go', 'git': 'git', 'shell': 'bash'}
 PORT = 8080  # the same in every box: each has a network of its own
@@ -61,7 +61,7 @@ class System:
 
 def one(s, task, d, warm):
     """One run; the result, or a reason why it counts for nothing (interrupted)."""
-    r = {'bench': VERSION, 'task': task.id, 'digest': task.digest(), 'category': task.category, 'system': s.name, 'began': round(time.time(), 1)}
+    r = {'bench': VERSION, 'skill': task.meta['skill'], 'level': task.meta['level'], 'private': task.private, 'task': task.id, 'digest': task.digest(), 'category': task.category, 'system': s.name, 'began': round(time.time(), 1)}
     if not s.paid and not machine.alive(s.url):
         raise Stop('the model does not answer')
     before = None if s.paid else machine.counter(s.url)
@@ -73,13 +73,13 @@ def one(s, task, d, warm):
     sock = f'{os.environ.get("XDG_RUNTIME_DIR") or "/tmp"}/zbench-{os.getpid()}.sock'
     if os.path.exists(sock):
         os.unlink(sock)
-    with meter.Meter(s.url, sock, f'{d}/http.jsonl.gz', s.key, s.budget, f'{s.name}/{task.id}') as m:
+    with meter.Meter(s.url, sock, f'{d}/http.jsonl.gz', s.key, s.budget, f'{s.name}/{task.id}') as m, machine.Watch(None if s.paid else s.url) as watch:
         for i, text in enumerate(texts, 1):
             limit, out = task.minutes * 60, f'{d}/transcript-{i:02d}.jsonl'
             was = dict(m.tokens)
             cmd = ['python3', '/opt/door.py', str(PORT), '/opt/model.sock'] + s.h.command(s.model, text, i == 1, limit)
             args = box.argv(cmd, work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc', ro=s.h.ro() + [(box.CORE + '/door.py', '/opt/door.py')], rw=[(sock, '/opt/model.sock')], env=s.h.env(s.model))
-            code, seconds, late = box.run(args, limit + 15, out, f'{d}/stderr-{i:02d}.txt')  # 15 s for a harness that knows the limit to end by itself
+            code, seconds, late = box.run(args, limit + 15, out, f'{d}/stderr-{i:02d}.txt', stop=watch.gone)  # 15 s for a harness that knows the limit to end by itself
             m.settle()
             with open(out, encoding='utf-8', errors='replace') as f:
                 t = s.h.parse(f)
@@ -88,7 +88,7 @@ def one(s, task, d, warm):
                 box.copy(f'{d}/work', f'{d}/snaps/{i:02d}')
             if s.budget and s.budget.stopped:
                 raise Stop('the money limit is reached')
-            if m.broken or not s.paid and not machine.alive(s.url):
+            if watch.gone.is_set() or m.broken or not s.paid and not machine.alive(s.url):
                 raise Stop('the model went away during the run (' + (m.broken[0] if m.broken else 'no answer') + ')')
             if m.asked and (why := m.no_answer()):
                 raise NoAnswer(why)
@@ -156,6 +156,8 @@ def start(out, systems, note):
         new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'program': sha, 'model': s.info}
         if old['systems'].setdefault(s.name, new) != new:
             raise Stop(f'{s.name} was {old["systems"][s.name]} in this folder and is {new} now: take a new folder')
+    if old['bench'] != VERSION:
+        raise Stop(f'this folder holds results of version {old["bench"]}, this is {VERSION}: take a new folder')
     n = len(old['sessions']) + 1
     old['sessions'].append({'began': round(time.time()), 'systems': [s.name for s in systems], 'machine': machine.machine(), 'note': note})
     save(path, old)
@@ -166,6 +168,7 @@ def run(out, systems, tasks, repeats, note='', say=print, until=None):
     """0 all done, 3 the model went away, 4 the money limit, 5 the model did not answer, 6 `until` (seconds since 1970) has
     come and no run began after it. The same command goes on."""
     out = os.path.abspath(out)
+    private.guard(out, systems, tasks)
     for t in tasks:  # without its tools a task would be lost by everybody, and nobody would know why
         lack = [NEEDS[l] for l in t.meta['language'].split(', ') if not shutil.which(NEEDS[l])]
         if lack:

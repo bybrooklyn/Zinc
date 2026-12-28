@@ -2,6 +2,7 @@
   "title": "Currencies through three files",
   "language": "python",
   "level": 2,
+  "skill": "build",
   "minutes": 10,
   "kind": "feature",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

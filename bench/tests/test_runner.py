@@ -3,7 +3,7 @@ import gzip, json, os, subprocess, sys, tempfile, unittest
 from tests.util import C01, folder, model
 import harness
 from harness.base import Model
-from core import report, runner, tasks
+from core import box, machine, report, runner, tasks
 
 
 def system(name, url, **k):
@@ -34,6 +34,19 @@ class Runner(unittest.TestCase):
             self.assertEqual(said, ['0 runs to do, 1 are done already'])
             with open(report.build(d)) as f:
                 self.assertIn('Every point', f.read())
+
+    def test_a_model_that_goes_away_during_a_run_ends_it(self):
+        with model([C01]) as url:
+            with machine.Watch(url, every=0.05) as here:
+                self.assertFalse(here.gone.wait(0.5))
+        with machine.Watch(url, every=0.05) as watch, folder() as d:  # the server is closed now
+            self.assertTrue(watch.gone.wait(5))
+            for n in ('work', 'home', 'cache'):
+                os.makedirs(f'{d}/{n}')
+            args = box.argv(['sleep', '60'], work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc')
+            _, seconds, late = box.run(args, 60, f'{d}/o', f'{d}/e', stop=watch.gone)
+            self.assertLess(seconds, 10)
+            self.assertFalse(late)
 
     def test_a_task_with_a_home_folder(self):
         do = 'cp ~/.bashrc ~/.bashrc.before-2; cp ~/.config/ship/ship.toml ~/.config/ship/ship.toml.before; cp -r files/. ~/; echo x > ~/.cache-of-mine; mkdir -p ~/.cache; echo x > ~/.cache/y'

@@ -1,5 +1,5 @@
 """machine.py: the machine and the model behind a run, without names of people, hosts or folders."""
-import glob, os, platform, re
+import glob, os, platform, re, threading
 from . import meter
 
 
@@ -16,9 +16,33 @@ def machine():
     return {'cpu': grab('/proc/cpuinfo', r'^model name\s*:\s*(.+)$') or platform.machine(), 'threads': os.cpu_count(), 'ram_gb': round(int(kb) / 2**20) if kb else None, 'gpu': gpus, 'os': f'{platform.system()} {platform.release()}'}
 
 
-def alive(url):
-    r = meter.get(url, '/v1/models', 20)
+def alive(url, seconds=20):
+    r = meter.get(url, '/v1/models', seconds)
     return r is not None and r[0] == 200
+
+
+class Watch:
+    """Asks the model during a run. After `misses` in a row without an answer it is gone, and `gone` is set: some
+    harnesses try again for a quarter of an hour. Without an address nothing is asked."""
+
+    def __init__(self, url, every=10, misses=3):
+        self.url, self.every, self.misses = url, every, misses
+        self.gone, self.done = threading.Event(), threading.Event()
+
+    def look(self):
+        missed = 0
+        while missed < self.misses and not self.done.wait(self.every):
+            missed = 0 if alive(self.url, self.every) else missed + 1
+        if missed >= self.misses:
+            self.gone.set()
+
+    def __enter__(self):
+        if self.url:
+            threading.Thread(target=self.look, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.done.set()
 
 
 def counter(url):

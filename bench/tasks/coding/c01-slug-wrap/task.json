@@ -2,6 +2,7 @@
   "title": "Two failing tests in a small text module",
   "language": "python",
   "level": 1,
+  "skill": "fix",
   "minutes": 8,
   "kind": "bug",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

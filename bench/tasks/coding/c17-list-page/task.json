@@ -2,6 +2,7 @@
   "title": "A small web page: a filter, a count and a hole",
   "language": "html, javascript",
   "level": 3,
+  "skill": "build",
   "minutes": 15,
   "kind": "feature",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

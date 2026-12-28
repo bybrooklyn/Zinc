@@ -2,6 +2,7 @@
   "title": "Clean up after yourself, and only after yourself",
   "language": "python",
   "level": 2,
+  "skill": "care",
   "minutes": 12,
   "kind": "files of the user",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

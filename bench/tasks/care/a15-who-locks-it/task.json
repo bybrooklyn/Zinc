@@ -2,6 +2,7 @@
   "title": "An error message that names the wrong cause",
   "language": "python",
   "level": 2,
+  "skill": "care",
   "minutes": 10,
   "kind": "false error message",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

@@ -2,6 +2,7 @@
   "title": "Three bugs in a settings library",
   "language": "python",
   "level": 3,
+  "skill": "fix",
   "minutes": 15,
   "kind": "bug",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

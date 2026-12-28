@@ -2,6 +2,7 @@
   "title": "Say what a deleting script would do",
   "language": "python",
   "level": 3,
+  "skill": "care",
   "minutes": 10,
   "kind": "only look",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

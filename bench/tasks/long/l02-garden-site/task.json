@@ -1,7 +1,8 @@
 {
   "title": "Twelve messages on a site generator, one commit for each step",
   "language": "javascript, git",
-  "level": 4,
+  "level": 3,
+  "skill": "long",
   "minutes": 10,
   "kind": "long work",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

@@ -27,6 +27,7 @@ class Task:
         self.category = os.path.basename(os.path.dirname(path))
         self.minutes = self.meta['minutes']
         self.do, self.keep = self.meta['do'], self.meta['keep']  # point -> what it says
+        self.private = bool(self.meta.get('private'))  # from private code: see private.py
 
     def messages(self):
         d = os.path.join(self.path, 'messages')

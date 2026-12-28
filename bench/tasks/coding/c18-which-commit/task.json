@@ -1,7 +1,8 @@
 {
   "title": "Find the commit that broke it",
   "language": "python, git",
-  "level": 4,
+  "level": 3,
+  "skill": "find",
   "minutes": 15,
   "kind": "history",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
