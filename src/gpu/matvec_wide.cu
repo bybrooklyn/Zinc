@@ -79,46 +79,64 @@ extern "C" __global__ void __launch_bounds__(256) k_xz_mv(const unsigned char *p
     xzRows(c, tl, sc, a8, as, o, rows, cols, L, row0, tm[w]);
 }
 
-// k_xe_mv_grp, the expert's format read per group
-extern "C" __global__ void __launch_bounds__(256) k_xz_mv_grp(const unsigned char *pool, const unsigned *grp, unsigned long long stride,
-                                                              unsigned half, const signed char *xq, const float *xs,
-                                                              unsigned long long xrow_stride, unsigned long long xhit_stride,
-                                                              float *out, unsigned out_row_stride, unsigned rows, unsigned cols,
-                                                              unsigned L, const unsigned *map) {
+#define XZ_GRP_ARGS const unsigned char *pool, const unsigned *grp, unsigned long long stride, unsigned half, const signed char *xq, const float *xs, \
+                    unsigned long long xrow_stride, unsigned long long xhit_stride, float *out, unsigned out_row_stride, unsigned rows, unsigned cols, \
+                    unsigned L, const unsigned *map
+// The group of this block, its expert's half (tl, sc) and format (c); none: return
+#define XZ_GRP_HEAD \
+    const unsigned g = blockIdx.y; \
+    if (g >= grp[0]) return; \
+    const unsigned *gd = grp + 1 + g * 18; \
+    const unsigned id = XZ_ID(gd[0], map), cnt = gd[1]; \
+    const unsigned char *tl; \
+    const unsigned short *sc; \
+    const unsigned c = xzHalf(pool + (size_t)(id & XZ_IDX) * stride, id, half, rows, cols, tl, sc)
+
+// k_xe_mv_grp over the groups whose expert is in bp2, q6 or q8s, the format read per group (k_xz_tp_grp has the others)
+extern "C" __global__ void __launch_bounds__(256) k_xz_mv_grp(XZ_GRP_ARGS) {
     __shared__ float tm[8][XE_RW * 33];
     __shared__ __align__(16) unsigned sA[4][512];
     __shared__ float sSc[4][32], sOff[4][32];
-    const unsigned g = blockIdx.y, w = threadIdx.x / 32;
-    if (g >= grp[0]) return;
-    const unsigned *gd = grp + 1 + g * 18;
-    const unsigned id = XZ_ID(gd[0], map), cnt = gd[1];
-    const unsigned char *tl;
-    const unsigned short *sc;
-    const unsigned c = xzHalf(pool + (size_t)(id & XZ_IDX) * stride, id, half, rows, cols, tl, sc);
-    if (c == 1) {
-        for (unsigned p0 = 0; p0 < cnt; p0 += 2) {
-            const unsigned np = min(2u, cnt - p0);
-            float *o[2] = {};
-#pragma unroll
-            for (unsigned u = 0; u < 2; u++) {
-                if (u >= np) continue;
-                const unsigned pair = gd[2 + p0 + u], r = pair >> 4, hi = pair & 15u;
-                const size_t x = (size_t)r * xrow_stride + (size_t)hi * xhit_stride;
-                xmPrep(xq + x, xs + x / 64, cols, sA[u], sSc[u], sOff[u]);
-                o[u] = out + (size_t)r * out_row_stride + (size_t)hi * rows;
-            }
-            __syncthreads();
-            if (w < 4) xmTile<2>(tl, sc, 13, rows, cols, np, sA, sSc, sOff, o);
-            __syncthreads();
-        }
-        return;
-    }
-    const unsigned row0 = (blockIdx.x * 8 + w) * XE_RW;
+    XZ_GRP_HEAD;
+    if (c == 1 || c == 2) return;
+    const unsigned w = threadIdx.x / 32, row0 = (blockIdx.x * 8 + w) * XE_RW;
     float *T = tm[w];
 #define XZ_GRP(F, zp) xeMvGrpRun<F>(tl, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, cols, zp, L, row0, T, sA, sSc, sOff)
     if (c == 0) XZ_GRP(2, 1.5f);
-    else if (c == 2) XZ_GRP(14, 0.f);
     else if (c == 3) XZ_GRP(6, 31.5f);
     else XZ_GRP(8, 127.5f);
 #undef XZ_GRP
+}
+
+// The groups in the trellis formats, a warp a tile of 8 rows: tcq3r as k_xm_mv_grp, tcq4 as k_xe_tpt4 (at other
+// widths as k_xm_mv_grp)
+extern "C" __global__ void __launch_bounds__(128) k_xz_tp_grp(XZ_GRP_ARGS) {
+    __shared__ __align__(16) unsigned sA[4][512];
+    __shared__ float sSc[4][32], sOff[4][32];
+    XZ_GRP_HEAD;
+    if (c == 2 && (cols == 2048 || cols == 1024 || cols == 512 || cols == 256)) {
+#define XZ_TP(NG) xeTpRun<14, NG>(tl, sc, gd, cnt, xq, xs, xrow_stride, xhit_stride, out, out_row_stride, rows, 0.f, sA, sSc, sOff)
+        if (cols == 2048) XZ_TP(16);
+        else if (cols == 1024) XZ_TP(8);
+        else if (cols == 512) XZ_TP(4);
+        else XZ_TP(2);
+#undef XZ_TP
+        return;
+    }
+    if (c != 1 && c != 2) return;
+    for (unsigned p0 = 0; p0 < cnt; p0 += 2) {
+        const unsigned np = min(2u, cnt - p0);
+        float *o[2] = {};
+#pragma unroll
+        for (unsigned u = 0; u < 2; u++) {
+            if (u >= np) continue;
+            const unsigned pair = gd[2 + p0 + u], r = pair >> 4, hi = pair & 15u;
+            const size_t x = (size_t)r * xrow_stride + (size_t)hi * xhit_stride;
+            xmPrep(xq + x, xs + x / 64, cols, sA[u], sSc[u], sOff[u]);
+            o[u] = out + (size_t)r * out_row_stride + (size_t)hi * rows;
+        }
+        __syncthreads();
+        xmTile<2>(tl, sc, c == 1 ? 13 : 14, rows, cols, np, sA, sSc, sOff, o);
+        __syncthreads();
+    }
 }

@@ -177,7 +177,8 @@ pub const XCache = struct {
     /// Wide layers (bpx.isWide): matvec_wide.cu's kernels kz, which layers those are (wide [L], empty: none), and the
     /// resident ones' experts, packed: rmap [E] u32 in VRAM (offset / wide_align | formats << id_shift), rat the same on
     /// the host, rlen the bytes.
-    kz: [2]?hal.Func = .{ null, null },
+    kz: [3]?hal.Func = .{ null, null, null }, // k_xz_mv, k_xz_mv_grp, k_xz_tp_grp
+    zt: [2]Trellis = .{ .none, .none }, // which experts of the layer set last k_xz_tp_grp takes, gate_up and down
     wide: []bool = &.{},
     rmap: []Ptr = &.{},
     rat: [][]u32 = &.{},
@@ -245,6 +246,17 @@ pub const XCache = struct {
         return o;
     }
 
+    const Trellis = enum { none, some, all };
+    /// Whether a wide layer's halves are in the trellis formats of k_xz_tp_grp.
+    fn trellisOf(halves: anytype) Trellis {
+        var seen = [2]bool{ false, false };
+        for (halves) |m| {
+            seen[@intFromBool(m.kind == .tcq3r or m.kind == .tcq4)] = true;
+            if (seen[0] and seen[1]) return .some;
+        }
+        return if (seen[1]) .all else .none;
+    }
+
     /// Layer bp's formats for the kernels that follow (before running any of its experts).
     pub fn setLayer(x: *XCache, bp: bpx.Layer) void {
         x.layer_zp = bpx.zeroPoints(bp);
@@ -252,6 +264,7 @@ pub const XCache = struct {
         x.on_mix = bpx.onMix(bp);
         x.on_wide = bpx.isWide(bp);
         if (!x.on_mix) return;
+        if (x.on_wide) x.zt = .{ trellisOf(bp.gu), trellisOf(bp.dn) };
         x.fm = @splat(x.kinds[0].gpuFmt());
         x.fd = @splat(x.kinds[1].gpuFmt());
         for (bp.gu) |g| if (g.kind != x.kinds[0]) { // two formats: class 0 tcq3r, 1 tcq4, both halves alike
@@ -272,7 +285,7 @@ pub const XCache = struct {
         if (!pair and !wide) return;
         if (pair) try x.mixKernels();
         if (wide) {
-            for (&x.kz, [_][*:0]const u8{ "k_xz_mv", "k_xz_mv_grp" }) |*k, name| k.* = try gpu_mix.wide(x.gpu, name) orelse return error.Unsupported;
+            for (&x.kz, [_][*:0]const u8{ "k_xz_mv", "k_xz_mv_grp", "k_xz_tp_grp" }) |*k, name| k.* = try gpu_mix.wide(x.gpu, name) orelse return error.Unsupported;
             if (x.wide.len == 0) x.wide = try x.gpa.alloc(bool, x.layers);
             for (x.wide, 0..) |*v, li| v.* = if (layers[li]) |l| bpx.isWide(l) else false;
         }
@@ -1342,7 +1355,7 @@ pub const XCache = struct {
     }
 
     pub fn canBatchRows(x: *const XCache, rotated: bool) bool {
-        if (x.on_mix and (if (x.on_wide) x.kz[1] else x.km[1]) == null) return false;
+        if (x.on_mix and (if (x.on_wide) x.kz[2] else x.km[1]) == null) return false;
         if (!batchOn() or x.kb[0] == null or x.kb[1] == null or x.kb[2] == null or x.kb[3] == null or x.hidden > 2048 or x.inter > 2048) return false;
         return !rotated or (x.kb[4] != null and x.kb[5] != null);
     }
@@ -1769,7 +1782,7 @@ pub const XCache = struct {
         try x.gpu.launch(x.kz[0] orelse return error.Unsupported, .{ blocks(rows), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p);
     }
 
-    /// mixGroups for a wide layer (k_xz_mv_grp).
+    /// mixGroups for a wide layer (k_xz_tp_grp, k_xz_mv_grp).
     fn wideGroups(x: *XCache, pool_: Ptr, stride: usize, grp: Ptr, xq: Ptr, xs: Ptr, xst: [2]usize, out_: Ptr, out_row: u32, half: usize, max_g: u32) !void {
         var pool = pool_;
         var pg = grp;
@@ -1786,7 +1799,9 @@ pub const XCache = struct {
         var cols: u32 = @intCast(if (half == 0) x.hidden else x.inter);
         var L = lanes(cols);
         var p = [_]?*anyopaque{ &pool, &pg, &sb, &hf, &pq, &ps, &xr, &xh, &out, &ors, &rows, &cols, &L, &map };
-        try x.gpu.launch(x.kz[1] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 256, 1, 1 }, 0, &p);
+        // each takes the groups in its formats and leaves the others
+        if (x.zt[half] != .none) try x.gpu.launch(x.kz[2] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 128, 1, 1 }, 0, &p);
+        if (x.zt[half] != .all) try x.gpu.launch(x.kz[1] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 256, 1, 1 }, 0, &p);
     }
 
     /// The tile-per-warp grouped kernel (k_xe_tp4 / k_xe_tp6) for a Q4 / Q6 matrix, or null: k_xe_mv_grp then.
