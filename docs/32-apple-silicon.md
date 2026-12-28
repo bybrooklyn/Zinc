@@ -182,6 +182,10 @@ most in serve after a prompt of 2,966 tokens; the program itself 0.25 GB; the sa
   stays 512. The output is the same: `zn kld` on that Mac, 383 positions of 3,072 tokens,
   512-token against 1,024-token pieces on this path, KL 0.00000 mean and largest, the same top token at all. `ZINC_PREFILL_CHUNK` decides by hand; past 1,024 the restart points cut it unless `ZINC_PREFIX_EVERY` is as large. The web page's own
   instructions are not read ahead at the start on the processor (`warm_prompt.zig`): the first message would wait behind them.
+- **A short last piece** costs a whole sweep of the experts: 4,050 tokens after 111 cached ones went in 5 pieces, as
+  the restart points at 1,024, 2,048, 3,072 and 4,096 cut them, the last of 65 tokens (34.2 s for 30.4 in another run,
+  with the Neural Engine). `ZINC_PF_JOIN=1` joins such a tail to the piece before it, at the price of the restart point
+  there. Off: not timed, and a piece over 1,024 does not fit a fixed-shape Neural Engine model.
 - **Esc** (and a client that left, or shutdown) is looked at between the layers of a piece, not only between pieces
   (`pf_stop.zig`): the recurrent state is copied before a piece and put back, so the chat goes on as if that piece had
   never begun. Not yet timed on a Mac.

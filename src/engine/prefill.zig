@@ -146,7 +146,8 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
     if (st.decode_profile) |profile| profile.host_calls += 1;
     var arena = std.heap.ArenaAllocator.init(st.allocator);
     defer arena.deinit();
-    var ch = try Chunk.init(arena.allocator(), m, @min(tokens.len, per));
+    const join = st.gdn_round == null and @import("pf_cut.zig").joining();
+    var ch = try Chunk.init(arena.allocator(), m, @min(tokens.len, if (join) per + per / 4 else per));
     ch.mb.prefill = st.gdn_round == null; // xtier: a real prefill chunk is off the decode decay clock, a round is not
 
     const own = st.streams;
@@ -167,6 +168,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
             const at = w.next(w.ctx, st.pos);
             if (at > st.pos) end = @min(end, done + (at - st.pos));
         }
+        if (join) end = @import("pf_cut.zig").joined(tokens.len, done, end, per);
         const chunk = tokens[done..end];
         const n = chunk.len;
         const p0 = st.pos;
