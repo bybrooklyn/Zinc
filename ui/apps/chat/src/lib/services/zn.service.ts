@@ -51,6 +51,8 @@ export async function stream(
 ): Promise<void> {
 	const init: RequestInit = body === undefined ? { signal } : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', 'X-Zinc-Think': 'auto' }, method: 'POST', signal };
 	const res = await call(path, init);
+	// nothing is running
+	if (res.status === 204) return;
 	const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
 	let buf = '';
 	let event = 'message';

@@ -192,7 +192,7 @@ class ConversationsStore {
 
 	async openNewChat(): Promise<void> {
 		this.clearActiveConversation();
-		await goto(resolve(ROUTES.START));
+		await goto(resolve(ROUTES.START), { reset: false });
 	}
 
 	async deleteConversation(convId: string): Promise<void> {

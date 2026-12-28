@@ -201,7 +201,7 @@
 
 	$effect(() => {
 		void conv;
-		if (!deviceStore.isMobile) untrack(() => box?.focus({ preventScroll: true }));
+		if (!deviceStore.isTouch) untrack(() => box?.focus({ preventScroll: true }));
 	});
 
 	$effect(() => {

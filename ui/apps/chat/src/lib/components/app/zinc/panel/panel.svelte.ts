@@ -18,20 +18,27 @@ class Panel {
 	/** the chat it is open for */
 	chat = $state<string | null>(null);
 	active = $state('');
+	/** a place to bring into view; a new object every time it is asked for */
+	jump = $state.raw<{ line: number }>();
+	/** asked for under Files: build output is listed too */
+	all = $state(false);
 	private closed = typeof localStorage === 'undefined' ? new Set<string>() : load();
 	/** the file last written */
 	private written = '';
 	/** the chat whose reader picked a file: it stays */
 	private picked = '';
 
-	open(chat: string, path: string): void {
+	open(chat: string, path: string, line?: number): void {
+		this.jump = line === undefined ? undefined : { line };
 		this.chat = chat;
 		this.active = path;
+		this.all = !path;
 		this.picked = chat;
 		if (this.closed.delete(chat)) this.save();
 	}
 	show(path: string): void {
 		this.active = path;
+		this.jump = undefined;
 		this.picked = this.chat ?? '';
 	}
 	close(): void {
@@ -47,6 +54,8 @@ class Panel {
 		if (this.chat === chat && this.picked === chat) return;
 		if (this.chat === chat && this.written === path) return;
 		this.written = path;
+		this.all = false;
+		this.jump = undefined;
 		this.chat = chat;
 		this.active = path;
 	}

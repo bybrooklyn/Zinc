@@ -4,6 +4,8 @@
 	import { Ellipsis } from '@lucide/svelte';
 	import DropdownMenuActions from '../navigation/DropdownMenuActions.svelte';
 	import ConversationActions from '../navigation/ConversationActions.svelte';
+	import { focusField } from './field.ts';
+	import { deviceStore } from '#lib/stores/index.ts';
 	import { RouterService } from '#lib/services/router.service.ts';
 	import type { DatabaseConversation } from '#lib/types/index.ts';
 
@@ -29,7 +31,11 @@
 	function click(e: MouseEvent) {
 		// the hold opened the menu: it is not also a pick
 		if (held) e.preventDefault();
-		else onPick();
+		else {
+			// picking a chat never opens a phone's keyboard
+			if (!deviceStore.isTouch) focusField();
+			onPick();
+		}
 		held = false;
 	}
 </script>
@@ -37,6 +43,7 @@
 <li class={[active && 'nb-on', open && 'nb-open']}>
 	<a
 		aria-current={active ? 'page' : undefined}
+		data-sveltekit-reset="false"
 		href={RouterService.chat(chat.id)}
 		onclick={click}
 		oncontextmenu={(e) => touch && e.preventDefault()}

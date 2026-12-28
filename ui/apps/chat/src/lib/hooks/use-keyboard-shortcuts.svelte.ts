@@ -1,5 +1,5 @@
 import { KeyboardKey } from '#lib/enums/index.ts';
-import { conversationsStore } from '#lib/stores/index.ts';
+import { startChat } from '#lib/components/app/notebook/field.ts';
 
 interface KeyboardShortcutsCallbacks {
 	editActiveConversation?: () => void;
@@ -22,7 +22,7 @@ export function useKeyboardShortcuts(callbacks: KeyboardShortcutsCallbacks) {
 		if (isCmdOrCtrl && event.key === KeyboardKey.K_LOWER) run(callbacks.openSearch);
 		else if (isCmdOrCtrl && event.key === KeyboardKey.COMMA) run(callbacks.openSettings);
 		else if (isCmdOrCtrl && event.key === KeyboardKey.B_LOWER) run(callbacks.toggleSidebar);
-		else if (isCmdOrCtrl && event.shiftKey && key === 'o') run(() => void conversationsStore.openNewChat());
+		else if (isCmdOrCtrl && event.shiftKey && key === 'o') run(startChat);
 		else if (isCmdOrCtrl && event.shiftKey && event.key === KeyboardKey.E_UPPER) run(callbacks.editActiveConversation);
 		else if (isCmdOrCtrl && event.shiftKey && key === 'd') run(callbacks.deleteActiveConversation);
 		else if (isCmdOrCtrl && event.shiftKey && event.key === KeyboardKey.ARROW_UP) run(callbacks.navigateToPrevConversation);

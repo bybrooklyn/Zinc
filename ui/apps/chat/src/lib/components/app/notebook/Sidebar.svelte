@@ -17,6 +17,7 @@
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import ChatRow from './ChatRow.svelte';
+	import { startChat } from './field.ts';
 	import Icon from './Icon.svelte';
 
 	let searchOpen = $state(false);
@@ -29,7 +30,7 @@
 	};
 	function newChat() {
 		leave();
-		void conversationsStore.openNewChat();
+		startChat();
 	}
 	function files() {
 		leave();

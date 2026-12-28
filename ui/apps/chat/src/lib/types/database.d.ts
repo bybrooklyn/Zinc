@@ -81,8 +81,10 @@ export interface ToolStep {
 	files?: { name: string; url: string }[];
 	/** waiting for Allow / Deny / Always (manual mode) */
 	waiting?: boolean;
-	/** zn asks because untrusted content entered the turn */
+	/** why zn asks: manual_mode, untrusted_text or holds_key */
 	reason?: string;
+	/** how far the widest yes goes: tool_in_chat, site_in_chat or once */
+	scope?: string;
 	/** the model's own words for the call */
 	description?: string;
 	/** content parts written before the call (stored and live) */

@@ -5,9 +5,10 @@
 	import FilePanel from '../zinc/panel/FilePanel.svelte';
 	import { pushState } from '$app/navigation';
 	import { page } from '$app/state';
-	import { conversationsStore, deviceStore, uiStore } from '#lib/stores/index.ts';
+	import { deviceStore, uiStore } from '#lib/stores/index.ts';
 	import Icon from './Icon.svelte';
 	import Sidebar from './Sidebar.svelte';
+	import { startChat } from './field.ts';
 	import './notebook.css';
 	import './frame.css';
 	import './composer.css';
@@ -35,7 +36,7 @@
 			<header class="nb-top">
 				<button aria-label="Open navigation" onclick={openList} type="button"><Icon name="panel" /></button>
 				<span>Zinc</span>
-				<button aria-label="New chat" onclick={() => void conversationsStore.openNewChat()} type="button"><Icon name="new" /></button>
+				<button aria-label="New chat" onclick={startChat} type="button"><Icon name="new" /></button>
 			</header>
 		{/if}
 		{@render children()}

@@ -114,7 +114,8 @@ export function createBlockHeader(
 				type: 'element'
 			}
 		],
-		properties: { className: [CODE_BLOCK_CLASS.HEADER] },
+		// "text" names no language: such a block has no head, only the buttons
+		properties: { className: /^(text|txt|plaintext)$/i.test(language) ? [CODE_BLOCK_CLASS.HEADER, 'code-block-plain'] : [CODE_BLOCK_CLASS.HEADER] },
 		tagName: 'div',
 		type: 'element'
 	};

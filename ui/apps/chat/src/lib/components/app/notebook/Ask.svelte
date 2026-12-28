@@ -9,6 +9,7 @@
 
 <div class="nb-ask" role="group" aria-label={q.title}>
 	<p class="nb-ask-title">{q.title}</p>
+	{#if q.why}<p class="nb-ask-note">{q.why}</p>{/if}
 	{#if q.address}<p class="nb-ask-address" dir="ltr">{q.address}</p>{/if}
 	{#each q.detail as [name, value] (name)}
 		<p class="nb-ask-name">{name.replace(/_/g, ' ')}</p>

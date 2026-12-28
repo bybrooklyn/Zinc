@@ -1,6 +1,7 @@
 <script lang="ts">
 	// A reply in the order it happened: a line per step, the words between, the card of a file
 	// being written. Once the answer begins, the work folds into one line above it.
+	import { untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { ChevronRight, Copy, Ellipsis, RefreshCw } from '@lucide/svelte';
 	import { ChatMessageSources } from '#lib/components/app/index.ts';
@@ -11,7 +12,7 @@
 	import { cited, MARK, mark } from '../zinc/steps/cites.ts';
 	import { now } from '../zinc/steps/clock.ts';
 	import { stripNote } from '../zinc/steps/cut.ts';
-	import { arg, duration, kindOf, stateOf } from '../zinc/steps/labels.ts';
+	import { arg, duration, kindOf } from '../zinc/steps/labels.ts';
 	import { webLine } from '../zinc/steps/web.ts';
 	import { panel } from '../zinc/panel/panel.svelte.ts';
 	import { STATS_UNITS } from '#lib/constants/index.ts';
@@ -23,8 +24,10 @@
 	import Step from './Step.svelte';
 	import { plainly, refused } from './ask.ts';
 	import { badges } from './badges.ts';
+	import { pointOf } from './point.ts';
 	import { words as softly } from './motion.ts';
-	import { isWeb, items, line, type Item } from './entries.ts';
+	import { isWeb, items, line, news, type Item } from './entries.ts';
+	import { changedAt } from '../zinc/steps/files.ts';
 	import { thoughtFor, thinkingSince, workedFor } from './thought.ts';
 
 	let { message, isStreaming = false, isLast = false }: { message: DatabaseMessage; isStreaming?: boolean; isLast?: boolean } = $props();
@@ -48,9 +51,11 @@
 	const t = $derived(message.timings);
 	// a short answer without steps keeps nothing of its short thought
 	const long = $derived((thoughtFor(message.id) ?? 0) >= 5000);
-	const folds = $derived(begun && work.length > 0 && steps.length > 0);
-	// without a step, a long thought is offered under the answer's "..."
-	const pondered = $derived(!steps.length && !isStreaming && (long || reasoning.length > 600) ? reasoning.trim() : '');
+	// a finished thought leaves no line: what no step followed is offered under the answer's "..."
+	const lines = $derived(work.filter((e) => e.kind !== 'thought'));
+	const folds = $derived(begun && lines.length > 0 && steps.length > 0);
+	const left = $derived(all.find((e) => e.kind === 'thought')?.text ?? '');
+	const pondered = $derived(isStreaming ? '' : steps.length ? left : long || reasoning.length > 600 ? reasoning.trim() : '');
 	let showThought = $state(false);
 	let unfolded = $state(false);
 
@@ -61,13 +66,24 @@
 		return ms !== undefined && ms >= 1000 ? `Worked for ${duration(Math.floor(ms / 1000) * 1000).replace('.0 s', ' s')}` : 'Worked on it';
 	});
 
-	// a file open on the second sheet is only a line here, its name leading to its tab
+	// a file beside the chat: the step's own lines are not shown a second time
 	const sheet = $derived(panel.chat !== null && panel.chat === conversationsStore.activeConversation?.id);
 	const fileOf = (s: ToolStep) => (kindOf(s.name) === 'write' || kindOf(s.name) === 'edit' ? s.file?.path || arg(s, 'path') : '');
 
+	// nothing opens by itself
 	const chosen = new SvelteMap<string, boolean>();
-	// details open on a click; a file being written and a question to the person are open already
-	const isOpen = (key: string, s: ToolStep) => chosen.get(key) ?? (stateOf(s) === 'waiting' || kindOf(s.name) === 'write' || kindOf(s.name) === 'edit');
+	function pick(key: string, s: ToolStep) {
+		const path = fileOf(s);
+		if (path) {
+			const id = conversationsStore.activeConversation?.id ?? '';
+			panel.open(id, path, s.diff ? changedAt(s.diff) : undefined);
+		}
+		chosen.set(key, !chosen.get(key));
+	}
+	const above = (e: Item) => {
+		const at = all.indexOf(e);
+		return all.slice(0, at).findLast((x) => x.kind === 'text')?.text ?? '';
+	};
 
 	// what it does now, when no step's own line says so
 	const activity = $derived.by(() => {
@@ -79,8 +95,20 @@
 	let peekThought = $state<boolean>();
 	const thoughtOpen = $derived(peekThought ?? Boolean(settingsStore.config.showThoughtInProgress));
 	const current = $derived(reasoning.slice(steps.at(-1)?.thoughtAt ?? 0).trim());
-	// while it runs a thought is only the shimmering "Thinking" line, which leaves nothing behind
-	const lines = $derived(isStreaming ? work.filter((e) => e.kind !== 'thought') : steps.length ? work : []);
+
+	// behind "Thinking" the point of the moment, changed at most every 4 s; it goes with the thought
+	let point = $state('');
+	let pointAt = 0;
+	$effect(() => {
+		if (activity !== 'Thinking') return void ((point = ''), (pointAt = 0));
+		const next = pointOf(current);
+		if (!next || next === untrack(() => point)) return;
+		const show = () => ((point = next), (pointAt = Date.now()));
+		const wait = pointAt + 4000 - Date.now();
+		if (wait <= 0) return void show();
+		const timer = setTimeout(show, wait);
+		return () => clearTimeout(timer);
+	});
 
 	// a later answer may cite an earlier turn's pages
 	const known = $derived(
@@ -141,20 +169,18 @@
 {#snippet item(e: Item)}
 	{#if e.kind === 'text'}
 		{@render prose(e.text)}
-	{:else if e.kind === 'thought'}
-		<Step line={{ what: 'Thinking', icon: 'spark', live: false, failed: false }} onclick={() => chosen.set(e.key, !chosen.get(e.key))} open={!!chosen.get(e.key)} />
-		{#if chosen.get(e.key)}<div class="nb-thought">{e.text}</div>{/if}
-	{:else}
+	{:else if e.kind === 'step'}
 		{@const first = e.steps[0]}
-		{@const file = sheet ? fileOf(first) : ''}
-		{@const open = isWeb(first) ? !!chosen.get(e.key) : !file && isOpen(e.key, first)}
-		<Step line={line(e.steps, !isStreaming)} onclick={() => { if (file) panel.show(file); chosen.set(e.key, file ? !chosen.get(e.key) : !open); }} open={file ? undefined : open} />
-		<!-- opened by hand: details that open by themselves show no thought -->
-		{#if e.thought && chosen.get(e.key)}<div class="nb-thought">{e.thought}</div>{/if}
+		{@const file = !!fileOf(first)}
+		{@const open = !!chosen.get(e.key)}
+		<Step line={line(e.steps, !isStreaming)} onclick={() => pick(e.key, first)} open={file ? undefined : open} />
+		{#if open && e.thought && news(e.thought, above(e))}<div class="nb-thought">{e.thought}</div>{/if}
 		{#if first.waiting}
 			<Ask onDecision={(d) => chatStore.approve(first, d)} step={first} />
 		{:else if open}
-			{#if refused(first) && kindOf(first.name) === 'fetch'}
+			{#if file}
+				{#if first.ok === false && first.summary}<div class="nb-thought">{first.summary}</div>{/if}
+			{:else if refused(first) && kindOf(first.name) === 'fetch'}
 				<ul class="nb-web"><li class="nb-ask-address">{plainly(arg(first, 'url'))}</li></ul>
 			{:else if isWeb(first)}
 				<ul class="nb-web">
@@ -185,7 +211,7 @@
 
 	{#if activity}
 		<div role="status">
-			<Step line={{ what: activity, icon: 'spark', live: true, failed: false }} onclick={() => (peekThought = !thoughtOpen)} open={thoughtOpen} />
+			<Step line={{ what: activity, icon: 'spark', live: true, failed: false, aside: point }} onclick={() => (peekThought = !thoughtOpen)} open={thoughtOpen} />
 			{#if thoughtOpen && current && activity === 'Thinking'}<div class="nb-thought">{current}</div>{/if}
 		</div>
 	{/if}

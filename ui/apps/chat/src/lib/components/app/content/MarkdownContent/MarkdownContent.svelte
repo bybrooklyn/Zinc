@@ -547,7 +547,7 @@
 			</div>
 		{:else}
 			<div class="code-block-wrapper streaming-code-block relative">
-				<div class="code-block-header">
+				<div class={['code-block-header', /^(text|txt|plaintext|)$/i.test(incompleteCodeBlock.language || '') && 'code-block-plain']}>
 					<span class="code-language">{incompleteCodeBlock.language || 'text'}</span>
 
 					<CodeBlockActions
