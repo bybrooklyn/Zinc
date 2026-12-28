@@ -16,10 +16,11 @@ export function languageOf(nameOrPath: string): string | undefined {
 export function load(name: string): Promise<void> {
 	let p = loading.get(name);
 	if (!p) {
-		p = (async () => {
-			for (const sub of HIGHLIGHT_SUB_LANGUAGES[name] ?? []) void load(sub);
-			lowlight.register(name, (await HIGHLIGHT_LANGUAGE_LOADERS[name]()).default);
-		})();
+		p = HIGHLIGHT_LANGUAGE_LOADERS[name]().then((m) => void lowlight.register(name, m.default));
+		// kept before its sub-languages are asked for: some of them ask for this one again
+		loading.set(name, p);
+		const subs = (HIGHLIGHT_SUB_LANGUAGES[name] ?? []).map(load);
+		p = Promise.all([p, ...subs]).then(() => {});
 		loading.set(name, p);
 	}
 	return p;
