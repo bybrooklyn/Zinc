@@ -1863,7 +1863,8 @@ file attachment in the UI, so it is documents-first too.
   start (local zone; its first user message's time, so every turn renders the same block and
   extends the last), knowledge cutoff (the model card names none: "unknown", and the training
   data is older than the current date), the tools on and web access, the machine (GPU and
-  VRAM, CPU, RAM, OS; read once at serve start).
+  VRAM, CPU, RAM, OS; read once at serve start), and under it that the model runs there, locally,
+  inside Zinc, and needs the internet only for the web tools.
 - `prompt.enabled: false`: no prompt and no runtime block; the tools' rules still go with tools
   on (the injection guardrail), and the instructions.
 - /v1 clients get none of it (the split below): `prompt.api` no longer reaches /v1.

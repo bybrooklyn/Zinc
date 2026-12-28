@@ -91,7 +91,7 @@ test "the switch: off sends no prompt and no runtime block; the tools' rules sta
     try std.testing.expectEqualStrings(@import("../tools/guard.zig").text ++ "\n\nHi", tools_on.system);
     try std.testing.expectEqualStrings("", tools_on.runtime);
     const on = try forChat(a, .{ .machine = "Box" }, .{}, false, ms);
-    try std.testing.expect(std.mem.indexOf(u8, on.runtime, "\nCurrent date and time: ") != null and std.mem.endsWith(u8, on.runtime, "\nMachine: Box"));
+    try std.testing.expect(std.mem.indexOf(u8, on.runtime, "\nCurrent date and time: ") != null and std.mem.indexOf(u8, on.runtime, "\nMachine: Box\nWhere you run: on this machine") != null);
     // GET /zinc/system-prompt follows the saved switch
     const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const cfg: http.ServerConfig = .{ .io = io, .home = home };

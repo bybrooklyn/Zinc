@@ -89,6 +89,9 @@ pub const Runtime = struct {
 /// A UTC offset with its names, e.g. -18000, "EST", "America/New_York".
 pub const Zone = struct { offset_s: i32 = 0, abbr: []const u8 = "UTC", name: []const u8 = "" };
 
+/// Said under "Machine:", which only a local engine fills.
+const where = "Where you run: on this machine, locally. Zinc is the program and the engine that runs you, no cloud service or API: you work without internet, and only the web tools need it.";
+
 pub fn runtime(a: std.mem.Allocator, r: Runtime) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
@@ -111,7 +114,7 @@ pub fn runtime(a: std.mem.Allocator, r: Runtime) ![]const u8 {
     try w.writeAll(try std.mem.join(a, ", ", named.items));
     if (mcp > 0) try w.print("{s}{d} from MCP servers", .{ if (named.items.len > 0) ", " else "", mcp });
     try w.print("\nWeb access: {s}\n", .{if (web) "on" else "off"});
-    if (r.machine.len > 0) try w.print("Machine: {s}\n", .{r.machine});
+    if (r.machine.len > 0) try w.print("Machine: {s}\n" ++ where ++ "\n", .{r.machine});
     return std.mem.trimEnd(u8, out.written(), "\n");
 }
 
@@ -173,7 +176,9 @@ test "runtime block" {
         \\Tools: web_search, fetch_url, run_code, 2 from MCP servers
         \\Web access: on
         \\Machine: RTX 3070 Ti (8 GB), 30 GB RAM, Linux
+        \\Where you run: on this machine, locally. Zinc is the program and the engine that runs you, no cloud service or API: you work without internet, and only the web tools need it.
     , r);
+    try std.testing.expect(std.mem.indexOf(u8, try runtime(a, .{}), "Where you run") == null); // no machine named
     const v1 = try runtime(a, .{ .started_ms = ms, .zone = .{ .offset_s = 5 * 3600 + 1800, .abbr = "IST" }, .date_only = true });
     try std.testing.expect(std.mem.indexOf(u8, v1, "\nCurrent date: Wednesday 2026-12-09\nKnowledge cutoff: unknown; your training data is older than the current date\nTools: none\nWeb access: off") != null);
     const ist = try runtime(a, .{ .started_ms = ms, .zone = .{ .offset_s = 5 * 3600 + 1800, .abbr = "IST" }, .tools = &.{"mcp__x__y"} });
