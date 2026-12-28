@@ -163,15 +163,6 @@ pub const Verify = struct {
         return @max(n, 1);
     }
 
-    /// The most for a round alone, of one path: a Mac's with ZINC_COPY_ROWS goes past the PLE ring's
-    /// frames, as long rounds do (keep puts the ring back and writes the kept rows from nodes).
-    pub fn maxAlone(st: *const State) usize {
-        const n = maxTokens(st);
-        if (!hal.metal or !metal_rounds) return n;
-        const room = @import("xgpu.zig").roomRows();
-        return if (room > @import("xgpu.zig").usual_rows) @max(n, room) else n;
-    }
-
     /// Each GDN layer's state-sized buffer (and the history's, for copies), made once.
     pub fn stateBufs(v: *Verify, d: *Dev, hist: bool) !void {
         var none = true;
@@ -369,7 +360,7 @@ pub fn ready(m: *const Model, st: *const State, d: *Dev, n: usize) bool {
 
 /// ready for n nodes whose longest path has `longest`.
 pub fn readyTree(m: *const Model, st: *const State, d: *Dev, n: usize, longest: usize) bool {
-    if (longest > (if (longest == n) Verify.maxAlone(st) else Verify.maxTokens(st))) return false;
+    if (longest > Verify.maxTokens(st)) return false;
     _ = ensure(d, m, st, n) catch return false;
     return true;
 }
@@ -377,7 +368,7 @@ pub fn readyTree(m: *const Model, st: *const State, d: *Dev, n: usize, longest: 
 /// Feed `tokens` (the pending sample, then the drafts) at st.pos with the GDN state in
 /// VRAM: logits gets each position's full row ([n][V]), streams (if set) its final streams.
 pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, segs: []const usize, logits: []f32, streams: ?[]f32) !void {
-    for (segs) |l| if (l > (if (segs.len == 1) Verify.maxAlone(st) else Verify.maxTokens(st))) return error.TooManyDrafts;
+    for (segs) |l| if (l > Verify.maxTokens(st)) return error.TooManyDrafts;
     for (tokens) |t| if (t >= m.cfg.vocab_size) return error.TokenOutOfRange;
     const v = try ensure(d, m, st, tokens.len);
     d.long_round = false;

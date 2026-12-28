@@ -524,11 +524,6 @@ pub fn copyShort() bool {
     return read("ZINC_COPY_SHORT", bool, switchedOn);
 }
 
-/// ZINC_COPY_ROWS=N: a Mac's GPU checks up to N rows of copied text in one round (xgpu.zig).
-pub fn copyRows() usize {
-    return read("ZINC_COPY_ROWS", usize, integer(usize, 0));
-}
-
 pub fn longLookup() bool {
     return read("ZINC_LONG_LOOKUP", bool, notZero);
 }

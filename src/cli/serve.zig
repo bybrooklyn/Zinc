@@ -508,11 +508,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             settings.lookup_depth = engine.spec.default_lookup_depth;
         }
     }
-    if (@import("debug_env").copyRows() > 0) {
-        const why = @import("../server/decode.zig").copyWhy(settings.speculative);
-        if (why) |w| try out.print("zn serve: long rounds of copied text: no, {s}\n", .{w}) else try out.print("zn serve: long rounds of copied text: yes, up to {d} rows\n", .{@import("../engine/metal_drafts.zig").copyMost() + 1});
-        try out.flush();
-    }
     filt.facts.dspine2 = dflash_dir != null;
     sp.mark("mtp");
     // long prompts' states go to ~/.zinc/cache, conversations to cache/conv, keyed to

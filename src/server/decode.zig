@@ -24,10 +24,7 @@ const builtin = @import("builtin");
 /// A request's decode buffers and drafting state.
 pub const Round = struct {
     opts: ?spec.Options,
-    cap: usize, // most drafts a round of the drafter's
-    span: usize, // what the buffers hold: more where copied text may draft past it (ZINC_COPY_ROWS)
-    copied: bool = false, // this round's drafts are copied text (`far`: past a usual round)
-    far: bool = false,
+    cap: usize, // most drafts a round
     toks: []u32, // [pending | drafts]
     alt: []u32, // the second drafter's branch
     own: []u32, // the first drafter's, for its score
@@ -70,13 +67,12 @@ pub const Round = struct {
         const cap = if (opts) |o| o.max_draft else 0;
         const W = m.cfg.hidden_size * m.cfg.hc_count;
         const V = m.cfg.vocab_size;
-        const span = if (opts != null and opts.?.drafter.long and copyWhy(opts) == null) @max(cap, @import("../engine/metal_drafts.zig").copyMost()) else cap;
         const r = try gpa.create(Round);
         errdefer gpa.destroy(r);
-        const u = try gpa.alloc(u32, words(span));
+        const u = try gpa.alloc(u32, words(cap));
         errdefer gpa.free(u);
-        const f = try gpa.alloc(f32, 2 * (span + 1) * (V + if (stream_fed) W else 0));
-        r.* = .{ .opts = opts, .cap = cap, .span = span, .toks = u[0 .. span + 2], .alt = u[span + 2 ..][0..span], .own = u[2 * span + 2 ..][0..span], .nodes = u[3 * span + 2 ..], .logits = f[0 .. 2 * (span + 1) * V], .rows = f[2 * (span + 1) * V ..] };
+        const f = try gpa.alloc(f32, 2 * (cap + 1) * (V + if (stream_fed) W else 0));
+        r.* = .{ .opts = opts, .cap = cap, .toks = u[0 .. cap + 2], .alt = u[cap + 2 ..][0..cap], .own = u[2 * cap + 2 ..][0..cap], .nodes = u[3 * cap + 2 ..], .logits = f[0 .. 2 * (cap + 1) * V], .rows = f[2 * (cap + 1) * V ..] };
         return r;
     }
 
@@ -85,7 +81,7 @@ pub const Round = struct {
         if (r.gdn_rd) |*g| g.deinit();
         r.long.deinit(gpa);
         r.long_rows.deinit(gpa);
-        gpa.free(r.toks.ptr[0..words(r.span)]);
+        gpa.free(r.toks.ptr[0..words(r.cap)]);
         gpa.free(r.logits.ptr[0 .. r.logits.len + r.rows.len]);
         gpa.destroy(r);
     }
@@ -109,19 +105,6 @@ pub const Round = struct {
         r.rate = o.min_accept;
     }
 };
-
-/// Why copied text gets no long round here with these drafts (null: it does): a Mac's GPU,
-/// with ZINC_COPY_ROWS. The start line of serve says it.
-pub fn copyWhy(opts: ?spec.Options) ?[]const u8 {
-    if (comptime !@import("../gpu/hal.zig").metal) return "a Mac's GPU only";
-    if (!verify_dev.metal_rounds) return "the GPU checks no drafts here (it needs the small head and the experts on the GPU)";
-    const o = opts orelse return "nothing drafts";
-    if (!o.drafter.long) return "this drafter takes no copied text";
-    if (!@import("debug_env").longLookup()) return "ZINC_LONG_LOOKUP=0";
-    if (@import("../engine/exact.zig").on()) return "exact mode";
-    if (@import("../engine/metal_drafts.zig").copyMost() <= o.max_draft) return "ZINC_COPY_ROWS is not over the usual 4";
-    return null;
-}
 
 pub fn tick(s: *Scheduler) void {
     var all: [64]*Ticket = undefined;
@@ -322,8 +305,6 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
     r.distinct = null;
     r.n_conf = 0;
     r.dice = null;
-    r.copied = false;
-    r.far = false;
     r.toks[0] = t.next;
     r.draft_ns = 0;
     const o = r.opts orelse return;
@@ -332,9 +313,7 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
     // a rejected token's PLE ring slot must not overwrite a kept one's (as Session)
     const most = if (s.bd != null) @import("../engine/verify_dev.zig").Verify.maxTokens(&ss.st) - 1 else r.cap;
     const share = if (alone) r.cap else @max(2, shared_rows / chats) - 1;
-    const far = if (alone and s.bd != null) @import("../engine/verify_dev.zig").Verify.maxAlone(&ss.st) - 1 else most;
-    const full = r.toks[1..][0..@min(r.span, room -| 1, far)]; // (copied text's)
-    const out = full[0..@min(full.len, r.cap, most, share)];
+    const out = r.toks[1..][0..@min(r.cap, room -| 1, most, share)];
     if (out.len == 0) return;
     const paused = r.paused > 0;
     r.paused -|= 1;
@@ -356,17 +335,6 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
         return;
     }
     if (alone and o.drafter.long and try proposeLong(s, t, room -| 1)) return;
-    // a Mac's GPU takes more rows for copied text that is sure (ZINC_COPY_ROWS)
-    if (!paused and alone and r.span > r.cap and t.constraint == null and devSlotted(s, &ss.st)) {
-        const n = ss.copySure(ss.history.items, full);
-        if (n > 0) {
-            r.k = n;
-            r.len = n + 1;
-            r.copied = true;
-            r.far = n > out.len;
-            return;
-        }
-    }
     // where no long round runs (several chats, the processor, a Mac), copied text fills this one
     const no_long = !alone or !devSlotted(s, &ss.st) or @import("../gpu/hal.zig").metal;
     const rows = out[0..engine.Session.fillRows(out.len)];
@@ -374,7 +342,6 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
         @memcpy(r.own[0..rows.len], rows);
         r.k = rows.len; // (not the drafter's: not scored)
         r.len = rows.len + 1;
-        r.copied = true;
         return;
     }
     const saved = s.drafts.enter(t.slot);
@@ -908,14 +875,7 @@ fn finish(s: *Scheduler, t: *Ticket) !void {
             if (rows.len > 0) accept(o.drafter.ctx, path[0..consumed], rows[0 .. consumed * W]) else if (o.drafter.prompt) |f| f(o.drafter.ctx, ss.history.items, false); // (a long round lost its rows)
         }
         if (!r.wide) recycle(s, r, o);
-        if (r.copied) if (ss.copy) |*c| {
-            c.shy = consumed - 1 < r.k;
-        };
-        if (r.far) {
-            s.far_rounds += 1;
-            s.far_rows += r.len;
-        }
-        if (ss.copy) |*c| if (r.dev and !r.batched and lost == null and !r.far) {
+        if (ss.copy) |*c| if (r.dev and !r.batched and lost == null) {
             const ns = Gpu.now() - r.t0 + r.draft_ns;
             if (r.wide) c.observe(r.len, consumed - 1, ns, r.grew) else c.usual(consumed, ns);
         };

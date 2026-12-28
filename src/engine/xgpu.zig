@@ -75,15 +75,8 @@ const window = 2 << 30;
 /// Layers sent and not served: far fewer than the command buffers metal_hal.c keeps before it waits.
 const most_open = 8;
 const Fmt = struct { gu: u32, dn: u32 };
-/// Rows of a round that are computed together (verify_dev.zig); a step has one. usual_rows, unless
-/// ZINC_COPY_ROWS asks for more for copied text.
-pub const usual_rows = 4;
-pub const most_rows = 16;
-/// Tests: the rows, whatever the environment says.
-pub var rows_test: ?usize = null;
-pub fn roomRows() usize {
-    return std.math.clamp(rows_test orelse @import("debug_env").copyRows(), usual_rows, most_rows);
-}
+/// Rows of a round that are computed together (verify_dev.zig); a step has one.
+pub const most_rows = 4;
 const most_places = most_rows * xwrap.max_k;
 /// What a layer's experts take and give, a row after another: x [rows][hidden], the router's logits
 /// [rows][experts], and their sums y [rows][hidden].
@@ -110,7 +103,6 @@ pub const XGpu = struct {
     hidden: usize,
     inter: usize,
     k: usize,
-    cap: usize, // rows the buffers hold
     rot: ?*XRot,
     f: struct { route: hal.Func, find: hal.Func, quant: hal.Func, mx: hal.Func, act: hal.Func, sum: hal.Func },
     owned: [10]Ptr,
@@ -195,8 +187,7 @@ pub const XGpu = struct {
         const order = try gpa.alloc(u32, n);
         errdefer gpa.free(order);
         for (order, 0..) |*o, i| o.* = @intCast(i);
-        const cap = roomRows();
-        const miss = try vmem.mmap(null, cap * c.top_k * stride, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        const miss = try vmem.mmap(null, most_rows * c.top_k * stride, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
         errdefer vmem.munmap(miss);
         const chosen = metal.Gate.create() orelse return error.NoEvent;
         errdefer chosen.destroy();
@@ -207,7 +198,7 @@ pub const XGpu = struct {
         const I = c.moe_inter;
         var owned: [10]Ptr = @splat(0);
         errdefer for (owned) |p| if (p != 0) gpu.freeDev(p);
-        for (&owned, [_]usize{ 1 + k, k, k * 2 * I, k * I / 4, k * I / 64, k * H, H / 4, H / 64, 3 * k * 8, n * 8 }) |*p, w| p.* = try gpu.allocFor(.scratch, if (p == &owned[9]) w else cap * w);
+        for (&owned, [_]usize{ 1 + k, k, k * 2 * I, k * I / 4, k * I / 64, k * H, H / 4, H / 64, 3 * k * 8, n * 8 }) |*p, w| p.* = try gpu.allocFor(.scratch, if (p == &owned[9]) w else most_rows * w);
         const f: @FieldType(XGpu, "f") = .{
             .route = try gpu.func("k_route"),
             .find = try gpu.func("k_xl_find"),
@@ -219,7 +210,7 @@ pub const XGpu = struct {
         const miss_at = B.wire(miss, .stays, gpu.stream) orelse return error.NotWired;
         errdefer B.unwire(miss_at);
         const x = try gpa.create(XGpu);
-        x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .file = file, .order = order, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .cap = cap, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
+        x.* = .{ .gpa = gpa, .gpu = gpu, .t = t, .file = file, .order = order, .off = off, .stride = stride, .fmt = fmt, .experts = c.num_experts, .hidden = H, .inter = I, .k = k, .rot = rot, .miss = miss, .miss_at = miss_at, .chosen = chosen, .ready = ready, .owned = owned, .f = f };
         @memset(x.table(), nowhere);
         B.wireCommit();
         if (os.macMem()) |m| x.books.others = m.wired;
@@ -525,7 +516,7 @@ pub const XGpu = struct {
         try x.layer(c, li, m, .{ .x = d.xl, .logits = d.xl + 4 * x.hidden, .y = d.y }, Beside{ .d = d, .c = c, .m = m, .scale_done = scale_done });
     }
 
-    /// The same for the n rows of a round, at most x.cap (d.pf's buffers; the shared expert's scale is there).
+    /// The same for the n rows of a round, at most most_rows (d.pf's buffers; the shared expert's scale is there).
     pub fn runRows(x: *XGpu, d: *Dev, c: anytype, li: usize, m: anytype, n: usize) !void {
         const Beside = struct {
             d: *Dev,
@@ -548,7 +539,7 @@ pub const XGpu = struct {
         const gpu = x.gpu;
         const s = gpu.stream;
         const bp = m.bp.?;
-        std.debug.assert(r.n >= 1 and r.n <= x.cap);
+        std.debug.assert(r.n >= 1 and r.n <= most_rows);
         while (x.sent - x.served >= most_open) x.serve();
         const sel, const wts, const gu, const aq, const as, const yk, const xq, const xs, const list, const where = x.owned;
         const K = x.k;
