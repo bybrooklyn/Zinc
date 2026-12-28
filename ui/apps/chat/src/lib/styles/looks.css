@@ -44,6 +44,24 @@
 	--zs-add-bg: #0e2416; --zs-del-bg: #2c1214; --zs-good: #6cc08b; --zs-bad: #ec8a8a; --zs-warm: #e8c268; --zs-hot: #ee9a55;
 	--zs-focus: #8db4ee; --zs-panel-bg: #101215;
 }
+:root[data-look='midnight'] {
+	--surface-page: #ffffff; --surface-muted: #f3f5f8; --surface-raised: #ffffff; --surface-code: #f4f6f9;
+	--fg-default: #14171c; --fg-muted: #545b66; --line-default: #dde3ec; --action-primary: #1f55b0; --fg-on-action: #ffffff;
+	--user-bubble-background: #e3edff;
+	--zs-quiet: #545b66; --zs-rule: #dde3ec; --zs-code-bg: #f4f6f9; --zs-code-fg: #14171c; --zs-code-border: #dde3ec;
+	--zs-link: #1f55b0; --zs-live: #765200; --zs-kw: #1f55b0; --zs-type: #6e4d00; --zs-str: #2f6024; --zs-comment: #53655a; --zs-num: #636b76;
+	--zs-add-bg: #dcf1e3; --zs-del-bg: #fbe0e0; --zs-good: #1b6437; --zs-bad: #a3222a; --zs-warm: #765200; --zs-hot: #9b4400;
+	--zs-focus: #1f55b0; --zs-panel-bg: #f6f8fb;
+}
+:root[data-look='midnight'].dark {
+	--surface-page: #000000; --surface-muted: #000000; --surface-raised: #0d0f12; --surface-code: #0d0f12;
+	--fg-default: #dcdee2; --fg-muted: #8d939c; --line-default: #20242b; --action-primary: #7aa2e3; --fg-on-action: #000000;
+	--user-bubble-background: #14233f;
+	--zs-quiet: #8d939c; --zs-rule: #20242b; --zs-code-bg: #0d0f12; --zs-code-fg: #dcdee2; --zs-code-border: transparent;
+	--zs-link: #7aa2e3; --zs-live: #e6b455; --zs-kw: #82a9ea; --zs-type: #cdb67f; --zs-str: #a9c89a; --zs-comment: #808c7c; --zs-num: #767d88;
+	--zs-add-bg: #0c2517; --zs-del-bg: #2d1316; --zs-good: #6cc08b; --zs-bad: #e68a8a; --zs-warm: #e6b455; --zs-hot: #ee9a55;
+	--zs-focus: #7aa2e3; --zs-panel-bg: #08090b;
+}
 
 /* Where things sit. Notebook: steps in a margin beside the note they led to, when the
    text keeps about 60 characters; above it when not (a phone, or a file open beside). */
@@ -66,3 +84,13 @@
 	:root[data-look='notebook'] .zs-line .zs-meta { flex-basis: 100%; }
 }
 :root[data-look='notebook'] .conversation-chat-form { max-width: 60rem; padding-left: clamp(0px, (100% - 44rem) * 999, 11.75rem); }
+
+/* Midnight: neighbouring steps in one quiet line; an opened one takes its own. */
+:root[data-look='midnight'] .zs-steps { flex-direction: row; flex-wrap: wrap; column-gap: 0.3rem; }
+:root[data-look='midnight'] .zs-step:not(.zs-open) { flex: none; max-width: 100%; flex-direction: row; }
+:root[data-look='midnight'] .zs-step.zs-open { flex-basis: 100%; }
+:root[data-look='midnight'] .zs-step:not(.zs-open) .zs-line { width: auto; gap: 0.3rem; }
+:root[data-look='midnight'] .zs-ok:not(.zs-open) :is(.zs-icon, .zs-meta) { display: none; }
+:root[data-look='midnight'] .zs-step:not(.zs-open):not(:last-child) .zs-line::after { content: ','; margin-left: -0.3rem; }
+:root[data-look='midnight'] .zs-ok:not(.zs-open) + .zs-ok:not(.zs-open) .zs-what::first-letter { text-transform: lowercase; }
+:root[data-look='midnight'] .chat-message-user-bubble { backdrop-filter: none; }
