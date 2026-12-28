@@ -33,6 +33,7 @@ worked out from recorded runs, not timed on the model.
 
 | Feature | What was found | Where |
 |---|---|---|
+| A Mac prompt's attention on the GPU (`ZINC_METAL_PFATTN`, `ZINC_METAL_PFGDN`) | `k_pf_attend` alone: 57 GMAC/s on a base M4 (computed from 301 ms), under the processor; a `simd_sum` over 32 lanes per head per key. The end-to-end arms were not run | `archive/mac-gpu-attn` |
 | Move or copy lines by naming them (`ZINC_MOVE`) | replay, 253 runs: 0.4 to 1.2 % of the time, bar 2 %; about 120 more tokens in each chat. Parked: one test on splitting a large file is owed | `archive/move-tool` |
 | Read experts ahead into the L3 cache | built with a bench, not decided: still one arm of the next speed run | `archive/l3-ahead` |
 | Work on the round's time: replays, `bench step repeat`, fill patterns | the useful parts are in; the rest is measuring | `archive/pcspeed` |
