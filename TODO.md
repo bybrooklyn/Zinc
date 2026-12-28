@@ -13,6 +13,11 @@ What to work on next. An item leaves this list when it is in `dev`, or when its 
 - [ ] **4-bit trellis experts:** the format and its kernels are in `dev`, no file is published. Decide whether smaller files make up for slower kernels.
 - [ ] **Faster `zn quant --gptq`** (branch `tmp/gptq-fast`): decide on `--walk-cache`, then merge.
 
+## Tests of the whole thing
+After the speed work.
+- [ ] **Does it still know when it doesn't know?** The same questions to the original model and to ours: things nobody can know, a wrong claim in the question, things to look up with a tool. KL does not show this.
+- [ ] **A small website change, visible within 5 seconds:** from the request in the coding agent to the change in the browser, split into reading, thinking, tool calls and writing.
+
 ## More models
 In this order, one at a time. Nothing here starts before Qwen4-35B-A3B is finished.
 1. [ ] **Qwen4-35B-A3B, fully:** the speed and expert work above.
