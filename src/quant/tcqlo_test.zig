@@ -341,11 +341,25 @@ test "tcqlo card: the encoder equals quant_tcqlo.c's, codes, scales and errors" 
             try B.download(std.mem.sliceAsBytes(gs), ps, s);
             try B.syncStream(s);
             errdefer std.debug.print("{s}, feedback {}, {d} tries; scales {x} (CPU) {x} (card)\n", .{ name, feedback, tries, sc[0], gs[0] });
+            // Without C the targets are the weights and the card equals the CPU bit for bit. With C the card sums a
+            // target in the other order: a near tie may go the other way, so the codes and the errors are bounded.
+            var other: usize = 0;
+            var ec: f64 = 0;
+            var eg: f64 = 0;
             for (0..rows) |i| {
-                try t.expectEqualSlices(u8, codes[i * G ..][0..G], gc[i * d ..][0..G]); // (the CPU packs codes by 128)
+                for (codes[i * G ..][0..G], gc[i * d ..][0..G], e[i * d ..][0..G], ge[i * d ..][0..G]) |x, y, ex, ey| { // (the CPU packs codes by 128)
+                    other += @intFromBool(x != y);
+                    ec += ex * ex;
+                    eg += ey * ey;
+                }
+                if (feedback) continue;
+                try t.expectEqualSlices(u8, codes[i * G ..][0..G], gc[i * d ..][0..G]);
                 try t.expectEqual(sc[i * 2], gs[i * 2]);
                 try t.expectEqualSlices(u32, @ptrCast(e[i * d ..][0..G]), @ptrCast(ge[i * d ..][0..G]));
             }
+            std.debug.print("{s} feedback {} tries {d}: {d} of {d} codes differ, error card/CPU {d:.6}\n", .{ name, feedback, tries, other, rows * G, eg / ec });
+            try t.expect(other * 50 < rows * G);
+            try t.expectApproxEqRel(ec, eg, 0.005);
         };
     }
 }

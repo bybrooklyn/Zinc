@@ -1,10 +1,11 @@
 // GPTQ's rounding into the low-rate row trellises (src/quant/quant_tcqlo.h) on the card: quant_tcqlo.c's
-// zinc_tcqlo_encode, bit for bit (fmaf where it has _mm512_fmadd_ps, mul then add elsewhere). One block takes one row's
-// group of 128 columns, 256 threads for 256 states.
+// zinc_tcqlo_encode. One block takes one row's group of 128 columns, 256 threads for 256 states.
 // The paths' targets for all 128 columns would not fit in shared memory, so a pass goes in chunks of 16 columns: at a
-// chunk's start every state traces its path back, takes its errors and makes its targets for the chunk's columns, in
-// the order the CPU adds them. Inside the chunk the pair of states (p, p + 128) leads to 2 p and 2 p + 1, which take
-// over the pair's two target slots (the state turned right by the column's number mod 8, the chunk starting at 0).
+// chunk's start every state traces its path back and adds its errors to the chunk's targets as it meets them. That is
+// the CPU's sum from the other end, so a target differs from the CPU's by rounding in its last bits, and a near tie
+// between two paths may go the other way: the codes are not the CPU's everywhere, the error is (the test bounds both).
+// Inside the chunk the pair of states (p, p + 128) leads to 2 p and 2 p + 1, which take over the pair's two target
+// slots (the state turned right by the column's number mod 8, the chunk starting at 0).
 
 #define XE_K 128
 #define XE_S 256
@@ -34,6 +35,8 @@ template <int RATE> __device__ __forceinline__ int xe_group(unsigned W) {
 struct XE {
     float left[XE_C][XE_S]; // [column - chunk][slot]
     float cost[2][XE_S];
+    float ck[XE_K - XE_C][XE_C]; // C's rows above the chunk, at its columns
+    float lv[2][8][4];            // [column odd][group][pick]: the scale times the level
     float x[XE_K], w[XE_K], v[XE_K], q[XE_K], bq[XE_K]; // q: the pass's values, bq: the best try's
     unsigned char bt[XE_K][XE_S / 2]; // two states a byte: the pick, bit 2 the predecessor
     unsigned char code[XE_K], best[XE_K];
@@ -48,36 +51,39 @@ __device__ __forceinline__ unsigned xe_rot(unsigned s, unsigned r) { return ((s 
 // and the state before column 0 in S.start.
 template <int RATE>
 __device__ void xe_pass(XE &S, const float *__restrict__ c, unsigned d, unsigned tid) {
-    const float T = S.T;
     if (tid < XE_S) S.cost[0][tid] = 0.f;
+    if (tid < 64) { // T is the pass's
+        const int par = tid >> 5, g = (tid >> 2) & 7, u = tid & 3;
+        S.lv[par][g][u] = u < xe_nu<RATE>(par) ? __fmul_rn(S.T, xe_level<RATE>(par, g, u)) : 0.f;
+    }
     const unsigned p = tid & 127u, half = tid >> 7;
     int ga[2], gb[2];
 #pragma unroll
     for (int o = 0; o < 2; o++) ga[o] = xe_group<RATE>(o | p << 1), gb[o] = xe_group<RATE>(o | (p + 128) << 1);
     for (int k0 = 0; k0 < XE_K; k0 += XE_C) {
         __syncthreads();
-        { // this thread's state: its path's errors, then its targets for the chunk
-            float e[XE_K];
+        if (c) {
+            for (int i = tid; i < k0 * XE_C; i += XE_S) S.ck[i / XE_C][i % XE_C] = c[(size_t)(i / XE_C) * d + k0 + i % XE_C];
+            __syncthreads();
+        }
+        { // this thread's state: its targets for the chunk
+            float t[XE_C];
+#pragma unroll
+            for (int j = 0; j < XE_C; j++) t[j] = S.x[k0 + j];
             if (c) {
                 unsigned s = tid;
 #pragma unroll 1
                 for (int k = k0 - 1; k >= 0; k--) {
                     const unsigned b = (S.bt[k][s >> 1] >> (4 * (s & 1))) & 15u;
                     const unsigned from = (s >> 1) + (b & 4u ? 128u : 0u);
-                    e[k] = __fsub_rn(S.w[k], __fmul_rn(T, xe_level<RATE>(k, xe_group<RATE>((s & 1u) | from << 1), b & 3u)));
+                    const float e = __fsub_rn(S.w[k], S.lv[k & 1][xe_group<RATE>((s & 1u) | from << 1)][b & 3u]);
+#pragma unroll
+                    for (int j = 0; j < XE_C; j++) t[j] = fmaf(e, S.ck[k][j], t[j]);
                     s = from;
                 }
             }
-#pragma unroll 1
-            for (int j = 0; j < XE_C; j++) {
-                float t = S.x[k0 + j];
-                if (c) {
-                    const float *cj = c + k0 + j;
-#pragma unroll 1
-                    for (int k = 0; k < k0; k++) t = fmaf(e[k], cj[(size_t)k * d], t);
-                }
-                S.left[j][tid] = t;
-            }
+#pragma unroll
+            for (int j = 0; j < XE_C; j++) S.left[j][tid] = t[j];
         }
         float cc[XE_C][XE_C / 2]; // this thread's columns of the chunk's C: j of parity half
         if (c)
@@ -95,12 +101,12 @@ __device__ void xe_pass(XE &S, const float *__restrict__ c, unsigned d, unsigned
             unsigned bt = 0;
 #pragma unroll
             for (int o = 0; o < 2; o++) {
-                float qa = __fmul_rn(T, xe_level<RATE>(k, ga[o], 0)), qb = __fmul_rn(T, xe_level<RATE>(k, gb[o], 0));
+                float qa = S.lv[k & 1][ga[o]][0], qb = S.lv[k & 1][gb[o]][0];
                 float da = __fsub_rn(xa, qa), db = __fsub_rn(xb, qb);
                 da = __fmul_rn(da, da), db = __fmul_rn(db, db);
                 unsigned ua = 0, ub = 0;
                 for (int u = 1; u < nu; u++) {
-                    const float la = __fmul_rn(T, xe_level<RATE>(k, ga[o], u)), lb = __fmul_rn(T, xe_level<RATE>(k, gb[o], u));
+                    const float la = S.lv[k & 1][ga[o]][u], lb = S.lv[k & 1][gb[o]][u];
                     float za = __fsub_rn(xa, la), zb = __fsub_rn(xb, lb);
                     za = __fmul_rn(za, za), zb = __fmul_rn(zb, zb);
                     if (za < da) da = za, qa = la, ua = u;
@@ -135,7 +141,7 @@ __device__ void xe_pass(XE &S, const float *__restrict__ c, unsigned d, unsigned
             const unsigned b = (S.bt[k][s >> 1] >> (4 * (s & 1))) & 15u;
             const unsigned from = (s >> 1) + (b & 4u ? 128u : 0u);
             S.code[k] = (unsigned char)((b & 3u) << 1 | (s & 1u));
-            S.q[k] = __fmul_rn(T, xe_level<RATE>(k, xe_group<RATE>((s & 1u) | from << 1), b & 3u));
+            S.q[k] = S.lv[k & 1][xe_group<RATE>((s & 1u) | from << 1)][b & 3u];
             s = from;
         }
         S.start = s;
