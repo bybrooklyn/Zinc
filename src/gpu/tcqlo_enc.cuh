@@ -169,11 +169,11 @@ __device__ void xe_row(const float *__restrict__ t, const float *__restrict__ w,
         S.emin = __int_as_float(0x7f800000);
         S.hbest = 0;
     }
-    const float sf[5] = {1.0f, 0.92f, 1.08f, 0.85f, 1.17f};
+    const float sf[3][5] = {{0.9f, 1.0f, 0.85f, 0.92f, 1.08f}, {0.9f, 1.0f, 0.85f, 0.92f, 1.08f}, {0.85f, 0.95f, 1.0f, 0.9f, 0.8f}}; // quant_tcqlo.c's
     for (unsigned f = 0; f < tries; f++) {
         __syncthreads();
         if (tid == 0) { // the f16 with three mantissa bits nearest to the scale
-            const __half hh = __float2half_rn(__fmul_rn(S.rms, sf[f]));
+            const __half hh = __float2half_rn(__fmul_rn(S.rms, sf[RATE][f]));
             S.h = (unsigned short)((*(const unsigned short *)&hh + 64) & 0x7F80);
             S.T = __half2float(*(const __half *)&S.h);
         }

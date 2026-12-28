@@ -95,7 +95,9 @@ static uint16_t f16m3(float s) { return (uint16_t)((quarry_f32_to_f16(s) + 64) &
  * Returns the weighted error, or -1 without memory. */
 float zinc_tcqlo_encode(int rate, int tries, const float *t, const float *w, const float *c, size_t d, const float *v, uint8_t *codes, uint16_t *scales, size_t ss, float *e);
 float zinc_tcqlo_encode(int rate, int tries, const float *t, const float *w, const float *c, size_t d, const float *v, uint8_t *codes, uint16_t *scales, size_t ss, float *e) {
-    static const float sf[5] = {1.0f, 0.92f, 1.08f, 0.85f, 1.17f};
+    // The scales tried, as factors of the group's RMS scale, a rate (2, 1.5, 2.5 bits): the first two are within 1% (in
+    // use-weighted error on 32 expert halves) of the best of five.
+    static const float sf[3][5] = {{0.9f, 1.0f, 0.85f, 0.92f, 1.08f}, {0.9f, 1.0f, 0.85f, 0.92f, 1.08f}, {0.85f, 0.95f, 1.0f, 0.9f, 0.8f}};
     Work *wk = aligned_alloc(64, (sizeof(Work) + 63) / 64 * 64);
     if (!wk) return -1;
     _Alignas(64) float x[K * 16], wt[K * 16], q[K * 16], T[16];
@@ -110,7 +112,7 @@ float zinc_tcqlo_encode(int rate, int tries, const float *t, const float *w, con
     }
     for (int f = 0; f < tries && f < 5; f++) {
         for (int r = 0; r < 16; r++) {
-            h[r] = f16m3(rms[r] * sf[f]);
+            h[r] = f16m3(rms[r] * sf[rate][f]);
             T[r] = quarry_f16_to_f32(h[r]);
         }
         pass(wk, rate, x, wt, c, d, v, _mm512_load_ps(T), q, cd, er, st);

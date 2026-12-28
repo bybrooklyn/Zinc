@@ -30,7 +30,7 @@ const n_layer_sample = 2048;
 const prior = 4096;
 const damp0 = 0.01;
 const min_tokens = 8;
-const tries = 5;
+const tries = 2; // quant_tcqlo.c's first two scales of each rate
 
 const rates = [_]tcqlo.Rate{ .b15, .b2, .b25 };
 const rate_name = [_][]const u8{ "1.5", "2", "2.5" };
