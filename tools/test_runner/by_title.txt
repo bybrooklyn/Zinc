@@ -76,3 +76,4 @@ tools.builtins_test.test.run_code: real code in the sandbox, files back as works
 tools.loop_test.test.run_code through the loop: real code in the sandbox, its files, no host files
 zir.mount_test.test.zir load: q8r64 entries give the logits of their decoded rows
 engine.pf_split.test.Metal: a matrix with its first rows on the GPU is within rounding of the processor's
+engine.pf_gpu.test.Metal: a prompt's attention and GDN on the GPU are within rounding of the processor's

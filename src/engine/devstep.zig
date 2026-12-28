@@ -729,7 +729,7 @@ pub const Dev = struct {
         return true;
     }
 
-    fn freeChunk(d: *Dev) void {
+    pub fn freeChunk(d: *Dev) void {
         for ([_]*Ptr{ &d.c_raw, &d.c_z, &d.c_a, &d.c_b, &d.c_o, &d.c_qkv }) |p| {
             if (p.* != 0) d.gpu.freeDev(p.*);
             p.* = 0;

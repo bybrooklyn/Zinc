@@ -191,6 +191,7 @@ test {
     _ = @import("engine/pf_wait.zig");
     _ = @import("engine/pf_table.zig");
     _ = @import("engine/pf_split.zig");
+    _ = @import("engine/pf_gpu.zig");
     _ = @import("tools/sandbox_files.zig"); // its tests ran in no build
     _ = @import("engine/likely.zig");
     _ = @import("engine/gpu.zig");

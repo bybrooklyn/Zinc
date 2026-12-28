@@ -562,6 +562,19 @@ pub fn metalPfsplit() bool {
     return read("ZINC_METAL_PFSPLIT", bool, switchedOn);
 }
 
+/// ZINC_ATTN_QUAD=1: four heads against each K row (attn.zig).
+pub fn attnQuad() bool {
+    return read("ZINC_ATTN_QUAD", bool, switchedOn);
+}
+
+/// A Mac's prompt read by the processor attends, or runs GDN, on the GPU (pf_gpu.zig).
+pub fn metalPfattn() bool {
+    return read("ZINC_METAL_PFATTN", bool, switchedOn);
+}
+pub fn metalPfgdn() bool {
+    return read("ZINC_METAL_PFGDN", bool, switchedOn);
+}
+
 /// ZINC_NUDGE=1: each written token's input on the CPU moved by the last bit, to see how far rounding alone
 /// carries a text (against what another engine changes).
 pub fn nudge() bool {

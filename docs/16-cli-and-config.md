@@ -214,6 +214,8 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_METAL_DRAFT` | Mac with `ZINC_XGPU=1`: `1` lets the small draft head (`mtp-small.safetensors`) guess up to three words ahead on the CPU, and the GPU checks them in one go. Default: off, being measured. |
 | `ZINC_METAL_FILL` | Mac with the GPU on. A tiny kernel runs beside a reply or a prompt, because macOS takes the GPU's clock down to a quarter in the gaps between launches. It ends 50 ms after the last launch. `0`: off. Default: on. |
 | `ZINC_PF_PROF` | `1`: a prompt says how long it waited for experts, and each piece of 256 tokens or more read on the processor prints a table: each part's time, how busy the pool's threads were in it, how much of that off a core. Default: off. |
+| `ZINC_METAL_PFATTN`, `ZINC_METAL_PFGDN` | `1`, on a Mac whose processor reads prompts: the GPU does a piece's attention, or its GDN recurrence. Not measured on a Mac yet. Default: off. |
+| `ZINC_ATTN_QUAD` | `1`: a prompt's attention on the processor takes four heads against each decoded K row. The same bits. Default: off. |
 | `ZINC_METAL_PFSPLIT` | `1`, on a Mac whose processor reads prompts: the GPU takes part of each large int8 trunk matrix at the same time. Not measured on a Mac yet. Default: off. |
 | `ZINC_METAL_PFMM` | Mac with the GPU on. `1`: a prompt's int8 matrix products (32 tokens or more) run on simdgroup matrices with int8 tokens, sums exact per 64 columns. Default: off, not measured. |
 | `ZINC_METAL_GEMM` | Mac with the GPU on. `1`: a prompt's int8 matrix products run on simdgroup matrices, which round weights and tokens to half. Default: off, sums in float. |

@@ -84,10 +84,10 @@ fn tapeSteps(io: std.Io, a: std.mem.Allocator, record: bool, path: []const u8, o
 }
 
 /// `zn metal-check [--bench | --trunk]`: --bench times the expert phase on the GPU and the CPU (metal_bench.zig),
-/// --trunk a prompt's trunk matrices (metal_bench_trunk.zig).
+/// --trunk a prompt's trunk matrices (metal_bench_trunk.zig), --pfattn its attention kernel.
 pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
     const taped = args.len == 2 and (std.mem.eql(u8, args[0], "--record") or std.mem.eql(u8, args[0], "--play"));
-    for (args) |arg| if (!taped and !std.mem.eql(u8, arg, "--bench") and !std.mem.eql(u8, arg, "--trunk")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench | --trunk]\n");
+    for (args) |arg| if (!taped and !std.mem.eql(u8, arg, "--bench") and !std.mem.eql(u8, arg, "--trunk") and !std.mem.eql(u8, arg, "--pfattn")) return @import("cli_io.zig").badFlag(out, "metal-check", arg, "usage: zn metal-check [--bench | --trunk | --pfattn]\n");
     const bench = args.len > 0 and std.mem.eql(u8, args[0], "--bench");
     const trunk_bench = args.len > 0 and std.mem.eql(u8, args[0], "--trunk");
     if (!hal.metal) {
@@ -110,6 +110,10 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
         try out.flush();
         return 1;
     };
+    if (args.len > 0 and std.mem.eql(u8, args[0], "--pfattn")) {
+        try @import("metal_bench_pfattn.zig").run(a, out);
+        return 0;
+    }
     if (trunk_bench) {
         try @import("metal_bench_trunk.zig").run(io, a, mod, out);
         return 0;
@@ -415,7 +419,7 @@ test "metal-check: an unknown flag names the flag, shows usage, exits nonzero" {
     const code = try run(std.testing.io, std.testing.allocator, &.{"--bogus"}, &out.writer);
     try std.testing.expectEqual(@as(u8, 1), code);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "zn metal-check: unknown flag '--bogus'\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn metal-check [--bench | --trunk]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "usage: zn metal-check [--bench | --trunk | --pfattn]\n") != null);
 }
 
 test {

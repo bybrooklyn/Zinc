@@ -20,6 +20,7 @@ const now = @import("gpu.zig").Gpu.now;
 const ttft = @import("ttft.zig");
 const qch = @import("qch.zig");
 const table = @import("pf_table.zig");
+const pf_gpu = @import("pf_gpu.zig");
 
 /// Per-chunk activations, [n][dim] each.
 pub const Chunk = struct {
@@ -370,7 +371,7 @@ fn gdnPart(cfg: *const Config, st: *State, li: usize, g: *const gdn.Gdn, gs: *gd
     const on_gpu = if (st.trunk) |d| blk: {
         d.gdnChunk(cfg, li, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o) catch break :blk false;
         break :blk true;
-    } else false;
+    } else pf_gpu.gdn(cfg, st, li, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o);
     if (!on_gpu and !@import("gdn_chunk.zig").core(cfg, st.pool, g, gs, n, ch.raw, ch.z, ch.ga, ch.gb, ch.o)) for (0..n) |t| gdn.core(cfg, st.pool, g, gs, row(ch.raw, t, cd), row(ch.z, t, vd), row(ch.ga, t, nv), row(ch.gb, t, nv), st.gdn_qkv[0..cd], row(ch.o, t, vd));
     table.lap(.gdn);
     st.matmat(g.out, n, ch.o[0 .. n * vd], ch.ys[0 .. n * H]);
@@ -392,7 +393,12 @@ fn attnPart(cfg: *const Config, st: *State, a: *const attn.Attn, as: *attn.AttnS
     table.lap(.matrices);
     const t0 = now();
     if (st.gdn_round) |r| host_keep.keepKeys(cfg, r, li, ch.iq, n);
-    try attn.chunk(cfg, st, a, as, li, p0, n, ch.qg[0 .. n * 2 * q_dim], ch.kk[0 .. n * kv_dim], ch.vv[0 .. n * kv_dim], ch.iq[0 .. n * id], ch.o[0 .. n * q_dim]);
+    const qg = ch.qg[0 .. n * 2 * q_dim];
+    const kk = ch.kk[0 .. n * kv_dim];
+    const vv = ch.vv[0 .. n * kv_dim];
+    const iq = ch.iq[0 .. n * id];
+    const o = ch.o[0 .. n * q_dim];
+    if (!try pf_gpu.attend(cfg, st, a, as, li, p0, n, qg, kk, vv, iq, o)) try attn.chunk(cfg, st, a, as, li, p0, n, qg, kk, vv, iq, o);
     st.prof.attn += now() - t0;
     table.lap(.attend);
     st.matmat(a.o, n, ch.o[0 .. n * q_dim], ch.ys[0 .. n * H]);
