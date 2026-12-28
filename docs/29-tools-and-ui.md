@@ -152,6 +152,14 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   it with many files is stopped: the workspace is measured while it runs, every 50 ms, or
   less often where that takes long (8 times what it took, 2 s at most); past 100,000 files
   the disk's free space is the measure. Uploads are not counted against it.
+- `write_file {path, content}` and `edit_file {path, old, new, until?}` (src/tools/ws_files.zig):
+  the coding agent's edit and write code on the conversation's workspace, the folder run_code
+  sees (`/work/…` paths are taken as such). No path leaves it: `..` and absolute paths are
+  refused, no link is followed (not the last name, not a folder over it), and only plain files
+  are touched. 4 MB a file, run_code's quota. CRLF and BOM are kept. The files are listed with
+  the conversation's files like run_code's. Approval modes, tools off and guests are as for
+  run_code. They are for Zinc's own chats: an API or MCP client gets them only by naming them
+  in `zinc_tools_only`. The system prompt says to prefer them over shell redirects.
 - `read_file {name, offset?, limit?}`: an attached file or a workspace file, by lines/pages.
 - `search_files {query}`: only when attached documents are too large for the context (RAG).
 - `run_code`, `fetch_url`, `read_file` and `search_files` also take an optional `description`
@@ -1475,6 +1483,20 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
   tool turn starts (0-based). Text/reasoning deltas carry no round; the zinc event names it,
   in order, so a client can place mid-turn updates between the tool steps. Emitted at each
   generation of a tool turn (also after a reload reattach, from the replay buffer).
+- `{"type":"tool_writing","id":"t1","name":"write_file","after":1}` as soon as the model has
+  named the tool, then `{…,"field":"content","delta":"…"}` while an argument is written, decoded,
+  a long one at most every 50 ms; `path`, `language` and `description` come whole. A view only
+  (src/server/live_call.zig): tool_call.zig says what the call is once it is whole, and nothing
+  runs before. The same id goes on to tool_approval, tool_start and tool_end. Conversations only.
+- `{"type":"tool_drop","id":"t1","reason":"…"}`: a shown call that is no step (stopped in the
+  writing, unreadable, a repeat).
+- `{"type":"tool_progress","id":"t1","output":"…"}`: run_code's output in lines while it runs,
+  at most 4 KB an event.
+- `after` (on tool_writing, tool_approval, tool_start, tool_end and each stored step): the number
+  of content parts written before the step, the order of text and steps after a reload. The
+  stored `content` is the parts with a blank line between.
+- `tool_end` of write_file and edit_file also has `"file":{"path","added","removed","lines"}` and
+  `"diff"` (unified hunks, at most 200 lines).
 - `{"type":"tool_start","id":"t1","name":"web_search","args":{...},"description":"…","summary":"Searching “x”"}`
 - `{"type":"tool_approval","id":"t1","name":"run_code","args":{...},"conversation":"…",...}`:
   manual mode, or the injection gate (see below); the turn waits
@@ -1495,8 +1517,13 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   per call + `<|im_start|>assistant\n<think>` (`<think></think>` when thinking is off), token for
   token: the session's history is always a prefix (tested: reuse = last prompt + reply, alone and
   through the scheduler). Tool text goes in as data segments: it can never become a control token.
-- Step 1 keeps the request's `tool_choice`; later steps use `auto`; the last allowed step (8 by
-  default) runs with `none`, so the turn ends with an answer. A truncated reply ends the turn.
+- Step 1 keeps the request's `tool_choice`; later steps use `auto`; the last allowed step runs
+  with `none`, so the turn ends with an answer. A truncated reply ends the turn.
+- How many steps: `/v1` 8. A chat (the web chat, `zn chat`'s "zinc_rounds") goes on until the
+  model is done; 200 is a safety net. The same call with the same arguments and result three
+  times in a row gets a note under the result, a fourth ends the calls. There, at the safety
+  net, and when the context is within an eighth of full, the model has one last step without
+  tools to say what is done and what is missing.
 - A step that calls any client tool ends the turn: those calls go back as `tool_calls`; built-in
   calls in the same message are not run. Built-in calls are never sent as `tool_calls`; the finish
   chunk and `[DONE]` go out once, after the last step.
