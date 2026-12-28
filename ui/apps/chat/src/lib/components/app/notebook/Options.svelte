@@ -15,7 +15,7 @@
 	let chosen = $state(0);
 	let button = $state<HTMLButtonElement>();
 	let menu = $state<HTMLDivElement>();
-	let over = $state<{ level: Level; run: number; top: number; height: number; glide: boolean }>();
+	let over = $state<{ level: Level; run: number; at: number; glide: boolean }>();
 	let runs = 0;
 	let closing = 0;
 	// on the start page it opens downward, unless a keyboard or a short window leaves no room
@@ -43,8 +43,8 @@
 		open = false;
 		if (refocus) field()?.focus({ preventScroll: true });
 	}
-	function point(level: Level, row: HTMLElement) {
-		over = { level, run: ++runs, top: row.offsetTop, height: row.offsetHeight, glide: !!over };
+	function point(level: Level) {
+		over = { level, run: ++runs, at: LEVELS.findIndex((l) => l.level === level), glide: !!over };
 	}
 	function pick(level: Level) {
 		settingsStore.updateConfig('zincThinking', LEVELS.find((l) => l.level === level)!.value);
@@ -91,24 +91,25 @@
 <div class={['nb-think', open && 'nb-open']} data-side={below ? 'bottom' : 'top'} data-state={open ? 'open' : 'closed'} style:max-height="{room}px">
 	<div bind:this={menu} aria-label="Thinking" class="nb-levels" onkeydown={keys} onpointerleave={() => (over = undefined)} role="menu" tabindex="-1">
 		{#if over && !deviceStore.isMobile}
-			<i aria-hidden="true" class={['nb-glide', over.glide && 'nb-moves']} style:height="{over.height}px" style:translate="0 {over.top}px"></i>
+			<i aria-hidden="true" class={['nb-glide', over.glide && 'nb-moves']} style:translate="0 {over.at * 100}%"></i>
 		{/if}
-		{#each LEVELS as l, n (l.level)}
+		{#each LEVELS as l (l.level)}
 			<button
 				aria-checked={now === l.level}
 				class="nb-level"
 				onclick={() => pick(l.level)}
-				onfocus={(e) => e.currentTarget.matches(':focus-visible') && point(l.level, e.currentTarget)}
-				onpointerenter={(e) => e.pointerType === 'mouse' && point(l.level, e.currentTarget)}
+				onfocus={(e) => e.currentTarget.matches(':focus-visible') && point(l.level)}
+				onpointerenter={(e) => e.pointerType === 'mouse' && point(l.level)}
 				role="menuitemradio"
-				style="--n:{n}"
 				tabindex="-1"
 				type="button"
 			>
 				<Bulb level={l.level} run={over?.level === l.level ? over.run : 0} />
 				<span>{l.label}<small>{l.hint}</small></span>
-				<svg aria-hidden="true" class="nb-check" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" viewBox="0 0 24 24" width="20"><path d="M5 12.5l4.5 4.5L19 7.5" pathLength="1" /></svg>
 			</button>
 		{/each}
+		<i aria-hidden="true" class="nb-mark" style:translate="0 {LEVELS.findIndex((l) => l.level === now) * 100}%">
+			<svg fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" viewBox="0 0 24 24" width="20"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+		</i>
 	</div>
 </div>
