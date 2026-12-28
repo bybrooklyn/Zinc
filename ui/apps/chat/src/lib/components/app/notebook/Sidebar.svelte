@@ -1,7 +1,6 @@
 <script lang="ts">
 	// Flat on the darkest ground: the name, the three ways in, the chats, Settings last.
 	// Folded, the same icons stand in the same places.
-	import { PanelLeftClose } from '@lucide/svelte';
 	import {
 		DialogConversationDelete,
 		DialogConversationRename,
@@ -93,7 +92,7 @@
 			<Icon name="zinc" size={22} /><span>Zinc</span>
 		</button>
 		{#if open}
-			<button aria-label="Close sidebar" class="nb-fold" onclick={() => (uiStore.isSidebarExpanded = false)} title="Close sidebar" type="button"><PanelLeftClose size={17} strokeWidth={1.7} /></button>
+			<button aria-label="Close sidebar" class="nb-fold" onclick={() => (uiStore.isSidebarExpanded = false)} title="Close sidebar" type="button"><Icon name="panel" size={19} /></button>
 		{/if}
 	</div>
 	<nav>

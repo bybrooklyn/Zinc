@@ -2,7 +2,7 @@
 .nb-composer { display: grid; grid-template-columns: 150px minmax(0, 1fr); column-gap: 28px; }
 .nb-aside { align-self: end; display: flex; align-items: center; justify-content: flex-end; height: 54px; font: 14px var(--nb-font); color: var(--nb-margin); }
 .nb-aside button:hover { color: var(--nb-text); }
-.nb-field { min-width: 0; padding: 8px; border-radius: 17px; background: var(--nb-field); font: 16px/26px var(--nb-font); color: var(--nb-dim); }
+.nb-field { min-width: 0; padding: 8px; border-radius: 17px; background: var(--nb-field); box-shadow: inset 0 0 0 1px var(--nb-field-edge), 0 8px 24px var(--nb-shadow); font: 16px/26px var(--nb-font); color: var(--nb-dim); }
 .nb-field .nb-files { padding: 2px 4px 8px; }
 .nb-line { display: flex; align-items: flex-end; gap: 4px; }
 .nb-line textarea { flex: 1; min-width: 0; min-height: 38px; max-height: 40dvh; resize: none; field-sizing: content; padding: 6px 8px 6px 6px; border: 0; background: none; font: inherit; color: var(--nb-text); }
@@ -17,10 +17,10 @@
 .nb-field .nb-add svg { width: 20px; height: 20px; stroke-width: 1.7; }
 .nb-changed { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--nb-orange); }
 .nb-tools { display: flex; align-items: center; height: 38px; margin-right: 4px; }
-.nb-field .nb-go { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 11px; background: var(--nb-orange); color: #1a1816; transition: background-color 140ms ease-out, color 140ms ease-out, filter 140ms ease-out; }
+.nb-field .nb-go { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 11px; background: var(--nb-orange); color: #1a1816; box-shadow: inset 0 1px 0 #f3a064; transition: background-color 140ms ease-out, color 140ms ease-out, filter 140ms ease-out; }
 .nb-field .nb-go:hover { filter: brightness(1.08); }
 .nb-field .nb-go:active { filter: brightness(0.92); }
-.nb-field .nb-go:disabled { opacity: 1; filter: none; background: var(--nb-press); color: var(--nb-margin); }
+.nb-field .nb-go:disabled { opacity: 1; filter: none; box-shadow: none; background: var(--nb-press); color: var(--nb-margin); }
 
 /* the panel of the options button */
 .nb-opts.nb-opts { width: 330px; max-height: min(75dvh, 560px); overflow-y: auto; padding: 14px; border: 0; border-radius: 17px; background: var(--nb-field); box-shadow: 0 14px 40px #0006; font: 15px/1.55 var(--nb-font); color: var(--nb-text); }

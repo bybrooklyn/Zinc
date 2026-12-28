@@ -90,7 +90,7 @@
 	});
 </script>
 
-<div class={['zs-code', fill && 'zs-fill', live && 'zs-live', !numbers && 'zs-plain']}>
+<div class={['zs-code', fill && 'zs-fill', live && 'zs-live', !numbers && 'zs-plain', !folded && top > 0 && 'zs-above']}>
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex: a scrolling region must be reachable by keyboard -->
 	<div bind:this={box} bind:clientHeight={height} class="zs-scroll" {onscroll} role="region" aria-label="Code" tabindex="0">
 		<div class="zs-sheet" style:height="{(folded ? fold! : view.n) * LINE}px" style:min-width="{doc.longest + (numbers ? 8 : 2)}ch">

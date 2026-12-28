@@ -10,6 +10,8 @@
 		stop: 'M7 7h10v10H7z',
 		send: 'M12 19V5M6 11l6-6 6 6',
 		copy: 'M9 9h10v10H9zM5 15V5h10',
+		panel: 'M4 5h16v14H4zM9 5v14',
+		check: 'M5 12.5l4.5 4.5L19 7',
 		zinc: 'M3 4h18l-3 4H3zM16 10l-5 4H8l5-4zM6 16h15v4H3z'
 	};
 	let { name, size = 20 }: { name: keyof typeof PATHS; size?: number } = $props();

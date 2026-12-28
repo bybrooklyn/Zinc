@@ -7,6 +7,8 @@
 	--nb-ground: #ebe6dd; --nb-sheet: #fbf9f5; --nb-card: #f1ede5; --nb-field: #efeae1;
 	--nb-text: #2a2621; --nb-bright: #14110e; --nb-dim: #655d52; --nb-margin: #6f675c; --nb-out: #3b362f;
 	--nb-orange: #e8843c; --nb-live: #9a4a12; --nb-hover: #e0d9cc;
+	--nb-on: #f0e2cd; --nb-answer: var(--nb-text); --nb-detail: #857d70; --nb-live-detail: #a8673a; --nb-num: #756c60;
+	--nb-edge: #e2dbce; --nb-card-edge: #e4ddd0; --nb-rule: #e4ddd0; --nb-inline: #f1ede5; --nb-good: #3f6a2c; --nb-field-edge: #ddd5c6; --nb-shadow: #0000001a;
 	--nb-press: #ddd5c6; --nb-press-soft: #e6e0d4; --nb-track: #d8d0c0; --nb-fill: #c88a58; --nb-knob: #6f665a;
 
 	--nb-bubble: #f0e2cd;
@@ -22,13 +24,15 @@
 	--zs-focus: #8f430f; --zs-panel-bg: var(--nb-card);
 }
 :root[data-look].dark {
-	--nb-ground: #1a1816; --nb-sheet: #211e1b; --nb-card: #171513; --nb-field: #2a2622; --nb-bubble: #382d23;
+	--nb-ground: #1a1816; --nb-sheet: #211e1b; --nb-card: #181513; --nb-field: #2a2622; --nb-bubble: #362c23;
 	--nb-text: #ece6dc; --nb-bright: #fff; --nb-dim: #a79f93; --nb-margin: #9c9488; --nb-out: #cfc7ba;
-	--nb-live: #ee9a55; --nb-hover: #292521;
+	--nb-live: #ee9a55; --nb-hover: #25211e;
+	--nb-on: #332a22; --nb-answer: #e9e3d9; --nb-detail: #786f64; --nb-live-detail: #b9774a; --nb-num: #5b544b;
+	--nb-edge: #2e2925; --nb-card-edge: #29241f; --nb-rule: #231f1b; --nb-inline: #191614; --nb-good: #8fae78; --nb-field-edge: #342e29; --nb-shadow: #0000002e;
 	--nb-press: #3a332c; --nb-press-soft: #332e29; --nb-track: #433b33; --nb-fill: #a3683d; --nb-knob: #d8d0c4;
 	--surface-raised: #2b2723; --line-default: #3a342e; --action-primary: #e8843c; --fg-on-action: #1a1816;
-	--zs-link: #e8a06a; --zs-kw: #e09a62; --zs-type: #a9bf8a; --zs-str: #a9bf8a; --zs-comment: #8a8175; --zs-num: #665f56;
-	--zs-add-bg: #16301f; --zs-del-bg: #3a1c19; --zs-good: #8fce9a; --zs-bad: #f08c84; --zs-warm: #e6c35a; --zs-hot: #ee9a55;
+	--zs-link: #e8a06a; --zs-kw: #e09a62; --zs-type: #a9bf8a; --zs-str: #a9bf8a; --zs-comment: #8a8175; --zs-num: #5b544b;
+	--zs-add-bg: #16301f; --zs-del-bg: #3a1c19; --zs-good: #8fae78; --zs-bad: #d98a7e; --zs-warm: #e6c35a; --zs-hot: #ee9a55;
 	--zs-focus: #e8a06a;
 }
 /* the kit's surfaces flat in the notebook's colours: no sheen, rim, blur or tint left over */
@@ -38,7 +42,7 @@
 	--float-panel-background: var(--surface-raised); --float-panel-background-modal: var(--nb-sheet);
 }
 :root[data-look] ::selection { background: color-mix(in srgb, var(--nb-orange) 35%, transparent); }
-:root[data-look] body { font-family: var(--nb-font); background: var(--nb-ground); scrollbar-color: color-mix(in srgb, var(--nb-dim) 35%, transparent) transparent; }
+:root[data-look] body { font-family: var(--nb-font); background: var(--nb-ground); scrollbar-color: color-mix(in srgb, var(--nb-dim) 35%, transparent) transparent; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; letter-spacing: -0.003em; }
 :root[data-look] * { scrollbar-width: thin; }
 :root[data-look] :focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 2px; }
 :root[data-look] :is(textarea, .nb-field input):focus-visible { outline: none; }
@@ -50,8 +54,11 @@
 :is(.nb-card, .nb-panel) .zs-code :is(.hljs-string, .hljs-regexp, .hljs-symbol, .hljs-built_in, .hljs-type) { color: var(--zs-str); }
 :is(.nb-card, .nb-panel) .zs-code :is(.hljs-comment, .hljs-quote) { color: var(--zs-comment); }
 .nb-card .zs-row { line-height: 22px; height: 22px; }
+.nb-card .zs-code { position: relative; }
+/* code fades at its top edge only while there is more above */
+.nb-card .zs-above::before { content: ''; position: absolute; top: 0; inset-inline: 1px; z-index: 1; height: 40px; background: linear-gradient(var(--nb-card), transparent); pointer-events: none; }
 .nb-card .zs-row > code { padding: 0; }
-.nb-card .zs-num { min-width: 46px; width: 46px; padding: 0 16px 0 0; margin: 0; flex: none; text-align: right; font: 12.5px/22px var(--nb-mono); color: var(--zs-num); }
+.nb-card .zs-num { min-width: 54px; width: 54px; padding: 0 18px 0 0; margin: 0; flex: none; text-align: right; font: 12.5px/22px var(--nb-mono); color: var(--zs-num); }
 .nb-card .zs-caret { display: inline-block; width: 8px; height: 16px; vertical-align: -3px; margin-left: 2px; background: var(--nb-orange); }
 .nb-card .zs-code > .zs-scroll { max-height: 286px; }
 .nb-card .zs-plain .zs-row > code { padding-left: 18px; color: var(--nb-out); }

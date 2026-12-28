@@ -50,7 +50,8 @@
 		{:else}
 			<span class="nb-title" title={name}>{name}</span>
 		{/if}
-		<span class={['nb-state', state === 'failed' && 'nb-bad']}>
+		<span class={['nb-state', state === 'failed' && 'nb-bad', note === 'worked' && 'nb-worked']}>
+			{#if note === 'worked'}<Icon name="check" size={16} />{/if}
 			{note}
 			{#if copy !== undefined}
 				<button aria-label="Copy" class="nb-copy" onclick={() => void copyToClipboard(copy, 'Copied')} title="Copy" type="button"><Icon name="copy" size={17} /></button>
