@@ -374,6 +374,7 @@ test "a wide layer: halves of any two of bp2, tcq3r, tcq4, q6 and q8s; alike exp
 }
 
 test "a wide layer: the plan counts its packed bytes and puts every layer in VRAM when they fit" {
+    if (hal.metal or hal.hip or hal.vulkan()) return testkit.skip("wide layers are CUDA's", .{});
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
