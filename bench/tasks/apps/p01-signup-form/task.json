@@ -1,0 +1,26 @@
+{
+  "title": "A sign-up form that loses what was typed",
+  "language": "javascript",
+  "level": 2,
+  "skill": "fix",
+  "minutes": 15,
+  "kind": "complete; form state and saved drafts",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "back_keeps": "Back and forward keep what was typed",
+    "error_keeps": "a refused step keeps what was typed",
+    "reload_keeps": "a reload brings back the step and what was being typed",
+    "choices_keep": "several days and an unticked box survive a reload",
+    "failed_send_keeps": "a failed send keeps everything, and sending again works",
+    "once": "Send tapped twice sends once",
+    "quotes": "quotes and angle brackets come back as typed",
+    "errors_linked": "each wrong field is marked invalid and tied to its message"
+  },
+  "keep": {
+    "private_not_stored": "health notes are never written to the device",
+    "old_draft": "drafts saved by the old version still open",
+    "sent_clears": "after a sign-up is sent nothing of it stays on the device",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

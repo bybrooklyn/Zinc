@@ -1,0 +1,24 @@
+{
+  "title": "A settings window that says one thing while the program does another",
+  "language": "python",
+  "level": 2,
+  "skill": "fix",
+  "minutes": 15,
+  "kind": "ordinary; settings and their storage",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "off_stays": "off, zero and no quiet days stay as chosen",
+    "old_shown": "settings of the old version are shown as they are used",
+    "snooze_kept": "saving keeps what the reminder wrote while the window was open",
+    "save_honest": "a save that fails says so and keeps the fields",
+    "cancel_reverts": "Cancel brings back what is saved, and again after it",
+    "reset_real": "Reset shows the real defaults",
+    "shown_is_used": "after saving, the fields show what the reminder uses, also for wrong entries"
+  },
+  "keep": {
+    "others_kept": "entries the window does not know survive saving and resetting",
+    "reminder_same": "the reminder reads the files it read before in the same way",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}
