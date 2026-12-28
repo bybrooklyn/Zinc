@@ -62,10 +62,21 @@ static bool make_buf(uint64_t bytes, int at, Buf *o) {
     }
     VkMemoryAllocateFlagsInfo fl = { ST_MEMORY_ALLOCATE_FLAGS_INFO, NULL, ALLOC_DEVICE_ADDRESS, 0 };
     int r = -2; /* (out of device memory) */
+    uint32_t used = 32;
+    static int alloc_log = -1;
+    if (alloc_log < 0) alloc_log = getenv("ZINC_VK_ALLOC_LOG") != NULL;
     for (int i = 0; i < nt && r != 0 && !lost; i++) {
         VkMemoryAllocateInfo ai = { ST_MEMORY_ALLOCATE_INFO, &fl, rq.size, ts[i] };
         r = vkAllocateMemory(dev, &ai, NULL, &o->mem);
+        used = ts[i];
         if (r == DEVICE_LOST) lose("the driver reset it");
+    }
+    if (alloc_log && at == AT_DEV && rq.size >= (16u << 20)) { /* ZINC_VK_ALLOC_LOG=1 */
+        VkFacts f = { .type = props.properties.deviceType };
+        read_memory(pd, has_budget, &f);
+        uint32_t h = used < 32 ? memp.memoryProperties.memoryTypes[used].heapIndex : 0;
+        fprintf(stderr, "vk alloc %llu MB: %s type %u heap %u, budget %llu used %llu MB\n", (unsigned long long)(rq.size >> 20), r ? "refused," : "", used, h,
+                (unsigned long long)(f.budget[h] >> 20), (unsigned long long)(f.usage[h] >> 20));
     }
     if (r != 0) {
         vkDestroyBuffer(dev, o->buf, NULL);
