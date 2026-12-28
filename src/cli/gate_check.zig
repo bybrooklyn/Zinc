@@ -74,12 +74,8 @@ fn worst(checks: []const Check) Verdict {
     return v;
 }
 
-/// The checks for one set (or the pooled overall, as a general set).
-pub fn checkSet(arena: std.mem.Allocator, name: []const u8, path: []const u8, kind: Kind, s: kld.Summary, th: *const Thresholds) !Set {
-    return checkSetFull(arena, name, path, kind, s, &.{}, 0, th);
-}
-
-pub fn checkSetFull(arena: std.mem.Allocator, name: []const u8, path: []const u8, kind: Kind, s: kld.Summary, bk: []const kld.Summary, ref_ppl: f64, th: *const Thresholds) !Set {
+/// The checks for one set (or the pooled overall, as a general set), its position buckets too.
+pub fn checkSet(arena: std.mem.Allocator, name: []const u8, path: []const u8, kind: Kind, s: kld.Summary, bk: []const kld.Summary, ref_ppl: f64, th: *const Thresholds) !Set {
     const cs = try arena.alloc(Check, 5);
     cs[0] = if (kind == .code) judge("code_mean_kl", s.kl_mean, th.code_mean_kl, false) else judge("mean_kl", s.kl_mean, th.mean_kl, false);
     cs[1] = judge("p99_kl", s.kl_p99, th.p99_kl, false);
@@ -108,7 +104,7 @@ pub fn build(arena: std.mem.Allocator, gpa: std.mem.Allocator, names: []const []
     var v: Verdict = .pass;
     for (results, names, paths, sets) |*r, n, p, *s| {
         try all.merge(gpa, r);
-        s.* = try checkSetFull(arena, n, p, kindOf(n), r.summary(), &r.bucketSummaries(), r.refPpl(), th);
+        s.* = try checkSet(arena, n, p, kindOf(n), r.summary(), &r.bucketSummaries(), r.refPpl(), th);
         v = @fromBackingInt(@intCast(@max(@backingInt(v), @backingInt(s.verdict))));
     }
     var missing: std.ArrayList([]const u8) = .empty;
@@ -117,7 +113,7 @@ pub fn build(arena: std.mem.Allocator, gpa: std.mem.Allocator, names: []const []
             if (std.mem.eql(u8, n, want)) break;
         } else try missing.append(arena, want);
     }
-    const overall = try checkSetFull(arena, "overall", "", .general, all.summary(), &all.bucketSummaries(), 0, th);
+    const overall = try checkSet(arena, "overall", "", .general, all.summary(), &all.bucketSummaries(), 0, th);
     v = @fromBackingInt(@intCast(@max(@backingInt(v), @backingInt(overall.verdict))));
     if (missing.items.len > 0 or results.len == 0) v = .fail;
     return .{ .sets = sets, .overall = overall, .missing = missing.items, .verdict = v };
@@ -141,11 +137,11 @@ test "verdicts: higher-is-better edges, infinity, code kind, NaN fails the set" 
     const a = arena.allocator();
     const th: Thresholds = .{};
     // a code set is judged by code_mean_kl, and any nonfinite position fails the set
-    const s = try checkSet(a, "code", "r/code.logits", .code, .{ .positions = 10, .kl_mean = 0.045, .kl_p99 = 0.4, .top1 = 0.99, .top5 = 0.999, .nonfinite = 2 }, &th);
+    const s = try checkSet(a, "code", "r/code.logits", .code, .{ .positions = 10, .kl_mean = 0.045, .kl_p99 = 0.4, .top1 = 0.99, .top5 = 0.999, .nonfinite = 2 }, &.{}, 0, &th);
     try std.testing.expectEqualStrings("code_mean_kl", s.checks[0].metric);
     try std.testing.expectEqual(Verdict.fail, s.checks[4].verdict);
     try std.testing.expectEqual(Verdict.fail, s.verdict);
-    const ok = try checkSet(a, "prose", "r/prose.logits", .general, .{ .positions = 10, .kl_mean = 0.045, .kl_p99 = 0.4, .top1 = 0.93, .top5 = 0.999 }, &th);
+    const ok = try checkSet(a, "prose", "r/prose.logits", .general, .{ .positions = 10, .kl_mean = 0.045, .kl_p99 = 0.4, .top1 = 0.93, .top5 = 0.999 }, &.{}, 0, &th);
     try std.testing.expectEqualStrings("mean_kl", ok.checks[0].metric);
     try std.testing.expectEqual(Verdict.miss, ok.verdict); // mean 0.045 in (0.04, 0.05], top1 0.93 in [0.92, 0.935)
 }

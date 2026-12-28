@@ -1,6 +1,5 @@
 //! `zn bench model` (`zn perf`): the fixed real-model suite, its record and history (docs/22).
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const builtin = @import("builtin");
 const config = @import("../config.zig");
 const engine = @import("../engine/model.zig");

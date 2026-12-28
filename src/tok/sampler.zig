@@ -125,19 +125,6 @@ fn penalise(logit: f32, count: u32, p: SampleParams) f32 {
     return v;
 }
 
-/// Apply the penalties in place, only to the seen tokens (no full-vocabulary pass).
-pub fn applyPenalty(logits: []f32, p: SampleParams, counts: *const Counts) void {
-    for (p.barred(counts)) |id| {
-        if (id < logits.len) logits[id] = -std.math.inf(f32);
-    }
-    if (!p.weighs()) return;
-    var it = counts.map.iterator();
-    while (it.next()) |e| {
-        const id = e.key_ptr.*;
-        if (id < logits.len) logits[id] = penalise(logits[id], e.value_ptr.*, p);
-    }
-}
-
 /// One touched id and its pre-penalty logit, for save/restore in place.
 pub const Saved = struct { id: u32, logit: f32 };
 
@@ -177,7 +164,7 @@ pub fn restoreRow(logits: []f32, saved: []const Saved) void {
     for (saved) |s| logits[s.id] = s.logit;
 }
 
-/// applyPenalty for a compact (restricted-output) logit row: ids[i] is row i's token id.
+/// The penalties for a compact (restricted-output) logit row: ids[i] is row i's token id.
 pub fn applyPenaltyIds(logits: []f32, ids: []const u32, p: SampleParams, counts: *const Counts) void {
     for (p.barred(counts)) |id| {
         const at = std.sort.lowerBound(u32, ids, id, struct {
@@ -988,12 +975,12 @@ test "penalties: presence once, frequency per count, repetition multiplicative" 
     try c.add(a, 0);
     try c.add(a, 1);
     var lg = [_]f32{ 4, -2, 10 };
-    applyPenalty(&lg, .{ .presence_penalty = 1.5, .frequency_penalty = 0.25 }, &c);
+    a.free(try penaliseRow(a, &lg, .{ .presence_penalty = 1.5, .frequency_penalty = 0.25 }, &c));
     try std.testing.expectEqual(@as(f32, 4 - 1.5 - 0.5), lg[0]);
     try std.testing.expectEqual(@as(f32, -2 - 1.5 - 0.25), lg[1]);
     try std.testing.expectEqual(@as(f32, 10), lg[2]);
     var lg2 = [_]f32{ 4, -2, 10 };
-    applyPenalty(&lg2, .{ .repetition_penalty = 2.0, .presence_penalty = 0 }, &c);
+    a.free(try penaliseRow(a, &lg2, .{ .repetition_penalty = 2.0, .presence_penalty = 0 }, &c));
     try std.testing.expectEqual(@as(f32, 2), lg2[0]);
     try std.testing.expectEqual(@as(f32, -4), lg2[1]);
     // greedy: a strong presence penalty dethrones the seen token

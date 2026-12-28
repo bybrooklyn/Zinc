@@ -16,7 +16,6 @@ const MEM_COMMIT = 0x1000;
 const MEM_RESERVE = 0x2000;
 const MEM_DECOMMIT = 0x4000;
 const MEM_RELEASE = 0x8000;
-const MEM_LARGE_PAGES = 0x20000000;
 const MEM_MAPPED = 0x40000;
 const PAGE_NOACCESS = 0x01;
 const PAGE_READONLY = 0x02;
@@ -38,7 +37,6 @@ const k = struct {
     extern "kernel32" fn CloseHandle(h: *anyopaque) callconv(.winapi) c_int;
     extern "kernel32" fn GetCurrentProcess() callconv(.winapi) *anyopaque;
     extern "kernel32" fn PrefetchVirtualMemory(proc: *anyopaque, n: usize, ranges: *const [2]usize, flags: u32) callconv(.winapi) c_int;
-    extern "kernel32" fn GetLargePageMinimum() callconv(.winapi) usize;
     extern "kernel32" fn SetProcessWorkingSetSizeEx(proc: *anyopaque, lo: usize, hi: usize, flags: u32) callconv(.winapi) c_int;
     extern "kernel32" fn GetProcessWorkingSetSizeEx(proc: *anyopaque, lo: *usize, hi: *usize, flags: *u32) callconv(.winapi) c_int;
     extern "kernel32" fn CreateMemoryResourceNotification(ty: u32) callconv(.winapi) ?*anyopaque;

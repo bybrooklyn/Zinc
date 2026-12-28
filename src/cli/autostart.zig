@@ -17,20 +17,6 @@ pub const Opts = struct {
     why: ?*[]const u8 = null, // it did not come up: launch.zig's
 };
 
-pub fn progressLine(out: *std.Io.Writer, ready_s: f64) !void {
-    try out.print("zinc: server ready in {d:.1} s\n", .{ready_s});
-}
-
-/// One `zn chat` progress line while the server loads (percent when the log
-/// knows it); forwards nothing else — launch.ensureServer owns the lines.
-pub fn logProgress(out: *std.Io.Writer, pct: ?u32) !void {
-    if (pct) |p| {
-        try out.print("zinc: starting the server (loading model {d}%)...\n", .{p});
-    } else {
-        try out.writeAll("zinc: starting the server (loading the model)...\n");
-    }
-}
-
 /// Ensure a server answers on t.port. Returns true when one is up (already
 /// was, or launch started it). On failure `err_out` gets startupFailure for
 /// the real model `dir` after launch's log tail.
@@ -60,19 +46,6 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
     try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, why);
     try err_out.flush();
     return false;
-}
-
-test "progress line names the ready seconds" {
-    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer aw.deinit();
-    try progressLine(&aw.writer, 3.0);
-    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "ready in 3.0") != null);
-    aw.clearRetainingCapacity();
-    try logProgress(&aw.writer, 42);
-    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "42%") != null);
-    aw.clearRetainingCapacity();
-    try logProgress(&aw.writer, null);
-    try std.testing.expectEqualStrings("zinc: starting the server (loading the model)...\n", aw.written());
 }
 
 // Item 7: ephemeral port, kill only our own child by its PID (recorded by the

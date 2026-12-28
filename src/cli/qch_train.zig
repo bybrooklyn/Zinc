@@ -342,22 +342,6 @@ fn scoreE(gpa: std.mem.Allocator, pool: ?*engine.Pool, net: ?*Net, lm: Mat, sets
     return .{ .m = .{ .kl = m.kl / nf, .top1 = m.top1 / nf, .ppl = @exp(m.ppl / nf), .ppl_teacher = @exp(m.ppl_teacher / nf) }, .n = n };
 }
 
-fn score(gpa: std.mem.Allocator, pool: ?*engine.Pool, net: ?*Net, lm: Mat, sets: []const fit.Set) !struct { m: fit.Metrics, n: usize } {
-    var m: fit.Metrics = .{};
-    var n: usize = 0;
-    for (sets) |s| {
-        const e = try fit.evalFull(gpa, pool, net, lm, s);
-        const w: f64 = @floatFromInt(s.n);
-        m.kl += e.kl * w;
-        m.top1 += e.top1 * w;
-        m.ppl += @log(e.ppl) * w;
-        m.ppl_teacher += @log(e.ppl_teacher) * w;
-        n += s.n;
-    }
-    const nf: f64 = @floatFromInt(@max(n, 1));
-    return .{ .m = .{ .kl = m.kl / nf, .top1 = m.top1 / nf, .ppl = @exp(m.ppl / nf), .ppl_teacher = @exp(m.ppl_teacher / nf) }, .n = n };
-}
-
 const Ref = struct {
     ids: []const u32,
     logits: []const u8,

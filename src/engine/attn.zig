@@ -2,7 +2,6 @@
 //! of the groups a token attends.
 const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const Config = @import("config.zig").Config;
 const mat = @import("mat.zig");
 const Mat = mat.Mat;

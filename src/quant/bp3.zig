@@ -18,7 +18,6 @@ pub const Bp3Matrix = extern struct {
 extern "c" fn quarry_f32_to_f16(f: f32) u16;
 extern "c" fn quarry_bp3_pack_group(codes: *const [128]u8, out_planes: *[48]u8) void;
 extern "c" fn quarry_bp3_unpack_group(planes: *const [48]u8, out_codes: *[128]u8) void;
-extern "c" fn quarry_bp3_set_code(mat: *Bp3Matrix, r: usize, c: usize, code: u8) void;
 extern "c" fn quarry_bp3_quantize_matrix(w: [*]const f32, rows: usize, cols: usize, asym: bool, planes: [*]u8, scales: [*]u16, zeros: ?[*]u16) void;
 pub extern "c" fn zinc_quantize_act_g64(x: [*]const f32, cols: usize, aq: [*]i8, sum: [*]i32, scale: [*]f32) void;
 extern "c" fn quarry_fwht_f32_inplace(x: [*]f32, n: usize) void;

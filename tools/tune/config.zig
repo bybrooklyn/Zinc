@@ -13,7 +13,6 @@ pub const Knobs = struct {
 
 pub const threads = 256;
 pub const peak_blocks = 1024;
-pub const quant_threads = threads;
 pub const q8_group = 64;
 
 pub fn q8RowBytes(cols: usize) usize {

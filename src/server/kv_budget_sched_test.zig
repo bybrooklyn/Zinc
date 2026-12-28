@@ -1,7 +1,6 @@
 //! A long reply against the slots' budget (issue #73): the conversations idle beside it make
 //! room as it grows, and under a --ram plan concurrent replies share it. Stepped by hand.
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
 const Thread = std.Thread;
 const testing = std.testing;
 const http = @import("http.zig");

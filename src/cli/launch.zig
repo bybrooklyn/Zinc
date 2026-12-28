@@ -79,10 +79,6 @@ pub fn piModelArgs(args: []const []const u8) []const []const u8 {
     return &.{ "--model", pi_model };
 }
 
-pub fn hasOwnModel(args: []const []const u8) bool {
-    return piModelArgs(args).len == 0;
-}
-
 pub const ServeSpawn = struct {
     argv: []const []const u8,
     log_path: []const u8,
@@ -1070,8 +1066,8 @@ test "pi gets --model zinc/<model> unless the user gave one; claude env is compl
     try t.expectEqualStrings(pi_model, piModelArgs(&.{})[1]);
     try t.expectEqual(@as(usize, 0), piModelArgs(&.{ "--model", "x/y" }).len);
     try t.expectEqual(@as(usize, 0), piModelArgs(&.{"--model=x/y"}).len);
-    try t.expect(hasOwnModel(&.{ "--provider", "zinc", "--model", "m" }));
-    try t.expect(!hasOwnModel(&.{ "--", "--model" }));
+    try t.expectEqual(@as(usize, 0), piModelArgs(&.{ "--provider", "zinc", "--model", "m" }).len);
+    try t.expectEqual(@as(usize, 2), piModelArgs(&.{ "--", "--model" }).len);
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

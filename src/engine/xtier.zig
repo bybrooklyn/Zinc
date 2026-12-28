@@ -254,7 +254,7 @@ pub const Tiers = struct {
             var p = @intFromPtr(r.ptr);
             const hi = p + r.len;
             while (p < hi) {
-                const x = filemap.piece(p) orelse return false; // not a registered file: as spanOk
+                const x = filemap.piece(p) orelse return false; // not a registered file
                 const end = @min(hi, x.hi);
                 if (!wn_mod.decide(wn_mod.probe(x.fd, x.off, end - p))) return false;
                 p = end;
@@ -279,7 +279,7 @@ pub const Tiers = struct {
                     const hi = p + r.len;
                     while (p < hi) {
                         const x = filemap.piece(p) orelse {
-                            out[li * ne + e] = false; // not a registered file: as spanOk
+                            out[li * ne + e] = false; // not a registered file
                             break;
                         };
                         const end = @min(hi, x.hi);

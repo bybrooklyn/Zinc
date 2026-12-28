@@ -25,10 +25,6 @@ const dyn_max = std.StaticStringMap(usize).initComptime(.{
     .{ "k_gdn_head_t", 2 * 128 * 4 },
 });
 
-fn word(w: []const u32, i: usize) u32 {
-    return w[i];
-}
-
 const Type = union(enum) {
     scalar: u32, // bytes
     vec: struct { elem: u32, n: u32 },

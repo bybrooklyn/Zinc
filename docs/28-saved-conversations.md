@@ -209,7 +209,7 @@ only). Code: `src/server/compact*.zig`.
   as soon as a request waits (`http.model_waiters`). At the trigger the swap happens at a turn
   boundary, and the prefix cache is warmed with the new prompt before the next message. A message
   that finds the prompt over the trigger compacts first (events `compacting`, `compacted`).
-- **Not built.** Shrinking old tool outputs: `compact.shrinkOutputs` is the hook, off and a no-op.
+- **Not built.** Shrinking old tool outputs at a swap.
   `zn chat` keeps its own history over `/v1` and is not compacted. A single long turn (one user
   message, then a long tool loop) is not compacted mid-turn; tool-loop compaction is later work.
 - **Eval.** `zn eval --compaction N`: N scripted coding sessions with planted facts, compacted and

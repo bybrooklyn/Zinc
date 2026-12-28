@@ -583,7 +583,7 @@ test "willneed: an expert in no registered file is never advised, and note() ret
     t.note(layer, &.{ 0, 1 });
     t.notePrefill(layer, 0, 1);
     try testing.expectEqual(@as(usize, 0), AdvRec.n.load(.monotonic));
-    // derived verdicts agree: unregistered bytes deny, as spanOk did for the whole span
+    // derived verdicts agree: unregistered bytes deny
     try t.deriveWillneed(@import("willneed.zig").decide, @import("willneed.zig").probe);
     try testing.expectEqualSlices(bool, &.{ false, false }, t.willneed_shards.?);
 }
