@@ -21,6 +21,10 @@ pub const Options = struct {
     slow_ms: u64 = 5000,
 };
 
+test "fuzz: a run that asks for safety checks (just test-safe) has them" {
+    if (libc.getenv("ZN_REQUIRE_SAFE") != null) try std.testing.expect(std.debug.runtime_safety);
+}
+
 fn env(name: [*:0]const u8) ?u64 {
     const s = libc.getenv(name) orelse return null;
     return std.fmt.parseInt(u64, std.mem.span(s), 10) catch null;
