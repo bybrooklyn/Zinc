@@ -79,6 +79,9 @@
 		flex-direction: column;
 		gap: 0.5rem;
 		margin-block: 1rem;
+		/* a word longer than the line breaks: nothing here widens the page */
+		min-width: 0;
+		overflow-wrap: anywhere;
 		animation: rich-in 240ms ease-out;
 	}
 	:global(.rich-content) > .rich-block:first-child {
@@ -120,6 +123,9 @@
 		grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
 		gap: 0.75rem 1.5rem;
 	}
+	.rich-card > div {
+		min-width: 0;
+	}
 	.rich-card dt {
 		font-size: 0.8125rem;
 		color: var(--fg-muted);
@@ -152,6 +158,9 @@
 		gap: 0.5rem;
 		align-items: flex-start;
 		padding-inline-start: 0;
+	}
+	.rich-steps.checklist li > span:last-child {
+		min-width: 0;
 	}
 	.mark {
 		display: inline-flex;
