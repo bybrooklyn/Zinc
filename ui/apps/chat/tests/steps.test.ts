@@ -13,7 +13,7 @@ import { parseRun } from '../src/lib/components/app/zinc/steps/result.ts';
 import { segments } from '../src/lib/components/app/zinc/steps/timeline.ts';
 import { tokenLines } from '../src/lib/components/app/zinc/steps/tokens.ts';
 import { webLabel, webLine } from '../src/lib/components/app/zinc/steps/web.ts';
-import { may, setMay, word } from '../src/lib/components/app/zinc/controls.ts';
+import { word } from '../src/lib/components/app/zinc/controls.ts';
 import type { DatabaseMessage, ToolStep } from '../src/lib/types/database.d.ts';
 
 const step = (o: Partial<ToolStep> & { name: string }): ToolStep => ({ id: o.id ?? o.name, ok: true, ...o });
@@ -98,7 +98,9 @@ test('citations: from 1, a site mark, unknown numbers dropped, code left alone',
 	const text = 'Named [33] [24]. Again [24]. Ghost [99]. `a[1]` and v[2].';
 	expect(cited(text, src).map((s) => s.url)).toEqual(['https://nature.com/b', 'https://www.science.org/a']);
 	const out = mark(text, src);
-	expect(out).toContain('[nature.com](https://nature.com/b "Source: Proof · nature.com")');
+	// two sources of one sentence are one badge, held to the word before it
+	expect(out).toContain('Named\u00a0[nature.com +1](https://nature.com/b "Source: Proof · nature.com; ');
+	expect(out).toContain('Again\u00a0[science.org](');
 	expect(out).not.toContain('[99]');
 	expect(out).toContain('`a[1]` and v[2].');
 });
@@ -159,10 +161,7 @@ test('files of a chat', () => {
 
 test('the composer button says what differs', () => {
 	expect(word({})).toBe('Auto');
-	expect(word({ zincMayWeb: false })).toBe('No web');
 	expect(word({ zincThinking: 'high' })).toBe('Thinks: high');
-	expect(word({ zincTools: false })).toBe('No tools');
-	expect(may({ zincTools: true, ...setMay({ zincTools: false }, 'code', true) })).toEqual({ web: false, code: true, files: false, apps: false });
 });
 
 test('a running step is said in the present', () => {

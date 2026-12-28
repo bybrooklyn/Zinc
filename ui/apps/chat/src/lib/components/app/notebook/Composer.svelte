@@ -263,6 +263,7 @@
 		{/if}
 		<div class="nb-line">
 			<div class="nb-add"><ChatFormActionsAdd /></div>
+			<Options {disabled} {start} />
 			<textarea
 				aria-label="Message"
 				bind:this={box}
@@ -270,11 +271,10 @@
 				{disabled}
 				{onkeydown}
 				{onpaste}
-				placeholder={loading ? 'Write your next message' : 'Ask Zinc'}
+				placeholder={loading || !start ? 'Write your next message' : 'Ask Zinc'}
 				rows="1"
 			></textarea>
 			{#if full}<div class="nb-tools"><ZincContextGauge /></div>{/if}
-			<Options {disabled} {start} />
 			{#if loading && has}
 				<button aria-label="Stop" class="nb-btn" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" /></button>
 			{/if}

@@ -1,8 +1,8 @@
 <script lang="ts">
-	// A reply in the order it happened: each step's two lines in the margin, beside what was
-	// said and the card of what was done.
+	// A reply in the order it happened: a line per step, the words between, the card of a file
+	// being written. Once the answer begins, the work folds into one line above it.
 	import { SvelteMap } from 'svelte/reactivity';
-	import { Copy, RefreshCw } from '@lucide/svelte';
+	import { ChevronRight, Copy, Ellipsis, RefreshCw } from '@lucide/svelte';
 	import { ChatMessageActionCardPermissionRequest, ChatMessageSources } from '#lib/components/app/index.ts';
 	import RichContent from '../zinc/rich/RichContent.svelte';
 	import FileList from '../zinc/steps/FileList.svelte';
@@ -11,7 +11,7 @@
 	import { cited, MARK, mark } from '../zinc/steps/cites.ts';
 	import { now } from '../zinc/steps/clock.ts';
 	import { stripNote } from '../zinc/steps/cut.ts';
-	import { arg, duration, foldLine, kindOf, stateOf } from '../zinc/steps/labels.ts';
+	import { arg, duration, kindOf, stateOf } from '../zinc/steps/labels.ts';
 	import { webLine } from '../zinc/steps/web.ts';
 	import { panel } from '../zinc/panel/panel.svelte.ts';
 	import { STATS_UNITS } from '#lib/constants/index.ts';
@@ -19,72 +19,70 @@
 	import type { DatabaseMessage, ToolStep } from '#lib/types/index.ts';
 	import { copyToClipboard } from '#lib/utils/index.ts';
 	import Card from './Card.svelte';
+	import Step from './Step.svelte';
+	import { badges } from './badges.ts';
 	import { words as softly } from './motion.ts';
-	import { entries, isWeb, note } from './entries.ts';
-	import { thoughtFor, thinkingSince } from './thought.ts';
+	import { isWeb, items, line, type Item } from './entries.ts';
+	import { thoughtFor, thinkingSince, workedFor } from './thought.ts';
 
 	let { message, isStreaming = false, isLast = false }: { message: DatabaseMessage; isStreaming?: boolean; isLast?: boolean } = $props();
 
-	/** steps from which a finished turn folds into one line */
-	const FOLD_FROM = 6;
-
 	const steps = $derived(message.tools ?? []);
 	const stripped = $derived(stripNote(message.content, message.parts));
-	const all = $derived(entries(stripped.content, stripped.parts, steps));
-	const folds = $derived(!isStreaming && steps.length >= FOLD_FROM);
+	const reasoning = $derived(message.reasoningContent ?? '');
+	const all = $derived(items(stripped.content, stripped.parts, steps, reasoning));
+
+	// the answer is the words after the last step; while it streams, a short line may still be
+	// only what is said before the next step, so the fold waits for more than that
+	const answer = $derived(all.at(-1)?.kind === 'text' ? (all.at(-1) as Item & { kind: 'text' }) : undefined);
+	const begun = $derived(!!answer && (!isStreaming || answer.text.length > 160 || answer.text.includes('\n\n')));
+	const work = $derived(answer && begun ? all.slice(0, -1) : all);
+
+	const thinking = $derived(isStreaming && chatStore.activity?.doing === 'thinking');
+	$effect(() => {
+		if (isStreaming && reasoning && !message.content) thinkingSince(message.id);
+		else thoughtFor(message.id);
+	});
+	const t = $derived(message.timings);
+	// a short answer without steps keeps nothing of its short thought
+	const long = $derived((thoughtFor(message.id) ?? 0) >= 5000);
+	const folds = $derived(begun && work.length > 0 && (steps.length > 0 || long));
+	const bare = $derived(!steps.length && !folds && !isStreaming);
 	let unfolded = $state(false);
-	const answer = $derived(all.findLastIndex((e) => e.text !== undefined));
-	const shown = $derived(!folds || unfolded ? all : all.slice(answer < 0 ? all.length : answer).map((e) => ({ ...e, steps: [] })));
+
+	// while it runs: since zn started; afterwards zn's own total, never a guess
+	const spent = $derived.by(() => {
+		if (!folds) return '';
+		const ms = workedFor(message.id, isStreaming && message.began ? Date.now() - message.began : undefined, t?.total_ms);
+		return ms !== undefined && ms >= 1000 ? `Worked for ${duration(Math.floor(ms / 1000) * 1000).replace('.0 s', ' s')}` : 'Worked on it';
+	});
 
 	// a file open on the second sheet is only a line here, its name leading to its tab
 	const sheet = $derived(panel.chat !== null && panel.chat === conversationsStore.activeConversation?.id);
-	const fileOf = (t: ToolStep) => (kindOf(t.name) === 'write' || kindOf(t.name) === 'edit' ? t.file?.path || arg(t, 'path') : '');
+	const fileOf = (s: ToolStep) => (kindOf(s.name) === 'write' || kindOf(s.name) === 'edit' ? s.file?.path || arg(s, 'path') : '');
 
 	const chosen = new SvelteMap<string, boolean>();
-	const lastRun = $derived(steps.findLast((t) => kindOf(t.name) === 'run' && !!(t.preview || t.output))?.id);
-	const recent = $derived(new Set(steps.slice(-3).map((t) => t.id)));
-	function isOpen(t: ToolStep): boolean {
-		const own = chosen.get(t.id);
-		if (own !== undefined) return own;
-		const state = stateOf(t);
-		if (state === 'waiting' || state === 'running' || state === 'writing' || state === 'failed') return true;
-		const kind = kindOf(t.name);
-		if (kind === 'run') return t.id === lastRun;
-		return (kind === 'write' || kind === 'edit') && (!isStreaming || recent.has(t.id));
-	}
+	// details open on a click; a file being written and a question to the person are open already
+	const isOpen = (key: string, s: ToolStep) => chosen.get(key) ?? (stateOf(s) === 'waiting' || kindOf(s.name) === 'write' || kindOf(s.name) === 'edit');
 
-	// the thinking is one quiet margin entry; a click opens it
-	const reasoning = $derived(message.reasoningContent ?? '');
-	const thinking = $derived(isStreaming && !!reasoning && !message.content && !steps.length);
-	let openThought = $state<boolean>();
-	const thoughtOpen = $derived(openThought ?? Boolean(settingsStore.config.showThoughtInProgress));
-	$effect(() => {
-		if (thinking) thinkingSince(message.id);
-		else thoughtFor(message.id);
-	});
-	const thought = $derived.by(() => {
-		if (!reasoning) return undefined;
-		const ms = thinking ? now() - thinkingSince(message.id) : thoughtFor(message.id);
-		// a short thought still says a second
-		const time = ms !== undefined ? duration(Math.max(1, Math.floor(ms / 1000)) * 1000).replace('.0 s', ' s') : '';
-		return thinking ? { what: 'Thinking', detail: time } : { what: time ? `Thought for ${time}` : 'Thought', detail: '' };
-	});
-
-	// what it does now, when no step's own entry says so
+	// what it does now, when no step's own line says so
 	const activity = $derived.by(() => {
-		const a = isStreaming ? chatStore.activity : undefined;
-		if (!a || thinking || steps.some((t) => t.ok === undefined)) return undefined;
-		const t = now();
-		if (a.doing === 'answering' && t - chatStore.heard < 1500) return undefined;
-		const secs = Math.max(0, Math.floor((t - a.since) / 1000));
-		return { what: words(a), detail: secs ? duration(secs * 1000).replace('.0 s', ' s') : '' };
+		const a = isStreaming && !begun ? chatStore.activity : undefined;
+		if (!a || steps.some((s) => s.ok === undefined)) return undefined;
+		if (a.doing === 'answering' && (answer || now() - chatStore.heard < 1500)) return undefined;
+		return !steps.length || a.doing === 'thinking' ? 'Thinking' : words(a);
 	});
+	let peekThought = $state<boolean>();
+	const thoughtOpen = $derived(peekThought ?? Boolean(settingsStore.config.showThoughtInProgress));
+	const current = $derived(reasoning.slice(steps.at(-1)?.thoughtAt ?? 0).trim());
+	// while a thought runs it is the shimmering line, not yet a finished one
+	const lines = $derived(thinking && work.at(-1)?.kind === 'thought' ? work.slice(0, -1) : work);
 
 	// a later answer may cite an earlier turn's pages
 	const known = $derived(
 		conversationsStore.activeMessages
 			.slice(0, conversationsStore.activeMessages.indexOf(message) + 1)
-			.flatMap((m) => (m.tools ?? []).flatMap((t) => t.sources ?? []))
+			.flatMap((m) => (m.tools ?? []).flatMap((s) => s.sources ?? []))
 	);
 	const sources = $derived(cited(message.content, known));
 
@@ -98,113 +96,82 @@
 		peek = { text: a.title.slice(MARK.length), url: a.href };
 	}
 
-	const t = $derived(message.timings);
 	const speed = $derived(
-		settingsStore.config.showMessageStats && t?.predicted_n && t.predicted_ms
+		t?.predicted_n && t.predicted_ms
 			? `${t.predicted_n} tokens, ${duration(t.predicted_ms)}, ${((t.predicted_n / t.predicted_ms) * 1000).toFixed(1)} ${STATS_UNITS.TOKENS_PER_SECOND}`
 			: ''
 	);
+	let asked = $state(false);
 	const regenerate = () => void chatStore.regenerateMessageWithBranching(message.id);
 </script>
 
-{#snippet prose(text: string | undefined)}
-	{#if text !== undefined}
-		<div class="zs-note nb-text assistant-response-text" {@attach isStreaming && softly}><RichContent attachments={message.extra} content={mark(text, sources)} /></div>
-	{/if}
+{#snippet prose(text: string)}
+	<div class="zs-note nb-text assistant-response-text" {@attach isStreaming && softly} {@attach badges(sources)}><RichContent attachments={message.extra} content={mark(text, sources)} /></div>
 {/snippet}
 
-{#snippet thoughtNote()}
-	<button aria-expanded={thoughtOpen} class={['nb-note', thinking && 'nb-live']} onclick={() => (openThought = !thoughtOpen)} type="button">
-		<span>{thought!.what}</span>
-		{#if thought!.detail}<span>{thought!.detail}</span>{/if}
-	</button>
+{#snippet item(e: Item)}
+	{#if e.kind === 'text'}
+		{@render prose(e.text)}
+	{:else if e.kind === 'thought'}
+		<Step line={{ what: 'Thought it through', icon: 'spark', live: false, failed: false }} onclick={() => chosen.set(e.key, !chosen.get(e.key))} open={!!chosen.get(e.key)} />
+		{#if chosen.get(e.key)}<div class="nb-thought">{e.text}</div>{/if}
+	{:else}
+		{@const first = e.steps[0]}
+		{@const file = sheet ? fileOf(first) : ''}
+		{@const open = isWeb(first) ? !!chosen.get(e.key) : !file && isOpen(e.key, first)}
+		<Step line={line(e.steps)} onclick={() => (file ? panel.show(file) : chosen.set(e.key, !open))} open={file ? undefined : open} />
+		{#if open}
+			{#if isWeb(first)}
+				<ul class="nb-web">
+					{#each e.steps as s (s.id)}<li>{webLine(s)}</li>{/each}
+				</ul>
+			{:else}
+				<Card {sheet} step={first} />
+			{/if}
+		{/if}
+		{#if first.waiting}
+			<ChatMessageActionCardPermissionRequest onDecision={(d) => chatStore.approve(first, d)} toolName={first.name} untrusted={first.reason === 'untrusted_content'} />
+		{/if}
+	{/if}
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: the links inside take the keys -->
 <div class="nb-reply chat-message-assistant" aria-label="Assistant message with actions" role="group" onclickcapture={tap}>
 	{#if folds}
-		<div class="nb-row">
-			<div class="nb-margin">
-				<button aria-expanded={unfolded} class="nb-note" onclick={() => (unfolded = !unfolded)} type="button">
-					<span>{foldLine(steps, (t?.predicted_ms ?? 0) + (t?.prompt_ms ?? 0))}</span>
-					<span>{unfolded ? 'hide' : 'show'}</span>
-				</button>
-			</div>
-		</div>
+		<button aria-expanded={unfolded} class="nb-worked-line" onclick={() => (unfolded = !unfolded)} type="button">
+			{spent}<ChevronRight aria-hidden="true" size={15} strokeWidth={1.7} />
+		</button>
 	{/if}
 
-	{#each shown as e, i (e.key)}
-		<div class="nb-row">
-			<div class="nb-margin">
-				{#if i === 0 && thought}{@render thoughtNote()}{/if}
-				{#if e.steps.length}
-					{@const file = sheet ? fileOf(e.steps[0]) : ''}
-					{@const n = note(e.steps, now(), !!file)}
-					{@const key = e.steps[0].id}
-					<button
-						aria-expanded={file ? undefined : isOpen(e.steps[0])}
-						class={['nb-note', n.live && 'nb-live', n.failed && 'nb-failed', file && 'nb-named']}
-						onclick={() => (file ? panel.show(file) : chosen.set(key, !isOpen(e.steps[0])))}
-						type="button"
-					>
-						<span>{n.what}</span>
-						{#if n.detail}<span>{n.detail}</span>{/if}
-					</button>
-				{/if}
+	{#if !bare}
+		<div class={['nb-work', folds && !unfolded && 'nb-folded']} inert={folds && !unfolded}>
+			<div>
+				{#each lines as e (e.key)}{@render item(e)}{/each}
 			</div>
-			<div class="nb-body">
-				{#if i === 0 && thought && thoughtOpen}<div class="nb-thought">{reasoning}</div>{/if}
-				{#if !e.after}{@render prose(e.text)}{/if}
-				{#if e.steps.length}
-					{@const first = e.steps[0]}
-					{#if isWeb(first)}
-						{#if chosen.get(first.id)}
-							<ul class="nb-web">
-								{#each e.steps as s (s.id)}<li>{webLine(s)}</li>{/each}
-							</ul>
-						{/if}
-					{:else if isOpen(first) && !(sheet && fileOf(first))}
-						<Card {sheet} step={first} />
-					{/if}
-					{#if first.waiting}
-						<ChatMessageActionCardPermissionRequest onDecision={(d) => chatStore.approve(first, d)} toolName={first.name} untrusted={first.reason === 'untrusted_content'} />
-					{/if}
-				{/if}
-				{#if e.after}{@render prose(e.text)}{/if}
-			</div>
-		</div>
-	{/each}
-
-	{#if !shown.length && thought}
-		<div class="nb-row">
-			<div class="nb-margin">{@render thoughtNote()}</div>
-			<div class="nb-body">{#if thoughtOpen}<div class="nb-thought">{reasoning}</div>{/if}</div>
 		</div>
 	{/if}
 
 	{#if activity}
-		<div class="nb-row" role="status">
-			<div class="nb-margin">
-				<span class="nb-note nb-live"><span>{activity.what}</span>{#if activity.detail}<span>{activity.detail}</span>{/if}</span>
-			</div>
+		<div role="status">
+			<Step line={{ what: activity, icon: 'spark', live: true, failed: false }} onclick={() => (peekThought = !thoughtOpen)} open={thoughtOpen} />
+			{#if thoughtOpen && current && activity === 'Thinking'}<div class="nb-thought">{current}</div>{/if}
 		</div>
 	{/if}
 
-	<div class="nb-row nb-after">
-		<div class="nb-body">
-			{#if !isStreaming && steps.length && (folds || steps.some((s) => /\.(png|jpe?g|gif|webp)$/i.test(s.file?.path ?? '')))}
-				<FileList {steps} />
-			{/if}
-			{#if sources.length && !isStreaming}<ChatMessageSources {sources} />{/if}
-			<Notice {isLast} {isStreaming} {message} />
-		</div>
-	</div>
+	{#if answer && begun}{@render prose(answer.text)}{/if}
+
+	{#if !isStreaming && steps.some((s) => /\.(png|jpe?g|gif|webp)$/i.test(s.file?.path ?? ''))}
+		<FileList {steps} />
+	{/if}
+	<Notice {isLast} {isStreaming} {message} />
 
 	{#if !isStreaming && message.content}
-		<div class="nb-actions">
-			<button aria-label="Copy" onclick={() => void copyToClipboard(message.content, 'Message copied to clipboard')} title="Copy" type="button"><Copy size={15} strokeWidth={1.7} /></button>
-			{#if isLast}<button aria-label="Regenerate" onclick={regenerate} title="Regenerate" type="button"><RefreshCw size={15} strokeWidth={1.7} /></button>{/if}
-			{#if speed}<span>{speed}</span>{/if}
+		<div class={["nb-actions", !steps.length && !sources.length && message.content.length < 160 && "nb-quiet"]}>
+			<button aria-label="Copy" onclick={() => void copyToClipboard(message.content, 'Message copied to clipboard')} title="Copy" type="button"><Copy size={18} strokeWidth={1.7} /></button>
+			{#if isLast}<button aria-label="Try again" onclick={regenerate} title="Try again" type="button"><RefreshCw size={18} strokeWidth={1.7} /></button>{/if}
+			{#if speed && !settingsStore.config.showMessageStats}<button aria-expanded={asked} aria-label="Figures" onclick={() => (asked = !asked)} title="Figures" type="button"><Ellipsis size={18} strokeWidth={1.7} /></button>{/if}
+			{#if sources.length}<ChatMessageSources {sources} />{/if}
+			{#if speed && (asked || settingsStore.config.showMessageStats)}<span class="nb-figures">{speed}</span>{/if}
 		</div>
 	{/if}
 </div>

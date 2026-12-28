@@ -30,6 +30,8 @@ export interface ChatAttachmentDisplayItem {
 }
 
 export interface ChatMessageTimings {
+	/** ZInC: the whole turn, its tools included */
+	total_ms?: number;
 	cache_n?: number;
 	predicted_ms?: number;
 	predicted_n?: number;

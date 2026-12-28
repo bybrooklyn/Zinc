@@ -1,47 +1,52 @@
-// A reply as the notebook draws it: rows of a margin note beside what was said or done.
-import type { ToolStep } from '#lib/types/database.d.ts';
+// A reply as lines in the order things happened: what was said, a thought, a step. Several
+// searches or page reads in a row share one line.
+import type { Source, ToolStep } from '#lib/types/database.d.ts';
 import { segments } from '../zinc/steps/timeline.ts';
-import { arg, duration, exitCode, kindOf, label, stateOf } from '../zinc/steps/labels.ts';
+import { arg, kindOf, label, present, stateOf } from '../zinc/steps/labels.ts';
 import { site } from '../zinc/steps/web.ts';
 
-export interface Entry {
-	key: string;
-	text?: string;
-	/** one step, or neighbouring searches and pages */
-	steps: ToolStep[];
-	/** the words came after the step: they stand under it */
-	after?: boolean;
-}
+export type Item =
+	| { kind: 'text'; key: string; text: string }
+	| { kind: 'thought'; key: string; text: string }
+	| { kind: 'step'; key: string; steps: ToolStep[] };
 
 export const isWeb = (t: ToolStep) => !t.waiting && (kindOf(t.name) === 'search' || kindOf(t.name) === 'fetch');
 
-/** what was said goes with the first step after it; each further step has its own row */
-export function entries(content: string, parts: string[] | undefined, steps: ToolStep[]): Entry[] {
-	const out: Entry[] = [];
-	let text: string | undefined;
+export function items(content: string, parts: string[] | undefined, steps: ToolStep[], reasoning: string): Item[] {
+	const out: Item[] = [];
+	const placed = steps.some((s) => s.thoughtAt !== undefined);
+	let thought = 0;
+	const think = (to: number, key: string) => {
+		const text = reasoning.slice(thought, to).trim();
+		thought = Math.max(thought, to);
+		if (text) out.push({ kind: 'thought', key: `h${key}`, text });
+	};
+	// a stored chat does not say where each thought fell: all of it stands first
+	if (!placed) think(reasoning.length, 'all');
 	for (const s of segments(content, parts, steps)) {
 		if (s.kind === 'text') {
-			if (text !== undefined) out.push({ key: `t${out.length}`, text, steps: [] });
-			text = s.text;
+			out.push({ kind: 'text', key: `t${out.length}`, text: s.text });
 			continue;
 		}
 		for (const step of s.steps) {
 			const last = out.at(-1);
-			if (isWeb(step) && text === undefined && last?.steps.length && isWeb(last.steps[0])) last.steps.push(step);
-			else out.push({ key: step.id, text, steps: [step] });
-			text = undefined;
+			if (isWeb(step) && last?.kind === 'step' && isWeb(last.steps[0])) {
+				last.steps.push(step);
+				continue;
+			}
+			if (step.thoughtAt !== undefined) think(step.thoughtAt, step.id);
+			out.push({ kind: 'step', key: step.id, steps: [step] });
 		}
 	}
-	if (text !== undefined) out.push({ key: `t${out.length}`, text, steps: [] });
-	// words that end a turn start level with the step before them, not on a row of their own
-	const [last, before] = [out.at(-1), out.at(-2)];
-	if (last && !last.steps.length && before?.steps.length && before.text === undefined) {
-		out.splice(-2, 2, { ...before, text: last.text, after: true });
+	// what was thought after the last step stands before the words it led to
+	if (placed && reasoning.slice(thought).trim()) {
+		const end = out.at(-1)?.kind === 'text' ? out.pop() : undefined;
+		think(reasoning.length, 'end');
+		if (end) out.push(end);
 	}
 	return out;
 }
 
-const base = (p: string) => p.split('/').pop()!;
 /** lines so far: the one being written counts */
 export const lineCount = (t: ToolStep) => {
 	const text = arg(t, 'content');
@@ -49,57 +54,63 @@ export const lineCount = (t: ToolStep) => {
 	return (t.ok === undefined ? text : text.replace(/\n$/, '')).split('\n').length;
 };
 
-export interface Note {
+export interface Line {
 	what: string;
-	detail: string;
+	icon: 'globe' | 'term' | 'pen' | 'doc' | 'plug' | 'spark';
+	/** the first site: its name, and its icon's address as zn serves it */
+	site?: { name: string; icon?: string };
 	live: boolean;
 	failed: boolean;
 }
 
-/** the margin says how much was looked at; the words searched for open on a click */
-function webNote(steps: ToolStep[], busy: boolean): string {
-	const pages = [...new Set(steps.filter((t) => kindOf(t.name) === 'fetch' && !['failed', 'skipped'].includes(stateOf(t))).map((t) => arg(t, 'url')).filter(Boolean))];
-	if (pages.length) return `${busy ? 'Reading' : 'Read'} ${pages.length === 1 ? site(pages[0]) : `${pages.length} pages`}`;
-	const n = steps.filter((t) => kindOf(t.name) === 'search').length;
-	return `${busy ? 'Searching' : 'Searched'} ${n > 1 ? `${n} times` : 'the web'}`;
+export const domainOf = (s: Source) => (s.domain ?? site(s.url)).replace(/^www\./, '');
+
+/** how many sites were looked at, and the first one */
+function webLine(steps: ToolStep[]): Line {
+	const busy = steps.some((t) => t.ok === undefined);
+	const seen = new Map<string, string | undefined>();
+	for (const t of steps) {
+		if (['failed', 'skipped'].includes(stateOf(t))) continue;
+		for (const s of t.sources ?? []) seen.set(domainOf(s), s.icon ?? seen.get(domainOf(s)));
+		if (!t.sources?.length && kindOf(t.name) === 'fetch' && arg(t, 'url')) seen.set(site(arg(t, 'url')), undefined);
+	}
+	const [first] = seen;
+	const searched = steps.some((t) => kindOf(t.name) === 'search');
+	const n = seen.size;
+	const query = arg(steps.findLast((t) => kindOf(t.name) === 'search') ?? steps[0], 'query');
+	const failed = !busy && steps.every((t) => stateOf(t) === 'failed');
+	const verb = searched ? (busy ? 'Searching' : 'Searched') : busy ? 'Reading' : 'Read';
+	let what: string;
+	if (failed) what = searched ? 'The search found nothing' : `Could not open ${site(arg(steps[0], 'url')) || 'the page'}`;
+	else if (n > 1) what = `${verb} ${n} websites`;
+	else if (searched) what = busy && query ? `Searching for ${query}` : n ? `${verb} 1 website` : `${verb} the web`;
+	else what = `${verb} ${first?.[0] ?? (site(arg(steps[0], 'url')) || 'a page')}`;
+	return { what, icon: 'globe', site: first && { name: first[0], icon: first[1] }, live: busy, failed };
 }
 
-const secs = (ms: number) => duration(ms).replace('.0 s', ' s');
-
-/** the two lines in the margin: what, then how it went; `now` for the running time */
-export function note(steps: ToolStep[], now: number, /** name files with their folder */ folders = false): Note {
+export function line(steps: ToolStep[]): Line {
 	const t = steps.at(-1)!;
+	if (isWeb(t)) return webLine(steps);
 	const state = stateOf(t);
 	const live = state === 'running' || state === 'writing';
-	const ms = t.ms ?? (live && t.startedAt ? now - t.startedAt : undefined);
-	const time = ms !== undefined && ms >= (live ? 1000 : 100) ? secs(live ? Math.floor(ms / 1000) * 1000 : ms) : '';
-
-	if (isWeb(t)) {
-		const busy = steps.some((s) => s.ok === undefined);
-		const total = steps.reduce((n, s) => n + (s.ms ?? 0), 0);
-		return { what: webNote(steps, busy), detail: busy ? time : total >= 100 ? secs(total) : '', live: busy, failed: false };
-	}
 	const kind = kindOf(t.name);
-	const failed = state === 'failed';
+	const icon = kind === 'run' ? 'term' : kind === 'write' || kind === 'edit' ? 'pen' : kind === 'other' ? 'plug' : 'doc';
 	const own = (t.description || arg(t, 'description')).trim();
 	const path = arg(t, 'path') || t.file?.path || '';
+	// the model's own words first, then zn's, then plain ones
 	let what = label(t);
-	if (!own && !folders && path && (kind === 'write' || kind === 'edit' || kind === 'read')) what = what.replace(path, base(path));
-	// the line under says what went wrong
-	if (failed) what = what.replace(/: failed( \(.*\))?$/, '');
-
-	let detail = time;
-	const summary = t.summary ?? '';
-	if (state === 'waiting') detail = 'waiting for your permission';
-	else if (state === 'skipped') detail = '';
-	else if (failed) {
-		const code = exitCode(t);
-		detail = code !== undefined ? `failed, exit code ${code}` : /^Exit /.test(summary) || !summary ? 'failed' : `failed: ${summary}`;
-	} else if (kind === 'write' || kind === 'edit') {
-		const f = t.file;
-		const lines = live ? lineCount(t) : (f?.lines ?? f?.added ?? lineCount(t));
-		const changed = !live && f?.removed ? `+${f.added} −${f.removed}` : lines ? `${lines} ${lines === 1 ? 'line' : 'lines'}` : '';
-		detail = [changed, live ? time : ''].filter(Boolean).join(', ');
-	} else if (!live && summary && !/^(Exit |Wrote )/.test(summary)) detail = summary;
-	return { what, detail, live: live || state === 'waiting', failed };
+	if (live) what = own ? present(own) : t.summary || what;
+	else if (state === 'ok') {
+		what = own || t.done || what;
+		if (!own && (kind === 'write' || kind === 'edit') && path) {
+			const f = t.file;
+			const lines = f?.lines ?? f?.added ?? lineCount(t);
+			if (f?.removed) what += `, ${f.added} added, ${f.removed} removed`;
+			else if (lines) what += `, ${lines} ${lines === 1 ? 'line' : 'lines'}`;
+		}
+	} else if (state === 'failed') {
+		const why = t.summary && !/^Exit /.test(t.summary) ? `: ${t.summary}` : '';
+		what = `${what.replace(/: failed( \(.*\))?$/, '')}, which did not work${why}`;
+	} else if (state === 'waiting') what = `${own ? present(own) : what}, waiting for your permission`;
+	return { what, icon, live: live || state === 'waiting', failed: state === 'failed' };
 }

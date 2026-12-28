@@ -91,7 +91,8 @@ export async function play(script: Op[], msg: Msg, r: Run): Promise<void> {
 					zinc({ type: 'tool_progress', id, output: line + '\n', after });
 				}
 			} else await r.sleep(op.tool === 'write_file' ? 100 : (op.wait ?? 600));
-			Object.assign(step, { ok, ms: op.end?.ms ?? Math.max(48, Date.now() - started), summary: '', preview: '', ...op.end });
+			const done = op.args.description ? undefined : op.tool === 'write_file' ? `Wrote ${String(op.args.path)}` : op.tool === 'run_code' ? 'Ran code' : undefined;
+			Object.assign(step, { ok, ms: op.end?.ms ?? Math.max(48, Date.now() - started), summary: '', preview: '', done, ...op.end });
 			steps.push(step);
 			sync();
 			const { args: _, ...end } = step;
@@ -300,6 +301,17 @@ export const DRAWING: Op[] = [
 /** as the drawing with the file beside the chat: a second file, so a second tab (--cargo) */
 export const WITH_CARGO: Op[] = [...DRAWING.slice(0, 3), write('Cargo.toml', CARGO, 'Created Cargo.toml'), ...DRAWING.slice(3)];
 const HOWDY: Op[] = [{ think: 'A greeting. Answer it.' }, { pause: 900 }, { say: 'Howdy! What can I help you with today?' }];
+
+/** the agreed live-steps demo, in its own words (--steps) */
+const cited = (n: number, url: string, title: string) => ({ n, title, url, domain: new URL(url).hostname.replace(/^www\./, '') });
+export const STEPS: Op[] = [
+	{ tool: 'web_search', args: { query: 'how cp treats links' }, wait: 1500, end: { summary: 'Found 12 results', sources: [cited(1, 'https://wikipedia.org/wiki/Cp', 'cp'), cited(2, 'https://gnu.org/software/coreutils/cp', 'GNU manual'), cited(3, 'https://doc.rust-lang.org/std/fs', 'Rust docs'), ...Array.from({ length: 9 }, (_, i) => cited(i + 4, `https://site${i}.example.org/`, `Page ${i + 4}`))], preview: 'results' } },
+	{ tool: 'run_code', args: { language: 'bash', code: 'rustc --version', description: 'Checked the Rust version' }, wait: 900, end: { summary: 'Exit 0 in 56 ms', preview: 'stdout:\nrustc 1.100.0\n\nstderr:\n\nexit code 0' } },
+	{ say: "The real cp keeps links as links with -R, so mine has to do that too. Now I'm writing it." },
+	{ tool: 'write_file', args: { path: 'src/main.rs', content: TAIL.repeat(17) + 'fn copy_tree(src: &Path, dst: &Path, o: &Opts) -> io::Result<()> {\n' + TAIL }, stream: 'content', wait: 2600, end: { summary: 'Wrote src/main.rs', file: { path: 'src/main.rs', added: 218, removed: 0, lines: 218 } } },
+	{ tool: 'run_code', args: { language: 'bash', code: './tests.sh', description: 'Tested 9 cases against the real cp' }, wait: 1500, end: { summary: 'Exit 0 in 800 ms', preview: 'stdout:\n9 passed\n\nstderr:\n\nexit code 0' } },
+	{ say: 'Your small cp is ready, and it behaved like the real one in all 9 tests. It keeps links as links [2] and copies whole folders.\n\n| What | Yours | Real cp |\n| --- | --- | --- |\n| Size | 412 KB | 151 KB |\n| Runs on | Linux, macOS, Windows | Linux |\n| Progress for big files | Yes | No |\n\nOn Windows, links need developer mode to be on. [3]' }
+];
 
 export function scriptFor(text: string): Op[] | undefined {
 	const t = text.toLowerCase();

@@ -12,6 +12,12 @@
 		copy: 'M9 9h10v10H9zM5 15V5h10',
 		panel: 'M4 5h16v14H4zM9 5v14',
 		check: 'M5 12.5l4.5 4.5L19 7',
+		term: 'M7 5h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM8 10l2.5 2L8 14M12.5 15H16',
+		pen: 'M5 19l1-4L16 5l3 3L9 18zM14 7l3 3',
+		doc: 'M6 4h8l4 4v12H6zM14 4v4h4',
+		globe: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+		plug: 'M9 4v4M15 4v4M7 8h10v3a5 5 0 0 1-10 0zM12 16v4',
+		spark: 'M9 18h6M10 21h4M8.5 15a6 6 0 1 1 7 0c-.6.5-1 1.2-1 2h-5c0-.8-.4-1.5-1-2z',
 		zinc: 'M3 4h18l-3 4H3zM16 10l-5 4H8l5-4zM6 16h15v4H3z'
 	};
 	let { name, size = 20 }: { name: keyof typeof PATHS; size?: number } = $props();

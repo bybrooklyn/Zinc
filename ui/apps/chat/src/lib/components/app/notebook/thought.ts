@@ -17,3 +17,11 @@ export function thoughtFor(id: string): number | undefined {
 	}
 	return took.get(id);
 }
+
+const worked = new Map<string, number>();
+/** how long the work before the answer took: seen live once, or zn's total */
+export function workedFor(id: string, live: number | undefined, total: number | undefined): number | undefined {
+	if (total !== undefined) return total;
+	if (live !== undefined && live >= 0 && !worked.has(id)) worked.set(id, live);
+	return worked.get(id);
+}

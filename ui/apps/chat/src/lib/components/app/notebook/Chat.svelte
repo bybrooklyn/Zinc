@@ -124,7 +124,7 @@
 		<div bind:this={scroller} class="nb-scroll" onscroll={() => stick.handleScroll()}>
 			<div bind:this={column} class="nb-column">
 				{#if conversationsStore.mode === 'local'}
-					<p class="nb-row"><span class="nb-body nb-hint">These chats are kept only in this browser.</span></p>
+					<p class="nb-hint nb-turn">These chats are kept only in this browser.</p>
 				{/if}
 				{#key conversationsStore.activeConversation?.id ?? 'new'}
 					{#each messages as m, i (m.id)}

@@ -6,13 +6,13 @@ export type ToolEvent = { type: string; id?: string; name?: string; field?: stri
 /** live output kept: enough to read, not enough to weigh the page down */
 const OUTPUT_MAX = 256 * 1024;
 
-export function applyTool(tools: ToolStep[], ev: ToolEvent, at: number, now: number): void {
+export function applyTool(tools: ToolStep[], ev: ToolEvent, at: number, now: number, thoughtAt = 0): void {
 	const { type, field, delta, output, ...fields } = ev;
 	let step = fields.id ? tools.find((t) => t.id === fields.id) : undefined;
 	if (!step && type === 'tool_progress') step = tools.findLast((t) => t.ok === undefined && !t.waiting);
 	if (!step) {
 		if (type === 'tool_progress' || !fields.id) return;
-		tools.push({ id: fields.id, name: fields.name ?? '', at, startedAt: now });
+		tools.push({ id: fields.id, name: fields.name ?? '', at, startedAt: now, ...(thoughtAt && { thoughtAt }) });
 		step = tools.at(-1)!;
 	}
 	if (type === 'tool_writing') {

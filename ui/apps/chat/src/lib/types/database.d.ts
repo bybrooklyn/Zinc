@@ -52,6 +52,8 @@ export interface DatabaseMessage {
 	tools?: ToolStep[];
 	/** ZInC: the reply's text per round; content is their join */
 	parts?: string[];
+	/** ZInC: when zn started on it (its clock); live only */
+	began?: number;
 	/** ZInC: why the reply could not be made */
 	error?: { text: string; detail?: string };
 }
@@ -61,6 +63,7 @@ export interface Source {
 	n: number;
 	title: string;
 	url: string;
+	domain?: string;
 	/** the site's icon, served by zn */
 	icon?: string;
 }
@@ -86,6 +89,10 @@ export interface ToolStep {
 	after?: number;
 	/** characters of the reply before the call, as seen live */
 	at?: number;
+	/** characters of reasoning before the call, as seen live */
+	thoughtAt?: number;
+	/** zn's past-tense words for a finished call */
+	done?: string;
 	/** the model is still writing the call's arguments */
 	writing?: boolean;
 	/** the arguments as far as they are written */

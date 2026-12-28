@@ -16,7 +16,6 @@ import { arg, kindOf, label } from '#lib/components/app/zinc/steps/labels.ts';
 import { heredocs } from '#lib/components/app/zinc/steps/heredoc.ts';
 import { lineCount } from '#lib/components/app/notebook/entries.ts';
 import { filesOf, mainFile } from '#lib/components/app/zinc/steps/files.ts';
-import { may } from '#lib/components/app/zinc/controls.ts';
 import { titleOf } from '#lib/stores/conversations/local.ts';
 import { panel } from '#lib/components/app/zinc/panel/panel.svelte.ts';
 import { toast } from 'svelte-sonner';
@@ -26,7 +25,7 @@ type Delta = { choices?: { delta?: { content?: string; reasoning_content?: strin
 type ZincEvent =
 	| ToolEvent
 	| { type: 'title'; title: string }
-	| { type: 'start' }
+	| { type: 'start'; time?: number }
 	| { type: 'stored'; id?: string; stats?: ChatMessageTimings };
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -108,8 +107,8 @@ class ChatStore {
 			['temperature', 'top_p', 'top_k', 'max_tokens', 'presence_penalty', 'frequency_penalty', 'repetition_penalty'].flatMap((k) => (String(c[k] ?? '').trim() !== '' && Number.isFinite(Number(c[k])) ? [[k, Number(c[k])]] : []))
 		);
 		// ZInC: rich answers only when on, so a turn without them is sent as before
-		// tools stay on with every group off: a large attachment is still read
-		return { thinking: c.zincThinking ?? 'auto', tools: true, groups: may(c), ...sampling, ...(c.zincRich === true ? { rich: true } : {}) };
+		// every tool, always: what a guest may do is the server's say
+		return { thinking: c.zincThinking ?? 'auto', tools: true, ...sampling, ...(c.zincRich === true ? { rich: true } : {}) };
 	}
 
 	async sendMessage(content: string, files: ChatUploadedFile[] = []): Promise<void> {
@@ -321,10 +320,15 @@ class ChatStore {
 			if (stats) m.timings = stats;
 			return;
 		}
+		if (ev.type === 'start') {
+			const at = (ev as { time?: number }).time;
+			// seconds or milliseconds
+			if (at) m.began = at < 1e11 ? at * 1000 : at;
+		}
 		if (!String(ev.type).startsWith('tool_')) return; // start and newer kinds
 		m.tools ??= []; // two lines: `??=` hands back the plain array, not the reactive one
 		const tools = m.tools;
-		applyTool(tools, ev as ToolEvent, m.content.length, Date.now());
+		applyTool(tools, ev as ToolEvent, m.content.length, Date.now(), m.reasoningContent?.length);
 		const id = (ev as ToolEvent).id;
 		const step = tools.find((t) => t.id === id) ?? tools.findLast((t) => t.ok === undefined);
 		if (!step) return;

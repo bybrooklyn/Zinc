@@ -33,7 +33,7 @@ const PROMPT_KEYS: Record<keyof ZnPrompt, string> = {
 	verbosity: 'zincVerbosity'
 };
 /** the keys zn keeps */
-const SHARED = new Set<string>([SETTINGS_KEYS.SYSTEM_MESSAGE, SETTINGS_KEYS.THEME, 'zincThinking', 'zincTools', 'zincToolMode', ...Object.values(PROMPT_KEYS)]);
+const SHARED = new Set<string>([SETTINGS_KEYS.SYSTEM_MESSAGE, SETTINGS_KEYS.THEME, 'zincThinking', 'zincToolMode', ...Object.values(PROMPT_KEYS)]);
 
 class SettingsStore {
 	config = $state<SettingsConfigType>({ ...SETTING_CONFIG_DEFAULT });
@@ -71,10 +71,11 @@ class SettingsStore {
 				[SETTINGS_KEYS.THEME]: s.theme || this.config[SETTINGS_KEYS.THEME],
 				zincThinking: s.thinking ?? 'auto',
 				zincToolMode: s.tools?.mode ?? 'auto',
-				zincTools: s.tools?.enabled ?? true
 			});
 			setMode(this.config[SETTINGS_KEYS.THEME] as ColorMode);
 			this.save(false);
+			// tools switched off before the page lost the switch come back on
+			if (s.tools?.enabled === false) this.push();
 		} catch {
 			// an older zn: local settings only
 		}
@@ -87,7 +88,7 @@ class SettingsStore {
 			instructions: (c[SETTINGS_KEYS.SYSTEM_MESSAGE] as string) ?? '',
 			theme: c[SETTINGS_KEYS.THEME] as string,
 			thinking: (c.zincThinking as ZnSettings['thinking']) ?? 'auto',
-			tools: { enabled: c.zincTools !== false, mode: (c.zincToolMode as 'auto' | 'manual') ?? 'auto' }
+			tools: { enabled: true, mode: (c.zincToolMode as 'auto' | 'manual') ?? 'auto' }
 		};
 		if (this.promptDefault) {
 			// the built-in text, or an empty field, goes as '' (zn's own text, kept current)

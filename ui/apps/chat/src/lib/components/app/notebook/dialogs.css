@@ -51,3 +51,28 @@
 :root[data-look] .nb-text .markdown-content .code-language { font: 500 14px/19px var(--nb-font); color: var(--nb-text); }
 :root[data-look] .nb-text .markdown-content :is(.code-block-scroll-container, .streaming-code-scroll-container) { min-height: 0; padding: 10px 18px 12px; font: 13.5px/22px var(--nb-mono); }
 :root[data-look] .nb-text .markdown-content .code-block-wrapper :is(pre, code) { font: inherit; }
+
+/* the answer: the demo's text, table and badge */
+:root .nb-text .markdown-content, :root .nb-text .markdown-content :is(p, li) { font-size: 16px; line-height: 1.6; }
+:root .nb-text .markdown-content p { margin: 0 0 12px; }
+:root .nb-text .markdown-content :is(div):has(table) { margin: 0; }
+:root .nb-text .markdown-content table { display: table; width: 100%; margin: 2px 0 18px; border: 0; border-collapse: collapse; border-radius: 0; background: none; font-size: 15.5px; }
+:root .nb-text .markdown-content :is(th, td) { border: 0; border-bottom: 1px solid var(--nb-hover-row); padding: 10px 16px 10px 0; background: none; text-align: left; vertical-align: top; }
+:root .nb-text .markdown-content th { border-bottom-color: var(--nb-th); padding-block: 9px; font-weight: 600; }
+:root .nb-text .markdown-content tr { background: none; }
+:root .nb-text .markdown-content tbody tr:hover td { background: none; }
+:root .nb-text .markdown-content tbody tr:last-child td { border-bottom: 0; }
+:root .nb-text .markdown-content :is(div):has(> table) { overflow-x: auto; margin: 0; border: 0; border-radius: 0; background: none; }
+:root .nb-text a[title^='Source: '] { display: inline; margin-left: 1px; padding: 2px 8px 3px 5px; border-radius: 10px; background: var(--nb-badge); color: var(--nb-badge-text) !important; font: 12.5px/21px var(--nb-font); text-decoration: none !important; white-space: nowrap; vertical-align: 1px; transition: background-color 160ms, color 160ms; }
+:root .nb-text a[title^='Source: ']:hover, :root .nb-text a[title^='Source: ']:focus-visible { background: var(--nb-press); color: var(--nb-text) !important; }
+:root .nb-text a[title^='Source: '] .nb-fav { width: 13px; height: 13px; margin-right: 5px; font-size: 8.5px; vertical-align: middle; top: -1px; }
+
+/* a step's card as in the demo */
+:root[data-look] .nb-work .nb-card .nb-head { padding: 10px 16px; border: 0; font-weight: 400; }
+:root[data-look] .nb-work .nb-card .nb-copy { opacity: 0; }
+:root[data-look] .nb-work .nb-card:hover .nb-copy, :root[data-look] .nb-work .nb-card .nb-copy:focus-visible { opacity: 1; }
+@media (hover: none) { :root[data-look] .nb-work .nb-card .nb-copy { opacity: 1; } }
+
+/* a file's card shows its last six lines */
+:root[data-look] .nb-work .nb-filecard .zs-code > .zs-scroll { max-height: 126px; }
+:root[data-look] .nb-work .nb-filecard .zs-above::before { content: none; }

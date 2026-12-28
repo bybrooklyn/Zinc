@@ -16,7 +16,7 @@ export const SETTING_CONFIG_DEFAULT: Record<string, SettingsConfigValue> = {
 	[SETTINGS_KEYS.RICH]: false,
 	[SETTINGS_KEYS.RENDER_USER_CONTENT_AS_MARKDOWN]: true,
 	[SETTINGS_KEYS.SEND_ON_ENTER]: true,
-	[SETTINGS_KEYS.SHOW_MESSAGE_STATS]: true,
+	[SETTINGS_KEYS.SHOW_MESSAGE_STATS]: false,
 	[SETTINGS_KEYS.SHOW_WORK_IN_PROGRESS]: false,
 	[SETTINGS_KEYS.SYSTEM_MESSAGE]: '',
 	[SETTINGS_KEYS.THEME]: ColorMode.SYSTEM,
@@ -28,6 +28,5 @@ export const SETTING_CONFIG_DEFAULT: Record<string, SettingsConfigValue> = {
 	zincPromptOn: true,
 	zincThinking: 'auto',
 	zincToolMode: 'auto',
-	zincTools: true,
 	zincVerbosity: 'balanced'
 };

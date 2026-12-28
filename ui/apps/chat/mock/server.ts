@@ -11,7 +11,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOSTILE, RICH } from './rich.ts';
-import { CP, DRAWING, play, scriptFor, WEB, WITH_CARGO, type Op } from './turns.ts';
+import { CP, DRAWING, play, scriptFor, STEPS, WEB, WITH_CARGO, type Op } from './turns.ts';
 
 const argv = process.argv.slice(2);
 const opt = (n: string) => (argv.includes(n) ? (argv[argv.indexOf(n) + 1] ?? '') : undefined);
@@ -104,11 +104,11 @@ function scripted(conv: Conv | null, script: Op[]): Response {
 	const res = follow(cid)!;
 	void (async () => {
 		const started = Date.now();
-		if (conv) send({ type: 'start', conversation: cid, user: conv.messages.at(-1)?.id, assistant: msg.id }, 'zinc');
+		send({ type: 'start', conversation: cid, user: conv?.messages.at(-1)?.id, assistant: msg.id, time: started }, 'zinc');
 		try {
 			await play(script, msg, { send, sleep, pace: 25, stopped: () => stopped.has(cid), approve: (step) => new Promise<string>((r) => approvals.set(`${cid}/${step}`, r)) });
 			const ms = Date.now() - started;
-			msg.stats = { predicted_n: Math.ceil(ms / 11), predicted_ms: ms, prompt_n: 42, prompt_ms: 82, stopped: stopped.has(cid) };
+			msg.stats = { predicted_n: Math.ceil(ms / 11), predicted_ms: ms, prompt_n: 42, prompt_ms: 82, total_ms: ms, stopped: stopped.has(cid) };
 			if (conv) send({ type: 'stored', id: msg.id, stats: msg.stats }, 'zinc');
 			send({ object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], timings: msg.stats });
 			if (conv && !conv.title) {
@@ -147,6 +147,13 @@ function follow(cid: string): Response | null {
 		}),
 		{ headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } }
 	);
+}
+
+/** the script for a message, as the mock's switches say */
+function pick(text: string): Op[] | undefined {
+	const found = scriptFor(text);
+	if (found !== DRAWING) return found;
+	return argv.includes('--steps') ? STEPS : argv.includes('--cargo') ? WITH_CARGO : found;
 }
 
 /** a finished turn for the seeded chats */
@@ -307,7 +314,7 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 		const last = b.messages.at(-1)?.content;
 		const text = typeof last === 'string' ? last : '';
 		if (/bad level/i.test(text)) return E(400, 'invalid reasoning_effort');
-		const script = argv.includes('--cargo') && scriptFor(text) === DRAWING ? WITH_CARGO : scriptFor(text);
+		const script = pick(text);
 		return script ? scripted(null, script) : sse(null, text, settings);
 	}
 	if (LEGACY || !p.startsWith('/zinc/')) return null;
@@ -394,14 +401,14 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 		if (/bad level/i.test(b.content)) return E(400, 'invalid reasoning_effort');
 		const atts = (b.attachments ?? []).map((a: string) => ({ id: a, name: files.get(a)?.name ?? a, kind: 'document' }));
 		conv.messages.push({ id: id(), role: 'user', content: b.content, attachments: atts });
-		const script = scriptFor(b.content);
+		const script = pick(b.content);
 		return script ? scripted(conv, script) : sse(conv, b.content, b.settings);
 	}
 	if (sub === 'regenerate' && m === 'POST') {
 		if (conv.messages.at(-1)?.role === 'assistant') conv.messages.pop();
 		const b = await req.json().catch(() => ({}));
 		const again = String(conv.messages.at(-1)?.content ?? '');
-		const script = scriptFor(again);
+		const script = pick(again);
 		return script ? scripted(conv, script) : sse(conv, again, b.settings);
 	}
 	if (sub === 'stop') {

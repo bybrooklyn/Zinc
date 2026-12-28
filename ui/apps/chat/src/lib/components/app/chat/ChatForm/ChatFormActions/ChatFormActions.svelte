@@ -5,8 +5,7 @@
 		ChatFormActionsAdd,
 		ChatFormActionSubmit,
 		ZincContextGauge,
-		ZincControls
-	} from '#lib/components/app/index.ts';
+		} from '#lib/components/app/index.ts';
 	import { CHAT_FORM_CONTROLS_FADE_MS, CHAT_FORM_CONTROLS_GROW_MS } from '#lib/constants/index.ts';
 	import { setChatFormActionsContext } from '#lib/contexts/index.ts';
 	import { conversationsStore, deviceStore } from '#lib/stores/index.ts';
@@ -96,7 +95,6 @@
 		out:fade={{ duration: CHAT_FORM_CONTROLS_FADE_MS, easing: cubicInOut }}
 		class="flex items-center gap-0.5 md:mr-2 md:gap-1.5"
 	>
-		<ZincControls {disabled} />
 		{#if !deviceStore.isMobile}
 			<ZincContextGauge />
 		{/if}

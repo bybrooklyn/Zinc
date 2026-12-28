@@ -31,15 +31,23 @@
 	const stdout = $derived((step.output ? parseRun(step.output).stdout : done.stdout).replace(/\n+$/, ''));
 	const exit = $derived(exitCode(step) ?? done.exit);
 	const verdict = $derived(
-		live ? (state === 'waiting' ? 'waiting' : 'running') : state === 'failed' ? (exit ? `exit code ${exit}` : 'failed') : state === 'skipped' ? 'not run' : 'worked'
+		live ? (state === 'waiting' ? 'waiting' : 'running') : state === 'failed' ? 'did not work' : state === 'skipped' ? 'not run' : 'worked'
 	);
 	const other = $derived(
 		step.output || step.preview ||
 			Object.entries((step.args ?? step.input ?? {}) as Record<string, unknown>)
-				.filter(([k]) => k !== 'description')
-				.map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+				.filter(([k, v]) => k !== 'description' && typeof v !== 'object')
+				.map(([k, v]) => `${k}: ${v}`)
 				.join('\n')
 	);
+	// the end of the file is what was just written
+	const tail = (card: HTMLElement) => {
+		const frame = requestAnimationFrame(() => {
+			const box = card.querySelector('.zs-scroll');
+			if (box) box.scrollTop = box.scrollHeight;
+		});
+		return () => cancelAnimationFrame(frame);
+	};
 	const open = (p: string) => panel.open(conversationsStore.activeConversation?.id ?? '', p);
 </script>
 
@@ -62,13 +70,13 @@
 
 {#if kind === 'write' || kind === 'edit'}
 	{#if !sheet}
-	<div class="nb-card">
+	<div class="nb-card nb-filecard" {@attach tail}>
 		{#if asDiff}
 			{@render head(path, true, content || undefined, `+${step.file?.added ?? 0} −${step.file?.removed ?? 0}`)}
 			<DiffView diff={step.diff!} {path} />
 		{:else}
 			{@render head(path, true, content || undefined)}
-			{#if content && !step.dropped}<CodeView fold={12} lang={path} line={22} live={writing} text={content} />{/if}
+			{#if content && !step.dropped}<CodeView lang={path} line={22} live={writing} numbers={false} text={content} />{/if}
 		{/if}
 	</div>
 	{/if}

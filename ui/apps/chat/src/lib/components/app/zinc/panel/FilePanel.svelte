@@ -2,7 +2,7 @@
 	// The chat's files beside it (over it on a narrow screen): a tab each, and the last output.
 	import { Copy, Download, X } from '@lucide/svelte';
 	import { call, saveBlob } from '#lib/services/zn.service.ts';
-	import { conversationsStore } from '#lib/stores/index.ts';
+	import { conversationsStore, settingsStore } from '#lib/stores/index.ts';
 	import { copyToClipboard } from '#lib/utils/index.ts';
 	import CodeView from '../steps/CodeView.svelte';
 	import { filesOf } from '../steps/files.ts';
@@ -50,7 +50,7 @@
 	const text = $derived(panel.active === OUTPUT ? output : (file?.content ?? got?.text));
 
 	const t = $derived(conversationsStore.activeMessages.findLast((m) => m.timings?.predicted_n)?.timings);
-	const speed = $derived(t?.predicted_n && t.predicted_ms ? `${Math.round((t.predicted_n / t.predicted_ms) * 1000)} tok/s` : '');
+	const speed = $derived(settingsStore.config.showMessageStats && t?.predicted_n && t.predicted_ms ? `${Math.round((t.predicted_n / t.predicted_ms) * 1000)} tok/s` : '');
 
 	async function save() {
 		if (!file) return;
