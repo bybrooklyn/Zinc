@@ -520,7 +520,13 @@ const Tests = struct {
 const EngineFlags = struct { oracle: []const []const u8, native: []const []const u8, metal_sim: bool };
 
 /// The engine's include path, system libraries and C and assembly files.
-fn addEngine(b: *std.Build, lib: *std.Build.Module, target: std.Build.ResolvedTarget, f: EngineFlags) void {
+fn addEngine(b: *std.Build, lib: *std.Build.Module, target: std.Build.ResolvedTarget, flags: EngineFlags) void {
+    // Mach-O has no export list here: the C files keep their symbols to themselves, so that
+    // libzinc.dylib shows only zinc.h's (which are Zig's).
+    var f = flags;
+    const hide: []const []const u8 = if (target.result.os.tag == .macos) &.{"-fvisibility=hidden"} else &.{};
+    f.oracle = std.mem.concat(b.allocator, []const u8, &.{ flags.oracle, hide }) catch @panic("OOM");
+    f.native = std.mem.concat(b.allocator, []const u8, &.{ flags.native, hide }) catch @panic("OOM");
     lib.addIncludePath(b.path("src"));
     if (target.result.os.tag == .windows) {
         for ([_][]const u8{ "ws2_32", "kernel32", "advapi32", "userenv" }) |l| lib.linkSystemLibrary(l, .{});
@@ -569,7 +575,7 @@ fn addEngine(b: *std.Build, lib: *std.Build.Module, target: std.Build.ResolvedTa
     lib.addCSourceFile(.{ .file = b.path("src/gpu/vulkan_hal.c"), .flags = f.native }); // empty on Apple
     if (f.metal_sim) addMetalSim(b, lib);
     // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror
-    lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = &.{ "-std=c99", "-O2" } });
+    lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = std.mem.concat(b.allocator, []const u8, &.{ &.{ "-std=c99", "-O2" }, hide }) catch @panic("OOM") });
     if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) { // SysV asm
         lib.addAssemblyFile(b.path("src/cpu/gemv_bp2_zen5.S"));
         lib.addAssemblyFile(b.path("src/cpu/gemv_bp3_zen5.S"));

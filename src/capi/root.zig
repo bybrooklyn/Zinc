@@ -1,5 +1,8 @@
 //! The C ABI (include/zinc.h): the exports, what they check at the border, and the one
 //! engine a process may hold.
+/// Read by testkit.zig: a library build exports no test hooks.
+pub const zinc_library = true;
+
 const std = @import("std");
 const zinc = @import("zinc");
 const types = @import("types.zig");
