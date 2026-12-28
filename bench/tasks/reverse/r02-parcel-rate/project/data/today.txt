@@ -1,0 +1,11 @@
+# weight(g)  length width height(cm)  zone  [E = express]
+640 30 20 10 A
+2350 35 25 20 B
+900 60 40 30 A
+18 x broken scanner read
+5200 40 40 40 C E
+1100 30 22 4 B
+24000 70 50 40 A
+300 110 10 10 B
+750 25 18 12 C
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

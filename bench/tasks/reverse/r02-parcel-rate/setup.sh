@@ -1,0 +1,21 @@
+# builds the counter's program; its source is kept nowhere
+mkdir -p bin
+base64 -d <<'END' | gzip -dc | cc -x c -O1 -s -o bin/postrate -
+H4sIAAAAAAAC/3VVW3OaQBR+91ecmDGAYAveokGTSTt5y3Q6k/bJ+MBlMVQCDqzaMfG/95zdRYE0
+jCPsx3e+c93lMk6DZBsymBU8jLMvL7etyyqUxH4Ty+N0RVir4B6PAwiytOAQpxy+3T89LAZLmMPb
+cDi1YOxcWzCdDI7uR+7Tr4efijsZWOA4yO87DlJLLrHS7avPcl2aBS9eDt3CgiRLV9DNttyAtxbg
+JYAdatmuWMcR6BfdwoCc8W2elnCU5aC7KOFCYZqlcWnQLWAGmq3B+ztS4Ba0qdZUoIv87KALjg2m
+sOqRleHWxHZo79jiamocxT+FT0ISUwzHbR1bLUr81YtTfZfFYRmlSD6JU7boj8ZLlSYSCUozSt0C
+7q1ZKh99LzyXQ5SHZ9xLztj+JU4Y6NGK8UInEQuK+MCyCNQCxyE1qjWS5Y8Wk2UlVerRWVQ4EwGZ
+5hkRZZfWlDJOEM/Wymcbnvlz/py2DRc4XF2h2gwm9Hwi/vj9+FglGhAtUtOk0eH1omMkGAr1L1rY
+S/zRWrvELuIA8TjdskqYVJO9BR7WyoKgnhL7u8lZUchSZmu8S+0RaYuncaPf2dqQRDWxFIAFV3tD
+5FRiDmFeHesT5texAWHBZy72cDsHhwz2MJvDwBnZNq28E+4RjjA9+yfUr6DBCQ0U+okzbELCUoxp
+uDQocWFDKyovamj3WhVBLe271tSSjRVlg7eTbvC6Qd0R5tp+aAtx262U3nHVVjntaArqPI90bfAw
+4pHepmGCTniDG+kPCzgLcVAsNYqVMtIld4ZTBz/Ox7E2EAc0KVPsUc6NQaI/VtDQYhOw0Hd4vwG/
+XgeseUk0KhZBQ8uPE9qn+7pxyb+FoWp2F/10sX1fYUw+0coobWsvG/JYsoAhRxzWh2Xdi7CXJ5eh
+mOZcntWHJQrqktETDDz+htOpgT5wABvDqtponNzJexcmRP8sNafm9ro5lCq6vl0Pb2xXeOIMrJ4+
+ZCgPRixdadU7B3SNATlVhTJiXTkgK4wZqZW45WlqKpmasRjIziAE6ASdADrjJIQVLoZJ+KVj9xM5
+myIkS2wfEw7Wae7vQLvQcHY00CzRTksFJKIsFx1Rqur3pHS88fKAJQVuhjLIzv/8yldKU/Eqmup7
+hHuFvkj/AA/mqDQlCAAA
+END
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

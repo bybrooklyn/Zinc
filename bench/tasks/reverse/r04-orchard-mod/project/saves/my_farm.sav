@@ -1,0 +1,12 @@
+return {
+  ["version"] = 1,
+  ["day"] = 36,
+  ["coins"] = 410,
+  ["items"] = {["honey"] = 3, ["seed"] = 12, ["plank"] = 4},
+  ["trees"] = {
+    {kind = "apple", age = 2}, {kind = "apple", age = 2}, {kind = "pear", age = 1},
+    {kind = "apple", age = 1}, {kind = "apple", age = 1}, {kind = "apple", age = 1},
+  },
+  ["mods"] = {["bees"] = {["hives"] = 3, ["made"] = 82}},
+}
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
