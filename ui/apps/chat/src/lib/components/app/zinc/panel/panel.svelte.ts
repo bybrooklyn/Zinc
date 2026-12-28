@@ -2,7 +2,7 @@
 const KEY = 'zincPanelClosed';
 export const OUTPUT = '\0output';
 /** a screen this wide has room for a file beside the chat */
-export const WIDE = 1200;
+const WIDE = 1200;
 
 function load(): Set<string> {
 	try {

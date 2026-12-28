@@ -11,7 +11,7 @@ export function site(url: string): string {
 	}
 }
 
-export function whyNot(summary: string): string {
+function whyNot(summary: string): string {
 	const s = summary ?? '';
 	if (/HTTP (401|403|451)/.test(s)) return 'it blocks programs';
 	if (/HTTP 429/.test(s)) return 'it is limiting requests';
