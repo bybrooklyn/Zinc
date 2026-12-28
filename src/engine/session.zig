@@ -1266,7 +1266,7 @@ pub const Session = struct {
             if (sel) |s| {
                 const was_k = k;
                 const was_kb = alt.len;
-                const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf);
+                const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf, if (dice) |x| x.made > 0 else false);
                 const cut = a.k < was_k or a.kb < was_kb;
                 if (cut) self.spec_stats.sel_trimmed += 1;
                 k = a.k;

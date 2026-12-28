@@ -49,11 +49,11 @@ test "a draft whose experts would come from the drive is not verified; with them
     for (0..L) |li| for (0..k) |e| {
         _ = p0.touch(li * f.t.layers[0].gu.len + e, 1); // the root's are there
     };
-    try t.expectEqual(0, s.choose(&d, &st, 0, 7, &.{9}, &.{}, 0, 0, null).ka);
+    try t.expectEqual(0, s.choose(&d, &st, 0, 7, &.{9}, &.{}, 0, 0, null, false).ka);
     for (0..L) |li| for (k..2 * k) |e| {
         _ = p0.touch(li * f.t.layers[0].gu.len + e, 1);
     };
-    try t.expectEqual(1, s.choose(&d, &st, 0, 7, &.{9}, &.{}, 0, 0, null).ka);
+    try t.expectEqual(1, s.choose(&d, &st, 0, 7, &.{9}, &.{}, 0, 0, null, false).ka);
 }
 
 test "a draft's likely experts are asked of the drive before its round, and the right ones counted" {
@@ -190,7 +190,7 @@ test "on file pages three drafts are made, and the unsure ones are not checked" 
     for ([_][3]f32{ .{ 0.99, 0.98, 0.97 }, .{ 0.95, 0.2, 0.9 }, .{ 0.1, 0.9, 0.9 } }, [_]usize{ 3, 1, 0 }) |conf, want| {
         var out = [_]u32{ 5, 6, 7 };
         const own = out;
-        try t.expectEqual(want, s.apply(&d, &st, 1, 2, &out, 3, &.{}, &own, &conf).k);
+        try t.expectEqual(want, s.apply(&d, &st, 1, 2, &out, 3, &.{}, &own, &conf, false).k);
     }
 }
 
