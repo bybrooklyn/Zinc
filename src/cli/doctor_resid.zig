@@ -24,7 +24,10 @@ pub fn check(r: anytype, meminfo: []const u8, user: []const u8, avail_fallback: 
         .lock => return r.line(.ok, "residency", "experts locked in RAM (the memlock limit allows it)", .{}),
         .floor_here => return r.line(.ok, "residency", "a cgroup floor of {d:.0} GiB keeps the experts in RAM ({s})", .{ gb, g.?.path() }),
         .rescope => return r.line(.ok, "residency", "serve and chat re-run in a systemd user scope with a {d:.0} GiB floor (no root needed)", .{gb}),
-        .copy => try r.line(.ok, "residency", "serve and chat copy the experts into RAM (no root needed; the copy can be swapped under extreme pressure)", .{}),
+        .copy => if (@import("builtin").os.tag == .windows)
+            try r.line(.ok, "residency", "serve and chat copy the experts into RAM (no root needed; the copy can be swapped under extreme pressure)", .{})
+        else
+            try r.line(.warn, "residency", "the experts stay file-mapped; ZINC_EXPERTS_RAM=1 would copy the experts into RAM (a copy cannot be taken back, only swapped)", .{}),
         .mapped => {
             try r.line(.warn, "residency", "too little free RAM to copy the experts: they stay file-mapped, and the first token after idle takes seconds", .{});
             try r.fix("close heavy apps (the copy needs the experts + 2 GiB free, counting some swap)", .{});

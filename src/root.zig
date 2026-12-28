@@ -18,6 +18,7 @@ pub const draft_pick = @import("cli/draft_pick.zig");
 pub const debug_env = @import("debug_env");
 pub const build_info = @import("build_info"); // version and commit, set by build.zig
 pub const shutdown = @import("sys/shutdown.zig");
+pub const crumb = @import("sys/crumb.zig");
 pub const pen = @import("sys/pen.zig");
 pub const private = @import("sys/private.zig");
 pub const guard = @import("sys/guard.zig");
@@ -195,6 +196,7 @@ test {
     _ = @import("engine/offload.zig"); // its tests ran in no build
     _ = @import("gpu/ptx_pin_test.zig");
     _ = @import("gpu/tensor_cores.zig");
+    _ = @import("sys/crumb.zig");
     _ = @import("sys/win_topo.zig");
     _ = @import("engine/xtier3.zig"); // its tests ran in no build
     _ = @import("engine/skinny_test.zig");

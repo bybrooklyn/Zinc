@@ -88,6 +88,9 @@ pub const Governor = struct {
     psi_fd: ?libc.fd_t = null,
     xl: ?XLock = null,
     gate: std.atomic.Value(u32) = .init(0), // requests in flight, or gov_held: the governor
+    /// The experts' lock is off for want of RAM (ladder.lockShort); `unpinned`: the driver's too.
+    short: std.atomic.Value(bool) = .init(false),
+    unpinned: bool = false,
     level: std.atomic.Value(u8) = .init(0),
     idle_since: std.atomic.Value(u64) = .init(0),
     shrinks: u64 = 0,
@@ -118,6 +121,7 @@ pub const Governor = struct {
         if (@import("../engine/ram_budget.zig").current != null) {
             g.cfg.target = @import("../engine/ram_budget.zig").ladder_target;
             g.cfg.green = @import("../engine/ram_budget.zig").ladder_target;
+            g.cfg.lock_line = @import("../engine/ram_budget.zig").ladder_target;
             // on a Mac the experts' file pages take what is free down to their own reserve
             if (@import("../sys/os.zig").darwin) g.cfg.green = 256 << 20;
         }
@@ -182,7 +186,9 @@ pub const Governor = struct {
             if (n == gov_held) std.Io.sleep(g.io, .fromMilliseconds(1), .awake) catch {};
         }
         if (g.o.idle) |i| i.wake();
-        if (g.xl) |*x| _ = x.relock(g.level.load(.monotonic) == @backingInt(Level.ok));
+        if (!g.short.load(.monotonic)) if (g.xl) |*x| {
+            _ = x.relock(g.level.load(.monotonic) == @backingInt(Level.ok));
+        };
     }
 
     /// Free RAM and VRAM now (`zn pause`): wait up to `deadline_ms` for running
@@ -282,12 +288,13 @@ pub const Governor = struct {
         // and the warm start's experts copy will take its share. Nothing else comes off: what macOS
         // counts as available has none of the pages the GPU has wired, so taking our own off again
         // left "0 MB free" beside 5 GB and every cache was given up within minutes
-        const experts: u64 = if (unlocked or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0;
+        const experts: u64 = if ((unlocked and !g.short.load(.monotonic)) or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0; // (let go for want of RAM: not taken off, or every cache stays gone)
         const warm = @import("../engine/warm.zig").pendingBytes();
         const mac = @import("../sys/os.zig").darwin;
         const s: ladder.Sample = .{ .now_ms = now, .avail = r.mem.avail -| (experts + warm), .some10 = r.p.some10, .full10 = r.p.full10, .trigger = trigger, .swapin = x.swapin, .swapout = if (mac) x.swapout else 0, .squeeze = if (mac) x.squeeze else 0, .cg_high = x.cg_high, .cg_max = x.cg_max, .exact = g.xl != null or g.o.copied, .regrow = g.regrow() };
         const a = g.lad.step(g.cfg, s);
         g.level.store(@backingInt(g.lad.level), .monotonic);
+        if (g.xl) |*l| g.lockFor(l, r.mem.avail -| (warm + r.mem.doubtful()));
         // released (idle, paused): the caches are at 0 and wake restores them as they were
         const released = if (g.o.idle) |i| i.state.load(.acquire) != .active else false;
         if (a != .none and !released and g.tryGate()) {
@@ -297,7 +304,7 @@ pub const Governor = struct {
             g.gate.store(0, .release);
             if (!@import("builtin").is_test) std.debug.print("zn: RAM {s}: {s} ({s}; {d} MB available less {d} MB of experts and {d} MB still to be copied; swap in {d:.0} out {d:.0}, compressed {d:.0} pages/s)\n", .{ if (a == .shrink) "given back" else "taken again", @tagName(rung), ladder.cause(g.cfg, s), r.mem.avail >> 20, experts >> 20, warm >> 20, x.swapin, x.swapout, x.squeeze });
         }
-        if (g.xl) |*l| if (!unlocked and ladder.unlockIdle(g.cfg, g.lad.level, now -| g.idle_since.load(.monotonic)) and g.tryGate()) {
+        if (g.xl) |*l| if (l.locked.load(.acquire) and ladder.unlockIdle(g.cfg, g.lad.level, now -| g.idle_since.load(.monotonic)) and g.tryGate()) {
             g.unpin(); // or the kernel cannot take a page of them
             _ = l.unlock();
             g.gate.store(0, .release);
@@ -310,6 +317,27 @@ pub const Governor = struct {
         while (!g.mu.tryLock()) std.atomic.spinLoopHint();
         defer g.mu.unlock();
         g.snap = .{ .r = r, .x = x, .raw = ladder.raw(g.cfg, s), .vram = vram, .triggers = g.snap.triggers + @intFromBool(trigger) };
+    }
+
+    /// The experts' lock against the free RAM, every tick, requests running or not (munlock moves
+    /// nothing). What the card's driver holds page-locked goes too, at the first quiet moment.
+    fn lockFor(g: *Governor, l: *XLock, avail: u64) void {
+        const was = g.short.load(.monotonic);
+        // (under a floor the experts are in MemAvailable even while held)
+        const free = if (!was and g.o.floor_cg != null) avail -| l.bytes.len else avail;
+        const now = ladder.lockShort(was, free, l.bytes.len, g.cfg.lock_line);
+        g.short.store(now, .monotonic);
+        if (!now) {
+            g.unpinned = false;
+            return;
+        }
+        if (!was and l.locked.load(.acquire) and !@import("builtin").is_test) std.debug.print("zn: RAM short ({d} MB available): the experts are no longer locked\n", .{avail >> 20});
+        if (!g.unpinned and g.tryGate()) {
+            g.unpin();
+            g.unpinned = true;
+            g.gate.store(0, .release);
+        }
+        _ = l.unlock();
     }
 
     /// Bytes undoing the current top rung would take.

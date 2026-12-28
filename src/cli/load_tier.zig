@@ -23,13 +23,15 @@ pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io
     const mapped = std.mem.eql(u8, load.experts_mode, "mapped");
     const copied = std.mem.eql(u8, load.experts_mode, "ram") and engine.warm.total_bytes == bytes.len; // in place
     if (!mapped and !copied) return;
+    // (the tier is anonymous copies: without a RAM budget they stay file pages on Linux)
+    if (mapped and engine.ram_budget.current == null and @import("builtin").os.tag == .linux) return;
     var budget: u64 = bytes.len;
     if (mapped) {
         var z = std.mem.zeroes(engine.placement.Sizes);
         z.experts_file = bytes.len;
         z.conv_tok = engine.placement.qwen4.conv_tok;
         z.conv_fixed = engine.placement.qwen4.conv_fixed;
-        budget = if (engine.ram_budget.current) |b| b.experts else engine.placement.plan(z, null, load.availableRam(io), engine.placement.want.fromEnv()).experts_tier;
+        budget = if (engine.ram_budget.current) |b| b.experts else engine.placement.plan(z, null, load.availableRam(io) -| engine.ram_budget.runtime_floor, engine.placement.want.fromEnv()).experts_tier; // (the card's setup is to come)
         if (budget == 0) return;
     }
     const t = try xtier.Tiers.create(std.heap.page_allocator, layers, bytes, budget, copied);

@@ -174,6 +174,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
         const chunk = tokens[done..end];
         const n = chunk.len;
         const p0 = st.pos;
+        @import("../sys/crumb.zig").at(.prefill, p0);
         st.streams = own;
         undo.keep(st, n);
         for (chunk, 0..) |tok, t| {

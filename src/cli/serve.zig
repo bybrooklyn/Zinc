@@ -596,8 +596,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     const planned = if (engine.ram_budget.current) |b| b.kv + b.sessions else if (engine.placement.current) |p| (if (p.ram != null) p.session_bytes else null) else null;
     const free_ram = if (saved.ram_mib > 0) @min(slots.availableRam(io), saved.ram_mib << 20) else slots.availableRam(io);
     const budget = planned orelse slots.defaultBudget(&model, ctx, n_sessions, free_ram);
-    // shared prompt prefixes: a quarter of that, at least an agent's system prompt and tools
-    const prefix_budget = @max(budget / 4, slots.perConversation(&model, @min(ctx, 32768)));
+    const prefix_budget = slots.prefixShare(budget, slots.perConversation(&model, @min(ctx, 32768)), engine.ram_budget.current != null);
     const serial = envOn("ZINC_SERIAL");
     var prefixes = PrefixCache.init(gpa, prefix_budget); // ZINC_SERIAL's (the scheduler has one)
     defer prefixes.deinit();

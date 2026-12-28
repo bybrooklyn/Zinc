@@ -70,11 +70,11 @@ test "tiers: 16 GB keeps part, 24 and 32 GB all" {
     if (@import("builtin").os.tag.isDarwin()) return; // one pool there: placement_mac.zig
     // the budget such a machine gets by itself, not the plan without one
     try t.expectEqual((try rb.split(placement.qwen4, rb.autoLite(16 * GiB).?, placement.working, .{ .trunk_on_gpu = true })).experts, inRam(16 * GiB, true));
-    try t.expect(inRam(16 * GiB, true) > inRam(16 * GiB, false));
+    try t.expectEqual(inRam(16 * GiB, false), inRam(16 * GiB, true)); // the rings and runtime take the trunk's room
     try t.expectEqual(z, inRam(24 * GiB, true));
     var buf: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try table(2 * GiB, true, &w);
-    try t.expect(std.mem.indexOf(u8, w.buffered(), "16 GB of RAM: the busiest 72% in RAM (9.38 GiB), up to 15% more on the card, the rest read from the SSD\n") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "16 GB of RAM: the busiest 61% in RAM (7.88 GiB), up to 15% more on the card, the rest read from the SSD\n") != null);
     try t.expect(std.mem.indexOf(u8, w.buffered(), "32 GB of RAM: all 12.97 GiB in RAM\n") != null);
 }
