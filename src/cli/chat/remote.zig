@@ -1018,8 +1018,8 @@ test "the request carries the settings and the conversation" {
     // a stable zinc_conversation rides every turn (warm shells + approvals persist)
     try std.testing.expect(v.object.get("zinc_conversation").?.string.len > 0);
     const conv1 = v.object.get("zinc_conversation").?.string;
-    // the answer's 99 and an auto thinking budget for a short message
-    try std.testing.expectEqual(@as(i64, 99 + 512), v.object.get("max_tokens").?.integer);
+    // the answer's 99 and the auto thinking budget: high, for a short message too
+    try std.testing.expectEqual(@as(i64, 99 + think_level.high), v.object.get("max_tokens").?.integer);
     try std.testing.expect(v.object.get("thinking_budget") == null);
     c.think = .{ .tokens = 300 };
     const b2 = try r.body(a, &c);
