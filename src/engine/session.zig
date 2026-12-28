@@ -144,6 +144,8 @@ pub const Session = struct {
     runner: ?Runner = null,
     /// A cap on thinking tokens (think_budget.zig), set and cleared by the caller.
     think: ?*think_budget.Budget = null,
+    /// Tokens of thinking still to come before the cap: no round feeds more (think_budget).
+    think_room: usize = std.math.maxInt(usize),
     /// The same cap on its way through the runner, which keeps it inside the reply; set by think_budget.
     cap: ?@import("think_cap.zig").Cap = null,
     /// Token counts of the reply being generated (sampler penalties), set by streamPlain.
@@ -1201,7 +1203,7 @@ pub const Session = struct {
             const round_start = self.st.decodeNow();
             const start_ns = Gpu.now();
             if (copy) |c| if (self.constraint == null or self.constraint.?.forced().len == 0) {
-                if (try self.longRound(alloc, params, stop_id, last, budget - produced - 1, c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
+                if (try self.longRound(alloc, params, stop_id, last, @min(budget - produced - 1, self.think_room), c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
                     if (d.accept) |accept| accept(d.ctx, run.items[0..consumed], run_rows.items);
                     if (self.st.decode_profile) |profile| {
                         profile.device_calls += 1;
@@ -1214,7 +1216,7 @@ pub const Session = struct {
                     continue;
                 }
             };
-            const out = tokens[1..][0..@min(cap, budget - produced - 1)];
+            const out = tokens[1..][0..@min(cap, budget - produced - 1, self.think_room)];
             const history_len = self.history.items.len;
             try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
             self.history.appendAssumeCapacity(last);

@@ -161,3 +161,46 @@ test "under one shared cap the thinking leaves room: an answer always follows" {
     // thinking, bridge, </think>, then answer tokens
     try testing.expect(r.ids.items.len > b.thought + bridge.len + 1);
 }
+
+test "drafting never carries the thinking past the cap: the reply is the plain one's" {
+    const gpa = testing.allocator;
+    var ckpt = model_zig.Checkpoint.init(gpa);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try model_zig.Model.init(gpa, &ckpt, testdata.config);
+    defer model.deinit();
+    const prompt = [_]u32{ 11, 22, 33, 44, 55, 66, 77 };
+    var plain = try Session.init(gpa, &model, null);
+    defer plain.deinit();
+    const free = try plain.generate(gpa, &prompt, 12, null, .{});
+    defer gpa.free(free);
+    var end: u32 = 3;
+    while (std.mem.indexOfScalar(u32, free, end) != null) end += 1;
+    // a drafter that is always right: every round would run over the cap
+    const Right = struct {
+        next: []const u32,
+        at: usize,
+        fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            const n = @min(out.len, s.next.len -| (history.len - s.at));
+            @memcpy(out[0..n], s.next[history.len - s.at ..][0..n]);
+            return n;
+        }
+    };
+    var right: Right = .{ .next = free, .at = prompt.len };
+    const bridge = [_]u32{ 5, 6 };
+    for (1..6) |limit| {
+        var replies: [2]Rec = .{ .{}, .{} };
+        defer for (&replies) |*r| r.ids.deinit(gpa);
+        for (&replies, 0..) |*r, drafting| {
+            var s = try Session.init(gpa, &model, null);
+            defer s.deinit();
+            if (drafting == 1) s.speculative = .{ .drafter = .{ .ctx = &right, .propose = Right.propose }, .max_draft = 6 };
+            var b: Budget = .{ .limit = limit, .end = end, .bridge = &bridge, .answer = 4 };
+            s.think = &b;
+            _ = try s.generateStream(gpa, &prompt, 40, null, .{}, r, Rec.on);
+            try testing.expect(b.cut);
+        }
+        try testing.expectEqualSlices(u32, replies[0].ids.items, replies[1].ids.items);
+    }
+}
