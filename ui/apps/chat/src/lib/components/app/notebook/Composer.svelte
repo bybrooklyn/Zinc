@@ -1,7 +1,7 @@
 <script lang="ts">
 	// The one wide field. While a turn runs, what is sent waits its turn (held.ts).
 	import { Square, X } from '@lucide/svelte';
-	import { ChatAttachmentsList, ChatFormActionsAdd, ChatFormInputFileInputInvisible, ZincContextGauge, ZincControls } from '#lib/components/app/index.ts';
+	import { ChatAttachmentsList, ChatFormActionsAdd, ChatFormInputFileInputInvisible, ZincContextGauge } from '#lib/components/app/index.ts';
 	import { offered, takePrompt } from '#lib/components/app/zinc/rich/rich-prompt.svelte.ts';
 	import { OPEN_OVERLAY_SELECTOR, SETTING_CONFIG_DEFAULT } from '#lib/constants/index.ts';
 	import { setChatFormActionsContext } from '#lib/contexts/index.ts';
@@ -12,6 +12,7 @@
 	import { hapticTap, isIMEComposing, shouldTypeToFocus } from '#lib/utils/index.ts';
 	import { tick, untrack } from 'svelte';
 	import Icon from './Icon.svelte';
+	import Options from './Options.svelte';
 	import { decide, seen } from './held.ts';
 	import { held } from './held.svelte.ts';
 
@@ -113,6 +114,22 @@
 			void send(step.next.text, files.get(step.next.id) ?? []);
 		}, 600);
 		return () => clearTimeout(timer);
+	});
+
+	// the field grows and shrinks smoothly, its bottom edge still; the text is never scrolled by it
+	let height = 0;
+	let growing: Animation | undefined;
+	$effect(() => {
+		void message;
+		if (!box) return;
+		const from = growing?.playState === 'running' ? box.offsetHeight : height;
+		growing?.cancel();
+		const to = (height = box.offsetHeight);
+		if (!from || from === to || matchMedia('(prefers-reduced-motion: reduce)').matches) return void (box.style.overflow = '');
+		const max = box.scrollHeight > box.clientHeight;
+		if (!max) box.style.overflow = 'hidden';
+		growing = box.animate([{ height: `${from}px`, minHeight: 0 }, { height: `${to}px`, minHeight: 0 }], { duration: 150, easing: 'ease-out' });
+		growing.onfinish = () => box && (box.style.overflow = '');
 	});
 
 	const config = $derived(settingsStore.config);
@@ -232,7 +249,8 @@
 			<ChatAttachmentsList bind:uploadedFiles class="nb-files" limitToSingleRow {onFileRemove} />
 		{/if}
 		<div class="nb-line">
-			{#if !stopping}<div class="nb-add"><ChatFormActionsAdd /></div>{/if}
+			<div class="nb-add"><ChatFormActionsAdd /></div>
+			<Options {disabled} />
 			<textarea
 				aria-label="Message"
 				bind:this={box}
@@ -243,19 +261,14 @@
 				placeholder={loading ? 'Write your next message' : 'Ask Zinc'}
 				rows="1"
 			></textarea>
-			{#if !stopping}
-				<div class="nb-tools">
-					{#if full}<ZincContextGauge />{/if}
-					<ZincControls {disabled} />
-				</div>
-			{/if}
+			{#if full}<div class="nb-tools"><ZincContextGauge /></div>{/if}
 			{#if loading && has}
-				<button aria-label="Stop" class="nb-quiet-stop" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Square size={14} /></button>
+				<button aria-label="Stop" class="nb-btn" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" /></button>
 			{/if}
 			{#if stopping}
-				<button aria-label="Stop" class="nb-go" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" size={18} /></button>
+				<button aria-label="Stop" class="nb-go" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" /></button>
 			{:else}
-				<button aria-label={loading ? 'Send when done' : 'Send'} class="nb-go" disabled={!has || disabled || reading} title="Send" type="submit"><Icon name="send" size={18} /></button>
+				<button aria-label={loading ? 'Send when done' : 'Send'} class="nb-go" disabled={!has || disabled || reading} title="Send" type="submit"><Icon name="send" /></button>
 			{/if}
 		</div>
 	</div>

@@ -91,31 +91,15 @@ button.nb-note:hover { color: var(--nb-text); }
 .nb-actions button:hover { color: var(--nb-text); }
 
 /* the field */
-.nb-composer { display: grid; grid-template-columns: 150px minmax(0, 1fr); column-gap: 28px; }
-.nb-aside { align-self: center; text-align: right; font: 14px var(--nb-font); color: var(--nb-margin); }
-.nb-aside button:hover { color: var(--nb-text); }
-.nb-field { min-width: 0; padding: 16px 18px; border-radius: 16px; background: var(--nb-field); font: 16px/1.5 var(--nb-font); color: var(--nb-dim); }
-.nb-line { display: flex; align-items: flex-end; gap: 10px; }
-.nb-line textarea { flex: 1; min-width: 0; min-height: 30px; max-height: 40dvh; resize: none; field-sizing: content; padding: 3px 0; border: 0; background: none; font: inherit; line-height: 24px; color: var(--nb-text); }
-.nb-line textarea:focus, .nb-line textarea:focus-visible { outline: none !important; box-shadow: none; }
-.nb-line textarea::placeholder { color: var(--nb-dim); opacity: 1; }
-.nb-tools { display: flex; align-items: center; gap: 4px; height: 30px; margin-right: 8px; }
-.nb-add { display: flex; align-items: center; height: 30px; margin-right: 4px; }
-.nb-add button { width: 22px; height: 30px; background: none; color: var(--nb-dim); }
-.nb-add button:hover { color: var(--nb-text); background: none; }
-.nb-tools button { height: 30px; min-width: 30px; background: none; color: var(--nb-dim); font: 14px var(--nb-font); }
-.nb-tools button:hover { color: var(--nb-text); background: none; }
-.nb-go { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 10px; background: var(--nb-orange); color: #1a1816; }
-.nb-go:disabled { opacity: 0.4; }
-.nb-quiet-stop { display: grid; place-items: center; width: 30px; height: 30px; color: var(--nb-dim); }
 .nb-files { padding-bottom: 12px; }
 .nb-down { position: absolute; top: -42px; left: 50%; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 10px; background: var(--nb-field); color: var(--nb-dim); z-index: 2; }
 
 /* a new chat (proposed/start-page.png, not agreed yet: all of it is here): one line and the
    field in the middle of the sheet; the field moves down with the first message */
 .nb-start .nb-scroll { display: none; }
-.nb-start .nb-foot { flex: 1; justify-content: center; gap: 28px; max-width: none; padding: 0 60px 70px; }
-.nb-start .nb-composer { grid-template-columns: minmax(0, 720px); justify-content: center; }
+/* the field's bottom edge stays where it is while it grows, so the two are set from below */
+.nb-start .nb-foot { flex: 1; justify-content: flex-end; gap: 28px; max-width: none; padding: 0 60px calc(50dvh - 35px); }
+.nb-start .nb-composer { grid-template-columns: minmax(0, 740px); justify-content: center; }
 .nb-start .nb-composer .nb-aside, .nb-start .nb-down { display: none; }
 .nb-hello { text-align: center; font: 500 28px/1.55 var(--nb-font); color: var(--nb-bright); }
 
@@ -151,14 +135,14 @@ button.nb-note:hover { color: var(--nb-text); }
 @container (max-width: 699px) {
 	.nb-column { padding: 34px 14px 14px 24px; }
 	.nb-foot { padding: 0 24px 22px; }
-	.nb-start .nb-foot { padding: 0 24px 70px; }
-	.nb-row, .nb-composer { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+	.nb-start .nb-foot { padding: 0 24px calc(50dvh - 35px); }
+	.nb-hello { font-size: 23px; }
+	.nb-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
 	.nb-margin, .nb-body { grid-column: 1; }
 	.nb-margin { align-items: flex-start; text-align: left; padding-top: 0; }
-	.nb-margin:empty, .nb-body:empty, .nb-aside:empty { display: none; }
+	.nb-margin:empty, .nb-body:empty { display: none; }
 	.nb-note { flex-direction: row; flex-wrap: wrap; column-gap: 8px; align-items: baseline; text-align: left; }
 	.nb-note > span + span::before { content: '· '; }
-	.nb-aside { text-align: left; }
 	.nb-reply > .nb-actions { left: 0; }
 	.nb-bubble { max-width: 85%; }
 }

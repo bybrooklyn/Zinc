@@ -8,6 +8,7 @@
 	import Sidebar from './Sidebar.svelte';
 	import './notebook.css';
 	import './frame.css';
+	import './composer.css';
 
 	let { children }: { children: Snippet } = $props();
 </script>
