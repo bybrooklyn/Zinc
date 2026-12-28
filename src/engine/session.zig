@@ -1096,6 +1096,7 @@ pub const Session = struct {
             } else try sampler.sampleC(alloc, logits, params, self.counts, self.prng.random());
             const id = if (self.output) |o| o.ids[index] else index;
             if (self.counts) |ct| try ct.add(self.gpa, id);
+            if (debug_env.topOut()) |f| if (self.output == null) @import("likely.zig").note(f, logits, id);
             return id;
         };
         const row = try alloc.dupe(f32, logits);
@@ -1504,7 +1505,7 @@ pub const Session = struct {
     /// (nothing else reads them then); ZINC_ROUND_ROWS=1 keeps the rows (A/B).
     fn greedyRounds(self: *const Session, params: sampler.SampleParams) bool {
         // no penalty active: argmax fast paths ignore penalties and skip counts
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows();
+        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows() and debug_env.topOut() == null;
     }
 
     /// Plain greedy decode here can likewise bring back only the argmax: at
@@ -1529,6 +1530,7 @@ pub const Session = struct {
             const row: []f32 = if (long) |r| (if (r.buf.len > 0) r.row(w.position) else &.{}) else lg[w.position * V ..][0..V];
             if (self.constraint) |c| if (c.apply(row, null) == 0) break stop_id orelse self.model.cfg.eos_token_id;
             const chosen = top orelse try self.sampleVerified(alloc, row, params, draft, if (dice) |x| x.at(w.position) else null);
+            if (debug_env.topOut()) |f| if (row.len > 0) @import("likely.zig").note(f, row, chosen);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             if (self.constraint) |c| c.advance(chosen);
             w.ns += self.decodeElapsed(start);
@@ -1555,6 +1557,7 @@ pub const Session = struct {
             const r = if (on[0]) p else la + p;
             const start = self.st.decodeNow();
             const chosen = if (ids) |g| g[r] else try self.sampleVerified(alloc, lg[r * V ..][0..V], params, da orelse db, if (dice) |x| x.at(p) else null);
+            if (debug_env.topOut()) |f| @import("likely.zig").note(f, lg[r * V ..][0..V], chosen);
             if (self.counts) |ct| try ct.add(self.gpa, chosen);
             w.ns += self.decodeElapsed(start);
             const next = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };
