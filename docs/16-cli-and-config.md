@@ -213,7 +213,9 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_ANE` | Mac, off: `1` multiplies a prompt's large trunk matrices on the Neural Engine through Core ML (docs/32, "The Neural Engine"). The engine computes in fp16: not the processor's bits. Being measured. |
 | `ZINC_ANE_PROF` | A line for each Neural Engine call: the time to fill its surfaces, to run and to read the answer. |
 | `ZINC_ANE_CHECK` | With `ZINC_ANE=1`: a few tokens of each call against the float product of the same int8 weights, the engine's error and the processor's. |
-| `ZINC_KLD_SELF` | `zn kld --save F`: `write` saves this run's logits after reading the text as a prompt (every 8th position), `read` compares with them; `ref` takes `F` as a directory of BF16 reference windows and reads each without and with the Neural Engine, for `ZINC_KLD_SECONDS` (420). |
+| `ZINC_ANE_SKIP` | With `ZINC_ANE=1`: matrix sizes that stay on the processor, as `2048x4096,512x2048`. |
+| `ZINC_ANE_SCALE` | With `ZINC_ANE=1`: `0` gives the engine weights and activations unscaled (else each weight row and token is scaled by a power of two and the answer scaled back). |
+| `ZINC_KLD_SELF` | `zn kld --save F`: `write` saves this run's logits after reading the text as a prompt (every 8th position), `read` compares with them; `ref` takes `F` as a directory of BF16 reference windows and reads each on the processor, on the Neural Engine, and on the processor with float activations in its place, for `ZINC_KLD_SECONDS` (420). |
 | `ZINC_PF_NEXT` | A prompt read on the processor asks the drive for the next layer's experts early (docs/32). On by default on macOS, off elsewhere; `0` or `1` decides. |
 | `ZINC_METAL_DRAFT` | Mac with `ZINC_XGPU=1`: `1` lets the small draft head (`mtp-small.safetensors`) guess up to three words ahead on the CPU, and the GPU checks them in one go. Default: off, being measured. |
 | `ZINC_METAL_FILL` | Mac with the GPU on. A tiny kernel runs beside a reply or a prompt, because macOS takes the GPU's clock down to a quarter in the gaps between launches. It ends 50 ms after the last launch. `0`: off. Default: on. |

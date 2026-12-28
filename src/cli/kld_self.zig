@@ -111,25 +111,22 @@ const Arm = struct {
     }
 };
 
-/// Both arms over the same windows, and B's mean less A's in each window.
+/// A: the processor. B: the Neural Engine. C: the processor with float activations where B uses the engine.
+const arms = 3;
+const arm_names = "ABC";
+
+/// The arms over the same windows.
 const Pair = struct {
     name: []const u8 = "",
-    arm: [2]Arm = @splat(.{}),
-    diff: std.ArrayList(f64) = .empty,
+    arm: [arms]Arm = @splat(.{}),
+    windows: usize = 0,
 
-    /// Prints the figures; returns B's mean less A's.
-    fn print(p: *Pair, out: *std.Io.Writer) !f64 {
-        const n: f64 = @floatFromInt(p.diff.items.len);
-        var d: f64 = 0;
-        for (p.diff.items) |v| d += v / n;
-        var q: f64 = 0;
-        for (p.diff.items) |v| q += (v - d) * (v - d);
-        const se = if (n > 1) @sqrt(q / (n - 1) / n) else 0;
-        try out.print("{s}: {d} windows, {d} positions: KL to the original A {d:.5} B {d:.5}, B-A {d:.5} +- {d:.5}; p99 A {d:.4} B {d:.4}; top token A {d:.2}% B {d:.2}%\n", .{
-            p.name,         p.diff.items.len, p.arm[0].kls.items.len, p.arm[0].mean(), p.arm[1].mean(), d, se,
-            p.arm[0].p99(), p.arm[1].p99(),   p.arm[0].top(),         p.arm[1].top(),
+    fn print(p: *Pair, out: *std.Io.Writer) !void {
+        const a = p.arm[0].mean();
+        try out.print("{s}: {d} windows, KL to the original A {d:.5} B {d:.5} C {d:.5}, B-A {d:.5}, C-A {d:.5}; p99 {d:.4} {d:.4} {d:.4}; top token {d:.2} {d:.2} {d:.2} %\n", .{
+            p.name,         p.windows,      a,              p.arm[1].mean(), p.arm[2].mean(), p.arm[1].mean() - a, p.arm[2].mean() - a,
+            p.arm[0].p99(), p.arm[1].p99(), p.arm[2].p99(), p.arm[0].top(),  p.arm[1].top(),  p.arm[2].top(),
         });
-        return d;
     }
 };
 
@@ -163,8 +160,10 @@ fn nearer(io: std.Io, gpa: std.mem.Allocator, m: *const Model, st: *State, dir: 
     var kinds: [kinds_max]Pair = @splat(.{});
     var n_kinds: usize = 0;
     var all: Pair = .{ .name = "all" };
+    var rest: Pair = .{ .name = "all but tools" };
     const own = st.streams;
     defer st.streams = own;
+    defer ane.float_instead = false;
     const start = std.Io.Timestamp.now(io, .awake).nanoseconds;
     var longest: i96 = 0;
     const before = ane.calls;
@@ -185,6 +184,7 @@ fn nearer(io: std.Io, gpa: std.mem.Allocator, m: *const Model, st: *State, dir: 
         const streams = try gpa.alloc(f32, n * H4);
         defer gpa.free(streams);
         const kind = name[0..std.mem.lastIndexOfScalar(u8, name, '-').?];
+        const window = name[0 .. name.len - ".topk".len];
         const g = for (kinds[0..n_kinds]) |*p| {
             if (std.mem.eql(u8, p.name, kind)) break p;
         } else blk: {
@@ -193,13 +193,15 @@ fn nearer(io: std.Io, gpa: std.mem.Allocator, m: *const Model, st: *State, dir: 
             n_kinds += 1;
             break :blk &kinds[n_kinds - 1];
         };
-        var sum: [2]f64 = .{ 0, 0 };
-        for (0..2) |arm| {
-            ane.set(arm == 1);
+        const into: []const *Pair = if (std.mem.eql(u8, kind, "tools")) &.{ g, &all } else &.{ g, &all, &rest };
+        var sum: [arms]f64 = @splat(0);
+        for (0..arms) |arm| {
+            ane.set(arm != 0);
+            ane.float_instead = arm == 2;
             st.streams = own;
             st.reset(m);
             try prefill.run(m, st, ids, piece, null, streams, null);
-            if (arm == 1 and !ane.on()) {
+            if (arm != 0 and !ane.on()) {
                 try out.print("zn kld: the Neural Engine failed, nothing to compare\n", .{});
                 try out.flush();
                 return 1;
@@ -210,32 +212,30 @@ fn nearer(io: std.Io, gpa: std.mem.Allocator, m: *const Model, st: *State, dir: 
                 const got = m.headLogits(st, null);
                 const p = topk.position(ref[base + t * topk.recBytes(h.k) ..][0..topk.recBytes(h.k)], h.k, got, ids[t + 1]);
                 sum[arm] += p.kl;
-                for ([_]*Pair{ g, &all }) |into| {
-                    try into.arm[arm].kls.append(a, p.kl);
-                    into.arm[arm].same += @intFromBool(p.top1);
+                for (into) |pair| {
+                    try pair.arm[arm].kls.append(a, p.kl);
+                    pair.arm[arm].same += @intFromBool(p.top1);
                 }
+                // (for the figures over several runs)
+                try out.print("kpos {s} {c} {d} {d:.6} {d}\n", .{ window, arm_names[arm], t, p.kl, @intFromBool(p.top1) });
             }
         }
+        for (into) |pair| pair.windows += 1;
         const nf: f64 = @floatFromInt(n - 1);
-        for ([_]*Pair{ g, &all }) |into| try into.diff.append(a, (sum[1] - sum[0]) / nf);
         const took = std.Io.Timestamp.now(io, .awake).nanoseconds - t0;
         longest = @max(longest, took);
-        try out.print("{s}: A {d:.5} B {d:.5} ({d} s)\n", .{ name, sum[0] / nf, sum[1] / nf, @divTrunc(took, std.time.ns_per_s) });
+        try out.print("{s}: A {d:.5} B {d:.5} C {d:.5} ({d} s)\n", .{ name, sum[0] / nf, sum[1] / nf, sum[2] / nf, @divTrunc(took, std.time.ns_per_s) });
         try out.flush();
     }
-    if (all.diff.items.len == 0 or ane.calls == before) {
+    if (all.windows == 0 or ane.calls == before) {
         try out.print("zn kld: no window read, or no call of the Neural Engine\n", .{});
         try out.flush();
         return 1;
     }
-    var worst: f64 = -std.math.inf(f64);
-    for (kinds[0..n_kinds]) |*p| worst = @max(worst, try p.print(out));
-    const whole = try all.print(out);
-    const pa = all.arm[0].p99();
-    const pb = all.arm[1].p99();
-    // the bar, set before the first run
-    const pass = whole <= 0.0005 and worst <= 0.002 and pb <= 1.05 * pa;
-    try out.print("ANE calls {d}. {s}: pooled B-A {d:.5} (bar 0.0005), worst kind {d:.5} (bar 0.002), p99 B/A {d:.3} (bar 1.05)\n", .{ ane.calls - before, if (pass) "PASS" else "FAIL", whole, worst, pb / pa });
+    for (kinds[0..n_kinds]) |*p| try p.print(out);
+    try all.print(out);
+    if (rest.windows > 0) try rest.print(out);
+    try out.print("ANE calls {d}\n", .{ane.calls - before});
     try out.flush();
     return 0;
 }

@@ -50,6 +50,38 @@ const Group = struct {
 var asked: ?bool = null;
 /// Calls that came back with an answer (for `zn kld`).
 pub var calls: usize = 0;
+/// `zn kld`'s third arm: the same matrices on the processor with float activations, in the engine's place.
+pub var float_instead = false;
+/// The engine adds in fp16: each weight row and each token's activations go in scaled by a power of two
+/// (to [0.5, 1) and [1, 2), so no sum of 4,096 overflows), and the answer is scaled back. ZINC_ANE_SCALE=0: not.
+var scaled: ?bool = null;
+var w_back: [shapes.len][2][shapes[0].rows]f32 = undefined;
+var x_back: [sizes[sizes.len - 1]]f32 = undefined;
+
+fn scaling() bool {
+    if (scaled == null) scaled = if (std.c.getenv("ZINC_ANE_SCALE")) |v| v[0] != '0' else true;
+    return scaled.?;
+}
+
+/// The e with max * 2^e in [0.5, 1); 0 for a max that is nothing to scale.
+fn lift(max: f32) i32 {
+    if (!scaling() or !(max > 0) or !std.math.isFinite(max)) return 0;
+    return std.math.clamp(-std.math.frexp(max).exponent, -60, 60);
+}
+
+/// ZINC_ANE_SKIP=2048x4096,...: matrices of these sizes stay on the processor.
+fn skipped(ms: []const Mat) bool {
+    const list = std.c.getenv("ZINC_ANE_SKIP") orelse return false;
+    var it = std.mem.splitScalar(u8, std.mem.span(list), ',');
+    while (it.next()) |kind| {
+        var buf: [32]u8 = undefined;
+        for (ms) |m| {
+            const name = std.fmt.bufPrint(&buf, "{d}x{d}", .{ m.rows, m.cols }) catch return false;
+            if (std.mem.eql(u8, name, kind)) return true;
+        }
+    }
+    return false;
+}
 
 /// Turns it on or off in a running process: `zn kld` reads the same text both ways.
 pub fn set(v: bool) void {
@@ -144,21 +176,29 @@ fn note(ms: []const Mat, shape: usize) ?usize {
     return at;
 }
 
-/// Row r of m as half floats: what Mat.row gives, rounded once.
-pub fn halfRow(m: Mat, r: usize, out: []align(2) f16) void {
+/// Row r of m as half floats, times 2^e (returned): what Mat.row gives, rounded once.
+pub fn halfRow(m: Mat, r: usize, out: []align(2) f16) i32 {
     const raw = m.data[r * m.rowBytes() ..][0..m.rowBytes()];
     if (m.enc == .q8r64) {
+        var top: f32 = 0;
+        for (0..m.cols / 64) |g| top = @max(top, @abs(@as(f32, @as(f16, @bitCast(std.mem.readInt(u16, raw[m.cols + 2 * g ..][0..2], .little))))));
+        const e = lift(127 * top);
         for (0..m.cols / 64) |g| {
             const q: @Vector(64, i8) = @bitCast(raw[g * 64 ..][0..64].*);
-            const scale: f16 = @bitCast(std.mem.readInt(u16, raw[m.cols + 2 * g ..][0..2], .little));
+            const stored: f16 = @bitCast(std.mem.readInt(u16, raw[m.cols + 2 * g ..][0..2], .little));
+            const scale: f16 = @floatCast(std.math.ldexp(@as(f32, stored), e));
             const v: @Vector(64, f16) = @floatFromInt(q); // (exact: int8)
             out[g * 64 ..][0..64].* = v * @as(@Vector(64, f16), @splat(scale));
         }
-        return;
+        return e;
     }
     var buf: [4096]f32 = undefined;
     m.row(r, buf[0..m.cols]);
-    for (buf[0..m.cols], out[0..m.cols]) |v, *o| o.* = @floatCast(v);
+    var top: f32 = 0;
+    for (buf[0..m.cols]) |v| top = @max(top, @abs(v));
+    const e = lift(top);
+    for (buf[0..m.cols], out[0..m.cols]) |v, *o| o.* = @floatCast(std.math.ldexp(v, e));
+    return e;
 }
 
 const Surface = struct {
@@ -183,6 +223,7 @@ const Load = struct {
     ms: []const Mat,
     s: Surface,
     rows: usize,
+    back: []f32,
 
     fn work(p: *anyopaque, i: usize) void {
         const j: *@This() = @ptrCast(@alignCast(p));
@@ -190,7 +231,9 @@ const Load = struct {
         const end = @min(j.rows, at + rows_a_task);
         var first: usize = 0;
         for (j.ms) |m| {
-            while (at < end and at < first + m.rows) : (at += 1) halfRow(m, at - first, j.s.row(at, m.cols));
+            while (at < end and at < first + m.rows) : (at += 1) {
+                j.back[at] = std.math.ldexp(@as(f32, 1), -halfRow(m, at - first, j.s.row(at, m.cols)));
+            }
             first += m.rows;
         }
     }
@@ -204,7 +247,7 @@ fn fill(pool: ?*Pool, h: *Handle, shape: usize, k: usize, ms: []const Mat, key: 
     held[shape][k] = 0;
     const s = Surface.map(h, @intCast(1 + k)) orelse return false;
     defer zn_ane_unmap(h, @intCast(1 + k));
-    var job: Load = .{ .ms = ms, .s = s, .rows = rows };
+    var job: Load = .{ .ms = ms, .s = s, .rows = rows, .back = &w_back[shape][k] };
     over(pool, std.math.divCeil(usize, rows, rows_a_task) catch unreachable, &job, Load.work);
     held[shape][k] = key;
     return true;
@@ -220,10 +263,31 @@ const In = struct {
         const j: *@This() = @ptrCast(@alignCast(p));
         const from = j.x[t * j.cols ..][0..j.cols];
         const to = j.s.row(t, j.cols);
+        var top: @Vector(64, f32) = @splat(0);
         var c: usize = 0;
+        while (c < j.cols) : (c += 64) top = @max(top, @abs(@as(@Vector(64, f32), from[c..][0..64].*)));
+        const max = @reduce(.Max, top);
+        const by = std.math.ldexp(@as(f32, 1), if (scaling() and max > 0 and std.math.isFinite(max)) lift(max) + 1 else 0);
+        x_back[t] = 1 / by;
+        c = 0;
         while (c < j.cols) : (c += 64) { // (both shapes' columns are multiples of 64)
-            to[c..][0..64].* = @as(@Vector(64, f16), @floatCast(@as(@Vector(64, f32), from[c..][0..64].*)));
+            to[c..][0..64].* = @as(@Vector(64, f16), @floatCast(@as(@Vector(64, f32), from[c..][0..64].*) * @as(@Vector(64, f32), @splat(by))));
         }
+    }
+};
+
+/// One token's product with one matrix, float activations.
+const Float = struct {
+    ms: []const Mat,
+    n: usize,
+    x: []const f32,
+    ys: []const []f32,
+
+    fn work(p: *anyopaque, i: usize) void {
+        const j: *@This() = @ptrCast(@alignCast(p));
+        const m = j.ms[i % j.ms.len];
+        const t = i / j.ms.len;
+        mat.matvec(m, j.x[t * m.cols ..][0..m.cols], j.ys[i % j.ms.len][t * m.rows ..][0..m.rows]);
     }
 };
 
@@ -263,6 +327,7 @@ const Out = struct {
     ms: []const Mat,
     ys: []const []f32,
     s: Surface,
+    back: []const f32, // a weight row's
     bad: std.atomic.Value(bool) = .init(false),
 
     fn work(p: *anyopaque, t: usize) void {
@@ -278,10 +343,10 @@ const Out = struct {
             while (c + 32 <= m.rows) : (c += 32) {
                 const v: @Vector(32, f16) = from[c..][0..32].*;
                 good = @select(bool, @abs(v) <= lim, good, @as(@Vector(32, bool), @splat(false)));
-                to[c..][0..32].* = @as(@Vector(32, f32), @floatCast(v));
+                to[c..][0..32].* = @as(@Vector(32, f32), @floatCast(v)) * @as(@Vector(32, f32), j.back[at + c ..][0..32].*) * @as(@Vector(32, f32), @splat(x_back[t]));
             }
-            for (from[c..], to[c..]) |v, *o| {
-                o.* = v;
+            for (from[c..], to[c..], j.back[at + c .. at + m.rows]) |v, *o, b| {
+                o.* = @as(f32, v) * b * x_back[t];
                 rest = rest and @abs(v) <= @as(f16, half_max);
             }
             if (!rest or !@reduce(.And, good)) j.bad.store(true, .monotonic);
@@ -290,18 +355,21 @@ const Out = struct {
     }
 };
 
-/// ZINC_ANE_CHECK=1: a few tokens of a call against the float product of the same int8 weights,
-/// for the Neural Engine's answer and for the processor's (int8 activations).
-fn check(a: std.mem.Allocator, ms: []const Mat, n: usize, x: []const f32, ys: []const []f32) !void {
+/// ZINC_ANE_CHECK=1: a few tokens of a call against the float product of the same int8 weights: the
+/// engine's error, that of the same half-float surfaces added exactly, and the processor's own path's.
+fn check(st: *const State, ms: []const Mat, n: usize, x: []const f32, ys: []const []f32) !void {
+    const a = st.allocator;
     const cols = ms[0].cols;
     for (ms, ys, 0..) |m, y, k| {
-        const buf = try a.alloc(f32, cols + m.rows);
-        defer a.free(buf);
-        const w = buf[0..cols];
-        const cpu = buf[cols..];
+        const cpu = try a.alloc(f32, n * m.rows);
+        defer a.free(cpu);
+        st.matmatCpu(m, n, x, cpu);
+        const w = try a.alloc(f32, cols);
+        defer a.free(w);
+        const half = try a.alignedAlloc(f16, .@"2", cols);
+        defer a.free(half);
         for ([_]usize{ 0, 1, n / 2, n - 1 }) |t| {
             const from = x[t * cols ..][0..cols];
-            mat.matvec(m, from, cpu);
             var top: f32 = 0;
             var low: f32 = std.math.inf(f32);
             for (from) |v| {
@@ -309,20 +377,30 @@ fn check(a: std.mem.Allocator, ms: []const Mat, n: usize, x: []const f32, ys: []
                 if (v != 0) low = @min(low, @abs(v));
             }
             var ee: f64 = 0;
+            var er: f64 = 0;
             var ec: f64 = 0;
             var all: f64 = 0;
             for (0..m.rows) |r| {
                 m.row(r, w);
+                const e = halfRow(m, r, half);
                 var sum: f64 = 0;
-                for (w, from) |u, v| sum += @as(f64, u) * v;
+                var rounded: f64 = 0;
+                for (w, from, half) |u, v, h| {
+                    sum += @as(f64, u) * v;
+                    rounded += @as(f64, h) * @as(f16, @floatCast(v / x_back[t]));
+                }
+                rounded = std.math.ldexp(rounded, -e) * x_back[t];
                 all += sum * sum;
                 const de = sum - y[t * m.rows + r];
-                const dc = sum - cpu[r];
+                const dr = sum - rounded;
+                const dc = sum - cpu[t * m.rows + r];
                 ee += de * de;
+                er += dr * dr;
                 ec += dc * dc;
             }
-            std.debug.print("ane-check: {d}x{d} m {d} t {d} |x| {e:.1}..{e:.1}: error of engine {d:.6} processor {d:.6}\n", .{
-                m.rows, cols, k, t, low, top, @sqrt(ee / @max(all, 1e-30)), @sqrt(ec / @max(all, 1e-30)),
+            const q = @max(all, 1e-30);
+            std.debug.print("ane-check: {d}x{d} m {d} t {d} |x| {e:.1}..{e:.1}: error of engine {d:.6} rounded {d:.6} processor {d:.6}\n", .{
+                m.rows, cols, k, t, low, top, @sqrt(ee / q), @sqrt(er / q), @sqrt(ec / q),
             });
         }
     }
@@ -343,6 +421,12 @@ pub fn run(st: *const State, ms: []const Mat, n: usize, x: []const f32, ys: []co
     // a prompt read by the processor, and nothing that watches or replays the products
     if (!enabled() or st.gpu != null or st.weight_probe != null or st.gdn_round != null) return false;
     const f = fit(ms, n) orelse return false;
+    if (skipped(ms)) return false;
+    if (float_instead) {
+        var job: Float = .{ .ms = ms, .n = n, .x = x, .ys = ys };
+        over(st.pool, n * ms.len, &job, Float.work);
+        return true;
+    }
     const h = model(st.allocator, f.shape, f.size) orelse return false;
     var rows: usize = 0;
     for (ms) |m| rows += m.rows;
@@ -376,7 +460,7 @@ pub fn run(st: *const State, ms: []const Mat, n: usize, x: []const f32, ys: []co
     const ok = blk: {
         const s = Surface.map(h, 3) orelse return false;
         defer zn_ane_unmap(h, 3);
-        var out: Out = .{ .ms = ms, .ys = ys, .s = s };
+        var out: Out = .{ .ms = ms, .ys = ys, .s = s, .back = &w_back[f.shape][k] };
         over(st.pool, n, &out, Out.work);
         break :blk !out.bad.load(.monotonic);
     };
@@ -387,7 +471,7 @@ pub fn run(st: *const State, ms: []const Mat, n: usize, x: []const f32, ys: []co
         micros(st) - t2, t_w - t0,                                  if (had) ", ready" else "",
         t_ahead - t1,    if (st.pool) |p| p.threads.len + 1 else 1, if (ok) "" else " (not finite)",
     });
-    if (ok and std.c.getenv("ZINC_ANE_CHECK") != null) check(st.allocator, ms, n, x, ys) catch {};
+    if (ok and std.c.getenv("ZINC_ANE_CHECK") != null) check(st, ms, n, x, ys) catch {};
     return ok;
 }
 
@@ -407,8 +491,8 @@ test "the rows the engine gets are Mat.row's" {
     var got: [cols]f16 = undefined;
     for (0..2) |r| {
         m.row(r, &want);
-        halfRow(m, r, &got);
-        for (want, got) |w, g| try std.testing.expectEqual(@as(f16, @floatCast(w)), g);
+        const e = halfRow(m, r, &got);
+        for (want, got) |w, g| try std.testing.expectEqual(@as(f16, @floatCast(std.math.ldexp(w, e))), g);
     }
 }
 
