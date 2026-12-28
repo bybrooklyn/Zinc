@@ -102,7 +102,7 @@ def write(out, data, known):
               f'<p class="soft">The points of {e(called(every[0]["a"]))} minus those of the other, out of 100, over all tasks. The dot is what was measured, the line is where the true difference lies with 95%. A full dot is proven, an open one is not. A line that crosses zero can go either way.</p>', f'<p>{limits(every)}</p>']
         if len({d['category'] for d in parts}) > 1:
             p += ['<h2>The same by part</h2>', chart(sorted(parts, key=lambda d: (d['b'], d['category'])), called)]
-    cats = [c for c in ('coding', 'care', 'long') if any(c == x for x, _ in tasks)] + ['all']
+    cats = [c for c in ('coding', 'care', 'long', 'knowledge') if any(c == x for x, _ in tasks)] + ['all']
     p += ['<h2>Points</h2>', table(['Program'] + cats + ['Solved', 'Thinking it asks for'], [[called(s)] + [f'{100 * data["scores"][s][c]["points"][0]:.0f}' if data['scores'][s][c]['points'] else '' for c in cats] + [f'{data["scores"][s]["all"]["solved"]}/{data["scores"][s]["all"]["runs"]}', data['asks'][s]['effort']] for s in names]),
           '<p class="soft">Each program ran with its usual settings, also for how long the model thinks. That is a part of the difference between them.</p>']
     share = lambda s, t: statistics.fmean(r['score'] for r in by[s, t]) if by[s, t] else None
