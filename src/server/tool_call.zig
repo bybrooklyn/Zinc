@@ -15,6 +15,8 @@ test {
 pub const Parsed = struct {
     name: []const u8, // points into the input
     arguments: []u8, // a JSON object, owned
+    /// The id the live view gave it (live_call.zig); "" when it showed none.
+    live_id: []const u8 = "",
 
     pub fn deinit(self: *const Parsed, alloc: std.mem.Allocator) void {
         alloc.free(self.arguments);
@@ -123,7 +125,7 @@ fn isJsonObject(alloc: std.mem.Allocator, s: []const u8) bool {
 /// A `<parameter=` only counts at the start of the body or after a newline
 /// (the reference's `_PARAMETER_RE`, `(?:^|\r?\n)<parameter=`), so the same
 /// text inside a value does not open a new parameter.
-fn paramStart(s: []const u8, from: usize) ?usize {
+pub fn paramStart(s: []const u8, from: usize) ?usize {
     @setRuntimeSafety(true);
     var i = from;
     while (std.mem.indexOf(u8, s[i..], "<parameter=")) |hit| {
@@ -140,7 +142,7 @@ fn paramStart(s: []const u8, from: usize) ?usize {
 /// reference requires (an inline one stays in the value). Leniency kept: a bare
 /// `</parameter>` counts when no newline-anchored one comes before the next
 /// anchored `<parameter=` or `</function>`.
-fn paramEnd(s: []const u8) ?usize {
+pub fn paramEnd(s: []const u8) ?usize {
     @setRuntimeSafety(true);
     const anchored = blk: {
         if (std.mem.indexOf(u8, s, "\n</parameter>")) |i| break :blk i + 1;

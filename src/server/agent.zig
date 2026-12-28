@@ -7,6 +7,7 @@ const reqlog = @import("reqlog.zig");
 const fallbacks = @import("fallbacks.zig");
 const ctx_limit = @import("ctx_limit.zig");
 const grammar_req = @import("../tok/grammar_req.zig");
+const live_call = @import("live_call.zig");
 const stream_decoder = @import("../tok/stream_decoder.zig");
 const bpe = @import("../tok/bpe.zig");
 const tools = @import("../tools/tools.zig");
@@ -163,6 +164,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
             env.long = true;
             env.max_steps = rt.max_rounds;
             env.context = http.contextSize(cfg);
+            env.live = req.chat;
         }
         if (req.mode == .harness) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
         const sub = try a.create(tools.tool.Registry);
@@ -212,7 +214,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     var stop_buf: [stops.max_stops][]const u8 = undefined;
     gp.stops = try stops.parse(root, &stop_buf);
     if (try ctx_limit.budget(root, prompt.ids.len, http.contextSize(cfg))) |b| gp.max_tokens = @min(gp.max_tokens, b);
-    var gen: Gen = .{ .gpa = alloc, .cfg = cfg, .tok = tok, .root = root, .api = req.api, .tools = list, .head_tools = list.len, .images = if (vis) |v| v.images else &.{}, .gp = gp, .fd = req.fd, .thinking = prompt.thinking, .seed = gp.seed orelse cfg.fresh_seed(cfg.io), .reg = env.reg, .turn = .{ .mode = req.mode, .api = req.api, .think_auto = req.think_auto }, .guard_repeat = feats.repeat_guard };
+    var gen: Gen = .{ .gpa = alloc, .cfg = cfg, .tok = tok, .root = root, .api = req.api, .tools = list, .head_tools = list.len, .images = if (vis) |v| v.images else &.{}, .gp = gp, .fd = req.fd, .thinking = prompt.thinking, .seed = gp.seed orelse cfg.fresh_seed(cfg.io), .reg = env.reg, .turn = .{ .mode = req.mode, .api = req.api, .think_auto = req.think_auto }, .show_calls = req.chat, .guard_repeat = feats.repeat_guard };
     defer gen.releaseHeld();
     var e = env;
     e.gen = .{ .ctx = &gen, .step = Gen.step };
@@ -343,6 +345,8 @@ fn freshId(a: std.mem.Allocator, io: ?std.Io) ![]const u8 {
 
 /// One generation on the server's sessions (slots, scheduler or the single session).
 const Gen = struct {
+    /// A conversation: calls are shown while they are written (live_call.zig).
+    show_calls: bool = false,
     gpa: std.mem.Allocator,
     cfg: http.ServerConfig,
     tok: *const bpe.Tokenizer,
@@ -705,6 +709,12 @@ const Gen = struct {
         lm.think = if (think) |*b| b else null;
         defer lm.think = null;
         var live: Live = .{ .a = a, .tok = g.tok, .dec = .initWithThinking(a, g.thinking), .sink = sink, .fd = g.fd, .filt = .{ .stops = g.gp.stops }, .end_think = if (g.thinking) g.tok.special_to_id.get("</think>") else null };
+        var writing: live_call.Writing = undefined;
+        if (g.show_calls) if (g.reg) |reg| {
+            // one content part a step: g.n of them are written when this step's calls are
+            writing = .{ .a = a, .sink = sink, .reg = reg, .after = g.n };
+            live.writing = &writing;
+        };
         // the repeat guard may end a looping reply (harness and API turns, turn_mode)
         lm.once = g.gp.once;
         lm.chat = g.gp.chat;
@@ -721,12 +731,17 @@ const Gen = struct {
         http.noteRate(usage);
         try live.dec.feed(live.filt.rest(), &live, Live.onEvent);
         try live.dec.flush(&live, Live.onEvent);
-        if (live.filt.hit != null) live.calls.clearRetainingCapacity(); // a stop string ends the turn
+        if (live.writing) |w| try w.drop("The call was not finished."); // a stop, the token limit
         const asked = if (think) |b| b.asked else false;
-        if (asked) live.calls.clearRetainingCapacity(); // the bridge closed the thinking: this reply is the answer
+        // a stop string ends the turn; after the bridge closed the thinking this reply is the answer
+        if (live.filt.hit != null or asked) {
+            for (live.call_ids.items) |id| if (id.len > 0) try live_call.sendDrop(a, sink, id, "The reply ended before the call ran.");
+            live.calls.clearRetainingCapacity();
+            live.call_ids.clearRetainingCapacity();
+        }
         const reused_out = lm.reused_tokens -| g.stream_fed;
         g.stream_fed = 0;
-        return .{ .ids = live.ids.items, .reasoning = live.reasoning, .calls = live.calls.items, .truncated = lm.truncated or live.dec.cut_tool or (lm.looping and g.turn.mode == .api), .dropped_call = live.dec.tool_in_think, .answered_now = asked, .looped = lm.looping, .stop = live.filt.hit, .reused = reused_out, .prompt_ns = usage.prompt_ns, .work_ns = usage.work_ns, .ttft_ns = usage.ttftNs() };
+        return .{ .ids = live.ids.items, .reasoning = live.reasoning, .calls = live.calls.items, .call_ids = live.call_ids.items, .truncated = lm.truncated or live.dec.cut_tool or (lm.looping and g.turn.mode == .api), .dropped_call = live.dec.tool_in_think, .answered_now = asked, .looped = lm.looping, .stop = live.filt.hit, .reused = reused_out, .prompt_ns = usage.prompt_ns, .work_ns = usage.work_ns, .ttft_ns = usage.ttftNs() };
     }
 };
 
@@ -780,6 +795,8 @@ const Live = struct {
     end_think: ?u32 = null,
     reasoning: usize = 0,
     call_n: usize = 0, // tokens of the call being written
+    writing: ?*live_call.Writing = null, // the web chat's view of it
+    call_ids: std.ArrayList([]const u8) = .empty, // per call of `calls`, "" when not shown
 
     fn ping(ctx: *anyopaque) anyerror!void {
         const s: *loop.Sink = @ptrCast(@alignCast(ctx));
@@ -800,6 +817,7 @@ const Live = struct {
         try l.filt.push(l.a, l.text.items, &l.safe);
         try l.dec.feed(l.safe.items, l, onEvent);
         if (l.dec.mode == .tool_call) {
+            if (l.writing) |w| try w.feed(l.dec.tool_buf.items);
             if (l.call_n % 8 == 0) try l.sink.send(.{ .writing = .{ .tokens = l.call_n, .body = l.dec.tool_buf.items } });
             l.call_n += 1;
         } else l.call_n = 0;
@@ -813,7 +831,10 @@ const Live = struct {
         switch (ev.kind) {
             .thinking => try l.sink.send(.{ .reasoning = ev.data }),
             .text => try l.sink.send(.{ .content = ev.data }),
-            .tool_call => try l.calls.append(l.a, try l.a.dupe(u8, ev.data)),
+            .tool_call => {
+                try l.calls.append(l.a, try l.a.dupe(u8, ev.data));
+                try l.call_ids.append(l.a, if (l.writing) |w| try w.done(ev.data) else "");
+            },
             .stop => {},
         }
     }

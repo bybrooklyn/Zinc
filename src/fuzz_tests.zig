@@ -8,6 +8,7 @@ test {
     _ = @import("server/http_fuzz.zig");
     _ = @import("server/http_limits_test.zig");
     _ = @import("server/serve_fuzz_test.zig");
+    _ = @import("server/live_call_fuzz.zig");
     _ = @import("zir/manifest_fuzz.zig");
     _ = @import("tools/tools_fuzz.zig");
     _ = @import("tools/web_fuzz.zig");

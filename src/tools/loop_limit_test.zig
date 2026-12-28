@@ -181,3 +181,56 @@ test "no tool now: a call of the server's own tools goes to the client and does 
 }
 
 fn nothing(_: *anyopaque, _: loop.Event) anyerror!void {}
+
+/// One call the page was shown, and one of a tool that is not there; then the answer.
+const Shown = struct {
+    tok: *const @import("../tok/bpe.zig").Tokenizer,
+    n: usize = 0,
+    fn step(ctx: *anyopaque, a: std.mem.Allocator, _: []const u32, _: loop.Choice, _: loop.Sink) anyerror!loop.StepOut {
+        const s: *Shown = @ptrCast(@alignCast(ctx));
+        s.n += 1;
+        if (s.n > 1) return .{ .ids = try s.tok.encode(a, "done") };
+        const calls = try a.alloc([]const u8, 2);
+        calls[0] = "<function=run_code>\n</function>";
+        calls[1] = "<function=nope>\n</function>";
+        const ids = try a.alloc([]const u8, 2);
+        ids[0] = "tfirst";
+        ids[1] = "tsecond";
+        return .{ .ids = try s.tok.encode(a, "x"), .calls = calls, .call_ids = ids };
+    }
+};
+
+fn printer(_: *const tool.Tool, c: *tool.Ctx, _: std.json.ObjectMap) anyerror!tool.Result {
+    c.send("one\ntw");
+    c.send("o\n" ++ "y" ** 5000 ++ "\nrest");
+    return .{ .text = "done", .summary = "Ran" };
+}
+
+test "a call keeps the id it was shown with, one that is no step is dropped, output comes in lines" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try fixture.tokenizer(testing.allocator);
+    defer tok.deinit();
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try reg.add(.{ .name = "run_code", .description = "run", .schema = "{\"type\":\"object\"}", .verb = "Running", .subject = "", .call = printer });
+    const tenv: tool.Env = .{};
+    var gen: Shown = .{ .tok = &tok };
+    var ev: Log = .{ .a = a };
+    var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &gen, .step = Shown.step }, .reg = &reg, .tenv = &tenv, .harness = true, .long = true, .live = true }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false }, .{ .ctx = &ev, .f = Log.f });
+    defer o.deinit();
+    const log = ev.log.items;
+    try testing.expectEqualStrings("tfirst", o.steps[0].id);
+    try testing.expect(std.mem.indexOf(u8, log, "\"type\":\"tool_start\",\"id\":\"tfirst\"") != null);
+    try testing.expect(std.mem.indexOf(u8, log, "{\"type\":\"tool_drop\",\"id\":\"tsecond\"") != null);
+    var got: std.ArrayList(u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, log, '\n');
+    while (lines.next()) |line| {
+        const v = (try std.json.parseFromSliceLeaky(std.json.Value, a, line, .{})).object;
+        const out = v.get("output") orelse continue;
+        try testing.expect(out.string.len <= 4096);
+        try got.appendSlice(a, out.string);
+    }
+    try testing.expectEqualStrings("one\ntwo\n" ++ "y" ** 5000 ++ "\nrest", got.items);
+}
