@@ -23,37 +23,47 @@ __device__ __forceinline__ unsigned xloParity(unsigned P, unsigned q) {
     return (TAP >> 8 & 1u) ? s ^ q : s;
 }
 
-// R15: the 1.5-bit rate. P: the unit's path word, u: its pick word (at 1.5 bits already shifted to its half), pp: the
-// path word before it; w[2 k], w[2 k + 1]: the signed levels of columns 8 k .. 8 k + 3, 8 k + 4 .. 8 k + 7
-template <bool R15>
-__device__ __forceinline__ void xloDec(unsigned P, unsigned u, unsigned pp, unsigned *w) {
+// RATE: quant_tcqlo.h's. P: the unit's path word; u: its pick word (at 1.5 bits shifted to its half), h: at 2.5 bits the
+// high pick word, shifted so; pp: the path word before it; w[2 k], w[2 k + 1]: the signed levels of columns
+// 8 k .. 8 k + 3, 8 k + 4 .. 8 k + 7
+template <int RATE>
+__device__ __forceinline__ void xloDec(unsigned P, unsigned u, unsigned h, unsigned pp, unsigned *w) {
     const unsigned q = xloSel(0x11111111u, pp >> 3, P << 1); // the eight columns before each block's
-    unsigned S0, S1, S2, pos;
-    if (!R15) {
-        S0 = xloParity<0x1a4u>(P, q) ^ ~u, S1 = xloParity<0x02eu>(P, q) ^ ~u, S2 = xloParity<0x121u>(P, q) ^ ~u;
+    const unsigned E = 0x0F0F0F0Fu;                          // the even columns' nibbles
+    unsigned S0, S1, S2, S3 = 0u, pos;                       // S: the magnitude's index, pos: the level is positive
+    if (RATE == 0) {
+        S0 = xloParity<0x1a4u>(P, q), S1 = xloParity<0x02eu>(P, q), S2 = xloParity<0x121u>(P, q);
         pos = u;
-    } else {
-        const unsigned E = 0x0F0F0F0Fu; // the even columns' nibbles
+    } else if (RATE == 1) {
         S0 = xloParity<0x09cu>(P, q), S1 = xloParity<0x0eau>(P, q), S2 = xloParity<0x1f1u>(P, q);
-        pos = xloSel(E, u, S2);
-        const unsigned fe = ~u & E, flip = fe | (~S2 & ~E);
-        S0 ^= flip, S1 ^= flip, S2 = (S2 ^ fe) & E;
+        pos = xloSel(E, u, S2); // odd columns have no pick: S2 is the sign, and the index has two bits
+    } else {
+        S0 = xloParity<0x07au>(P, q), S1 = xloParity<0x0f4u>(P, q), S2 = xloParity<0x125u>(P, q);
+        pos = xloSel(E, h, u);
+        S3 = (u ^ ~h) & E;
     }
+    // below zero the magnitudes run backwards
+    S0 ^= ~pos, S1 ^= ~pos;
+    S2 = RATE == 1 ? (S2 ^ ~u) & E : S2 ^ ~pos;
     const unsigned a0 = xloSel(0x55555555u, S0, S1 << 1), a1 = xloSel(0x55555555u, S0 >> 1, S1);
-    const unsigned b0 = xloSel(0x55555555u, S2, pos << 1), b1 = xloSel(0x55555555u, S2 >> 1, pos);
+    const unsigned b0 = xloSel(0x55555555u, S2, S3 << 1), b1 = xloSel(0x55555555u, S2 >> 1, S3);
     const unsigned n[4] = { xloSel(0x33333333u, a0, b0 << 2), xloSel(0x33333333u, a1, b1 << 2), xloSel(0x33333333u, a0 >> 2, b0), xloSel(0x33333333u, a1 >> 2, b1) };
 #pragma unroll
     for (int k = 0; k < 4; k++) {
+        const unsigned s = xloSel(0x11111111u, pos >> k, 0x88888888u); // a nibble 8 or 9: the sign's byte of 0 or ones
 #pragma unroll
-        for (int h = 0; h < 2; h++) {
-            const unsigned x = n[k] >> (16 * h), idx = x & 0x7777u;
+        for (int j = 0; j < 2; j++) {
+            const unsigned x = n[k] >> (16 * j);
             unsigned m;
-            if (!R15) m = xePrmt(0x241D0C07u, 0x7E554432u, idx); // {7, 12, 29, 36}, {50, 68, 85, 126}
-            else m = (xePrmt(0x26181305u, 0x7E504736u, idx) & 0x00FF00FFu)    // {5, 19, 24, 38}, {54, 71, 80, 126}
-                     | (xePrmt(0x6936210Bu, 0x6936210Bu, idx) & 0xFF00FF00u); // {11, 33, 54, 105}
+            if (RATE == 0) m = xePrmt(0x241D0C07u, 0x7E554432u, x); // {7, 12, 29, 36}, {50, 68, 85, 126}
+            else if (RATE == 1)
+                m = (xePrmt(0x26181305u, 0x7E504736u, x) & 0x00FF00FFu)    // {5, 19, 24, 38}, {54, 71, 80, 126}
+                    | (xePrmt(0x6936210Bu, 0x6936210Bu, x) & 0xFF00FF00u); // {11, 33, 54, 105}
+            else // sixteen magnitudes as x3Dec: index bit 3 set gives 0 bytes, so the halves are looked up apart
+                m = ((xePrmt(0x120A0802u, 0x271F1D16u, x) | xePrmt(0x4438352Cu, 0x7E615847u, x ^ 0x8888u)) & 0x00FF00FFu)
+                    | (xePrmt(0x23150F03u, 0x6E4E3B2Cu, x) & 0xFF00FF00u); // {3, 15, 21, 35}, {44, 59, 78, 110}
             // magnitude mag means the level mag + 0.5 - 0.5 = mag, or -(mag + 0.5) - 0.5 = ~mag
-            const unsigned neg = xePrmt(0x8000u, 0u, ((x >> 3) & 0x1111u) | 0x8888u); // a nibble 8: 0, 9: ones
-            w[2 * k + h] = m ^ (neg ^ 0xFFFFFFFFu);
+            w[2 * k + j] = m ^ ~xePrmt(0x8000u, 0u, s >> (16 * j));
         }
     }
 }
@@ -61,18 +71,18 @@ __device__ __forceinline__ void xloDec(unsigned P, unsigned u, unsigned pp, unsi
 // Row tile rt (ng tiles of 128 columns, loaded CH ahead: ng is a multiple of it) of one matrix on np <= NP tokens.
 // Lane 8 U + r: row r, columns 32 U .. 32 U + 31 of every tile. sA: a token's activations, 32 words a tile; sSc, sSum:
 // their scale and sum per 64. (matvec_mix.cu's xmRun3, so it takes its place beside the other formats.)
-template <bool R15, int CH, int NP>
+template <int RATE, int CH, int NP>
 __device__ __forceinline__ void xloRun(const unsigned char *tiles, const unsigned short *scales, unsigned ng, unsigned rt, unsigned np,
                                        const unsigned (*sA)[512], const float (*sSc)[32], const float (*sSum)[32], float *const *out) {
-    constexpr unsigned TB = R15 ? 192u : 256u;
+    constexpr unsigned TB = RATE == 1 ? 192u : RATE == 2 ? 320u : 256u;
     const unsigned lane = threadIdx.x & 31, r = lane & 7, U = lane >> 3;
     const unsigned *tb = (const unsigned *)(tiles + (size_t)rt * ng * TB) + r;
     const unsigned short *sb = scales + (size_t)rt * ng * 8 + r;
-    struct { unsigned p, u, s; } cur[CH], nxt[CH];
+    struct { unsigned p, u, h, s; } cur[CH], nxt[CH];
 #define XLO_LOAD(T, g0) \
     _Pragma("unroll") for (int i = 0; i < CH; i++) { \
         const unsigned *q = tb + (TB / 4) * ((g0) + i); \
-        T[i].p = __ldcs(q + 8 * U), T[i].u = __ldcs(q + 8 * (4 + (R15 ? U >> 1 : U))), T[i].s = sb[8 * ((g0) + i)]; \
+        T[i].p = __ldcs(q + 8 * U), T[i].u = __ldcs(q + 8 * (4 + (RATE == 1 ? U >> 1 : U))), T[i].h = RATE == 2 ? __ldcs(q + 8 * (8 + (U >> 1))) : 0u, T[i].s = sb[8 * ((g0) + i)]; \
     }
     XLO_LOAD(cur, 0)
     float acc[NP] = {};
@@ -84,7 +94,7 @@ __device__ __forceinline__ void xloRun(const unsigned char *tiles, const unsigne
             const unsigned g = g0 + i;
             const unsigned up = __shfl_sync(0xffffffffu, cur[i].p, (lane + 24) & 31);
             unsigned w[8];
-            xloDec<R15>(cur[i].p, R15 && (U & 1) ? cur[i].u >> 4 : cur[i].u, U ? up : xloStart(cur[i].s), w);
+            xloDec<RATE>(cur[i].p, RATE == 1 && (U & 1) ? cur[i].u >> 4 : cur[i].u, (U & 1) ? cur[i].h >> 4 : cur[i].h, U ? up : xloStart(cur[i].s), w);
             const float ws = xloScale(cur[i].s);
             const unsigned t = 2 * g + (U >> 1);
 #pragma unroll

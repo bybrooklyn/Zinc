@@ -7,22 +7,26 @@ const hal = @import("../gpu/hal.zig");
 const testkit = @import("../testkit.zig");
 
 const G = 128;
-const rates = [_]q.Rate{ .b2, .b15 };
+const rates = [_]q.Rate{ .b2, .b15, .b25 };
 /// The encoder and the kernel are in this build.
 const avx512 = builtin.cpu.arch == .x86_64 and std.Target.x86.featureSetHas(builtin.cpu.features, .avx512vbmi2);
 
 test "tcqlo cpu: a packed row decodes to the levels of the format's definition" {
     var prng = std.Random.DefaultPrng.init(12);
     const rnd = prng.random();
-    const taps = [2][3]u32{ .{ 0x1a4, 0x02e, 0x121 }, .{ 0x09c, 0x0ea, 0x1f1 } };
-    const mag = [2][8]i32{ .{ 7, 12, 29, 36, 50, 68, 85, 126 }, .{ 5, 19, 24, 38, 54, 71, 80, 126 } };
-    const odd = [4]i32{ 11, 33, 54, 105 };
+    const taps = [3][3]u32{ .{ 0x1a4, 0x02e, 0x121 }, .{ 0x09c, 0x0ea, 0x1f1 }, .{ 0x07a, 0x0f4, 0x125 } };
+    // the positive levels' magnitudes, even columns and odd
+    const even = [3][]const i32{ &.{ 7, 12, 29, 36, 50, 68, 85, 126 }, &.{ 5, 19, 24, 38, 54, 71, 80, 126 }, &.{ 2, 8, 10, 18, 22, 29, 31, 39, 44, 53, 56, 68, 71, 88, 97, 126 } };
+    const odd = [3][]const i32{ even[0], &.{ 11, 33, 54, 105 }, &.{ 3, 15, 21, 35, 44, 59, 78, 110 } };
     for (rates, 0..) |rate, ri| {
-        var tile: [256]u8 = @splat(0);
+        var tile: [320]u8 = @splat(0);
         var codes: [8][G]u8 = undefined;
         var sc: [8]u16 = undefined;
         for (0..8) |r| {
-            for (&codes[r]) |*c| c.* = rnd.int(u2);
+            for (&codes[r], 0..) |*c, k| {
+                const mags = (if (k % 2 == 0) even else odd)[ri];
+                c.* = @intCast(rnd.uintLessThan(usize, mags.len / 4) << 1 | rnd.int(u1));
+            }
             sc[r] = q.zinc_tcqlo_scale_bits(0x2C80, rnd.int(u8));
             q.zinc_tcqlo_pack_row(rate, &codes[r], r, &tile);
         }
@@ -34,10 +38,9 @@ test "tcqlo cpu: a packed row decodes to the levels of the format's definition" 
                 const w: u32 = (hist << 1 | (codes[r][k] & 1)) & 0x1ff;
                 var g: u32 = 0;
                 for (taps[ri], 0..) |m, i| g |= (@popCount(w & m) & 1) << @intCast(i);
-                const u = codes[r][k] >> 1;
-                const two: i32 = if (rate == .b15 and k % 2 == 1)
-                    (if (g < 4) -(2 * odd[3 - g] + 1) else 2 * odd[g - 4] + 1)
-                else if (u == 1) 2 * mag[ri][g] + 1 else -(2 * mag[ri][7 - g] + 1);
+                const mags = (if (k % 2 == 0) even else odd)[ri];
+                const i: usize = g + 8 * @as(usize, codes[r][k] >> 1);
+                const two: i32 = if (i >= mags.len) 2 * mags[i - mags.len] + 1 else -(2 * mags[mags.len - 1 - i] + 1);
                 try t.expectEqual(two, 2 * @as(i32, got[k]) - 255);
                 hist = w;
             }
@@ -88,7 +91,7 @@ test "tcqlo cpu: decoded tiles are the encoder's values, its error is right, and
         for ([_]c_int{ 0, 1, 5 }, &last) |tries, *out| { // 0: no feedback
             const ret = q.zinc_tcqlo_encode(rate, @max(tries, 1), &tg, w.ptr, if (tries > 0) cm.ptr else null, d, &v, &codes, &sc, 2, e.ptr);
             for (0..16) |r| {
-                var tile: [256]u8 = @splat(0xAA);
+                var tile: [320]u8 = @splat(0xAA);
                 q.zinc_tcqlo_pack_row(rate, codes[r * G ..].ptr, r % 8, &tile);
                 var got: [G]u8 = undefined;
                 q.zinc_tcqlo_row_codes(rate, &tile, sc[r * 2], r % 8, &got);
@@ -113,8 +116,8 @@ test "tcqlo cpu: error on Gaussian data and the encoder's time" {
     var sc: [16]u16 = undefined;
     var tg: [16 * G]f32 = undefined;
     var e: [16 * G]f32 = undefined;
-    // the layout study measured 0.0674 and 0.134 (scale per 128 weights); the plain grids 0.116 and 0.187
-    for (rates, [_]f64{ 0.070, 0.139 }) |rate, limit| {
+    // the layout study measured 0.0674, 0.134 and 0.0357 (scale per 128 weights); the plain grids 0.116 and 0.187
+    for (rates, [_]f64{ 0.070, 0.139, 0.037 }) |rate, limit| {
         var err: f64 = 0;
         var pow: f64 = 0;
         const calls = 24;
@@ -275,6 +278,78 @@ test "tcqlo card: equals the CPU bit for bit, tails and odd shapes" {
     };
 }
 
+test "tcqlo card: the encoder equals quant_tcqlo.c's, codes, scales and errors" {
+    if (!avx512) return testkit.skip("the CPU encoder needs AVX-512", .{});
+    if (!B.init(0)) return testkit.noGpu("no CUDA device", .{});
+    const mod = try B.loadPtx(@embedFile("../gpu/tcqlo_q.ptx"));
+    defer B.unloadModule(mod);
+    const s = B.createStream();
+    defer B.destroyStream(s);
+    const rows = 48;
+    const d = 2 * G; // a stride other than the group
+    var prng = std.Random.DefaultPrng.init(8);
+    const rnd = prng.random();
+    const a = t.allocator;
+    var ar = std.heap.ArenaAllocator.init(a);
+    defer ar.deinit();
+    const al = ar.allocator();
+    const w = try al.alloc(f32, rows * d);
+    for (w) |*x| x.* = rnd.floatNorm(f32) * 0.02;
+    const tg = try al.alloc(f32, rows * G);
+    for (0..rows) |r| for (0..G) |k| {
+        tg[r * G + k] = w[r * d + k] + rnd.floatNorm(f32) * 0.002;
+    };
+    @memset(tg[3 * G ..][0..G], 0); // a zero row
+    const cm = try al.alloc(f32, G * d);
+    for (0..G) |i| for (0..d) |j| {
+        cm[i * d + j] = if (j > i) 0.6 * @as(f32, @floatCast(@exp(-0.3 * @as(f64, @floatFromInt(j - i))))) * (rnd.float(f32) - 0.3) else 0;
+    };
+    var v: [G]f32 = undefined;
+    for (&v) |*x| x.* = 0.5 + rnd.float(f32);
+    const codes = try al.alloc(u8, rows * d);
+    const sc = try al.alloc(u16, rows * 2);
+    const e = try al.alloc(f32, rows * d);
+    const gc = try al.alloc(u8, rows * d);
+    const gs = try al.alloc(u16, rows * 2);
+    const ge = try al.alloc(f32, rows * d);
+    var bufs: [7]hal.DevPtr = undefined;
+    for (&bufs, [_]usize{ tg.len * 4, w.len * 4, cm.len * 4, G * 4, e.len * 4, codes.len, sc.len * 2 }) |*p, n| p.* = try B.alloc(n);
+    defer for (bufs) |p| B.free(p);
+    try B.upload(bufs[0], std.mem.sliceAsBytes(tg), s);
+    try B.upload(bufs[1], std.mem.sliceAsBytes(w), s);
+    try B.upload(bufs[2], std.mem.sliceAsBytes(cm), s);
+    try B.upload(bufs[3], std.mem.sliceAsBytes(&v), s);
+    for (rates, [_][*:0]const u8{ "gq_tcqlo2", "gq_tcqlo15", "gq_tcqlo25" }) |rate, name| {
+        const f = try B.getFunc(mod, name);
+        for ([_]bool{ false, true }) |feedback| for ([_]u32{ 1, 5 }) |tries| {
+            var r: usize = 0;
+            while (r < rows) : (r += 16) _ = q.zinc_tcqlo_encode(rate, @intCast(tries), tg[r * G ..].ptr, w[r * d ..].ptr, if (feedback) cm.ptr else null, d, &v, codes[r * G ..].ptr, sc[r * 2 ..].ptr, 2, e[r * d ..].ptr);
+            var pt = bufs[0];
+            var pw = bufs[1];
+            var pc: hal.DevPtr = if (feedback) bufs[2] else 0;
+            var pv = bufs[3];
+            var pe = bufs[4];
+            var pk = bufs[5];
+            var ps = bufs[6];
+            var ud: u32 = d;
+            var ng: u32 = 2;
+            var n = tries;
+            var ps_ = [_]?*anyopaque{ &pt, &pw, &pc, &pv, &pe, &pk, &ps, &ud, &ng, &n };
+            try B.launch(f, .{ rows, 1, 1 }, .{ 256, 1, 1 }, 0, s, &ps_);
+            try B.download(std.mem.sliceAsBytes(ge), pe, s);
+            try B.download(gc, pk, s);
+            try B.download(std.mem.sliceAsBytes(gs), ps, s);
+            try B.syncStream(s);
+            errdefer std.debug.print("{s}, feedback {}, {d} tries; scales {x} (CPU) {x} (card)\n", .{ name, feedback, tries, sc[0], gs[0] });
+            for (0..rows) |i| {
+                try t.expectEqualSlices(u8, codes[i * G ..][0..G], gc[i * d ..][0..G]); // (the CPU packs codes by 128)
+                try t.expectEqual(sc[i * 2], gs[i * 2]);
+                try t.expectEqualSlices(u32, @ptrCast(e[i * d ..][0..G]), @ptrCast(ge[i * d ..][0..G]));
+            }
+        };
+    }
+}
+
 fn nanos() i96 {
     return std.Io.Clock.awake.now(t.io).nanoseconds;
 }
@@ -315,8 +390,8 @@ test "tcqlo cpu: kernel time per byte beside tcq3r" {
         const three = try a.alloc(u8, s[0] / 8 * (s[1] / G) * 384);
         defer a.free(three);
         rnd.bytes(three);
-        for (0..3) |which| {
-            const c = try Case.init(a, rnd, if (which == 2) .b15 else .b2, s[0], s[1]);
+        for (0..4) |which| {
+            const c = try Case.init(a, rnd, if (which == 2) .b15 else if (which == 3) .b25 else .b2, s[0], s[1]);
             defer c.deinit(a);
             const m3: Tcq3r = .{ .rows = s[0], .cols = s[1], .n_groups = c.m.n_groups, .n_row_tiles = c.m.n_row_tiles, .tiles = three.ptr, .scales = c.scales.ptr };
             var best: f64 = std.math.inf(f64);
@@ -329,7 +404,7 @@ test "tcqlo cpu: kernel time per byte beside tcq3r" {
                 best = @min(best, @as(f64, @floatFromInt(nanos() - from)) / 50);
             }
             const bytes: f64 = @floatFromInt((if (which == 0) three.len else c.tiles.len) + c.scales.len * 2);
-            std.debug.print("cpu {d}x{d} {s}: {d:.1} us, {d:.1} GB/s a core\n", .{ s[0], s[1], ([_][]const u8{ "tcq3r", "tcqlo 2", "tcqlo 1.5" })[which], best / 1e3, bytes / best });
+            std.debug.print("cpu {d}x{d} {s}: {d:.1} us, {d:.1} GB/s a core\n", .{ s[0], s[1], ([_][]const u8{ "tcq3r", "tcqlo 2", "tcqlo 1.5", "tcqlo 2.5" })[which], best / 1e3, bytes / best });
         }
     }
 }

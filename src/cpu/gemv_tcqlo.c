@@ -13,15 +13,14 @@ void zinc_gemv_tcqlo_oracle(const ZincTcqloMatrix *m, const int8_t *aq, const in
 #if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VNNI__) && defined(__AVX512VBMI__) && defined(__AVX512VBMI2__) && defined(__F16C__)
 #include "trellis_avx2.h"
 
-/* the u8 code (w = code - 127.5) of the index nibble G | u << 3, for every column at 2 bits and the even ones at 1.5
- * (odd 0), or for the odd ones at 1.5 (odd 1: u is some other column's bit and does not count) */
-static inline __m512i table(int rate, int odd) {
+/* the u8 code (w = code - 127.5) of the index nibble G | u << 3 (bit 4: the pick's high bit), for the columns with nu
+ * picks; the bits a column does not have repeat the table */
+static inline __m512i table(int rate, unsigned nu) {
     uint8_t t[64];
+    const uint8_t *mag = zinc_tcqlo_mags(rate, nu);
     for (unsigned i = 0; i < 64; i++) {
-        const unsigned g = i & 7, u = i >> 3 & 1;
-        const uint8_t *mag = rate == ZINC_TCQLO_15 ? zinc_tcqlo_mag15 : zinc_tcqlo_mag2;
-        if (odd) t[i] = (uint8_t)(g < 4 ? 127 - zinc_tcqlo_odd15[3 - g] : 128 + zinc_tcqlo_odd15[g - 4]);
-        else t[i] = (uint8_t)(u ? 128 + mag[g] : 127 - mag[7 - g]);
+        const unsigned at = i & (8 * nu - 1), half = 4 * nu;
+        t[i] = (uint8_t)(at >= half ? 128 + mag[at - half] : 127 - mag[half - 1 - at]);
     }
     return _mm512_loadu_si512(t);
 }
@@ -45,13 +44,15 @@ static inline __attribute__((always_inline)) void unit(const uint8_t *a, const u
                                                        __m512i teven, __m512i todd, __m512i w[8]) {
 #define LD(q) _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i *)(a + 32 * (q)))), _mm256_loadu_si256((const __m256i *)(b + 32 * (q))), 1)
     const __m512i P = LD(U);
-    __m512i u = LD(rate == ZINC_TCQLO_15 ? 4 + U / 2 : 4 + U);
+    __m512i u = LD(rate == ZINC_TCQLO_15 ? 4 + U / 2 : 4 + U), h = _mm512_setzero_si512();
+    if (rate == ZINC_TCQLO_25) h = LD(8 + U / 2);
 #undef LD
     if (rate == ZINC_TCQLO_15 && (U & 1)) u = _mm512_srli_epi32(u, 4);
+    if (rate == ZINC_TCQLO_25 && (U & 1)) h = _mm512_srli_epi32(h, 4);
     const __m512i one = _mm512_set1_epi32(0x11111111), five = _mm512_set1_epi32(0x55555555), three = _mm512_set1_epi32(0x33333333);
     const __m512i Q = SEL(one, _mm512_srli_epi32(*pp, 3), _mm512_slli_epi32(P, 1)); /* the eight columns before each block's */
     *pp = P;
-    static const unsigned tap[2][3] = {{ZINC_TCQLO_TAPS_2}, {ZINC_TCQLO_TAPS_15}};
+    static const unsigned tap[3][3] = {{ZINC_TCQLO_TAPS_2}, {ZINC_TCQLO_TAPS_15}, {ZINC_TCQLO_TAPS_25}};
     const __m512i S0 = parity(P, Q, tap[rate][0]), S1 = parity(P, Q, tap[rate][1]), S2 = parity(P, Q, tap[rate][2]);
     const __m512i a0 = SEL(five, S0, _mm512_slli_epi32(S1, 1)), a1 = SEL(five, _mm512_srli_epi32(S0, 1), S1);
     const __m512i b0 = SEL(five, S2, _mm512_slli_epi32(u, 1)), b1 = SEL(five, _mm512_srli_epi32(S2, 1), u);
@@ -60,7 +61,10 @@ static inline __attribute__((always_inline)) void unit(const uint8_t *a, const u
     for (int k = 0; k < 4; k++) {
         /* a byte's low nibble is an even column, its high nibble the odd one after it. vpermb reads 6 bits of a byte
          * and the tables repeat every 16, so nothing is masked */
-        w[2 * k] = _mm512_permutexvar_epi8(n[k], teven);
+        __m512i even = n[k];
+        /* 2.5 bits: column 8 k + j's high pick bit, at 4 j + k, to bit 4 of its byte */
+        if (rate == ZINC_TCQLO_25) even = SEL(_mm512_set1_epi32(0x0F0F0F0F), n[k], _mm512_sllv_epi32(h, _mm512_set1_epi32(4 - k)));
+        w[2 * k] = _mm512_permutexvar_epi8(even, teven);
         w[2 * k + 1] = _mm512_permutexvar_epi8(_mm512_srli_epi32(n[k], 4), todd);
     }
 }
@@ -84,7 +88,7 @@ static inline __m512 term(__m512 y, __m512i dot, __m512 ws, float as, int32_t su
 static inline __attribute__((always_inline)) void gemv(const ZincTcqloMatrix *m, const int rate, const int8_t *restrict act,
                                                        const int32_t *restrict sum_a, const float *restrict act_scale, float *restrict out_y) {
     const size_t ng = m->n_groups, nrt = m->n_row_tiles, tbytes = zinc_tcqlo_tile_bytes(rate);
-    const __m512i teven = table(rate, 0), todd = table(rate, rate == ZINC_TCQLO_15);
+    const __m512i teven = table(rate, zinc_tcqlo_nu(rate, 0)), todd = table(rate, zinc_tcqlo_nu(rate, 1));
     for (size_t rt = 0; rt < nrt; rt += 2) {
         const size_t rb = rt + 1 < nrt ? rt + 1 : rt; /* a lone last tile runs twice, its second half is not stored */
         __m512 y0 = _mm512_setzero_ps(), y1 = y0;
@@ -117,6 +121,7 @@ void zinc_gemv_tcqlo_avx512(const ZincTcqloMatrix *m, const int8_t *restrict aq,
     _Alignas(64) int8_t act[MAXG * 128];
     order(aq, ng * 128, act);
     if (m->rate == ZINC_TCQLO_15) gemv(m, ZINC_TCQLO_15, act, sum_a, act_scale, out_y);
+    else if (m->rate == ZINC_TCQLO_25) gemv(m, ZINC_TCQLO_25, act, sum_a, act_scale, out_y);
     else gemv(m, ZINC_TCQLO_2, act, sum_a, act_scale, out_y);
 }
 #else

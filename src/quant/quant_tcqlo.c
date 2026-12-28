@@ -27,9 +27,9 @@ static void pass(Work *wk_, int rate, const float *x, const float *w, const floa
         if (c) memcpy(wk_->left[s], x, sizeof wk_->left[s]);
     }
     for (int k = 0; k < K; k++) {
-        const int nu = rate == ZINC_TCQLO_15 && (k & 1) ? 1 : 2;
+        const int nu = (int)zinc_tcqlo_nu(rate, (size_t)k);
         const __m512 W0 = _mm512_set1_ps(v[k]), wk = _mm512_load_ps(w + k * 16), x0 = _mm512_load_ps(x + k * 16);
-        __m512 L[8][2];
+        __m512 L[8][4];
         for (int g = 0; g < 8; g++)
             for (int u = 0; u < nu; u++) L[g][u] = _mm512_mul_ps(T, _mm512_set1_ps(zinc_tcqlo_level(rate, (size_t)k, (unsigned)g, (unsigned)u)));
         /* states p and p + M / 2 lead to 2p and 2p + 1, which take over their two slots */
@@ -44,13 +44,13 @@ static void pass(Work *wk_, int rate, const float *x, const float *w, const floa
                 __m512 qa = L[ga][0], qb = L[gb][0], da = _mm512_sub_ps(xa, qa), db = _mm512_sub_ps(xb, qb);
                 __m512i ua = _mm512_setzero_si512(), ub = ua;
                 da = _mm512_mul_ps(da, da), db = _mm512_mul_ps(db, db);
-                if (nu == 2) {
-                    __m512 za = _mm512_sub_ps(xa, L[ga][1]), zb = _mm512_sub_ps(xb, L[gb][1]);
+                for (int u = 1; u < nu; u++) { /* the lowest pick wins a tie */
+                    __m512 za = _mm512_sub_ps(xa, L[ga][u]), zb = _mm512_sub_ps(xb, L[gb][u]);
                     za = _mm512_mul_ps(za, za), zb = _mm512_mul_ps(zb, zb);
                     const __mmask16 ma = _mm512_cmp_ps_mask(za, da, _CMP_LT_OQ), mb = _mm512_cmp_ps_mask(zb, db, _CMP_LT_OQ);
                     da = _mm512_min_ps(da, za), db = _mm512_min_ps(db, zb);
-                    qa = _mm512_mask_mov_ps(qa, ma, L[ga][1]), qb = _mm512_mask_mov_ps(qb, mb, L[gb][1]);
-                    ua = _mm512_maskz_set1_epi32(ma, 1), ub = _mm512_maskz_set1_epi32(mb, 1);
+                    qa = _mm512_mask_mov_ps(qa, ma, L[ga][u]), qb = _mm512_mask_mov_ps(qb, mb, L[gb][u]);
+                    ua = _mm512_mask_set1_epi32(ua, ma, u), ub = _mm512_mask_set1_epi32(ub, mb, u);
                 }
                 const __m512 ca = _mm512_fmadd_ps(da, W0, cost[p]), cb = _mm512_fmadd_ps(db, W0, cost[p1]);
                 wk_->tb[k][n] = m[o] = _mm512_cmp_ps_mask(cb, ca, _CMP_LT_OQ);
@@ -106,7 +106,7 @@ float zinc_tcqlo_encode(int rate, int tries, const float *t, const float *w, con
     for (int r = 0; r < 16; r++) {
         float a = 0, b = 1e-30f;
         for (int k = 0; k < K; k++) { x[k * 16 + r] = t[r * K + k]; wt[k * 16 + r] = w[r * d + k]; a += v[k] * t[r * K + k] * t[r * K + k]; b += v[k]; }
-        rms[r] = sqrtf(a / b) / (rate == ZINC_TCQLO_15 ? ZINC_TCQLO_UNIT_15 : ZINC_TCQLO_UNIT_2), best[r] = INFINITY;
+        rms[r] = sqrtf(a / b) / zinc_tcqlo_unit(rate), best[r] = INFINITY;
     }
     for (int f = 0; f < tries && f < 5; f++) {
         for (int r = 0; r < 16; r++) {

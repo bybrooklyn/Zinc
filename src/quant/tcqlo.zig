@@ -1,12 +1,17 @@
-//! The low-rate row trellises (quant_tcqlo.h): 2 and 1.5 bits a weight. Encoder, reference decoder, the AVX-512
+//! The low-rate row trellises (quant_tcqlo.h): 2, 1.5 and 2.5 bits a weight. Encoder, reference decoder, the AVX-512
 //! kernel and the CUDA one (gpu/tcqlo.cu). No experts file has them yet.
 pub const version = 1;
 pub const Rate = enum(c_int) {
     b2 = 0,
     b15 = 1,
+    b25 = 2,
 
     pub fn tileBytes(r: Rate) usize {
-        return if (r == .b2) 256 else 192;
+        return switch (r) {
+            .b2 => 256,
+            .b15 => 192,
+            .b25 => 320,
+        };
     }
 };
 

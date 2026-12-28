@@ -32,11 +32,14 @@ extern "C" __global__ void __launch_bounds__(128) k_tcqlo_mv(const unsigned char
     __syncthreads();
     if (rt * 8 >= rows) return;
     float *const o[1] = { out + (size_t)i * rows };
-    if (rate) {
-        if (ng % 4 == 0) xloRun<true, 4, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
-        else xloRun<true, 1, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
+    if (rate == 1) {
+        if (ng % 4 == 0) xloRun<1, 4, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
+        else xloRun<1, 1, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
+    } else if (rate == 2) {
+        if (ng % 4 == 0) xloRun<2, 4, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
+        else xloRun<2, 1, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
     } else {
-        if (ng % 4 == 0) xloRun<false, 4, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
-        else xloRun<false, 1, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
+        if (ng % 4 == 0) xloRun<0, 4, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
+        else xloRun<0, 1, 1>(tiles, scales, ng, rt, 1, sA, sSc, sSum, o);
     }
 }
