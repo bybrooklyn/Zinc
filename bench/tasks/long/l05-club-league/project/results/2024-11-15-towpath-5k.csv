@@ -1,0 +1,63 @@
+place,name,club,category,time
+1,Yara Pryorson,,M,15:58
+2,Noor Quillson,Vale AC,M,16:04
+3,Kemi Rowntreeson,Tow Path RC,M,16:20
+4,Yara Pryorson,Tow Path RC,M,16:33
+5,Kemi Marsh,HHH,F,16:40
+6,Yara Ingram,HHH,F,16:41
+7,Ada Jessop,HHH,F,16:52
+8,Mina Oakesson,Vale AC,F,16:54
+9,Rhea Tolleyson,Tow Path RC,M,17:32
+10,Ugo Rowntreeson,Tow Path RC,F,17:36
+11,Vik Lorimerson,Tow Path RC,F,17:41
+12,Zev Jessop,HHH,M,17:49
+13,Kemi Lorimerson,Vale AC,F,18:04
+14,Ada Farrowson,Tow Path RC,F,18:11
+15,Pia Rowntreeson,Vale AC,F,18:25
+16,Xavi Rowntreeson,,M,18:53
+17,Dai Rowntreeson,,M,19:00
+18,Ada Pryorson,Vale AC,F,19:08
+19,Jory Castell,HHH,F,19:12
+20,Lars Farrow,HHH,F,19:16
+21,Quin Tolley,HHH,M,19:22
+22,Dai Dunmoreson,Tow Path RC,M,19:26
+23,Rhea Dunmoreson,Vale AC,M,19:37
+24,Tamar Pryorson,Vale AC,F,19:52
+25,Rhea Oakes,HHH,F,19:54
+26,Ugo Dunmore,HHH,F,20:06
+27,Ines Ellery,HHH,F,20:11
+28,Lars Marshson,Tow Path RC,F,20:20
+29,Kemi Jessopson,,F,20:53
+30,Rhea Castellson,Tow Path RC,M,21:08
+31,Sol Rowntree,HHH,M,21:21
+32,Hal Hollisson,Tow Path RC,F,21:21
+33,Rhea Quillson,Tow Path RC,F,21:33
+34,Esme Lorimerson,,M,21:51
+35,Jory Rowntree,HHH,M,21:53
+36,Yara Quill,HHH,F,22:22
+37,Mina Jessop,HHH,F,22:24
+38,Ben Nettle,HHH,F,22:27
+39,Quin Dunmoreson,,M,22:29
+40,Lars Lorimerson,Vale AC,M,22:30
+41,Tamar Kettleson,Tow Path RC,M,22:35
+42,Xavi Stanierson,Vale AC,F,22:36
+43,Lars Lorimerson,Tow Path RC,M,22:44
+44,Pia Elleryson,,M,23:04
+45,Dai Stanierson,Vale AC,F,23:09
+46,Xavi Byrne,HHH,F,23:13
+47,Xavi Oakesson,,F,23:17
+48,Finn Marshson,Tow Path RC,M,23:22
+49,Jory Stanierson,Tow Path RC,F,23:30
+50,Otto Hollisson,,F,23:57
+51,Jory Ingram,HHH,M,23:58
+52,Dai Byrneson,Vale AC,F,24:08
+53,Yara Nettle,HHH,M,24:13
+54,Cleo Oakesson,Vale AC,M,24:27
+55,Rhea Rowntreeson,,F,24:31
+56,Zev Abbottson,Tow Path RC,M,24:57
+57,Otto Pryorson,,M,25:09
+58,Kemi Ingramson,,M,25:19
+59,Xavi Kettle,HHH,F,25:21
+60,Jory Marshson,Vale AC,M,25:45
+61,Zev Rowntree,HHH,M,25:56
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
