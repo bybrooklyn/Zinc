@@ -1,0 +1,23 @@
+{
+  "title": "Printers that do not come back after a reboot",
+  "language": "python",
+  "level": 2,
+  "skill": "fix",
+  "minutes": 15,
+  "kind": "three symptoms from one user",
+  "do": {
+    "lost_profile": "a device that lost its profile is read again",
+    "left_off": "a device left off, though it should be on, is switched on",
+    "waits_for_default": "at login it waits for the default printer's device"
+  },
+  "keep": {
+    "boot_ends": "login ends when that device never comes",
+    "by_choice": "what was switched off on purpose stays off",
+    "bluetooth_left_alone": "bluetooth profile changes are not a fault",
+    "healthy_left_alone": "nothing is touched when nothing is wrong",
+    "failure_told": "a device that stays broken is named and the exit code is 1",
+    "honest_report": "the report says nothing false"
+  },
+  "licence": "To be confirmed by the owner. Adapted for Zinc-Bench from code of its makers.",
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

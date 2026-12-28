@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+# shelf labels from the supplier's csv (sku;name;price in cents). ancient. do not touch before delivery day
+import csv, subprocess, sys
+
+def money(c):
+    return "%d,%02d" % (c // 100, c % 100)
+
+rows = csv.reader(open(sys.argv[1], encoding="latin-1"), delimiter=";")
+for r in rows:
+    if len(r) < 3 or not r[2].strip().isdigit(): continue
+    label = "%s\n%s  %s EUR\n" % (r[1][:28], r[0], money(int(r[2])))
+    subprocess.run(["lpx", "print", "-"], input=label, text=True)
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

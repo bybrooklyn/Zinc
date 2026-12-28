@@ -1,0 +1,24 @@
+$ python3 -m labelpress -v diag
+status     {'paper': 1, 'lid': 0, 'head_temp': 29}
+model      FAILED model: no reply after 3 attempts
+firmware   {'major': 2, 'minor': 6}
+counter    {'labels': 18211}
+settings   FAILED settings: 24 bytes that make no sense
+   status #1 ok
+   model #1 no reply
+   model #2 no reply
+   model #3 no reply
+   firmware #1 ok
+   counter #1 ok
+   settings #1 short or wrong
+   settings #2 no reply
+   settings #3 short or wrong
+
+$ python3 -m labelpress status          # I had just opened the lid
+{'paper': 1, 'lid': 0, 'head_temp': 29}
+$ python3 -m labelpress status          # still open
+{'paper': 1, 'lid': 1, 'head_temp': 30}
+
+$ python3 -m labelpress status          # new laptop
+labelpress: /dev/hidraw2: Permission denied
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
