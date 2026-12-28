@@ -20,10 +20,11 @@ pub fn run(a: std.mem.Allocator, out: *std.Io.Writer) !void {
     c.rotary_dim = 64;
     c.rms_norm_eps = 1e-6;
     c.layer_kinds = &.{ .linear_attention, .indexed_attention };
-    const n = 1024;
+    const n: usize = if (B.eager()) 8 else 1024; // (the simulator: only that it all runs)
     const p0 = 4080 - n;
     const kb = 512;
     const qd = 16 * 256;
+    hal.mac_gpu = true; // (Gpu.init refuses a Mac's GPU no start has chosen)
     const gpu = try Gpu.init(a, 0);
     defer gpu.deinit();
     var tail: [128]f32 = undefined;
@@ -64,7 +65,7 @@ pub fn run(a: std.mem.Allocator, out: *std.Io.Writer) !void {
     var rows: f64 = 0;
     for (0..n) |t| {
         const pos = p0 + t + 1;
-        rows += @floatFromInt(@min(pos / 4, kb) * 4 + pos % 4);
+        rows += @floatFromInt(@min(pos / 4, @as(usize, kb)) * 4 + pos % 4);
     }
     const g = rows * qd * 2 / @as(f64, @floatFromInt(best));
     try out.print("k_pf_attend: {d} tokens in {d:.0} ms, {d:.0} G multiply-adds a second\nVERDICT k_pf_attend {d:.0} G: {s}\n", .{ n, @as(f64, @floatFromInt(best)) / 1e6, g, g, if (g >= 110) "GO" else "STOP" });

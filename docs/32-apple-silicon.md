@@ -243,14 +243,23 @@ is in §8: there a whole reply ran at 21.2 to 26.7 tok/s on the GPU and 18.6 to 
 **A prompt on the GPU** (`ZINC_PF_SIDE=gpu` with the GPU on: its trunk there, the experts on the processor, one after the
 other). Measured on 25 December: 28 tok/s against 45 on the processor. That build's GPU trunk multiplied float
 activations (`mm_q8`; 129 GMAC/s in a bench), nothing held the GPU's clock up (§8), and neither has been measured
-in a prompt since they changed. Since then the processor reads 70 to 100 tok/s. For a 1,024-token piece the processor's
-10 s are about 3 of experts and n-grams and 7 of trunk (computed from the parts of a 5,042-token run: 101 tok/s).
-To read 20 % faster in turn with the experts, the GPU has to do the trunk's matrices at about 450 GMAC/s; with trunk
-and experts at work at once (not built), about 300 (both computed; 1 s a piece for the GPU's other kernels is a guess).
-`ZINC_METAL_PFMM=1` (off, not measured on a Mac) puts a prompt's int8 multiplies on simdgroup matrices: int8 weights
-and int8 tokens held as halves, each block of 64 columns summed exactly in float, then scaled, so the numbers are
-`mm_q8q8`'s but for the order of the sums. `zn metal-check --trunk` times the processor and both kernels at the
-trunk's shapes without a model.
+in a prompt since they changed. Since then the processor reads 70 to 100 tok/s.
+
+Where a piece's time goes (measured, `ZINC_PF_PROF=1`, a base M4, 512-token pieces late in a 4,080-token prompt,
+about 6.1 s each): experts 2.4 to 2.7 s (about 60 % of it waiting for the drive), the trunk's matrices 1.9 s,
+attention 1.2 s (it grows with the text before it, up to about 2,500 tokens), GDN 0.3 s, norms 0.2 s. An earlier
+reading of this section took everything but experts for matrices; it was not.
+
+On the GPU, each behind a switch that is off and none measured in a prompt on a Mac:
+- `ZINC_METAL_PFMM=1`: int8 multiplies on simdgroup matrices. `zn metal-check --trunk` on a base M4: 841
+  GMAC/s at 1,024 tokens, against 222 for `mm_q8q8` and 609 for the processor; within 4.9e-7 of `mm_q8q8`.
+- `ZINC_METAL_PFSPLIT=1`: that kernel takes part of each large trunk matrix while the processor takes the rest.
+- `ZINC_METAL_PFATTN=1`, `ZINC_METAL_PFGDN=1`: attention over K/V rows gathered from the processor's cache, and
+  the GDN recurrence. Ended: `k_pf_attend` alone does 57 GMAC/s on a base M4 (17.2 G multiply-adds in 301 ms),
+  under the processor, because each head sums across 32 lanes at every key.
+
+`ZINC_ATTN_QUAD=1` (off), four heads against each K row on the processor, same bits: +1.6 % on a 4,080-token
+prompt on that M4, inside the spread of its off runs (96 to 102 tok/s).
 
 How often the SSD is read: 8 to 15 experts a token by the use counts of real chats on the PC with the best
 possible choice, 21 to 46 in a replay of two synthetic traces with this tier's policy (their tail is fatter than the
