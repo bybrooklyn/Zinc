@@ -3,9 +3,9 @@
 import argparse, datetime, json, os, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from core import cloud, pack, prove, report, runner, stamp, tasks  # noqa: E402
+from core import cloud, pack, prove, report, runner, skills, stamp, tasks  # noqa: E402
 
-GUESS = {'coding': (40_000, 600_000, 12_000), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000)}  # tokens of a run: written to the cache, read from it, answered
+GUESS = {'coding': (40_000, 600_000, 12_000), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000), 'knowledge': (20_000, 100_000, 2_000)}  # tokens of a run: written to the cache, read from it, answered
 
 
 def scratch(a):
@@ -29,7 +29,7 @@ def models(specs, abouts):
 def estimate(paid, todo, repeats):
     total = 0.0
     for name in paid:
-        m = name.partition('@')[2]
+        m = skills.split(name)[0].partition('@')[2]
         # as twenty requests: some models cost more for a long prompt
         d = sum(20 * cloud.cost(m, {k: n / 20 for k, n in zip(('write5', 'cached', 'out'), GUESS[t.category])}) for t in todo) * repeats
         total += d
@@ -39,11 +39,11 @@ def estimate(paid, todo, repeats):
 
 def cmd_run(a):
     known, todo = models(a.model, a.about), tasks.load(a.tasks.split(',') if a.tasks else None)
-    paid = [s for s in a.system if s.partition('@')[2] not in known]
+    paid = [s for s in a.system if skills.split(s)[0].partition('@')[2] not in known]
     key = budget = None
     if paid:
         for s in paid:
-            if not s.partition('@')[2].startswith('claude-'):
+            if not skills.split(s)[0].partition('@')[2].startswith('claude-'):
                 raise SystemExit(f'zbench: {s}: no such model; local ones need --model NAME=http://ADDRESS')
         estimate(paid, todo, a.repeats)
         if a.limit is None or not 0 < a.limit < 1e6:
@@ -80,7 +80,7 @@ def clock(text):
 
 def cmd_list(a):
     for t in tasks.load(a.tasks or None):
-        print(f'{t.id:26} {t.category:7} {t.meta["language"]:12} {t.minutes:3} min {len(t.do) + len(t.keep):3} points  {t.meta["title"]}')
+        print(f'{t.id:26} {t.half:6} {t.category:9} {t.meta["language"]:12} {t.minutes:3} min {len(t.do) + len(t.keep):3} points  {t.meta["title"]}')
 
 
 def cmd_prove(a):
@@ -128,7 +128,7 @@ p = argparse.ArgumentParser(prog='zbench', description='A benchmark for coding a
 sub = p.add_subparsers(dest='cmd', required=True)
 q = sub.add_parser('run', help='run tasks with harnesses, by turns; the same command goes on where it stopped')
 q.add_argument('--out', required=True, help='results folder')
-q.add_argument('--system', action='append', required=True, metavar='HARNESS@MODEL', help='for example zinc@qwen or claude-code@claude-sonnet-5-5; several are compared')
+q.add_argument('--system', action='append', required=True, metavar='HARNESS@MODEL[+skills=DIR]', help='for example zinc@qwen, or zinc@qwen+skills=DIR for the same with a folder of skills; several are compared')
 q.add_argument('--model', action='append', default=[], metavar='NAME=URL[,ctx=N]', help='a model that runs already, for example qwen=http://127.0.0.1:8080')
 q.add_argument('--about', action='append', default=[], metavar='NAME=TEXT', help='for the report: which model file, which settings')
 q.add_argument('--tasks', help='ids, or coding, care, long, separated by commas (default: all)')

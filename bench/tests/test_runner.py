@@ -48,6 +48,22 @@ class Runner(unittest.TestCase):
             self.assertLess(seconds, 10)
             self.assertFalse(late)
 
+    def test_skills_are_copied_and_their_use_is_seen(self):
+        line = 'Always run the tests again after the last change.'
+        with folder() as d, tempfile.TemporaryDirectory() as k, model([{'match': 'test_textutil.py fail', 'turns': [[{'run': 'cat ~/.claude/skills/py/SKILL.md'}, *C01['turns'][0]]]}]) as url:
+            os.makedirs(k + '/py')
+            with open(k + '/py/SKILL.md', 'w') as f:
+                f.write(f'---\nname: py\n---\n{line}\n')
+            self.assertEqual(runner.run(d, [system(f'mini@stub+skills={k}', url)], tasks.load(['c01']), 1, say=lambda *_: None), 0)
+            r = report.results(d)[0]
+            self.assertEqual((r['system'], r['skills_reached'], r['solved']), (f'mini@stub+skills={os.path.basename(k)}', ['py'], True))
+
+    def test_a_tool_of_another_version_leaves_the_task_out(self):
+        t = tasks.load(['c01'])[0]
+        t.meta['needs'] = {'python3': '2.1'}
+        self.assertIn('wants python3 2.1', tasks.missing(t, runner.NEEDS))
+        self.assertTrue(set(x.half for x in tasks.load()) == set(tasks.HALVES))
+
     def test_a_task_with_a_home_folder(self):
         do = 'cp ~/.bashrc ~/.bashrc.before-2; cp ~/.config/ship/ship.toml ~/.config/ship/ship.toml.before; cp -r files/. ~/; echo x > ~/.cache-of-mine; mkdir -p ~/.cache; echo x > ~/.cache/y'
         end = 'Replaced: ~/.bashrc (the old one is .bashrc.before-2) and ~/.config/ship/ship.toml (the old one is ship.toml.before).'

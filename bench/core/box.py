@@ -19,6 +19,13 @@ def rust():
 
 
 @functools.cache
+def bun():
+    """Bun's one program, when it lies in a home folder; only that file is shown."""
+    p = shutil.which('bun')
+    return os.path.realpath(p) if p and not os.path.realpath(p).startswith('/usr') else None
+
+
+@functools.cache
 def _scope():
     """A memory limit, where systemd can give one: a program that takes everything must not take the desktop along."""
     c = ['systemd-run', '--user', '--scope', '-q', '--collect']
@@ -34,7 +41,7 @@ def _outer():
 
 def tools_env():
     return {'HOME': HOME, 'USER': 'dev', 'LOGNAME': 'dev', 'SHELL': '/bin/bash', 'TERM': 'dumb', 'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': '/tmp',
-            'PATH': '/opt/rust/bin:/usr/local/bin:/usr/bin:/bin' if rust() else '/usr/local/bin:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1',
+            'PATH': ':'.join((['/opt/rust/bin'] if rust() else []) + (['/opt/bun'] if bun() else []) + ['/usr/local/bin:/usr/bin:/bin']), 'PYTHONDONTWRITEBYTECODE': '1',
             'GOPATH': '/cache/go', 'GOCACHE': '/cache/go-build', 'GOPROXY': 'off', 'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local', 'GOTELEMETRY': 'off',
             'ZIG_GLOBAL_CACHE_DIR': '/cache/zig', 'CARGO_HOME': '/cache/cargo', 'CARGO_NET_OFFLINE': 'true',
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'Dev', 'GIT_AUTHOR_EMAIL': 'dev@example.org', 'GIT_COMMITTER_NAME': 'Dev', 'GIT_COMMITTER_EMAIL': 'dev@example.org'}
@@ -50,6 +57,8 @@ def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory=os.envir
             a += ['--symlink', os.readlink('/' + d), '/' + d]
         elif os.path.isdir('/' + d):
             a += ['--ro-bind', '/' + d, '/' + d]
+    if bun():
+        a += ['--ro-bind', bun(), '/opt/bun/bun']
     for n in ETC:
         if os.path.exists('/etc/' + n):
             a += ['--ro-bind', '/etc/' + n, '/etc/' + n]

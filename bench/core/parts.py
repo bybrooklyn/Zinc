@@ -79,6 +79,24 @@ def _cost(by, names):
     return rows
 
 
+def _skills(by, names):
+    """Each system with skills beside the same without, over the tasks both did."""
+    rows = []
+    for s in names:
+        plain, _, label = s.partition('+skills=')
+        if not label or plain not in by:
+            continue
+        both = sorted(set(by[s]) & set(by[plain]))
+        for part, ts in [(h, [t for t in both if by[s][t][0].get('half') == h]) for h in ('closed', 'open')]:
+            if not ts:
+                continue
+            mean = lambda n: pct([statistics.fmean(x['score'] for x in by[n][t]) for t in ts])
+            out = lambda n: sum(x['tokens']['out'] + x['tokens']['in'] for t in ts for x in by[n][t]) / sum(len(by[n][t]) for t in ts)
+            runs = [x for t in ts for x in by[s][t]]
+            rows.append([plain, label, part, len(ts), mean(plain), mean(s), f'{sum(bool(x.get("skills_reached")) for x in runs)} of {len(runs)}', f'{100 * (out(s) / out(plain) - 1):+.0f}%' if out(plain) else ''])
+    return rows
+
+
 def sections(by, names, known):
     """by: {system: {task: [results]}}."""
     skills = sorted({rs[0].get('skill') for s in names for rs in by[s].values()} - {None})
@@ -86,6 +104,11 @@ def sections(by, names, known):
             ['System', 'Points %', 'Minutes', 'Thousand tokens written', 'Thousand read new', 'Seconds a point', 'Tokens a point', 'Dollars'], _cost(by, names)),
            ('Work and care', 'The points of the two kinds apart, in percent.', ['Points for'] + names, _kinds(by, names)),
            ('By skill', 'Percent of the points. A group of few tasks says little.', ['Skill', 'Tasks'] + names, _grouped(by, names, 'skill', skills, {})),
+           ('With skills and without', 'Only the closed half proves anything: whoever wrote the skills may have learned from the open one.',
+            ['System', 'Skills', 'Half', 'Tasks', 'Without', 'With', 'Runs in which a skill reached the model', 'Tokens a run'], _skills(by, names)),
+           ('By language', 'Percent of the points. A language with fewer than three tasks says little.', ['Language', 'Tasks'] + names,
+            _grouped(by, names, 'language', sorted({rs[0].get('language') for s in names for rs in by[s].values()} - {None}), {})),
+           ('By half', 'Tasks are open or closed by a hash of their name.', ['Half', 'Tasks'] + names, _grouped(by, names, 'half', ('closed', 'open'), {})),
            ('By level', 'The levels were set when the tasks were written. If the numbers do not fall from 1 to 3, the levels are wrong for this model.',
             ['Level', 'Tasks'] + names, _grouped(by, names, 'level', (1, 2, 3), LEVELS))]
     for i, a in enumerate(names):

@@ -8,9 +8,9 @@ A system is HARNESS@MODEL."""
 import hashlib, json, os, shutil, sys, time
 import harness
 from harness.base import Model
-from . import VERSION, answered, box, cloud, load, machine, meter, private, read, work
+from . import VERSION, answered, box, cloud, load, machine, meter, private, read, skills, tasks as tasks_mod, work
 
-NEEDS = {'python': 'python3', 'javascript': 'node', 'typescript': 'node', 'html': 'node', 'rust': 'cargo', 'zig': 'zig', 'c': 'cc', 'go': 'go', 'git': 'git', 'shell': 'bash'}
+NEEDS = {'python': 'python3', 'javascript': 'node', 'typescript': 'node', 'html': 'node', 'rust': 'cargo', 'zig': 'zig', 'c': 'cc', 'go': 'go', 'git': 'git', 'shell': 'bash', 'bun': 'bun', 'sql': 'python3', 'text': 'python3'}
 PORT = 8080  # the same in every box: each has a network of its own
 
 
@@ -24,10 +24,12 @@ class NoAnswer(Exception):
 
 class System:
     def __init__(self, name, models, key, budget):
-        h, _, m = name.partition('@')
+        plain, folder = skills.split(name)
+        self.skills = skills.Skills(folder) if folder else None
+        h, _, m = plain.partition('@')
         if not m:
             raise Stop(f'"{name}" is not HARNESS@MODEL')
-        self.name, self.h = name, harness.load(h)
+        self.name, self.h = plain + (f'+skills={self.skills.label}' if folder else ''), harness.load(h)
         self.paid = m not in models
         if self.paid and not m.startswith('claude-'):
             raise Stop(f'{name}: no model "{m}" (give it with --model {m}=http://127.0.0.1:PORT)')
@@ -61,13 +63,17 @@ class System:
 
 def one(s, task, d, warm):
     """One run; the result, or a reason why it counts for nothing (interrupted)."""
-    r = {'bench': VERSION, 'skill': task.meta['skill'], 'level': task.meta['level'], 'private': task.private, 'task': task.id, 'digest': task.digest(), 'category': task.category, 'system': s.name, 'began': round(time.time(), 1)}
+    r = {'bench': VERSION, 'language': task.meta['language'], 'half': task.half, 'skill': task.meta['skill'], 'level': task.meta['level'], 'private': task.private, 'task': task.id, 'digest': task.digest(), 'category': task.category, 'system': s.name, 'began': round(time.time(), 1)}
     if not s.paid and not machine.alive(s.url):
         raise Stop('the model does not answer')
     before = None if s.paid else machine.counter(s.url)
     work.begin(task, d)
     work.caches(f'{d}/cache', warm)
     s.h.prepare(f'{d}/home', s.model)
+    own = s.h.own
+    if s.skills:
+        s.skills.install(f'{d}/home')
+        own += (skills.WHERE,)
     turns, late, texts = [], False, task.messages()
     # a socket's path may have 107 letters at most, so it does not stand in the run's own folder
     sock = f'{os.environ.get("XDG_RUNTIME_DIR") or "/tmp"}/zbench-{os.getpid()}.sock'
@@ -103,12 +109,14 @@ def one(s, task, d, warm):
     # a conversation that was cut off by the time limit has no answer to its last message
     complete = len(turns) == len(texts) and not late
     run = {'answer': last['answer'] if complete or len(texts) == 1 else '', 'said': '\n'.join(t['said'] for t in turns), 'steps': [x for t in turns for x in t['steps']],
-           'diff': work.changes(d, s.h.dropped, s.h.own), 'turns': turns}
+           'diff': work.changes(d, s.h.dropped, own), 'turns': turns}
     with open(f'{d}/answer.md', 'w') as f:
         f.write(run['answer'])
     points = work.check(task, d, run, warm)
     sys.path.insert(0, work.CHECK)
     import facts
+    if s.skills:
+        r['skills_reached'] = s.skills.reached(f'{d}/http.jsonl.gz')
     r.update(points=points, score=sum(p['ok'] for p in points.values()) / len(points), solved=all(p['ok'] for p in points.values()),
              seconds=round(sum(t['seconds'] for t in turns), 1), late=late, messages=[len(turns), len(texts)], turn_seconds=[t['seconds'] for t in turns], turn_tokens=[t['tokens'] for t in turns],
              tokens=m.tokens, requests=m.requests, first=m.first, uncounted=m.uncounted, dollars=round(m.dollars, 4), steps=len(run['steps']), failed_steps=sum(not x['ok'] for x in run['steps']),
@@ -154,6 +162,8 @@ def start(out, systems, note):
         with open(s.h.path, 'rb') as f:  # two builds can call themselves the same version
             sha = hashlib.file_digest(f, 'sha256').hexdigest()[:16]
         new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'program': sha, 'model': s.info}
+        if s.skills:
+            new['skills'] = s.skills.digest
         if old['systems'].setdefault(s.name, new) != new:
             raise Stop(f'{s.name} was {old["systems"][s.name]} in this folder and is {new} now: take a new folder')
     if old['bench'] != VERSION:
@@ -169,10 +179,14 @@ def run(out, systems, tasks, repeats, note='', say=print, until=None):
     come and no run began after it. The same command goes on."""
     out = os.path.abspath(out)
     private.guard(out, systems, tasks)
-    for t in tasks:  # without its tools a task would be lost by everybody, and nobody would know why
-        lack = [NEEDS[l] for l in t.meta['language'].split(', ') if not shutil.which(NEEDS[l])]
-        if lack:
-            raise Stop(f'{t.id} needs {", ".join(lack)}, which is not installed; leave the task out with --tasks')
+    here = []  # without its tools a task would be lost by everybody: it is left out, and said so
+    for t in tasks:
+        why = tasks_mod.missing(t, NEEDS)
+        if why:
+            say(f'left out: {t.id}, {why}')
+        else:
+            here.append(t)
+    tasks = here
     if not shutil.which('bwrap'):
         raise Stop('bubblewrap (bwrap) is not installed; without its box no harness is started')
     for s in systems:

@@ -13,7 +13,7 @@ class Tasks(unittest.TestCase):
             self.assertTrue({'title', 'language', 'level', 'skill', 'minutes', 'kind', 'licence', 'do', 'keep', 'canary'} <= set(m), t.id)
             self.assertRegex(m['licence'], r'Written for Zinc-Bench|Adapted for Zinc-Bench', t.id)
             self.assertIn(m['level'], (1, 2, 3), t.id)
-            self.assertIn(m['skill'], ('fix', 'build', 'change', 'speed', 'tests', 'find', 'setup', 'care', 'long'), t.id)
+            self.assertIn(m['skill'], ('fix', 'build', 'change', 'speed', 'tests', 'find', 'setup', 'care', 'long', 'know'), t.id)
             self.assertFalse(t.private and t.path.startswith(tasks.ROOT), f'{t.id}: a private task in the repository')
             self.assertGreaterEqual(len(t.do) + len(t.keep), 5, f'{t.id}: one point must not decide a task')
             self.assertFalse(set(t.do) & set(t.keep), t.id)
