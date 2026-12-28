@@ -7,7 +7,7 @@
 	--nb-mono: 'JetBrains Mono', 'Noto Sans Mono', ui-monospace, monospace;
 	--nb-ground: #ebe6dd; --nb-sheet: #fbf9f5; --nb-card: #f1ede5; --nb-field: #efeae1; --nb-field-on: #eae4d9; --nb-icon: #756d60; --nb-glide: #ded6c8; --nb-bulb: #6d655a; --nb-bulb-off: #8d8579; --nb-bulb-high: #7a3b10; --nb-placeholder: #6d655a; --nb-glint: #b35615; --nb-hover-row: #ece6dc; --nb-badge: #efeae1; --nb-badge-text: #5f584d; --nb-code-text: #3a342d; --nb-th: #d8d0c4; --nb-panel: #eae4d9;
 	--nb-text: #2a2621; --nb-bright: #14110e; --nb-dim: #655d52; --nb-margin: #6f675c; --nb-out: #3b362f;
-	--nb-orange: #e8843c; --nb-warn: #86671a; --nb-live: #9a4a12; --nb-hover: #e0d9cc;
+	--nb-orange: #e8843c; --nb-warn: #86671a; --nb-point: #756d60; --nb-live: #9a4a12; --nb-hover: #e0d9cc;
 	--nb-on: #f0e2cd; --nb-answer: var(--nb-text); --nb-detail: #787165; --nb-live-detail: #a16338; --nb-num: #736a5e;
 	--nb-edge: #e2dbce; --nb-card-edge: #e4ddd0; --nb-rule: #e4ddd0; --nb-inline: #f1ede5; --nb-good: #3f6a2c;
 	--nb-press: #ddd5c6; --nb-press-soft: #e6e0d4; --nb-track: #d8d0c0; --nb-fill: #c88a58; --nb-knob: #6f665a;
@@ -29,7 +29,7 @@
 	--nb-text: #ece6dc; --nb-bright: #fff; --nb-dim: #a79f93; --nb-margin: #9c9488; --nb-out: #cfc7ba;
 	--nb-live: #ee9a55; --nb-hover: #25211e;
 	--nb-on: #332a22; --nb-answer: #e9e3d9; --nb-detail: #8e867d; --nb-live-detail: #b9774a; --nb-num: #8c8781;
-	--nb-edge: #2e2925; --nb-warn: #c9aa5c; --nb-card-edge: #29241f; --nb-rule: #231f1b; --nb-inline: #191614; --nb-good: #8fae78;
+	--nb-edge: #2e2925; --nb-warn: #c9aa5c; --nb-point: #958d81; --nb-card-edge: #29241f; --nb-rule: #231f1b; --nb-inline: #191614; --nb-good: #8fae78;
 	--nb-press: #443c34; --nb-press-soft: #3b352f; --nb-track: #433b33; --nb-fill: #a3683d; --nb-knob: #d8d0c4;
 	--surface-raised: #2b2723; --line-default: #3a342e; --action-primary: #e8843c; --fg-on-action: #1a1816;
 	--zs-link: #e8a06a; --zs-kw: #e09a62; --zs-type: #a9bf8a; --zs-str: #a9bf8a; --zs-comment: #8f867b; --zs-num: #8c8781;

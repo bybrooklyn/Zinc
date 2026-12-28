@@ -73,7 +73,7 @@
 .nb-step.nb-live > .nb-words { --half: color-mix(in srgb, var(--nb-glint) 50%, var(--nb-dim)); background: linear-gradient(90deg, var(--nb-dim) 50px, var(--half) 75px, var(--nb-glint) 100px, var(--half) 125px, var(--nb-dim) 150px) 0 0 / 200px 100% repeat-x; -webkit-background-clip: text; background-clip: text; color: transparent; animation: nb-shimmer 1.7s linear infinite; }
 @keyframes nb-shimmer { from { background-position: -200px 0; } to { background-position: 0 0; } }
 .nb-step.nb-failed, .nb-step.nb-failed > svg { color: var(--nb-bad); }
-.nb-point { flex: 1; min-width: 0; overflow: hidden; font-size: 14.5px; color: var(--nb-dim); opacity: 0.85; white-space: nowrap; text-overflow: ellipsis; animation: nb-point 200ms var(--nb-ease); }
+.nb-point { flex: 1; min-width: 0; overflow: hidden; font-size: 14.5px; color: var(--nb-point); white-space: nowrap; text-overflow: ellipsis; animation: nb-point 200ms var(--nb-ease); }
 .nb-step:has(> .nb-point) { width: 100%; min-width: 0; }
 .nb-step:has(> .nb-point) > .nb-words { flex: none; }
 @keyframes nb-point { from { opacity: 0; } }
