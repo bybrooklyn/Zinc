@@ -78,6 +78,9 @@ pub const Ctx = struct {
     /// together with progress_ctx; thread-safe via loop's SinkGuard.
     progress: ?*const fn (ctx: *anyopaque, line: []const u8) void = null,
     progress_ctx: ?*anyopaque = null,
+    /// This call runs beside others: what it would write to the workspace it leaves in `spill`.
+    in_order: bool = false,
+    spill: ?struct { name: []const u8, data: []const u8 } = null,
     /// Harness turn: warm shells may serve run_code. False (API): one-shot only.
     harness_warm: bool = false,
     /// Partial output, in model-text order, as it arrives (streamed prefill):

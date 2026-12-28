@@ -1374,7 +1374,7 @@ fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: 
 /// Run one step's calls. Serial (today's path) unless env.parallel and more than one call:
 /// approvals are still asked one by one on this thread, in call order; the approved calls
 /// then run together, at most parallel_max at a time, except the serial ones (run_code,
-/// MCP) which run alone in order. Results are merged into the turn in call order, so
+/// MCP tools that do not say they only read) which run alone in order. Results are merged into the turn in call order, so
 /// source numbers and the model-facing text are exactly as if run one by one.
 fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool_call.Parsed, sink: Sink, cut_in: ?Cut) ![]Called {
     const a = o.arena.allocator();
@@ -1497,10 +1497,12 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
             var threads: [8]?std.Thread = @splat(null);
             // only the threads we spawn; the rest run here if spawning fails
             for (exs[i..j], 0..) |*e, k| {
+                e.ctx.in_order = true;
                 threads[k] = std.Thread.spawn(.{}, Exec.run, .{e}) catch null;
                 if (threads[k] == null) e.run();
             }
             for (threads[0 .. j - i]) |t| if (t) |th| th.join();
+            for (exs[i..j]) |*e| if (e.ctx.spill) |w| if (env.tenv.store) |st| st.writeWorkspace(e.arena.allocator(), conversation, w.name, w.data) catch {};
         }
         i = j;
     }

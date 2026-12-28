@@ -158,6 +158,10 @@ own tools. Names the model sees (JSON schema args), executed by zn:
 Tool calls are grammar-constrained (valid JSON, known names). Client-supplied OpenAI/Anthropic
 `tools` still work as before: those calls go back to the client; only built-ins and MCP run in zn.
 
+Calls of one reply run side by side (four at most) where they only read: `web_search`, `fetch_url`
+and MCP tools whose server marks them `readOnlyHint`. Questions come one at a time, results in call
+order. `ZINC_TTFT_PROF=1` also prints the chat's side of each step.
+
 Defaults: tools on in Zinc's own chats (/zinc/conversations turns and `zn chat` through the
 store follow `/zinc/settings` tools.enabled, default true); mode `auto` (run everything) or
 `manual` (each call waits for approval, with "always allow" per tool name in that conversation).
