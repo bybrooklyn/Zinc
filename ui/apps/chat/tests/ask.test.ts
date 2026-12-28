@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'bun:test';
-import { hostOf, question } from '../src/lib/components/app/notebook/ask.ts';
-import { items, line } from '../src/lib/components/app/notebook/entries.ts';
+import { blocked, hostOf, question } from '../src/lib/components/app/notebook/ask.ts';
+import { isWeb, items, line } from '../src/lib/components/app/notebook/entries.ts';
 import { applyTool } from '../src/lib/components/app/zinc/steps/apply.ts';
 import type { ToolStep } from '../src/lib/types/database.d.ts';
 
@@ -74,4 +74,14 @@ test('a stream with nothing running just ends', async () => {
 	} finally {
 		globalThis.fetch = real;
 	}
+});
+
+test('a link zn would not open is a quiet line with its reason', () => {
+	const t = (name: string, reason: string) => ({ id: 'a', name, ok: false, summary: 'Not opened', reason, args: { url: 'https://www.example.com/a?d=1', query: 'x' } });
+	expect(line([t('fetch_url', 'carries_text')])).toMatchObject({ what: 'Did not open www.example.com', failed: false, live: false });
+	expect(line([t('web_search', 'unsure')]).what).toBe('Did not search the web');
+	expect(blocked(t('fetch_url', 'holds_key'))).toBe('The address looked like it holds a key.');
+	expect(isWeb(t('fetch_url', 'unsure'))).toBe(false);
+	// a page that only failed to load is not one zn kept shut
+	expect(blocked({ id: 'b', name: 'fetch_url', ok: false, summary: 'HTTP 404' })).toBeUndefined();
 });

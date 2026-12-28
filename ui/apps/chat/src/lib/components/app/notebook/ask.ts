@@ -24,8 +24,24 @@ export function hostOf(url: string): string {
 	return host;
 }
 
-/** zn said no to it, because the person did or nobody could be asked */
-export const refused = (t: ToolStep) => !t.waiting && t.ok === false && /^(Denied|Blocked \(tainted)/.test(t.summary ?? '');
+// zn's own no to a link or a search, without asking: one plain sentence says why
+const BLOCKED: Record<string, string> = {
+	holds_key: 'The address looked like it holds a key.',
+	carries_text: 'The address carried text from this chat.',
+	unsure: 'Zinc was not sure about it. Name the site and it opens.'
+};
+const SEARCH_BLOCKED: Record<string, string> = {
+	holds_key: 'The search looked like it holds a key.',
+	carries_text: 'The search carried text from this chat.',
+	unsure: 'Zinc was not sure about it. Say what to search for and it searches.'
+};
+export function blocked(t: ToolStep): string | undefined {
+	if (t.waiting || t.ok !== false) return undefined;
+	return (t.name === 'web_search' ? SEARCH_BLOCKED : BLOCKED)[t.reason ?? ''];
+}
+
+/** zn said no to it: by itself, because the person did, or nobody could be asked */
+export const refused = (t: ToolStep) => !!blocked(t) || (!t.waiting && t.ok === false && /^(Denied|Blocked \(tainted)/.test(t.summary ?? ''));
 
 export interface Question {
 	title: string;

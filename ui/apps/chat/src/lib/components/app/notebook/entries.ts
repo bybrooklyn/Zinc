@@ -5,7 +5,7 @@ import type { Source, ToolStep } from '#lib/types/database.d.ts';
 import { segments } from '../zinc/steps/timeline.ts';
 import { arg, kindOf, label, present, stateOf } from '../zinc/steps/labels.ts';
 import { site } from '../zinc/steps/web.ts';
-import { hostOf, refused } from './ask.ts';
+import { blocked, hostOf, refused } from './ask.ts';
 
 export type Item =
 	| { kind: 'text'; key: string; text: string }
@@ -107,6 +107,10 @@ export function line(steps: ToolStep[], /** the turn is over */ over = false): L
 	const path = arg(t, 'path') || t.file?.path || '';
 	// a description written in the present does not stand once the step is done
 	const said = /^\w{3,}ing\b/i.test(own) ? '' : own;
+	if (blocked(t)) {
+		const what = t.name === 'web_search' ? 'Did not search the web' : `Did not open ${hostOf(arg(t, 'url')) || 'the page'}`;
+		return { what, icon: 'globe', live: false, failed: false };
+	}
 	if (kind === 'fetch' && (state === 'waiting' || refused(t))) {
 		const host = hostOf(arg(t, 'url')) || 'the page';
 		const live = !over && state === 'waiting';
