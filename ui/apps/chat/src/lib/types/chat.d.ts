@@ -35,6 +35,9 @@ export interface ChatMessageTimings {
 	predicted_n?: number;
 	prompt_ms?: number;
 	prompt_n?: number;
+	/** ZInC: the reply was stopped, or reached its length limit */
+	stopped?: boolean;
+	truncated?: boolean;
 }
 
 export interface AttachmentDisplayItemsOptions {

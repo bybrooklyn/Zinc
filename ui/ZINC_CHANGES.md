@@ -20,11 +20,18 @@ State lives in zn (docs/29); the stores are thin clients:
 
 Added, in upstream's components and style (`components/app/zinc/` unless named):
 
-- `ZincToolsMode` (Off / Auto / Manual) and `ZincThinkingLevel` (Auto by default, Off, Low, Medium, High, Extra High) in the composer, where the model
-  picker was; `ZincContextGauge`, upstream's context dial fed by the last reply and `/props`.
-- `ChatMessageToolSteps`, `ChatMessageSources`: compact tool-step lines (upstream's trace row),
-  numbered sources under the answer; the permission card asks Allow / Always / Deny and badges
-  an approval asked after untrusted content.
+- `ZincControls` in the composer, where the model picker was: one button (it names what differs
+  from normal) over a panel, a sheet on a phone: how long Zinc thinks, what it may use (web,
+  code, files, connected apps; sent as `settings.groups`) and "Ask before each step".
+  `ZincContextGauge`, upstream's context dial fed by the last reply and `/props`.
+- `zinc/steps/`: a reply's notes and tool steps in the order they happened, previews of written
+  files, diffs and command output (text only, never HTML), searches in one line, a working line,
+  errors beside the message, Continue after a cut reply. `zinc/panel/`: the chat's files beside it.
+- Under an answer only the pages it cites (`ChatMessageSources`); figures in one line.
+- Three looks (Settings, "Look": Notebook, Workbench, Midnight): tokens in `styles/looks.css`.
+- The API key lives in sessionStorage unless "Remember on this device" is on (#177).
+- A desktop's folded sidebar is a bar of icons. A device zn refuses to store for (403) keeps its
+  chats in this browser (`stores/conversations/local.ts`).
 - Settings sections Admin (`/zinc/admin`, restart) and MCP servers (`/zinc/mcp`); in General,
   "System prompt" (on/off, personality, verbosity, reasoning, the editable text, instructions,
   for API clients) in upstream's field styles.

@@ -1,5 +1,5 @@
 
-import { SETTING_CONFIG_DEFAULT, SETTINGS_KEYS } from '#lib/constants/index.ts';
+import { CONFIG_LOCALSTORAGE_KEY, SETTING_CONFIG_DEFAULT, SETTINGS_KEYS } from '#lib/constants/index.ts';
 import { ColorMode } from '#lib/enums/index.ts';
 import { SettingsService } from '#lib/services/settings.service.ts';
 import { json } from '#lib/services/zn.service.ts';
@@ -49,6 +49,10 @@ class SettingsStore {
 		if (!(SETTINGS_KEYS.SEND_ON_ENTER in config) && deviceStore.isMobile) this.config[SETTINGS_KEYS.SEND_ON_ENTER] = false;
 		setMode(this.config[SETTINGS_KEYS.THEME] as ColorMode);
 		this.isInitialized = true;
+		// turned off in another tab: this one must not write the key back
+		window.addEventListener('storage', (e) => {
+			if (e.key === CONFIG_LOCALSTORAGE_KEY && e.newValue) this.config.apiKeyRemember = JSON.parse(e.newValue).apiKeyRemember === true;
+		});
 		void this.pull();
 	}
 

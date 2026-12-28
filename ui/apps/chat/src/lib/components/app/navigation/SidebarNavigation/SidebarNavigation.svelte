@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Button } from '#lib/llama-ui/components/ui/button/index.ts';
-	import { PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen } from '@lucide/svelte';
+	import { MessagesSquare, PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen } from '@lucide/svelte';
 	import {
 		ActionIcon,
 		DialogConversationDelete,
@@ -15,14 +15,12 @@
 		ROUTES,
 		SIDEBAR_COLLAPSE_WIDTH,
 		SIDEBAR_COLLAPSED_WIDTH,
-		SIDEBAR_CONTENT_FADE_MS,
 		SIDEBAR_KEYS_TEXT,
 		SIDEBAR_MAX_WIDTH,
 		SIDEBAR_MIN_WIDTH,
 		SIDEBAR_OVERSTRETCH_PX,
 		SIDEBAR_REVEAL_ACTION_DELAY_MS,
-		SIDEBAR_SETTLE_MS,
-		SIDEBAR_TOGGLE_MS
+		SIDEBAR_SETTLE_MS
 	} from '#lib/constants/index.ts';
 	import { SidebarAction, TooltipSide } from '#lib/enums/index.ts';
 	import { useKeyboardShortcuts } from '#lib/hooks/use-keyboard-shortcuts.svelte.ts';
@@ -34,7 +32,6 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { tick, untrack } from 'svelte';
-	import { fade } from 'svelte/transition';
 
 	const { handleKeydown } = useKeyboardShortcuts({
 		openSearch: () => handleSidebarAction(SidebarAction.SEARCH),
@@ -42,81 +39,15 @@
 		toggleSidebar: () => toggleExpandedMode()
 	});
 
-	let innerWidth = $state(0);
-	let logoHovered = $state(false);
-	/** Set while the collapsed sidebar is revealed by hovering its logo, until the pointer leaves it. */
-	let isPeeking = $state(false);
-	/** Set after the toggle closes the sidebar under the pointer, until the pointer leaves the logo. */
-	let isPeekSuppressed = $state(false);
-	/** Keeps the collapsed sidebar in its strip-width slot while it slides closed or before it slides open. */
-	let isDocked = $state(false);
-	/** Drops the transitions for the frame the sidebar swaps between docked and floating, out of sight. */
-	let isSnapping = $state(false);
-	let dockTimeout: ReturnType<typeof setTimeout> | undefined;
-
 	const isOnMobile = $derived(deviceStore.isMobile);
 	const isHiddenByChatForm = $derived(
 		isOnMobile && uiStore.isComposerExpanded && !uiStore.isSidebarExpanded
 	);
-	// the collapsed sidebar shows only its logo until it is peeked at, which fades the rest in
-	const isStripHidden = $derived(!uiStore.isSidebarExpanded && !isOnMobile && !isPeeking);
-	// once settled, the collapsed sidebar keeps its full width, floating over the page,
-	// so a peek only fades it in instead of resizing it
-	const isFloating = $derived(!uiStore.isSidebarExpanded && !isOnMobile && !isDocked);
-	// on desktop the logo is the sidebar's toggle: a click keeps it always shown, the next
-	// lets it go back to auto-hiding
-	const isLogoToggle = $derived(innerWidth > 768);
-
-	/** Swaps between docked and floating without a transition, on the next frames. */
-	function snapDocked(docked: boolean, then?: () => void) {
-		isSnapping = true;
-		isDocked = docked;
-		requestAnimationFrame(() =>
-			requestAnimationFrame(() => {
-				isSnapping = false;
-				then?.();
-			})
-		);
-	}
+	// ZInC: folded on a desktop it stays as a narrow bar of icons
+	const isRail = $derived(!uiStore.isSidebarExpanded && !isOnMobile);
 
 	function toggleExpandedMode() {
-		clearTimeout(dockTimeout);
-		if (isOnMobile) {
-			uiStore.isSidebarExpanded = !uiStore.isSidebarExpanded;
-			return;
-		}
-		if (uiStore.isSidebarExpanded) {
-			// slide closed at strip width, kept hidden under the pointer, then float once out of sight
-			isPeeking = false;
-			isPeekSuppressed = true;
-			isDocked = true;
-			uiStore.isSidebarExpanded = false;
-			dockTimeout = setTimeout(() => snapDocked(false), SIDEBAR_TOGGLE_MS);
-			return;
-		}
-		if (isPeeking) {
-			// already shown at full width, so only the page slides aside
-			isDocked = false;
-			uiStore.isSidebarExpanded = true;
-			return;
-		}
-		// dock to strip width out of sight, then slide open from there
-		snapDocked(true, () => {
-			isDocked = false;
-			uiStore.isSidebarExpanded = true;
-		});
-	}
-
-	function peek() {
-		if (!isPeekSuppressed) {
-			isPeeking = true;
-		}
-	}
-
-	function handleAsideFocusOut(event: FocusEvent) {
-		if (!asideEl?.contains(event.relatedTarget as Node | null)) {
-			isPeeking = false;
-		}
+		uiStore.isSidebarExpanded = !uiStore.isSidebarExpanded;
 	}
 
 	let currentChatId = $derived(page.params.id);
@@ -324,7 +255,7 @@
 	}
 </script>
 
-<svelte:window bind:innerWidth onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <aside
@@ -338,14 +269,11 @@
 		'md:rounded-(--surface-sidebar-radius)',
 		'flex flex-col justify-between',
 		// desktop only: on a phone the background follows the reveal frame by frame
-		'md:transition-[width,padding,margin,background-color,box-shadow,backdrop-filter] md:duration-200 md:ease-out',
-		(uiStore.isSidebarResizing || isSnapping) && 'md:duration-0',
+		'md:transition-[width] md:duration-200 md:ease-out',
+		uiStore.isSidebarResizing && 'md:duration-0',
 		isSettling && 'md:duration-300 md:ease-[cubic-bezier(0.34,1.56,0.64,1)]',
-		isDocked && !uiStore.isSidebarExpanded ? 'md:w-12' : 'md:w-(--sidebar-width)',
-		(uiStore.isSidebarExpanded || (isFloating && isPeeking)) &&
-			'md:sidebar-surface max-md:shadow-(--elevation-surface)',
-		isFloating && 'md:-mr-[calc(var(--sidebar-width)-3rem)]',
-		isStripHidden && 'md:pointer-events-none',
+		isRail ? 'md:w-14' : 'md:w-(--sidebar-width) md:sidebar-surface',
+		uiStore.isSidebarExpanded && 'max-md:shadow-(--elevation-surface)',
 		// on a phone the expanded chat form fills the screen, so the logo button over
 		// its corner fades away (and goes inert) until the form collapses
 		'max-md:transition-opacity',
@@ -353,10 +281,17 @@
 		uiStore.isSidebarExpanded && 'is-expanded'
 	]}
 	inert={isHiddenByChatForm || (isOnMobile && !uiStore.isSidebarExpanded)}
-	onfocusin={peek}
-	onfocusout={handleAsideFocusOut}
-	onmouseleave={() => (isPeeking = false)}
 >
+	{#if isRail}
+		<nav aria-label="Navigation" class="flex h-full flex-col items-center gap-2 pb-2">
+			{@render rail(PanelLeftOpen, 'Open sidebar', toggleExpandedMode)}
+			{@render rail(SquarePen, 'New chat', () => handleSidebarAction(SidebarAction.NEW_CHAT))}
+			{@render rail(Search, 'Search', () => handleSidebarAction(SidebarAction.SEARCH))}
+			{@render rail(MessagesSquare, 'Chats', toggleExpandedMode)}
+			<div class="flex-1"></div>
+			{@render rail(Settings, 'Settings', () => handleSidebarAction(SidebarAction.SETTINGS))}
+		</nav>
+	{:else}
 	<!-- phone: inset so the logo lands where the page's menu toggle sits -->
 	<div
 		class={[
@@ -365,47 +300,24 @@
 		]}
 	>
 		<div class="px-2 flex items-center justify-between">
-			<div
-				class="relative"
-				onmouseenter={() => {
-					logoHovered = true;
-					peek();
-				}}
-				onmouseleave={() => {
-					logoHovered = false;
-					isPeekSuppressed = false;
-				}}
-				role="button"
-				tabindex="0"
-			>
-				<!-- the chat form's add-button key whenever the sidebar shows, open or peeking;
-				     no fill while it is hidden; hover and focus never change the fill -->
+			<ActionIcon
+				ariaLabel={isOnMobile ? 'Go to start' : 'New chat'}
+				class="size-10 rounded-full! md:size-9"
+				href={resolve(ROUTES.START)}
+				icon={Logo}
+				iconSize="size-4.5 md:size-4"
+				size="lg"
+			/>
+			{#if !isOnMobile}
 				<ActionIcon
-					ariaLabel={!uiStore.isSidebarExpanded
-						? 'Expand navigation'
-						: isLogoToggle
-							? 'Collapse navigation'
-							: 'Go to start'}
-					class="pointer-events-auto size-10 rounded-full! md:size-9 {isStripHidden
-						? 'bg-transparent! hover:bg-transparent!'
-						: 'matte-key bg-card! hover:bg-card! dark:bg-muted-foreground/15! dark:hover:bg-muted-foreground/15!'}"
-					href={uiStore.isSidebarExpanded && !isLogoToggle ? resolve(ROUTES.START) : undefined}
-					icon={isLogoToggle && logoHovered
-						? uiStore.isSidebarExpanded
-							? PanelLeftClose
-							: PanelLeftOpen
-						: Logo}
-					iconSize="size-4.5 md:size-4"
-					onclick={!uiStore.isSidebarExpanded || isLogoToggle ? toggleExpandedMode : undefined}
+					ariaLabel="Close sidebar"
+					icon={PanelLeftClose}
+					onclick={toggleExpandedMode}
 					size="lg"
-					tooltip={!uiStore.isSidebarExpanded
-						? 'Open Sidebar'
-						: isLogoToggle
-							? 'Close Sidebar'
-							: undefined}
+					tooltip="Close sidebar"
 					tooltipSide={TooltipSide.RIGHT}
 				/>
-			</div>
+			{/if}
 
 			<!-- a phone reaches search from a round key across from the logo, in place of the
 			     Search row among the sidebar's actions -->
@@ -421,14 +333,7 @@
 			{/if}
 		</div>
 
-		<div
-			in:fade={{ duration: SIDEBAR_CONTENT_FADE_MS }}
-			out:fade={{ duration: SIDEBAR_CONTENT_FADE_MS }}
-			class="flex min-h-0 flex-1 flex-col gap-7 max-md:mt-6 md:gap-1 md:transition-opacity md:duration-150 md:ease-out {isStripHidden
-				? 'md:opacity-0 md:invisible'
-				: ''}"
-			inert={isStripHidden}
-		>
+		<div class="flex min-h-0 flex-1 flex-col gap-7 max-md:mt-6 md:gap-1">
 			<!-- a phone has New chat and Settings pinned under the conversations instead -->
 			{#if !isOnMobile}
 				<SidebarNavigationActions
@@ -483,6 +388,8 @@
 		</div>
 	</div>
 
+	{/if}
+
 	{#if uiStore.isSidebarExpanded && !isOnMobile}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
@@ -510,6 +417,19 @@
 		</div>
 	{/if}
 </aside>
+
+{#snippet rail(icon: typeof Search, label: string, onclick: () => void)}
+	<ActionIcon
+		ariaLabel={label}
+		class="size-9"
+		{icon}
+		iconSize="size-4"
+		{onclick}
+		size="lg"
+		tooltip={label}
+		tooltipSide={TooltipSide.RIGHT}
+	/>
+{/snippet}
 
 <DialogConversationRename
 	bind:open={() => !!renameTarget, (open) => !open && handleRenameCancel()}

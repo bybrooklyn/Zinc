@@ -88,7 +88,7 @@
 	class="chat-message-assistant text-md group w-full leading-7.5 {className}"
 	role="group"
 >
-	<ChatMessageAssistantResponse isStreaming={isLive} {message} />
+	<ChatMessageAssistantResponse isLast={isLastAssistantMessage} isStreaming={isLive} {message} />
 
 	{#if currentConfig.showMessageStats && timings?.predicted_n && timings.predicted_ms}
 		<div class={['info my-4 grid gap-4 tabular-nums', hidesStatsUntilHover && 'message-meta']}>

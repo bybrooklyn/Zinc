@@ -50,7 +50,7 @@ export const UI_DATA_ATTRS = {
 export const TOOLTIP_DELAY_DURATION = 500;
 
 export const STATS_UNITS = {
-	TOKENS_PER_SECOND: 'tk/s'
+	TOKENS_PER_SECOND: 'tok/s'
 } as const;
 
 export const DEFAULT_MOBILE_BREAKPOINT = 768;
@@ -58,7 +58,7 @@ export const DEFAULT_MOBILE_BREAKPOINT = 768;
 export const ICON_STRIP_TRANSITION_DURATION = 150;
 export const ICON_STRIP_TRANSITION_DELAY_MULTIPLIER = 50;
 
-/** Collapsed desktop sidebar strip width, matching its `md:w-12`. */
+/** Collapsed desktop sidebar strip width, the rail is wider, `md:w-14`. */
 export const SIDEBAR_COLLAPSED_WIDTH = '3rem';
 /** Bounds the expanded desktop sidebar can be dragged between. */
 export const SIDEBAR_MIN_WIDTH = '18rem';
@@ -69,10 +69,6 @@ export const SIDEBAR_COLLAPSE_WIDTH = '9rem';
 export const SIDEBAR_OVERSTRETCH_PX = 80;
 /** Spring-back duration when a drag ends outside the width bounds. */
 export const SIDEBAR_SETTLE_MS = 300;
-/** Duration of the sidebar's open and close slide, matching its `duration-200` transition. */
-export const SIDEBAR_TOGGLE_MS = 200;
-/** The sidebar's contents fading out while a phone's full-screen search covers them, and back in. */
-export const SIDEBAR_CONTENT_FADE_MS = 200;
 
 /** Phone sidebar reveal: the page slides aside by this share of the screen, up to the max width. */
 export const SIDEBAR_REVEAL_RATIO = 0.8;

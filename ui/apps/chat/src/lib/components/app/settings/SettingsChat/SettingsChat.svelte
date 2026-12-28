@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { LOOKS } from '#lib/components/app/zinc/looks.ts';
 	// The settings: General (the look, the instructions, notifications, data), and on a zn that
 	// keeps its own settings, Admin and MCP servers (ZInC).
 	import { Monitor, Moon, Plug, Server, Settings, Sun } from '@lucide/svelte';
@@ -8,6 +9,7 @@
 		SettingsChatImportExportTab,
 		SettingsChatMobileHeader,
 		ZincAdminSettings,
+		ZincRememberKey,
 		ZincMcpSettings,
 		ZincNotifySetting
 	} from '#lib/components/app/index.ts';
@@ -45,6 +47,12 @@
 				{ icon: Sun, label: 'Light', value: ColorMode.LIGHT },
 				{ icon: Moon, label: 'Dark', value: ColorMode.DARK }
 			],
+			type: SettingsFieldType.SELECT
+		},
+		{
+			key: 'zincLook',
+			label: 'Look',
+			options: LOOKS.map((l) => ({ label: l.label, value: l.value })),
 			type: SettingsFieldType.SELECT
 		},
 		{
@@ -263,6 +271,7 @@
 								localConfig={settingsStore.config}
 								onConfigChange={handleConfigChange}
 							/>
+							<ZincRememberKey />
 						</SettingsGroup>
 
 						{#if conversationsStore.mode === 'full'}
