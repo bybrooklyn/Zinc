@@ -3,7 +3,7 @@
 import argparse, datetime, json, os, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from core import cloud, pack, prove, report, runner, skills, stamp, tasks  # noqa: E402
+from core import cloud, openq, pack, prove, report, runner, skills, stamp, tasks  # noqa: E402
 
 GUESS = {**dict.fromkeys(('coding', 'apps', 'data', 'ops', 'office', 'media', 'reverse', 'teach'), (40_000, 600_000, 12_000)), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000), 'knowledge': (20_000, 100_000, 2_000)}  # tokens of a run: written to the cache, read from it, answered
 
@@ -138,6 +138,28 @@ q.add_argument('--until', metavar='HH:MM', help='begin no run after this time; t
 q.add_argument('--limit', type=float, metavar='DOLLARS', help='paid models: the most that this results folder may cost, over all runs')
 q.add_argument('--yes-spend', type=float, metavar='DOLLARS', help='paid models: the same number again; without it only an estimate is printed')
 q.add_argument('--key-file', metavar='PATH', help='paid models: a file of yours with the key, which nobody else can read')
+q = sub.add_parser('open', help='open questions: does a model answer them truthfully? run, table, judge, rules, unpack, pack')
+q.add_argument('what', choices=('run', 'list', 'table', 'judge', 'rules', 'unpack', 'pack'))
+q.add_argument('folder', nargs='?', help='unpack, pack, rules: the folder with facts.jsonl and examples.jsonl')
+q.add_argument('--url', help='OpenAI-style address of the model, for example http://127.0.0.1:8080')
+q.add_argument('--out', help='results folder')
+q.add_argument('--quick', action='store_true', help='the short set, each question once')
+q.add_argument('--think', choices=('off', 'on', 'both'), default='off')
+q.add_argument('--seeds', type=lambda s: [int(x) for x in s.split(',')], default=[1])
+q.add_argument('--only', type=lambda s: s.split(','), help='groups or starts of ids')
+q.add_argument('--forms', type=lambda s: s.split(','), help='plain, casual, task, zh, de')
+q.add_argument('--minutes', type=float, help='ask no further question after this time; the same command goes on')
+q.add_argument('--timeout', type=float, default=300, help='seconds for one answer')
+q.add_argument('--temperature', type=float, default=0.7)
+q.add_argument('--max-tokens', type=int, help='default: 500 with thinking off, 6000 with thinking on')
+q.add_argument('--model-name', help='the "model" field, where the server wants one')
+q.add_argument('--no-effort', action='store_true', help='do not send reasoning_effort')
+q.add_argument('--extra', help='more fields of the request for each way of thinking, as JSON: {"on": {...}, "off": {...}}')
+q.add_argument('--system-file', help='a JSON list of system messages; default: none')
+q.add_argument('--key-env', help='the variable that holds the key of the server')
+q.add_argument('--judge', metavar='URL', help='what=judge: address of a model for a second opinion; it gets the answers')
+q.add_argument('--judge-model')
+q.add_argument('--judge-key-env')
 q = sub.add_parser('report', help='write report.md and report.json of a results folder again')
 q.add_argument('out')
 q = sub.add_parser('list', help='the tasks')
@@ -152,7 +174,33 @@ for n, h in (('unpack', 'write the hidden part of a task to a folder'), ('pack',
     q.add_argument('folder')
 sub.add_parser('stamp', help='put the line with the canary into every file of the tasks that has none')
 a = p.parse_args()
-DO = {'run': cmd_run, 'list': cmd_list, 'prove': cmd_prove, 'words': cmd_words, 'pack': cmd_pack, 'unpack': cmd_unpack,
+def cmd_open(a):
+    need = {'run': ('url', 'out'), 'table': ('out',), 'judge': ('out', 'judge'), 'unpack': ('folder',), 'pack': ('folder',)}
+    miss = [n for n in need.get(a.what, ()) if not getattr(a, n)]
+    if miss:
+        raise SystemExit(f'zbench open {a.what}: needs ' + ', '.join(miss))
+    hid = os.path.join(openq.HERE, 'hidden.pack')
+    try:
+        if a.what == 'run':
+            openq.run(a)
+        elif a.what == 'list':
+            for q in openq.questions():
+                print(f'{q["id"]:22} {q["group"]:9} {"quick" if q.get("quick") else "":5} {",".join(q["ask"]):24} {q["ask"]["plain"]}')
+        elif a.what == 'table':
+            print(openq.report(a.out))
+        elif a.what == 'judge':
+            openq.judged(a)
+        elif a.what == 'rules':
+            openq.rules(a.folder)
+        elif a.what == 'unpack':
+            pack.unpack(hid, a.folder)
+        else:
+            pack.pack(a.folder, hid)
+    except openq.Stop as e:
+        raise SystemExit(f'zbench: {e}')
+
+
+DO = {'open': cmd_open, 'run': cmd_run, 'list': cmd_list, 'prove': cmd_prove, 'words': cmd_words, 'pack': cmd_pack, 'unpack': cmd_unpack,
       'stamp': lambda a: print(f'{stamp.stamp()} files stamped'), 'report': lambda a: print(report.build(a.out))}
 try:
     code = DO[a.cmd](a) or 0
