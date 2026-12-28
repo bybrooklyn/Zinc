@@ -826,15 +826,20 @@ fn attachments(a: std.mem.Allocator, v: Value) !Value {
 }
 
 /// GET /zinc/conversations/:id/stream: the running reply's events so far, then the rest;
-/// 404 when none is running.
-pub fn follow(fd: libc.fd_t, id: []const u8) void {
+/// 204 when none is running (a page asks each time it opens a chat), 404 for no such chat.
+pub fn follow(gpa: std.mem.Allocator, store: ?*cs.Store, fd: libc.fd_t, id: []const u8) void {
     const W = struct {
         fn w(f: libc.fd_t, d: []const u8) bool {
             http.writeAll(f, d) catch return false;
             return true;
         }
     };
-    if (!live.running(id)) return plain(fd, "404 Not Found", "no reply is being written in this conversation");
+    if (!live.running(id)) {
+        const none = "no such conversation";
+        var c = (store orelse return plain(fd, "404 Not Found", none)).load(gpa, id) catch return plain(fd, "404 Not Found", none);
+        c.deinit();
+        return http.writeAll(fd, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n") catch {};
+    }
     http.writeAll(fd, http.sse_headers) catch return;
     _ = live.follow(id, fd, W.w);
 }
@@ -850,7 +855,9 @@ const title_ask = "Write a title of at most six words for this conversation. Rep
 fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8, abort: cr.Abort) ![]const u8 {
     const tok = cfg.tokenizer.?;
     var prompt = try http.promptIds(a, tok, .openai, try requestBodyFiles(a, msgs, s, title_ask, fileStore(cfg), conv), cfg.chat);
-    prompt.ids = @constCast(try conv_ids.spliceTok(a, tok, prompt.ids, msgs));
+    // Thinking off closes the think block, and the model may still reason in plain words. The
+    // reply is begun for it, so what it writes next is the title.
+    prompt.ids = try std.mem.concat(a, u32, &.{ try conv_ids.spliceTok(a, tok, prompt.ids, msgs), try tok.encode(a, title_start) });
     const lm = try http.sessionFor(cfg, prompt.ids, &.{});
     defer http.doneWith(cfg);
     if (prompt.ids.len + 12 >= lm.max_context) return error.ContextTooLong;
@@ -864,8 +871,10 @@ fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, 
     lm.st.chunk_hook = .{ .ctx = &gate, .f = cr.AbortGate.hook };
     const ids = try lm.generate(a, prompt.ids, 12, tok.special_to_id.get("<|im_end|>"), .{ .temperature = 0 });
     demote(cfg, prompt.ids);
-    return clean(try tok.decode(a, afterThink(tok, ids))) orelse fallbackTitle(msgs);
+    return try titleFrom(a, tok, ids) orelse fallbackTitle(msgs);
 }
+
+const title_start = "Title:";
 
 /// The conversation so far as the session holds it, to its last <|im_end|> (no open assistant
 /// turn), with replies as generated; null when there is none yet. Tools as `runTurn` has them.
@@ -919,12 +928,27 @@ fn demote(cfg: http.ServerConfig, title_prompt: []const u32) void {
     };
 }
 
-/// The reply after its control </think>, if any (the same text written as ordinary
-/// tokens is the title's own).
-fn afterThink(tok: *const bpe.Tokenizer, ids: []const u32) []const u32 {
-    const end = tok.special_to_id.get("</think>") orelse return ids;
-    const i = std.mem.indexOfScalar(u32, ids, end) orelse return ids;
-    return ids[i + 1 ..];
+/// The title in a reply; null when there is none. Only what follows a </think> counts, a
+/// think block left open is all reasoning, and so is a line that reads like it.
+fn titleFrom(a: std.mem.Allocator, tok: *const bpe.Tokenizer, ids: []const u32) !?[]const u8 {
+    var said = ids;
+    if (tok.special_to_id.get("</think>")) |end| {
+        if (std.mem.indexOfScalar(u32, ids, end)) |i| {
+            said = ids[i + 1 ..];
+        } else if (tok.special_to_id.get("<think>")) |open| {
+            if (std.mem.indexOfScalar(u32, ids, open) != null) return null;
+        }
+    }
+    if (tok.special_to_id.get("<|im_end|>")) |end| said = said[0 .. std.mem.indexOfScalar(u32, said, end) orelse said.len];
+    const t = clean(try tok.decode(a, said)) orelse return null;
+    // six words were asked for
+    var words: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, t, ' ');
+    while (it.next()) |_| words += 1;
+    if (words > 8) return null;
+    for ([_][]const u8{ "the user", "we need", "i need", "i should", "let me", "okay, " }) |x|
+        if (std.ascii.startsWithIgnoreCase(t, x)) return null;
+    return t;
 }
 
 /// The first line, without quotes, markup or a closing period; null if nothing is left.
@@ -1000,6 +1024,26 @@ test "titles: cleaned, else the first words" {
     defer arena.deinit();
     const msgs = [_]Value{try cs.message(arena.allocator(), "m", "user", "why do cats purr when they are happy?")};
     try std.testing.expectEqualStrings("why do cats purr when they", fallbackTitle(&msgs));
+}
+
+test "titles: reasoning is never a title" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tok = try @import("../tok/grammar_fixture.zig").tokenizer(std.testing.allocator);
+    defer tok.deinit();
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "<think>they say howdy</think>", null }, // only reasoning
+        .{ "<think>they say howdy, so", null }, // cut in the middle of it
+        .{ "The user wants a title of at most six words for this", null }, // the same in plain words
+        .{ "Let me think.", null },
+        .{ " A friendly greeting", "A friendly greeting" },
+        .{ "<think>hm</think>\n\n**\"A friendly greeting.\"**<|im_end|>", "A friendly greeting" },
+        .{ " \"Howdy.\"", "Howdy" },
+    }) |case| {
+        const got = try titleFrom(a, &tok, try tok.encode(a, case[0]));
+        if (case[1]) |want| try std.testing.expectEqualStrings(want, got.?) else try std.testing.expect(got == null);
+    }
 }
 
 test "updates: requestBody rebuilds per-round replies byte-identically (text kept with its calls)" {
