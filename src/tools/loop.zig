@@ -152,6 +152,12 @@ pub const Env = struct {
     tenv: *const tool.Env,
     mode: settings.Mode = .auto,
     max_steps: usize = 8,
+    /// A chat's turn (the web chat, zn chat): it goes on until the model is done. max_steps is
+    /// only a safety net, the same call with the same result again and again ends it, and either
+    /// way the model has a last step without tools to answer in (never a note in the reply).
+    long: bool = false,
+    /// The context in tokens (0: unknown): a long turn stops calling tools before it is full.
+    context: usize = 0,
     approval_timeout_ms: u64 = 10 * 60 * 1000,
     /// Zn's own chat/web-UI path: run a step's independent calls together (bounded).
     /// Off: /v1 turns keep their serial behaviour and event order untouched.
@@ -457,6 +463,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
     var doom_args: []const u8 = "";
     var doom_streak: usize = 0;
     var doom_warned: bool = false;
+    var same: Same = .{};
     var gens: std.ArrayList(Gen) = .empty;
     var ids: []const u32 = turn.prompt;
     var n: usize = 0;
@@ -689,6 +696,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         if (!serial and cut == null and sink.isStopped()) cut = .stop;
         var doomed = false;
         var ran: usize = if (serial) 0 else builtin.items.len; // of `called`, those that are filled in
+        var read: usize = 0; // bytes of this round's results
         for (builtin.items, 0..) |p, ci| {
             if (serial and cut == null and sink.isStopped()) cut = .stop; // this call and the rest are not run
             if (serial and cut == null and sink.answer_now != null and sink.answer_now.?.load(.acquire)) {
@@ -701,7 +709,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 try toolTurn(a, &segs, Cut.repeat.text());
                 continue;
             }
-            const s = if (serial) blk: {
+            var s = if (serial) blk: {
                 defer ran += 1;
                 const c = try callOneFlag(o, env, turn.conversation, p.name, p.arguments, true, sink, cut, if (streamable) .{ .history = history, .pending = &pending } else null);
                 if (pending) |cur| {
@@ -710,6 +718,32 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 called[ci] = c;
                 break :blk c;
             } else called[ci];
+            // what a long turn's model is told under a result; it is part of the result, so a
+            // stored conversation renders the same ids
+            if (env.long and cut == null) {
+                read += s.text.len;
+                var note: []const u8 = "";
+                const times = same.count(p.name, p.arguments, s.text);
+                if (times == 3) note = again_note;
+                if (times > 3) {
+                    note = end_note;
+                    try sink.send(.{ .zinc = try std.fmt.allocPrint(a, "{{\"type\":\"doom_loop\",\"name\":\"{s}\"}}", .{p.name}) });
+                } else if (ci + 1 == builtin.items.len and !finishing) {
+                    if (n + 2 >= env.max_steps) note = last_note;
+                    // (a token is about 3 bytes; an eighth stays free for the answer)
+                    if (env.context > 0 and history.len + read / 3 >= env.context - env.context / 8) note = full_note;
+                }
+                if (note.len > 0) {
+                    if (times > 3 or note.ptr != again_note.ptr) finishing = true;
+                    // a half-fed stream has the result without the note
+                    if (pending) |_| if (env.prefill) |pf| pf.rollback(pf.ctx);
+                    freeStreamers(&pending);
+                    streamable = false;
+                    s.text = try std.mem.concat(a, u8, &.{ s.text, note });
+                    s.step.text = s.text;
+                    called[ci] = s;
+                }
+            } else same = .{};
             var step = s.step;
             step.round = n;
             try steps.append(a, step);
@@ -732,7 +766,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 doom_args = p.arguments;
                 doom_streak = @intFromBool(!s.step.ok);
             }
-            if (env.doom_guard and doom_streak >= 3 and !doom_warned) {
+            if (env.doom_guard and !env.long and doom_streak >= 3 and !doom_warned) {
                 doom_warned = true;
                 // roll back any half-fed stream (sampling+stream): the turn ends here
                 if (pending) |_| if (env.prefill) |pf| pf.rollback(pf.ctx);
@@ -787,8 +821,10 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             if (cut == .limit) {
                 o.truncated = true;
                 // through the tee: content, this round's part (what a stored conversation keeps) and out
-                try sink.send(.{ .content = limit_note });
-                o.ids = try std.mem.concat(a, u32, &.{ o.ids, try env.tok.encode(a, limit_note) });
+                if (!env.long) {
+                    try sink.send(.{ .content = limit_note });
+                    o.ids = try std.mem.concat(a, u32, &.{ o.ids, try env.tok.encode(a, limit_note) });
+                }
             }
             break;
         }
@@ -1567,6 +1603,26 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
 
 /// What the last step says when it still called a tool (finish "length").
 const limit_note = "\n\n[Stopped: the step limit was reached before this tool call ran. Say continue to go on.]";
+
+/// Under a result, in a long turn: the same three times, the same again, the last step the
+/// safety net allows, a context nearly full.
+const again_note = "\n\nThis is the third time in a row for this same call with this same result. It will not change: do something else, or say what is in the way.";
+const end_note = "\n\nThe same call gave the same result again. No more tools in this turn: say what is done and what is missing.";
+const last_note = "\n\nThat was the last tool step of this turn. No more tools: say what is done and what is missing.";
+const full_note = "\n\nThe context is nearly full. No more tools in this turn: say what is done and what is missing.";
+
+/// How often in a row the same call gave the same result.
+const Same = struct {
+    name: []const u8 = "",
+    args: []const u8 = "",
+    text: []const u8 = "",
+    n: usize = 0,
+    fn count(s: *Same, name: []const u8, args: []const u8, text: []const u8) usize {
+        const is = std.mem.eql(u8, s.name, name) and std.mem.eql(u8, s.args, args) and std.mem.eql(u8, s.text, text);
+        s.* = .{ .name = name, .args = args, .text = text, .n = if (is) s.n + 1 else 1 };
+        return s.n;
+    }
+};
 
 /// One call's result, as the model reads it.
 fn toolTurn(a: std.mem.Allocator, segs: *std.ArrayList(Seg), text: []const u8) !void {

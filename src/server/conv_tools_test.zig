@@ -49,7 +49,7 @@ test "conversation turns with tools: the step is stored and sent again next turn
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     try rt.reg.add(.{ .name = "web_search", .description = "Search the web", .schema = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"enum\":[\"zebra\"]}},\"required\":[\"query\"]}", .verb = "Searching", .subject = "query", .untrusted = true, .call = Web.call });
     var tmp = testing.tmpDir(.{});
@@ -133,7 +133,7 @@ test "conversation turns with tools: a reply that left a call open is reused nex
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     const long = comptime blk: {
         var b: [7 * 80]u8 = undefined;
@@ -200,7 +200,7 @@ test "conversation turns: settings.project_instructions starts the turn tainted"
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     // a trusted tool only: nothing but the setting can taint these turns
     try rt.reg.add(.{ .name = "calc", .description = "Add", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\",\"enum\":[\"a\"]}},\"required\":[\"x\"]}", .verb = "Adding", .subject = "x", .call = Calc.call });
@@ -253,7 +253,7 @@ const Conv = struct {
         c.model = try engine.Model.init(gpa, &c.ckpt, engine.testdata.config);
         c.session = try engine.Session.init(gpa, &c.model, null);
         c.session.max_context = 8192;
-        c.rt = .{ .reg = .{ .gpa = gpa }, .max_steps = max_steps };
+        c.rt = .{ .reg = .{ .gpa = gpa }, .max_rounds = max_steps };
         c.tmp = testing.tmpDir(.{});
         const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{c.tmp.sub_path});
         c.store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
@@ -492,7 +492,7 @@ test "conversation turns: an attachment starts the turn tainted" {
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     // a trusted tool only: nothing but the attachment can taint these turns
     try rt.reg.add(.{ .name = "calc", .description = "Add", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\",\"enum\":[\"a\"]}},\"required\":[\"x\"]}", .verb = "Adding", .subject = "x", .call = Calc.call });

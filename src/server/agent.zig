@@ -141,7 +141,6 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         // harness only: an API turn renders exactly what the client sent (no prefetch)
         if (req.mode == .harness) {
             if (root.get("zinc_rounds")) |v| env.rounds = v == .bool and v.bool;
-            if (env.rounds) env.max_steps = rt.max_rounds;
             if (root.get("zinc_hooks")) |v| if (v == .array) for (v.array.items) |x| if (x == .string) {
                 env.hooks.before = env.hooks.before or std.mem.eql(u8, x.string, "before");
                 env.hooks.after = env.hooks.after or std.mem.eql(u8, x.string, "after");
@@ -158,6 +157,12 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
                 o.cites.base = @intCast(v.integer);
                 o.next_source = o.cites.base;
             };
+        }
+        // a chat goes on until the model is done
+        if (req.chat or env.rounds) {
+            env.long = true;
+            env.max_steps = rt.max_rounds;
+            env.context = http.contextSize(cfg);
         }
         if (req.mode == .harness) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
         const sub = try a.create(tools.tool.Registry);

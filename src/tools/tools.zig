@@ -44,7 +44,7 @@ pub const Runtime = struct {
     reg: tool.Registry,
     env: tool.Env = .{},
     max_steps: usize = 8,
-    max_rounds: usize = 64, // for zinc, which keeps each step as it ends and shows it: Esc stops it, and the work behind them is not over
+    max_rounds: usize = 200, // a chat's turn (the web chat, zn chat): a safety net only, loop.Env.long
     /// The list that took the place of `reg`, once an MCP server's tools came or changed (mcp_late.zig).
     now: std.atomic.Value(?*const tool.Registry) = .init(null),
 
