@@ -12,7 +12,8 @@ class H(Harness):
         npm, url = ('@ai-sdk/anthropic', m.url + '/v1') if m.cloud else ('@ai-sdk/openai-compatible', m.url + '/v1')
         write(home, '.config/opencode/opencode.json', {
             'provider': {'local': {'npm': npm, 'name': 'local', 'options': {'baseURL': url, 'apiKey': 'none'}, 'models': {
-                m.id: {'name': m.id, 'limit': {'context': m.ctx, 'output': min(m.ctx // 2, 32000)}}}}},
+                m.id: {'name': m.id, 'limit': {'context': m.ctx, 'output': min(m.ctx // 2, 32000)},
+                       **({'attachment': True, 'modalities': {'input': ['text', 'image'], 'output': ['text']}} if m.vision else {})}}}},
             'enabled_providers': ['local'], 'small_model': 'local/' + m.id, 'autoupdate': False, 'share': 'disabled', 'permission': {'edit': 'allow', 'bash': 'allow'}})
 
     def env(self, m):

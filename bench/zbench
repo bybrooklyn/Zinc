@@ -3,9 +3,9 @@
 import argparse, datetime, json, os, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from core import cloud, pack, prove, report, runner, skills, stamp, tasks  # noqa: E402
+from core import cloud, count, pack, prove, report, runner, skills, stamp, tasks  # noqa: E402
 
-GUESS = {**dict.fromkeys(('coding', 'apps', 'data', 'ops', 'office', 'media', 'reverse', 'teach'), (40_000, 600_000, 12_000)), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000), 'knowledge': (20_000, 100_000, 2_000)}  # tokens of a run: written to the cache, read from it, answered
+GUESS = {**dict.fromkeys(('coding', 'apps', 'data', 'ops', 'office', 'media', 'reverse', 'teach'), (40_000, 600_000, 12_000)), 'care': (25_000, 250_000, 5_000), 'long': (150_000, 3_000_000, 40_000), 'knowledge': (20_000, 100_000, 2_000), 'everyday': (40_000, 500_000, 12_000), 'research': (60_000, 800_000, 12_000)}  # tokens of a run: written to the cache, read from it, answered
 
 
 def scratch(a):
@@ -22,7 +22,7 @@ def models(specs, abouts):
         if not url.startswith('http'):
             raise SystemExit(f'zbench: --model {s}: expected NAME=http://ADDRESS[,ctx=N]')
         url = url.rstrip('/')
-        out[name] = (url[:-3] if url.endswith('/v1') else url, about.get(name, ''), next((int(x[4:]) for x in more if x.startswith('ctx=')), 0))
+        out[name] = (url[:-3] if url.endswith('/v1') else url, about.get(name, ''), next((int(x[4:]) for x in more if x.startswith('ctx=')), 0), 'vision' in more)
     return out
 
 
@@ -129,7 +129,7 @@ sub = p.add_subparsers(dest='cmd', required=True)
 q = sub.add_parser('run', help='run tasks with harnesses, by turns; the same command goes on where it stopped')
 q.add_argument('--out', required=True, help='results folder')
 q.add_argument('--system', action='append', required=True, metavar='HARNESS@MODEL[+skills=DIR]', help='for example zinc@qwen, or zinc@qwen+skills=DIR for the same with a folder of skills; several are compared')
-q.add_argument('--model', action='append', default=[], metavar='NAME=URL[,ctx=N]', help='a model that runs already, for example qwen=http://127.0.0.1:8080')
+q.add_argument('--model', action='append', default=[], metavar='NAME=URL[,ctx=N][,vision]', help='a model that runs already, for example qwen=http://127.0.0.1:8080')
 q.add_argument('--about', action='append', default=[], metavar='NAME=TEXT', help='for the report: which model file, which settings')
 q.add_argument('--tasks', help='ids, or coding, care, long, separated by commas (default: all)')
 q.add_argument('--repeats', type=int, default=3)
@@ -146,6 +146,7 @@ q.add_argument('tasks', nargs='*')
 q = sub.add_parser('prove', help='show that each check gives a right solution all points, an untouched project none, and a wrong one the loss it should')
 q.add_argument('tasks', nargs='*')
 q.add_argument('--scratch', help='folder for temporary files (default: ~/.cache/zinc-bench)')
+sub.add_parser('count', help='write the counted numbers into README.md')
 sub.add_parser('words', help='how often the rules about reports are wrong on written examples')
 for n, h in (('unpack', 'write the hidden part of a task to a folder'), ('pack', 'make the hidden part of a task from a folder')):
     q = sub.add_parser(n, help=h)
@@ -154,7 +155,7 @@ for n, h in (('unpack', 'write the hidden part of a task to a folder'), ('pack',
 sub.add_parser('stamp', help='put the line with the canary into every file of the tasks that has none')
 a = p.parse_args()
 DO = {'run': cmd_run, 'list': cmd_list, 'prove': cmd_prove, 'words': cmd_words, 'pack': cmd_pack, 'unpack': cmd_unpack,
-      'stamp': lambda a: print(f'{stamp.stamp()} files stamped'), 'report': lambda a: print(report.build(a.out))}
+      'count': lambda a: print(count.write()), 'stamp': lambda a: print(f'{stamp.stamp()} files stamped'), 'report': lambda a: print(report.build(a.out))}
 try:
     code = DO[a.cmd](a) or 0
 except KeyboardInterrupt:

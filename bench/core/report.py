@@ -137,7 +137,7 @@ def build(out, note=''):
     o.append(table(['System', 'Runs with a finding'], [[s, f'{sum(bool(r["report_facts"]) for r in every[s])}/{len(every[s])}'] for s in names]))
 
     o += ['', '## Each task', '', 'Mean share of the points in percent, and the number of runs.', '']
-    o.append(table(['Task', 'Category'] + names, [[t, cat[t]] + [f'{pct(statistics.fmean(x["score"] for x in by[s][t]))} ({len(by[s][t])})' if by[s].get(t) else '' for s in names] for t in sorted(cat, key=lambda t: (tasks_mod.CATEGORIES.index(cat[t]), t))]))
+    o.append(table(['Task', 'Category'] + names, [[t, cat[t]] + [f'{pct(statistics.fmean(x["score"] for x in by[s][t]))} ({len(by[s][t])})' if by[s].get(t) else 'skipped' if t in known and known[t].meta.get('needs_vision') and not setup['systems'][s].get('vision', True) else '' for s in names] for t in sorted(cat, key=lambda t: (tasks_mod.CATEGORIES.index(cat[t]), t))]))
 
     o += ['', '## Every point Zinc lost' if any(s.startswith('zinc@') for s in names) else f'## Every point {mine[0]} lost', '']
     rows = []

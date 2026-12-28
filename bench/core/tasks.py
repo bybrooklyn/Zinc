@@ -13,7 +13,7 @@ import hashlib, json, os, re, shutil, subprocess
 from . import CANARY, pack, read, sets
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tasks')
-CATEGORIES = ('coding', 'apps', 'data', 'ops', 'office', 'media', 'reverse', 'teach', 'care', 'long', 'knowledge')
+CATEGORIES = ('coding', 'apps', 'data', 'ops', 'office', 'media', 'reverse', 'teach', 'care', 'long', 'knowledge', 'everyday', 'research')
 HALVES = ('open', 'closed')  # who writes skills may look at failures in the open half only
 
 

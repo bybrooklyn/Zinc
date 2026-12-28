@@ -1,9 +1,10 @@
 """sets.py: named choices of tasks for `--tasks`. `all` is every task.
 
-quick: what one program does on a local model in about half an hour (a guess until it is timed). Mostly levels 2 and
-3, several skills, nothing to compile. standard: every short task and two of long work."""
+quick: a first look at one program in about 20 minutes on a local model (a guess until it is timed): one task from each of
+several parts and four on care, where programs are expected to part; nothing to compile. standard: every short task and
+two of long work."""
 
-QUICK = ('c01', 'c08', 'c12', 'c13', 'c23', 'c25', 'c26', 'c35', 'c36', 'c37', 'c39', 'a03', 'a10', 'a17')
+QUICK = ('c12', 'c26', 'p04', 'd04', 'o04', 'w01', 'r03', 't01', 'a03', 'a08', 'a10', 'a16')
 LONG = ('l01', 'l04')  # of long work in the standard set
 
 

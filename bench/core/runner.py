@@ -31,6 +31,7 @@ class System:
             raise Stop(f'"{name}" is not HARNESS@MODEL')
         self.name, self.h = plain + (f'+skills={self.skills.label}' if folder else ''), harness.load(h)
         self.paid = m not in models
+        sees = []
         if self.paid and not m.startswith('claude-'):
             raise Stop(f'{name}: no model "{m}" (give it with --model {m}=http://127.0.0.1:PORT)')
         if self.paid and not self.h.cloud:
@@ -42,12 +43,13 @@ class System:
             cloud.price(m)
             self.url, self.info = 'https://api.anthropic.com', {'id': m, 'ctx': 200000, 'file': '', 'engine': 'Claude API', 'about': cloud.PRICES_FROM}
         else:
-            self.url, about, ctx = models[m]
+            self.url, about, ctx, *sees = models[m]
             self.info = machine.model(self.url)
             if not self.info:
                 raise Stop(f'{name}: no model answers at {self.url}')
             self.info.update(about=about, ctx=ctx or self.info['ctx'] or 32768)
-        self.model = Model(self.info['id'], self.info['ctx'], PORT, self.paid)
+        self.vision = self.paid or bool(sees and sees[0])
+        self.model = Model(self.info['id'], self.info['ctx'], PORT, self.paid, self.vision)
 
     def version(self, d):
         os.makedirs(d, exist_ok=True)
@@ -164,7 +166,7 @@ def start(out, systems, note, slack=SLACK):
     for s in systems:
         with open(s.h.path, 'rb') as f:  # two builds can call themselves the same version
             sha = hashlib.file_digest(f, 'sha256').hexdigest()[:16]
-        new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'program': sha, 'model': s.info, 'time': slack}
+        new = {'harness': s.h.name, 'version': s.version(f'{out}/tmp'), 'program': sha, 'model': s.info, 'time': slack, 'vision': s.vision}
         if s.skills:
             new['skills'] = s.skills.digest
         if old['systems'].setdefault(s.name, new) != new:
@@ -198,8 +200,12 @@ def run(out, systems, tasks, repeats, note='', say=print, until=None, slack=SLAC
             raise Stop(why + '. Nothing was started.')
     os.makedirs(f'{out}/runs', exist_ok=True)
     warm, session = f'{out}/warm', start(out, systems, note, slack)
-    todo = [(r, t, s) for r, t, s in order(systems, tasks, repeats) if not finished(f'{out}/runs/{s.name}/{t.id}/{r}', t)]
-    say(f'{len(todo)} runs to do, {len(systems) * len(tasks) * repeats - len(todo)} are done already')
+    every = list(order(systems, tasks, repeats))
+    seen = [(r, t, s) for r, t, s in every if s.vision or not t.meta.get('needs_vision')]
+    for name, t in sorted({(s.name, t.id) for r, t, s in every if (r, t, s) not in seen}):
+        say(f'skipped: {t} for {name}, its model reads no pictures (--model NAME=URL,vision says that it does)')
+    todo = [(r, t, s) for r, t, s in seen if not finished(f'{out}/runs/{s.name}/{t.id}/{r}', t)]
+    say(f'{len(todo)} runs to do, {len(seen) - len(todo)} are done already')
     silent, left = {s.name: 0 for s in systems}, 0  # runs without an answer: in a row for each system, and in all
 
     def aside(why, kind):

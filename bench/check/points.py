@@ -112,6 +112,16 @@ def read(path):
         return f.read()
 
 
+def load(path, name=None):
+    """A file of the project as a module; a second name gives a second, fresh one."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name or os.path.splitext(os.path.basename(path))[0], path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def same(*paths):
     """These files are as they were given."""
     for p in paths:

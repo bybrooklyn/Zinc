@@ -13,6 +13,7 @@ class Model:
     ctx: int
     port: int
     cloud: bool = False
+    vision: bool = False  # it reads pictures: every paid one, a local one when --model says so
 
     @property
     def url(self):

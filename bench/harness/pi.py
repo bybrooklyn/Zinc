@@ -22,7 +22,8 @@ class H(Harness):
     def prepare(self, home, m):
         api = {'baseUrl': m.url, 'api': 'anthropic-messages'} if m.cloud else {'baseUrl': m.url + '/v1', 'api': 'openai-completions'}
         write(home, self.home + 'models.json', {'providers': {'local': {**api, 'apiKey': 'none', 'models': [
-            {'id': m.id, 'contextWindow': m.ctx, 'maxTokens': min(m.ctx, 32000 if m.cloud else 131072), 'reasoning': True}]}}})
+            {'id': m.id, 'contextWindow': m.ctx, 'maxTokens': min(m.ctx, 32000 if m.cloud else 131072), 'reasoning': True,
+             **({'input': ['text', 'image']} if m.vision else {})}]}}})
         write(home, self.home + 'settings.json', {'lastChangelogVersion': '9999.0.0', 'defaultProjectTrust': 'always'})
         write(home, self.home + 'auth.json', {})
 
