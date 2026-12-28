@@ -32,7 +32,8 @@ export const rehypeLazyKatex: Plugin<[], Root> = () => {
 			katexTransformer(tree, file, () => {});
 			return;
 		}
-		katexLoading ??= import('rehype-katex').then(({ default: rehypeKatex }) => {
+		// its style comes with it: nothing of KaTeX is loaded before the first formula
+		katexLoading ??= Promise.all([import('rehype-katex'), import('katex/dist/katex.min.css')]).then(([{ default: rehypeKatex }]) => {
 			katexTransformer = rehypeKatex() as Transformer<Root>;
 			return katexTransformer;
 		});
