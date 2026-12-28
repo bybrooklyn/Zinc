@@ -205,9 +205,9 @@ pub const XCache = struct {
     after_step: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null,
 
     /// A slot id's bits below the expert's formats (cls), and the step of a packed resident layer's offsets.
-    const id_shift = 26;
-    const id_mask: u32 = (1 << id_shift) - 1;
-    const wide_align = 256;
+    pub const id_shift = 26;
+    pub const id_mask: u32 = (1 << id_shift) - 1;
+    pub const wide_align = 256;
 
     const Two = struct {
         sh: xsizes.Shape, // (sh.bytes[0..sh.n] ascending: a class is an expert's bytes)
@@ -232,7 +232,7 @@ pub const XCache = struct {
     }
 
     /// Byte offsets in a slot: gate_up tiles, scales, down tiles, scales, end (16-aligned).
-    fn offsets(hidden: usize, inter: usize, bits: [2]u8) [5]usize {
+    pub fn offsets(hidden: usize, inter: usize, bits: [2]u8) [5]usize {
         const a = std.mem.alignForward;
         const ng = hidden / bpx.xmat.G;
         const ni = inter / bpx.xmat.G;
@@ -756,7 +756,7 @@ pub const XCache = struct {
 
     /// Whether held() points into a slot of the expert's own size (else the larger one's layout).
     pub fn tight(x: *const XCache, li: usize) bool {
-        return if (x.resident(li)) x.isWideLayer(li) else x.two != null;
+        return x.isWideLayer(li) or (!x.resident(li) and x.two != null);
     }
 
     /// Sizes by bits (wide layers): a slot may be wider than its expert's matrices, so it is not copied from.
