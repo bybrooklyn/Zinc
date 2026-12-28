@@ -18,6 +18,7 @@ const Constraint = @import("../tok/grammar_constraint.zig").Constraint;
 const Tokenizer = @import("../tok/bpe.zig").Tokenizer;
 const constrained = @import("constrained.zig");
 const prefix_cache = @import("prefix_cache.zig");
+const caller = @import("tenant.zig");
 const pf_cut = @import("pf_cut.zig");
 const pf_marks = @import("pf_marks.zig");
 const PrefixCache = prefix_cache.Cache;
@@ -160,6 +161,8 @@ pub const Session = struct {
     background: bool = false, // "zinc_background": lane.Ticket.background
     /// And of which chat it is (conv_store.chatKey; 0: not known). A slot has it in its State.
     chat: u32 = 0,
+    /// Whose tokens this state holds (tenant.zig), since its last reuse.
+    tenant: u64 = 0,
     /// The chat held was asked so: `going` between its tool calls, `over` once it has its
     /// answer. Then its state is in no one's way and is never filed.
     aside: enum { no, going, over } = .no,
@@ -242,7 +245,7 @@ pub const Session = struct {
     /// Whether saveConv has a state to file.
     pub fn convPending(self: *const Session) bool {
         const cs = self.conv orelse return false;
-        if (self.aside == .over) return false;
+        if (self.aside == .over or self.tenant != 0) return false;
         const sn = if (self.snap) |*x| x else return false;
         const n = self.snap_tokens.items.len;
         return n >= cs.min_tokens and n != self.conv_saved and n == sn.pos and sn.spans_len == 0 and !sn.kv_f32;
@@ -252,7 +255,7 @@ pub const Session = struct {
     /// than `have` tokens and reading it beats prefilling the difference.
     /// wiped: a load failed after the state was forgotten (nothing in memory is left).
     fn convRestore(self: *Session, prompt: []const u32, have: usize) enum { no, yes, wiped } {
-        if (@import("exact.zig").on()) return .no;
+        if (@import("exact.zig").on() or self.tenant != 0) return .no; // the files are the owner's
         const cost: prefix_cache.Cost = if (self.prefixes) |pc| pc.cost else .{};
         const spill = if (self.prefixes) |pc| pc.spill else null;
         var cs: *ConvStore = undefined;
@@ -312,13 +315,21 @@ pub const Session = struct {
     /// cache or the disk cache (the rest is to prefill); the prompt's new images go into
     /// the state. kept: the state is the last one, or the snapshot's (not rebuilt).
     pub fn reuse(self: *Session, prompt: []const u32) !struct { start: usize, kept: bool, hit: bool = false } {
+        if (self.tenant != caller.current) { // another caller's tokens: none of them count
+            self.forget();
+            self.tenant = caller.current;
+        }
         const images = self.images;
         var start: usize = 0;
         var kept = true;
         var src: prefix_cache.Source = .slot;
         var own = if ((extends(self.history.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.history.items, prompt))) and self.imagesMatch(self.history.items.len)) self.history.items.len else 0;
         // not one a switched conversation left (kv_room): this one starts in its own codec
-        const shared = if (self.prefixes) |pc| (if (pc.match(prompt, images)) |e| (if (e.snap.codec == self.kv_base) e else null) else null) else null;
+        const shared = if (self.prefixes) |pc| blk: {
+            pc.tenant = self.tenant;
+            defer pc.tenant = 0;
+            break :blk if (pc.match(prompt, images)) |e| (if (e.snap.codec == self.kv_base) e else null) else null;
+        } else null;
         var snap_len = if (self.snap != null and self.snap.?.intact() and (extends(self.snap_tokens.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.snap_tokens.items, prompt)))) self.snap_tokens.items.len else 0;
         self.restored_tokens = 0;
         self.restore_ns = 0;
@@ -354,7 +365,7 @@ pub const Session = struct {
         } else {
             self.forget();
             kept = false;
-            if (self.disk) |d| {
+            if (if (self.tenant == 0) self.disk else null) |d| {
                 const hit = disk_cache.load(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch null;
                 // a cached state has no images: no use if the prompt has one inside it
                 if (hit != null and (images.len == 0 or images[0].start >= hit.?)) {
@@ -427,7 +438,7 @@ pub const Session = struct {
             const x: *Inside = @ptrCast(@alignCast(p));
             const pc = x.ss.prefixes.?;
             x.ss.say(pc, x.prompt, snap.pos);
-            defer pc.aside, pc.base = .{ false, false };
+            defer pc.aside, pc.base, pc.tenant = .{ false, false, 0 };
             pc.adopt(snap, x.prompt[0..snap.pos], if (isFixed(x.fixed, snap.pos)) .marked else .periodic) catch {};
         }
     };
@@ -478,6 +489,7 @@ pub const Session = struct {
 
     /// How much of `prompt` this state's last prompt or history shares (before reuse).
     pub fn near(self: *const Session, prompt: []const u32) usize {
+        if (self.tenant != caller.current) return 0;
         return @max(lcp(self.history.items, prompt), lcp(self.snap_tokens.items, prompt));
     }
 
@@ -508,7 +520,7 @@ pub const Session = struct {
         if (self.st.kv_codec != self.kv_base) return;
         const pc = self.prefixes.?;
         self.say(pc, prompt, self.st.pos);
-        defer pc.aside, pc.base = .{ false, false };
+        defer pc.aside, pc.base, pc.tenant = .{ false, false, 0 };
         pc.putKind(&self.st, prompt[0..self.st.pos], kind) catch {};
     }
 
@@ -520,6 +532,7 @@ pub const Session = struct {
         const short = ends[1] > 0 and ends[0] - ends[1] < 80;
         pc.base = pos > 0 and (pos == ends[1] or (pos == ends[0] and !short));
         pc.aside = self.aside != .no and pos > ends[0];
+        pc.tenant = self.tenant;
     }
 
     pub const Warmed = enum { held, disk, prefilled };
@@ -650,7 +663,7 @@ pub const Session = struct {
         try self.snap_tokens.appendSlice(self.gpa, prompt);
         self.unfile();
         // only after real work: a routine turn that added a little should not rewrite 300 MB
-        if (self.disk) |d| if (prompt.len - start >= 1024) {
+        if (self.disk) |d| if (self.tenant == 0 and prompt.len - start >= 1024) {
             if (d.saver) |sv| sv.offer(&self.st, prompt, d.dir, d.variant) else disk_cache.save(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch {};
         };
     }
@@ -1291,7 +1304,7 @@ pub const Session = struct {
             if (sel) |s| {
                 const was_k = k;
                 const was_kb = alt.len;
-                const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf);
+                const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf, if (dice) |x| x.made > 0 else false);
                 const cut = a.k < was_k or a.kb < was_kb;
                 if (cut) self.spec_stats.sel_trimmed += 1;
                 k = a.k;

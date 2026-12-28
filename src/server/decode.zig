@@ -450,7 +450,7 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
         const h = ss.history.items;
         r.prev = if (h.len >= 2) h[h.len - 2] else t.next;
         const own = r.own[0..@min(r.proposed, k)];
-        const a = sl.apply(&ss.spec_depth, &ss.st, r.prev, t.next, out, k, r.alt[0..r.alt_n], own, r.conf[0..r.n_conf]);
+        const a = sl.apply(&ss.spec_depth, &ss.st, r.prev, t.next, out, k, r.alt[0..r.alt_n], own, r.conf[0..r.n_conf], if (r.dice) |x| x.made > 0 else false);
         const alt_all = r.alt_n;
         k = a.k;
         r.alt_n = a.kb;

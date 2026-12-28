@@ -11,12 +11,19 @@ const linux = std.os.linux;
 /// not say (not Linux, a kernel without sock_diag), or its answer means nothing (WSL).
 pub const Owner = enum { me, stranger, unknown };
 
+/// The user id of the last stranger `of` saw on this thread.
+pub threadlocal var last_uid: u32 = std.math.maxInt(u32);
+
 pub fn of(fd: c.fd_t) Owner {
     if (comptime builtin.os.tag != .linux) return .unknown;
     var ours: Addr = undefined;
     var theirs: Addr = undefined;
     const family = Addr.ends(fd, &ours, &theirs) orelse return .unknown;
-    if (look(family, theirs, ours)) |s| return judge(s, c.geteuid());
+    last_uid = std.math.maxInt(u32);
+    if (look(family, theirs, ours)) |s| {
+        last_uid = s.uid;
+        return judge(s, c.geteuid());
+    }
     // No such socket. Its program is gone, unless nothing can be looked up at all: our own end
     // (or the listener on its port) is always there
     if (look(family, ours, theirs) == null) return .unknown;

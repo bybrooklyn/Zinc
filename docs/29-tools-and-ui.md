@@ -23,6 +23,10 @@ that talks to the API below. Change this file together with what it describes.
   program is at the other end (`src/server/peer_uid.zig`): someone else's gets what a Tailscale
   address gets, keyless chat and the key for the rest. The user zn runs as and root are the
   owner. On macOS, Windows and WSL every local program counts as the owner's.
+- What the server has read and kept is its caller's own: a guest without the key reuses only
+  what it sent itself (the prefix cache and the slots; nothing of its own is written to disk),
+  and `/health` tells it only that the server is up and which model. Programs of this user and
+  every caller with the key share as before (`src/engine/tenant.zig`).
 - A request with `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`,
   `X-Real-IP` or `Via` came through a proxy: it counts as a remote peer (the key), whatever its
   socket or Host. A proxy in front of zn must send the key.

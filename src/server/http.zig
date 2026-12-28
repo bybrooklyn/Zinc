@@ -32,6 +32,7 @@ const agent_api = @import("agent_api.zig");
 const tools_http = @import("tools_http.zig");
 const access = @import("access.zig");
 const peer_uid = @import("peer_uid.zig");
+const tenant = @import("../engine/tenant.zig");
 const conv_store = @import("conv_store.zig");
 const conv_api = @import("conv_api.zig");
 const conv_turn = @import("conv_turn.zig");
@@ -2156,6 +2157,8 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
     if (try tools_http.route(alloc, cfg, req)) |r| return r;
 
     if (getRoute(req_line, "/health")) {
+        // up or not, and which model: the rest counts and times other people's chats
+        if (access.keylessGuest(who)) return .{ .status = "200 OK", .content_type = "application/json", .body = try std.fmt.allocPrint(alloc, "{{\"status\":\"{s}\",\"engine\":\"zinc\",\"model\":\"{s}\",\"model_loaded\":{}}}", .{ if (gpuState(cfg).degraded()) "degraded" else "ok", model_id, cfg.model_path != null }) };
         var pre_buf: [512]u8 = undefined;
         const st = started_s.load(.monotonic);
         const r = last_rate.load(.monotonic);
@@ -3028,6 +3031,8 @@ pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) v
     @setRuntimeSafety(true);
     defer _ = libc.close(cfd);
     stranger = peer_uid.of(cfd) == .stranger; // now: once the client closes, nobody can say
+    tenant.current = 0;
+    defer tenant.current = 0;
     const max_req_bytes: usize = 16 * 1024 * 1024;
     const max_header_bytes: usize = 64 * 1024;
     var tmp: [8192]u8 = undefined;
@@ -3090,6 +3095,8 @@ pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) v
                 // peer's body is never read, let alone parsed (JSON costs ~350x its size)
                 const v = verdict(cfg, req_buf.items[0..hdr_end.?], cfd);
                 if (v != .ok) return refuse(cfd, v, req_buf.items[0..hdr_end.?]);
+                // whose cache this request may use (engine/tenant.zig)
+                tenant.current = access.tenantOf(ownerOf(cfg, req_buf.items[0..hdr_end.?], cfd), peer_uid.last_uid);
                 // bodies are read by Content-Length only: a chunked one would be cut wrong
                 if (hasHeader(req_buf.items[0..p], "Transfer-Encoding")) {
                     sendHttp(cfd, "411 Length Required", "application/json", "{\"error\":{\"message\":\"Transfer-Encoding is not supported; send Content-Length\"}}");

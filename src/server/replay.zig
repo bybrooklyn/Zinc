@@ -8,6 +8,7 @@
 const std = @import("std");
 const lane = @import("lane.zig");
 const Ticket = lane.Ticket;
+const caller = @import("../engine/tenant.zig");
 const Scheduler = @import("scheduler.zig").Scheduler;
 const decode = @import("decode.zig");
 
@@ -65,6 +66,8 @@ fn start(s: *Scheduler, t: *Ticket, e: anyerror, hist: []u32) bool {
     pd.dropLent(st);
     pd.endBufs(st);
     ss.forget();
+    caller.current = t.tenant;
+    defer caller.current = 0;
     const r = ss.reuse(hist) catch return gone(s, t, e, hist);
     // room as admission counts it, beside the others (they may have taken it since the
     // forget); room() also puts a stream that had switched to NVFP4 back in it
