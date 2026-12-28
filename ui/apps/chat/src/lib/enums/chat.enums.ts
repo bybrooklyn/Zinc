@@ -8,8 +8,3 @@ export enum MessageRole {
 	SYSTEM = 'system',
 	USER = 'user'
 }
-
-export enum ErrorDialogType {
-	SERVER = 'server',
-	TIMEOUT = 'timeout'
-}

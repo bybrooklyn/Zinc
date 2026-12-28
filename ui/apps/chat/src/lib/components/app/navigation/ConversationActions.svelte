@@ -30,12 +30,12 @@
 	// ZInC: a chat kept in zn can be renamed, exported and deleted; an old one shown without
 	// the API only read
 	let actions = $derived<MenuAction[]>(
-		conversationsStore.mode !== 'full'
+		conversationsStore.mode === 'legacy'
 			? []
 			: [
 					{
 						icon: Pencil,
-						label: 'Edit',
+						label: 'Rename',
 						onclick: run(() => uiStore.openConversationRename(conversation.id)),
 						shortcut: isActive ? SHORTCUT_EDIT_CONVERSATION : undefined
 					},

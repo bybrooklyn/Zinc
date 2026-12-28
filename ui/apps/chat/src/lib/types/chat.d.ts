@@ -30,11 +30,18 @@ export interface ChatAttachmentDisplayItem {
 }
 
 export interface ChatMessageTimings {
+	/** ZInC: the whole turn, its tools included */
+	total_ms?: number;
 	cache_n?: number;
 	predicted_ms?: number;
 	predicted_n?: number;
 	prompt_ms?: number;
 	prompt_n?: number;
+	/** ZInC: the reply was stopped, or reached its length limit */
+	stopped?: boolean;
+	/** stopped by Zinc's shutdown, not by the user */
+	shutdown?: boolean;
+	truncated?: boolean;
 }
 
 export interface AttachmentDisplayItemsOptions {

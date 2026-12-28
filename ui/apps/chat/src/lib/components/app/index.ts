@@ -1,5 +1,4 @@
 export * from './actions';
-export * from './badges';
 export * from './chat';
 export * from './content';
 export * from './dialogs';

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ZincRememberKey from '#lib/components/app/zinc/ZincRememberKey.svelte';
 	import { Button } from '#lib/llama-ui/components/ui/button/index.ts';
 	import { Input } from '#lib/llama-ui/components/ui/input/index.ts';
 	import { Label } from '#lib/llama-ui/components/ui/label/index.ts';
@@ -81,7 +82,8 @@
 				apiKeyState = 'success';
 				// Show success state briefly, then navigate to home
 				setTimeout(() => {
-					goto(resolve(ROUTES.START));
+					// ZInC: load again, so everything is asked for with the key
+					void goto(resolve(ROUTES.START)).then(() => location.reload());
 				}, 1000);
 			} else {
 				// API key is invalid - User Story A
@@ -204,6 +206,8 @@
 						</p>
 					{/if}
 				</div>
+
+				<ZincRememberKey />
 
 				<div class="flex gap-2">
 					<Button

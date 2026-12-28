@@ -3,7 +3,8 @@
 import type { ChatMessageTimings, DatabaseConversation, DatabaseMessage, DatabaseMessageExtra, ToolStep } from '#lib/types/index.ts';
 import { ROUTES } from '#lib/constants/index.ts';
 import { AttachmentType, MessageRole } from '#lib/enums/index.ts';
-import { download, has, json } from '#lib/services/zn.service.ts';
+import { download, json, probe, saveBlob } from '#lib/services/zn.service.ts';
+import { localChats, markdown, matches, titleOf, type LocalChat } from './local.ts';
 import { linearOld, OLD_ASKED, readOldChats, type OldChat } from '#lib/utils/old-chats.ts';
 import { goto } from '#lib/utils/navigation.ts';
 import { browser } from '$app/env';
@@ -19,6 +20,8 @@ export interface ZnMessage {
 	tools?: ToolStep[];
 	attachments?: { id: string; name: string; kind: string }[];
 	stats?: ChatMessageTimings;
+	/** the reply's text per round (content is their join) */
+	content_parts?: string[];
 	/** a reply stored while running: the reattach stream replays it, if zn still runs it */
 	streaming?: boolean;
 }
@@ -46,6 +49,7 @@ export function toDbMessages(convId: string, list: ZnMessage[]): DatabaseMessage
 		) as DatabaseMessageExtra[] | undefined,
 		id: m.id,
 		parent: i ? list[i - 1].id : null,
+		parts: Array.isArray(m.content_parts) ? m.content_parts : undefined,
 		reasoningContent: m.reasoning,
 		role: m.role as DatabaseMessage['role'],
 		timestamp: Date.now(),
@@ -60,8 +64,11 @@ class ConversationsStore {
 	activeMessages = $state<DatabaseMessage[]>([]);
 	conversations = $state<DatabaseConversation[]>([]);
 	isInitialized = $state(false);
-	/** 'full': zn stores chats; 'legacy': an older zn without that API */
-	mode = $state<'full' | 'legacy'>('full');
+	/** 'full': zn stores chats; 'legacy': an older zn without that API; 'local': zn refuses
+	 *  this device, so they stay in this browser */
+	mode = $state<'full' | 'legacy' | 'local'>('full');
+	/** local chats read or made this visit (a running reply writes into these) */
+	private local = new Map<string, LocalChat>();
 	/** the old UI's chats in this browser, offered once for import */
 	oldChats = $state<OldChat[]>([]);
 	offerOldImport = $state(false);
@@ -72,7 +79,10 @@ class ConversationsStore {
 	initialize(): Promise<void> {
 		if (!browser) return Promise.resolve();
 		this.initPromise ??= (async () => {
-			this.mode = (await has('/zinc/conversations')) ? 'full' : 'legacy';
+			const status = await probe('/zinc/conversations');
+			this.mode = status === 200 ? 'full' : status === 403 ? 'local' : 'legacy';
+			if (this.mode === 'local')
+				for (const c of await localChats.all().catch(() => [])) this.local.set(c.id, c);
 			this.oldChats = await readOldChats();
 			this.offerOldImport =
 				this.mode === 'full' && this.oldChats.length > 0 && !localStorage.getItem(OLD_ASKED);
@@ -83,6 +93,16 @@ class ConversationsStore {
 	}
 
 	async loadConversations(query = ''): Promise<void> {
+		if (this.mode === 'local') {
+			const q = query.trim().toLowerCase();
+			const list = [...this.local.values()]
+				.filter((c) => matches(c, q))
+				.map((c) => ({ ...c.conv }))
+				.sort((a, b) => b.lastModified - a.lastModified);
+			if (q) this.searchResults = list;
+			else this.conversations = list;
+			return;
+		}
 		if (this.mode === 'legacy') {
 			this.conversations = this.oldChats.map(({ conv }) => ({ ...conv }));
 			return;
@@ -102,6 +122,14 @@ class ConversationsStore {
 	searchResults = $state<DatabaseConversation[]>([]);
 
 	async loadConversation(convId: string): Promise<boolean> {
+		const kept = this.local.get(convId);
+		if (kept) {
+			this.activeConversation = this.conversations.find((c) => c.id === convId) ?? kept.conv;
+			this.activeMessages = kept.messages;
+			// back in the proxy, so that a reply still writing into it shows
+			kept.messages = this.activeMessages;
+			return true;
+		}
 		const old = this.mode === 'legacy' && this.oldChats.find((c) => c.conv.id === convId);
 		if (old) {
 			const c = linearOld(old);
@@ -139,7 +167,22 @@ class ConversationsStore {
 		this.conversations = [conv, ...this.conversations];
 		this.activeConversation = conv;
 		this.activeMessages = [];
+		if (this.mode === 'local') this.local.set(id, { id, conv: { ...conv }, messages: this.activeMessages });
 		return conv;
+	}
+
+	/** local mode: write a chat to this browser */
+	async save(convId: string, messages: DatabaseMessage[]): Promise<void> {
+		const c = this.mode === 'local' ? this.local.get(convId) : undefined;
+		if (!c) return;
+		c.messages = messages;
+		c.conv.lastModified = Date.now();
+		if (!c.conv.name) this.applyTitle(convId, (c.conv.name = titleOf(messages)));
+		try {
+			await localChats.put($state.snapshot(c) as LocalChat);
+		} catch {
+			toast.error('This chat could not be saved in the browser.');
+		}
 	}
 
 	clearActiveConversation(): void {
@@ -155,6 +198,7 @@ class ConversationsStore {
 	async deleteConversation(convId: string): Promise<void> {
 		try {
 			if (this.mode === 'full') await json(`/zinc/conversations/${encodeURIComponent(convId)}`, 'DELETE');
+			if (this.local.delete(convId)) await localChats.delete(convId);
 			this.conversations = this.conversations.filter((c) => c.id !== convId);
 			if (this.activeConversation?.id === convId) await this.openNewChat();
 		} catch (e) {
@@ -165,6 +209,11 @@ class ConversationsStore {
 	async updateConversationName(convId: string, name: string): Promise<void> {
 		if (this.mode === 'full') await json(`/zinc/conversations/${encodeURIComponent(convId)}`, 'PATCH', { title: name });
 		this.applyTitle(convId, name);
+		const c = this.local.get(convId);
+		if (c) {
+			c.conv.name = name;
+			await localChats.put($state.snapshot(c) as LocalChat);
+		}
 	}
 
 	/** a title from zn (its `title` event) or a rename */
@@ -183,6 +232,12 @@ class ConversationsStore {
 
 	async downloadConversation(convId: string, format: 'json' | 'md' = 'json'): Promise<void> {
 		const name = (this.conversations.find((c) => c.id === convId)?.name || 'conversation').replace(/[^\w -]+/g, '');
+		const kept = this.local.get(convId);
+		if (kept) {
+			const c = $state.snapshot(kept) as LocalChat;
+			const text = format === 'md' ? markdown(c) : JSON.stringify(c, null, 2);
+			return saveBlob(new Blob([text]), `${name}.${format}`);
+		}
 		await download(`/zinc/conversations/${encodeURIComponent(convId)}/export?format=${format}`, `${name}.${format}`).catch(
 			(e) => toast.error(`Could not export: ${(e as Error).message}`)
 		);

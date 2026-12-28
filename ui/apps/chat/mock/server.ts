@@ -4,10 +4,14 @@
 // --think-ms N slows the thinking (40); --think-art puts code fences and block art in it.
 // --legacy answers only /v1 (an old zn); --key wants a Bearer key; --setup shows the wizard;
 // --rich seeds rich answers (mock/rich.ts), which a turn with settings.rich also gets.
+// --forbid: a device zn stores nothing for (/zinc/conversations answers 403).
+// Scripted turns (turns.ts) by a word in the message: cp, fail the test, approve, long file,
+// slow, forty, step limit, research, weird; "bad level" fails before the reply starts.
 // --setup-ok: package downloaded; --setup-none: no package offered (the raw fallback).
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOSTILE, RICH } from './rich.ts';
+import { CP, DRAWING, play, scriptFor, STEPS, WEB, WITH_CARGO, type Op } from './turns.ts';
 
 const argv = process.argv.slice(2);
 const opt = (n: string) => (argv.includes(n) ? (argv[argv.indexOf(n) + 1] ?? '') : undefined);
@@ -17,6 +21,9 @@ const SETUP = argv.includes('--setup');
 const SETUP_OK = argv.includes('--setup-ok');
 const SETUP_NONE = argv.includes('--setup-none');
 const KEY = opt('--key');
+const FORBID = argv.includes('--forbid');
+// --drawing: only the chats of the agreed drawing, the first one empty
+const DRAWN = argv.includes('--drawing');
 const THINK_MS = Number(opt('--think-ms') ?? 40);
 const THINK = argv.includes('--think-art')
 	? '**Analyze the Request:**\nOkay, so the user wants a story. Let me sketch the characters first.\n```rust\nfn main() { println!("♥"); }\n```\n████████████████████████████████████████████████████████████████████████████████\n▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░ ████ ▓▓▓▒▒▒░░░\nNow let me check the ending of the second paragraph carefully.\n思考は日本語で続きます、とても長い文です。\nWait, I should double-check the rules before writing.\n'
@@ -74,11 +81,116 @@ const SOURCES = [
 	{ n: 2, title: 'Qwen3 technical report', url: 'https://arxiv.org/abs/2505.09388' }
 ];
 
+/** turns running now: what was sent, for a page that comes back */
+const running = new Map<string, { log: string[]; listeners: Set<(s: string | null) => void>; msg: Msg }>();
+const written = new Map<string, string>();
+
+function keep(cid: string, msg: Msg) {
+	for (const t of (msg.tools ?? []) as { name: string; args?: { path?: string; content?: string } }[])
+		if (t.name === 'write_file' && t.args?.path) written.set(`${cid}/${t.args.path}`, t.args.content ?? '');
+}
+
+function scripted(conv: Conv | null, script: Op[]): Response {
+	const cid = conv?.id ?? 'v1';
+	const msg: Msg = { id: id(), role: 'assistant', content: '' };
+	const turn = { log: [] as string[], listeners: new Set<(s: string | null) => void>(), msg };
+	running.set(cid, turn);
+	const send = (data: unknown, event?: string) => {
+		const s = `${event ? `event: ${event}\n` : ''}data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`;
+		if (event === 'zinc') keep(cid, msg); // a written file can be read right away
+		turn.log.push(s);
+		for (const l of turn.listeners) l(s);
+	};
+	const res = follow(cid)!;
+	void (async () => {
+		const started = Date.now();
+		send({ type: 'start', conversation: cid, user: conv?.messages.at(-1)?.id, assistant: msg.id, time: started }, 'zinc');
+		try {
+			await play(script, msg, { send, sleep, pace: 25, stopped: () => stopped.has(cid), approve: (step) => new Promise<string>((r) => approvals.set(`${cid}/${step}`, r)) });
+			const ms = Date.now() - started;
+			msg.stats = { predicted_n: Math.ceil(ms / 11), predicted_ms: ms, prompt_n: 42, prompt_ms: 82, total_ms: ms, stopped: stopped.has(cid) };
+			if (conv) send({ type: 'stored', id: msg.id, stats: msg.stats }, 'zinc');
+			send({ object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], timings: msg.stats });
+			if (conv && !conv.title) {
+				conv.title = String(conv.messages[0]?.content).slice(0, 40);
+				send({ type: 'title', title: conv.title }, 'zinc');
+			}
+			send('[DONE]');
+		} catch (e) {
+			send({ error: { message: (e as Error).message } });
+		}
+		stopped.delete(cid);
+		keep(cid, msg);
+		conv?.messages.push(msg);
+		running.delete(cid);
+		for (const l of turn.listeners) l(null);
+	})();
+	return res;
+}
+
+/** everything sent so far, then the rest as it comes */
+function follow(cid: string): Response | null {
+	const turn = running.get(cid);
+	if (!turn) return null;
+	const enc = new TextEncoder();
+	let listener: (s: string | null) => void;
+	return new Response(
+		new ReadableStream({
+			start(ctl) {
+				for (const s of turn.log) ctl.enqueue(enc.encode(s));
+				listener = (s) => (s === null ? ctl.close() : ctl.enqueue(enc.encode(s)));
+				turn.listeners.add(listener);
+			},
+			cancel() {
+				turn.listeners.delete(listener);
+			}
+		}),
+		{ headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } }
+	);
+}
+
+/** the script for a message, as the mock's switches say */
+function pick(text: string): Op[] | undefined {
+	const found = scriptFor(text);
+	if (found !== DRAWING) return found;
+	return argv.includes('--steps') ? STEPS : argv.includes('--cargo') ? WITH_CARGO : found;
+}
+
+/** a finished turn for the seeded chats */
+async function done(script: Op[]): Promise<Msg> {
+	const msg: Msg = { id: id(), role: 'assistant', content: '' };
+	await play(script, msg, { send: () => {}, sleep: async () => {}, pace: 0, stopped: () => false, approve: async () => 'allow' });
+	msg.stats = { predicted_n: 23552, predicted_ms: 245000, prompt_n: 42, prompt_ms: 82 };
+	return msg;
+}
+
+async function seedScripted() {
+	if (DRAWN) return;
+	const add = async (title: string, ask: string, script: Op[], ago: number) => {
+		const msg = await done(script);
+		const c = { id: id(), title, updated: now() - ago, messages: [{ id: id(), role: 'user', content: ask }, msg] };
+		convs.set(c.id, c);
+		keep(c.id, msg);
+		return c;
+	};
+	await add('A small cp in Rust', 'write me an app in rust that replaces the "cp" unix utility. i want it to be cross platform and small', CP, 10);
+	await add('AI research this week', 'what is new in AI research?', WEB, 20);
+	await add('Forty steps', 'do the forty steps', scriptFor('forty')!, 30);
+	await add('Step limit', 'run into the step limit', scriptFor('step limit')!, 40);
+	// as stored before steps had a place: no `after`
+	const old = await add('An older chat', 'fail the test', scriptFor('fail the test')!, 90000);
+	for (const t of (old.messages[1] as Msg).tools as { after?: number }[]) delete t.after;
+}
+
 function seed() {
 	const add = (title: string, messages: Msg[], ago: number) => {
 		const c = { id: id(), title, updated: now() - ago, messages };
 		convs.set(c.id, c);
 	};
+	if (DRAWN)
+		return ['A small cp in Rust', 'Why is my SSD slow', 'Dinner for six', 'Regex for dates', 'Trip to Buffalo'].forEach((t, i) =>
+			add(t, i ? [{ id: `d${i}`, role: 'user', content: t }, { id: `e${i}`, role: 'assistant', content: 'Done.' }] : [], 100 * (i + 1))
+		);
 	add('Fibonacci in Python', [
 		{ id: 'm1', role: 'user', content: 'Write fib in python' },
 		{ id: 'm2', role: 'assistant', content: ANSWER, reasoning: 'The user wants fib.\nRecursion is simplest.', stats: { predicted_ms: 4225, predicted_n: 120, predicted_per_second: 28.4, prompt_ms: 73, prompt_n: 30, prompt_per_second: 410 } }
@@ -178,7 +290,14 @@ function sse(conv: Conv | null, user: string, wantSettings: typeof settings): Re
 async function api(req: Request, url: URL): Promise<Response | null> {
 	const p = url.pathname;
 	const m = req.method;
-	if (p === '/zinc/mock/reset') return (convs.clear(), always.clear(), seed(), J({ ok: true }));
+	if (p === '/zinc/mock/reset') return (convs.clear(), always.clear(), seed(), await seedScripted(), J({ ok: true }));
+	const icon = p.match(/^\/zinc\/favicon\/(.+)$/);
+	if (icon) return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" rx="3" fill="hsl(${[...icon[1]].reduce((n, c) => n + c.charCodeAt(0), 0) % 360} 35% 50%)"/><text x="8" y="12" font-size="11" font-family="sans-serif" text-anchor="middle" fill="#fff">${icon[1].replace(/^www\./, '')[0].toUpperCase().replace(/[<&]/, '')}</text></svg>`, { headers: { 'Content-Type': 'image/svg+xml' } });
+	const wf = p.match(/^\/zinc\/files\/w\/([^/]+)\/(.+)$/);
+	if (wf) {
+		const text = written.get(`${wf[1]}/${decodeURIComponent(wf[2])}`);
+		return text === undefined ? E(404, 'no such file') : new Response(text, { headers: { 'Content-Type': 'text/plain' } });
+	}
 	if (p === '/health') return J({ status: 'ok', model_loaded: true });
 	if (p === '/props') return J({ model_path: 'raw', n_ctx: 262144 });
 	if (p === '/zinc/setup/status' && SETUP && SETUP_OK)
@@ -193,9 +312,13 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 	if (p === '/v1/chat/completions' && m === 'POST') {
 		const b = await req.json();
 		const last = b.messages.at(-1)?.content;
-		return sse(null, typeof last === 'string' ? last : '', settings);
+		const text = typeof last === 'string' ? last : '';
+		if (/bad level/i.test(text)) return E(400, 'invalid reasoning_effort');
+		const script = pick(text);
+		return script ? scripted(null, script) : sse(null, text, settings);
 	}
 	if (LEGACY || !p.startsWith('/zinc/')) return null;
+	if (FORBID && p.startsWith('/zinc/conversations')) return E(403, 'this device may only chat');
 
 	if (p === '/zinc/settings') {
 		if (m === 'PUT') settings = await req.json();
@@ -260,7 +383,11 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 	if (!cm) return null;
 	if (!conv) return E(404, 'no such conversation');
 	const sub = cm[2];
-	if (!sub && m === 'GET') return J({ id: conv.id, title: conv.title, messages: conv.messages });
+	if (!sub && m === 'GET') {
+		const live = running.get(conv.id)?.msg;
+		return J({ id: conv.id, title: conv.title, messages: live ? [...conv.messages, { ...live, streaming: true }] : conv.messages });
+	}
+	if (sub === 'stream') return follow(conv.id) ?? E(404, 'nothing is running');
 	if (!sub && m === 'PATCH') {
 		conv.title = (await req.json()).title;
 		return J({ ok: true });
@@ -271,14 +398,18 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 	}
 	if (sub === 'messages' && m === 'POST') {
 		const b = await req.json();
+		if (/bad level/i.test(b.content)) return E(400, 'invalid reasoning_effort');
 		const atts = (b.attachments ?? []).map((a: string) => ({ id: a, name: files.get(a)?.name ?? a, kind: 'document' }));
 		conv.messages.push({ id: id(), role: 'user', content: b.content, attachments: atts });
-		return sse(conv, b.content, b.settings);
+		const script = pick(b.content);
+		return script ? scripted(conv, script) : sse(conv, b.content, b.settings);
 	}
 	if (sub === 'regenerate' && m === 'POST') {
 		if (conv.messages.at(-1)?.role === 'assistant') conv.messages.pop();
 		const b = await req.json().catch(() => ({}));
-		return sse(conv, conv.messages.at(-1)?.content ?? '', b.settings);
+		const again = String(conv.messages.at(-1)?.content ?? '');
+		const script = pick(again);
+		return script ? scripted(conv, script) : sse(conv, again, b.settings);
 	}
 	if (sub === 'stop') {
 		stopped.add(conv.id);
@@ -297,6 +428,7 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 }
 
 seed();
+await seedScripted();
 Bun.serve({
 	port: PORT,
 	hostname: '127.0.0.1',

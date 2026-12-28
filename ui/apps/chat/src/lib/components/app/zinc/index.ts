@@ -1,6 +1,3 @@
-export { default as ZincThinkingLevel } from './ZincThinkingLevel.svelte';
-export { default as ZincToolsMode } from './ZincToolsMode.svelte';
-export { default as ZincToolbar } from './ZincToolbar.svelte';
 export { default as ZincSetupWizard } from './ZincSetupWizard.svelte';
 export { default as ZincStatsPanel } from './ZincStatsPanel.svelte';
 export { default as ZincImportOld } from './ZincImportOld.svelte';
@@ -9,3 +6,4 @@ export { default as ZincAdminSettings } from './ZincAdminSettings.svelte';
 export { default as ZincMcpSettings } from './ZincMcpSettings.svelte';
 export { default as ZincContextGauge } from './ZincContextGauge.svelte';
 export { default as RichContent } from './rich/RichContent.svelte';
+export { default as ZincRememberKey } from './ZincRememberKey.svelte';

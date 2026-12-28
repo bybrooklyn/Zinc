@@ -50,6 +50,12 @@ export interface DatabaseMessage {
 	model?: string;
 	/** ZInC: the tool calls zn ran for this reply */
 	tools?: ToolStep[];
+	/** ZInC: the reply's text per round; content is their join */
+	parts?: string[];
+	/** ZInC: when zn started on it (its clock); live only */
+	began?: number;
+	/** ZInC: why the reply could not be made */
+	error?: { text: string; detail?: string };
 }
 
 /** ZInC: a numbered source under the answer */
@@ -57,6 +63,9 @@ export interface Source {
 	n: number;
 	title: string;
 	url: string;
+	domain?: string;
+	/** the site's icon, served by zn */
+	icon?: string;
 }
 
 /** ZInC: one tool call zn ran (docs/29's tool_start / tool_approval / tool_end) */
@@ -74,4 +83,27 @@ export interface ToolStep {
 	waiting?: boolean;
 	/** zn asks because untrusted content entered the turn */
 	reason?: string;
+	/** the model's own words for the call */
+	description?: string;
+	/** content parts written before the call (stored and live) */
+	after?: number;
+	/** characters of the reply before the call, as seen live */
+	at?: number;
+	/** characters of reasoning before the call, as seen live */
+	thoughtAt?: number;
+	/** zn's past-tense words for a finished call */
+	done?: string;
+	/** the model is still writing the call's arguments */
+	writing?: boolean;
+	/** the arguments as far as they are written */
+	input?: Record<string, string>;
+	/** a command's output as it came */
+	output?: string;
+	file?: { path: string; added?: number; removed?: number; lines?: number };
+	/** unified diff of a written or edited file */
+	diff?: string;
+	/** why a call never ran */
+	dropped?: string;
+	/** this browser's clock, for the running time */
+	startedAt?: number;
 }

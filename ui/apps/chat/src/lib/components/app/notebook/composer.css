@@ -1,0 +1,38 @@
+/* the field (design: field-and-panel): one line at rest, its buttons stay at the bottom edge */
+.nb-composer { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.nb-aside:empty { display: none; }
+/* it lies over the fade above the field: coming and going, it moves nothing */
+.nb-aside { position: absolute; right: 8px; bottom: 100%; display: flex; align-items: center; justify-content: flex-end; height: 30px; font: 14px var(--nb-font); color: var(--nb-margin); }
+.nb-aside button:hover { color: var(--nb-text); }
+.nb-field { min-width: 0; min-height: 58px; padding: 9px; border-radius: 29px; background: var(--nb-field); font: 16.5px/26px var(--nb-font); color: var(--nb-dim); transition: background-color 200ms var(--nb-ease); }
+.nb-field:focus-within { background: var(--nb-field-on); }
+.nb-field .nb-files { padding: 2px 4px 8px; }
+.nb-line { display: flex; align-items: flex-end; gap: 2px; }
+.nb-line textarea { flex: 1; min-width: 0; min-height: 40px; max-height: 40dvh; resize: none; field-sizing: content; padding: 7px 8px 7px 6px; caret-color: var(--nb-orange); border: 0; background: none; font: inherit; color: var(--nb-text); }
+.nb-line textarea:focus, .nb-line textarea:focus-visible { outline: none !important; box-shadow: none; }
+.nb-line textarea::placeholder { color: var(--nb-placeholder); opacity: 1; }
+
+:root[data-look] .nb-field .nb-btn, :root[data-look] .nb-field .nb-add button { position: relative; display: grid; place-items: center; flex: none; width: 40px; height: 40px; min-width: 40px; padding: 0; border: 0; border-radius: 50%; background: transparent; box-shadow: none; color: var(--nb-dim); transition: background-color 160ms var(--nb-ease), color 160ms var(--nb-ease), transform 160ms var(--nb-ease); }
+:root[data-look] .nb-field :is(.nb-btn, .nb-add button):is(:hover, :focus-visible) { background: var(--nb-press); color: var(--nb-text); }
+/* the old button's frosted key leaves a darker patch behind the plus */
+:root[data-look] .nb-field .nb-add button { backdrop-filter: none; box-shadow: none; }
+:root[data-look] .nb-field .nb-btn[aria-expanded='true'], :root[data-look] .nb-field .nb-add button[aria-expanded='true'] { background: var(--nb-press); color: var(--nb-bright); }
+:root[data-look] .nb-field .nb-btn:active, :root[data-look] .nb-field .nb-add button:active { transform: scale(0.93); }
+.nb-field button:disabled { opacity: 0.45; cursor: default; }
+.nb-field .nb-add svg { width: 20px; height: 20px; stroke-width: 1.7; }
+.nb-tools { display: flex; align-items: center; height: 40px; margin-right: 4px; }
+.nb-field .nb-go { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--nb-orange); color: #1a1816; transition: background-color 160ms var(--nb-ease), color 160ms var(--nb-ease), filter 160ms var(--nb-ease), transform 160ms var(--nb-ease); }
+.nb-field .nb-go:hover { filter: brightness(1.08); }
+.nb-field .nb-go:active { transform: scale(0.93); }
+.nb-field .nb-go:disabled { opacity: 1; filter: none; transform: none; background: var(--nb-press); color: var(--nb-margin); }
+/* the arrow and the square change places */
+.nb-go > svg { grid-area: 1 / 1; transition: opacity 160ms var(--nb-ease), transform 200ms var(--nb-ease); }
+.nb-go > svg:last-child, .nb-go.nb-stopping > svg:first-child { opacity: 0; transform: scale(0.5); }
+.nb-go.nb-stopping > svg:last-child { opacity: 1; transform: none; }
+
+/* the panel of the options button */
+/* the panel: fades in .15 s, settles in .2 s, away from the field */
+
+@container (max-width: 699px) {
+	.nb-aside:empty { display: none; }
+}

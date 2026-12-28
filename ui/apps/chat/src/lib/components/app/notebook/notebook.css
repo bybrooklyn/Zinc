@@ -1,0 +1,84 @@
+/* The notebook: the agreed drawing's colours, sizes and distances (dark), and the same in daylight. */
+:root[data-look] {
+	/* the one family for everything but code */
+	--nb-font: Inter, 'Noto Sans', system-ui, sans-serif;
+	--font-sans: var(--nb-font); --font-serif: var(--nb-font);
+	--nb-ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+	--nb-mono: 'JetBrains Mono', 'Noto Sans Mono', ui-monospace, monospace;
+	--nb-ground: #ebe6dd; --nb-sheet: #fbf9f5; --nb-card: #f1ede5; --nb-field: #efeae1; --nb-field-on: #eae4d9; --nb-icon: #756d60; --nb-glide: #ded6c8; --nb-bulb: #6d655a; --nb-bulb-off: #8d8579; --nb-bulb-high: #7a3b10; --nb-placeholder: #6d655a; --nb-glint: #c4641f; --nb-hover-row: #ece6dc; --nb-badge: #efeae1; --nb-badge-text: #5f584d; --nb-code-text: #3a342d; --nb-th: #d8d0c4; --nb-panel: #eae4d9;
+	--nb-text: #2a2621; --nb-bright: #14110e; --nb-dim: #655d52; --nb-margin: #6f675c; --nb-out: #3b362f;
+	--nb-orange: #e8843c; --nb-live: #9a4a12; --nb-hover: #e0d9cc;
+	--nb-on: #f0e2cd; --nb-answer: var(--nb-text); --nb-detail: #787165; --nb-live-detail: #a16338; --nb-num: #736a5e;
+	--nb-edge: #e2dbce; --nb-card-edge: #e4ddd0; --nb-rule: #e4ddd0; --nb-inline: #f1ede5; --nb-good: #3f6a2c;
+	--nb-press: #ddd5c6; --nb-press-soft: #e6e0d4; --nb-track: #d8d0c0; --nb-fill: #c88a58; --nb-knob: #6f665a;
+
+	--nb-bubble: #f0e2cd;
+
+	--surface-page: var(--nb-sheet); --surface-muted: var(--nb-ground); --surface-raised: #fffdf9; --surface-code: var(--nb-card);
+	--fg-default: var(--nb-text); --fg-muted: var(--nb-dim); --line-default: #ddd5c6; --action-primary: #a44d0e; --fg-on-action: #fff;
+	--sidebar-background: var(--nb-ground);
+	--fill-info: var(--action-primary); --fg-info: var(--action-primary); --line-focus: var(--nb-live);
+	--zs-ui-font: var(--nb-font); --zs-mono: var(--nb-mono); --zs-note-font: var(--nb-font); --zs-radius: 12px;
+	--zs-quiet: var(--nb-margin); --zs-rule: var(--line-default); --zs-code-bg: var(--nb-card); --zs-code-fg: var(--nb-text); --zs-code-border: transparent;
+	--zs-link: #8f430f; --zs-live: var(--nb-live); --zs-kw: #8f430f; --zs-type: #3f5f29; --zs-str: #735406; --zs-comment: #655c50; --zs-num: #736a5e;
+	--zs-add-bg: #dbeed6; --zs-del-bg: #f7dcd6; --zs-good: #1d6531; --zs-bad: #a3241a; --zs-warm: #755800; --zs-hot: #9a4708;
+	--zs-focus: #8f430f; --zs-panel-bg: var(--nb-card);
+}
+:root[data-look].dark {
+	--nb-ground: #1a1816; --nb-sheet: #211e1b; --nb-card: #181513; --nb-field: #312c27; --nb-field-on: #363029; --nb-icon: #8d8579; --nb-glide: #413931; --nb-bulb: #b3aa9d; --nb-bulb-off: #857c70; --nb-bulb-high: #f3dcc0; --nb-placeholder: #aaa195; --nb-glint: #ffb27a; --nb-hover-row: #2e2925; --nb-badge: #312c27; --nb-badge-text: #b9b0a3; --nb-code-text: #d8d0c4; --nb-th: #3b352f; --nb-panel: #363029; --nb-bubble: #362c23;
+	--nb-text: #ece6dc; --nb-bright: #fff; --nb-dim: #a79f93; --nb-margin: #9c9488; --nb-out: #cfc7ba;
+	--nb-live: #ee9a55; --nb-hover: #25211e;
+	--nb-on: #332a22; --nb-answer: #e9e3d9; --nb-detail: #8e867d; --nb-live-detail: #b9774a; --nb-num: #8c8781;
+	--nb-edge: #2e2925; --nb-card-edge: #29241f; --nb-rule: #231f1b; --nb-inline: #191614; --nb-good: #8fae78;
+	--nb-press: #443c34; --nb-press-soft: #3b352f; --nb-track: #433b33; --nb-fill: #a3683d; --nb-knob: #d8d0c4;
+	--surface-raised: #2b2723; --line-default: #3a342e; --action-primary: #e8843c; --fg-on-action: #1a1816;
+	--zs-link: #e8a06a; --zs-kw: #e09a62; --zs-type: #a9bf8a; --zs-str: #a9bf8a; --zs-comment: #8f867b; --zs-num: #8c8781;
+	--zs-add-bg: #16301f; --zs-del-bg: #3a1c19; --zs-good: #8fae78; --zs-bad: #d98a7e; --zs-warm: #e6c35a; --zs-hot: #ee9a55;
+	--zs-focus: #e8a06a;
+}
+/* the kit's surfaces flat in the notebook's colours: no sheen, rim, blur or tint left over */
+:root[data-look] {
+	--key-sheen: transparent; --key-sheen-solid: transparent; --sheen-start: transparent; --highlight-inner: transparent; --highlight-inverse: transparent;
+	--blur-surface: 0px; --blur-control: 0px; --surface-glass: var(--surface-raised); --surface-lifted: var(--surface-raised);
+	--float-panel-background: var(--surface-raised); --float-panel-background-modal: var(--nb-sheet);
+}
+:root[data-look] ::selection { background: color-mix(in srgb, var(--nb-orange) 35%, transparent); }
+:root[data-look] body { font-family: var(--nb-font); background: var(--nb-ground); scrollbar-color: color-mix(in srgb, var(--nb-dim) 35%, transparent) transparent; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; letter-spacing: -0.003em; }
+:root[data-look] * { scrollbar-width: thin; }
+:root[data-look] :focus-visible { outline: 2px solid var(--zs-focus); outline-offset: 2px; }
+:root[data-look] :is(textarea, .nb-field input):focus-visible { outline: none; }
+
+/* code in the notebook: orange keywords, green types and text, grey comments; no other hue */
+:is(.nb-card, .nb-panel) .zs-code { font: 13.5px var(--nb-mono); }
+:is(.nb-card, .nb-panel) .zs-code [class*='hljs'] { color: inherit; font-weight: 400; font-style: normal; }
+:is(.nb-card, .nb-panel) .zs-code :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name) { color: var(--zs-kw); }
+:is(.nb-card, .nb-panel) .zs-code :is(.hljs-string, .hljs-regexp, .hljs-symbol, .hljs-built_in, .hljs-type) { color: var(--zs-str); }
+:is(.nb-card, .nb-panel) .zs-code :is(.hljs-comment, .hljs-quote) { color: var(--zs-comment); }
+/* code in an answer takes the same three */
+:root[data-look] .nb-text .markdown-content pre code [class*='hljs'] { color: inherit; font-weight: 400; font-style: normal; }
+:root[data-look] .nb-text .markdown-content pre code :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name) { color: var(--zs-kw); }
+:root[data-look] .nb-text .markdown-content pre code :is(.hljs-string, .hljs-regexp, .hljs-symbol, .hljs-built_in, .hljs-type) { color: var(--zs-str); }
+:root[data-look] .nb-text .markdown-content pre code :is(.hljs-comment, .hljs-quote) { color: var(--zs-comment); }
+/* a dialog is a surface like the panel */
+:root[data-look] [role='dialog'][data-slot='dialog-content'] { border-radius: 17px; }
+.nb-card .zs-row { line-height: 22px; height: 22px; }
+.nb-card .zs-code { position: relative; }
+/* code fades at its top edge only while there is more above */
+.nb-card .zs-above::before { content: ''; position: absolute; top: 0; inset-inline: 1px; z-index: 1; height: 40px; background: linear-gradient(var(--nb-card), transparent); pointer-events: none; }
+.nb-card .zs-row > code { padding: 0; }
+.nb-card .zs-num { min-width: 54px; width: 54px; padding: 0 18px 0 0; margin: 0; flex: none; text-align: right; font: 12.5px/22px var(--nb-mono); color: var(--zs-num); }
+.nb-card .zs-caret { display: inline-block; width: 8px; height: 16px; vertical-align: -3px; margin-left: 2px; background: var(--nb-orange); }
+.nb-card .zs-code > .zs-scroll { max-height: 286px; }
+.nb-card .zs-plain .zs-row > code { padding-left: 18px; color: var(--nb-out); }
+.nb-card .zs-code:not(.zs-plain) .zs-row:not(:has(.zs-num)) > code { padding-left: 18px; }
+.nb-card .zs-more { display: block; margin: 6px 18px 0; font: 13px var(--nb-font); color: var(--nb-dim); cursor: pointer; }
+
+/* the words of a streaming answer come in */
+.nb-new { animation: nb-new 280ms ease-out both; }
+@keyframes nb-new { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+	:is(.nb-frame, .nb-opts), :is(.nb-frame, .nb-opts) *, :is(.nb-frame, .nb-opts) *::before { transition-duration: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }
+}
+/* notation keeps its own type; words inside a formula do not turn serif */
+.katex .text, .katex .textrm { font-family: var(--nb-font); }

@@ -1,0 +1,96 @@
+/* Dialogs, settings, switches and code in an answer: the same parts as the page. */
+
+:root[data-look] [data-slot$='overlay'] { background: rgb(0 0 0 / 0.5); backdrop-filter: none; }
+:root[data-look] :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) { border: 0; border-radius: 22px; background: var(--nb-sheet); box-shadow: none; color: var(--nb-text); font: 14.5px/1.55 var(--nb-font); }
+:root[data-look] :is([data-slot='dialog-title'], [data-slot='alert-dialog-title']) { font: 500 17px/1.4 var(--nb-font); }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) :is(.text-label, .text-label-sm, .text-body-sm, .text-body) { font-size: 14.5px; font-weight: 400; }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) .text-caption { font-size: 13px; }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) :is(h3, h4) { font-size: 13px; font-weight: 500; color: var(--nb-margin); margin-bottom: 14px; }
+:root[data-look] :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']) * { border-color: transparent; }
+
+/* the close: a round quiet button, no frame */
+:root[data-look] [data-slot='dialog-content'] :is([data-slot='dialog-close'], button.absolute) { display: grid; place-items: center; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; opacity: 1; color: var(--nb-dim); box-shadow: none; outline-offset: -2px; }
+:root[data-look] [data-slot='dialog-content'] :is([data-slot='dialog-close'], button.absolute):hover { background: var(--nb-hover); color: var(--nb-text); }
+:root[data-look] [data-slot='dialog-content'] :is([data-slot='dialog-close'], button.absolute):focus:not(:focus-visible) { outline: none; }
+
+/* focus from the keyboard is seen, quietly; a field being written in shows it by its caret */
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page, [role='menu']:not(.nb-levels)) :focus-visible { outline-color: var(--nb-margin); }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) input:not([type='range']):focus-visible, :root[data-look] [role='menu']:focus-visible { outline: none; box-shadow: none; }
+/* the thinking rows wear one ring, their own */
+:root[data-look] .nb-levels :focus-visible { outline: none; }
+:root[data-look] [role='menu']:not(.nb-levels) { border: 0; border-radius: 12px; background: var(--nb-panel); box-shadow: none; }
+
+/* fields and keys */
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) :is([data-slot='input'], [data-slot='textarea']) { border: 0; border-radius: 12px; background: var(--nb-field); box-shadow: none; font: 14.5px/1.55 var(--nb-font); }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) :is([data-slot='button'], [data-slot='alert-dialog-action'], [data-slot='alert-dialog-cancel']) { border: 0; border-radius: 18px; box-shadow: none; }
+:root[data-look] [data-slot$='dialog-content'] kbd { background: none; color: var(--nb-margin); }
+
+/* the section that is open wears the open chat's brown */
+:root[data-look] .nb-section { border-radius: 12px; font: 14.5px/1.55 var(--nb-font); color: var(--nb-dim); transition: background-color 160ms var(--nb-ease), color 160ms var(--nb-ease); }
+:root[data-look] .nb-section:hover { background: var(--nb-hover); color: var(--nb-text); }
+:root[data-look] .nb-section[aria-current='page'] { background: var(--nb-on); color: var(--nb-bright); }
+
+/* every switch is the panel's */
+:root[data-look] [role='switch'] { flex: none; width: 36px; height: 21px; padding: 3px; border: 0; border-radius: 12px; background: var(--nb-track); box-shadow: none; }
+:root[data-look] [role='switch'][data-state='checked'] { background: var(--nb-orange); }
+:root[data-look] [role='switch'] > span { display: block; width: 15px; height: 15px; margin: 0; border-radius: 50%; background: var(--nb-dim); box-shadow: none; translate: 0 0; transition: translate 160ms var(--nb-ease), background-color 160ms var(--nb-ease); }
+:root[data-look] [role='switch'][data-state='checked'] > span { background: var(--nb-ground); translate: 15px 0; }
+
+/* a few choices: quiet words in a row, the chosen one in the pill's colour */
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) [data-slot='toggle-group'] { flex-wrap: wrap; justify-content: flex-end; gap: 2px; border: 0; background: none; box-shadow: none; }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) [data-slot='toggle-group-item'] { height: 32px; min-width: 36px; border: 0; border-radius: 16px; background: none; box-shadow: none; font: 13px var(--nb-font); color: var(--nb-dim); }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) [data-slot='toggle-group-item']:hover { color: var(--nb-text); }
+:root[data-look] :is([data-slot$='dialog-content'], .nb-settings-page) [data-slot='toggle-group-item'][data-state='on'] { background: var(--nb-field); color: var(--nb-bright); }
+
+.nb-more > summary { width: fit-content; cursor: pointer; font: 14.5px var(--nb-font); color: var(--nb-dim); }
+.nb-more > summary:hover { color: var(--nb-text); }
+.nb-more > div { display: flex; flex-direction: column; gap: 32px; padding-top: 24px; }
+
+/* code in an answer is the same card as a step's */
+:root[data-look] .nb-text .markdown-content .code-block-wrapper { position: relative; border: 0; border-radius: 14px; background: var(--nb-card); box-shadow: none; }
+:root[data-look] .nb-text .markdown-content .code-block-wrapper::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--nb-card-edge); pointer-events: none; }
+:root[data-look] .nb-text .markdown-content .code-block-header { position: static; border-bottom: 1px solid var(--nb-rule); padding: 9px 14px 9px 18px; }
+:root[data-look] .nb-text .markdown-content .code-language { font: 500 14px/19px var(--nb-font); color: var(--nb-text); }
+:root[data-look] .nb-text .markdown-content :is(.code-block-scroll-container, .streaming-code-scroll-container) { min-height: 0; padding: 10px 18px 12px; font: 13.5px/22px var(--nb-mono); }
+:root[data-look] .nb-text .markdown-content .code-block-wrapper :is(pre, code) { font: inherit; }
+
+/* the answer: the demo's text, table and badge */
+:root .nb-text .markdown-content, :root .nb-text .markdown-content :is(p, li) { font-size: 16px; line-height: 1.6; }
+:root .nb-text .markdown-content p { margin: 0 0 12px; }
+:root .nb-text .markdown-content :is(div):has(table) { margin: 0; }
+:root .nb-text .markdown-content table { display: table; width: 100%; margin: 2px 0 18px; border: 0; border-collapse: collapse; border-radius: 0; background: none; font-size: 15.5px; }
+:root .nb-text .markdown-content :is(th, td) { line-height: 1.6; border: 0; border-bottom: 1px solid var(--nb-hover-row); padding: 10px 16px 10px 0; background: none; text-align: left; vertical-align: top; }
+:root .nb-text .markdown-content th { border-bottom-color: var(--nb-th); padding-block: 9px; font-weight: 600; }
+:root .nb-text .markdown-content tr { background: none; }
+:root .nb-text .markdown-content tbody tr:hover td { background: none; }
+:root .nb-text .markdown-content tbody tr:last-child td { border-bottom: 0; }
+:root .nb-text .markdown-content :is(div):has(> table) { overflow-x: auto; margin: 0; border: 0; border-radius: 0; background: none; }
+:root .nb-text a[title^='Source: '] { display: inline; margin-left: 1px; padding: 2px 8px 3px 5px; border-radius: 10px; background: var(--nb-badge); color: var(--nb-badge-text) !important; font: 12.5px/21px var(--nb-font); text-decoration: none !important; white-space: nowrap; vertical-align: 1px; transition: background-color 160ms, color 160ms; }
+:root .nb-text a[title^='Source: ']:hover, :root .nb-text a[title^='Source: ']:focus-visible { background: var(--nb-press); color: var(--nb-text) !important; }
+:root .nb-text a[title^='Source: '] .nb-fav { width: 13px; height: 13px; margin-right: 5px; font-size: 8.5px; vertical-align: middle; top: -1px; }
+
+/* a step's card as in the demo */
+:root[data-look] .nb-work .nb-card .nb-head { padding: 10px 16px; border: 0; font-weight: 400; }
+:root[data-look] .nb-work .nb-card .nb-copy { opacity: 0; }
+:root[data-look] .nb-work .nb-card:hover .nb-copy, :root[data-look] .nb-work .nb-card .nb-copy:focus-visible { opacity: 1; }
+@media (hover: none) { :root[data-look] .nb-work .nb-card .nb-copy { opacity: 1; } }
+
+/* a file's card shows its last six lines */
+:root[data-look] .nb-work .nb-filecard .zs-code > .zs-scroll { max-height: 126px; }
+:root[data-look] .nb-work .nb-filecard .zs-above::before { content: none; }
+
+.nb-more > summary { list-style: none; }
+.nb-more > summary::after { content: '\203a'; display: inline-block; margin-left: 8px; transition: rotate 220ms var(--nb-ease); }
+.nb-more[open] > summary::after { rotate: 90deg; }
+.nb-more > summary::-webkit-details-marker { display: none; }
+:root[data-look] [data-slot$='dialog-content'] textarea { resize: none; field-sizing: content; }
+/* settings: the close stands level with its title */
+@media (min-width: 768px) { :root[data-look] [data-slot='dialog-content'] .sticky > [data-slot='dialog-close'] { top: -6px; right: 0; } }
+
+/* a phone scrolls a wide table sideways rather than squeezing its cells */
+@container (max-width: 699px) { :root .nb-text .markdown-content :is(th, td) { min-width: 7.5em; } }
+
+/* code wears the demo's two colours: the keywords and the rest */
+:root[data-look] :is(.nb-card, .nb-panel) { --zs-str: var(--nb-code-text); --zs-type: var(--nb-code-text); }
+:root[data-look] .nb-card .zs-code { color: var(--nb-code-text); }
+:root[data-look] .nb-text .markdown-content .code-block-wrapper :is(.hljs-string, .hljs-type, .hljs-built_in, .hljs-regexp, .hljs-symbol, .hljs-title, .hljs-number) { color: inherit; }

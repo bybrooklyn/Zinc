@@ -95,7 +95,9 @@ class UiStore {
 
 	private loadSidebarExpanded(): boolean {
 		if (!browser || deviceStore.isMobile) return false;
-		return localStorage.getItem(SIDEBAR_EXPANDED_LOCALSTORAGE_KEY) === 'true';
+		// ZInC: open unless the reader folded it, or the window is narrow
+		const kept = localStorage.getItem(SIDEBAR_EXPANDED_LOCALSTORAGE_KEY);
+		return kept === null ? window.innerWidth >= 1024 : kept === 'true';
 	}
 
 	private loadSidebarWidth(): number | null {
