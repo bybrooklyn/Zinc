@@ -15,7 +15,7 @@
 .nb-fold:hover, .nb-fold:focus-visible { background: var(--nb-hover); color: var(--nb-text); }
 .nb-sidebar:hover .nb-fold, .nb-fold:focus-visible { opacity: 1; }
 .nb-rail .nb-fold { margin: 0; }
-.nb-chats { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow-y: auto; margin: -4px 0 0 -12px; }
+.nb-chats { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow: hidden auto; white-space: nowrap; margin: -4px 0 0 -12px; }
 .nb-chats li { position: relative; display: flex; align-items: center; flex: none; height: 36px; border-radius: 12px; }
 .nb-chats a { flex: 1; min-width: 0; height: 100%; overflow: hidden; padding: 0 40px 0 12px; border-radius: 12px; line-height: 36px; text-overflow: ellipsis; white-space: nowrap; -webkit-touch-callout: none; }
 .nb-chats a:focus-visible, .nb-chats .nb-more:focus-visible { outline-offset: -2px; }
@@ -27,9 +27,15 @@
 .nb-chats li:hover .nb-dot, .nb-chats li:focus-within .nb-dot { opacity: 0; }
 .nb-chats li:hover .nb-more, .nb-chats li:focus-within .nb-more, .nb-chats li.nb-open .nb-more { opacity: 1; }
 .nb-settings { margin-top: auto; }
+.nb-sidebar { overflow: hidden; transition: width 280ms var(--nb-ease), padding 280ms var(--nb-ease); }
+.nb-nav, .nb-chats li, .nb-chats a, .nb-note, .nb-actions button, .nb-copy, .nb-down, .nb-hint button { transition: background-color 160ms var(--nb-ease), color 160ms var(--nb-ease), opacity 160ms var(--nb-ease); }
+.nb-nav > span, .nb-chats { transition: opacity 180ms var(--nb-ease), visibility 180ms; }
 .nb-rail { width: 72px; padding-right: 0; }
 .nb-rail .nb-nav:not(.nb-z) { width: 44px; }
-.nb-rail span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.nb-nav > span { white-space: nowrap; }
+.nb-rail .nb-nav > span { opacity: 0; }
+.nb-rail .nb-nav { overflow: hidden; }
+.nb-rail .nb-chats { opacity: 0; visibility: hidden; }
 
 /* the sheet */
 .nb-sheet { display: flex; flex-direction: column; flex: 1; min-width: 0; margin-top: 14px; overflow: hidden; background: var(--nb-sheet); border-radius: 22px 0 0 0; }

@@ -13,6 +13,7 @@
 		ZincMcpSettings,
 		ZincNotifySetting
 	} from '#lib/components/app/index.ts';
+	import ZincAskSetting from '#lib/components/app/zinc/ZincAskSetting.svelte';
 	import SettingsGroup from '#lib/components/app/settings/SettingsGroup.svelte';
 	import { SETTINGS_KEYS } from '#lib/constants/index.ts';
 	import { ColorMode } from '#lib/enums/index.ts';
@@ -241,6 +242,7 @@
 								onThemeChange={(t) => settingsStore.updateTheme(t)}
 							/>
 							<ZincNotifySetting />
+							<ZincAskSetting />
 						</SettingsGroup>
 
 						<SettingsGroup sub title={settingsStore.promptDefault ? 'System prompt' : 'System message'}>

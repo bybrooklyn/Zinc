@@ -20,11 +20,12 @@
 	interface Props {
 		uploadedFiles?: ChatUploadedFile[];
 		disabled?: boolean;
+		start?: boolean;
 		onFilesAdd: (files: File[]) => void;
 		onFileRemove: (id: string) => void;
 		onSend: (message: string, files: ChatUploadedFile[]) => Promise<boolean>;
 	}
-	let { uploadedFiles = $bindable([]), disabled = false, onFilesAdd, onFileRemove, onSend }: Props = $props();
+	let { uploadedFiles = $bindable([]), disabled = false, start = false, onFilesAdd, onFileRemove, onSend }: Props = $props();
 
 	let message = $state('');
 	let box: HTMLTextAreaElement | undefined = $state();
@@ -273,7 +274,7 @@
 				rows="1"
 			></textarea>
 			{#if full}<div class="nb-tools"><ZincContextGauge /></div>{/if}
-			<Options {disabled} />
+			<Options {disabled} {start} />
 			{#if loading && has}
 				<button aria-label="Stop" class="nb-btn" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" /></button>
 			{/if}

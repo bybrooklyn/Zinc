@@ -19,6 +19,7 @@
 	import { tick, untrack } from 'svelte';
 	import { Copy } from '@lucide/svelte';
 	import Composer from './Composer.svelte';
+	import { EASE, rise, still } from './motion.ts';
 	import Reply from './Reply.svelte';
 	import UserBubble from './UserBubble.svelte';
 
@@ -34,12 +35,18 @@
 	const lastReply = $derived(messages.findLastIndex((m) => m.role === MessageRole.ASSISTANT));
 	const empty = $derived(!page.params.id && !messages.length && !chatStore.isLoading);
 
-	// with the first message the field moves from the middle down to its place
+	// with the first message the field moves from the middle down to its place (420 ms), and
+	// the line above it fades upward where it stood
 	const field = () => foot?.querySelector<HTMLElement>('.nb-composer');
 	let wasEmpty = false;
 	let from: number | undefined;
+	let hello: { node: HTMLElement; box: DOMRect } | undefined;
 	$effect.pre(() => {
-		if (!empty && wasEmpty) from = field()?.getBoundingClientRect().top;
+		if (!empty && wasEmpty) {
+			from = field()?.getBoundingClientRect().top;
+			const h = foot?.querySelector<HTMLElement>('.nb-hello');
+			hello = h ? { node: h.cloneNode(true) as HTMLElement, box: h.getBoundingClientRect() } : undefined;
+		}
 		wasEmpty = empty;
 	});
 	$effect(() => {
@@ -47,8 +54,15 @@
 		const el = field();
 		const by = from - (el?.getBoundingClientRect().top ?? from);
 		from = undefined;
-		if (el && by && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-			el.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
+		if (still()) return;
+		if (el && by) el.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 420, easing: EASE });
+		if (!hello) return;
+		const { node, box } = hello;
+		hello = undefined;
+		node.setAttribute('aria-hidden', 'true');
+		Object.assign(node.style, { position: 'fixed', left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, margin: '0', pointerEvents: 'none' });
+		foot?.append(node);
+		node.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-10px)' }], { duration: 200, easing: EASE, fill: 'forwards' }).onfinish = () => node.remove();
 	});
 
 	let deleting = $state(false);
@@ -108,7 +122,7 @@
 				{#key conversationsStore.activeConversation?.id ?? 'new'}
 					{#each messages as m, i (m.id)}
 						{#if m.role === MessageRole.USER}
-							<div class="chat-message-user nb-turn">
+							<div class="chat-message-user nb-turn" {@attach Date.now() - m.timestamp < 1500 && rise}>
 								<UserBubble attachments={m.extra} content={m.content} />
 								<div class="nb-actions">
 									<button aria-label="Copy" onclick={() => void copyToClipboard(m.content, 'Message copied to clipboard')} title="Copy" type="button"><Copy size={15} strokeWidth={1.7} /></button>
@@ -132,6 +146,7 @@
 			<Composer
 				bind:uploadedFiles={upload.uploadedFiles}
 				disabled={!!serverStore.error}
+				start={empty}
 				onFileRemove={upload.handleFileRemove}
 				onFilesAdd={upload.handleFileUpload}
 				onSend={send}

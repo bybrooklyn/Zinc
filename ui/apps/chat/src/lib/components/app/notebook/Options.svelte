@@ -4,13 +4,13 @@
 	import * as Drawer from '#lib/llama-ui/components/ui/drawer/index.ts';
 	import * as Popover from '#lib/llama-ui/components/ui/popover/index.ts';
 	import { Switch } from '#lib/llama-ui/components/ui/switch/index.ts';
-	import { Code, File, Globe, Lightbulb, Plug, ShieldQuestion } from '@lucide/svelte';
+	import { Code, File, Globe, Lightbulb, Plug } from '@lucide/svelte';
 	import { json } from '#lib/services/zn.service.ts';
 	import { conversationsStore, deviceStore, settingsStore } from '#lib/stores/index.ts';
 	import { GROUPS, LEVELS, may, setMay, word } from '../zinc/controls.ts';
 	import Icon from './Icon.svelte';
 
-	let { disabled = false }: { disabled?: boolean } = $props();
+	let { disabled = false, start = false }: { disabled?: boolean; /** on the start page it opens downward, clear of the line above */ start?: boolean } = $props();
 
 	const ICONS = { apps: Plug, code: Code, files: File, web: Globe };
 	const c = $derived(settingsStore.config);
@@ -72,7 +72,6 @@
 				{@render row(ICONS[g.key], g.label, allowed[g.key], (on) => settingsStore.updateMultipleConfig(setMay(c, g.key, on)))}
 			{/if}
 		{/each}
-		{@render row(ShieldQuestion, 'Ask before each step', c.zincToolMode === 'manual', (on) => settingsStore.updateConfig('zincToolMode', on ? 'manual' : 'auto'))}
 	{/if}
 {/snippet}
 
@@ -91,6 +90,7 @@
 				{@render trigger(props)}
 			{/snippet}
 		</Popover.Trigger>
-		<Popover.Content align="start" aria-label="Thinking and tools" class="nb-opts" side="top" sideOffset={18}>{@render panel()}</Popover.Content>
+		<!-- its right edge on the field's: the button stands 53 px in from it -->
+		<Popover.Content align="end" alignOffset={-53} aria-label="Thinking and tools" class="nb-opts" side={start ? 'bottom' : 'top'} sideOffset={19}>{@render panel()}</Popover.Content>
 	</Popover.Root>
 {/if}

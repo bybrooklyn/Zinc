@@ -100,13 +100,11 @@
 		<button aria-label="Search" class="nb-nav" onclick={() => (leave(), (searchOpen = true))} title="Search" type="button"><Icon name="search" /><span>Search</span></button>
 		<button aria-label="Files" class="nb-nav" onclick={files} title="Files" type="button"><Icon name="files" /><span>Files</span></button>
 	</nav>
-	{#if open}
-		<ul class="nb-chats">
+		<ul class="nb-chats" inert={!open}>
 			{#each conversationsStore.conversations as c (c.id)}
 				<ChatRow active={page.params.id === c.id} chat={c} onPick={leave} running={running.has(c.id)} />
 			{/each}
 		</ul>
-	{/if}
 	<button aria-label="Settings" class="nb-nav nb-settings" onclick={settings} title="Settings" type="button"><Icon name="settings" /><span>Settings</span></button>
 </aside>
 

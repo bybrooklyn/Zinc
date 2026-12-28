@@ -54,6 +54,13 @@
 :is(.nb-card, .nb-panel) .zs-code :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name) { color: var(--zs-kw); }
 :is(.nb-card, .nb-panel) .zs-code :is(.hljs-string, .hljs-regexp, .hljs-symbol, .hljs-built_in, .hljs-type) { color: var(--zs-str); }
 :is(.nb-card, .nb-panel) .zs-code :is(.hljs-comment, .hljs-quote) { color: var(--zs-comment); }
+/* code in an answer takes the same three */
+:root[data-look] .nb-text .markdown-content pre code [class*='hljs'] { color: inherit; font-weight: 400; font-style: normal; }
+:root[data-look] .nb-text .markdown-content pre code :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name) { color: var(--zs-kw); }
+:root[data-look] .nb-text .markdown-content pre code :is(.hljs-string, .hljs-regexp, .hljs-symbol, .hljs-built_in, .hljs-type) { color: var(--zs-str); }
+:root[data-look] .nb-text .markdown-content pre code :is(.hljs-comment, .hljs-quote) { color: var(--zs-comment); }
+/* a dialog is a surface like the panel */
+:root[data-look] [role='dialog'][data-slot='dialog-content'] { border-radius: 17px; }
 .nb-card .zs-row { line-height: 22px; height: 22px; }
 .nb-card .zs-code { position: relative; }
 /* code fades at its top edge only while there is more above */
@@ -65,3 +72,13 @@
 .nb-card .zs-plain .zs-row > code { padding-left: 18px; color: var(--nb-out); }
 .nb-card .zs-code:not(.zs-plain) .zs-row:not(:has(.zs-num)) > code { padding-left: 18px; }
 .nb-card .zs-more { display: block; margin: 6px 18px 0; font: 13px var(--nb-font); color: var(--nb-dim); cursor: pointer; }
+
+/* the words of a streaming answer come in */
+.nb-new { animation: nb-new 280ms ease-out both; }
+@keyframes nb-new { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+	:is(.nb-frame, .nb-opts), :is(.nb-frame, .nb-opts) *, :is(.nb-frame, .nb-opts) *::before { transition-duration: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }
+}
+/* notation keeps its own type; words inside a formula do not turn serif */
+.katex .text, .katex .textrm { font-family: var(--nb-font); }

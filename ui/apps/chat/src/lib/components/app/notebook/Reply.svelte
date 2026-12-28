@@ -19,6 +19,7 @@
 	import type { DatabaseMessage, ToolStep } from '#lib/types/index.ts';
 	import { copyToClipboard } from '#lib/utils/index.ts';
 	import Card from './Card.svelte';
+	import { words as softly } from './motion.ts';
 	import { entries, isWeb, note } from './entries.ts';
 	import { thoughtFor, thinkingSince } from './thought.ts';
 
@@ -108,7 +109,7 @@
 
 {#snippet prose(text: string | undefined)}
 	{#if text !== undefined}
-		<div class="zs-note nb-text assistant-response-text"><RichContent attachments={message.extra} content={mark(text, sources)} /></div>
+		<div class="zs-note nb-text assistant-response-text" {@attach isStreaming && softly}><RichContent attachments={message.extra} content={mark(text, sources)} /></div>
 	{/if}
 {/snippet}
 
