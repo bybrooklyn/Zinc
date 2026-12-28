@@ -1,4 +1,5 @@
-//! Who may use the server (docs/29). Loopback peers need no key. Tailscale peers and other
+//! Who may use the server (docs/29). Loopback peers need no key, and neither do the owner's
+//! own Tailscale devices (tailnet.zig). Other Tailscale peers and other
 //! users of this computer need none to chat (/v1 chat routes, /v1/models, /health, the UI's
 //! files) and the key for the rest. Any other peer, and any request a proxy forwarded, needs
 //! the key. Host, Origin and Sec-Fetch-Site are checked for keyless peers (a guard against
@@ -8,7 +9,8 @@ const builtin = @import("builtin");
 const libc = @import("../sys/pc.zig").c;
 
 /// neighbour: loopback, but another user's program (peer_uid.zig; http.zig asks once a connection).
-pub const Peer = enum { loopback, neighbour, tailscale, other };
+/// owner: a Tailscale device of the user this computer belongs to (tailnet.zig).
+pub const Peer = enum { loopback, neighbour, tailscale, owner, other };
 /// no_key: a route that needs the key while none is set.
 pub const Verdict = enum { ok, forbidden, unauthorized, no_key };
 
@@ -121,7 +123,7 @@ pub const Owner = struct {
 
 pub fn owner(key: ?[]const u8, peer_in: Peer, addr_in: [16]u8, req: []const u8) Owner {
     const c = caller(key, peer_in, req);
-    if (c.peer == .loopback) return .{ .peer = .loopback, .addr = @splat(0), .keyed = false };
+    if (c.peer == .loopback or c.peer == .owner) return .{ .peer = .loopback, .addr = @splat(0), .keyed = false };
     return .{ .peer = c.peer, .addr = addr_in, .keyed = c.keyed };
 }
 
@@ -151,7 +153,11 @@ const forwarded = [_][]const u8{ "X-Forwarded-For", "X-Forwarded-Host", "X-Forwa
 pub fn effective(peer: Peer, req: []const u8) Peer {
     if (peer == .other) return .other;
     var it = headers(req);
-    while (it.next()) |h| for (forwarded) |n| if (std.ascii.eqlIgnoreCase(h.name, n)) return .other;
+    while (it.next()) |h| {
+        for (forwarded) |n| if (std.ascii.eqlIgnoreCase(h.name, n)) return .other;
+        // what `tailscale serve` and Funnel add: they speak from loopback for someone else
+        if (std.ascii.startsWithIgnoreCase(h.name, "Tailscale-")) return .other;
+    }
     return peer;
 }
 
@@ -228,7 +234,7 @@ pub fn hostOk(peer: Peer, val: []const u8) bool {
     };
     if (std.ascii.eqlIgnoreCase(host, "localhost") or std.mem.eql(u8, host, "127.0.0.1") or std.mem.eql(u8, host, "[::1]")) return true;
     if (parse4(host)) |a| return if (ownAddr()) |o| std.meta.eql(a, o) else false;
-    return peer == .tailscale and ownName(host);
+    return (peer == .tailscale or peer == .owner) and ownName(host);
 }
 
 /// This machine's MagicDNS name, no trailing dot ("box.tail1234.ts.net"): set once at start
@@ -253,8 +259,10 @@ var own_name_buf: [253]u8 = undefined;
 /// On any failure own_name stays "": then only the 100.x address passes the Host check.
 pub fn learnName() void {
     if (comptime builtin.os.tag != .windows) {
-        var buf: [64 << 10]u8 = undefined;
-        const body = localApiStatus(&buf) orelse return;
+        const tailnet = @import("tailnet.zig");
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const body = tailnet.get(arena.allocator(), "/localapi/v0/status?peers=false", tailnet.nowMs() + 2000) orelse return;
         own_name = selfName(body, &own_name_buf) orelse return;
     }
 }
@@ -274,36 +282,6 @@ fn selfName(body: []const u8, out: []u8) ?[]const u8 {
     for (name) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '.') return null;
     @memcpy(out[0..name.len], name);
     return out[0..name.len];
-}
-
-/// GET /localapi/v0/status over tailscaled's socket (Linux, or tailscaled on macOS); the
-/// body, or null. Two-second timeouts: a stuck daemon must not hold up the start.
-fn localApiStatus(buf: []u8) ?[]const u8 {
-    const c = std.c;
-    for ([_][]const u8{ "/var/run/tailscale/tailscaled.sock", "/var/run/tailscaled.socket" }) |path| {
-        const fd = c.socket(c.AF.UNIX, c.SOCK.STREAM, 0);
-        if (fd < 0) return null;
-        defer _ = c.close(fd);
-        const tv: c.timeval = .{ .sec = 2, .usec = 0 };
-        _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.RCVTIMEO, std.mem.asBytes(&tv), @sizeOf(c.timeval));
-        _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.SNDTIMEO, std.mem.asBytes(&tv), @sizeOf(c.timeval));
-        var sa: c.sockaddr.un = .{ .path = @splat(0) };
-        @memcpy(sa.path[0..path.len], path);
-        if (c.connect(fd, @ptrCast(&sa), @sizeOf(c.sockaddr.un)) != 0) continue;
-        const req = "GET /localapi/v0/status?peers=false HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n";
-        if (c.write(fd, req, req.len) != req.len) return null;
-        var n: usize = 0;
-        while (n < buf.len) {
-            const r = c.read(fd, buf[n..].ptr, buf.len - n);
-            if (r <= 0) break;
-            n += @intCast(r);
-        }
-        const got = buf[0..n];
-        if (!std.mem.startsWith(u8, got, "HTTP/1.0 200") and !std.mem.startsWith(u8, got, "HTTP/1.1 200")) return null;
-        const at = std.mem.indexOf(u8, got, "\r\n\r\n") orelse return null;
-        return got[at + 4 ..];
-    }
-    return null;
 }
 
 /// localhost, 127.0.0.1 or [::1], any port.
@@ -453,6 +431,35 @@ fn ownForTest() void {
 fn ownReset() void {
     test_addr = null;
     own_name = "";
+}
+
+test "the owner's own peer counts as this computer: everything, the same Host and Origin checks, no header" {
+    ownForTest();
+    defer ownReset();
+    const h = "Host: box.tail1234.ts.net:8080\r\n\r\n";
+    for ([_][]const u8{ "GET /zinc/settings", "GET /zinc/conversations", "PUT /zinc/settings", "POST /v1/chat/completions" }) |r| {
+        const req = try std.fmt.allocPrint(std.testing.allocator, "{s} HTTP/1.1\r\n{s}", .{ r, h });
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(Verdict.ok, check("k", .owner, req));
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .owner, req));
+        try std.testing.expect(check("k", .tailscale, req) == .ok or std.mem.indexOf(u8, r, "/zinc/") != null);
+    }
+    // what loopback itself may not do without the key
+    for ([_][]const u8{ "PUT /zinc/mcp", "POST /zinc/admin/restart" }) |r| {
+        const req = try std.fmt.allocPrint(std.testing.allocator, "{s} HTTP/1.1\r\n{s}", .{ r, h });
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(Verdict.unauthorized, check("k", .owner, req));
+        try std.testing.expectEqual(Verdict.no_key, check(null, .owner, req));
+    }
+    try std.testing.expectEqual(Verdict.forbidden, check("k", .owner, "GET /zinc/settings HTTP/1.1\r\nHost: evil.example\r\n\r\n"));
+    try std.testing.expectEqual(Verdict.forbidden, check("k", .owner, "GET /zinc/settings HTTP/1.1\r\nOrigin: https://other.ts.net\r\n" ++ h));
+    // through `tailscale serve` or Funnel: a proxy's request, key or nothing
+    for ([_][]const u8{ "X-Forwarded-For: 100.64.0.3", "Tailscale-User-Login: a@b", "Tailscale-Funnel-Request: ?1" }) |x| {
+        const req = try std.fmt.allocPrint(std.testing.allocator, "GET /zinc/settings HTTP/1.1\r\n{s}\r\nHost: 127.0.0.1\r\n\r\n", .{x});
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(Verdict.unauthorized, check("k", .loopback, req));
+        try std.testing.expectEqual(Verdict.unauthorized, check("k", .owner, req));
+    }
 }
 
 test "MCP edits and restarts need the key from every peer" {

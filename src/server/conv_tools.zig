@@ -9,11 +9,13 @@ const cs = @import("conv_store.zig");
 const ct = @import("conv_turn.zig");
 const shutdown = @import("../sys/shutdown.zig");
 const Value = std.json.Value;
+const monoNs = @import("../engine/model.zig").Session.monoNs;
 
 /// Run `t` with the tools (the caller holds the model, as for any conversation turn).
 pub fn run(t: *ct.Turn, attachments: []const []const u8, tainted: bool) !void {
     var tap: Tap = .{ .t = t };
-    var o = try agent.chatTurn(t.a, t.cfg, .{ .body = t.body, .msgs = t.msgs, .conversation = t.conv_id, .attachments = attachments, .tainted = tainted, .foreign = t.history_foreign, .guard = false, .mode = .harness }, tap.sink());
+    const began = monoNs();
+    var o = try agent.chatTurn(t.a, t.cfg, .{ .body = t.body, .msgs = t.msgs, .conversation = t.conv_id, .attachments = attachments, .tainted = tainted, .foreign = t.history_foreign, .guard = false, .mode = .harness, .chat = true }, tap.sink());
     defer o.deinit();
     const a = t.a;
     t.content.clearRetainingCapacity();
@@ -52,6 +54,7 @@ pub fn run(t: *ct.Turn, attachments: []const []const u8, tainted: bool) !void {
         s.predicted_ms += @as(f64, @floatFromInt(g.work_ns)) / std.time.ns_per_ms;
     }
     s.rates();
+    s.total_ms = @as(f64, @floatFromInt(monoNs() -| began)) / std.time.ns_per_ms; // tools and approvals too
     t.stats = s;
     @import("reqlog.zig").round(o.round.decode_ms, o.round.execute_ms, o.round.prefill_ms, o.round.next_token_ms);
     @import("stats.zig").recordRound(.{ .decode_ms = o.round.decode_ms, .execute_ms = o.round.execute_ms, .prefill_ms = o.round.prefill_ms, .next_token_ms = o.round.next_token_ms });
@@ -140,7 +143,9 @@ const Tap = struct {
 
 /// A step as the stored reply's `tools` keeps it.
 fn stepValue(a: std.mem.Allocator, s: tools.loop.Step) !Value {
-    return std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, s, .{}), .{});
+    var v = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, s, .{ .emit_null_optional_fields = false }), .{});
+    try v.object.put(a, "done", .{ .string = try tools.loop.doneLabel(a, s.name, s.args, s.ok) });
+    return v;
 }
 
 /// A tool_progress record: `line` is model-influenced (it carries the host of a
@@ -482,4 +487,28 @@ test "conversation tools: legacy writeReply (no content_parts) and stepTurns edg
     const s2 = try mk.out(a, neg);
     try std.testing.expect(std.mem.indexOf(u8, s2, "\"content\":\"p0\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, s2, "\"tool_call_id\":\"c2\"") != null);
+}
+
+test "a step's label and the turn's times never reach the model; old chats lack them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: [2][]const u8 = undefined;
+    for (&out, [_][]const u8{
+        \\{"content_parts":["a","b"],"tools":[{"id":"c1","name":"run_code","args":{"code":"1"},"text":"1","round":0}]}
+        ,
+        \\{"content_parts":["a","b"],"time":5,"stats":{"total_ms":9.5},"tools":[{"id":"c1","name":"run_code","args":{"code":"1"},"text":"1","round":0,"done":"Ran code"}]}
+        ,
+    }) |*o, src| {
+        var w: std.Io.Writer.Allocating = .init(a);
+        var j: std.json.Stringify = .{ .writer = &w.writer };
+        try j.beginArray();
+        try writeReply(&j, a, try std.json.parseFromSliceLeaky(Value, a, src, .{}));
+        try j.endArray();
+        o.* = w.written();
+    }
+    try std.testing.expectEqualStrings(out[0], out[1]);
+    const args = try std.json.parseFromSliceLeaky(Value, a, "{\"url\":\"x\"}", .{});
+    try std.testing.expectEqualStrings("Could not read \u{201c}x\u{201d}", try tools.loop.doneLabel(a, "fetch_url", args, false));
+    try std.testing.expectEqualStrings("Used mcp_x", try tools.loop.doneLabel(a, "mcp_x", args, true));
 }

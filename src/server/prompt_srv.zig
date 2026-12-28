@@ -18,16 +18,16 @@ pub fn forChat(a: std.mem.Allocator, cfg: http.ServerConfig, o: sys_prompt.Optio
     return .{ .system = system, .runtime = try sys_prompt.runtime(a, .{
         .started_ms = started_ms,
         .zone = runtime_info.zone(a, started_ms),
-        .tools = if (tools_on) try builtins(a, cfg) else &.{},
+        .tools = if (tools_on) try builtins(a, cfg, o.groups) else &.{},
         .machine = cfg.machine,
     }) };
 }
 
 /// zn's tools by name (built-ins and MCP's).
-fn builtins(a: std.mem.Allocator, cfg: http.ServerConfig) ![]const []const u8 {
+fn builtins(a: std.mem.Allocator, cfg: http.ServerConfig, groups: @import("../tools/groups.zig").Groups) ![]const []const u8 {
     const rt = cfg.tools orelse return &.{};
     var out: std.ArrayList([]const u8) = .empty;
-    for (rt.tools().list.items) |t| try out.append(a, t.name);
+    for (rt.tools().list.items) |t| if (groups.allows(t.name)) try out.append(a, t.name);
     return out.items;
 }
 

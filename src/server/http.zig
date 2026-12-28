@@ -153,6 +153,8 @@ pub const ServerConfig = struct {
     queue_timeout_ms: u32 = 600_000,
     /// Peers other than loopback and Tailscale need it (`Authorization: Bearer` or `x-api-key`).
     api_key: ?[]const u8 = null,
+    /// The user's own Tailscale devices get what this computer gets (config "tailscale_owner").
+    tailscale_owner: bool = false,
     /// The seed of a request that gives none (tests fix it).
     fresh_seed: *const fn (?std.Io) u64 = freshSeed,
     /// Enforce response_format, tool schemas and tool_choice (off: --no-grammar).
@@ -393,7 +395,10 @@ fn verdict(cfg: ServerConfig, req: []const u8, fd: ?libc.fd_t) access.Verdict {
 
 fn peerOf(cfg: ServerConfig, fd: ?libc.fd_t) access.Peer {
     const p = cfg.test_peer orelse if (fd) |f| access.ofFd(f) else .loopback;
-    return if (p == .loopback and stranger) .neighbour else p;
+    if (p == .loopback and stranger) return .neighbour;
+    // tailscaled says whether it is the user's own device (cached 30 s by address)
+    if (p == .tailscale and cfg.tailscale_owner) if (fd) |f| if (@import("tailnet.zig").owns(f)) return .owner;
+    return p;
 }
 
 /// This thread's connection comes from another user of this computer (set by connection()).
@@ -2170,7 +2175,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
     const who = access.caller(cfg.api_key, peerOf(cfg, fd), req);
     if (try zincRoutes(alloc, cfg, req, who)) |r| return r;
     // a keyless remote caller (a tailnet browser) gets the model folder's name, not the host path
-    if (getRoute(req_line, "/props")) return props(alloc, cfg, who.peer == .loopback or who.keyed);
+    if (getRoute(req_line, "/props")) return props(alloc, cfg, who.peer == .loopback or who.peer == .owner or who.keyed);
     if (getRoute(req_line, "/slots")) return slotsResponse(alloc, cfg);
     if (getRoute(req_line, "/zinc/stats")) return .{ .status = "200 OK", .content_type = "application/json", .body = try zstats.json(alloc, engineStats(cfg)) };
     if (getRoute(req_line, "/zinc/setup/status")) return .{ .status = "200 OK", .content_type = "application/json", .body = try setup_web.status(alloc, hasModel(cfg)) };
@@ -2251,7 +2256,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
             .owned_by = "zinc",
             .created = started_s.load(.monotonic),
             .status = .{ .value = "loaded" },
-            .path = if (who.peer == .loopback or who.keyed) cfg.model_path orelse "" else std.fs.path.basename(cfg.model_path orelse ""),
+            .path = if (who.peer == .loopback or who.peer == .owner or who.keyed) cfg.model_path orelse "" else std.fs.path.basename(cfg.model_path orelse ""),
             .context_length = contextSize(cfg),
             .architecture = .{ .input_modalities = if (hasVision(cfg))
                 @as([]const []const u8, &.{ "text", "image" })
@@ -2995,7 +3000,7 @@ const loopback_reserve = 16;
 /// Answer `cfd` on its own thread, or 503 and close it when max_connections are open
 /// (for a peer other than loopback, max_connections - loopback_reserve).
 fn dispatch(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) void {
-    const cap: usize = if (peerOf(cfg, cfd) == .loopback) max_connections else max_connections - loopback_reserve;
+    const cap: usize = if ((cfg.test_peer orelse access.ofFd(cfd)) == .loopback) max_connections else max_connections - loopback_reserve;
     if (open_connections.fetchAdd(1, .acq_rel) >= cap) {
         _ = open_connections.fetchSub(1, .acq_rel);
         sendHttp(cfd, "503 Service Unavailable", "application/json", "{\"error\":{\"type\":\"overloaded\",\"message\":\"too many connections\"}}");

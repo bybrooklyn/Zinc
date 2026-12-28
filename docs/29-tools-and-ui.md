@@ -7,7 +7,8 @@ that talks to the API below. Change this file together with what it describes.
 - Flags, settings and files: [docs/16](16-cli-and-config.md).
 
 ## Access
-- Allowed without a key: loopback, admin included except `PUT /zinc/mcp` and `POST /zinc/admin/restart` (below). Tailscale addresses (100.64.0.0/10,
+- Allowed without a key: loopback, admin included except `PUT /zinc/mcp` and `POST /zinc/admin/restart` (below).
+  The owner's own Tailscale devices get the same (below). Other Tailscale addresses (100.64.0.0/10,
   fd7a:115c:a1e0::/48) chat without a key and need it for the rest (docs/01 D25):
   keyless they get the /v1 chat routes (`/v1/chat/completions`, `/v1/messages`,
   `/v1/responses`), `/v1/models`, `/health`, `/props` (the web UI chats; it shows them only the
@@ -19,6 +20,16 @@ that talks to the API below. Change this file together with what it describes.
   without it, 403 when no key is set (`no_api_key` for a Tailscale peer). Decided by the
   socket's peer from the request line and headers alone, before the body is read: a refused
   request's body is dropped unread, never parsed. Code: `src/server/access.zig`.
+- The owner's devices (`src/server/tailnet.zig`, on by default since 28 December 2026; config.json
+  `tailscale_owner: false` turns it off): a Tailscale peer whose node, by tailscaled's LocalAPI
+  `whois` for its address and port, belongs to the same user as this computer gets chats, files,
+  tools and settings without a key, with the Host and Origin checks as on loopback (its MagicDNS
+  name included) and the same cache as this computer. Not the owner's: another user's node, one
+  shared in from another tailnet, a tagged node (or any, when this computer is tagged), Funnel and
+  `tailscale serve` traffic (it comes from loopback with `X-Forwarded-*` and `Tailscale-*` headers
+  and needs the key, as before). No answer within 1 s, or an error: not the owner's. An answer is
+  kept 30 s by address. No header is ever trusted for it. `PUT /zinc/mcp` and a restart still need
+  the key. Windows: tailscaled is not asked, so every tailnet device is a guest there.
 - Another user of this computer reaches 127.0.0.1 too, so on Linux zn asks the kernel whose
   program is at the other end (`src/server/peer_uid.zig`): someone else's gets what a Tailscale
   address gets, keyless chat and the key for the rest. The user zn runs as and root are the
@@ -28,7 +39,7 @@ that talks to the API below. Change this file together with what it describes.
   and `/health` tells it only that the server is up and which model. Programs of this user and
   every caller with the key share as before (`src/engine/tenant.zig`).
 - A request with `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`,
-  `X-Real-IP` or `Via` came through a proxy: it counts as a remote peer (the key), whatever its
+  `X-Real-IP`, `Via` or any `Tailscale-*` header came through a proxy: it counts as a remote peer (the key), whatever its
   socket or Host. A proxy in front of zn must send the key.
 - Keyless peers still get the Host/Origin check (a DNS-rebinding guard): `localhost`,
   `127.0.0.1`, `[::1]`, this machine's Tailscale address, and for Tailscale peers this machine's
@@ -121,8 +132,9 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   `~/.zinc/workspaces/<conversation>/` read-write, rest of the system read-only or absent,
   CPU/RAM/time limits; returns stdout/stderr/exit code and new files. Per conversation one
   persistent warm shell (bash; python lazily) in a single bwrap (src/tools/warm.zig):
-  cwd, env and variables persist between calls, each command ends at a random sentinel
-  with its exit code, and a timed-out or dead shell is killed and replaced. Calls cost a
+  cwd, env and variables persist between calls (a result says where the shell is whenever
+  that is not the workspace, /work), each command ends at a random sentinel with its exit
+  code and that folder, and a timed-out or dead shell is killed and replaced. Calls cost a
   pipe round-trip (~2 ms), not a fresh scope+bwrap+interpreter. The bash is
   started at a harness turn's start, while the model still writes, one for a
   conversation; shells idle 10 min or past the cap (4) are closed, evicting the
@@ -151,6 +163,14 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   it with many files is stopped: the workspace is measured while it runs, every 50 ms, or
   less often where that takes long (8 times what it took, 2 s at most); past 100,000 files
   the disk's free space is the measure. Uploads are not counted against it.
+- `write_file {path, content}` and `edit_file {path, old_string, new_string, until?}` (src/tools/ws_files.zig):
+  the coding agent's edit and write code on the conversation's workspace, the folder run_code
+  sees (`/work/…` paths are taken as such). No path leaves it: `..` and absolute paths are
+  refused, no link is followed (not the last name, not a folder over it), and only plain files
+  are touched. 4 MB a file, run_code's quota. CRLF and BOM are kept. The files are listed with
+  the conversation's files like run_code's. Approval modes, tools off and guests are as for
+  run_code. They are for Zinc's own chats: an API or MCP client gets them only by naming them
+  in `zinc_tools_only`.
 - `read_file {name, offset?, limit?}`: an attached file or a workspace file, by lines/pages.
 - `search_files {query}`: only when attached documents are too large for the context (RAG).
 - `run_code`, `fetch_url`, `read_file` and `search_files` also take an optional `description`
@@ -1474,6 +1494,22 @@ the usual deltas plus `event: zinc` SSE events whose data is one of:
   tool turn starts (0-based). Text/reasoning deltas carry no round; the zinc event names it,
   in order, so a client can place mid-turn updates between the tool steps. Emitted at each
   generation of a tool turn (also after a reload reattach, from the replay buffer).
+- `{"type":"tool_writing","id":"t1","name":"write_file","after":1}` as soon as the model has
+  named the tool, then `{…,"field":"content","delta":"…"}` while an argument is written, decoded,
+  a long one at most every 50 ms; `path`, `language` and `description` come whole. A view only
+  (src/server/live_call.zig): tool_call.zig says what the call is once it is whole, and nothing
+  runs before. The same id goes on to tool_approval, tool_start and tool_end. Conversations only.
+- `{"type":"tool_drop","id":"t1","reason":"…"}`: a shown call that is no step (stopped in the
+  writing, unreadable, a repeat).
+- `{"type":"tool_progress","id":"t1","output":"…"}`: run_code's output in lines while it runs,
+  at most 4 KB an event. The stored step keeps it as `output`: the last 16 KB, from a line's
+  start, with `[... earlier output cut]` first when something went.
+- A reply cut by the server's stop has `stats.shutdown` beside `stopped`: the page says so.
+- `after` (on tool_writing, tool_approval, tool_start, tool_end and each stored step): the number
+  of content parts written before the step, the order of text and steps after a reload. The
+  stored `content` is the `content_parts` joined: a page keeps the parts apart itself.
+- `tool_end` of write_file and edit_file also has `"file":{"path","added","removed","lines"}` and
+  `"diff"` (unified hunks, at most 200 lines).
 - `{"type":"tool_start","id":"t1","name":"web_search","args":{...},"description":"…","summary":"Searching “x”"}`
 - `{"type":"tool_approval","id":"t1","name":"run_code","args":{...},"conversation":"…",...}`:
   manual mode, or the injection gate (see below); the turn waits
@@ -1494,8 +1530,13 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   per call + `<|im_start|>assistant\n<think>` (`<think></think>` when thinking is off), token for
   token: the session's history is always a prefix (tested: reuse = last prompt + reply, alone and
   through the scheduler). Tool text goes in as data segments: it can never become a control token.
-- Step 1 keeps the request's `tool_choice`; later steps use `auto`; the last allowed step (8 by
-  default) runs with `none`, so the turn ends with an answer. A truncated reply ends the turn.
+- Step 1 keeps the request's `tool_choice`; later steps use `auto`; the last allowed step runs
+  with `none`, so the turn ends with an answer. A truncated reply ends the turn.
+- How many steps: `/v1` 8. A chat (the web chat, `zn chat`'s "zinc_rounds") goes on until the
+  model is done; 200 is a safety net. The same call with the same arguments and result three
+  times in a row gets a note under the result, a fourth ends the calls. There, at the safety
+  net, and when the context is within an eighth of full, the model has one last step without
+  tools to say what is done and what is missing.
 - A step that calls any client tool ends the turn: those calls go back as `tool_calls`; built-in
   calls in the same message are not run. Built-in calls are never sent as `tool_calls`; the finish
   chunk and `[DONE]` go out once, after the last step.
@@ -1692,7 +1733,10 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   delta.reasoning_content), `event: zinc` records (`start` {conversation,user,assistant}, the tool
   events, `stored` {id,stats}, `title`), the final chunk with `timings`, `[DONE]`. Per-turn
   `settings`: instructions, thinking, temperature, top_p, top_k, max_tokens, seed, tools (bool),
-  tool_choice, rich (bool: the web UI's opt-in rich answers add `src/server/rich.zig` as a system
+  tool_choice, groups (`{"web":bool,"code":bool,"files":bool,"apps":bool}`, the composer's
+  switches, all on by default: web_search and fetch_url (and fetching pasted URLs), run_code,
+  write_file and edit_file, MCP tools; read_file and search_files are always there; the same
+  switches give the same prompt bytes), rich (bool: the web UI's opt-in rich answers add `src/server/rich.zig` as a system
   message; docs/research/openui-2026-12.md). 409 while a turn runs in that conversation.
 - A turn runs through the tool loop when serve has tools and the settings have them on. The
   client leaving does not stop it (reload and reattach); `POST …/stop` or a server stop ends it at

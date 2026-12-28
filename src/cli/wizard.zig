@@ -52,6 +52,8 @@ pub const SavedConfig = struct {
     /// serve's bind address (--host) and whether it also listens on the Tailscale address.
     host: [4]u8 = .{ 127, 0, 0, 1 },
     tailscale: bool = false,
+    /// The user's own Tailscale devices get what this computer gets (docs/29).
+    tailscale_owner: bool = true,
     /// serve's --experts default ("": the usual file).
     experts_buf: [256]u8 = undefined,
     experts_len: u16 = 0,
@@ -158,6 +160,9 @@ pub fn parseConfig(raw: []const u8) SavedConfig {
     if (o.get("tailscale")) |x| if (x == .bool) {
         cfg.tailscale = x.bool;
     };
+    if (o.get("tailscale_owner")) |x| if (x == .bool) {
+        cfg.tailscale_owner = x.bool;
+    };
     if (o.get("experts")) |x| if (x == .string) {
         _ = cfg.setExperts(x.string);
     };
@@ -195,7 +200,7 @@ pub fn formatConfig(buf: []u8, cfg: SavedConfig) ![]u8 {
         try w.print(",\n  \"gpu_api\": \"{t}\",\n  \"gpu_name\": ", .{cfg.gpu_api});
         try std.json.Stringify.value(cfg.gpuName(), .{}, &w);
     } else try w.writeAll(",\n  \"gpu_api\": null,\n  \"gpu_name\": null");
-    try w.print(",\n  \"ascii_only\": {},\n  \"ctx\": {d},\n  \"host\": \"{d}.{d}.{d}.{d}\",\n  \"tailscale\": {},\n  \"experts\": ", .{ cfg.ascii_only, cfg.ctx, cfg.host[0], cfg.host[1], cfg.host[2], cfg.host[3], cfg.tailscale });
+    try w.print(",\n  \"ascii_only\": {},\n  \"ctx\": {d},\n  \"host\": \"{d}.{d}.{d}.{d}\",\n  \"tailscale\": {},\n  \"tailscale_owner\": {},\n  \"experts\": ", .{ cfg.ascii_only, cfg.ctx, cfg.host[0], cfg.host[1], cfg.host[2], cfg.host[3], cfg.tailscale, cfg.tailscale_owner });
     try std.json.Stringify.value(cfg.experts(), .{}, &w);
     try w.print(",\n  \"mtp\": \"{t}\",\n  \"ram_mib\": {d},\n  \"vram_mib\": {d},\n", .{ cfg.mtp, cfg.ram_mib, cfg.vram_mib });
     // null when unset, so a merge drops an old value (mergeJson keeps keys not written)
@@ -430,6 +435,7 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
 fn keepServeChoices(cfg: *SavedConfig, old: SavedConfig) void {
     cfg.host = old.host;
     cfg.tailscale = old.tailscale;
+    cfg.tailscale_owner = old.tailscale_owner;
     cfg.experts_buf = old.experts_buf;
     cfg.experts_len = old.experts_len;
     cfg.mtp = old.mtp;
@@ -600,6 +606,7 @@ test "config: current format round trip" {
     try std.testing.expectEqual(@as(usize, 131072), back.ctx);
     cfg.host = .{ 0, 0, 0, 0 };
     cfg.tailscale = true;
+    cfg.tailscale_owner = false;
     cfg.telemetry = .on;
     cfg.telemetry_asked = true;
     try std.testing.expect(cfg.setExperts("/x/\"e\".q4x"));
@@ -607,7 +614,7 @@ test "config: current format round trip" {
     cfg.ram_mib = 24576;
     const more = parseConfig(try formatConfig(&buf, cfg));
     try std.testing.expectEqual([4]u8{ 0, 0, 0, 0 }, more.host);
-    try std.testing.expect(more.tailscale and more.mtp == .off and more.ram_mib == 24576 and more.vram_mib == 0);
+    try std.testing.expect(more.tailscale and !more.tailscale_owner and back.tailscale_owner and more.mtp == .off and more.ram_mib == 24576 and more.vram_mib == 0);
     try std.testing.expect(more.vram_keep_mib == null and more.expert_cache_max_mib == null);
     cfg.vram_keep_mib = 3072;
     cfg.expert_cache_max_mib = 0; // no VRAM expert cache at all: a value, not unset

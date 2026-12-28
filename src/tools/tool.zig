@@ -10,6 +10,8 @@ pub const Cites = cites.Cites;
 /// Normalized search query (cites.normQuery): near-duplicates fold together.
 pub const normQuery = cites.normQuery;
 pub const FileOut = struct { name: []const u8, url: []const u8 };
+/// What write_file and edit_file did to a file: lines added, taken out, and now in it.
+pub const FileChange = struct { path: []const u8, added: usize, removed: usize, lines: usize };
 
 /// What a call returns, allocated from the call's arena.
 pub const Result = struct {
@@ -20,6 +22,9 @@ pub const Result = struct {
     /// fetch_url: the page's links, for hosts.zig.
     links: []const []const u8 = &.{},
     files: []const FileOut = &.{},
+    /// write_file, edit_file: the change, and its unified diff.
+    file: ?FileChange = null,
+    diff: []const u8 = "",
     /// tool_end's preview, if not the text's head.
     preview: []const u8 = "",
     /// web_search: what it cost, at whom, and what the user has to put right (engines.Found).
@@ -133,6 +138,8 @@ pub const Tool = struct {
     /// Runs one at a time even in a parallel round: shared workspace or server state
     /// (run_code, MCP calls). See loop.runRound.
     serial: bool = false,
+    /// Offered to Zinc's own chats only (agent.zig): no API client sees it unless it names it.
+    chat: bool = false,
     /// Deferred, and named only in tool_search's description: too many to list.
     unlisted: bool = false,
     ctx: ?*anyopaque = null,

@@ -49,7 +49,7 @@ test "conversation turns with tools: the step is stored and sent again next turn
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     try rt.reg.add(.{ .name = "web_search", .description = "Search the web", .schema = "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"enum\":[\"zebra\"]}},\"required\":[\"query\"]}", .verb = "Searching", .subject = "query", .untrusted = true, .call = Web.call });
     var tmp = testing.tmpDir(.{});
@@ -71,6 +71,11 @@ test "conversation turns with tools: the step is stored and sent again next turn
     const step = reply.get("tools").?.array.items[0].object;
     try testing.expectEqualStrings("web_search", cs.str(step, "name").?);
     try testing.expect(std.mem.indexOf(u8, cs.str(step, "text").?, "zebras have stripes") != null);
+    // what a page needs after a reload: the step in words and how long the turn took
+    try testing.expectEqualStrings("Searched \u{201c}zebra\u{201d}", cs.str(step, "done").?);
+    try testing.expect(reply.get("stats").?.object.get("total_ms") != null);
+    try testing.expect(std.mem.indexOf(u8, first, "\"done\":\"Searched ") != null);
+    try testing.expect(std.mem.indexOf(u8, first, "\",\"time\":1") != null); // on the start event
     try testing.expect(reply.get("tainted").?.bool);
     try testing.expectEqualStrings("steps", cs.str(reply, "ids_span").?); // replies + tool turns
     // content_parts are stored, aligned, and join to today's content
@@ -133,7 +138,7 @@ test "conversation turns with tools: a reply that left a call open is reused nex
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     const long = comptime blk: {
         var b: [7 * 80]u8 = undefined;
@@ -200,7 +205,7 @@ test "conversation turns: settings.project_instructions starts the turn tainted"
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     // a trusted tool only: nothing but the setting can taint these turns
     try rt.reg.add(.{ .name = "calc", .description = "Add", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\",\"enum\":[\"a\"]}},\"required\":[\"x\"]}", .verb = "Adding", .subject = "x", .call = Calc.call });
@@ -253,7 +258,7 @@ const Conv = struct {
         c.model = try engine.Model.init(gpa, &c.ckpt, engine.testdata.config);
         c.session = try engine.Session.init(gpa, &c.model, null);
         c.session.max_context = 8192;
-        c.rt = .{ .reg = .{ .gpa = gpa }, .max_steps = max_steps };
+        c.rt = .{ .reg = .{ .gpa = gpa }, .max_rounds = max_steps };
         c.tmp = testing.tmpDir(.{});
         const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{c.tmp.sub_path});
         c.store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}), .born = 1_766_000_000_000 };
@@ -492,7 +497,7 @@ test "conversation turns: an attachment starts the turn tainted" {
     var session = try engine.Session.init(gpa, &model, null);
     defer session.deinit();
     session.max_context = 8192;
-    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_steps = 2 };
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = gpa }, .max_rounds = 2 };
     defer rt.reg.deinit();
     // a trusted tool only: nothing but the attachment can taint these turns
     try rt.reg.add(.{ .name = "calc", .description = "Add", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\",\"enum\":[\"a\"]}},\"required\":[\"x\"]}", .verb = "Adding", .subject = "x", .call = Calc.call });

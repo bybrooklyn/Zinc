@@ -4,6 +4,7 @@
 //! is a prefix and nothing is prefilled twice. Calls to the client's own tools end the
 //! turn and go back to it.
 const std = @import("std");
+const shutdown = @import("../sys/shutdown.zig");
 const libc = @import("../sys/pc.zig").c;
 const bpe = @import("../tok/bpe.zig");
 const tool_call = @import("../server/tool_call.zig");
@@ -95,6 +96,8 @@ pub const Choice = enum { request, auto, none };
 
 pub const StepOut = struct {
     ids: []const u32, // the reply's tokens (no stop token)
+    /// Per call in `calls`, the id already shown for it ("": none). Empty: none shown.
+    call_ids: []const []const u8 = &.{},
     reasoning: usize = 0, // reply tokens generated before </think>
     calls: []const []const u8, // raw <tool_call> bodies
     truncated: bool = false,
@@ -152,6 +155,14 @@ pub const Env = struct {
     tenv: *const tool.Env,
     mode: settings.Mode = .auto,
     max_steps: usize = 8,
+    /// A chat's turn (the web chat, zn chat): it goes on until the model is done. max_steps is
+    /// only a safety net, the same call with the same result again and again ends it, and either
+    /// way the model has a last step without tools to answer in (never a note in the reply).
+    long: bool = false,
+    /// A web chat: run_code's output is shown while it runs.
+    live: bool = false,
+    /// The context in tokens (0: unknown): a long turn stops calling tools before it is full.
+    context: usize = 0,
     approval_timeout_ms: u64 = 10 * 60 * 1000,
     /// Zn's own chat/web-UI path: run a step's independent calls together (bounded).
     /// Off: /v1 turns keep their serial behaviour and event order untouched.
@@ -193,6 +204,8 @@ pub const Turn = struct {
 
 pub const Step = struct {
     id: []const u8,
+    /// Content parts written before this step (docs/29): the order of text and steps.
+    after: usize = 0,
     name: []const u8,
     args: Value,
     ok: bool,
@@ -203,6 +216,11 @@ pub const Step = struct {
     text: []const u8 = "",
     sources: []const tool.Source = &.{},
     files: []const tool.FileOut = &.{},
+    /// run_code in a web chat: what it printed, as the live view had it (its end, 16 KB).
+    output: ?[]const u8 = null,
+    /// write_file, edit_file: what changed (tool.Result).
+    file: ?tool.FileChange = null,
+    diff: ?[]const u8 = null,
     /// The model-written `description` arg (a label for the UI; "" when none was given).
     /// Also inside `args`; repeated here so tool_end and stored steps carry it directly.
     description: []const u8 = "",
@@ -274,6 +292,7 @@ pub const Outcome = struct {
     harness_warm: bool = false,
     /// The turn stopped because its next step did not fit the context (finish "length").
     context_full: bool = false,
+    after: usize = 0, // Step.after of the step now running
     /// `ids` past the first prompt hold tool turns (a stored reply's ids_span "steps").
     ids_steps: bool = false,
     /// `ids` leave out tokens the session processed (a call the last reply left open, or one
@@ -454,6 +473,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
     var doom_args: []const u8 = "";
     var doom_streak: usize = 0;
     var doom_warned: bool = false;
+    var same: Same = .{};
     var gens: std.ArrayList(Gen) = .empty;
     var ids: []const u32 = turn.prompt;
     var n: usize = 0;
@@ -516,6 +536,8 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         // below), never run; the answer follows with no tools.
         const now_flag = out.answer_now != null and out.answer_now.?.load(.acquire);
         if (now_flag) finishing = true;
+        // one content part a step: this many are written when its calls show (docs/29)
+        o.after = n + 1;
         // calls not run: a stop's (the turn ends here), the last step's (never dropped
         // silently: each says it did not run, and the turn ends with a note, finish "length"),
         // or answer now's (an answer follows)
@@ -542,7 +564,8 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             // (the last step was not asked for calls: one it wrote anyway may not parse;
             // check() never rejects a body, only on allocation, as parse did)
             const chk: tool_call.Check = tool_call.check(a, raw, offered_tools) catch |e| if (cut == .limit or cut == .stop) .{ .call = .{ .name = "unknown_tool", .arguments = try a.dupe(u8, "{}") } } else return e;
-            const p = chk.call;
+            var p = chk.call;
+            p.live_id = if (place < r.call_ids.len) r.call_ids[place] else "";
             // truncated: a looping generation repeats one call; run each distinct (name+args) once
             if (r.truncated) {
                 var dup = false;
@@ -554,13 +577,17 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                     try places.append(a, place);
                     try builtin.append(a, p);
                     try repeat.append(a, true);
+                    try dropShown(a, sink, p.live_id, "The same call came earlier in this reply.");
                     continue;
                 }
                 for (client.items) |q| if (std.mem.eql(u8, q.name, p.name) and std.mem.eql(u8, q.arguments, p.arguments)) {
                     dup = true;
                     break;
                 };
-                if (dup) continue;
+                if (dup) {
+                    try dropShown(a, sink, p.live_id, "The same call came earlier in this reply.");
+                    continue;
+                }
             }
             // only built-ins this turn offered: without the grammar a page could name any
             // (an unlisted one is offered by its name, in tool_search's description)
@@ -571,6 +598,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 // call: one counted line (tool_call.check) + tool error fed back.
                 const names = try availableNames(a, env, offered_tools);
                 try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/tool_fail.zig").message(a, .unparseable, p.name, chk.fault.?.detail, names) });
+                try dropShown(a, sink, p.live_id, "The call could not be read.");
                 continue;
             }
             if (!is_builtin and env.harness and !listed(offered_tools, p.name) and (cut == null or cut == .limit)) {
@@ -579,6 +607,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 @import("../server/tool_fail.zig").note(.unknown_tool, p.name);
                 const names = try availableNames(a, env, offered_tools);
                 try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/tool_fail.zig").message(a, .unknown_tool, p.name, "", names) });
+                try dropShown(a, sink, p.live_id, "There is no such tool here.");
                 continue;
             }
             // (the step limit's/stop's calls all stay here, as steps that did not run)
@@ -586,7 +615,10 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 try places.append(a, place);
                 try builtin.append(a, p);
                 try repeat.append(a, false);
-            } else try client.append(a, .{ .name = p.name, .arguments = p.arguments });
+            } else {
+                try client.append(a, .{ .name = p.name, .arguments = p.arguments });
+                try dropShown(a, sink, p.live_id, "Not run here.");
+            }
         }
         const any_repeat = std.mem.indexOfScalar(bool, repeat.items, true) != null;
         {
@@ -619,6 +651,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 real_client = true;
             };
             if (!real_client) {
+                for (builtin.items) |q| try dropShown(a, sink, q.live_id, "Not run: another call in this reply could not be read.");
                 var segs0: std.ArrayList(Seg) = .empty;
                 try segs0.append(a, .{ .text = "<|im_end|>\n", .special = true });
                 for (client.items) |c| try toolTurn(a, &segs0, c.arguments);
@@ -686,6 +719,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         if (!serial and cut == null and sink.isStopped()) cut = .stop;
         var doomed = false;
         var ran: usize = if (serial) 0 else builtin.items.len; // of `called`, those that are filled in
+        var read: usize = 0; // bytes of this round's results
         for (builtin.items, 0..) |p, ci| {
             if (serial and cut == null and sink.isStopped()) cut = .stop; // this call and the rest are not run
             if (serial and cut == null and sink.answer_now != null and sink.answer_now.?.load(.acquire)) {
@@ -698,15 +732,41 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 try toolTurn(a, &segs, Cut.repeat.text());
                 continue;
             }
-            const s = if (serial) blk: {
+            var s = if (serial) blk: {
                 defer ran += 1;
-                const c = try callOneFlag(o, env, turn.conversation, p.name, p.arguments, true, sink, cut, if (streamable) .{ .history = history, .pending = &pending } else null);
+                const c = try callOneFlag(o, env, turn.conversation, p.name, p.arguments, shownId(p), true, sink, cut, if (streamable) .{ .history = history, .pending = &pending } else null);
                 if (pending) |cur| {
                     if (!cur.began()) streamable = false;
                 }
                 called[ci] = c;
                 break :blk c;
             } else called[ci];
+            // what a long turn's model is told under a result; it is part of the result, so a
+            // stored conversation renders the same ids
+            if (env.long and cut == null) {
+                read += s.text.len;
+                var note: []const u8 = "";
+                const times = same.count(p.name, p.arguments, s.text);
+                if (times == 3) note = again_note;
+                if (times > 3) {
+                    note = end_note;
+                    try sink.send(.{ .zinc = try std.fmt.allocPrint(a, "{{\"type\":\"doom_loop\",\"name\":\"{s}\"}}", .{p.name}) });
+                } else if (ci + 1 == builtin.items.len and !finishing) {
+                    if (n + 2 >= env.max_steps) note = last_note;
+                    // (a token is about 3 bytes; an eighth stays free for the answer)
+                    if (env.context > 0 and history.len + read / 3 >= env.context - env.context / 8) note = full_note;
+                }
+                if (note.len > 0) {
+                    if (times > 3 or note.ptr != again_note.ptr) finishing = true;
+                    // a half-fed stream has the result without the note
+                    if (pending) |_| if (env.prefill) |pf| pf.rollback(pf.ctx);
+                    freeStreamers(&pending);
+                    streamable = false;
+                    s.text = try std.mem.concat(a, u8, &.{ s.text, note });
+                    s.step.text = s.text;
+                    called[ci] = s;
+                }
+            } else same = .{};
             var step = s.step;
             step.round = n;
             try steps.append(a, step);
@@ -729,7 +789,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 doom_args = p.arguments;
                 doom_streak = @intFromBool(!s.step.ok);
             }
-            if (env.doom_guard and doom_streak >= 3 and !doom_warned) {
+            if (env.doom_guard and !env.long and doom_streak >= 3 and !doom_warned) {
                 doom_warned = true;
                 // roll back any half-fed stream (sampling+stream): the turn ends here
                 if (pending) |_| if (env.prefill) |pf| pf.rollback(pf.ctx);
@@ -746,7 +806,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                         try toolTurn(a, &segs, Cut.repeat.text());
                         continue;
                     }
-                    const c = if (serial) try cancelledStep(o, sink, null, q.name, q.arguments, .doom) else called[cj];
+                    const c = if (serial) try cancelledStep(o, sink, shownId(q), q.name, q.arguments, .doom) else called[cj];
                     var st = c.step;
                     st.round = n;
                     try steps.append(a, st);
@@ -784,8 +844,10 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             if (cut == .limit) {
                 o.truncated = true;
                 // through the tee: content, this round's part (what a stored conversation keeps) and out
-                try sink.send(.{ .content = limit_note });
-                o.ids = try std.mem.concat(a, u32, &.{ o.ids, try env.tok.encode(a, limit_note) });
+                if (!env.long) {
+                    try sink.send(.{ .content = limit_note });
+                    o.ids = try std.mem.concat(a, u32, &.{ o.ids, try env.tok.encode(a, limit_note) });
+                }
             }
             break;
         }
@@ -1136,14 +1198,14 @@ fn typeName(spec: Value) []const u8 {
 
 /// The error text + Step for a call that never ran (schema mismatch): the
 /// model sees it as a tool result and the turn continues.
-fn schemaStep(o: *Outcome, sink: Sink, name: []const u8, arguments: []const u8, problem: []const u8, available: []const []const u8) !Called {
+fn schemaStep(o: *Outcome, sink: Sink, id_in: ?[]const u8, name: []const u8, arguments: []const u8, problem: []const u8, available: []const []const u8) !Called {
     const a = o.arena.allocator();
     @import("../server/tool_fail.zig").note(.schema_mismatch, name);
     const text = try @import("../server/tool_fail.zig").message(a, .schema_mismatch, name, problem, available);
     var idb: [approvals.id_len]u8 = undefined;
-    const id = try a.dupe(u8, approvals.nextId(&idb));
+    const id = id_in orelse try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = std.json.parseFromSliceLeaky(Value, a, arguments, .{}) catch .{ .object = .empty };
-    const step: Step = .{ .id = id, .name = name, .args = args, .ok = false, .summary = "Arguments do not match the schema", .ms = 0, .preview = try tool.clip(a, text, 300), .text = text };
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "Arguments do not match the schema", .ms = 0, .preview = try tool.clip(a, text, 300), .text = text };
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = text };
 }
@@ -1226,6 +1288,7 @@ const Exec = struct {
     /// Normalized web_search query (phase 1, turn arena); dup_of: earlier call in this round.
     search_norm: ?[]const u8 = null,
     dup_of: ?usize = null,
+    output: ?[]const u8 = null,
     prog: Prog = undefined,
     // the call's own numbering snapshot: read-only turn searches, local table filled by the call
     ctx: tool.Ctx = undefined,
@@ -1327,8 +1390,8 @@ fn cutNow(sink: Sink) ?Cut {
 }
 
 /// A call that a hook of the client's stopped.
-fn hookStop(sink: Sink, a: std.mem.Allocator, id: []const u8, name: []const u8, args: Value, why: []const u8) !Called {
-    const step: Step = .{ .id = id, .name = name, .args = args, .ok = false, .summary = "Stopped by a hook", .ms = 0, .preview = try tool.clip(a, why, 300), .text = why };
+fn hookStop(o: *const Outcome, sink: Sink, a: std.mem.Allocator, id: []const u8, name: []const u8, args: Value, why: []const u8) !Called {
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "Stopped by a hook", .ms = 0, .preview = try tool.clip(a, why, 300), .text = why };
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = why };
 }
@@ -1339,7 +1402,7 @@ fn hookStop(sink: Sink, a: std.mem.Allocator, id: []const u8, name: []const u8, 
 /// Returns .allow to run, or the finished blocked/denied call (step returned).
 fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: []const u8, name: []const u8, args: Value, obj: std.json.ObjectMap, gated_reason: ?[]u8) !union(enum) { allow, blocked: Step } {
     const a = o.arena.allocator();
-    var step: Step = .{ .id = id, .name = name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
+    var step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
     if (!sink.can_ask) {
         if (gated_reason) |r| {
             step.summary = "Blocked (tainted turn)";
@@ -1351,7 +1414,7 @@ fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: 
         try sendEnd(a, sink, step);
         return .{ .blocked = step };
     }
-    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .id = id, .name = name, .args = args, .description = step.description, .conversation = conversation }, .{});
+    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .id = id, .after = o.after, .name = name, .args = args, .description = step.description, .conversation = conversation }, .{});
     // registered before it is announced: a decision sent the instant it arrives finds it
     const pend = try approvals.register(id, conversation, name);
     sink.send(.{ .zinc = ev }) catch |e| {
@@ -1384,7 +1447,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         const out = try a.alloc(Called, calls.len);
         for (calls, out) |p, *c| {
             if (cut == null and sink.isStopped()) cut = .stop;
-            c.* = try callOneFlag(o, env, conversation, p.name, p.arguments, true, sink, cut, null);
+            c.* = try callOneFlag(o, env, conversation, p.name, p.arguments, shownId(p), true, sink, cut, null);
         }
         return out;
     }
@@ -1401,25 +1464,25 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
     for (calls, exs, skip, approved, 0..) |p, *e, *sk, *ap, i| {
         if (cut == null and sink.isStopped()) cut = .stop;
         if (cut) |why| {
-            sk.* = try cancelledStep(o, sink, null, p.name, p.arguments, why);
+            sk.* = try cancelledStep(o, sink, shownId(p), p.name, p.arguments, why);
             continue;
         }
         const t = env.reg.find(p.name) orelse return error.NoSuchTool;
         const args0: Value = std.json.parseFromSliceLeaky(Value, a, p.arguments, .{}) catch .{ .object = .empty };
         if (env.harness) if (try schemaProblem(a, env, p.name, args0)) |problem| {
             const names = try availableNames(a, env, null);
-            sk.* = try schemaStep(o, sink, p.name, p.arguments, problem, names);
+            sk.* = try schemaStep(o, sink, shownId(p), p.name, p.arguments, problem, names);
             continue;
         };
         var idb: [approvals.id_len]u8 = undefined;
-        const id = try a.dupe(u8, approvals.nextId(&idb));
+        const id = shownId(p) orelse try a.dupe(u8, approvals.nextId(&idb));
         const args: Value = args0;
         const obj = if (args == .object) args.object else std.json.ObjectMap.empty;
         e.t = t;
         e.obj = obj; // (the gate can change it)
         if (env.hooks.before and hooked(t.name)) {
             if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| {
-                sk.* = try hookStop(sink, a, id, t.name, args, why);
+                sk.* = try hookStop(o, sink, a, id, t.name, args, why);
                 continue;
             }
             if (cutNow(sink)) |why| {
@@ -1453,7 +1516,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         }
         const subject = tool.str(obj, t.subject) orelse "";
         const start = if (subject.len > 0) try std.fmt.allocPrint(a, "{s} \u{201c}{s}\u{201d}", .{ t.verb, subject }) else t.verb;
-        try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .name = t.name, .args = args, .description = tool.str(obj, "description") orelse "", .summary = start }, .{}) });
+        try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .after = o.after, .name = t.name, .args = args, .description = tool.str(obj, "description") orelse "", .summary = start }, .{}) });
         std.debug.print("zn: tool {s} (conversation {s})\n", .{ t.name, conversation });
         e.arena = .init(o.arena.child_allocator);
         const ea = e.arena.allocator();
@@ -1484,7 +1547,12 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
             continue;
         }
         if (exs[i].t.serial) {
+            const output = try Output.listen(env, exs[i].arena.allocator(), guard.sink, exs[i].id, exs[i].t.name, &exs[i].ctx);
             exs[i].run();
+            if (output) |x| {
+                x.flush(true) catch {};
+                exs[i].output = x.kept() catch null;
+            }
             i += 1;
             continue;
         }
@@ -1521,7 +1589,7 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
             try out2.appendSlice(a, "Already searched this turn; its results were");
             for (out[d].step.sources) |src| try out2.print(a, " [{d}]", .{src.n});
             try out2.appendSlice(a, ". Open one with fetch_url, or search with different words.");
-            const step: Step = .{ .id = e.id, .name = e.t.name, .args = e.args, .ok = true, .summary = "Same search again", .ms = e.ms, .preview = try tool.clip(a, out2.items, 300), .text = out2.items, .description = tool.str(e.obj, "description") orelse "" };
+            const step: Step = .{ .after = o.after, .id = e.id, .name = e.t.name, .args = e.args, .ok = true, .summary = "Same search again", .ms = e.ms, .preview = try tool.clip(a, out2.items, 300), .text = out2.items, .description = tool.str(e.obj, "description") orelse "" };
             try sendEnd(a, sink, step);
             c.* = .{ .step = step, .text = out2.items };
             e.release();
@@ -1544,10 +1612,15 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
         }
         const files = try a.alloc(tool.FileOut, res.files.len);
         for (res.files, files) |s, *d| d.* = .{ .name = try a.dupe(u8, s.name), .url = try a.dupe(u8, s.url) };
-        var step: Step = .{ .id = e.id, .name = e.t.name, .args = e.args, .ok = res.ok, .summary = try a.dupe(u8, res.summary), .ms = e.ms, .preview = try a.dupe(u8, try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300)), .description = tool.str(e.obj, "description") orelse "" };
+        var step: Step = .{ .after = o.after, .id = e.id, .name = e.t.name, .args = e.args, .ok = res.ok, .summary = try a.dupe(u8, res.summary), .ms = e.ms, .preview = try a.dupe(u8, try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300)), .description = tool.str(e.obj, "description") orelse "" };
         step.text = text;
+        if (e.output) |x| step.output = try a.dupe(u8, x);
         step.sources = srcs;
         step.files = files;
+        if (res.file) |x| {
+            step.file = .{ .path = try a.dupe(u8, x.path), .added = x.added, .removed = x.removed, .lines = x.lines };
+            step.diff = try a.dupe(u8, res.diff);
+        }
         o.next_source = o.cites.next();
         try been(o, conversation, e.t, e.obj, srcs, res.links);
         try sendPaid(a, sink, res);
@@ -1560,6 +1633,120 @@ fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool
 
 /// What the last step says when it still called a tool (finish "length").
 const limit_note = "\n\n[Stopped: the step limit was reached before this tool call ran. Say continue to go on.]";
+
+/// Under a result, in a long turn: the same three times, the same again, the last step the
+/// safety net allows, a context nearly full.
+const again_note = "\n\nThis is the third time in a row for this same call with this same result. It will not change: do something else, or say what is in the way.";
+const end_note = "\n\nThe same call gave the same result again. No more tools in this turn: say what is done and what is missing.";
+const last_note = "\n\nThat was the last tool step of this turn. No more tools: say what is done and what is missing.";
+const full_note = "\n\nThe context is nearly full. No more tools in this turn: say what is done and what is missing.";
+
+/// How often in a row the same call gave the same result.
+const Same = struct {
+    name: []const u8 = "",
+    args: []const u8 = "",
+    text: []const u8 = "",
+    n: usize = 0,
+    fn count(s: *Same, name: []const u8, args: []const u8, text: []const u8) usize {
+        const is = std.mem.eql(u8, s.name, name) and std.mem.eql(u8, s.args, args) and std.mem.eql(u8, s.text, text);
+        s.* = .{ .name = name, .args = args, .text = text, .n = if (is) s.n + 1 else 1 };
+        return s.n;
+    }
+};
+
+fn shownId(p: tool_call.Parsed) ?[]const u8 {
+    return if (p.live_id.len > 0) p.live_id else null;
+}
+
+/// A call the page saw written and that becomes no step.
+fn dropShown(a: std.mem.Allocator, sink: Sink, id: []const u8, reason: []const u8) !void {
+    if (id.len > 0) try @import("../server/live_call.zig").sendDrop(a, sink, id, reason);
+}
+
+test "a stored step keeps the end of a long output, marked" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var o: Output = .{ .a = arena.allocator(), .sink = undefined, .id = "t" };
+    for (0..5000) |i| {
+        var line: [16]u8 = undefined;
+        try o.remember(try std.fmt.bufPrint(&line, "line {d}\n", .{i}));
+    }
+    const s = (try o.kept()).?;
+    try std.testing.expect(std.mem.startsWith(u8, s, "[... earlier output cut]\nline "));
+    try std.testing.expect(std.mem.endsWith(u8, s, "line 4999\n") and s.len <= Output.keep + 32);
+}
+
+/// run_code's output for the page while it runs (`tool_progress` with `output`): whole lines,
+/// at most 4 KB an event.
+const Output = struct {
+    a: std.mem.Allocator,
+    sink: Sink,
+    id: []const u8,
+    under: ?tool.Ctx.Emit = null, // the prefill of the result
+    buf: std.ArrayList(u8) = .empty,
+    last: u64 = 0,
+    all: std.ArrayList(u8) = .empty,
+    cut: bool = false,
+
+    const most = 4096;
+    const keep = 16 * 1024;
+
+    fn put(ctx: *anyopaque, bytes: []const u8) void {
+        const o: *Output = @ptrCast(@alignCast(ctx));
+        if (o.under) |u| u.put(bytes);
+        o.remember(bytes) catch {};
+        o.buf.appendSlice(o.a, bytes) catch return;
+        if (o.buf.items.len >= most or nowMs() -| o.last >= 100) o.flush(false) catch {};
+    }
+
+    fn remember(o: *Output, bytes: []const u8) !void {
+        try o.all.appendSlice(o.a, bytes);
+        if (o.all.items.len <= 2 * keep) return;
+        std.mem.copyForwards(u8, o.all.items, o.all.items[o.all.items.len - keep ..]);
+        o.all.items.len = keep;
+        o.cut = true;
+    }
+
+    /// What the stored step keeps: the end, from a line's start, marked when cut.
+    fn kept(o: *const Output) !?[]const u8 {
+        const live_call = @import("../server/live_call.zig");
+        var s = o.all.items;
+        if (s.len == 0) return null;
+        const cut = o.cut or s.len > keep;
+        if (s.len > keep) s = s[s.len - keep ..];
+        if (!cut) return try live_call.clean(o.a, s);
+        if (std.mem.indexOfScalar(u8, s, '\n')) |at| if (at + 1 < s.len) {
+            s = s[at + 1 ..];
+        };
+        return try std.mem.concat(o.a, u8, &.{ "[... earlier output cut]\n", try live_call.clean(o.a, s) });
+    }
+
+    /// `all`: the unended last line too.
+    fn flush(o: *Output, all: bool) !void {
+        const live_call = @import("../server/live_call.zig");
+        var done: usize = 0;
+        while (done < o.buf.items.len) {
+            const left = o.buf.items[done..];
+            const head = left[0..@min(left.len, most)];
+            var n = if (std.mem.lastIndexOfScalar(u8, head, '\n')) |at| at + 1 else 0;
+            if (n == 0) n = if (left.len >= most) live_call.wholeChars(head) else if (all) left.len else break;
+            try o.sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(o.a, .{ .type = "tool_progress", .id = o.id, .output = try live_call.clean(o.a, left[0..n]) }, .{}) });
+            done += n;
+            o.last = nowMs();
+        }
+        std.mem.copyForwards(u8, o.buf.items, o.buf.items[done..]);
+        o.buf.items.len -= done;
+    }
+
+    /// The call's emit with the page listening to it, for run_code in a web chat.
+    fn listen(env: Env, a: std.mem.Allocator, sink: Sink, id: []const u8, name: []const u8, ctx: *tool.Ctx) !?*Output {
+        if (!env.live or !std.mem.eql(u8, name, "run_code")) return null;
+        const o = try a.create(Output);
+        o.* = .{ .a = a, .sink = sink, .id = id, .under = ctx.emit };
+        ctx.emit = .{ .ctx = o, .f = put };
+        return o;
+    }
+};
 
 /// One call's result, as the model reads it.
 fn toolTurn(a: std.mem.Allocator, segs: *std.ArrayList(Seg), text: []const u8) !void {
@@ -1612,7 +1799,7 @@ const Cut = enum {
         return switch (c) {
             .answer_now => "Cancelled by the user",
             .limit => "Not run (step limit)",
-            .stop => "Stopped by the user",
+            .stop => if (shutdown.requested()) "Not run: Zinc was shut down" else "Stopped by the user",
             .repeat => "Not run (repeated call)",
             .doom => "Not run (repeated failure)",
         };
@@ -1621,7 +1808,7 @@ const Cut = enum {
         return switch (c) {
             .answer_now => "Cancelled by the user (answer now): the call was not run. Answer with what you have.",
             .limit => "Not run: the step limit was reached before this call ran.",
-            .stop => "Stopped by the user: the call was not run.",
+            .stop => if (shutdown.requested()) "Zinc was shut down: the call was not run." else "Stopped by the user: the call was not run.",
             .repeat => "Not run: the same call came earlier in this reply; its result is above.",
             .doom => "Not run: the same call failed three times in a row, so the turn stopped.",
         };
@@ -1635,32 +1822,32 @@ fn cancelledStep(o: *Outcome, sink: Sink, id_in: ?[]const u8, name: []const u8, 
     var idb: [approvals.id_len]u8 = undefined;
     const id = id_in orelse try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = std.json.parseFromSliceLeaky(Value, a, arguments, .{}) catch .{ .object = .empty };
-    const step: Step = .{ .id = id, .name = name, .args = args, .ok = false, .summary = why.summary(), .ms = 0, .preview = "", .text = why.text() };
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = why.summary(), .ms = 0, .preview = "", .text = why.text() };
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = step.text };
 }
 
 pub fn callOne(o: *Outcome, env: Env, conversation: []const u8, name: []const u8, arguments: []const u8, ask: bool, sink: Sink) !Called {
-    return callOneFlag(o, env, conversation, name, arguments, ask, sink, null, null);
+    return callOneFlag(o, env, conversation, name, arguments, null, ask, sink, null, null);
 }
 
-fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8, arguments: []const u8, ask: bool, sink: Sink, cut: ?Cut, stream: ?StreamCtx) !Called {
-    if (cut) |why| return cancelledStep(o, sink, null, name, arguments, why);
+fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8, arguments: []const u8, id_in: ?[]const u8, ask: bool, sink: Sink, cut: ?Cut, stream: ?StreamCtx) !Called {
+    if (cut) |why| return cancelledStep(o, sink, id_in, name, arguments, why);
     const a = o.arena.allocator();
     const t = env.reg.find(name) orelse return error.NoSuchTool;
     const args0: Value = std.json.parseFromSliceLeaky(Value, a, arguments, .{}) catch .{ .object = .empty };
     if (env.harness) if (try schemaProblem(a, env, name, args0)) |problem| {
         const names = try availableNames(a, env, null);
-        return schemaStep(o, sink, name, arguments, problem, names);
+        return schemaStep(o, sink, id_in, name, arguments, problem, names);
     };
     var idb: [approvals.id_len]u8 = undefined;
-    const id = try a.dupe(u8, approvals.nextId(&idb));
+    const id = id_in orelse try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = args0;
     var obj = if (args == .object) args.object else std.json.ObjectMap.empty;
-    var step: Step = .{ .id = id, .name = t.name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
+    var step: Step = .{ .after = o.after, .id = id, .name = t.name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
 
     if (env.hooks.before and hooked(t.name)) {
-        if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| return hookStop(sink, a, id, t.name, args, why);
+        if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| return hookStop(o, sink, a, id, t.name, args, why);
         if (cutNow(sink)) |why| return cancelledStep(o, sink, id, name, arguments, why); // no hook said yes
     }
     const gated = try gateReason(a, o, conversation, t.name, &obj);
@@ -1673,7 +1860,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     }
     const subject = tool.str(obj, t.subject) orelse "";
     const start = if (subject.len > 0) try std.fmt.allocPrint(a, "{s} \u{201c}{s}\u{201d}", .{ t.verb, subject }) else t.verb;
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .name = t.name, .args = args, .description = step.description, .summary = start }, .{}) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .after = o.after, .name = t.name, .args = args, .description = step.description, .summary = start }, .{}) });
     std.debug.print("zn: tool {s} (conversation {s})\n", .{ t.name, conversation });
     const t0 = nowMs();
     var ctx: tool.Ctx = .{ .arena = a, .env = env.tenv, .conversation = conversation, .first_source = o.next_source, .turn = &o.cites, .reg = env.reg, .harness_warm = o.harness_warm, .prefetch = if (std.mem.eql(u8, t.name, "web_search")) env.tenv.prefetch else null };
@@ -1705,6 +1892,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
             pp.* = s;
         }
     }
+    const output = try Output.listen(env, a, sink, id, t.name, &ctx);
     // the grow ticket's slot is free while the tool runs
     if (env.prefill) |pf| if (pf.release_for_tool) |rel| rel(pf.ctx);
     // Worker started: failure to merge/clip must join it and roll back, never
@@ -1714,6 +1902,7 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
         if (s.began()) env.prefill.?.rollback(env.prefill.?.ctx);
     };
     const raw: tool.Result = t.call(t, &ctx, obj) catch |e| .{ .ok = false, .text = try std.fmt.allocPrint(a, "error: {s}", .{@errorName(e)}), .summary = @errorName(e) };
+    if (output) |x| x.flush(true) catch {};
     const res = try tool.intoTurn(&o.cites, a, raw); // one number per page across the turn
     var text = try tool.clip(a, res.text, env.tenv.max_result);
     if (after) if (try askHook(env, o, sink, conversation, id, t.name, args, .{ .ok = res.ok, .text = text })) |more| {
@@ -1731,8 +1920,11 @@ fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8
     step.ms = nowMs() - t0;
     step.preview = try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300);
     step.text = text;
+    if (output) |x| step.output = try x.kept();
     step.sources = res.sources;
     step.files = res.files;
+    step.file = res.file;
+    if (res.file != null) step.diff = res.diff;
     o.next_source = o.cites.next();
     try been(o, conversation, t, obj, res.sources, res.links);
     try sendPaid(a, sink, res);
@@ -1767,8 +1959,31 @@ fn sendPaid(a: std.mem.Allocator, sink: Sink, r: tool.Result) !void {
     try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "paid", .by = r.by, .dollars = r.dollars, .trouble = r.trouble }, .{}) });
 }
 
+/// A finished step in words, for a page's list of steps: "Searched “x”", "Ran code".
+/// (The model's own `description` is beside it, when it wrote one.)
+pub fn doneLabel(a: std.mem.Allocator, name: []const u8, args: Value, ok: bool) ![]const u8 {
+    const Words = struct { name: []const u8, did: []const u8, not: []const u8, arg: []const u8 = "" };
+    const w: Words = for ([_]Words{
+        .{ .name = "web_search", .did = "Searched", .not = "search", .arg = "query" },
+        .{ .name = "fetch_url", .did = "Read", .not = "read", .arg = "url" },
+        .{ .name = "read_file", .did = "Read", .not = "read", .arg = "name" },
+        .{ .name = "search_files", .did = "Searched files for", .not = "search files for", .arg = "query" },
+        .{ .name = "write_file", .did = "Wrote", .not = "write", .arg = "path" },
+        .{ .name = "edit_file", .did = "Edited", .not = "edit", .arg = "path" },
+        .{ .name = "run_code", .did = "Ran code", .not = "run code" },
+    }) |x| {
+        if (std.mem.eql(u8, x.name, name)) break x;
+    } else return std.fmt.allocPrint(a, "{s} {s}", .{ if (ok) "Used" else "Could not use", name });
+    // (a program that ran and failed still ran; `ok` says it failed)
+    const ran = ok or std.mem.eql(u8, name, "run_code");
+    const head = if (ran) w.did else try std.fmt.allocPrint(a, "Could not {s}", .{w.not});
+    const v: ?Value = if (args == .object) args.object.get(w.arg) else null;
+    const subject = if (v) |x| if (x == .string) x.string else "" else "";
+    return if (subject.len == 0) head else std.fmt.allocPrint(a, "{s} \u{201c}{s}\u{201d}", .{ head, subject });
+}
+
 fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .description = s.description }, .{}) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .done = try doneLabel(a, s.name, s.args, s.ok), .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description }, .{ .emit_null_optional_fields = false }) });
 }
 
 test {

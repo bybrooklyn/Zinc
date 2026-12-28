@@ -385,7 +385,7 @@ pub const Project = struct {
 
     /// Why a change cannot be made, to the model: the nearest text when it is not found, so that
     /// it need not read the file again. The user gets it in a few words, without the names of the call.
-    fn refusal(a: Allocator, rel: []const u8, text: []const u8, c: edits.Change, out: edit.Outcome, of: ?struct { usize, usize }) !Result {
+    pub fn refusal(a: Allocator, rel: []const u8, text: []const u8, c: edits.Change, out: edit.Outcome, of: ?struct { usize, usize }) !Result {
         const lead = if (of) |o| try std.fmt.allocPrint(a, "Edit {d} of {d} failed, and none was made. ", .{ o[0], o[1] }) else "";
         const m = switch (out) {
             .empty => "old is empty: give the text to replace, or use write_file for a new file.",

@@ -79,6 +79,14 @@ test "warm: state persists, cwd follows, python persists too" {
     var r2 = try pool.run(t.allocator, "c1", w.path, .bash, "pwd && echo ${x}0$ZINC_X", .{});
     defer r2.deinit(t.allocator);
     try t.expectEqualStrings("/usr\n42040\n", r2.stdout);
+    // where the shell stands is told whenever that is not the workspace
+    try t.expectEqualStrings("/usr", r2.cwd);
+    var r3 = try pool.run(t.allocator, "c1", w.path, .bash, "cd /work", .{});
+    defer r3.deinit(t.allocator);
+    try t.expectEqualStrings("", r3.cwd);
+    var p0 = try pool.run(t.allocator, "c1", w.path, .python, "import os\nos.chdir('/usr')", .{});
+    defer p0.deinit(t.allocator);
+    try t.expectEqualStrings("/usr", p0.cwd);
 
     var p1 = try pool.run(t.allocator, "c1", w.path, .python, "n=40\nprint(n)", .{});
     defer p1.deinit(t.allocator);

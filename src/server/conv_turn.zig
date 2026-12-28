@@ -111,6 +111,8 @@ pub const Stats = struct {
     restore_ms: f64 = 0,
     total_ms: f64 = 0,
     stopped: bool = false,
+    /// Stopped because Zinc was shut down, not by the user.
+    shutdown: bool = false,
     truncated: bool = false,
 
     pub fn rates(s: *Stats) void {
@@ -369,6 +371,11 @@ pub fn requestBodyFiles(a: std.mem.Allocator, msgs: []const Value, s: TurnSettin
         try j.objectField(k);
         try j.write(v);
     };
+    var off: [4][]const u8 = undefined;
+    if (!s.prompt.groups.all()) {
+        try j.objectField("zinc_groups_off");
+        try j.write(s.prompt.groups.off(&off));
+    }
     try j.objectField("messages");
     try j.beginArray();
     if (s.system.len > 0) try j.write(.{ .role = "system", .content = s.system });
@@ -512,6 +519,10 @@ pub fn settingsFor(a: std.mem.Allocator, cfg: http.ServerConfig, req_settings: ?
     if (o.object.get("tools")) |v| if (v == .bool) {
         s.tools = v.bool;
     };
+    // the composer's switches: {"web":false,…}; what is not said is on
+    if (o.object.get("groups")) |g| if (g == .object) inline for (.{ "web", "code", "files", "apps" }) |k| if (g.object.get(k)) |v| if (v == .bool) {
+        @field(s.prompt.groups, k) = v.bool;
+    };
     if (o.object.get("rich")) |v| if (v == .bool) {
         s.rich = v.bool;
     };
@@ -635,7 +646,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     sent.* = true;
     sink.live = b;
     const reply_id = try cs.newId(a, cfg.io.?, 'm');
-    sink.zinc(a, .{ .type = "start", .conversation = id, .user = user_id, .assistant = reply_id });
+    sink.zinc(a, .{ .type = "start", .conversation = id, .user = user_id, .assistant = reply_id, .time = cs.nowMs() });
     var progress: Progress = .{ .store = store, .conv = id, .reply_id = reply_id };
     _ = snap_fail.check("the reply so far", progress.save(a, "", ""));
     // a conversation at the trigger is compacted first (the new message stays in the tail)
@@ -645,11 +656,12 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
         // /stop, a gone client or shutdown during the compaction before the turn:
         // nothing stored, the turn ends stopped (the reply so far is empty)
         var m = try cs.message(a, reply_id, "assistant", "");
-        const stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, (Stats{ .stopped = true })));
+        const why: Stats = .{ .stopped = true, .shutdown = shutdown.requested() and !b.stop.load(.acquire) };
+        const stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, why));
         try m.object.put(a, "stats", stats);
         try store.putMsg(a, id, m);
         try conv.msgs.append(a, m);
-        sink.zinc(a, .{ .type = "stored", .id = reply_id, .stats = (Stats{ .stopped = true }) });
+        sink.zinc(a, .{ .type = "stored", .id = reply_id, .stats = why });
         sink.write("data: [DONE]\n\n");
         return;
     }
@@ -677,6 +689,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     }
     if (t.tainted) try m.object.put(a, "tainted", .{ .bool = true });
     if (t.tools.items.len > 0) try m.object.put(a, "tools", .{ .array = .fromOwnedSlice(a, t.tools.items) });
+    t.stats.shutdown = t.stats.stopped and shutdown.requested() and !b.stop.load(.acquire);
     var stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, t.stats));
     if (failed) |e| try stats.object.put(a, "error", .{ .string = @errorName(e) });
     try m.object.put(a, "stats", stats);
@@ -687,6 +700,13 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     const finish = if (t.stats.truncated) "length" else "stop";
     sink.write(try std.fmt.allocPrint(a, "data: {f}\n\n", .{std.json.fmt(.{ .id = sink.chat_id, .object = "chat.completion.chunk", .model = http.model_id, .choices = .{.{ .index = 0, .delta = struct {}{}, .finish_reason = finish }}, .timings = t.stats }, .{})}));
     sink.zinc(a, .{ .type = "stored", .id = reply_id, .stats = t.stats });
+    // the turn is over with its last word: the conversation takes its next message, and what
+    // follows (the title, warming) gives way to any request
+    cr.markIdle();
+    live.append(b, "data: [DONE]\n\n"); // a re-attached stream ends here (this client's follows the title)
+    sink.live = null;
+    live.finish(b);
+    released = true;
 
     const vw2 = try compact.view(a, conv.msgs.items, conv.compactions.items);
     // an automatic title after the first exchange, while the model is still ours
@@ -694,12 +714,12 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     for (conv.msgs.items) |x| users += @intFromBool(std.mem.eql(u8, cs.str(x.object, "role") orelse "", "user"));
     var primed = false;
     if (conv.title.len == 0 and users == 1 and failed == null and !t.stats.stopped) {
-        const title = makeTitle(a, cfg, vw2, s, id) catch fallbackTitle(conv.msgs.items);
+        const title = makeTitle(a, cfg, vw2, s, id, cr.user_abort) catch fallbackTitle(conv.msgs.items);
         if (title.len > 0) {
             _ = title_fail.check("the conversation title", store.rename(a, id, title));
             sink.zinc(a, .{ .type = "title", .title = title });
         }
-        primePrefix(a, cfg, vw2, s, id) catch {};
+        cr.primeWithAbort(a, cfg, vw2, s, id, cr.user_abort) catch {};
         primed = true;
     }
     sink.write("data: [DONE]\n\n");
@@ -707,10 +727,6 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     // the prefix cache warmed), which gives way to the next request
     _ = libc.shutdown(fd, libc.SHUT.WR);
     if (failed == null and !t.stats.stopped) {
-        // the conversation is free for its next message while the idle work runs (it still holds the model)
-        sink.live = null;
-        live.finish(b);
-        released = true;
         cenv.sink = null;
         cenv.stop = null;
         // idle priming and summaries give way to the next request via this hook
@@ -719,7 +735,6 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
         // without this the next turn reuses only up to its last step's prompt and prefills
         // the reply again; the stored history goes back in now, between turns
         if (t.kv_ahead and !primed) {
-            cr.markIdle();
             cr.primeWithAbort(a, cfg, vw2, s, id, cenv.abort) catch {};
         }
         _ = cr.idle(a, &cenv, &conv);
@@ -832,7 +847,7 @@ const title_ask = "Write a title of at most six words for this conversation. Rep
 
 /// A short title: the conversation plus one instruction (so it reuses the prefix), thinking
 /// off, greedy, at most 12 tokens.
-fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8) ![]const u8 {
+fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, s: TurnSettings, conv: []const u8, abort: cr.Abort) ![]const u8 {
     const tok = cfg.tokenizer.?;
     var prompt = try http.promptIds(a, tok, .openai, try requestBodyFiles(a, msgs, s, title_ask, fileStore(cfg), conv), cfg.chat);
     prompt.ids = @constCast(try conv_ids.spliceTok(a, tok, prompt.ids, msgs));
@@ -842,6 +857,11 @@ fn makeTitle(a: std.mem.Allocator, cfg: http.ServerConfig, msgs: []const Value, 
     lm.once = true;
     defer lm.once = false;
     lm.chat = http.chatMark(conv);
+    // a request that comes meanwhile ends it: the first words serve as the title then
+    const prev_hook = lm.st.chunk_hook;
+    defer lm.st.chunk_hook = prev_hook;
+    var gate: cr.AbortGate = .{ .ab = abort };
+    lm.st.chunk_hook = .{ .ctx = &gate, .f = cr.AbortGate.hook };
     const ids = try lm.generate(a, prompt.ids, 12, tok.special_to_id.get("<|im_end|>"), .{ .temperature = 0 });
     demote(cfg, prompt.ids);
     return clean(try tok.decode(a, afterThink(tok, ids))) orelse fallbackTitle(msgs);
