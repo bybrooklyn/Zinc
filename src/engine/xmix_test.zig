@@ -25,7 +25,7 @@ fn randomMat(rnd: std.Random, k: Kind, data: []u8, scales: []u16) void {
 
 /// A wide layer's half formats. Expert i of the wide layers takes pair i % 25 of them (gate_up, down), so four layers
 /// of 8 experts have every pair.
-const wide_kinds = [_]Kind{ .bp2, .tcq3r, .tcq4, .q6, .q8s };
+pub const wide_kinds = [_]Kind{ .bp2, .tcq3r, .tcq4, .q6, .q8s };
 fn widePair(i: usize) [2]Kind {
     const p = i * 7 % 25; // (7: each layer gets both narrow and wide halves)
     return .{ wide_kinds[p / 5], wide_kinds[p % 5] };
@@ -448,7 +448,7 @@ pub fn trellisFile(w: *det.Wide, rotation: ?u64, seed: u64) !void {
 }
 
 /// The wide tiny model with expert e of every layer in gu[e % gu.len] and dn[e % dn.len], random weights.
-fn kindsFile(w: *det.Wide, rotation: ?u64, seed: u64, gu: []const Kind, dn: []const Kind) !void {
+pub fn kindsFile(w: *det.Wide, rotation: ?u64, seed: u64, gu: []const Kind, dn: []const Kind) !void {
     const a = w.arena.allocator();
     var l = bpx.Layout.forModel(&w.model);
     const n = l.layers * l.experts;
