@@ -11,9 +11,8 @@
 .nb-nav:hover, .nb-nav:focus-visible { background: var(--nb-hover); color: var(--nb-text); }
 .nb-nav svg { flex: none; }
 .nb-z { position: relative; top: 1px; gap: 10px; height: 28px; margin-block: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: var(--nb-text); }
-.nb-fold { display: grid; place-items: center; flex: none; width: 28px; height: 28px; margin: 0 -4px 0 auto; border-radius: 8px; color: var(--nb-margin); opacity: 0.75; transition: opacity 140ms ease-out, background-color 140ms ease-out; }
+.nb-fold { display: grid; place-items: center; flex: none; width: 36px; height: 36px; margin: 0 0 0 auto; border-radius: 12px; color: var(--nb-dim); transition: opacity 140ms ease-out, background-color 140ms ease-out; }
 .nb-fold:hover, .nb-fold:focus-visible { background: var(--nb-hover); color: var(--nb-text); }
-.nb-sidebar:hover .nb-fold, .nb-fold:focus-visible { opacity: 1; }
 .nb-rail .nb-fold { margin: 0; }
 .nb-chats { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow: hidden auto; white-space: nowrap; margin-top: 18px; }
 .nb-chats li { position: relative; display: flex; align-items: center; flex: none; height: 36px; border-radius: 12px; }
@@ -136,7 +135,7 @@
 .nb-start .nb-foot { flex: 1; justify-content: flex-end; gap: 30px; max-width: none; padding: 0 60px calc(50dvh - 51px); }
 .nb-start .nb-composer { width: 100%; max-width: 740px; margin-inline: auto; }
 .nb-start .nb-aside, .nb-start .nb-down { display: none; }
-.nb-hello { text-align: center; font: 500 30px/1.2 var(--nb-font); letter-spacing: -0.015em; color: var(--nb-bright); }
+.nb-hello { text-align: center; font: 500 30px/1.2 var(--nb-font); letter-spacing: -0.015em; color: var(--nb-text); }
 
 /* the second sheet: the chat's files */
 .nb-panel { display: flex; flex-direction: column; flex: none; width: min(640px, 44vw); min-width: 0; margin: 14px 0 0 10px; overflow: hidden; background: var(--nb-sheet); border-radius: 22px 0 0 0; font-family: var(--nb-font); color: var(--nb-text); }
@@ -176,9 +175,9 @@
 	.nb-column { padding: 16px 14px 36px; }
 	.nb-foot { padding: 0 14px max(12px, env(safe-area-inset-bottom)); }
 	.nb-start .nb-foot { padding-inline: 14px; }
+	.nb-hello { font-size: clamp(24px, 6.67vw, 26px); text-wrap: balance; }
 	.nb-sidebar { position: fixed; inset: 0 auto 0 0; z-index: 50; width: min(300px, 82vw); padding-top: max(26px, env(safe-area-inset-top)); background: var(--nb-ground); transition: transform 280ms var(--nb-ease), visibility 280ms; }
 	.nb-rail { visibility: hidden; transform: translateX(-100%); }
-	.nb-fold { opacity: 1; }
 	.nb-shade { display: block; position: fixed; inset: 0; z-index: 45; background: rgb(0 0 0 / 0.5); animation: nb-dim 280ms var(--nb-ease); }
 	@keyframes nb-dim { from { opacity: 0; } }
 	.nb-sheet { margin-top: 0; border-radius: 0; }

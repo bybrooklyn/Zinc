@@ -12,7 +12,9 @@
 .nb-line textarea::placeholder { color: var(--nb-placeholder); opacity: 1; }
 
 :root[data-look] .nb-field .nb-btn, :root[data-look] .nb-field .nb-add button { position: relative; display: grid; place-items: center; flex: none; width: 40px; height: 40px; min-width: 40px; padding: 0; border: 0; border-radius: 50%; background: transparent; box-shadow: none; color: var(--nb-dim); transition: background-color 160ms var(--nb-ease), color 160ms var(--nb-ease), transform 160ms var(--nb-ease); }
-:root[data-look] .nb-field .nb-btn:hover, :root[data-look] .nb-field .nb-add button:hover { background: var(--nb-press); color: var(--nb-text); }
+:root[data-look] .nb-field :is(.nb-btn, .nb-add button):is(:hover, :focus-visible) { background: var(--nb-press); color: var(--nb-text); }
+/* the old button's frosted key leaves a darker patch behind the plus */
+:root[data-look] .nb-field .nb-add button { backdrop-filter: none; box-shadow: none; }
 :root[data-look] .nb-field .nb-btn[aria-expanded='true'], :root[data-look] .nb-field .nb-add button[aria-expanded='true'] { background: var(--nb-press); color: var(--nb-bright); }
 :root[data-look] .nb-field .nb-btn:active, :root[data-look] .nb-field .nb-add button:active { transform: scale(0.93); }
 .nb-field button:disabled { opacity: 0.45; cursor: default; }
