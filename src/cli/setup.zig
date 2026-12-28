@@ -248,7 +248,8 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     var picked_pkg = false; // a download that stopped resumes next time; it never turns into the 112 GB one
     if (!have_pkg and !have_model and official.len > 0 and try ask.yes(out, "Download the ready-made model (signed, 42 GB)?", false)) {
         picked_pkg = true;
-        if (!runSelf(io, a, &.{ "pull", official }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
+        // (no name: a folder that began the former default goes on with it, former.pick)
+        if (!runSelf(io, a, &.{"pull"}, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
         have_pkg = @import("../zir/mount.zig").isPackage(io, pkg_dir);
     }
     if (have_pkg and !@import("../zir/mount.zig").isChecked(io, pkg_dir)) {
@@ -260,6 +261,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         picked_pkg = true;
     }
     if (have_pkg) try out.print("  {s}package         {s} (zinc and zn serve use it)\n", .{ mark(true), pkg_dir });
+    if (have_pkg and @import("former.zig").isPackage(io, a, pkg_dir)) try out.writeAll(@import("former.zig").line ++ "\n");
     if (comptime @import("../sys/os.zig").darwin) if (have_pkg) {
         const small = @import("small_head.zig");
         const running = @import("running.zig");
@@ -271,7 +273,9 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
         if (free < 125) try out.print("  {s}only {d:.0} GiB free: the checkpoint and experts need ~120 GiB (the package 42 GB, --variant lite 31 GB){s}\n", .{ yellow, free, reset });
         // only a typed yes or --yes downloads; Enter and EOF do not
         if (try ask.yes(out, "Download the checkpoint now (112 GB, resumable)?", false)) {
-            if (!runSelf(io, a, &.{ "pull", "--run", "--out", p.model }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
+            const former = @import("former.zig");
+            const theirs: []const u8 = if (former.isCheckpoint(io, a, p.model)) former.upstream else pull.default_repo;
+            if (!runSelf(io, a, &.{ "pull", "--run", "--repo", theirs, "--out", p.model }, out)) try out.writeAll("zn: the download stopped; run `zn setup` again to resume\n");
         } else if (!ask.tty) try out.writeAll("  no terminal to ask on: `zn setup --yes` downloads without asking\n");
     }
     const model_ok = (steps.badShards(io, a, p.model) orelse 1) == 0;

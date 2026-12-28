@@ -1,6 +1,7 @@
 const std = @import("std");
 const safetensors = @import("../pack/safetensors.zig");
 const sums = @import("pull_sums.zig");
+const former = @import("former.zig");
 
 pub const default_repo = @import("../config.zig").Model.repo_id;
 
@@ -168,13 +169,8 @@ pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []c
     defer std.Io.Dir.cwd().deleteFile(io, next) catch {};
     if (!try curl(io, alloc, base, "model.safetensors.index.json", next, &.{"-s"})) return error.DownloadFailed;
     if (try holdsAnother(io, alloc, dir, next)) {
-        try out.print(
-            \\zn pull: {s} holds another model's checkpoint. Nothing was changed.
-            \\  zinc and zn serve go on using it. To finish or repair the former default:
-            \\    zn pull --repo OBLITERATUS/Qwen4-35B-A3B-OBLITERATED --out '{s}' --run
-            \\  For {s}, give --out an empty folder (about 112 GB).
-            \\
-        , .{ dir, dir, default_repo });
+        try out.print("zn pull: {s} holds another model's checkpoint. Nothing was changed; give --out an empty folder.\n", .{dir});
+        if (former.isCheckpoint(io, alloc, dir)) try out.print("  To finish or repair what is there, the former default:\n    zn pull --repo " ++ former.upstream ++ " --out '{s}' --run\n", .{dir});
         try out.flush();
         return error.OtherCheckpoint;
     }
@@ -362,6 +358,7 @@ test "a pull is pinned to the commit main is at" {
 test {
     _ = @import("pull_test.zig");
     _ = @import("pull_sums.zig");
+    _ = former;
 }
 
 test "shardComplete: a truncated or header-lying file is incomplete, the same file whole is not" {

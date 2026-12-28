@@ -38,6 +38,8 @@ pub const Options = struct {
     /// Whose list of keys counts over `keys`, and where the newest one seen is kept (trust.zig).
     roots: []const [32]u8 = &trust.roots,
     keys_file: ?[]const u8 = null,
+    /// Written to dest/pulling when the shards start: what a stopped pull was taking (the caller removes it).
+    note: ?[]const u8 = null,
     ram_gib: ?f64 = null, // total RAM, for the variant
     free: ?u64 = null, // free bytes at dest; null: ask the file system
     fetch: fetch.Options = .{},
@@ -79,6 +81,9 @@ pub fn choose(vs: []const Variant, ram_gib: f64, free_bytes: u64, have: u64) ?*c
     for (vs) |*v| if (!isLite(v)) return v;
     return if (vs.len > 0) &vs[vs.len - 1] else null;
 }
+
+/// See Options.note.
+pub const note_name = "pulling";
 
 /// File at the destination recording the chosen variant, so a resumed pull stays on it.
 pub const marker_name = "variant";
@@ -356,6 +361,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, o: *const Options) !Result {
         diag.set("needs {d:.2} GiB + 1 GiB spare in '{s}', {d:.2} GiB free", .{ gib(need), o.dest, gib(free) });
         return error.NoSpace;
     }
+    if (o.note) |n| try atomicWrite(io, a, o.dest, note_name, n);
 
     const fresh = try a.alloc(bool, m.shards.len);
     @memset(fresh, false);

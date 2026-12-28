@@ -20,7 +20,7 @@ pub const help_text =
     \\
     \\this computer
     \\  setup               get a working model, step by step (setup --web: in the browser)
-    \\  pull                download the model
+    \\  pull                download the model (Qwen4-35B-A3B)
     \\  doctor              check this computer, and say what to fix
     \\  devices             the graphics cards it sees
     \\  plan                where the model's parts would go

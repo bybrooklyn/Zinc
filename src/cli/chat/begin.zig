@@ -191,7 +191,19 @@ pub fn first(c: *Chat, how: How) !void {
         }
     };
     if (comptime @import("builtin").os.tag == .macos) try headNote(c, a, w);
+    try formerNote(c, a, w);
     try go(c, w, false);
+}
+
+/// The former default is installed: said once, with how to get the new one.
+fn formerNote(c: *Chat, a: Allocator, w: *Who) !void {
+    const former = @import("../former.zig");
+    const pkg = try std.fmt.allocPrint(a, "{s}/models/zir", .{w.data});
+    if (!former.isPackage(w.io, c.gpa, pkg)) return;
+    const told = try std.fmt.allocPrint(a, "{s}/new-model.told", .{w.data});
+    const f = std.Io.Dir.cwd().createFile(w.io, told, .{ .exclusive = true }) catch return;
+    f.close(w.io);
+    try c.note("{s}", .{former.line["zn: ".len..]});
 }
 
 /// A Mac without the draft head writes slower, and nothing else would say why.
