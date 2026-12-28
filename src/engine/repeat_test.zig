@@ -133,7 +133,7 @@ test "repeat: steps, rounds of any size, cut back or not, with a cache or none: 
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
-test "repeat: with the int8 trunk and a low rank of 256, steps and rounds of 2 and 4: the same bits" {
+test "repeat: with the int8 trunk and a low rank of 256, steps and rounds, whole or cut back: the same bits" {
     const gpa = testing.allocator;
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
@@ -165,17 +165,17 @@ test "repeat: with the int8 trunk and a low rank of 256, steps and rounds of 2 a
     defer want.deinit();
     try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .n = n, .x = x, .chunk = 64 }, steps, &want);
     var bad: usize = 0;
-    for ([_]usize{ 2, 4 }) |k| {
+    for ([_][2]usize{ .{ 2, 2 }, .{ 4, 4 }, .{ 4, 1 }, .{ 8, 3 }, .{ 40, 17 } }) |r| { // rows, kept
         var parts: repeat.Parts = .{ .a = gpa };
         defer parts.deinit();
-        try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .n = n, .x = x, .chunk = 64, .rounds = &.{.{ k, k }} }, got, &parts);
+        try repeat.feed(gpa, &w.model, gpu, pool, &toks, np, .{ .n = n, .x = x, .chunk = 64, .rounds = &.{r} }, got, &parts);
         var buf: [4096]u8 = undefined;
         var out: std.Io.Writer = .fixed(&buf);
         try repeat.logits(steps, got, V, &out);
         try out.writeAll(";");
         try want.diff(&parts, &out);
         if (std.mem.eql(u8, "the same bits; the same state", out.buffered())) continue;
-        std.debug.print("rounds of {d}: {s}\n", .{ k, out.buffered() });
+        std.debug.print("rounds of {d}, {d} kept: {s}\n", .{ r[0], r[1], out.buffered() });
         bad += 1;
     }
     try testing.expectEqual(@as(usize, 0), bad);

@@ -170,6 +170,7 @@ pub const Dev = struct {
     kt: ?[3]hal.Func = null, // round GDN (gdn_tree.zig): conv, head, head for dk 128
     k_gdn_keep: ?hal.Func = null, // state-only GDN commit for dk 128, dv <= 128
     gdn_regs: bool = false, // gdnRun on the register kernel (a round's commit, as its pass)
+    step_rows: bool = false, // gdnRun row by row on the step's kernel (Vulkan's chain rounds)
     qd: ?*@import("qch_dev.zig").Dev = null, // the correction head (model.qch)
     xr: ?*xroute.XRoute = null, // routing and cache lookups on the GPU (xroute.zig)
     xr_off: bool = false, // refused once: not asked again
@@ -252,6 +253,7 @@ pub const Dev = struct {
         d.kc = null;
         d.kt = null;
         d.gdn_regs = false;
+        d.step_rows = false;
         d.scr = 0;
         d.scr_cap = 0;
         d.ad = null;
@@ -798,6 +800,24 @@ pub const Dev = struct {
             try d.gpu.put(gd.s, gs.s);
             try d.gpu.put(gd.hist, gs.hist);
         }
+        // Vulkan's row kernels sum in another order than the step's: a round's rows (and a cut
+        // back's kept ones) go through the step's, one by one
+        if (d.step_rows and n >= 1 and headShape(c)) {
+            const z = off(d.raw, cd);
+            const a = off(z, vd);
+            for (0..n) |t| {
+                try d.gpu.copy(d.raw, off(raw, t * cd), cd);
+                try d.gpu.copy(z, off(zp, t * vd), vd);
+                try d.gpu.copy(a, off(ap, t * nv), nv);
+                try d.gpu.copy(off(a, nv), off(bp, t * nv), nv);
+                try d.convHead(c, gd, off(op, t * vd), 0, 0);
+            }
+            if (!d.gdn_on_dev) {
+                try d.gpu.get(gs.s, gd.s);
+                try d.gpu.get(gs.hist, gd.hist);
+            }
+            return;
+        }
         // small n (a round's rows, a kept prefix at any n): one fused launch, the state
         // read and written once; a tree commit (gdn_regs) takes it at any n so its
         // arithmetic is the pass's (gdn_tree.run), as the register kernel's was.
@@ -1198,6 +1218,31 @@ pub const Dev = struct {
         try d.gpu.mvDev(g.out, d.o, d.y);
     }
 
+    fn headShape(c: anytype) bool {
+        return c.k_head_dim == 128 and c.v_head_dim == 128 and c.conv_kernel <= 8 and c.num_k_heads <= 64 and !old_head;
+    }
+
+    /// k_gdn_conv_head1n over the token in d.raw: its output in o, and o's int8 copy (xq 0: none).
+    fn convHead(d: *Dev, c: anytype, gd: GdnDev, o: Ptr, xq: Ptr, xs: Ptr) !void {
+        const nk = c.num_k_heads;
+        const dk = c.k_head_dim;
+        const nv = c.num_v_heads;
+        const key_dim = nk * dk;
+        const cd = 2 * key_dim + nv * c.v_head_dim;
+        var p = [_]Ptr{ gd.s, d.raw, gd.conv, gd.hist, d.cnt, gd.a_exp, gd.dt_bias, gd.norm, o, xq, xs };
+        var u = [_]u32{ @intCast(cd), @intCast(key_dim), @intCast(c.conv_kernel), @intCast(nv / nk) };
+        var eps: f32 = c.rms_norm_eps;
+        var gsl: u32 = if (c.gate_act == .silu) 1 else 0;
+        var qs: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(dk)));
+        var pc: [18]?*anyopaque = undefined;
+        for (&p, 0..) |*x, i| pc[i] = x;
+        for (&u, 11..) |*x, i| pc[i] = x;
+        pc[15] = &eps;
+        pc[16] = &gsl;
+        pc[17] = &qs;
+        return d.gpu.launch(d.k.conv_head, .{ @intCast(nv), 1, 1 }, .{ if (hal.vulkan()) @as(u32, 512) else 256, 1, 1 }, 0, &pc);
+    }
+
     /// The GDN layer between its projections (d.raw: qkv | z | a | b) and the out projection:
     /// conv, head and d.o's int8 copy, one launch for dk = dv = 128.
     pub fn gdnCore(d: *Dev, c: anytype, gd: GdnDev) !void {
@@ -1209,20 +1254,9 @@ pub const Dev = struct {
         const vd = nv * dv;
         const cd = 2 * key_dim + vd;
         var raw = d.raw;
-        if (dk == 128 and dv == 128 and c.conv_kernel <= 8 and nk <= 64 and !old_head and !no_fuse) {
+        if (headShape(c) and !no_fuse) {
             const sl = try d.gpu.slotFor(d.o, vd);
-            var p = [_]Ptr{ gd.s, d.raw, gd.conv, gd.hist, d.cnt, gd.a_exp, gd.dt_bias, gd.norm, d.o, if (sl) |x| x.xq else 0, if (sl) |x| x.xs else 0 };
-            var u = [_]u32{ @intCast(cd), @intCast(key_dim), @intCast(c.conv_kernel), @intCast(nv / nk) };
-            var eps: f32 = c.rms_norm_eps;
-            var gsl: u32 = if (c.gate_act == .silu) 1 else 0;
-            var qs: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(dk)));
-            var pc: [18]?*anyopaque = undefined;
-            for (&p, 0..) |*x, i| pc[i] = x;
-            for (&u, 11..) |*x, i| pc[i] = x;
-            pc[15] = &eps;
-            pc[16] = &gsl;
-            pc[17] = &qs;
-            return d.gpu.launch(d.k.conv_head, .{ @intCast(nv), 1, 1 }, .{ if (hal.vulkan()) @as(u32, 512) else 256, 1, 1 }, 0, &pc);
+            return d.convHead(c, gd, d.o, if (sl) |x| x.xq else 0, if (sl) |x| x.xs else 0);
         }
         var conv = gd.conv;
         var hist = gd.hist;
