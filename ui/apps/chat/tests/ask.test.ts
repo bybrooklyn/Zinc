@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import { hostOf, question } from '../src/lib/components/app/notebook/ask.ts';
 import { items, line } from '../src/lib/components/app/notebook/entries.ts';
 import { applyTool } from '../src/lib/components/app/zinc/steps/apply.ts';
@@ -46,4 +46,32 @@ test('other tools ask in plain words', () => {
 	expect(of('run_code').always).toBe('Always allow in this chat');
 	expect(of('some_new_tool').title).toBe('Allow some new tool?');
 	expect(of('web_search').always).toBeUndefined();
+});
+
+test('why it asks, and only the longer yes zn can keep', () => {
+	const ask = (name: string, reason?: string, scope?: string) => question({ id: 'a', name, args: { url: 'https://example.com/a', code: 'ls' }, waiting: true, reason, scope });
+	expect(ask('fetch_url', 'untrusted_text', 'site_in_chat')).toMatchObject({ why: "This address didn't come from you or from a search.", note: 'A yes holds for this site in this chat.', always: undefined });
+	expect(ask('run_code', 'untrusted_text', 'once')).toMatchObject({ why: 'Zinc read text from the web before this, so it asks first.', always: undefined, note: undefined });
+	expect(ask('run_code', 'holds_key', 'once').why).toBe('The address or command seems to contain a key or password.');
+	expect(ask('run_code', 'manual_mode', 'tool_in_chat')).toMatchObject({ always: 'Always allow in this chat' });
+	expect(ask('run_code', 'manual_mode', 'tool_in_chat').why).toBeUndefined();
+	// an older zn sends neither
+	expect(ask('run_code').always).toBe('Always allow in this chat');
+	expect(ask('fetch_url').note).toBe('A yes holds for this site in this chat.');
+});
+
+test('a stream with nothing running just ends', async () => {
+	// where the server is comes from the app's settings, which need the app around them
+	mock.module('../src/lib/utils/api-headers.ts', () => ({ getAuthHeaders: () => ({}) }));
+	mock.module('../src/lib/utils/server-config.ts', () => ({ serverUrl: (p: string) => `http://test${p}` }));
+	const { stream } = await import('../src/lib/services/zn.service.ts');
+	const real = globalThis.fetch;
+	globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+	try {
+		let events = 0;
+		await stream('/zinc/conversations/x/stream', undefined, () => events++, new AbortController().signal);
+		expect(events).toBe(0);
+	} finally {
+		globalThis.fetch = real;
+	}
 });

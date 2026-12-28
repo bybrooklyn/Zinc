@@ -33,6 +33,8 @@ export interface Question {
 	address?: string;
 	/** what would run */
 	detail: [string, string][];
+	/** why zn asks, in one line */
+	why?: string;
 	note?: string;
 	yes: string;
 	/** only where zn can remember it */
@@ -40,7 +42,25 @@ export interface Question {
 	no: string;
 }
 
+/** why it asks; nothing where the person chose to be asked */
+function why(t: ToolStep): string | undefined {
+	if (t.reason === 'holds_key') return 'The address or command seems to contain a key or password.';
+	if (t.reason !== 'untrusted_text') return undefined;
+	return kindOf(t.name) === 'fetch' ? "This address didn't come from you or from a search." : 'Zinc read text from the web before this, so it asks first.';
+}
+
+/** the card: zn's `scope` says which longer yes there is; without it, as before */
 export function question(t: ToolStep): Question {
+	const q = card(t);
+	const reason = why(t);
+	if (t.scope) {
+		q.always = t.scope === 'tool_in_chat' ? 'Always allow in this chat' : undefined;
+		q.note = t.scope === 'site_in_chat' ? 'A yes holds for this site in this chat.' : undefined;
+	}
+	return reason ? { ...q, why: reason } : q;
+}
+
+function card(t: ToolStep): Question {
 	const args = Object.entries((t.args ?? t.input ?? {}) as Record<string, unknown>)
 		.filter(([k]) => k !== 'description')
 		.map(([k, v]): [string, string] => [k, plainly(typeof v === 'string' ? v : JSON.stringify(v))]);

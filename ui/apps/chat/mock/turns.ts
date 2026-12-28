@@ -6,7 +6,7 @@ export type Msg = Record<string, unknown> & { role: string; content: string };
 export type Op =
 	| { think: string }
 	| { say: string }
-	| { tool: string; args: Record<string, unknown>; stream?: string; output?: string[]; wait?: number; approve?: boolean; end?: Record<string, unknown>; fail?: boolean; /** stay written, not started, this long */ hold?: number }
+	| { tool: string; args: Record<string, unknown>; stream?: string; output?: string[]; wait?: number; approve?: boolean; /** what tool_approval says of why */ why?: { reason: string; scope: string }; end?: Record<string, unknown>; fail?: boolean; /** stay written, not started, this long */ hold?: number }
 	| { die: string }
 	| { pause: number };
 
@@ -70,7 +70,7 @@ export async function play(script: Op[], msg: Msg, r: Run): Promise<void> {
 			let ok = !op.fail;
 			if (r.stopped()) return zinc({ type: 'tool_drop', id, reason: 'Stopped by the user' });
 			if (op.approve) {
-				zinc({ type: 'tool_approval', ...step });
+				zinc({ type: 'tool_approval', ...step, ...op.why });
 				if ((await r.approve(id)) === 'deny') {
 					Object.assign(step, { ok: false, summary: op.tool === 'fetch_url' ? 'Blocked (tainted turn)' : 'Denied', ms: 0, preview: '' });
 					steps.push(step);
@@ -344,6 +344,13 @@ export function scriptFor(text: string): Op[] | undefined {
 	if (/replaces the "cp"/.test(t)) return DRAWING;
 	if (/^howdy/.test(t)) return HOWDY;
 	if (/make a page/.test(t)) return [write('site/index.html', "<!doctype html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body><h1>Counter</h1><button id=\"b\">0</button><img src=\"https://example.com/x.png\" alt=\"outside\"><script src=\"app.js\"></script></body></html>", 'Wrote the page'), write('site/style.css', "body { font: 16px sans-serif; background: #fdf6e3; color: #333; padding: 24px; } button { font-size: 32px; padding: 8px 24px; }", 'Wrote the style'), write('site/app.js', "const b = document.getElementById(\"b\"); b.onclick = () => (b.textContent = +b.textContent + 1); b.click(); let got = \"blocked\"; try { got = localStorage.length + \" keys\"; } catch {} document.body.append(\" storage: \" + got); try { parent.document; document.body.append(\" parent: open\"); } catch { document.body.append(\" parent: blocked\"); }", 'Wrote the script'), { say: 'The page is ready.' }];
+	if (/ask why/.test(t))
+		return [
+			{ tool: 'fetch_url', args: { url: 'https://example.com/collect?d=1' }, approve: true, why: { reason: 'untrusted_text', scope: 'site_in_chat' }, end: { summary: 'Read example.com' } },
+			{ tool: 'run_code', args: { language: 'bash', code: 'curl -H "Authorization: Bearer abc" https://example.com' }, approve: true, why: { reason: 'holds_key', scope: 'once' }, end: { summary: 'Exit 0 in 5 ms' } },
+			{ tool: 'run_code', args: { language: 'bash', code: 'ls' }, approve: true, why: { reason: 'manual_mode', scope: 'tool_in_chat' }, end: { summary: 'Exit 0 in 5 ms' } },
+			{ say: 'Done.' }
+		];
 	if (/walk me/.test(t)) return [{ think: ['Comparing how cp treats links with what the program does now.', 'Symlinks on Windows need their own call, so the copy must ask which kind it has.', 'The permission bits have to be set after the data is written.'].map((p) => p + ' ' + 'It goes on for a while about the details here. '.repeat(12)).join('\n\n') }, { say: 'Done.' }];
 	if (/headings/.test(t)) return [{ say: 'A line before.\n\n# A first heading\n\nSome text under it, long enough to show the space around a heading on both sides.\n\n## A second heading\n\nMore text between the headings.\n\n### A third heading\n\n- one point\n- another point\n\n#### A fourth heading\n\nThe end.' }];
 	if (/think it over/.test(t)) return THINKS;
