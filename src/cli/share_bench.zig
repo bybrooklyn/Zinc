@@ -41,6 +41,13 @@ pub const System = struct {
     cores_log: u32 = 0,
 };
 
+/// The expert cache as the allocator built it (what the card really holds).
+pub const Cache = struct {
+    mb: u64,
+    slots: usize,
+    resident: usize,
+};
+
 pub const Result = struct {
     gpu: []const u8,
     cpu: []const u8,
@@ -52,9 +59,10 @@ pub const Result = struct {
     commit: []const u8,
     model: []const u8,
     experts: []const u8,
-    cache_mb: u64,
-    slots_per_layer: usize,
-    resident_layers: usize,
+    cache_mb: u64, // the plan
+    slots_per_layer: usize, // the plan
+    resident_layers: usize, // the plan
+    real: ?Cache = null, // what was allocated; null when no cache was built
     prefill_small_tps: f64,
     prefill_small_tokens: usize,
     prefill_big_tps: f64,
@@ -85,7 +93,11 @@ pub fn render(a: std.mem.Allocator, r: *const Result, out: *std.Io.Writer) !void
     try out.print("| zn | {s} |\n", .{esc(a, r.commit)});
     try out.print("| Model | {s} |\n", .{esc(a, r.model)});
     try out.print("| Experts | {s} |\n", .{esc(a, r.experts)});
-    try out.print("| Placement | expert cache {d} MB, {d} slots/layer, {d} resident layers |\n\n", .{ r.cache_mb, r.slots_per_layer, r.resident_layers });
+    const got: Cache = r.real orelse .{ .mb = r.cache_mb, .slots = r.slots_per_layer, .resident = r.resident_layers };
+    const differs = got.mb != r.cache_mb or got.slots != r.slots_per_layer or got.resident != r.resident_layers;
+    try out.print("| Placement | expert cache {d} MB, {d} slots/layer, {d} resident layers", .{ got.mb, got.slots, got.resident });
+    if (differs) try out.print(" (planned {d} MB, {d} slots/layer, {d} resident)", .{ r.cache_mb, r.slots_per_layer, r.resident_layers });
+    try out.writeAll(" |\n\n");
     try out.print("| metric | median of {d} |\n|---|---:|\n", .{repeats});
     try out.print("| Prefill {d} tok | {d:.1} tok/s |\n", .{ r.prefill_small_tokens, r.prefill_small_tps });
     try out.print("| Prefill {d} tok | {d:.1} tok/s |\n", .{ r.prefill_big_tokens, r.prefill_big_tps });
@@ -479,6 +491,13 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         defer if (lookup) |*l| l.deinit();
     }
 
+    var real: ?Cache = null;
+    if (dev) |d| if (d.xc) |x| {
+        var on: usize = 0;
+        for (0..model.layers.len) |li| on += @intFromBool(x.resident(li));
+        real = .{ .mb = x.region.bytes() >> 20, .slots = if (x.two != null) x.slotsALayer() else x.quota, .resident = on };
+    };
+
     const sys = probeSystem(io, a, gpu != null);
     const r: Result = .{
         .gpu = sys.gpu,
@@ -494,6 +513,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *s
         .cache_mb = cache_mb,
         .slots_per_layer = slots,
         .resident_layers = resident,
+        .real = real,
         .prefill_small_tps = median3(pre_small),
         .prefill_small_tokens = p_small.len,
         .prefill_big_tps = median3(pre_big),
@@ -677,6 +697,58 @@ test "share render escapes pipes and newlines, empty fields stay empty" {
     var w2: std.Io.Writer.Allocating = .init(a);
     try render(a, &r, &w2.writer);
     try testing.expect(std.mem.indexOf(u8, w2.written(), "| GPU |  |\n") != null);
+}
+
+test "share placement row: allocated cache, plan shown when it differs, plan alone when unknown" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var r: Result = .{
+        .gpu = "",
+        .cpu = "",
+        .isa = "",
+        .os = "",
+        .ram_gib = 0,
+        .cores_phys = 0,
+        .cores_log = 0,
+        .commit = "",
+        .model = "",
+        .experts = "",
+        .cache_mb = 4096,
+        .slots_per_layer = 101,
+        .resident_layers = 9,
+        .prefill_small_tps = 0,
+        .prefill_small_tokens = 0,
+        .prefill_big_tps = 0,
+        .prefill_big_tokens = 0,
+        .decode_plain_tps = 0,
+        .decode_default_tps = 0,
+        .decode_tokens = 0,
+        .ttft_s = 0,
+    };
+    const plan_only = "| Placement | expert cache 4096 MB, 101 slots/layer, 9 resident layers |\n\n";
+    const row = struct {
+        fn of(alloc: std.mem.Allocator, res: *const Result) ![]const u8 {
+            var w: std.Io.Writer.Allocating = .init(alloc);
+            try render(alloc, res, &w.writer);
+            const text = w.written();
+            const start = std.mem.indexOf(u8, text, "| Placement |").?;
+            const end = std.mem.indexOfPos(u8, text, start, "\n\n").? + 2;
+            return text[start..end];
+        }
+    }.of;
+
+    // unknown: no cache built, today's text
+    try testing.expectEqualStrings(plan_only, try row(a, &r));
+
+    // equal: the allocated cache matches the plan, same text
+    r.real = .{ .mb = 4096, .slots = 101, .resident = 9 };
+    try testing.expectEqualStrings(plan_only, try row(a, &r));
+
+    // different: the allocated cache first, the plan in brackets
+    r.real = .{ .mb = 3328, .slots = 82, .resident = 9 };
+    try testing.expectEqualStrings("| Placement | expert cache 3328 MB, 82 slots/layer, 9 resident layers (planned 4096 MB, 101 slots/layer, 9 resident) |\n\n", try row(a, &r));
 }
 
 test "share parse: missing, non-numeric and overflowing values are rejected" {
