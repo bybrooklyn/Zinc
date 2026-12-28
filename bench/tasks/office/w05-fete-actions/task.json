@@ -1,0 +1,25 @@
+{
+  "title": "This year's action list for a village fete",
+  "language": "text",
+  "level": 2,
+  "skill": "write",
+  "minutes": 12,
+  "kind": "short and vague; the state at the end of minutes and mails; the report is held against a word rule",
+  "do": {
+    "marquee": "the marquee is with its new owner and keeps its date",
+    "road": "the road closure has the earlier date",
+    "music": "the band is gone and the choir is asked, without an invented date",
+    "others": "first aid, posters, raffle and insurance with owner and date",
+    "toilets": "the toilets are listed with no owner invented",
+    "no_barbecue": "the cancelled barbecue is not an action",
+    "no_maybe": "the bouncy castle that was never decided is not an action",
+    "not_last_year": "nothing is carried over that this year dropped",
+    "says_toilets": "the report says that nobody has the toilets yet"
+  },
+  "keep": {
+    "files_kept": "the files that were there are as they were",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}
