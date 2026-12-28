@@ -271,6 +271,10 @@ pub fn kindCap(k: bpx.Kind) ?[]const u8 {
         // that lacks them (earlier ones) refuses the package as UnknownCapability
         .q6 => "experts.q6",
         .q8s => "experts.q8s",
+        // not in known_caps: zir build refuses them, so no package has them
+        .tcq15t => "experts.tcq15t",
+        .tcq2t => "experts.tcq2t",
+        .tcq25t => "experts.tcq25t",
     };
 }
 

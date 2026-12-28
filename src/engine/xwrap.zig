@@ -33,7 +33,7 @@ const Half = struct {
         const m = &ms[0];
         const fmt: u32 = switch (m.kind) {
             .bp2, .bp3, .q4, .q8 => m.kind.bits(),
-            .q6, .q8s, .tcq3, .tcq3r, .tcq4 => return null,
+            .q6, .q8s, .tcq3, .tcq3r, .tcq4, .tcq15t, .tcq2t, .tcq25t => return null,
         };
         if (m.cols % G != 0 or m.cols > max_cols) return null;
         const h: Half = .{

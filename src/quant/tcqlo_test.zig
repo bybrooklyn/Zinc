@@ -408,3 +408,38 @@ test "tcqlo cpu: kernel time per byte beside tcq3r" {
         }
     }
 }
+
+const xmat = @import("../engine/xmat.zig");
+
+test "tcqlo cpu: the expert kinds decode and multiply as their format does" {
+    var prng = std.Random.DefaultPrng.init(41);
+    const a = t.allocator;
+    for ([_]xmat.Kind{ .tcq15t, .tcq2t, .tcq25t }, [_]q.Rate{ .b15, .b2, .b25 }, [_]u8{ 0x91, 0x92, 0xA2 }) |kind, rate, code| {
+        try t.expectEqual(code, kind.code());
+        try t.expectEqual(rate.tileBytes(), kind.tileBytes());
+        const c = try Case.init(a, prng.random(), rate, 40, 256);
+        defer c.deinit(a);
+        const m = xmat.XMat.init(kind, 40, 256, c.tiles.ptr, c.scales.ptr);
+        var want: [40]f32 = undefined;
+        var got: [40]f32 = undefined;
+        q.zinc_gemv_tcqlo_oracle(&c.m, c.aq.ptr, c.sum.ptr, c.as.ptr, &want);
+        xmat.gemv(&m, c.aq.ptr, c.sum.ptr, c.as.ptr, &got);
+        try t.expectEqualSlices(u32, @ptrCast(&want), @ptrCast(&got));
+        // the codes of a row give the same product with its scales
+        var codes: [256]u8 = undefined;
+        for (0..40) |r| {
+            m.rowCodes(r, &codes);
+            var acc = [2]f32{ 0, 0 };
+            for (0..2) |g| {
+                const ws: f32 = @as(f16, @bitCast((m.scaleAt(r, g) & 0xFF) << 7));
+                for (0..2) |h| {
+                    var dot: i32 = 0;
+                    for (h * 64..h * 64 + 64) |k| dot += @as(i32, codes[g * G + k]) * @as(i32, c.aq[g * G + k]);
+                    const si = 2 * g + h;
+                    acc[h] = acc[h] + (c.as[si] * ws) * (@as(f32, @floatFromInt(dot)) - kind.zp() * @as(f32, @floatFromInt(c.sum[si])));
+                }
+            }
+            try t.expectEqual(want[r], acc[0] + acc[1]);
+        }
+    }
+}

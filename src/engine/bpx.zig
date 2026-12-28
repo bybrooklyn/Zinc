@@ -135,7 +135,7 @@ pub fn layerAt(a: std.mem.Allocator, bytes: []const u8, l: Layout, li: usize, se
 /// Formats with no VRAM cache path on any backend (the CPU runs them).
 fn cpuOnly(k: Kind) bool {
     return switch (k) {
-        .q8, .tcq3 => true,
+        .q8, .tcq3, .tcq15t, .tcq2t, .tcq25t => true,
         .bp2, .bp3, .q4, .q6, .q8s, .tcq4, .tcq3r => false,
     };
 }
