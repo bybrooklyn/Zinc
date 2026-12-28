@@ -616,6 +616,24 @@ test "MCP: a file or body in {mcpServers} format is shown, hidden and checked li
     try std.testing.expectEqualStrings("400 Bad Request", (try handle(a, io, home, "PUT", "/zinc/mcp", both, null, owner)).?.status);
 }
 
+test "a saved tools off stays off through other saves, until enabled is named" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer tools_now = .{};
+    const who: access.Caller = .{ .peer = .loopback, .keyed = true };
+    try std.testing.expect(load(a, io, home).tools.enabled); // a fresh install
+    _ = try handle(a, io, home, "PUT", "/zinc/settings", "{\"tools\":{\"enabled\":false}}", null, who);
+    _ = try handle(a, io, home, "PUT", "/zinc/settings", "{\"theme\":\"dark\",\"thinking\":\"high\",\"tools\":{\"mode\":\"manual\"}}", null, who);
+    try std.testing.expect(!load(a, io, home).tools.enabled and !toolSettings().enabled);
+    _ = try handle(a, io, home, "PUT", "/zinc/settings", "{\"tools\":{\"enabled\":true}}", null, who);
+    try std.testing.expect(load(a, io, home).tools.enabled and std.mem.eql(u8, load(a, io, home).tools.mode, "manual"));
+}
+
 test "settings, config and MCP files are 0600 in a 0700 data dir" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // %LOCALAPPDATA% is the user's own
     const io = std.testing.io;

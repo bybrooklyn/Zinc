@@ -82,8 +82,9 @@ ask something, start a game, watch `zn status` and the card's memory, then ask a
 
 ## Drafting: try it on your card
 
-The model's small draft head is left off on AMD: it was measured faster on NVIDIA, and on one Radeon 8060S, by a contributor, where
-it helped code and did little for prose (not compared on the same day). To compare on yours, put `"mtp": "on"` into
+Nothing drafts on AMD or Intel by default: no draft head, no DSpine2 and no prompt lookup. Over Vulkan, drafted text is not quite
+the plain one with the real model, so it is only done when asked for, and Zinc says so at the start. A contributor measured the MTP
+head on one Radeon 8060S: it helped code and did little for prose (not compared on the same day). To compare on yours, put `"mtp": "on"` into
 `~/.zinc/config.json`, `zn stop`, ask a few things (prose and code, the same words each time), then `"mtp": "off"` and the same again;
 `zn status` gives the last reply's tokens a second.
 With it on, Zinc times its rounds and goes back to plain steps while drafts do not pay; with several chats at once it does not.
@@ -125,9 +126,9 @@ kernels; they are changed, and this is for the next one. `ZINC_GPU_CHECK=0` leav
 
 ## Drafting with DSpine2
 
-The MTP head drafts on Radeon and Arc cards. DSpine2, which made Qwen4 faster on NVIDIA, runs through Vulkan too, but no real
-AMD or Intel card has run it, so it is off. To try it: `zn pull --drafter`, then start with `ZINC_DS2_VK=1`. The start line says
-`DSpine2 on` or `MTP on`. The same text comes out either way; only the speed differs.
+DSpine2, which made Qwen4 faster on NVIDIA, runs through Vulkan too, but no real AMD or Intel card has run it, so it is off. To try
+it: `zn pull --drafter`, then start with `ZINC_DS2_VK=1`. The start line says `DSpine2 on`. Over Vulkan its answers, too, can differ
+slightly from those without drafting.
 
 How many of its drafts a round checks is priced by what all chats' rounds taught (`ZINC_SPEC_FIT=0`: each chat anew). Measured
 on NVIDIA only (RTX 3070 Ti, 8 tasks, two turns each): 1.055 of the old pick pooled, no task slower, the same text.

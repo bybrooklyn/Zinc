@@ -53,6 +53,15 @@ expect_rc 1 "check-assets fails on an empty asset" $RV check-assets "$tmp/dist"
 expect_rc 0 "check-version accepts zn v1.0.0 on tag v1.0.0" $RV check-version v1.0.0 "$tmp/fake-zn"
 expect_rc 1 "check-version rejects zn 9.9.9 on tag v1.0.0" $RV check-version v1.0.0 "$tmp/fake-zn-old"
 
+# --- 1e: every binary must hold the built page
+mkdir -p "$tmp/ui/_app/immutable/entry" "$tmp/noui"
+: > "$tmp/ui/_app/immutable/entry/start.Ab1.js"; : > "$tmp/ui/_app/immutable/entry/app.Cd2.js"
+printf 'x\0_app/immutable/entry/app.Cd2.js\0_app/immutable/entry/start.Ab1.js\0' > "$tmp/zn-with"
+printf 'x\0_app/immutable/entry/app.Cd2.js\0' > "$tmp/zn-part"
+expect_rc 0 "check-ui accepts binaries with the page" $RV check-ui "$tmp/ui" "$tmp/zn-with" "$tmp/zn-with"
+expect_rc 1 "check-ui rejects one binary without all of it" $RV check-ui "$tmp/ui" "$tmp/zn-with" "$tmp/zn-part"
+expect_rc 1 "check-ui rejects when no page was built" $RV check-ui "$tmp/noui" "$tmp/zn-with"
+
 # --- 2: install.sh trusts ./build.zig only when build.zig.zon says .name = .zinc.
 # Source the predicate out of install.sh (same grep the installer uses) and run it.
 pred='^[[:space:]]*\.name[[:space:]]*=[[:space:]]*\.zinc([[:space:]]|,|$)'
