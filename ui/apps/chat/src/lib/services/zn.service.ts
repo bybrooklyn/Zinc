@@ -16,6 +16,10 @@ let lost = () => {};
 export const onLost = (f: () => unknown) => void (lost = () => void f());
 export const lostLink = () => lost();
 
+/** any answer of its own is alive, a refused key too; a proxy's 502 is not */
+export const alive = () =>
+	fetch(serverUrl('/health'), { headers: getAuthHeaders(), signal: AbortSignal.timeout(5000) }).then((r) => r.status < 502, () => false);
+
 export async function call(path: string, init: RequestInit = {}): Promise<Response> {
 	const headers = { ...getAuthHeaders(), ...(init.headers as Record<string, string>) };
 	let res: Response;
@@ -73,11 +77,12 @@ export async function stream(
 	let event = 'message';
 	let data = '';
 	let heard = Date.now();
-	// a line can stay open with nothing behind it
+	// a line can stay open with nothing behind it: twice no answer, and it is given up
+	let missed = 0;
 	const watch = setInterval(async () => {
-		if (Date.now() - heard < SILENT_MS) return;
-		const alive = await fetch(serverUrl('/health'), { headers: getAuthHeaders(), signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
-		if (!alive) void reader.cancel().catch(() => {});
+		if (Date.now() - heard < SILENT_MS) return void (missed = 0);
+		if (await alive()) missed = 0;
+		else if (++missed > 1) void reader.cancel().catch(() => {});
 	}, SILENT_MS / 2);
 	try {
 		for (;;) {
