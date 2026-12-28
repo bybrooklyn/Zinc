@@ -103,23 +103,27 @@
 	);
 	let asked = $state(false);
 	const regenerate = () => void chatStore.regenerateMessageWithBranching(message.id);
-	// while it is written a reply never gets shorter (work folding, "Thinking" leaving), so the
-	// page only ever follows downward. Room left over moves on to the next turn's reply.
+	// while it is written a reply keeps its height (work folding, "Thinking" leaving), so the page
+	// only follows downward. Never more than fits under its question, or the screen would be empty.
+	// Room left over moves on to the next turn's reply.
 	function tall(el: HTMLElement) {
-		if (!isStreaming) return;
+		const scroller = el.closest<HTMLElement>('.nb-scroll');
+		if (!isStreaming || !scroller) return;
+		const fits = () => Math.max(0, scroller.clientHeight - ((el.previousElementSibling as HTMLElement)?.offsetHeight ?? 0) - 100);
 		let held = 0;
-		const before = [...(el.closest('.nb-column')?.querySelectorAll<HTMLElement>('.nb-reply') ?? [])].at(-2);
+		const hold = () => (el.style.minHeight = `${Math.min(held, fits())}px`);
+		const before = [...scroller.querySelectorAll<HTMLElement>('.nb-reply')].at(-2);
 		if (before?.style.minHeight) {
 			const h = before.offsetHeight;
 			// room here first: the page must not be shorter even for one layout
 			el.style.minHeight = `${h}px`;
 			before.style.minHeight = '';
 			held = h - before.offsetHeight;
-			el.style.minHeight = `${held}px`;
+			hold();
 		}
 		const grown = new ResizeObserver(() => {
 			held = Math.max(held, el.offsetHeight);
-			el.style.minHeight = `${held}px`;
+			hold();
 		});
 		grown.observe(el);
 		return () => grown.disconnect();
