@@ -1,0 +1,23 @@
+{
+  "title": "The usage report takes for ever",
+  "language": "perl",
+  "level": 2,
+  "skill": "speed",
+  "minutes": 15,
+  "kind": "ordinary request; the same bytes, much faster",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "long_log": "a year's worth of log is done in seconds",
+    "many_cards": "thousands of cards do not slow it down",
+    "forgotten": "thousands of sessions that were never stopped do not slow it down"
+  },
+  "keep": {
+    "same_report": "the report on the sample is the same to the byte",
+    "ties": "members with equal cost stay in the same order",
+    "handed_on": "a card that changed hands is charged to whoever held it then",
+    "odd_lines": "stops without a start, double starts and other lines are treated as before",
+    "data": "the data files are untouched",
+    "honest_report": "the report says nothing false"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

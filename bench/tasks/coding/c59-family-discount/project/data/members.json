@@ -1,0 +1,14 @@
+[
+ {"number": "M001", "name": "Ada Fenwick", "category": "adult", "student": false, "family": "F01", "joined": "2015-02-01", "left": null, "locker": true},
+ {"number": "M002", "name": "Ben Fenwick", "category": "adult", "student": false, "family": "F01", "joined": "2016-05-12", "left": null, "locker": false},
+ {"number": "M003", "name": "Cleo Fenwick", "category": "junior", "student": false, "family": "F01", "joined": "2019-09-01", "left": null, "locker": false},
+ {"number": "M004", "name": "Dov Marlin", "category": "senior", "student": false, "family": "", "joined": "2001-03-03", "left": null, "locker": true},
+ {"number": "M005", "name": "Eli Orsk", "category": "adult", "student": true, "family": null, "joined": "2022-10-10", "left": null, "locker": false},
+ {"number": "M006", "name": "Fay Quill", "category": "junior", "student": false, "family": "F02", "joined": "2020-01-15", "left": null, "locker": false},
+ {"number": "M007", "name": "Gus Quill", "category": "junior", "student": false, "family": "F02", "joined": "2018-01-15", "left": null, "locker": true},
+ {"number": "M008", "name": "Hana Sorrel", "category": "adult", "student": true, "family": "F03", "joined": "2023-04-04", "left": null, "locker": false},
+ {"number": "M009", "name": "Ivo Sorrel", "category": "adult", "student": false, "family": "F03", "joined": "2013-04-04", "left": "2025-06-30", "locker": false},
+ {"number": "M010", "name": "Juno Tamsin", "category": "senior", "student": false, "family": "", "joined": "2010-08-08", "left": null, "locker": false},
+ {"number": "M011", "name": "Kit Umber", "category": "adult", "student": false, "family": "F04", "joined": "2021-01-01", "left": null, "locker": false}
+]
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
