@@ -503,3 +503,13 @@ const Env = struct {
 
     const names = [_][:0]const u8{ "HOME", "PATH" };
 };
+
+test "shell: a command's variables are bash's own, in braces too" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const r = try shell.run(b.ar.allocator(), testing.io, .{ .root = b.root, .cache = b.cache, .command = "d=out; echo \"${d}/x $d ${PATH:+set} $$\" | cut -d' ' -f1-3" });
+    errdefer std.debug.print("{s}\n", .{r.text});
+    try testing.expectEqualStrings("out/x out set", std.mem.trimEnd(u8, r.text, "\n"));
+}

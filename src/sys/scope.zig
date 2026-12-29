@@ -19,12 +19,14 @@ pub fn eligible(cmd: []const u8, getenv: *const fn ([*:0]const u8) ?[*:0]const u
 }
 
 /// systemd-run's argv: the floor as MemoryMin and MemoryLow, then `exe` and our args.
-pub fn argv(a: std.mem.Allocator, floor: u64, exe: []const u8, args: []const []const u8) ![]const []const u8 {
+/// `as_is`: with the option that keeps it from filling in `${x}` in them (a systemd before 254 does not know it).
+pub fn argv(a: std.mem.Allocator, floor: u64, as_is: bool, exe: []const u8, args: []const []const u8) ![]const []const u8 {
     var v: std.ArrayList([]const u8) = .empty;
     try v.appendSlice(a, &.{ "systemd-run", "--user", "--scope", "--quiet", "-p" });
     try v.append(a, try std.fmt.allocPrint(a, "MemoryMin={d}", .{floor}));
     try v.append(a, "-p");
     try v.append(a, try std.fmt.allocPrint(a, "MemoryLow={d}", .{floor}));
+    if (as_is) try v.append(a, "--expand-environment=no");
     try v.append(a, "--");
     try v.append(a, exe);
     try v.appendSlice(a, args);
@@ -50,19 +52,20 @@ pub fn maybe(io: std.Io, a: std.mem.Allocator, env: *std.process.Environ.Map, ar
     resid.here(&g, &f);
     f.scope_floor = resid.scopeFloor(&g, libc.getuid());
     if (debug_env.scopeForce()) f.scope_floor = std.math.maxInt(u64);
-    f.scope_ok = f.scope_floor >= need and probe(io, a, need);
+    const as_is = f.scope_floor >= need and probe(io, a, need, true);
+    f.scope_ok = as_is or (f.scope_floor >= need and probe(io, a, need, false));
     if (resid.route(f) != .rescope) return;
     var eb: [std.fs.max_path_bytes]u8 = undefined;
     const exe = exePath(&eb) orelse return;
-    const v = argv(a, need, exe, args[1..]) catch return;
+    const v = argv(a, need, as_is, exe, args[1..]) catch return;
     env.put(guard, "1") catch return;
     const e = std.process.replace(io, .{ .argv = v, .environ_map = env });
     std.debug.print("zn: could not re-run in a memory-floored scope ({s}); going on\n", .{@errorName(e)});
 }
 
 /// A trial `systemd-run --user --scope ... true`: the tool is there, the user manager answers.
-fn probe(io: std.Io, a: std.mem.Allocator, floor: u64) bool {
-    const v = argv(a, floor, "true", &.{}) catch return false;
+fn probe(io: std.Io, a: std.mem.Allocator, floor: u64, as_is: bool) bool {
+    const v = argv(a, floor, as_is, "true", &.{}) catch return false;
     var child = std.process.spawn(io, .{ .argv = v, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return false;
     const t = child.wait(io) catch return false;
     return t.success();
@@ -89,8 +92,8 @@ test "scope: eligibility, the loop guard, argv" {
     try t.expect(!eligible("serve", guarded)); // already re-run: never again
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
-    const v = try argv(arena.allocator(), 123, "/opt/zn", &.{ "serve", "--port", "9" });
-    const want = [_][]const u8{ "systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMin=123", "-p", "MemoryLow=123", "--", "/opt/zn", "serve", "--port", "9" };
+    const v = try argv(arena.allocator(), 123, true, "/opt/zn", &.{ "serve", "--port", "9" });
+    const want = [_][]const u8{ "systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMin=123", "-p", "MemoryLow=123", "--expand-environment=no", "--", "/opt/zn", "serve", "--port", "9" };
     try t.expectEqual(want.len, v.len);
     for (want, v) |w, x| try t.expectEqualStrings(w, x);
     var b: [std.fs.max_path_bytes]u8 = undefined;
