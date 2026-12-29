@@ -434,6 +434,7 @@ pub fn build(b: *std.Build) void {
     // The PTX is committed so building needs no CUDA toolkit; this regenerates it.
     const nvcc = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
     nvcc.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec.cu"));
+    for (matvec_parts) |f| nvcc.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/matvec/{s}.cuh", .{f})));
     nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec.cuh"));
     nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec_instances.inc"));
     nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mm_skinny.cuh"));
@@ -446,6 +447,7 @@ pub fn build(b: *std.Build) void {
     // compute_80 (Ampere+): int8 mma m16n8k32, cp.async; loaded beside matvec.ptx on cc >= 8.0
     const nvcc80 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
     nvcc80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_sm80.cu"));
+    for (matvec_sm80_parts) |f| nvcc80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/matvec_sm80/{s}.cuh", .{f})));
     nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
     nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/kernels/sm80.cuh"));
     nvcc80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_sm80.ptx" });
@@ -458,6 +460,7 @@ pub fn build(b: *std.Build) void {
     const clang = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
     clang.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
     clang.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec.cu"));
+    for (matvec_parts) |f| clang.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/matvec/{s}.cuh", .{f})));
     clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec.cuh"));
     clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec_instances.inc"));
     clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mm_skinny.cuh"));
@@ -656,3 +659,9 @@ fn packUi(b: *std.Build, pack: *std.Build.Step.Compile, dir: std.Build.LazyPath,
     _ = run.addDepFileOutputArg("ui.d");
     return out.path(b, "bundle.zig");
 }
+
+/// The files that matvec.cu is made of.
+const matvec_parts = [_][]const u8{ "multiply", "trunk_step", "int8_multiply", "gdn_chunk", "expert_routing", "joined_steps", "hyper_connections", "shared_expert", "gdn_step", "prompt_multiply", "attention_step", "attention_rounds", "expert_inputs", "streamed_experts", "prompt_attention", "dflash", "round_routing" };
+
+/// The files that matvec_sm80.cu is made of.
+const matvec_sm80_parts = [_][]const u8{ "q4_multiply", "q6_multiply", "hyper_connections", "bf16_multiply", "prompt_attention", "streamed_experts", "gdn_chunk" };
