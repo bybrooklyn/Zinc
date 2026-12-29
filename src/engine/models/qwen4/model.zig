@@ -95,7 +95,6 @@ pub const xtier3 = @import("../../experts/loading/small_ram/xtier3.zig");
 pub const willneed = @import("../../experts/loading/small_ram/willneed.zig");
 pub const pf_warm = @import("../../prompt_processing/experts/pf_warm.zig");
 const Mat = mat.Mat;
-const matvec = mat.matvec;
 const Hyper = hyper.Hyper;
 const Gdn = gdn.Gdn;
 const Attn = attn.Attn;
@@ -579,188 +578,8 @@ pub const Model = struct {
     }
 };
 
-test {
-    _ = @import("../../text_generation/choosing_words/gen_limit.zig");
-    _ = @import("../../hardware/nvidia/ktune.zig");
-    _ = @import("../../experts/loading/small_ram/xtier.zig");
-    _ = @import("../../experts/loading/small_ram/xtier_plan.zig");
-    _ = @import("../../../tests/speed/experts/xtier_model.zig");
-    _ = @import("../../../tests/speed/experts/xtier_model.zig");
-    _ = @import("golden_test.zig");
-    _ = @import("../../prompt_processing/pf_marks_test.zig");
-    _ = @import("../../prompt_processing/pf_plan_test.zig");
-    _ = @import("../../hardware/gpu_prec.zig");
-    _ = @import("../../hardware/gpu_prof.zig");
-    _ = @import("../../hardware/gpu_test.zig");
-    _ = @import("../../hardware/mlp_fork_test.zig");
-    _ = @import("../../../model_files/quantization/fitting/qch_dev.zig");
-    _ = @import("../../../model_files/quantization/fitting/qch_dev_test.zig");
-    _ = @import("../../hardware/nvidia/fused_q_test.zig");
-    _ = @import("parity_gpu_test.zig");
-    _ = @import("../../hardware/nvidia/q6_kernel_test.zig");
-    _ = @import("../../hardware/nvidia/q6_dispatch_test.zig");
-    _ = @import("../../../model_files/quantization/formats/q4_quant_test.zig");
-    _ = @import("../../hardware/nvidia/q6_quant_test.zig");
-    _ = @import("../../hardware/nvidia/q6_mix_test.zig");
-    _ = @import("../../attention/sparse/attn_fit.zig");
-    _ = @import("../../kv_cache/long_cost.zig");
-    _ = @import("../../attention/sparse/attn_dev_test.zig");
-    _ = @import("../../hardware/nvidia/q8g_test.zig");
-    _ = @import("../../speculative_decoding/checking/verify_test.zig");
-    _ = @import("../../speculative_decoding/drafters/dflash.zig");
-    _ = @import("../../speculative_decoding/drafters/dspine2.zig");
-    _ = @import("../../speculative_decoding/drafters/dspine2_design.zig");
-    _ = @import("../../speculative_decoding/drafters/dspine2_test.zig");
-    _ = @import("../../speculative_decoding/drafters/drafter.zig");
-    _ = @import("../../speculative_decoding/spec_mix.zig");
-    _ = @import("../../speculative_decoding/drafters/dflash_test.zig");
-    _ = @import("../../speculative_decoding/drafters/taps.zig");
-    _ = @import("../../attention/linear/gdn_round.zig");
-    _ = @import("../../speculative_decoding/checking/host_keep_test.zig");
-    _ = @import("../../attention/linear/gdn_chunk.zig");
-    _ = @import("../../attention/linear/gdn_tree_test.zig");
-    _ = @import("../../speculative_decoding/checking/round_x_test.zig");
-    _ = @import("../../prompt_processing/experts/pf_xcache_test.zig");
-    _ = @import("chain_test.zig");
-    _ = @import("../../speculative_decoding/spec_cost.zig");
-    _ = @import("../../speculative_decoding/spec_route.zig");
-    _ = @import("../../speculative_decoding/copying/spec_bare.zig");
-    _ = @import("../../speculative_decoding/copying/spec_copy.zig");
-    _ = @import("../../speculative_decoding/spec_pick.zig");
-    _ = @import("../../speculative_decoding/spec_sel_test.zig");
-    _ = @import("../../../model_files/quantization/formats/qmat_test.zig");
-    _ = @import("../../experts/loading/file/xfile_test.zig");
-    _ = @import("../../experts/vram_cache/xcache_test.zig");
-    _ = @import("../../experts/loading/file/xhost_test.zig");
-    _ = @import("../../experts/choosing/xroute_test.zig");
-    _ = @import("../../experts/choosing/xround_test.zig");
-    _ = @import("../../experts/choosing/route_test.zig");
-    _ = @import("../../experts/vram_cache/xslab.zig");
-    _ = @import("../../experts/vram_cache/xadapt.zig");
-    _ = @import("../../text_generation/one_step/determinism_test.zig");
-    _ = @import("../../text_generation/one_step/repeat_test.zig");
-    _ = @import("../../text_generation/one_step/handoff_test.zig");
-    _ = @import("../../experts/choosing/defer.zig");
-    _ = @import("../../experts/choosing/defer_run.zig");
-    _ = @import("../../experts/choosing/defer_test.zig");
-    _ = @import("../../experts/choosing/defer_round_test.zig");
-    _ = @import("../../experts/loading/prefetch_test.zig");
-    _ = @import("../../experts/choosing/route_stats.zig");
-    _ = @import("../../experts/choosing/route_trace.zig");
-    _ = @import("../../experts/choosing/predict_trace.zig");
-    _ = @import("../../experts/vram_cache/xslots.zig");
-    _ = @import("../../../tests/speed/experts/xsim_test.zig");
-    _ = @import("../../experts/vram_cache/xshares.zig");
-    _ = @import("../../experts/vram_cache/xfreq.zig");
-    _ = @import("../../../model_files/quantization/measuring/kld.zig");
-    _ = @import("../../hardware/cpu/matmat.zig");
-    _ = @import("../../experts/loading/bpx.zig");
-    _ = @import("../../experts/loading/xmat.zig");
-    _ = @import("../../experts/loading/file/xlayout.zig");
-    _ = @import("../../experts/vram_cache/xmixed_test.zig");
-    _ = @import("../../experts/vram_cache/xmix_test.zig");
-    _ = @import("../../experts/vram_cache/xsizes.zig");
-    _ = @import("../../../model_files/quantization/measuring/xalloc.zig");
-    _ = @import("../../../model_files/quantization/measuring/xerr.zig");
-    _ = @import("../../experts/loading/rot.zig");
-    _ = @import("../../experts/loading/rot_test.zig");
-    _ = @import("../../experts/vram_cache/xrot_test.zig");
-    _ = @import("../../prompt_processing/experts/xpf_test.zig");
-    _ = @import("../../prompt_processing/experts/xpf_wide_test.zig");
-    _ = @import("../../prompt_processing/experts/xpf_stage_test.zig");
-    _ = @import("../../prompt_processing/experts/xhot.zig");
-    _ = @import("../../prompt_processing/experts/xpf_cost.zig");
-    _ = @import("../../experts/loading/file/xrange.zig");
-    _ = @import("../../attention/sparse/pf_attn_test.zig");
-    _ = @import("../../prompt_processing/prefill_vram_test.zig");
-    _ = @import("../../attention/sparse/pf_sel_test.zig");
-    _ = @import("../../speculative_decoding/copying/needle_test.zig");
-    _ = @import("../../prompt_processing/ttft_test.zig");
-    _ = @import("../../engram/ple_drop_test.zig");
-    _ = @import("../../engram/ple_gpu_test.zig");
-    _ = @import("../../engram/ple_vram_test.zig");
-    _ = @import("../../hardware/filemap.zig");
-    _ = @import("../../experts/loading/small_ram/willneed.zig");
-    _ = @import("../../prompt_processing/experts/pf_warm.zig");
-    _ = @import("../../hardware/cpu/linalg.zig");
-    _ = @import("../../../model_files/quantization/fitting/gptq.zig");
-    _ = @import("../../../model_files/quantization/fitting/refine.zig");
-    _ = @import("../../../model_files/quantization/fitting/xtune.zig");
-    _ = @import("../../../model_files/quantization/fitting/stune.zig");
-    _ = @import("../../../model_files/quantization/fitting/gptaq.zig");
-    _ = @import("../../prompt_processing/walk.zig");
-    _ = @import("../../../model_files/quantization/fitting/gptq_layer_test.zig");
-    _ = @import("../../speculative_decoding/spec.zig");
-    _ = @import("../../prompt_processing/prefill_test.zig");
-    _ = @import("../../hardware/cpu/math.zig");
-    _ = @import("../../attention/sparse/indexer.zig");
-    _ = @import("../../hardware/cpu/pool.zig");
-    _ = @import("../../chats/session.zig");
-    _ = @import("../../../model_files/quantization/measuring/sensitivity.zig");
-    _ = @import("../../text_generation/many_chats/batch.zig");
-    _ = @import("../../text_generation/many_chats/batch_dev_test.zig");
-    _ = @import("../../text_generation/many_chats/batch_pp_test.zig");
-    _ = @import("../../chats/prefix_cache.zig");
-    _ = @import("../../chats/conv_file.zig");
-    _ = Mtp;
-    _ = draft_vocab;
-    _ = mtp_x;
-    _ = ple_vram;
-    _ = lowrank_head;
-    _ = vision;
-    _ = vision_lazy;
-    _ = image;
-    _ = vision_input;
-    _ = vision_rand;
-    _ = @import("../../vision/vision_attn.zig");
-    _ = @import("../../vision/vision_gpu.zig");
-    _ = @import("../../vision/vision_gpu_test.zig");
-    _ = @import("state.zig");
-    _ = placement;
-    _ = ram_budget;
-    _ = @import("../../hardware/cpu/trunk8.zig");
-    _ = placement_mac;
-    _ = @import("../../experts/loading/mac/xwrap.zig");
-    _ = @import("../../experts/loading/mac/xwrap_test.zig");
-    _ = @import("../../speculative_decoding/drafters/metal_drafts.zig");
-    _ = kv_room;
-    _ = startup;
-    _ = trunk_cache;
-    _ = warm;
-}
-
-test "decodeBatchStreams gives each position's final streams, as step does" {
-    const gpa = std.testing.allocator;
-    var ckpt = Checkpoint.init(gpa);
-    defer ckpt.deinit();
-    try ckpt.addSafetensors(testdata.model);
-    var model = try Model.init(gpa, &ckpt, testdata.config);
-    defer model.deinit();
-    var a = try State.init(gpa, &model);
-    defer a.deinit();
-    var b = try State.init(gpa, &model);
-    defer b.deinit();
-    const tokens = [_]u32{ 11, 22, 33, 44, 55 };
-    const W = a.streams.len;
-    const rows = try gpa.alloc(f32, tokens.len * W);
-    defer gpa.free(rows);
-    _ = try model.step(&a, 7, false);
-    _ = try model.step(&b, 7, false);
-    try model.decodeBatchStreams(&a, &tokens, null, rows);
-    for (tokens, 0..) |t, i| {
-        _ = try model.step(&b, t, false);
-        for (b.streams, rows[i * W ..][0..W]) |want, got| try std.testing.expectApproxEqAbs(want, got, 1e-4);
-    }
-    try std.testing.expectError(error.InvalidLogitsLength, model.decodeBatchStreams(&a, tokens[0..1], rows[0..0], null));
-    try std.testing.expectError(error.InvalidStreamsLength, model.decodeBatchStreams(&a, tokens[0..1], null, rows[0 .. W - 1]));
-    try model.decodeBatchStreams(&a, tokens[0..1], null, rows[0..W]);
-    _ = try model.step(&b, tokens[0], false);
-    try std.testing.expectEqualSlices(f32, a.streams, rows[0..W]);
-    for (b.streams, rows[0..W]) |want, got| try std.testing.expectApproxEqAbs(want, got, 1e-4);
-}
-
 /// Every PLE head's rows inside the table: not empty (the hash is taken modulo its size).
-fn pleHeadsOk(sizes: []const u64, offs: []const u64, total_rows: usize) bool {
+pub fn pleHeadsOk(sizes: []const u64, offs: []const u64, total_rows: usize) bool {
     for (sizes, offs) |n, o| {
         const end = std.math.add(u64, o, n) catch return false;
         if (n == 0 or end > total_rows) return false;
@@ -768,28 +587,15 @@ fn pleHeadsOk(sizes: []const u64, offs: []const u64, total_rows: usize) bool {
     return true;
 }
 
-test "pleHeadsOk checks every head, empty ones and overflow" {
-    try std.testing.expect(pleHeadsOk(&.{ 4, 4 }, &.{ 0, 4 }, 8));
-    try std.testing.expect(!pleHeadsOk(&.{ 9, 4 }, &.{ 0, 4 }, 8)); // not only the last head
-    try std.testing.expect(!pleHeadsOk(&.{ 0, 4 }, &.{ 0, 4 }, 8));
-    try std.testing.expect(!pleHeadsOk(&.{ 2, 4 }, &.{ std.math.maxInt(u64), 4 }, 8));
-}
-
 /// A_log to a_exp = exp(A_log) in place. A NaN, or a value past ln(f32 max) (88.7), would make
 /// a_exp inf or NaN and the GDN state NaN (the GPU chunk kernels subtract inf - inf).
-fn expALog(v: []f32) !void {
+pub fn expALog(v: []f32) !void {
     for (v) |*x| {
         if (!(x.* <= 80)) return error.BadALog; // (also NaN)
         x.* = @exp(x.*);
     }
 }
 
-test "A_log: a value that overflows exp or is NaN fails the load" {
-    var ok = [_]f32{ 0, 1, -3 };
-    try expALog(&ok);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), ok[0], 1e-6);
-    var big = [_]f32{ 1, 89 };
-    try std.testing.expectError(error.BadALog, expALog(&big));
-    var nan = [_]f32{std.math.nan(f32)};
-    try std.testing.expectError(error.BadALog, expALog(&nan));
+test {
+    _ = @import("model_test.zig");
 }

@@ -603,7 +603,7 @@ pub const Pool = struct {
     }
 
     /// CPU charge (usec) of the shell's cgroup from cpu.stat; null without one.
-    fn cgCpuUsec(cg: []const u8) ?u64 {
+    pub fn cgCpuUsec(cg: []const u8) ?u64 {
         var path_buf: [512]u8 = undefined;
         const path = bufPrintZ(&path_buf, "{s}/cpu.stat", .{cg}) orelse return null;
         const fd = libc.open(path.ptr, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
@@ -801,7 +801,7 @@ fn innerPid(bwrap_pid: i32) i32 {
 }
 
 /// utime+stime+cutime+cstime (clock ticks) of `pid`, or null.
-fn cpuTicks(pid: i32) ?u64 {
+pub fn cpuTicks(pid: i32) ?u64 {
     if (pid <= 0 or builtin.os.tag != .linux) return null;
     var path_buf: [64]u8 = undefined;
     const path = bufPrintZ(&path_buf, "/proc/{d}/stat", .{pid}) orelse return null;
@@ -845,7 +845,7 @@ const ExecOut = struct {
 /// a tail that could be the start of the end marker (a marker straddling
 /// reads) plus the marker's leading separator newline. `finish` drops the
 /// marker line itself. Past the cap nothing is emitted, but scanning goes on.
-const Emitter = struct {
+pub const Emitter = struct {
     emit: ?Emit,
     cap: usize,
     marker: []const u8,
@@ -855,7 +855,7 @@ const Emitter = struct {
     dead: bool = false, // a push failed: stop emitting (never a partial chunk)
     full: bool = false, // the cap was reached: nothing more is emitted or held
 
-    fn deinit(e: *Emitter, a: std.mem.Allocator) void {
+    pub fn deinit(e: *Emitter, a: std.mem.Allocator) void {
         e.buf.deinit(a);
     }
 
@@ -869,7 +869,7 @@ const Emitter = struct {
     /// `chunk` is fresh stdout (already counted in `out`); emit what is safe:
     /// everything but a tail that could be a marker straddling reads, and
     /// nothing from the marker on.
-    fn push(e: *Emitter, a: std.mem.Allocator, chunk: []const u8) void {
+    pub fn push(e: *Emitter, a: std.mem.Allocator, chunk: []const u8) void {
         if (e.emit == null or e.cap == 0 or e.marked or e.dead or e.full or e.fed >= e.cap) return;
         // a dropped chunk would make the emitted text a hole in the result:
         // latch emission off instead (finish()'s prefix check then refuses)
@@ -925,7 +925,7 @@ const Emitter = struct {
     /// End of stream: `final` is the result's stdout. Emits the held tail
     /// (nothing when the marker was seen: push stopped before it, and the
     /// separator is ours), so emit sees exactly the stdout, capped.
-    fn finish(e: *Emitter, final: []const u8) void {
+    pub fn finish(e: *Emitter, final: []const u8) void {
         if (e.emit == null or e.cap == 0 or e.marked or e.dead) return;
         const room = e.cap -| e.fed;
         if (room == 0) return;
@@ -967,7 +967,7 @@ fn syntaxErrorExec(a: std.mem.Allocator, s: *Shell) ExecOut {
 /// passes `cat <<EOF` with no terminator (warning only, rc 0), yet inside the
 /// warm shell that swallows the marker line. Runs host-side (the command text
 /// only; nothing executes). No bash found: true (the warm shell will judge).
-fn bashSyntaxOk(a: std.mem.Allocator, io: std.Io, code: []const u8) bool {
+pub fn bashSyntaxOk(a: std.mem.Allocator, io: std.Io, code: []const u8) bool {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -993,7 +993,7 @@ fn bashSyntaxOk(a: std.mem.Allocator, io: std.Io, code: []const u8) bool {
 /// True when every `<<DELIM`/`<<-DELIM` heredoc in `code` (outside quotes and
 /// comments, approximately) has its terminator line. A `<<<` here-string is not
 /// a heredoc. False negatives only cost the parse check above.
-fn heredocsClosed(code: []const u8) bool {
+pub fn heredocsClosed(code: []const u8) bool {
     var open: std.ArrayList([]const u8) = .empty;
     defer open.deinit(std.heap.page_allocator);
     var i: usize = 0;
@@ -1478,132 +1478,5 @@ const py_driver =
 ;
 
 test {
-    _ = @import("warm_test.zig");
-}
-
-test "emitter: byte at a time, marker split across writes, cap on a utf-8 boundary" {
-    const Sink = struct {
-        fn f(ctx: *anyopaque, bytes: []const u8) void {
-            const buf: *std.ArrayList(u8) = @ptrCast(@alignCast(ctx));
-            buf.appendSlice(std.heap.c_allocator, bytes) catch {};
-        }
-    };
-    const a = std.testing.allocator;
-    // marker (33 bytes) fed one byte at a time: never reaches the sink;
-    // the separator newline before it is ours and is dropped too
-    {
-        var got: std.ArrayList(u8) = .empty;
-        defer got.deinit(std.heap.c_allocator);
-        var e = Emitter{ .emit = .{ .ctx = &got, .f = Sink.f }, .cap = 1 << 20, .marker = "0123456789abcdef0123456789abcdef:" };
-        defer e.deinit(a);
-        for ("hello\n\n0123456789abcdef0123456789abcdef:42\n") |b| e.push(a, &.{b});
-        // the command's newline streams; our separator before the marker is
-        // dropped and the marker line itself never reaches the sink
-        try std.testing.expectEqualStrings("hello\n", got.items);
-    }
-    // no marker: finish hands back the held tail (the newline push held)
-    {
-        var got: std.ArrayList(u8) = .empty;
-        defer got.deinit(std.heap.c_allocator);
-        var e = Emitter{ .emit = .{ .ctx = &got, .f = Sink.f }, .cap = 1 << 20, .marker = "0123456789abcdef0123456789abcdef:" };
-        defer e.deinit(a);
-        for ("ab\nc") |b| e.push(a, &.{b});
-        e.finish("ab\nc");
-        try std.testing.expectEqualStrings("ab\nc", got.items);
-    }
-    // multibyte over the cap: cut before the sequence, never inside it
-    {
-        var got: std.ArrayList(u8) = .empty;
-        defer got.deinit(std.heap.c_allocator);
-        var e = Emitter{ .emit = .{ .ctx = &got, .f = Sink.f }, .cap = 3, .marker = "0123456789abcdef0123456789abcdef:" };
-        defer e.deinit(a);
-        e.push(a, "ab\xc3\xa9cd\xc3\xa9"); // cap 3 lands on the continuation byte
-        try std.testing.expectEqualStrings("ab", got.items);
-        e.finish("ab\xc3\xa9cd\xc3\xa9");
-        try std.testing.expectEqualStrings("ab", got.items);
-    }
-    // the cap cut short by a straddling sequence still ends emission: later
-    // output is neither streamed (a hole) nor kept in buf (it grew unbounded)
-    {
-        var got: std.ArrayList(u8) = .empty;
-        defer got.deinit(std.heap.c_allocator);
-        var e = Emitter{ .emit = .{ .ctx = &got, .f = Sink.f }, .cap = 3, .marker = "0123456789abcdef0123456789abcdef:" };
-        defer e.deinit(a);
-        e.push(a, "ab\xc3\xa9");
-        const xs: [1024]u8 = @splat('x');
-        for (0..64) |_| e.push(a, &xs);
-        try std.testing.expectEqualStrings("ab", got.items);
-        try std.testing.expectEqual(@as(usize, 0), e.buf.items.len);
-    }
-}
-
-test "heredocsClosed: quotes and << inside a body or arithmetic are not shell (tools2 #1 #37)" {
-    try std.testing.expect(heredocsClosed("cat > n.md <<EOF\nDon't stop\nEOF\n"));
-    try std.testing.expect(heredocsClosed("cat <<'X'\nsay \"hi\n<<Y\nX\necho done"));
-    try std.testing.expect(heredocsClosed("echo $((1 << 3))\n"));
-    try std.testing.expect(!heredocsClosed("cat <<EOF\nDon't stop\n"));
-    try std.testing.expect(!heredocsClosed("cat <<EOF\nEOF2\n"));
-    try std.testing.expect(heredocsClosed("cat <<A; cat <<-B\na\nA\n\tb\n\tB\n"));
-}
-
-test "warm heredocs: closed, open, quoted, commented, here-string, tab form" {
-    // balanced heredoc passes the scan
-    try std.testing.expect(heredocsClosed("cat <<EOF\nhello\nEOF\n"));
-    // unterminated heredoc caught (bash -n only warns about this one)
-    try std.testing.expect(!heredocsClosed("cat <<EOF\nhello"));
-    // <<- with a tab-indented terminator
-    try std.testing.expect(heredocsClosed("cat <<-EOF\n\thello\n\tEOF\n"));
-    // quoted delimiter, unquoted delimiter, and a terminator that is only a prefix
-    try std.testing.expect(heredocsClosed("cat <<'END'\nx\nEND\n"));
-    try std.testing.expect(!heredocsClosed("cat <<END\nx\nEN\n"));
-    try std.testing.expect(!heredocsClosed("cat <<END\nx\nENDX\n"));
-    // a here-string is not a heredoc
-    try std.testing.expect(heredocsClosed("cat <<<word\n"));
-    // << in quotes or in a comment opens nothing
-    try std.testing.expect(heredocsClosed("echo '<<EOF'\n"));
-    try std.testing.expect(heredocsClosed("# cat <<EOF\necho ok\n"));
-    // two heredocs, both closed in order; only the first closed still fails
-    try std.testing.expect(heredocsClosed("cat <<A <<B\na\nA\nb\nB\n"));
-    try std.testing.expect(!heredocsClosed("cat <<A <<B\na\nA\nb\n"));
-    // empty / whitespace code has no heredoc
-    try std.testing.expect(heredocsClosed(""));
-    try std.testing.expect(heredocsClosed("  \n\t\n"));
-}
-
-test "warm parse: bashSyntaxOk accepts empty/valid, rejects unbalanced quote" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    try std.testing.expect(bashSyntaxOk(a, std.testing.io, ""));
-    try std.testing.expect(bashSyntaxOk(a, std.testing.io, " \n\t\n"));
-    try std.testing.expect(bashSyntaxOk(a, std.testing.io, "echo hi"));
-    try std.testing.expect(bashSyntaxOk(a, std.testing.io, "cat <<EOF\nhi\nEOF\n"));
-    try std.testing.expect(!bashSyntaxOk(a, std.testing.io, "echo \"unterminated"));
-    try std.testing.expect(!bashSyntaxOk(a, std.testing.io, "cat <<EOF\nhi\n"));
-}
-
-test "warm cpu: cgCpuUsec and cpuTicks fail closed on bad input" {
-    // no such cgroup -> null (the caller falls back / treats as unknown)
-    try std.testing.expectEqual(@as(?u64, null), Pool.cgCpuUsec("/sys/fs/cgroup/zinc-nonexistent-xyz"));
-    try std.testing.expectEqual(@as(?u64, null), cpuTicks(0));
-    try std.testing.expectEqual(@as(?u64, null), cpuTicks(-3));
-    // an implausible huge pid has no /proc/stat
-    try std.testing.expectEqual(@as(?u64, null), cpuTicks(2_000_000_000));
-}
-
-test "emitter: a failed push latches emission off (never a partial chunk)" {
-    const Sink = struct {
-        fn f(ctx: *anyopaque, bytes: []const u8) void {
-            const buf: *std.ArrayList(u8) = @ptrCast(@alignCast(ctx));
-            buf.appendSlice(std.heap.c_allocator, bytes) catch {};
-        }
-    };
-    var got: std.ArrayList(u8) = .empty;
-    defer got.deinit(std.heap.c_allocator);
-    var e = Emitter{ .emit = .{ .ctx = &got, .f = Sink.f }, .cap = 1 << 20, .marker = "0123456789abcdef0123456789abcdef:" };
-    defer e.deinit(std.testing.allocator);
-    // dead from the start: push and finish emit nothing
-    e.dead = true;
-    e.push(std.testing.allocator, "hello\n");
-    e.finish("hello\n");
-    try std.testing.expectEqualStrings("", got.items);
+    _ = @import("warm_script_text_test.zig");
 }
