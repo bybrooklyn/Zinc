@@ -30,13 +30,14 @@ The rest is for work on Zinc itself: `compile`, `quant`, `calib`, `calib-gen`, `
 
 ## `zinc -p`
 
-With a server running it uses that; else it starts one, which stays for the next task and ends when unused (`server_idle_min`; `zn stop` ends it at once). A connected provider's model answers where Zinc's own is not on the computer. It has the tools of the chat and nobody to ask, so what would ask is refused and named at the end.
+With a server running it uses that; else it starts one, which stays for the next task and ends when unused (`server_idle_min`; `zn stop` ends it at once). The model last chosen in the chat answers (`zn chat -p`: always Zinc's own); a connected provider's where Zinc's own is not on the computer. It has the tools of the chat and nobody to ask, so what would ask is refused and named at the end.
 
 | Flag | Effect |
 |---|---|
 | `-p -` | The task comes from the input. |
-| `--output-format text\|json\|stream-json` | The answer; one object `{answer, reasoning, usage, truncated, outcome, refused}`; or an event a line: `reasoning_delta`, `text_delta`, `again` (what came of the answer is void and comes anew), `tool_call`, `tool_result`, `context_full`, `looped` (a reply that repeated itself was ended), and `final` with `text`, `usage`, `outcome` and `refused`. |
+| `--output-format text\|json\|stream-json` | The answer; one object `{answer, reasoning, model, cost, usage, truncated, outcome, refused}` (`cost`: dollars of the whole run, `null` where Zinc does not know the price; `usage`: of the last reply); or an event a line: `reasoning_delta`, `text_delta`, `again` (what came of the answer is void and comes anew), `tool_call`, `tool_result`, `context_full`, `looped` (a reply that repeated itself was ended), and `final` with `text`, `usage`, `outcome` and `refused`. |
 | `--allowed-tools a,b` | Only these tools, without a question. The sandbox stays. `--no-tools`: none. |
+| `--use NAME` | This once with that model: `PROVIDER/MODEL` (`openrouter/mistralai/mistral-5-flash`), a word of its name, or `zinc` for its own. What you chose with `/model` stays. Not with `-c` or `--resume`: a chat keeps its model. The first line on stderr says who answers. |
 | `--cwd DIR` | Work in another folder. |
 | `--timeout SEC`, `--max-turns N` | An end after so long, or so many steps. |
 

@@ -83,6 +83,9 @@ pub const Headless = struct {
     /// (from a chat with a project: commands and files, their text kept here)
     names: ?std.mem.Allocator = null,
     whys: std.ArrayList([]const u8) = .empty, // of each
+    /// Who answered, "provider/model" ("zinc": its own), and what all of it cost in dollars; null: nobody knows.
+    model: []const u8 = "zinc",
+    cost: ?f64 = 0,
 
     /// stream-json: like text, but each delta and tool step is one JSON line.
     pub fn sink(h: *Headless) loop.Sink {
@@ -154,6 +157,8 @@ pub const Headless = struct {
         ms: ?u64 = null,
         usage: ?Usage = null,
         outcome: ?[]const u8 = null,
+        model: ?[]const u8 = null,
+        cost: ?f64 = null, // (left out where nobody knows it)
         refused: ?[]const []const u8 = null,
     };
 
@@ -196,11 +201,13 @@ pub const Headless = struct {
     pub fn finish(h: *Headless, text: []const u8, reasoning: []const u8, u: Usage, outcome: Outcome) !void {
         switch (h.fmt) {
             .text => {},
-            .stream_json => try h.line(.{ .type = "final", .text = text, .usage = u, .outcome = @tagName(outcome), .refused = h.refused.items }),
+            .stream_json => try h.line(.{ .type = "final", .text = text, .model = h.model, .cost = h.cost, .usage = u, .outcome = @tagName(outcome), .refused = h.refused.items }),
             .json => {
                 const doc = .{
                     .answer = text,
                     .reasoning = reasoning,
+                    .model = h.model,
+                    .cost = h.cost,
                     .usage = .{ .prompt_tokens = u.prompt, .cached_tokens = u.reused, .completion_tokens = u.tokens, .total_tokens = u.prompt + u.tokens },
                     .truncated = u.truncated,
                     .outcome = @tagName(outcome),

@@ -36,8 +36,8 @@ pub fn choose(c: *Chat, a: Allocator, want_: []const u8, why: *[]const u8) !?Cho
     const want = std.mem.trim(u8, want_, " \t\r\n\"'");
     if (want.len == 0) return usual;
     const now = w.now.load(.acquire);
-    const own = try std.mem.concat(a, u8, &.{ w.ownName(), " zinc qwen4 qwen local" });
-    if (all(own, want)) {
+    if (try isOwn(a, w, want)) {
+        const own = try std.mem.concat(a, u8, &.{ w.ownName(), " zinc qwen4 qwen local" });
         if (now == null) return .{};
         if (!w.zinc) {
             why.* = try std.fmt.allocPrint(a, "{s} does not run here now. Leave model out.", .{w.ownName()});
@@ -45,7 +45,8 @@ pub fn choose(c: *Chat, a: Allocator, want_: []const u8, why: *[]const u8) !?Cho
         }
         return if (try said(c, a, own, now)) .{ .as = .own } else try unasked(a, usual, w.ownName());
     }
-    const x = try find(c, w, a, want) orelse {
+    const s = c.sink();
+    const x = try find(w, a, want, .{ .ctx = s.ctx, .f = s.stop }) orelse {
         why.* = try std.fmt.allocPrint(a, "No connected model is called \"{s}\". Leave model out, or tell the user what there is: /model shows it.", .{want});
         return null;
     };
@@ -67,11 +68,10 @@ fn unasked(a: Allocator, usual: Choice, name: []const u8) !Choice {
 const Found = struct { provider: []const u8, model: Model };
 
 /// The newest model of that name: of the provider that has the chat, or else of the first one that has any.
-fn find(c: *Chat, w: *Who, a: Allocator, want: []const u8) !?Found {
+pub fn find(w: *Who, a: Allocator, want: []const u8, stop: wire.Stop) !?Found {
     for ([_]bool{ false, true }) |ask| {
         if (ask) { // what they have is not known yet
-            const s = c.sink();
-            lists.all(w, .{ .ctx = s.ctx, .f = s.stop }) catch return null;
+            lists.all(w, stop) catch return null;
         }
         const gs = try lists.groups(w, a, "");
         for ([_]bool{ true, false }) |whole| for (gs) |*g| {
@@ -84,6 +84,11 @@ fn find(c: *Chat, w: *Who, a: Allocator, want: []const u8) !?Found {
         };
     }
     return null;
+}
+
+/// Zinc's own model, by any of its names.
+pub fn isOwn(a: Allocator, w: *const Who, want: []const u8) !bool {
+    return all(try std.mem.concat(a, u8, &.{ w.ownName(), " zinc qwen4 qwen local" }), want);
 }
 
 const between = " \t\r\n/-_:.,;!?()\"'`";

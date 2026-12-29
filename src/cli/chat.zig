@@ -42,6 +42,7 @@ pub const usage_text =
     \\  zinc -c                   go on with the last chat here (--continue)
     \\  zinc --resume [ID]        go on with the latest chat anywhere, or with ID
     \\  zinc -p "TEXT"            do one task and print the answer (-p -: the task comes from the input)
+    \\  zinc --use NAME           this once with that model: PROVIDER/MODEL, a word of its name, or zinc for its own
     \\
     \\  In the chat, /help has the commands and keys, and /model connects other models (Claude, ChatGPT,
     \\  OpenRouter, Ollama, any compatible server). Zinc's own model answers when none was chosen; its
@@ -101,6 +102,7 @@ pub const Opts = struct {
     /// --resume [ID]: continue a saved conversation ("": the latest)
     resume_id: ?[]const u8 = null,
     go_on: bool = false, // -c: this folder's last conversation
+    use: ?[]const u8 = null, // --use NAME: who answers this time; what the user chose stays
     /// Headless (harness-only): --output-format text|json|stream-json.
     out_format: headless_zig.Format = .text,
     /// --max-turns N (0: the loop default, 8 steps)
@@ -194,7 +196,7 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             .{ "--model", "dir" },             .{ "--experts", "experts" }, .{ "--mtp", "mtp" },           .{ "--prompt", "prompt" },
             .{ "--image", "image" },           .{ "--system", "system" },   .{ "--think", "think" },       .{ "--temp", "temp" },
             .{ "--top-p", "top_p" },           .{ "--top-k", "top_k" },     .{ "--presence", "presence" }, .{ "--frequency", "frequency" },
-            .{ "--repetition", "repetition" }, .{ "--seed", "seed" },       .{ "--max-tokens", "max" },
+            .{ "--repetition", "repetition" }, .{ "--seed", "seed" },       .{ "--max-tokens", "max" },    .{ "--use", "use" },
         };
         inline for (strs) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = v;
@@ -310,7 +312,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var o = parseArgs(io, home, args) orelse {
         const cli_io = @import("cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
-        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
+        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--use", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
         if (std.mem.startsWith(u8, fault.flag, "-")) return cli_io.badFlag(stderr, "chat", fault.flag, "`zinc --help` lists them\n");
         try stderr.print("zinc: put a first message in quotes: zinc \"{s} ...\"\n", .{fault.flag});
         try stderr.flush();
@@ -384,6 +386,14 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         var st: Store = .{ .io = io, .dir = try Store.defaultDir(arena, io, home) };
         if (try @import("chat/own_model.zig").asked(arena, io, &st, try std.fmt.allocPrint(arena, "{s}/last.json", .{data}), o.resume_id, o.cwd orelse ".")) |by| {
             if (by.len == 0) main = null else if (who.s.d.pick(by) != null) main = by;
+        }
+    }
+    if (o.use) |want| {
+        const no = if (o.local or o.named) "--use is for a chat on the server or with a provider's model, not with --local, --model, --experts or --mtp" else if (o.go_on or o.resume_id != null) "a chat that goes on keeps its model: leave out --use, or -c and --resume" else try useThis(arena, &who, want, &main);
+        if (no) |s| {
+            try stderr.print("zinc: {s}\n", .{s});
+            try stderr.flush();
+            return @backingInt(config.ExitCode.usage);
         }
     }
     if (!o.local and !o.named and other_pc.on(&who)) {
@@ -1188,6 +1198,10 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     const oc: headless_zig.Outcome = if (stop.d.expired(x.io)) .timeout else if (failed) .error_reply else if (c.cut or last.role != .assistant) .truncated else .ok;
     if (oc == .timeout and std.mem.trim(u8, text, " \r\n\t").len == 0) text = try @import("chat/time_left.zig").noAnswer(x.arena, k, x.o.timeout_s);
     const s = r.last;
+    if (r.far()) |f| {
+        hl.model = f.by;
+        hl.cost = if (f.model.price != null) x.who.?.spent() else null;
+    }
     if (x.o.out_format == .text) try printAnswer(x.stdout, text) else try hl.finish(try text_mod.utf8Clean(x.arena, text), try text_mod.utf8Clean(x.arena, last.reasoning), .{ .prompt = s.prompt, .reused = s.reused, .tokens = s.tokens, .prefill_ns = s.prefill_ns, .decode_ns = s.decode_ns, .truncated = s.truncated }, oc);
     for (hl.refused.items, hl.whys.items) |what, why| try x.stderr.print("zinc: not done: {f}. {f}\n", .{ text_mod.safe(what), text_mod.safe(why) });
     if (oc == .timeout) try x.stderr.writeAll("zinc: stopped at --timeout\n");
@@ -1687,6 +1701,64 @@ test "a chat begins with what /config has set, and a settings file that cannot b
         try std.testing.expectEqual(@as(?u8, null), try x.quietly(&c));
         try std.testing.expectEqual(broken, std.mem.indexOf(u8, c.before, "settings.json cannot be read") != null);
     }
+}
+
+/// --use: `main` becomes the model called `want`, for this run alone. What is wrong with it, or null.
+fn useThis(a: std.mem.Allocator, w: *Who, want: []const u8, main: *?[]const u8) !?[]const u8 {
+    const sub_model = @import("chat/sub_model.zig");
+    if (try sub_model.isOwn(a, w, want)) {
+        main.* = null;
+        return if (w.installed or w.fallback() == null) null else "Zinc's own model is not on this computer (zn setup brings it)";
+    }
+    if (w.s.d.pick(want) != null) {
+        main.* = want;
+        return null;
+    }
+    const Stop = struct {
+        fn f(_: *anyopaque) bool {
+            return @import("../sys/shutdown.zig").requested();
+        }
+    };
+    if (try sub_model.find(w, a, want, .{ .ctx = w, .f = Stop.f })) |x| {
+        try w.s.know(x.provider, x.model); // (not saved: the user did not choose it)
+        main.* = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.provider, x.model.id });
+        return null;
+    }
+    var l: std.ArrayList(u8) = .empty;
+    for (w.s.d.providers) |*p| try l.print(a, "{s}{s}", .{ if (l.items.len > 0) ", " else "", p.id });
+    return try std.fmt.allocPrint(a, "no connected model is called \"{s}\". Connected: {s}. /providers in the chat adds one, /model lists the models.", .{ want, if (l.items.len > 0) l.items else "nobody" });
+}
+
+test "--use: a model for this run alone; Zinc's own by name; what is not there is said" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const o = parseArgs(std.testing.io, "/nonexistent", &.{ "-p", "x", "--use", "at-x/big" }).?;
+    try std.testing.expectEqualStrings("at-x/big", o.use.?);
+    try std.testing.expect(!o.local and !o.named);
+    var x: @import("chat/who_test.zig").Two = undefined;
+    try x.init(&.{}, &.{});
+    defer x.deinit();
+    try x.connect();
+    const a = x.g.ar.allocator();
+    const w = &x.w;
+    w.installed = true;
+    try w.s.connect(.{ .id = "at-y", .name = "Other", .url = "http://127.0.0.1:1/v1", .key = .none });
+    _ = try w.s.use("at-y", .{ .id = "team/Small-2", .name = "" });
+    try w.s.save();
+    const was = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, w.s.file, a, .unlimited);
+    var main: ?[]const u8 = w.s.d.main;
+    for ([_][2][]const u8{ .{ "at-x/big", "at-x/big" }, .{ "Big One", "at-x/big" }, .{ "at-y/team/Small-2", "at-y/team/Small-2" }, .{ "small", "at-y/team/Small-2" } }) |c| {
+        try std.testing.expectEqual(@as(?[]const u8, null), try useThis(a, w, c[0], &main));
+        try std.testing.expectEqualStrings(c[1], main.?);
+        try std.testing.expect(try w.conn(main.?) != null);
+    }
+    for ([_][]const u8{ "zinc", "qwen4" }) |n| {
+        main = "at-x/big";
+        try std.testing.expectEqual(@as(?[]const u8, null), try useThis(a, w, n, &main));
+        try std.testing.expect(main == null);
+    }
+    const no = (try useThis(a, w, "nobody-9", &main)).?;
+    try std.testing.expect(std.mem.indexOf(u8, no, "\"nobody-9\". Connected: at-x, at-y.") != null);
+    try std.testing.expectEqualStrings(was, try std.Io.Dir.cwd().readFileAlloc(std.testing.io, w.s.file, a, .unlimited));
 }
 
 /// projectHeadless in a folder of its own, for the tests of -p.
