@@ -201,7 +201,7 @@ pub const DSpine2 = struct {
     lm: Ptr = 0, // the target's lm_head rows (int8, a scale per 64)
     lm_rb: u32 = 0,
     lm_head: Mat,
-    q4: bool = false, // (ZINC_DS2_4BIT=1)
+    q4: bool = false, // (fourBit)
     l: [layers]Layer = undefined,
     hop: [hops]Hop = undefined,
     e: struct { aux_norm: Ptr, aux_down: Mat, aux_up: Mat, m_e: Ptr, m_h: Ptr, eh: Mat, s_e: Ptr, s_h: Ptr, s_down: Mat, s_up: Ptr, slot: Ptr, ctx: Mat, ctx_norm: Ptr, probs: Ptr, core: Mat, toks: Ptr = 0, novel: Ptr = 0, norm: Ptr } = undefined,
@@ -255,9 +255,17 @@ pub const DSpine2 = struct {
         d.gpa.destroy(d);
     }
 
-    /// VRAM a checkpoint takes: its matrices in int8, the rest and the buffers (~70 MB of logits, KV rows).
+    /// The layers' matrices in 4-bit: under CUDA unless ZINC_DS2_4BIT=0. Elsewhere it is not tried yet: only with ZINC_DS2_4BIT=1.
+    /// (0.5% fewer tokens a round than int8, each round 0.4 ms shorter, 204 MB less.)
+    pub fn fourBit() bool {
+        if (std.c.getenv("ZINC_DS2_4BIT")) |v| return std.mem.eql(u8, std.mem.span(v), "1");
+        return !hal.metal and !hal.hip and hal.api == .cuda;
+    }
+
+    /// VRAM a checkpoint takes: its matrices in int8 (or most in 4-bit), the rest and the buffers (~70 MB of logits, KV rows).
     pub fn gpuBytes(file: u64) u64 {
-        return file / 2 + file / 60 + 84 * 1024 * 1024;
+        const int8 = file / 2 + file / 60 + 84 * 1024 * 1024;
+        return if (fourBit()) int8 - file / 100 * 19 else int8;
     }
 
     // ---- weights ----

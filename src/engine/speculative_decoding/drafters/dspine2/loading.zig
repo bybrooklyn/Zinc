@@ -39,7 +39,7 @@ pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embe
     const d = try gpa.create(DSpine2);
     d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
     errdefer d.deinit();
-    d.q4 = std.mem.eql(u8, std.mem.span(std.c.getenv("ZINC_DS2_4BIT") orelse "0"), "1");
+    d.q4 = DSpine2.fourBit();
     d.taps.tail = 3;
     d.taps.stay = true;
     inline for (kernel_names) |n| @field(d.kn, n[0]) = try gpu.func(n[1]);
@@ -143,7 +143,7 @@ pub fn rawOf(d: *DSpine2, n: []const u8) !Ptr {
     return d.raw((d.ckpt.get(n) orelse return error.MissingTensor).data);
 }
 
-/// ZINC_DS2_4BIT=1: the layers' and the corrector's matrices of the widths the 4-bit kernels are built
+/// With fourBit: the layers' and the corrector's matrices of the widths the 4-bit kernels are built
 /// for (2048, 4096) as q4g64; all others stay int8. Other drafts than int8 gives (the target checks each).
 pub fn four(d: *const DSpine2, n: []const u8, cols: usize) bool {
     return d.q4 and (std.mem.startsWith(u8, n, "layers.") or std.mem.startsWith(u8, n, "tail_corrector.")) and
