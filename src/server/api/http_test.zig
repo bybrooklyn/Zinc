@@ -245,6 +245,7 @@ test "tool_choice none drops the call; single-call caps at one (buffered)" {
     const two = ctl.marked("<tool_call>{\"name\":\"ls\",\"arguments\":{}}</tool_call><tool_call>{\"name\":\"pwd\",\"arguments\":{}}</tool_call><|im_end|>");
     const none: grammar_req.ToolPolicy = .{ .no_tools = true };
     const single: grammar_req.ToolPolicy = .{ .single_call = true };
+    http.reply_truncated = false; // an earlier test may have left it on
     defer http.reply_stop = null;
     const OaContent = struct {
         fn f(a: std.mem.Allocator, raw: []const u8, thinking: bool, pol: grammar_req.ToolPolicy) ![]u8 {
@@ -288,6 +289,7 @@ test "tool_choice none drops the call; single-call caps at one (buffered)" {
 test "Anthropic reply cut at a stop string: stop_sequence names it" {
     const alloc = std.testing.allocator;
     try std.testing.expectEqualStrings("ab", try cutAtStop(std.testing.allocator, "abENDcd", &.{ "zz", "END" }));
+    http.reply_truncated = false; // an earlier test may have left it on
     defer http.reply_stop = null;
     const r = try formatAnthropicResponseWithThinking(alloc, "ab", false);
     defer alloc.free(r);

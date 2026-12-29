@@ -216,7 +216,7 @@ test "zn eval against the tiny model, end to end" {
     try env.put("HOME", home);
     try env.put("PATH", "/usr/bin:/bin");
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const data = try std.fmt.allocPrint(a, "{s}/evals", .{cwd_buf[0..try std.Io.Dir.cwd().realPath(io, &cwd_buf)]});
+    const data = try std.fmt.allocPrint(a, "{s}/benchmarks/answer_quality", .{cwd_buf[0..try std.Io.Dir.cwd().realPath(io, &cwd_buf)]});
     const argv = [_][]const u8{ zn_exe, "eval", "--dry", "--local", dir, "--serve", "--gpu off --threads 1 --ctx 16384 --sessions 1", "--data", data, "--compare" };
     var outs: [2][]const u8 = undefined;
     for (&outs) |*o| {

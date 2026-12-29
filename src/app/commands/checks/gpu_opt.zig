@@ -228,7 +228,7 @@ test "retryPending with nothing pending reports the trunk resident" {
 test "trunk released: the budget re-split is wired in setup (no skipped matrices)" {
     const src = @embedFile("gpu_opt.zig");
     try std.testing.expect(std.mem.indexOf(u8, src, "trunkReleased(out, model)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, src, "if (s.matrices > 0) try @import(\"load.zig\").trunkReleased(out, model)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "if (s.matrices > 0) try @import(\"../server/load.zig\").trunkReleased(out, model)") != null);
 }
 
 /// The converted trunk on disk (trunk_cache.zig) for the checkpoint load.model opened:
