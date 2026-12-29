@@ -145,6 +145,7 @@ pub const Scheduler = struct {
             s.watch = .init();
         }
         s.cache.spill = slots.settings.conv; // evicted prefixes worth reading back go to disk
+        s.cache.live_points = true; // begin trims
         s.cache.saver = &s.saver; // their writes run on the saver's helper, never here
         s.cache.chats = .{ .ctx = s, .held = heldWhole, .idle = worthIdle };
         s.saver.store = slots.settings.conv; // the helper's spill store
@@ -735,6 +736,7 @@ pub const Scheduler = struct {
         const r = try ss.reuse(t.prompt);
         ttft.add(.lookup, t_look);
         s.cache.claim(t.prompt, t.chat);
+        s.cache.trim(); // the slot may have held another chat
         ttft.note(t.prompt.len - r.start, r.start, 0, "");
         var grant = @min(t.max_tokens, ss.max_context - t.prompt.len);
         if (t.spec) { // no switch to NVFP4, no refusal that forgets: a draft that does not fit is skipped
@@ -758,6 +760,9 @@ pub const Scheduler = struct {
             };
             if (attn_dev.vram_only) grant = s.vramRoom(ss, t.prompt.len, grant) catch |e| return e;
             if (kv_share.admit(s, t, slot, grant) == .wait) return error.MemoryWait;
+            // where this message starts: a client leaves a stopped reply out of its next prompt, which then parts from the
+            // state behind the message, and without a point here most of a long chat is read again
+            if (r.kept and r.start > 0 and r.start == ss.st.pos) ss.share(t.prompt, .periodic);
         }
         const opts = s.drafts.options(slot, ss);
         const stream_fed = if (opts) |o| o.drafter.accept != null and !o.drafter.taps else false;
@@ -1386,6 +1391,7 @@ pub const Scheduler = struct {
         const part = s.near(t.prompt);
         const r = try ss.reuse(t.prompt);
         s.cache.claim(t.prompt, t.chat);
+        s.cache.trim(); // as at begin
         // the parked prefix was fed on the old slot: this slot's state is what reuse left
         // (below the reused end it is refed from there, past it nothing is fed twice)
         t.fed = r.start;

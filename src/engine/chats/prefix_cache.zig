@@ -12,6 +12,7 @@ const Image = @import("session.zig").Image;
 const conv_store = @import("conv_store.zig");
 const mem = @import("../memory_planner/mem.zig");
 const Saver = @import("disk_saver.zig").Saver;
+const refs = @import("../kv_cache/pages.zig").refs;
 
 pub const Entry = struct {
     tokens: []u32,
@@ -177,8 +178,53 @@ pub const Cache = struct {
     reuse_hits: [3]u64 = @splat(0), // by Source
     reuse_tokens: [3]u64 = @splat(0),
     misses: u64 = 0,
+    /// Somebody calls trim when a chat leaves its slot (the scheduler): points of chats longer than the budget.
+    live_points: bool = false,
 
-    const Held = struct { n: u32, bytes: usize };
+    /// n: entries that hold the page. all: n before freeable counts it down (0: it does not).
+    const Held = struct { n: u32, bytes: usize, all: u32 = 0 };
+
+    /// The newest points of a chat that thinning leaves alone.
+    const newest = 32;
+
+    /// What the entries keep from being freed: their copies, and the pages that nobody else holds. The rest is
+    /// a chat's that sits in its slot: a point of it costs its copies alone, however long the chat is.
+    pub fn kept(c: *const Cache) usize {
+        var n = c.copies;
+        var it = c.pages.iterator();
+        while (it.next()) |g| if (c.alone(g.key_ptr.*, g.value_ptr.n)) {
+            n += g.value_ptr.bytes;
+        };
+        return n;
+    }
+
+    /// (Where nobody calls trim every page counts: a chat's become the entries' alone unseen.)
+    fn alone(c: *const Cache, page: usize, holders: u32) bool {
+        return !c.live_points or refs(@ptrFromInt(page)) <= holders;
+    }
+
+    /// Whether no slot goes on over e: its last pages are the entries' alone.
+    fn left(c: *const Cache, e: *const Entry) bool {
+        for (e.snap.layers) |l| if (l.kv) |kv| for (kv) |r| if (r.pages.getLastOrNull()) |p| {
+            if (c.alone(@intFromPtr(p), c.pages.get(@intFromPtr(p)).?.n)) return true;
+        };
+        return false;
+    }
+
+    /// A chat left its slot, so its pages are the entries' own now: back under the budget. Its points
+    /// that would not fit without it go first and unwritten (the slot files the chat itself).
+    pub fn trim(c: *Cache) void {
+        while (c.kept() > c.budget) {
+            var at: ?usize = null;
+            for (c.entries.items, 0..) |e, i| if (e.kind != .pinned and e.bytes > c.budget and c.left(e) and (at == null or e.len > c.entries.items[at.?].len)) {
+                at = i;
+            };
+            if (at) |i| {
+                c.evictions += 1;
+                c.remove(i);
+            } else if (!c.evict(null, true)) return;
+        }
+    }
 
     pub fn init(gpa: std.mem.Allocator, budget: usize) Cache {
         return .{ .gpa = gpa, .budget = budget };
@@ -282,7 +328,7 @@ pub const Cache = struct {
         if (c.known(tokens, kind)) return;
         // weighed before the fork: a refused one costs no copy of the recurrent state
         const bytes = bytesFor(st);
-        try c.weigh(bytes, c.addedBy(st), kind);
+        try c.weigh(bytes, c.addedBy(st), copiesOf(st), kind);
         var snap = try Snapshot.init(c.gpa, st);
         snap.save(st) catch |e| {
             snap.deinit();
@@ -304,7 +350,7 @@ pub const Cache = struct {
         var snap = made;
         std.debug.assert(snap.pos == tokens.len);
         if (c.known(tokens, kind)) return snap.deinit();
-        c.weigh(bytesOf(&snap), c.addedBySnap(&snap), kind) catch |e| {
+        c.weigh(bytesOf(&snap), c.addedBySnap(&snap), snap.copy_bytes, kind) catch |e| {
             snap.deinit();
             return e;
         };
@@ -327,9 +373,11 @@ pub const Cache = struct {
     }
 
     /// Refuses what the budget has no place for: `bytes` in all, `added` past the pages other
-    /// entries hold. A cadence point may add a quarter of the budget at most.
-    fn weigh(c: *Cache, bytes: usize, added: usize, kind: Kind) !void {
+    /// entries hold. A cadence point may add a quarter of the budget at most; one of a chat too long for
+    /// the budget is kept while the chat holds its pages (trim), for its `copies`.
+    fn weigh(c: *Cache, bytes: usize, added: usize, copies: usize, kind: Kind) !void {
         if (bytes <= c.budget and (kind != .periodic or added * 4 <= c.budget)) return;
+        if (c.live_points and kind == .periodic and copies * 4 <= c.budget) return;
         c.rejected += 1;
         return error.TooLarge;
     }
@@ -383,21 +431,55 @@ pub const Cache = struct {
         c.account(e, 1);
         if (kind == .pinned) _ = c.pin(tokens);
         if (kind == .periodic and e.bytes * 4 > c.budget) return c.fitLarge(e);
-        while (c.held > c.budget and c.evict(e, true)) {} // put pressure: prune on spill
+        while (c.kept() > c.budget and c.evict(e, true)) {} // put pressure: prune on spill
     }
 
     /// A cadence point of a long prompt: most of its pages are the points' before it. It takes
     /// room from other cadence points alone, and goes itself where all of theirs is not enough:
     /// one long prompt must not push out system prompts or what was restored.
     fn fitLarge(c: *Cache, e: *Entry) void {
-        if (c.held > c.budget and c.held - c.freeable(e) > c.budget) {
+        if (c.held <= c.budget) return;
+        var now = c.kept();
+        var copies: usize = 0; // of the points that may go: mostly enough, and freeable looks at each one's every page
+        for (c.entries.items) |x| if (x != e and x.rank() == @as(?u8, 0)) {
+            copies += x.snap.copy_bytes;
+        };
+        if (now > c.budget and now - copies > c.budget and now - c.freeable(e) > c.budget) {
             c.rejected += 1;
             return c.remove(std.mem.indexOfScalar(*Entry, c.entries.items, e).?);
         }
-        while (c.held > c.budget) c.removeAt(c.lowest(e).?, true);
+        while (now > c.budget) {
+            const at = c.crowded(e) orelse c.lowest(e) orelse return;
+            now -= c.entries.items[at].snap.copy_bytes;
+            c.removeAt(at, true);
+            if (now > c.budget) now = c.kept(); // with the pages that went too
+        }
     }
 
-    /// What dropping every unrestored cadence point but `keep` would take off `held`.
+    /// Of e's chat, past its newest points, the one whose neighbours lie closest together (null: none): without
+    /// it the way back grows least, so what is left of a long chat stands at even distances.
+    fn crowded(c: *const Cache, e: *const Entry) ?usize {
+        var before: [512]usize = undefined; // its points, by length
+        var n: usize = 0;
+        for (c.entries.items, 0..) |x, i| {
+            if (x == e or x.rank() != @as(?u8, 0) or x.len >= e.len or n == before.len or !std.mem.eql(u32, x.tokens, e.tokens[0..x.len])) continue;
+            var k = n;
+            while (k > 0 and c.entries.items[before[k - 1]].len > x.len) : (k -= 1) before[k] = before[k - 1];
+            before[k] = i;
+            n += 1;
+        }
+        if (n <= newest) return null;
+        var at: ?usize = null;
+        var least: usize = std.math.maxInt(usize);
+        for (0..n - newest) |k| {
+            const from = if (k == 0) 0 else c.entries.items[before[k - 1]].len;
+            const gap = c.entries.items[before[k + 1]].len - from;
+            if (gap < least) at, least = .{ before[k], gap };
+        }
+        return at;
+    }
+
+    /// What dropping every unrestored cadence point but `keep` would take off `kept`.
     fn freeable(c: *Cache, keep: *const Entry) usize {
         var n: usize = 0;
         for ([_]bool{ true, false }) |down| for (c.entries.items) |x| { // the counts down, then back
@@ -405,8 +487,14 @@ pub const Cache = struct {
             if (down) n += x.snap.copy_bytes;
             for (x.snap.layers) |l| if (l.kv) |kv| for (kv) |r| for (r.pages.items) |p| {
                 const g = c.pages.getPtr(@intFromPtr(p)).?;
-                if (down) g.n -= 1 else g.n += 1;
-                if (down and g.n == 0) n += g.bytes;
+                if (down) {
+                    if (g.all == 0) g.all = g.n;
+                    g.n -= 1;
+                    if (g.n == 0 and c.alone(@intFromPtr(p), g.all)) n += g.bytes;
+                } else {
+                    g.n += 1;
+                    if (g.n == g.all) g.all = 0;
+                }
             };
         };
         return n;
@@ -603,7 +691,7 @@ pub const Cache = struct {
     /// what is worth reading back; the pinned entry stays.
     pub fn shrinkTo(c: *Cache, budget: usize) void {
         c.budget = budget;
-        while (c.held > c.budget and c.evict(null, false)) {}
+        while (c.kept() > c.budget and c.evict(null, false)) {}
     }
 
     /// held: the copies plus every KV page, each once.
@@ -646,9 +734,18 @@ fn pageCount(s: *const Snapshot) usize {
 /// Whether s alone holds one of its KV pages.
 fn soleHolder(s: *const Snapshot) bool {
     for (s.layers) |l| if (l.kv) |kv| for (kv) |r| for (r.pages.items) |p| {
-        if (@import("../kv_cache/pages.zig").refs(p) == 1) return true;
+        if (refs(p) == 1) return true;
     };
     return false;
+}
+
+/// The bytes of `st` that a snapshot copies.
+fn copiesOf(st: *State) usize {
+    var n = bytesFor(st);
+    for (st.layers) |*ls| if (ls.attn) |*as| for (as.tables()) |r| {
+        n -= r.heldBytes();
+    };
+    return n;
 }
 
 /// bytesOf a snapshot of `st`, without making it.

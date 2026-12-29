@@ -65,13 +65,14 @@ const Server = struct {
         return one[0].reused;
     }
 
-    /// Room for what is held now and the last points of `chats` more like it, from here on.
+    /// Room for what is kept now and the last points of `chats` more like it, from here on: of chats that sit
+    /// in slots (a point costs its copies) or not (its pages too).
     fn tight(v: *Server, chats: usize) void {
         v.s.pause();
         defer v.s.unpause();
         var most: usize = 0;
-        for (v.s.cache.entries.items) |e| most = @max(most, e.bytes);
-        v.s.cache.budget = v.s.cache.held + chats * most;
+        for (v.s.cache.entries.items) |e| most = @max(most, if (v.slots.sessions.len > 2) e.snap.copy_bytes else e.bytes);
+        v.s.cache.budget = v.s.cache.kept() + chats * most;
     }
 
     fn spilled(v: *Server) u64 {
@@ -146,10 +147,8 @@ test "scheduler: a history that is edited early goes on from the nearest of the 
             try testing.expectEqual(@as(usize, 9), p.len);
             v.s.pause();
             defer v.s.unpause();
-            room = v.s.cache.held - 4 * v.s.cache.entries.items[0].snap.copy_bytes;
-            for (v.s.cache.entries.items) |e| if (e.len == 1024) {
-                other = e.bytes; // as much as the other chat's last point
-            };
+            other = v.s.cache.entries.items[0].snap.copy_bytes; // as much as the other chat's last point: it sits in a slot
+            room = v.s.cache.kept() - 4 * other;
             continue;
         }
         // the other chat's last point takes its own room, and no more
@@ -176,4 +175,68 @@ test "scheduler: chats asked once beside a long one have nothing written" {
         try testing.expect(try v.ask(long[0 .. 2000 + 300 * (k + 1)], false) >= 2000 + 300 * k);
     }
     try testing.expectEqual(@as(u64, 0), v.spilled());
+}
+
+/// `more` said in `chat` and answered in two tokens, which join it: how much of it was there already.
+fn turn(v: *Server, chat: *std.ArrayList(u32), more: []const u32) !usize {
+    const gpa = testing.allocator;
+    try chat.appendSlice(gpa, more);
+    var one = [_]sch.Client{.{ .prompt = chat.items, .max = 2 }};
+    defer one[0].got.deinit(gpa);
+    try sch.runAll(v.s, &v.rig.model, &one);
+    try testing.expectEqual(@as(?anyerror, null), one[0].err);
+    v.s.saver.wait();
+    try chat.appendSlice(gpa, one[0].got.items);
+    return one[0].reused;
+}
+
+test "a stopped reply that the next prompt leaves out: it goes on where the message before started, in a chat longer than the points' room" {
+    const gpa = testing.allocator;
+    var v: Server = undefined;
+    try v.init(1);
+    defer v.deinit();
+    var chat: std.ArrayList(u32) = .empty;
+    defer chat.deinit(gpa);
+    { // room for the copies of a few points, not for the chat's own pages
+        var st = try @import("../models/qwen4/state.zig").State.init(gpa, &v.rig.model);
+        defer st.deinit();
+        var sn = try @import("../chats/snapshot.zig").Snapshot.init(gpa, &st);
+        defer sn.deinit();
+        v.s.pause();
+        v.s.cache.budget = 6 * sn.copy_bytes;
+        v.s.unpause();
+    }
+    const long = text(0) ++ text(1) ++ text(2);
+    _ = try turn(&v, &chat, &long);
+    for (1..5) |k| _ = try turn(&v, &chat, &.{ 251, @intCast(k), 7, 252, 253 });
+    const before = chat.items.len;
+    _ = try turn(&v, &chat, &.{ 251, 40, 7, 252, 253 });
+    {
+        v.s.pause();
+        defer v.s.unpause();
+        var most: usize = 0;
+        for (v.s.cache.entries.items) |e| most = @max(most, e.bytes);
+        try testing.expect(most > v.s.cache.budget); // the chat alone is more than the room
+        try testing.expect(v.s.cache.copies <= v.s.cache.budget);
+    }
+    chat.shrinkRetainingCapacity(before + 3); // stopped: the message stays, its reply does not
+    const reused = try turn(&v, &chat, &.{ 251, 41, 7, 252, 253 });
+    std.testing.expect(reused + 2 >= before) catch |e| {
+        std.debug.print("reused {d} of {d}\n", .{ reused, before });
+        return e;
+    };
+
+    // another chat takes the slot: what the points hold alone is back within the room
+    var other: std.ArrayList(u32) = .empty;
+    defer other.deinit(gpa);
+    _ = try turn(&v, &other, &text(9));
+    _ = try turn(&v, &other, &.{ 251, 3, 7, 252, 253 });
+    v.s.pause();
+    defer v.s.unpause();
+    var alone: usize = v.s.cache.copies;
+    var it = v.s.cache.pages.iterator();
+    while (it.next()) |g| if (@import("../kv_cache/pages.zig").refs(@ptrFromInt(g.key_ptr.*)) <= g.value_ptr.n) {
+        alone += g.value_ptr.bytes;
+    };
+    try testing.expect(alone <= v.s.cache.budget);
 }

@@ -68,7 +68,7 @@ test "a prompt that is fed while a tool runs leaves every restore point" {
         const got = try points(gpa, s);
         defer gpa.free(got);
         try testing.expectEqual(@as(?anyerror, null), t.err);
-        try testing.expectEqualSlices(usize, &.{ 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560 }, got);
+        try testing.expectEqualSlices(usize, &.{ 256, 512, 600, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560 }, got); // 600: where the prompt that grows started
     }
 }
 

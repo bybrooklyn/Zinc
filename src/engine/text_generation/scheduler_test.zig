@@ -933,7 +933,7 @@ test "scheduler: a small prefix budget evicts and stays bounded" {
     if (s.bd) |*b| b.margin = 0; // other users of the GPU leave little free
     try s.start();
     // each prompt's "system turn" ends where the next turn (231) starts: a cache entry each
-    var ps: [4][24]u32 = undefined;
+    var ps: [16][24]u32 = undefined;
     for (&ps, 0..) |*p, i| {
         for (p, 0..) |*t, j| t.* = @intCast((i * 31 + j * 7) % 250);
         p[0] = 231;
@@ -944,12 +944,15 @@ test "scheduler: a small prefix budget evicts and stays bounded" {
         defer one[0].got.deinit(gpa);
         try runAll(s, &rig.model, &one);
         try testing.expectEqual(@as(?anyerror, null), one[0].err);
-        if (i == 0) s.cache.budget = s.cache.held * 3 / 2; // room for one
+        if (i == 0) s.cache.budget = s.cache.held * 3 / 2; // room for one, and the copies of those whose chats sit in the slots
+        s.pause();
+        defer s.unpause();
+        s.cache.trim(); // as the next chat does first
+        try testing.expect(s.cache.kept() <= s.cache.budget);
     }
     try testing.expect(s.cache.puts >= 3);
     try testing.expect(s.cache.evictions >= 2);
-    try testing.expect(s.cache.held <= s.cache.budget);
-    try testing.expectEqual(@as(usize, 1), s.cache.entries.items.len);
+    try testing.expect(s.cache.entries.items.len >= 1 and s.cache.entries.items.len <= 4);
 }
 
 /// Greedy replies with drafts in the batch (MTP heads per slot, lookup as a second branch,

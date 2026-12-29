@@ -181,7 +181,8 @@ test "scheduler: a restore point is not written while its chat sits in a slot, n
             s.pause();
             defer s.unpause();
             try testing.expect(s.cache.entries.items.len >= 4);
-            s.cache.budget = s.cache.held + s.cache.held / 4; // the next chats' points push this one's out
+            const now = if (x.n == 1) s.cache.held else s.cache.kept(); // (in its slot its pages do not count)
+            s.cache.budget = now + now / 4; // the next chats' points push this one's out
             if (x.pic) try slots.sessions[0].?.st.spans.append(slots.sessions[0].?.st.allocator, .{ .start = 1100, .h = 1, .w = 1, .emb = 0 });
         }
         s.saver.wait();
