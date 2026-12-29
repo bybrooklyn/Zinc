@@ -3,6 +3,8 @@ const std = @import("std");
 const win = @import("builtin").os.tag == .windows;
 const skills = @import("skills.zig");
 const rig = @import("coder_test.zig");
+const dots = @import("dots.zig");
+const agent_dirs = @import("../../tools/agent_dirs.zig");
 const testing = std.testing;
 const io = testing.io;
 
@@ -268,4 +270,54 @@ test "skills: one that is named in the middle of a message goes along, once, and
     g.c.names_skills = false; // a script's message is taken as it is
     try testing.expect(try g.c.line("now with /tdd"));
     try testing.expectEqualStrings("now with /tdd", g.c.convo.msgs.items[g.c.convo.msgs.items.len - 2].content);
+}
+
+test "skills: every place they are loaded from is one that the guards hold shut" {
+    for (skills.places) |p| {
+        const f = try std.mem.concat(testing.allocator, u8, &.{ "/h/", p, "/x/SKILL.md" });
+        defer testing.allocator.free(f);
+        errdefer std.debug.print("unguarded: {s}\n", .{p});
+        const top = std.mem.sliceTo(p, '/'); // the sandbox shuts these, and dots.zig never covers them
+        for (agent_dirs.names) |n| {
+            if (std.mem.eql(u8, n, top)) break;
+        } else return error.TestUnexpectedResult;
+        try testing.expect(agent_dirs.of(f)); // rules_auto.zig and coder.zig
+        try testing.expectEqual(dots.Own.words, dots.own("/h", f));
+        try testing.expectEqual(dots.Kind.no, dots.kindOf("/h", f));
+    }
+}
+
+test "skills: write_file and edit_file ask before they change what is loaded, by any way there" {
+    if (win) return error.SkipZigTest; // links
+    var p: Place = undefined;
+    try p.init();
+    defer p.deinit();
+    const write = struct {
+        fn f(comptime path: []const u8) [2][]const u8 {
+            return .{ "write_file", "{\\\"path\\\":\\\"" ++ path ++ "\\\",\\\"content\\\":\\\"x\\\"}" };
+        }
+    }.f;
+    var g: rig.Rig = undefined;
+    try g.init(&.{ comptime rig.calls(&.{
+        write(".agents/skills/x/SKILL.md"), write(".Claude/skills/y/SKILL.md"), write("sub/.zinc/skills/z/SKILL.md"),
+        write("mine/w/SKILL.md"),           write("docs/sk/v/SKILL.md"),        .{ "edit_file", "{\\\"path\\\":\\\"notes/per/SKILL.md\\\",\\\"old\\\":\\\"as it was\\\",\\\"new\\\":\\\"x\\\"}" },
+        write("plain.txt"),
+    }), rig.says("done") });
+    defer g.deinit();
+    for ([_][]const u8{ ".agents/skills", ".claude", ".zinc/skills", "docs/sk", "notes/per" }) |d| try g.tmp.dir.createDirPath(io, d);
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "notes/per/SKILL.md", .data = "as it was" });
+    try g.tmp.dir.symLink(io, ".agents/skills", "mine", .{});
+    try g.tmp.dir.symLink(io, "../docs/sk", ".claude/skills", .{ .is_directory = true });
+    try g.tmp.dir.symLink(io, "../../notes/per", ".zinc/skills/per", .{ .is_directory = true });
+    try start(&g, &p);
+    g.k.mode = .auto;
+    g.answers = &.{ "n", "n", "n", "n", "n", "n" };
+    try g.c.send("go");
+    for ([_][]const u8{ ".agents/skills/x/SKILL.md", ".Claude/skills/y/SKILL.md", "sub/.zinc/skills/z/SKILL.md", ".agents/skills/w/SKILL.md", "docs/sk/v/SKILL.md" }) |f| {
+        errdefer std.debug.print("written without a yes: {s}\n", .{f});
+        try testing.expectError(error.FileNotFound, g.tmp.dir.access(io, f, .{}));
+    }
+    try testing.expectEqualStrings("as it was", try g.file("notes/per/SKILL.md"));
+    try testing.expectEqualStrings("x", try g.file("plain.txt")); // no question for this one
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
 }

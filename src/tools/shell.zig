@@ -8,6 +8,7 @@ const libc = @import("../sys/pc.zig").c;
 const sandbox = @import("sandbox.zig");
 const seccomp = @import("seccomp.zig");
 const gitbox = @import("gitbox.zig");
+const agent_dirs = @import("agent_dirs.zig");
 const apart = @import("../sys/apart.zig");
 const net_zig = @import("sandbox_net.zig");
 const held_zig = @import("held.zig");
@@ -203,7 +204,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     try std.Io.Dir.cwd().createDirPath(io, o.cache);
     if (o.tmp) |t| try std.Io.Dir.cwd().createDirPath(io, t);
     var keep: std.ArrayList([]const u8) = .empty; // settings that make programs run outside, and the scripts these name
-    for ([_][]const u8{ ".claude", ".zinc" }) |n| try keep.append(a, try std.fs.path.join(a, &.{ o.root, n }));
+    try keep.appendSlice(a, try agent_dirs.shut(a, io, o.root));
     try keep.appendSlice(a, o.fixed);
     var box: gitbox.Box = if (o.ground) .{ .io = io, .root = o.root, .off = true } else try gitbox.plan(a, io, o.root, keep.items);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)

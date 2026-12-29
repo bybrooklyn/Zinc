@@ -5,6 +5,7 @@
 const std = @import("std");
 const rules = @import("rules.zig");
 const places = @import("places.zig");
+const agents = @import("../../tools/agent_dirs.zig");
 const net = @import("rules_net.zig");
 const Word = @import("words.zig").Word;
 const Ctx = rules.Ctx;
@@ -36,7 +37,8 @@ fn look(c: *Ctx, path: []const u8) !Look {
         if (places.isSecret(r)) return .no;
         if (c.at.temp(r)) continue;
         const own = !c.at.ground and places.within(r, c.at.root);
-        if (rules.inGit(r) or ofAgent(if (own) r[c.at.root.len..] else r)) {
+        // (by the name it is said with too: the folder can be a link to another one)
+        if (rules.inGit(r) or agents.of(if (own) r[c.at.root.len..] else r) or agents.of(path) or (own and try agents.holds(c.a, c.at.io, c.at.root, r))) {
             try c.mayWrite(path); // (one that decides over an agent's rights has a reason of its own)
             return .starts;
         }
@@ -63,17 +65,7 @@ fn printed(n: []const u8) bool {
 
 /// Files that start programs by themselves, or are found as one.
 pub fn starts(r: []const u8) bool {
-    return ofAgent(r) or byName(r);
-}
-
-/// What an agent, git or the shell reads to start something. (Not the working folders that Claude Code
-/// keeps in .claude/worktrees: they are projects.)
-fn ofAgent(r_: []const u8) bool {
-    const trees = "/.claude/worktrees/";
-    const r = if (std.mem.lastIndexOf(u8, r_, trees)) |i| r_[i + trees.len ..] else r_;
-    var it = std.mem.tokenizeScalar(u8, r, '/');
-    while (it.next()) |x| for ([_][]const u8{ ".claude", ".zinc", ".q4z", ".husky", ".mcp.json", ".envrc" }) |n| if (std.ascii.eqlIgnoreCase(x, n)) return true;
-    return false;
+    return agents.of(r) or byName(r);
 }
 
 /// In a folder where programs are looked for by their name. (A project's own bin/ is none.)
@@ -161,7 +153,7 @@ fn movable(c: *Ctx, path: []const u8) !bool {
     if (try c.place(path) != .inside) return false;
     for (c.bases.items) |b| {
         const r = try c.at.real(c.a, b, path) orelse return false;
-        if (rules.inGit(r) or ofAgent(if (places.within(r, c.at.root)) r[c.at.root.len..] else r)) return false;
+        if (rules.inGit(r) or agents.of(if (places.within(r, c.at.root)) r[c.at.root.len..] else r)) return false;
     }
     return true;
 }

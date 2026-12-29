@@ -311,6 +311,8 @@ terminal's process, not in the server.
   folder that the command names (`rg x ~/data/other`): it can be read there, not changed, without
   the logins in it (by their names), and from then on the network waits for the judge, as with text
   from the web. A folder with over 40,000 entries does not show; such a command goes outside.
+- The project's `.claude`, `.zinc` and `.agents` that are there are read-only to a command. One that a
+  command makes is asked about after it.
 - git works in it (tools/gitbox.zig): add, commit, branch, switch, stash, under the user's name.
   Read-only are the hooks, the settings and files they include, other worktrees and submodules: the
   user's own git would run what they say. A repository inside the project is taken out of the
@@ -1029,6 +1031,9 @@ line of the text), `argument-hint`, `disable-model-invocation` and `user-invocab
   asks for follow at the end. A
   `` !`command` `` in a skill is not run. `/skills` lists them.
 - From then on `read_file` reads in that skill's folder and `run_command` sees it, both read-only.
+- A file tool asks each time before it changes what an agent loads (those three folders, `.mcp.json`,
+  `.envrc`, `.husky`). A folder that a command made while nobody could be asked is listed in
+  `~/.zinc/held-folders`: no skills are loaded from it until its line is taken out.
 - A header that does not close may have said that only the user runs the skill, so then only the
   user does. A command's name stays the command's.
 - A repository's skill is as little trusted as its AGENTS.md: the chat starts marked

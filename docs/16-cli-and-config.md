@@ -107,6 +107,7 @@ Zinc keeps everything in `~/.zinc` (`%LOCALAPPDATA%\zinc` on Windows; an old `~/
 | `mcp.json`, `search.json` | MCP servers; the search engines you set up in `/config`, Web search ([docs/29](29-tools-and-ui.md)). |
 | `providers.json`, `provider-keys.json` | Connected providers; their keys where the system has no keyring. |
 | `allowed.json` | Commands you allowed for good, by project. |
+| `held-folders` | Folders of a project that no skills are loaded from until you take their line out. |
 | `keys.json` | Keys for `zn mcp-server --http`, as hashes. |
 | `conversations/`, `undo/`, `workspaces/` | Chats, what `/undo` needs, and the folders of the server's own tools. |
 | `chat_history`, `commands.json`, `spent/` | What you typed, how often you run which command, what providers cost. |

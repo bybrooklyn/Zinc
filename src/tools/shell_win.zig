@@ -55,7 +55,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const script = try scripts(a, io, tmp, o.command);
     defer for (script) |p| cwd().deleteFile(io, p) catch {};
     var box = try gitbox.plan(a, io, o.root, &.{});
-    for ([_][]const u8{ ".claude", ".zinc" }) |n| try fixed(a, io, &box, try join(a, &.{ o.root, n }));
+    for (try @import("agent_dirs.zig").shut(a, io, o.root)) |p| try fixed(a, io, &box, p);
 
     for (o.fixed) |p| try fixed(a, io, &box, p);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved;

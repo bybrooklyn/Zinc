@@ -8,6 +8,7 @@
 //! What such a step changes has a copy in the home's own account for /undo.
 const std = @import("std");
 const places = @import("places.zig");
+const agents = @import("../../tools/agent_dirs.zig");
 const undo_zig = @import("../../tools/undo.zig");
 const Undo = undo_zig.Undo;
 const Change = undo_zig.Change;
@@ -17,9 +18,10 @@ const most = 4; // names in the question
 const max_made = 2000; // files in a new folder that /undo takes away again
 
 /// A yes is never for these: they start programs by themselves, hold keys, or are Zinc's own.
-const never = [_][]const u8{
-    ".claude",      ".zinc",           ".q4z",            ".git",                     ".ssh",                 ".gnupg",              ".config/autostart",         ".config/systemd",        ".config/environment.d",
-    ".config/cron", ".config/upstart", ".config/launchd", ".config/plasma-workspace", ".local/share/systemd", ".local/share/dbus-1", ".local/share/applications", ".local/share/autostart",
+const never = agents.names ++ [_][]const u8{
+    ".q4z",                   ".git",            ".ssh",            ".gnupg",                   ".config/autostart",    ".config/systemd",     ".config/environment.d",
+    ".config/cron",           ".config/upstart", ".config/launchd", ".config/plasma-workspace", ".local/share/systemd", ".local/share/dbus-1", ".local/share/applications",
+    ".local/share/autostart",
 };
 
 pub const Kind = enum {
@@ -48,7 +50,7 @@ pub fn kindOf(home: []const u8, path: []const u8) Kind {
     return if (std.mem.startsWith(u8, rel, ".config/")) .more else .named;
 }
 
-/// What a file in the folders of Zinc and Claude Code themselves is (~/.zinc, ~/.claude).
+/// What a file in the folders of Zinc and Claude Code themselves is (~/.zinc, ~/.claude, ~/.agents).
 pub const Own = enum {
     no, // it is somewhere else
     words, // a skill, a command, an agent's text: like any other named place of the user's
@@ -61,7 +63,7 @@ pub fn own(home: []const u8, path: []const u8) Own {
     const rel = below(home, path, &b) orelse return .no;
     var it = std.mem.tokenizeScalar(u8, rel, '/');
     const top = it.next() orelse return .no;
-    for ([_][]const u8{ ".zinc", ".q4z", ".claude" }) |d| {
+    for (agents.names ++ [_][]const u8{".q4z"}) |d| {
         if (std.ascii.eqlIgnoreCase(top, d)) break;
     } else return .no;
     const x = it.next() orelse return .rights; // all of it

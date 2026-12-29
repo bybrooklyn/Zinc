@@ -877,6 +877,9 @@ pub const Ctx = struct {
             if (x.unwell.len > 0) try c.note("{s} {s} answers here until then; /model starts it again.", .{ x.unwell, if (x.who) |w| w.label() else "Another model" });
             if (@import("../server/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../server/settings_api.zig").damaged_text});
             if (x.who) |w| if (w.s.damaged) try c.fail("{s}", .{@import("providers/store.zig").Store.damaged_text});
+            try @import("chat/new_dirs.zig").atStart(c);
+            const allowed = @import("chat/allowed.zig");
+            if (c.coder) |k| if (allowed.damaged(x.arena, x.io, k.allow_file)) try c.fail("{s}", .{allowed.damaged_text});
             if (try x.applyFlagSettings(c)) |code| break :blk code;
             // no tools: a project's files speak of commands, and the model would act them out
             c.bare = c.coder == null and (c.eng == .local or x.o.no_tools or !headless_zig.useSavedTools(x.io, x.home));
@@ -898,6 +901,7 @@ pub const Ctx = struct {
         if (x.one_shot) {
             if (try x.applyFlagSettings(c)) |code| return code;
             try x.loadInstructions(c);
+            try @import("chat/new_dirs.zig").atStart(c);
             if (x.o.image) |path| {
                 if (!try c.attach(path)) return @backingInt(config.ExitCode.usage);
             }

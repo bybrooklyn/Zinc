@@ -324,3 +324,24 @@ test "gitbox: a git folder that a command made shows it no file of the user's as
     try r.host(try std.fmt.allocPrint(a, "rm mine; ln -s ../private/key mine", .{}));
     try testing.expect(std.mem.indexOf(u8, (try r.b.run("cat " ++ gitbox.git_file)).text, "SECRET") == null);
 }
+
+test "gitbox: an agent's folder that is there is read-only; a new one can be made" {
+    var r: Repo = undefined;
+    try r.init();
+    defer r.b.deinit();
+    _ = try r.ok("mkdir -p .agents/skills/x && echo y > .agents/skills/x/SKILL.md"); // (asked about after it: chat/new_dirs.zig)
+    try shut(&r, "p/.agents/skills/x/SKILL.md", &.{ "echo z > .agents/skills/x/SKILL.md", "mv .agents a && mkdir .agents" });
+    // where one is a link, or the skills in it are, what it leads to is shut too
+    try r.host("mkdir -p docs/sk conf/z .claude && ln -s ../docs/sk .claude/skills && ln -s conf/z .zinc && echo x > docs/sk/a && echo x > conf/z/a");
+    try shut(&r, "p/docs/sk/a", &.{"echo y > docs/sk/a"});
+    try shut(&r, "p/conf/z/a", &.{"echo y > conf/z/a"});
+    // git says which file it could not write, on a switch and on the merge that a pull ends in
+    try r.host("rm -rf .claude .zinc docs conf .agents && mkdir .claude && echo 1 > .claude/s && git add -A && git commit -qm c && git switch -qc other && echo 2 > .claude/s && git commit -qam d && git switch -q main");
+    for ([_][]const u8{ "git switch other 2>&1", "git merge other 2>&1" }) |cmd| {
+        try r.host("git switch -qf main && git reset -q --hard HEAD");
+        const x = try r.b.run(cmd);
+        errdefer std.debug.print("{s}\n", .{x.text});
+        try testing.expect(std.mem.indexOf(u8, x.text, "unable to unlink old '.claude/s': Read-only file system") != null);
+        std.debug.print("in the sandbox, `{s}` ({d}) says:\n{s}\n", .{ cmd, x.code, x.text });
+    }
+}
