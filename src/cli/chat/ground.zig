@@ -57,6 +57,7 @@ pub const Ground = struct {
     dots: dots_zig.Dots = .{}, // the dot files of the home that may be changed
     spots: std.ArrayList([]const u8) = .empty, // and other places outside the projects: folders, files
     first: []const u8 = "", // the project whose files were read first
+    tops: std.ArrayList([]const u8) = .empty, // the projects that something was read of: their logins stay here
     own: Room = undefined, // the ground's things, meanwhile
 
     pub fn init(gpa: Allocator, root: []const u8, stand: near.Stand) Ground {
@@ -85,6 +86,7 @@ pub const Ground = struct {
         g.quiet();
         g.now = null;
         g.first = "";
+        g.tops = .empty;
         g.dots.forget();
         g.spots = .empty;
         for (g.rooms.items) |r| {
@@ -359,7 +361,21 @@ pub const Ground = struct {
 
     fn from(g: *Ground, c: *Coder, top: []const u8) !void {
         if (g.first.len == 0) g.first = try g.ar.allocator().dupe(u8, top);
+        try g.keep(top);
         c.private = c.private or !std.mem.eql(u8, g.first, top);
+    }
+
+    fn keep(g: *Ground, top: []const u8) !void {
+        for (g.tops.items) |x| if (std.mem.eql(u8, x, top)) return;
+        try g.tops.append(g.ar.allocator(), try g.ar.allocator().dupe(u8, top));
+    }
+
+    /// The projects that a command names files of, wherever it runs.
+    pub fn names_(g: *Ground, c: *Coder, a: Allocator, cmd: []const u8) !void {
+        for (try rules.elsewhere(a, &c.where(false), cmd)) |x| {
+            const dir = if (isDir(c, x)) x else std.fs.path.dirname(x) orelse continue;
+            if (try near.projectOf(a, c.project.io, dir, g.root, c.home)) |top| try g.keep(top);
+        }
     }
 
     /// Before the first change in a room: null when it may go on. It may where somebody sits there: /undo works

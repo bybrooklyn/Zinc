@@ -40,6 +40,8 @@ test "scheduler: a spilled prefix is written off its thread and survives stop" {
     // Shrunk to nothing (the idle sweep's eviction), they spill through the saver.
     const s = try Scheduler.create(gpa, testing.io, &slots, .{ .chunk = 512, .prefix_budget = 1 << 62, .prefix_every = 256, .conv_idle_ns = 0 });
     defer s.destroy();
+    // (from before the start: a sweep on a busy machine came before a later line)
+    store.min_tokens = 2048; // the sweep's saveConv stays out of this test: only the eviction spill may write
     Spy.s = s;
     Spy.saves.store(0, .release);
     Spy.on_sched.store(false, .release);
@@ -55,8 +57,7 @@ test "scheduler: a spilled prefix is written off its thread and survives stop" {
     try testing.expect(s.cache.min_len <= 600); // the end-of-prompt share is kept
     try sch.runAll(s, &rig.model, &one);
     try testing.expectEqual(@as(?anyerror, null), one[0].err);
-    try testing.expect(s.cache.entries.items.len >= 1);
-    store.min_tokens = 2048; // the sweep's saveConv stays out of this test: only the eviction spill may write
+    // (what it left in the cache a sweep may have taken by now: `spilled` below tells)
     // the idle sweep's eviction, on the scheduler thread (conv_idle_ns=0): it
     // shrinks the cache to nothing when idle; wait for it to spill there.
     // Spy.saves may lag spilled by the helper's write, but on_sched never waits:

@@ -11,7 +11,8 @@ const text_mod = @import("text.zig");
 const Chat = @import("repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 
-const places = [_][]const u8{ ".zinc/skills", ".claude/skills", ".agents/skills" };
+pub const places = @import("../../tools/agent_dirs.zig").skills;
+const held = @import("held_dirs.zig");
 const max_file = 1 << 20;
 const max_text = 48 << 10; // as read_file gives at most
 const max_skills = 200;
@@ -40,6 +41,10 @@ pub const Skills = struct {
     menu: []const cmds.Named = &.{},
     /// Their part of the system prompt; empty: none for the model, so no `skill` tool.
     rules: []const u8 = "",
+    /// The project's folders that are not loaded from until the user says so (held_dirs.zig).
+    held: []const []const u8 = &.{},
+    /// ~/.zinc/held-folders is there and cannot be read: nothing at all was loaded.
+    unread: bool = false,
 
     /// Text of the repository's is in the prompt or can get there (instructions.fromProject).
     pub fn fromProject(s: *const Skills) bool {
@@ -141,14 +146,28 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
     const up = try instructions.chain(a, io, here);
     var own: [places.len]?[]const u8 = undefined;
     for (places, &own) |p, *o| o.* = instructions.realDir(a, io, try std.fs.path.join(a, &.{ home, p }));
+    var kept: std.ArrayList([]const u8) = .empty;
+    const held_ = held.list(a, io, home) catch return .{ .unread = true };
     var n = up.len;
     while (n > 0) : (n -= 1) for (places) |p| {
         const at = try std.fs.path.join(a, &.{ up[n - 1], p });
         const real = instructions.realDir(a, io, at) orelse continue;
         const mine = for (own) |o| {
             if (o != null and std.mem.eql(u8, o.?, real)) break true;
-        } else false; // started in HOME, or HOME is a repository
-        if (!mine) try scan(a, io, at, up[0], &list);
+        } else false;
+        if (mine) continue; // started in HOME, or HOME is a repository
+        const by_name = std.fs.path.dirname(at).?; // held by the name it has, or by where it lies
+        if (held.holds(held_, by_name)) {
+            try kept.append(a, by_name);
+        } else if (held.holds(held_, real)) {
+            try kept.append(a, std.fs.path.dirname(real).?);
+        } else try scan(a, io, at, up[0], &list);
+    };
+    var i: usize = 0; // one skill that is a link into a held folder
+    while (i < list.items.len) if (held.holds(held_, list.items[i].dir)) {
+        _ = list.orderedRemove(i);
+    } else {
+        i += 1;
     };
     for (places, own) |p, o| if (o != null) try scan(a, io, try std.fs.path.join(a, &.{ home, p }), null, &list);
     std.mem.sort(Skill, list.items, {}, struct {
@@ -160,7 +179,7 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
     for (list.items) |k| if (k.user and !cmds.taken(k.name)) try menu.append(a, .{ .name = try std.mem.concat(a, u8, &.{ "/", k.name }), .desc = try cut(a, k.about, 100), .arg = .optional, .hint = try cut(a, k.hint, 100) });
     const open = try a.alloc(bool, list.items.len);
     @memset(open, false);
-    return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items, try fit.project(a, io, up[0])) };
+    return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items, try fit.project(a, io, up[0])), .held = kept.items };
 }
 
 /// The skills in one folder. `root`: a repository's, which must not lead out of it.

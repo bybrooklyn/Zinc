@@ -149,20 +149,32 @@ const Looking = struct {
     }
 };
 
+/// In a folder that is no project the chat works in several: the ones it was in or read something of.
+/// (For a subagent under the team's lock.)
+pub fn tops(c: *Chat, a: std.mem.Allocator) ![]const []const u8 {
+    var l: std.ArrayList([]const u8) = .empty;
+    if (c.coder) |k| if (k.ground) |g| {
+        for (g.rooms.items) |r| try l.append(a, try a.dupe(u8, r.project.root));
+        for (g.tops.items) |x| try l.append(a, try a.dupe(u8, x));
+    };
+    return l.items;
+}
+
+/// `cv` knows the logins of the project and of those in `more`, before anything goes to a provider.
+pub fn know(a: std.mem.Allocator, io: std.Io, cv: *convo.Convo, x: *const @import("../providers/conn.zig").Conn, more: []const []const u8, stop: wire.Stop) !void {
+    const own = try x.logins(a, stop);
+    if (x.far()) for (more) |root| try cv.know((try @import("../providers/hold.zig").inProject(a, io, root, stop)).values);
+    try cv.know(own.values);
+}
+
 pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     c.fresh = since(c, c.counted);
     const x = c.eng.remote.far() orelse return Of.chat(c).reply(sink);
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     var look: Looking = .{ .sink = sink, .io = c.io, .t0 = wire.ms(c.io) };
-    const held = x.logins(ar.allocator(), .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../providers/conn.zig").stopped(c.gpa) else e;
-    // (in a folder that is no project the chat works in several: their logins are known from when it went in)
-    if (c.coder) |k| if (k.ground) |g| for (g.rooms.items) |r| {
-        const in = @import("../providers/hold.zig").inProject(ar.allocator(), c.io, r.project.root, .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../providers/conn.zig").stopped(c.gpa) else e;
-        if (x.far()) try c.convo.know(in.values);
-    };
+    know(ar.allocator(), c.io, &c.convo, x, try tops(c, ar.allocator()), .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../providers/conn.zig").stopped(c.gpa) else e;
     if (look.told) if (sink.waits) |f| f(sink.ctx, "");
-    try c.convo.know(held.values);
     if (c.eng.remote.who) |w| c.convo.search = w.s.d.search == .anthropic;
     try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());
     const t0 = std.Io.Clock.boot.now(c.io).toMilliseconds();

@@ -297,7 +297,7 @@ pub const Net = struct {
             var h: [17 << 10]u8 = undefined;
             var w: std.Io.Writer = .fixed(&h);
             w.print("{s} {s}{s} HTTP/1.1\r\nConnection: close\r\n", .{ method, if (cut < at.len and at[cut] == '/') "" else "/", at[cut..] }) catch return;
-            var it = std.mem.splitSequence(u8, buf[line.len + 2 .. end - 4], "\r\n");
+            var it = std.mem.splitSequence(u8, buf[@min(line.len + 2, end - 4) .. end - 4], "\r\n"); // (it may have none)
             while (it.next()) |l| if (l.len > 0 and !std.ascii.startsWithIgnoreCase(l, "proxy-") and !std.ascii.startsWithIgnoreCase(l, "connection:")) w.print("{s}\r\n", .{l}) catch return;
             w.writeAll("\r\n") catch return;
             if (!send(up, w.buffered())) return;

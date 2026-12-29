@@ -21,7 +21,7 @@ Rows move to "measured" only when a run record (`~/.zinc/perf/history.jsonl`, `~
 | zn commit | per row below; `zn bench model` records it |
 | Experts file | bitplane 3/4-bit, `~/.zinc/models/experts.q4x` (which variant: per row) |
 
-A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs recorded here yet: all its cells are TBD.
+A second machine: Ryzen 7 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB RAM, Linux 7.3.10 (Fedora 44), NVIDIA driver 620.85.02. Its rows name it; every other row is the machine above.
 
 ## Decode (tok/s)
 
@@ -56,7 +56,9 @@ A second machine (Ryzen 7800X3D, RTX 4070 Ti Super 16 GB, 64 GB) has no runs rec
 | v1.1.3 and the 1.2 code (8f51cc25), as shipped, five runs each by turns, medians, 2026-12-27, memory at DDR5-4800: first word of a chat turn that adds ~5K tokens, a new 5K prompt, a new 14.5K code prompt, and the last two again with another ending; then tok/s in a chat with small turns, and 384-token replies to 5K and 14.5K code | 2.86 / 2.76 s, 2.44 / 2.35, 4.78 / 5.03, 0.97 / 0.96, 1.01 / 1.00; 77.1 / 91.5, 87.6 / 86.1, 95.3 / 108.8 | measured, [run record](reports/runs/2026-12-27-serve.csv) | the README's table; a new 14.5K prompt is still read 5 % slower than by 1.1.3 |
 | Work with `zinc`, 24 December 2026, 48 minutes, the DSpine2 drafter: 192 replies, 151K tokens over the time they took; with under 20K tokens of context; at 85K and 94K | 77.3; 92.1; 64.8, 64.6 | measured, [run record](reports/runs/2026-12-24-agent.csv) | the README's session; a build between 1.1.3 and `dev`, other programs running |
 | The same runs, first word: new 5K / 14.5K / 17.6K prompt; a chat turn adding ~5K tokens | 2.14 / 4.50 / 5.89 s; 2.46 s (1.1.2: 2.28 / 4.84 / 7.35; 3.06) | measured, run record not in the repo | the 140-token replies after those ~5K turns took longer: 2.04 s against 1.87 |
-| Decode, 7800X3D + 4070 Ti Super | TBD (measuring) | | |
+| 7800X3D + 4070 Ti Super, 400-token replies on a warm `zn serve`, medians of three fresh servers, 2026-12-29: chat / code / a file of 38 lines written again with two changes, temperature 1 (top_k 20, top_p 0.95) | 145 / 185 / 448 (runs: 128-161 / 175-220 / 433-500) | measured, run record not in the repo | 950eaaf6, 4-bit trellis experts (GPTQ), DSpine2 drafting, thinking off, desktop running, `ZINC_XCACHE_FILLS=16 ZINC_XCACHE_EMPTY_FILLS=32` |
+| The same at temperature 0 | 160 / 217 / 437 (143-167 / 191-219 / 399-462) | measured, run record not in the repo | same runs |
+| The same machine, 250-token replies after a new prompt of 5.3K / 15K / 59K / 129K tokens, temperature 1 | 161 / 165 / 146 / 129 (140-182 / 164-166 / 144-175 / 122-135) | measured, run record not in the repo | same runs |
 
 Reproduce: `just perf` (runs `zn bench model`: decode after a short and an 8K prompt, 3 repeats, median and spread, machine facts; INVALID and exit 2 when the box is too loaded). Add `--mtp FILE` or `--spec N` for rounds, `--long 32768` for a longer prompt.
 
@@ -78,6 +80,7 @@ Reproduce: `just perf` (runs `zn bench model`: decode after a short and an 8K pr
 | 42K / 80K / 162K / 325K tokens, one run each, 580739aa, 2026-12-09 | 2,009 / 1,915 / 1,465 / 747 | measured, run record not in the repo | `zn gen` |
 | 8K after round 2 (tensor-core int8 GEMM, chunk-parallel GDN, tiled indexer, streamed experts) | TBD (measuring) | | `docs/22` M1, `docs/33` |
 | 8K after round 3 (m16n8k32 GEMM, GPU selection, tensor-core attend, GPU routing) | TBD (measuring) | | `docs/33` |
+| 7800X3D + 4070 Ti Super, new prompts of 5.3K / 15K / 59K / 129K tokens (this repository's docs) on a warm `zn serve`, medians of three fresh servers, 2026-12-29 | 3,189 / 4,441 / 4,720 / 4,490; first word after 1.7 / 3.4 / 12.5 / 28.7 s | measured, run record not in the repo | 950eaaf6, prompt tokens over the time to the first word; settings as in the decode row |
 | 32K, 128K on v1.1.1 | TBD (measuring) | | |
 | Round 3 projection, 8K, 3070 Ti, 2048 chunks | ~3,100 | modelled, from parts; do not quote | cd1859fa, `docs/33` |
 | Round 3 projection, 8K, 4070 Ti Super, 4096 chunks | ~4,500-5,500 | modelled | cd1859fa, `docs/33` |

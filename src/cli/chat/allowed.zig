@@ -14,17 +14,26 @@ pub const Rule = struct {
     }
 };
 
+pub const damaged_text = "~/.zinc/allowed.json cannot be read, so it is asked as if nothing were saved, and nothing is saved over it. Mend the file, or delete it.";
+
 fn load(a: Allocator, io: std.Io, file: []const u8) !Value {
     const none: Value = .{ .object = .empty };
     const s = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(1 << 20)) catch |e| return if (e == error.FileNotFound) none else e;
-    const v = std.json.parseFromSliceLeaky(Value, a, s, .{}) catch return none;
-    return if (v == .object) v else none;
+    if (std.mem.trim(u8, s, " \t\r\n").len == 0) return none;
+    const v = std.json.parseFromSliceLeaky(Value, a, s, .{}) catch return error.Damaged;
+    return if (v == .object) v else error.Damaged;
+}
+
+/// The file is there and cannot be read: said at the start, as of settings.json.
+pub fn damaged(a: Allocator, io: std.Io, file: []const u8) bool {
+    return if (load(a, io, file)) |_| false else |e| e == error.Damaged;
 }
 
 /// A project's rules; `project` is its real path.
 pub fn list(a: Allocator, io: std.Io, file: []const u8, project: []const u8) ![]const Rule {
     var out: std.ArrayList(Rule) = .empty;
-    const p = (try load(a, io, file)).object.get(project) orelse return &.{};
+    const all = load(a, io, file) catch |e| return if (e == error.Damaged) &.{} else e;
+    const p = all.object.get(project) orelse return &.{};
     if (p != .object) return &.{};
     for ([_]bool{ true, false }) |o| if (p.object.get((Rule{ .text = "", .outside = o }).where())) |l| if (l == .array) for (l.array.items) |x| if (x == .string) try out.append(a, .{ .text = x.string, .outside = o });
     return out.items;
@@ -81,4 +90,12 @@ test "allowed: by project, in and out of the sandbox, 0600, and gone again" {
     try std.testing.expectEqual(@as(usize, 1), (try list(a, io, file, "/p")).len);
     try t.dir.writeFile(io, .{ .sub_path = "allowed.json", .data = "not json" });
     try std.testing.expectEqual(@as(usize, 0), (try list(a, io, file, "/p")).len);
+    // what cannot be read is not written over: the rules in it are the user's
+    for ([_][]const u8{ "{\"/q\": {\"outside\": [\"make\"", "[]" }) |bad| {
+        try t.dir.writeFile(io, .{ .sub_path = "allowed.json", .data = bad });
+        if (add(a, io, file, "/p", .{ .text = "git push", .outside = true })) |_| return error.TestUnexpectedResult else |_| {}
+        try std.testing.expectEqualStrings(bad, try t.dir.readFileAlloc(io, "allowed.json", a, .limited(1 << 10)));
+    }
+    try t.dir.writeFile(io, .{ .sub_path = "allowed.json", .data = "\n" }); // (nothing in it: nothing to lose)
+    try add(a, io, file, "/p", .{ .text = "git push", .outside = true });
 }
