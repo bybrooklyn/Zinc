@@ -194,9 +194,9 @@ function Build-Source {
         Write-Host "Fetching Zinc $tag (the release this install fell back from) ..."
         Sync-Src $src $tag "https://github.com/bybrooklyn/Zinc.git"
     }
-    # the chat UI needs bun and bash (scripts/get-ui.sh); without them zn serves a small page
+    # the chat UI needs bun and bash (dev_tools/get-ui.sh); without them zn serves a small page
     if ((Get-Command bun -ErrorAction SilentlyContinue) -and (Get-Command bash -ErrorAction SilentlyContinue)) {
-        Push-Location $src; bash scripts/get-ui.sh build/ui; Pop-Location
+        Push-Location $src; bash dev_tools/get-ui.sh build/ui; Pop-Location
     } else { Write-Host "no bun or bash: zn will serve its small built-in page instead of the chat UI" }
     Push-Location $src
     & $ZigBin build -Dcpu=native --release=fast

@@ -1,4 +1,4 @@
-//! Columns of characters in a terminal, Unicode 16.0.0. Made by scripts/gen_widths.py.
+//! Columns of characters in a terminal, Unicode 16.0.0. Made by dev_tools/gen_widths.py.
 
 /// None: marks and signs that join the character before them, or do not show.
 pub const zero = [_][2]u21{

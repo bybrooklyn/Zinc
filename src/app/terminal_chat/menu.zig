@@ -540,7 +540,7 @@ test "files: the name counts more than the folders, and the rest of the line sta
     var m: Menu = .{ .gpa = a, .io = std.testing.io };
     defer m.deinit();
     m.kind = .file; // the listing below, not this folder's
-    m.listing = try a.dupe(u8, "src/dock/old.zig\nsrc/cli/chat/dock.zig\nREADME.md\n");
+    m.listing = try a.dupe(u8, "src/dock/old.zig\nsrc/app/terminal_chat/dock.zig\nREADME.md\n");
     const l = "look at @dock please";
     try ed.setLine(l);
     ed.cur = "look at @dock".len;

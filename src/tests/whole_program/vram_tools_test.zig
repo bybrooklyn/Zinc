@@ -1,5 +1,5 @@
-//! The vram-hold / vram-frag tools' pure arithmetic (tools/vram_hold.zig,
-//! tools/vram_frag.zig): the tests live in those files; this root imports
+//! The vram-hold / vram-frag tools' pure arithmetic (dev_tools/vram_hold.zig,
+//! dev_tools/vram_frag.zig): the tests live in those files; this root imports
 //! them so `zig build test` collects them beside the tools' own test steps.
 const hold = @import("vram_hold");
 const frag = @import("vram_frag");

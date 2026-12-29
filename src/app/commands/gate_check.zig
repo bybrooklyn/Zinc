@@ -5,7 +5,7 @@ const kld = @import("kld.zig");
 /// A bound: within `target` passes, past `fail` fails, between is a miss.
 pub const Limit = struct { target: f64, fail: f64 };
 
-/// Defaults are docs/04's gates; a JSON file (tools/gate/thresholds.json) may override any.
+/// Defaults are docs/04's gates; a JSON file (dev_tools/gate/thresholds.json) may override any.
 pub const Thresholds = struct {
     mean_kl: Limit = .{ .target = 0.040, .fail = 0.050 },
     p99_kl: Limit = .{ .target = 0.50, .fail = 0.80 },

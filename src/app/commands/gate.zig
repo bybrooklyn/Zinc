@@ -233,7 +233,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     for (names.items, paths, refs) |n, p, r| {
         const rp = kld.refPplOf(r, model.cfg.vocab_size, fp) orelse return failMsg(out, "'{s}' is not reference logits for this model", p);
         if (rp > th.max_ref_ppl or !std.math.isFinite(rp)) {
-            try out.print("zn gate: '{s}' (set '{s}') refused: the reference's own perplexity on its text is {d:.1} (limit {d:.0}) -- stale or wrong reference; regenerate with `zn kld --save` on the raw BF16 model over tools/gate/{s}.txt (see docs/04)\n", .{ p, n, rp, th.max_ref_ppl, textName(n) });
+            try out.print("zn gate: '{s}' (set '{s}') refused: the reference's own perplexity on its text is {d:.1} (limit {d:.0}) -- stale or wrong reference; regenerate with `zn kld --save` on the raw BF16 model over dev_tools/gate/{s}.txt (see docs/04)\n", .{ p, n, rp, th.max_ref_ppl, textName(n) });
             try out.flush();
             return fail(out);
         }
@@ -259,7 +259,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     for (rs, names.items, paths) |r, n, p| {
         const rp = r.refPpl();
         if (rp > th.max_ref_ppl or !std.math.isFinite(rp)) {
-            try out.print("zn gate: '{s}' (set '{s}') refused: the reference's own perplexity on its text is {d:.1} (limit {d:.0}) -- stale or wrong reference; regenerate with `zn kld --save` on the raw BF16 model over tools/gate/{s}.txt (see docs/04)\n", .{ p, n, rp, th.max_ref_ppl, textName(n) });
+            try out.print("zn gate: '{s}' (set '{s}') refused: the reference's own perplexity on its text is {d:.1} (limit {d:.0}) -- stale or wrong reference; regenerate with `zn kld --save` on the raw BF16 model over dev_tools/gate/{s}.txt (see docs/04)\n", .{ p, n, rp, th.max_ref_ppl, textName(n) });
             try out.flush();
             return 4;
         }
@@ -332,7 +332,7 @@ test "expertsFingerprint: length and first bytes, stable for the same bytes" {
     try std.testing.expectEqual(expertsFingerprint(""), expertsFingerprint(""));
 }
 
-test "textName maps the long sets to their tools/gate texts" {
+test "textName maps the long sets to their dev_tools/gate texts" {
     try std.testing.expectEqualStrings("long", textName("longprose"));
     try std.testing.expectEqualStrings("longneedle", textName("longneedle"));
     try std.testing.expectEqualStrings("prose", textName("prose"));

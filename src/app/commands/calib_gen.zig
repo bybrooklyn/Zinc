@@ -13,13 +13,13 @@ const usage =
     \\usage: zn calib-gen --model DIR --out FILE [--seeds FILE] [--tokens N] [--experts FILE|none]
     \\                    [--turn-tokens N] [--seed N] [--exclude FILE]... [--threads N] [--gpu auto|off|N]
     \\  Samples conversations (temperature 0.6-1.0, top_p 0.95, top_k 20) from the seed requests
-    \\  (JSONL of chat request bodies; default calib/seeds.jsonl) and appends each, rendered with
+    \\  (JSONL of chat request bodies; default calibration_texts/seeds.jsonl) and appends each, rendered with
     \\  the chat template, to FILE until it holds N tokens (default 200000). Seeds that quote
-    \\  an --exclude file (default tools/gate/*.txt and ~/.zinc/evals/kl/*.txt, the KL texts) are skipped.
+    \\  an --exclude file (default dev_tools/gate/*.txt and ~/.zinc/evals/kl/*.txt, the KL texts) are skipped.
     \\
 ;
 
-const gate = [_][]const u8{ "tools/gate/code.txt", "tools/gate/math.txt", "tools/gate/prose.txt", "tools/gate/tools.txt" };
+const gate = [_][]const u8{ "dev_tools/gate/code.txt", "dev_tools/gate/math.txt", "dev_tools/gate/prose.txt", "dev_tools/gate/tools.txt" };
 
 /// A seed quotes an excluded text if a message's text over 40 bytes occurs in one.
 /// Unusable seeds count as quoting.
@@ -39,7 +39,7 @@ fn quotes(a: std.mem.Allocator, body: []const u8, excl: []const []const u8) !boo
 pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
     var dir: ?[]const u8 = null;
     var path: ?[]const u8 = null;
-    var seeds_path: []const u8 = "calib/seeds.jsonl";
+    var seeds_path: []const u8 = "calibration_texts/seeds.jsonl";
     var tokens: usize = 200_000;
     var experts: ?[]const u8 = null;
     var lim: conv.Limits = .{};
@@ -87,7 +87,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         };
         try excl.append(arena, t);
     }
-    if (excl_paths.items.len == 0 and missing_gate == gate.len) try out.writeAll("zn calib-gen: warning: tools/gate/*.txt not found from this directory (run from the repo root, or pass --exclude): seeds are not filtered against the gate texts\n");
+    if (excl_paths.items.len == 0 and missing_gate == gate.len) try out.writeAll("zn calib-gen: warning: dev_tools/gate/*.txt not found from this directory (run from the repo root, or pass --exclude): seeds are not filtered against the gate texts\n");
     // and the benchmark KL texts (`zn eval fetch`), when there
     if (excl_paths.items.len == 0) try excl.appendSlice(arena, try @import("eval/kltext.zig").heldOut(io, arena));
     const seed_text = cwd.readFileAlloc(io, seeds_path, arena, .limited(64 << 20)) catch {
@@ -198,7 +198,7 @@ test "the default seeds all render and none quotes the gate texts" {
     defer arena.deinit();
     const a = arena.allocator();
     const cwd = std.Io.Dir.cwd();
-    const text = cwd.readFileAlloc(io, "calib/seeds.jsonl", a, .limited(1 << 20)) catch return error.SkipZigTest;
+    const text = cwd.readFileAlloc(io, "calibration_texts/seeds.jsonl", a, .limited(1 << 20)) catch return error.SkipZigTest;
     var excl: [gate.len][]const u8 = undefined;
     for (&excl, gate) |*x, p| x.* = try cwd.readFileAlloc(io, p, a, .limited(1 << 20));
     var n: usize = 0;

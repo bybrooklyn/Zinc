@@ -108,13 +108,13 @@ fn check(cfg: http.ServerConfig, cache: *PrefixCache, comptime api: Api, comptim
         try testing.expect(try field(b, "\"cache_read_input_tokens\":") >= sys.len + 200);
         try testing.expect(try field(b, "\"input_tokens\":") < 50);
     }
-    // its next turn (a reply other than the one generated) leaves no entry of its own
+    // its next turn (a reply other than the one generated) leaves no entry of its own but the one where it starts
     const puts = cache.puts;
     const more = "\"},{\"role\":\"assistant\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":\"more";
     const c = try send(alloc, cfg, request(api, users[1] ++ more));
     defer alloc.free(c);
     try testing.expect(std.mem.indexOf(u8, c, "200 OK") != null);
-    try testing.expectEqual(puts, cache.puts);
+    try testing.expectEqual(puts + @intFromBool(cfg.scheduler != null), cache.puts);
 }
 
 fn checkAll(cfg: http.ServerConfig, cache: *PrefixCache) !void {

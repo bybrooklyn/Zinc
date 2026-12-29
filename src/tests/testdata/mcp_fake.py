@@ -1,4 +1,4 @@
-# A fake MCP server over stdio for src/tools/mcp_test.zig.
+# A fake MCP server over stdio for src/agent_tools/mcp/mcp_test.zig.
 import json, os, sys, time
 
 def send(m):

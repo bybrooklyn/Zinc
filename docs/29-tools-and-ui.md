@@ -277,7 +277,7 @@ terminal's process, not in the server.
      variables) and for `git push` and the like: one request of its own to the same server, thinking off, with
      only "allow" or one of four "ask" reasons possible. It sees what the user wrote, the folder, the command,
      and whether text from the web is in the chat; no file, page, output or reply. No answer in 8 s, or a
-     strange one: ask. `evals/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
+     strange one: ask. `benchmarks/answer_quality/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
   3. The question, with the reason. A yes holds for its kind for the rest of the chat (chat/quiet.zig), and one
      question is for all that ask the same in a reply: "Push 3 branches?". It does not hold for text from the
      web that comes later, for a program's name alone ("Run this with pass?"), or for what decides over rights.
@@ -423,7 +423,7 @@ terminal's process, not in the server.
     source with the fence: that can be pasted into GitHub or an editor, and it is a picture there too.
   - Grey lines, the terminal's own colour for words, and the blue of the message line for bars and curves.
 - A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
-  scripts/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
+  dev_tools/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
   wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws
   one narrower still has the rest in its place.
 - Keys come in kitty's keyboard protocol where the terminal says it knows it (theme.zig asks, keys.zig
@@ -963,7 +963,7 @@ next message only, `/sudo off` ends it. Nothing is written to sudoers, and nothi
   why. pkexec, doas and su are as before. On Windows there is none.
 - Esc sends the program SIGINT and later SIGTERM through sudo, never SIGKILL.
 
-### Undo (src/tools/undo*.zig, src/app/terminal_chat/takeback.zig)
+### Undo (src/agent_tools/undo/*.zig, src/app/terminal_chat/takeback.zig)
 
 `/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in
 the project's folder, and says what became of each file. Twice goes back two exchanges, also after

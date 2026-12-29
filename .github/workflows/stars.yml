@@ -18,7 +18,7 @@ jobs:
       - name: Draw (only the times are read, no names)
         run: |
           mkdir out
-          gh api "repos/$REPO/contents/scripts/star_chart.py?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json" > star_chart.py
+          gh api "repos/$REPO/contents/dev_tools/star_chart.py?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json" > star_chart.py
           gh api --paginate "repos/$REPO/stargazers?per_page=100" -H "Accept: application/vnd.github.star+json" --jq '.[].starred_at' > times
           python3 star_chart.py out < times
       - name: Push to star-chart

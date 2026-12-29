@@ -108,7 +108,7 @@ non-streamed replies and the streamed timings chunk sent with `timings_per_token
 
 The UI notifies when a reply that took over 10 s finishes while the tab is hidden: opt-in
 with "Notify when a reply is ready" in the model settings, which asks the browser for
-permission (`ui/apps/chat/src/lib/components/app/zinc/zinc-notify.ts`).
+permission (`web_ui/apps/chat/src/lib/components/app/zinc/zinc-notify.ts`).
 
 `restored_n > 0` can be shown as "resumed from disk in `restore_ms` ms". `/health` also
 reports `conv_saves` and `conv_loads`.

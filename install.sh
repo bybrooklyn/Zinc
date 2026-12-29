@@ -236,7 +236,7 @@ build_ui() {
     PATH="$BUN_DIR:$PATH"
   fi
   step "Building the chat UI with bun"
-  "$1/scripts/get-ui.sh" "$1/build/ui" || echo "the chat UI did not build: zn will serve its small built-in page"
+  "$1/dev_tools/get-ui.sh" "$1/build/ui" || echo "the chat UI did not build: zn will serve its small built-in page"
 }
 
 build_source() {

@@ -111,7 +111,7 @@ but that is a guess until measured — which is why it stays a probe.
 
 ## 6. Real-model check for the night runner
 
-`scripts/xtier16_bench.sh` — three runs, MemoryMax=15G, `ZINC_ISA=avx2`,
+`dev_tools/xtier16_bench.sh` — three runs, MemoryMax=15G, `ZINC_ISA=avx2`,
 `ZINC_PTX=61` (the GTX 1080's sm_61 PTX):
 
 ```

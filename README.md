@@ -4,7 +4,7 @@
 [![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue)](LICENSE-APACHE)
 [![Zig](https://img.shields.io/badge/Zig-F7A41D?logo=zig&logoColor=white)](https://ziglang.org)
 [![CUDA](https://img.shields.io/badge/CUDA-76B900?logo=nvidia&logoColor=white)](docs/)
-![Made by queer people](assets/badges/made-by-queer-people.svg)
+![Made by queer people](logos/badges/made-by-queer-people.svg)
 
 Zinc runs Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. It comes with a [coding agent](#the-coding-agent), a chat page, a chat in the terminal and APIs for other programs.
 

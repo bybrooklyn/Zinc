@@ -1,4 +1,4 @@
-//! The file that a scenario of the coding agent is about (evals/agent): it stands in the
+//! The file that a scenario of the coding agent is about (benchmarks/answer_quality/agent): it stands in the
 //! chat as read, the model's edits are applied to it as the agent applies them, and at the
 //! end it must be what was asked for. So a copy that is off by one letter counts, and how
 //! the change was put (one edit, several, a block by its ends) does not.

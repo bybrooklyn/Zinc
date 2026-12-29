@@ -1,5 +1,5 @@
 //! `zn vision-check --model DIR --ref DIR [--grid GHxGW] [--gpu]`: the vision tower on the frame
-//! from tools/golden/vision_ref.py, compared with transformers' output (--gpu: on GPU 0).
+//! from dev_tools/golden/vision_ref.py, compared with transformers' output (--gpu: on GPU 0).
 const std = @import("std");
 const engine = @import("../../engine/models/qwen4/model.zig");
 const vision = engine.vision;

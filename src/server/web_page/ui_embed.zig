@@ -1,4 +1,4 @@
-//! The chat UI compiled into zn (build.zig: -Dui, tools/uipack.zig).
+//! The chat UI compiled into zn (build.zig: -Dui, dev_tools/uipack.zig).
 const std = @import("std");
 const static_ui = @import("static_ui.zig");
 

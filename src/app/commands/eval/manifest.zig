@@ -1,4 +1,4 @@
-//! evals/manifest.json: the datasets (url, version, sha256) and each suite's item ids.
+//! benchmarks/answer_quality/manifest.json: the datasets (url, version, sha256) and each suite's item ids.
 const std = @import("std");
 
 pub const Dataset = struct { name: []const u8, version: []const u8 = "", license: []const u8 = "", file: []const u8, bytes: u64 = 0, sha256: []const u8, url: []const u8 };
@@ -128,7 +128,7 @@ test "manifest: fetch takes files under data/, https URLs and real hashes only" 
     const h = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
     const ok: Dataset = .{ .name = "x", .file = "bfcl/answers/a.json", .sha256 = h, .url = "https://h/x" };
     try t.expect(safe(ok));
-    // an evals/manifest.json in the current directory must not write ~/.bashrc
+    // an benchmarks/answer_quality/manifest.json in the current directory must not write ~/.bashrc
     for ([_][]const u8{ "../../.bashrc", "/etc/x", "a/../../b", "a//b", ".hidden", "a/.." }) |f| {
         var d = ok;
         d.file = f;
@@ -144,11 +144,11 @@ test "manifest: fetch takes files under data/, https URLs and real hashes only" 
     try t.expect(!safe(d));
 }
 
-test "manifest: the checked-in evals/manifest.json parses and is complete" {
+test "manifest: the checked-in benchmarks/answer_quality/manifest.json parses and is complete" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const m = load(t.io, a, "evals/manifest.json") catch |e| switch (e) {
+    const m = load(t.io, a, "benchmarks/answer_quality/manifest.json") catch |e| switch (e) {
         error.FileNotFound => return error.SkipZigTest,
         else => return e,
     };

@@ -181,7 +181,7 @@ Commands run (all through `zbuild`, `-Dtest-filter` while iterating):
 - `zbuild zig build test -Dtest-filter=draft-dump` → **69 passed, 0 failed**,
   including a ZDD1 record check on the tiny model (header `w=192`, record
   layout, greedy targets) for both `--text` and `--prompt-file` modes.
-- Trainer (`tools/drafter/train.py`, torch 2.15 CPU in `tfvenv`): synthetic
+- Trainer (`dev_tools/drafter/train.py`, torch 2.15 CPU in `tfvenv`): synthetic
   learnable-rule run trains and writes ZDR1 (17,552 bytes for the toy);
   held-out loss falls epoch over epoch (6.26 → 5.93 over 3 epochs on the toy
   rule — the toy rule's ceiling is low because its embeddings are random;
@@ -190,7 +190,7 @@ Commands run (all through `zbuild`, `-Dtest-filter` while iterating):
 
 Files: `src/engine/speculative_decoding/drafter.zig` (inference + ZDR1 + tests),
 `src/app/commands/draft_dump.zig` (`zn draft-dump`), `src/app/commands/gen.zig` (`--drafter`
-wiring), `tools/drafter/train.py`. Registration: `engine.speculative_decoding.drafter` in
+wiring), `dev_tools/drafter/train.py`. Registration: `engine.speculative_decoding.drafter` in
 `model.zig` (plus its test-root import), `draft_dump_cmd` in `root.zig`/`main.zig`.
 
 **Not verified / not done:** real-model acceptance, speed, or memory (no
@@ -217,7 +217,7 @@ job (rule: no real-model runs by agents).
    Disk: ~32 KB/record at `w=8192` → 1M records ≈ 32 GB. Keep ≤1M records
    for the first train; subsample positions if needed.
 3. **Train.**
-   `python tools/drafter/train.py --data dump.zdd --model-dir <DIR> --out drafter.zdr --d 1024 --layers 2 --subset-n 32768 --mode target --epochs 3`
+   `python dev_tools/drafter/train.py --data dump.zdd --model-dir <DIR> --out drafter.zdr --d 1024 --layers 2 --subset-n 32768 --mode target --epochs 3`
    GPU hours (modelled): ~7–26M trainable params, 1M records, K=4 chain
    steps ≈ 4M drafter forwards/epoch at ~50–200 MFLOP each — minutes-to-an-hour
    on a desktop GPU for 3 epochs; the dump (§6.2) dominates. Watch the printed

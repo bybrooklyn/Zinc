@@ -152,7 +152,7 @@ test "compile defaults: gen_tokens matches its usage text (4096)" {
     try testing.expectEqual(@as(usize, 4096), o.gen_tokens);
 }
 
-test "plan() does not depend on the cwd's calib/mix" {
+test "plan() does not depend on the cwd's calibration_texts/mix" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

@@ -6,7 +6,7 @@
 
 #include "act64.h"
 
-/* One 8x8 step (from tools/xq_bench.c's tcqs7): vpermb puts row r's previous byte and its 3
+/* One 8x8 step (from dev_tools/xq_bench.c's tcqs7): vpermb puts row r's previous byte and its 3
  * bytes in qword r, vpmultishiftqb cuts the eight 7-bit states, vpermi2b looks them up. */
 static inline __m512i step8x8(const uint8_t *p, __m512i gi, __m512i ms, __m512i t0, __m512i t1, __m512i a8, __m512i acc) {
     const __m512i raw = _mm512_maskz_permutexvar_epi8(0x0F0F0F0F0F0F0F0FULL, gi, _mm512_castsi256_si512(_mm256_maskz_loadu_epi8(0xFFFFFF, p)));

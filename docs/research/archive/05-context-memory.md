@@ -88,7 +88,7 @@ It is a cache, not a correctness requirement — a miss costs one 4 KB NVMe read
 
 ## Measurement plan
 
-*None run on the real model yet; `tools/needle.py` exists.*
+*None run on the real model yet; `dev_tools/needle.py` exists.*
 
 The KV scheme is not real until these pass:
 

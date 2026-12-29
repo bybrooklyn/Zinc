@@ -1,4 +1,4 @@
-//! `zn __pc-check`: the parts of tools/win-check.ps1 that only Zinc itself can try on a computer
+//! `zn __pc-check`: the parts of dev_tools/win-check.ps1 that only Zinc itself can try on a computer
 //! that is not at hand: its file tools in a folder of a special kind, what its line gets for each
 //! key, the clipboard, and one command in the sandbox. For people there is `zn doctor`.
 const std = @import("std");

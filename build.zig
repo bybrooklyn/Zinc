@@ -94,7 +94,7 @@ pub fn build(b: *std.Build) void {
     const uipack_tests = addUi(b, lib);
     if (b.graph.host.result.os.tag != .windows) uipack_tests.dependOn(&b.addRunArtifact(b.addTest(.{ // the runner's own part
         .name = "envsnap",
-        .root_module = b.createModule(.{ .root_source_file = b.path("tools/test_runner/envsnap.zig"), .target = b.graph.host, .link_libc = true }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("dev_tools/test_runner/envsnap.zig"), .target = b.graph.host, .link_libc = true }),
     })).step);
 
     const exe = b.addExecutable(.{
@@ -131,34 +131,37 @@ pub fn build(b: *std.Build) void {
     const lm_head_bench = b.addExecutable(.{
         .name = "bench-lm-head",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_lm_head.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
         }),
     });
+    named(b, lm_head_bench);
     b.step("bench-lm-head", "Time full and restricted BF16 output projections").dependOn(&b.addRunArtifact(lm_head_bench).step);
 
     const sampler_bench = b.addExecutable(.{
         .name = "bench-sampler",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_sampler.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
         }),
     });
+    named(b, sampler_bench);
     b.step("bench-sampler", "Time a top_p=1 draw: full sort against the head path").dependOn(&b.addRunArtifact(sampler_bench).step);
 
     const indexer_bench = b.addExecutable(.{
         .name = "bench-indexer",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_indexer.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
         }),
     });
+    named(b, indexer_bench);
     indexer_bench.root_module.addIncludePath(b.path("src"));
     indexer_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags }); // the pool pins threads
     const indexer_run = b.addRunArtifact(indexer_bench);
@@ -168,13 +171,14 @@ pub fn build(b: *std.Build) void {
     const ple_bench = b.addExecutable(.{
         .name = "bench-ple",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_ple.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, ple_bench);
     ple_bench.root_module.addIncludePath(b.path("src"));
     ple_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     const ple_run = b.addRunArtifact(ple_bench);
@@ -184,13 +188,14 @@ pub fn build(b: *std.Build) void {
     const ple_stream = b.addExecutable(.{
         .name = "bench-ple-stream",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_ple_stream.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, ple_stream);
     ple_stream.root_module.addIncludePath(b.path("src"));
     ple_stream.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     const ple_stream_run = b.addRunArtifact(ple_stream);
@@ -200,13 +205,14 @@ pub fn build(b: *std.Build) void {
     const lowram = b.addExecutable(.{
         .name = "bench-lowram",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_lowram.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, lowram);
     const lowram_run = b.addRunArtifact(lowram);
     lowram_run.addPassthruArgs();
     b.step("bench-lowram", "Synthetic low-RAM benches: PLE direct reads, expert tiers, resume, KV spill").dependOn(&lowram_run.step);
@@ -214,14 +220,14 @@ pub fn build(b: *std.Build) void {
     const vram_hold = b.addExecutable(.{
         .name = "vram-hold",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/vram_hold.zig"),
+            .root_source_file = b.path("dev_tools/vram_hold.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
-    const vram_hold_tests = b.addTest(.{ .root_module = vram_hold.root_module, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server } });
+    const vram_hold_tests = b.addTest(.{ .root_module = vram_hold.root_module, .test_runner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server } });
     _ = &vram_hold_tests;
     const vram_hold_run = b.addRunArtifact(vram_hold);
     vram_hold_run.addPassthruArgs();
@@ -231,14 +237,14 @@ pub fn build(b: *std.Build) void {
     const vram_frag = b.addExecutable(.{
         .name = "vram-frag",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/vram_frag.zig"),
+            .root_source_file = b.path("dev_tools/vram_frag.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
-    const vram_frag_tests = b.addTest(.{ .root_module = vram_frag.root_module, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server } });
+    const vram_frag_tests = b.addTest(.{ .root_module = vram_frag.root_module, .test_runner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server } });
     _ = &vram_frag_tests;
     const vram_frag_run = b.addRunArtifact(vram_frag);
     vram_frag_run.addPassthruArgs();
@@ -249,13 +255,14 @@ pub fn build(b: *std.Build) void {
     const grammar_bench = b.addExecutable(.{
         .name = "bench-grammar",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_grammar.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
+    named(b, grammar_bench);
     const grammar_run = b.addRunArtifact(grammar_bench);
     grammar_run.addPassthruArgs();
     b.step("bench-grammar", "Time constraint masks on a real vocabulary and forced runs on the tiny model").dependOn(&grammar_run.step);
@@ -263,13 +270,14 @@ pub fn build(b: *std.Build) void {
     const vision_bench = b.addExecutable(.{
         .name = "bench-vision",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_vision.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
+    named(b, vision_bench);
     const vision_run = b.addRunArtifact(vision_bench);
     vision_run.addPassthruArgs();
     b.step("bench-vision", "Time the vision tower at real shapes on random weights (CPU, or --gpu)").dependOn(&vision_run.step);
@@ -277,13 +285,14 @@ pub fn build(b: *std.Build) void {
     const pages_bench = b.addExecutable(.{
         .name = "bench-kv-pages",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_kv_pages.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, pages_bench);
     pages_bench.root_module.addIncludePath(b.path("src"));
     pages_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     const pages_run = b.addRunArtifact(pages_bench);
@@ -293,13 +302,14 @@ pub fn build(b: *std.Build) void {
     const conv_bench = b.addExecutable(.{
         .name = "bench-conv",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_conv.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, conv_bench);
     conv_bench.root_module.addIncludePath(b.path("src"));
     const conv_run = b.addRunArtifact(conv_bench);
     conv_run.addPassthruArgs();
@@ -308,13 +318,14 @@ pub fn build(b: *std.Build) void {
     const gptq_bench = b.addExecutable(.{
         .name = "bench-gptq",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_gptq.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, gptq_bench);
     gptq_bench.root_module.addIncludePath(b.path("src"));
     gptq_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     b.step("bench-gptq", "Time GPTQ of synthetic experts at the real shapes").dependOn(&b.addRunArtifact(gptq_bench).step);
@@ -322,13 +333,14 @@ pub fn build(b: *std.Build) void {
     const xq_bench = b.addExecutable(.{
         .name = "bench-xq",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_xq.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, xq_bench);
     xq_bench.root_module.addIncludePath(b.path("src"));
     xq_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     b.step("bench-xq", "Format prototypes (LUT, zero points, g64, trellis) on synthetic experts").dependOn(&b.addRunArtifact(xq_bench).step);
@@ -336,11 +348,12 @@ pub fn build(b: *std.Build) void {
     const weight_error_bench = b.addExecutable(.{
         .name = "bench-weight-error",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_weight_error.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
         }),
     });
+    named(b, weight_error_bench);
     const weight_error_run = b.addRunArtifact(weight_error_bench);
     if (b.option([]const u8, "weight-error-args", "Arguments for bench-weight-error, split on spaces")) |raw| {
         var it = std.mem.tokenizeScalar(u8, raw, ' ');
@@ -350,9 +363,9 @@ pub fn build(b: *std.Build) void {
 
     const filters = b.option([]const []const u8, "test-filter", "Run only tests whose names contain this") orelse &.{};
     // the vram tools' tests ride the unit tier too (same names, no GPU touched)
-    const vram_h = b.createModule(.{ .root_source_file = b.path("tools/vram_hold.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
-    const vram_f = b.createModule(.{ .root_source_file = b.path("tools/vram_frag.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
-    const vram_tests = b.addTest(.{ .name = "vram-tools", .filters = filters, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server }, .root_module = b.createModule(.{
+    const vram_h = b.createModule(.{ .root_source_file = b.path("dev_tools/vram_hold.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_f = b.createModule(.{ .root_source_file = b.path("dev_tools/vram_frag.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_tests = b.addTest(.{ .name = "vram-tools", .filters = filters, .test_runner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server }, .root_module = b.createModule(.{
         .root_source_file = b.path("src/tests/whole_program/vram_tools_test.zig"),
         .target = target,
         .optimize = optimize,
@@ -363,10 +376,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zinc", .module = lib },
         },
     }) });
-    // tiers (tools/test_runner/tiers.zig, docs/TESTING.md): one binary, the runner picks the tests
-    const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server };
+    // tiers (dev_tools/test_runner/tiers.zig, docs/TESTING.md): one binary, the runner picks the tests
+    const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server };
     const tests = b.addTest(.{ .root_module = lib, .filters = filters, .test_runner = runner });
-    // for a computer without Zig (tools/win-check-kit.sh)
+    // for a computer without Zig (dev_tools/win-check-kit.sh)
     b.step("test-exe", "The unit tests as a program: zig-out/bin/zn-tests").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = if (target.result.os.tag == .windows) "zn-tests.exe" else "zn-tests" }).step);
     // some tests keep MiBs on the stack (as Linux's main thread allows); Windows reserves 1 MiB
     if (target.result.os.tag == .windows) {
@@ -387,7 +400,7 @@ pub fn build(b: *std.Build) void {
     const T = Tests{ .b = b, .parts = parts, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .report = b.addExecutable(.{
         .name = "test-report",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/test_runner/report.zig"),
+            .root_source_file = b.path("dev_tools/test_runner/report.zig"),
             .target = b.graph.host,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
@@ -403,7 +416,7 @@ pub fn build(b: *std.Build) void {
     const mvspec = b.addExecutable(.{
         .name = "gen-mvspec",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/gen_mv_spec.zig"),
+            .root_source_file = b.path("dev_tools/gen_mv_spec.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseFast,
             .link_libc = true,
@@ -485,7 +498,7 @@ pub fn build(b: *std.Build) void {
     // then pin each file's `.version` (engine/hardware/nvidia/ptx_pin.zig) and check it with ptxas for every arch it loads on
     const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_wide.step, &clang_wide.step, &nvcc_wide80.step };
     for (@import("src/engine/hardware/nvidia/ptx_pin.zig").pins, gen_steps) |pn, gen| {
-        const run = b.addSystemCommand(&.{ "sh", "tools/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/{s}", .{pn.file}), pn.isa });
+        const run = b.addSystemCommand(&.{ "sh", "dev_tools/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);
         if (env.get("NVCC")) |n| if (std.fs.path.dirname(n)) |d| run.setEnvironmentVariable("PTXAS", b.fmt("{s}/ptxas", .{d}));
         run.step.dependOn(gen);
@@ -508,7 +521,7 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    @import("tools/tune/build.zig").add(b);
+    @import("dev_tools/tune/build.zig").add(b);
 
     const check = b.step("check", "Compile the tests and the binary without running anything");
     check.dependOn(&tests.step);
@@ -517,7 +530,7 @@ pub fn build(b: *std.Build) void {
 }
 
 /// The test steps: each runs its tiers one after another (one heavy run at a time), then
-/// prints the skips and the slowest tests (tools/test_runner/report.zig).
+/// prints the skips and the slowest tests (dev_tools/test_runner/report.zig).
 const Tests = struct {
     b: *std.Build,
     parts: usize,
@@ -592,14 +605,21 @@ fn addMetalSim(b: *std.Build, lib: *std.Build.Module) void {
 
 const UiMode = enum { auto, on, off };
 
-/// Embeds the chat UI bundle in build/ui (scripts/get-ui.sh) as the module "ui_bundle";
+/// Tells src/bench.zig which of the programs it starts this one is.
+fn named(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    const o = b.addOptions();
+    o.addOption([]const u8, "name", exe.name);
+    exe.root_module.addOptions("program", o);
+}
+
+/// Embeds the chat UI bundle in build/ui (dev_tools/get-ui.sh) as the module "ui_bundle";
 /// returns the packer's tests.
 fn addUi(b: *std.Build, lib: *std.Build.Module) *std.Build.Step {
     const mode = b.option(UiMode, "ui", "Embed the chat UI from build/ui: auto (if built), on (build it; needs bun), off") orelse .auto;
     const pack = b.addExecutable(.{
         .name = "uipack",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/uipack.zig"),
+            .root_source_file = b.path("dev_tools/uipack.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
             .imports = &.{.{ .name = "static_ui", .module = b.createModule(.{ .root_source_file = b.path("src/server/web_page/static_ui.zig") }) }},
@@ -615,7 +635,7 @@ fn addUi(b: *std.Build, lib: *std.Build.Module) *std.Build.Step {
         .off => null,
         .auto => if (built) packUi(b, pack, b.path("build/ui"), null) else null,
         .on => blk: {
-            const get = b.addSystemCommand(&.{ "bash", "scripts/get-ui.sh", "build/ui" });
+            const get = b.addSystemCommand(&.{ "bash", "dev_tools/get-ui.sh", "build/ui" });
             get.has_side_effects = true; // it returns at once when build/ui matches its pinned commit
             break :blk packUi(b, pack, b.path("build/ui"), &get.step);
         },

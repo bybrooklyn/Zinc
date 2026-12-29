@@ -1,4 +1,4 @@
-//! `zn eval --suite quick|full`: the public benchmarks of evals/manifest.json against a
+//! `zn eval --suite quick|full`: the public benchmarks of benchmarks/answer_quality/manifest.json against a
 //! server (or a scripted client in tests). Each suite becomes one record.Cat.
 const std = @import("std");
 const client = @import("client.zig");
@@ -160,7 +160,7 @@ pub fn Ctx(comptime C: type) type {
             return t.done(x);
         }
 
-        /// The coding agent's own calls (evals/agent): sub: the right tool, right arguments
+        /// The coding agent's own calls (benchmarks/answer_quality/agent): sub: the right tool, right arguments
         /// or the file as wanted, the answer.
         pub fn agent(x: *Self) !Cat {
             var t = Tally.init(x, "agent");
@@ -236,7 +236,7 @@ pub fn Ctx(comptime C: type) type {
 
 pub const AgentSet = struct { items: []tools.Item, schemas: std.json.Value, hash: u64 };
 
-/// evals/agent: its items with what they leave out (all tools, the agent's system text).
+/// benchmarks/answer_quality/agent: its items with what they leave out (all tools, the agent's system text).
 pub fn agentSet(io: std.Io, a: std.mem.Allocator, src: []const u8) !AgentSet {
     var bodies: [2][]const u8 = undefined;
     var h: std.hash.Wyhash = .init(0);

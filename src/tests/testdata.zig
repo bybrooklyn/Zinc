@@ -1,4 +1,4 @@
-//! Tiny reference checkpoint (tools/golden/make_golden.py). Only tests reference this.
+//! Tiny reference checkpoint (dev_tools/golden/make_golden.py). Only tests reference this.
 pub const config = @embedFile("testdata/qwen4_tiny/config.json");
 pub const model = @embedFile("testdata/qwen4_tiny/model.safetensors");
 pub const golden = @embedFile("testdata/qwen4_tiny/golden.json");

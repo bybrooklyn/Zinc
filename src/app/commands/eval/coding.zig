@@ -72,7 +72,7 @@ test "coding: replies scored in the sandbox" {
     try t.expect(!(try score(io, a, sq, "```python\nwhile True: pass\n```")).ok);
 }
 
-test "coding: every reference solution in evals/coding passes" {
+test "coding: every reference solution in benchmarks/answer_quality/coding passes" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

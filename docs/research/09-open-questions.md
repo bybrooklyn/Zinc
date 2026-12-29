@@ -21,7 +21,7 @@ What is settled is in `01-decisions.md`, what is measured in `benchmarks.md`, an
 ## Closed
 
 - **Which chat template is right?** The base model's (`Qwen/Qwen4-35B-A3B`). `src/engine/tokenizer/chat.zig` follows it and `src/tests/testdata/chat_cases.json` checks it byte for byte. The OBLITERATED edit changes weights only. The `chat_template.jinja` in that folder is a simplified rewrite (no handling of thinking, and `{%-` strips the newlines after `<|im_end|>`) and must not be used.
-- **Calibration text.** A balanced mix (`calib/mix`) and text the model writes itself, never the texts the KL is measured on (`docs/04`).
+- **Calibration text.** A balanced mix (`calibration_texts/mix`) and text the model writes itself, never the texts the KL is measured on (`docs/04`).
 - **Image input.** Built. The vision tower matches transformers, and `serve` takes pictures in all three APIs (`docs/27`).
 - **Free RAM on a normal day.** 30 GB with a busy desktop runs the 3/4-bit experts.
 - **VRAM expert cache: do few experts do most of the work?** Yes. Over 511 tokens of `docs/04` the busiest 10% of a layer's experts take 53% of its routing choices, the busiest 25% take 81%, and 72 of 256 go unused. The cache is built (`src/engine/experts/vram_cache/xcache.zig`) and on by default.

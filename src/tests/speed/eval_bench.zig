@@ -14,8 +14,8 @@ pub const usage =
     \\usage: zn eval --suite quick|full|dry [--port 8080] [--key KEY] [--local MODEL_DIR [--serve "ARGS"]]
     \\         [--only gsm8k,humanevalplus,livecodebench,bfcl,agent,ruler] [--limit N] [--think | --no-think] [--think-tools]
     \\         [--ruler 4096,16384] [--baseline FILE] [--save-baseline FILE] [--json FILE] [--data DIR]
-    \\  GSM8K, HumanEval+, LiveCodeBench, BFCL and RULER from evals/manifest.json (`zn eval fetch`
-    \\  first), and evals/agent, the calls a coding agent makes. quick: a prefix of every
+    \\  GSM8K, HumanEval+, LiveCodeBench, BFCL and RULER from benchmarks/answer_quality/manifest.json (`zn eval fetch`
+    \\  first), and benchmarks/answer_quality/agent, the calls a coding agent makes. quick: a prefix of every
     \\  suite (~20 min on the real model); full: all (overnight);
     \\  dry: two items a suite, short replies, for the tiny model. Accuracy with 95% Wilson
     \\  intervals per suite and pooled. --baseline: exit 3 when the same items went wrong

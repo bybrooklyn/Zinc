@@ -1,4 +1,4 @@
-//! Test helpers that talk to the test runner (tools/test_runner): skip reasons, the GPU
+//! Test helpers that talk to the test runner (dev_tools/test_runner): skip reasons, the GPU
 //! tier, ZINC_REQUIRE_GPU. Outside that runner the hooks are absent and these just skip.
 const debug_env = @import("debug_env");
 const std = @import("std");
@@ -66,7 +66,7 @@ pub fn vramOk() bool {
     return true;
 }
 
-/// Process-wide state the runner's env snapshot cannot see (tools/test_runner/runner.zig).
+/// Process-wide state the runner's env snapshot cannot see (dev_tools/test_runner/runner.zig).
 /// `zinc_test_global(i, &name, &hash)` (weak in the runner, like `zinc_test_note`) yields
 /// {name, hash} for each i, false past the end. A test that leaves one changed fails; set it,
 /// defer-restore it.

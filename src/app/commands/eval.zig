@@ -20,7 +20,7 @@ const usage =
     \\         [--compaction N]   (N scripted sessions: is the conversation summary good? docs/28)
     \\         [--no-think] [--temp T] [--seed N] [--data DIR] [--history FILE] [--json FILE]
     \\         [--compare] [--no-save] [--dry]
-    \\       zn eval fetch [--data DIR]   download the benchmark datasets (evals/manifest.json)
+    \\       zn eval fetch [--data DIR]   download the benchmark datasets (benchmarks/answer_quality/manifest.json)
     \\       zn eval check [--data DIR]   score reference answers through the scorers (no model)
     \\       zn eval --suite quick|full|dry ...   the public benchmarks (`zn eval --suite x`: help)
     \\  Greedy, scored: coding (Python in bwrap, hidden tests), tasks (the small curated set:

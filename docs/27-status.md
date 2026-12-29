@@ -41,9 +41,9 @@ Checked means that a test or a measurement stands behind it.
 
 | Part | State |
 |---|---|
-| Forward pass (`src/engine`) | Checked against a NumPy port of the reference `transformers` code on a tiny model, per layer and per token, and that port against real `transformers`: logits within 5e-6, hidden states within 1.2e-5 (`tools/golden/check_against_transformers.py`). |
+| Forward pass (`src/engine`) | Checked against a NumPy port of the reference `transformers` code on a tiny model, per layer and per token, and that port against real `transformers`: logits within 5e-6, hidden states within 1.2e-5 (`dev_tools/golden/check_against_transformers.py`). |
 | Chat format (`src/engine/tokenizer/chat.zig`) | 12 request shapes render byte for byte as the base model's template does. User and tool text cannot become control tokens. |
-| Tokenizer | Matches the reference `tokenizers` library token for token on 114 files and a Unicode stress text (`zn tokenize`, `tools/golden/tokcmp.py`). That text is mostly English: many languages are not checked at length. |
+| Tokenizer | Matches the reference `tokenizers` library token for token on 114 files and a Unicode stress text (`zn tokenize`, `dev_tools/golden/tokcmp.py`). That text is mostly English: many languages are not checked at length. |
 | `zn serve` | OpenAI chat, Anthropic Messages (with `count_tokens`) and Responses, streaming or not. Several conversations run at once, each with its state kept, so a next turn reads only what is new. A long prompt sends signs of life, and a client that comes back goes on where it was. |
 | The coding agent (`zinc`) | Its parts are tested with a scripted model, and it is used on real work. [docs/29](29-tools-and-ui.md) |
 | Decode | The trunk and attention run on the GPU, the experts on the CPU, the most used ones in VRAM. |
@@ -72,11 +72,11 @@ Releases are built from `v*` tags for Linux (x86_64 and aarch64), macOS and Wind
 
 ## The web page
 
-`zn` carries it inside and serves it at `/`. It is our fork of llama.cpp's, in `ui/` (`ui/NOTICE` names the upstream commit, `ui/ZINC_CHANGES.md` what we changed). `just ui` builds it with bun; `zig build` takes `build/ui` in when it is there (`-Dui=on` builds it first, `-Dui=off` leaves a small built-in page). `zn serve --ui DIR` serves another build.
+`zn` carries it inside and serves it at `/`. It is our fork of llama.cpp's, in `web_ui/` (`web_ui/NOTICE` names the upstream commit, `web_ui/ZINC_CHANGES.md` what we changed). `just ui` builds it with bun; `zig build` takes `build/ui` in when it is there (`-Dui=on` builds it first, `-Dui=off` leaves a small built-in page). `zn serve --ui DIR` serves another build.
 
 It has the conversations of the server, web search, files, code and MCP tools, thinking levels, settings, and the numbers of the machine. Choosing among models is not in it.
 
-The llama.cpp chat UI is copyright © 2023–2026 The ggml authors and licensed under MIT (`ui/LICENSE`). Its license ships in the binary and is served at `/licenses/llama-ui.txt`.
+The llama.cpp chat UI is copyright © 2023–2026 The ggml authors and licensed under MIT (`web_ui/LICENSE`). Its license ships in the binary and is served at `/licenses/llama-ui.txt`.
 
 ## From the original weights
 

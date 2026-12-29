@@ -73,7 +73,7 @@ First runs (2026-12-07), median of 150-200 layers a run, modes interleaved in a 
 | 5 | +11% | +14% | +4% | +6% |
 
 Rerun on 2026-12-08 at load ~8, with the mode order rotated each layer and each mode paired
-with k = 0 by layer index (`tools/split_bench.cu`, 200-300 layers a run):
+with k = 0 by layer index (`dev_tools/split_bench.cu`, 200-300 layers a run):
 
 | GPU gate_ups k | median, 4 runs | paired median vs k=0, 4 runs | mean (last run) |
 |---|---|---|---|
@@ -107,9 +107,9 @@ with k = 0 by layer index (`tools/split_bench.cu`, 200-300 layers a run):
   from page-locked host RAM. It covers quantizer-made 1024x2048 experts, a zero activation
   group, 5 row tiles (half an item, more items than blocks) and raw bits with f16 scales from
   1 ulp to 65504. Passes with the default PTX and with `ZINC_PTX=61`.
-- Benches: `tools/twolink_bench.cu`, `tools/split_bench.cu` (self-contained copy of the kernel,
-  modes rotated per layer, paired differences), `tools/xcode_entropy.c`,
-  `tools/lqer_spectrum.py`.
+- Benches: `dev_tools/twolink_bench.cu`, `dev_tools/split_bench.cu` (self-contained copy of the kernel,
+  modes rotated per layer, paired differences), `dev_tools/xcode_entropy.c`,
+  `dev_tools/lqer_spectrum.py`.
 
 **Checked before wiring it into `devstep`** (`hang.cu` in scratch):
 - **Which memory can be page-locked.** A `PROT_READ`, `MAP_SHARED` mapping of `experts.q4x`
@@ -191,7 +191,7 @@ layer also skips that layer's CPU expert reads. Skipped GDN layers are rebuilt b
 pass, whose rollback already exists (`verify_dev.zig`).
 
 **It cannot be measured on the tiny model.** Its weights are random
-(`tools/golden/make_golden.py`), so the late-layer refinement that layer skipping relies on
+(`dev_tools/golden/make_golden.py`), so the late-layer refinement that layer skipping relies on
 does not exist there. Any acceptance figure from it would be noise.
 
 **Cost model against what we already have.** Measured inputs (`22`, `24`):
@@ -248,7 +248,7 @@ only after the CPU has combined gate_up. The GPU's down partials would need a se
 handoff inside the layer (~60 us a round trip, `zn bench xcache`'s model). The table above
 does not charge for that handoff.
 
-**Model 1, i.i.d. picks** (`tools/planesplit_model.py`): Zipf popularity fitted to one point
+**Model 1, i.i.d. picks** (`dev_tools/planesplit_model.py`): Zipf popularity fitted to one point
 (3-4 slots serve 14-22%, `21`).
 
 | whole slots a layer (same VRAM) | whole: MB saved a token | 2-plane | 1-plane |
@@ -257,7 +257,7 @@ does not charge for that handoff.
 | 15 | 158 | 83 | 45 |
 | 50 | 253 | 125 | 63 |
 
-**Model 2, replayed traces** (`tools/planesplit_traces.py`). Model 1 assumes a hit curve
+**Model 2, replayed traces** (`dev_tools/planesplit_traces.py`). Model 1 assumes a hit curve
 shape, and a cache with 3x the slots could catch a working set that 1x thrashes on. So the
 curve was measured instead.
 - Traces: three synthetic route traces from `zn bench xcache --gen` (seeds 1-3, 8192 tokens,
@@ -296,7 +296,7 @@ curve was measured instead.
 **Idea.** For each token's experts whose routing weight is under a threshold, read only the
 top 2 of the 3 gate_up planes. The missing bit is taken as its mean, 0.5.
 
-**Error on real weights** (`tools/lsbdrop_error.py`, layers 5/20/35): gate_up relative error goes from
+**Error on real weights** (`dev_tools/lsbdrop_error.py`, layers 5/20/35): gate_up relative error goes from
 0.19-0.26 to 0.36-0.40, which is 2.5-3.7x the error energy.
 
 **Bytes saved are capped by the router.** `21` measured the real router's weights:
@@ -340,7 +340,7 @@ n-gram hashes over `calib.txt` (136K tokens) through a `RowCache`, with no table
 - The cache hits 50.6 / 54.5 / 57.3 / 58.3% at 64 / 128 / 256 / 512 MB.
 - Most misses are compulsory: the trigram rows of new text. A bigger cache barely helps.
 
-**Measured: a row miss on this NVMe** (`tools/ple_rowlat.c`): O_DIRECT 4 KiB reads at random
+**Measured: a row miss on this NVMe** (`dev_tools/ple_rowlat.c`): O_DIRECT 4 KiB reads at random
 offsets of a 4 GiB uncompressed file, on persistent threads, 200 batches a shape. The drive
 was shared with other agents' builds, so three runs (load 5-7) are given:
 

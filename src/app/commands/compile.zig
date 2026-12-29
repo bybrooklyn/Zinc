@@ -19,11 +19,11 @@ const usage =
     \\                  [--no-switch] [--status FILE] [--dry-run]
     \\  Builds a mixed-precision GPTQ experts file under the budget, resumably (finished
     \\  steps are skipped; changed inputs redo what depends on them). Without --text it
-    \\  calibrates on calib/mix (tools/calib, fetched on demand; --tokens default 131072)
+    \\  calibrates on calibration_texts/mix (dev_tools/calib, fetched on demand; --tokens default 131072)
     \\  plus --gen-tokens of self-generated chat (default 4096 when the seeds file
     \\  exists), falling back to the built-in text when the mix is absent. Then KL
-    \\  against BF16 on --kl-text (default tools/gate/prose.txt) and --kl-code-text
-    \\  (default tools/gate/code.txt) for the new and the current file; experts.q4x is
+    \\  against BF16 on --kl-text (default dev_tools/gate/prose.txt) and --kl-code-text
+    \\  (default dev_tools/gate/code.txt) for the new and the current file; experts.q4x is
     \\  pointed at the new one only if the pooled mean KL improves by more than 0.002
     \\  and neither set regresses by more than 0.005 (code KL missing: prose-only rule)
     \\  (--no-switch: never), the old file kept.
@@ -40,9 +40,9 @@ pub const Options = struct {
     tokens: []const u8 = setup_steps.calib_tokens,
     texts: []const []const u8 = &.{},
     gen_tokens: usize = 4096,
-    seeds: []const u8 = "calib/seeds.jsonl",
-    kl_text: []const u8 = "tools/gate/prose.txt",
-    kl_code_text: []const u8 = "tools/gate/code.txt",
+    seeds: []const u8 = "calibration_texts/seeds.jsonl",
+    kl_text: []const u8 = "dev_tools/gate/prose.txt",
+    kl_code_text: []const u8 = "dev_tools/gate/code.txt",
     sens: bool = false,
     refine: bool = false,
     scale_tune: bool = false,
@@ -99,10 +99,10 @@ pub const Paths = struct {
     }
 };
 
-/// calib/mix file names when the mix is fetched (present in the repo at 40K tokens,
+/// calibration_texts/mix file names when the mix is fetched (present in the repo at 40K tokens,
 /// replaceable by a larger fetch); null when absent, so compile falls back to calib.txt.
 pub fn mixTexts(io: std.Io, a: std.mem.Allocator) !?[]const []const u8 {
-    return mixTextsIn(io, a, "calib/mix");
+    return mixTextsIn(io, a, "calibration_texts/mix");
 }
 
 /// The mix under `dir` ([file:W] shares), null when any file is absent.

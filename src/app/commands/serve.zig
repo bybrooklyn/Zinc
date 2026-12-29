@@ -25,7 +25,7 @@ const conv_setup = @import("conv_setup.zig");
 const vram_knobs = @import("vram_knobs.zig");
 const embed = @import("../../agent_tools/document_search/embed.zig");
 
-/// Where scripts/get-ui.sh installs the chat UI.
+/// Where dev_tools/get-ui.sh installs the chat UI.
 fn defaultUiDir(io: std.Io, arena: std.mem.Allocator, home: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "{s}/{s}/ui", .{ home, config.dataDirName(io, home) });
 }

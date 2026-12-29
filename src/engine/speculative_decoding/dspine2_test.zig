@@ -336,7 +336,7 @@ test "ds2_dice: the draws and their q are sampler.drawOwn's for the same random 
 const Target = struct { drafter: []const u8, embed_file: []const u8, embed: []const u8, head_file: []const u8, head: []const u8 };
 const Case = struct { pos: usize, anchor: u32, nb: usize, wide: bool, tokens: [7]u32, conf: [7]f32 };
 
-// ZINC_DS2_CASE: a folder tools/drafter/dspine2_ref.py made: target.json and cases 0, 1, ...: a pass's inputs (taps, bnd,
+// ZINC_DS2_CASE: a folder dev_tools/drafter/dspine2_ref.py made: target.json and cases 0, 1, ...: a pass's inputs (taps, bnd,
 // state: f32; k, v: bf16) and what comes out (case.json, the last layer's normed rows in hn-int8.f32). With float inputs to
 // the int8 matrices the two agree closely. The engine rounds those inputs to int8 too: a difference in the last bit turns
 // a rounding over, and layer by layer that grows to the size of the rounding itself, so there only the size is checked.

@@ -17,7 +17,7 @@ test "long gate texts are held out from calib.txt (no shared 200-char window)" {
     const cwd = std.Io.Dir.cwd();
     const calib = cwd.readFileAlloc(io, "src/app/commands/calib.txt", a, .limited(4 << 20)) catch return error.SkipZigTest;
     // long: --tokens 16384 needs ~57KB at ~3.5 chars/token; longneedle: 32768 needs ~115KB.
-    const want = [_]struct { path: []const u8, min: usize }{ .{ .path = "tools/gate/long.txt", .min = 57_000 }, .{ .path = "tools/gate/longneedle.txt", .min = 115_000 } };
+    const want = [_]struct { path: []const u8, min: usize }{ .{ .path = "dev_tools/gate/long.txt", .min = 57_000 }, .{ .path = "dev_tools/gate/longneedle.txt", .min = 115_000 } };
     for (want) |w| {
         const text = cwd.readFileAlloc(io, w.path, a, .limited(1 << 20)) catch return error.SkipZigTest;
         try t.expect(text.len >= w.min);

@@ -72,7 +72,7 @@ test "ngram: checked-in eval texts share nothing with the built-in calibration t
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const files = [_][]const u8{ "docs/04-quality-pipeline.md", "tools/gate/code.txt", "tools/gate/math.txt", "tools/gate/prose.txt", "tools/gate/tools.txt", "evals/coding/humaneval.jsonl", "evals/coding/original.jsonl", "evals/math/gsm8k.jsonl", "evals/math/hard.jsonl", "evals/tools/scenarios.jsonl", "evals/agent/items.jsonl" };
+    const files = [_][]const u8{ "docs/04-quality-pipeline.md", "dev_tools/gate/code.txt", "dev_tools/gate/math.txt", "dev_tools/gate/prose.txt", "dev_tools/gate/tools.txt", "benchmarks/answer_quality/coding/humaneval.jsonl", "benchmarks/answer_quality/coding/original.jsonl", "benchmarks/answer_quality/math/gsm8k.jsonl", "benchmarks/answer_quality/math/hard.jsonl", "benchmarks/answer_quality/tools/scenarios.jsonl", "benchmarks/answer_quality/agent/items.jsonl" };
     // known: gate/code.txt quotes a kld print format that other source repeats (3 of 1050)
     const allow = [_]usize{ 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     for (files, allow) |f, ok| {
@@ -86,14 +86,14 @@ test "ngram: checked-in eval texts share nothing with the built-in calibration t
     }
 }
 
-test "ngram: the balanced calibration mix (calib/mix) shares nothing with the checked-in eval texts" {
+test "ngram: the balanced calibration mix (calibration_texts/mix) shares nothing with the checked-in eval texts" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const cwd = std.Io.Dir.cwd();
-    const held = [_][]const u8{ "docs/04-quality-pipeline.md", "tools/gate/code.txt", "tools/gate/math.txt", "tools/gate/prose.txt", "tools/gate/tools.txt", "evals/coding/humaneval.jsonl", "evals/coding/original.jsonl", "evals/math/gsm8k.jsonl", "evals/math/hard.jsonl", "evals/tools/scenarios.jsonl", "evals/agent/items.jsonl" };
+    const held = [_][]const u8{ "docs/04-quality-pipeline.md", "dev_tools/gate/code.txt", "dev_tools/gate/math.txt", "dev_tools/gate/prose.txt", "dev_tools/gate/tools.txt", "benchmarks/answer_quality/coding/humaneval.jsonl", "benchmarks/answer_quality/coding/original.jsonl", "benchmarks/answer_quality/math/gsm8k.jsonl", "benchmarks/answer_quality/math/hard.jsonl", "benchmarks/answer_quality/tools/scenarios.jsonl", "benchmarks/answer_quality/agent/items.jsonl" };
     for ([_][]const u8{ "prose", "chat", "code", "math", "tools", "multi" }) |m| {
-        const path = try std.fmt.allocPrint(a, "calib/mix/{s}.txt", .{m});
+        const path = try std.fmt.allocPrint(a, "calibration_texts/mix/{s}.txt", .{m});
         const text = cwd.readFileAlloc(t.io, path, a, .limited(1 << 20)) catch |e| switch (e) {
             error.FileNotFound => return error.SkipZigTest,
             else => return e,
@@ -103,9 +103,9 @@ test "ngram: the balanced calibration mix (calib/mix) shares nothing with the ch
         for (held) |f| {
             const body = try cwd.readFileAlloc(t.io, f, a, .limited(64 << 20));
             // the tool preamble is the chat template's own text, which gate/tools.txt has too (36 13-grams)
-            const ok: usize = if (std.mem.eql(u8, m, "tools") and std.mem.eql(u8, f, "tools/gate/tools.txt")) 36 else 0;
+            const ok: usize = if (std.mem.eql(u8, m, "tools") and std.mem.eql(u8, f, "dev_tools/gate/tools.txt")) 36 else 0;
             const c = s.count(body);
-            if (c > ok) std.debug.print("calib/mix/{s}.txt shares {d} 13-grams with {s}\n", .{ m, c, f });
+            if (c > ok) std.debug.print("calibration_texts/mix/{s}.txt shares {d} 13-grams with {s}\n", .{ m, c, f });
             try t.expect(c <= ok);
         }
     }
@@ -116,7 +116,7 @@ test "ngram: the calibration mix's chat-format files are well formed" {
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "chat", "math", "tools" }) |m| {
-        const path = try std.fmt.allocPrint(a, "calib/mix/{s}.txt", .{m});
+        const path = try std.fmt.allocPrint(a, "calibration_texts/mix/{s}.txt", .{m});
         const text = std.Io.Dir.cwd().readFileAlloc(t.io, path, a, .limited(1 << 20)) catch return error.SkipZigTest;
         try t.expectEqual(std.mem.count(u8, text, "<|im_start|>"), std.mem.count(u8, text, "<|im_end|>"));
         // every assistant turn opens a think block, as the template's generation prompt does

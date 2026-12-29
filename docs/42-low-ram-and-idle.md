@@ -151,7 +151,7 @@ Plan at 8, 12 and 16 GB on the real model's sizes (12.97 GiB of experts; compute
 | 16 GB | 11.76 GB | 232/256 | 0.50 GB | 0.74 GB | 0.50 GB | 2.5 GB |
 
 Measure (the main session; RSS and tok/s at the three budgets):
-`scripts/lite_bench.sh` (`just lite-bench`).
+`dev_tools/lite_bench.sh` (`just lite-bench`).
 
 ## Checks on the real model (not run here)
 

@@ -102,7 +102,7 @@ goes on on the processor, slower, and `zinc` says so. On Linux the server later 
 It needs `zn`, not the model. It writes one text file, takes your name and folders out of it, and sends nothing:
 
 ```sh
-bash tools/amd-check.sh                                              # Linux
+bash dev_tools/amd-check.sh                                              # Linux
 powershell -ExecutionPolicy Bypass -File tools\amd-check.ps1         # Windows
 ```
 

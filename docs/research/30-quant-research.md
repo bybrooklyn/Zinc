@@ -43,7 +43,7 @@ smoke run for that reason.
 
 ## 1. Decode speed
 
-`tools/xq_bench.c` checks every new kernel against a scalar reference, then times them.
+`dev_tools/xq_bench.c` checks every new kernel against a scalar reference, then times them.
 Conditions: 9700X, loaded desktop, 3 runs of min-of-3. Each cell is the range in us per
 matrix, cold 8-thread GB/s in brackets. Matrix shapes: gate_up 1024 x 2048 (3 bpw + f16
 scales) and down 2048 x 512 for Q4.
@@ -73,7 +73,7 @@ That is 5 ops, against BP3's 6.
 
 ## 2. Quality on synthetic experts
 
-`zig build bench-xq --release=fast` (`src/bench_xq.zig`), 4 experts at the real shapes, 256 fit
+`zig build bench-xq --release=fast` (`src/tests/speed/bench_xq.zig`), 4 experts at the real shapes, 256 fit
 tokens and 512 held-out tokens.
 
 The generator:
@@ -203,7 +203,7 @@ ZINC_TCQ_SF=1.3 ./zig-out/bin/zn quant --probe 20 --rotate --formats --model ~/.
   --text src/app/commands/calib.txt --tokens 16384 --samples 16
 
 # decode bench on the idle machine (no model needed): 8 and 16 threads
-clang -std=c23 -O3 -march=native -pthread tools/xq_bench.c src/engine/hardware/cpu/gemv_bp3_zen5.S \
+clang -std=c23 -O3 -march=native -pthread dev_tools/xq_bench.c src/engine/hardware/cpu/gemv_bp3_zen5.S \
   src/engine/hardware/cpu/gemv_bp3_avx512.c src/engine/hardware/cpu/gemv_q4_avx512.c src/model_files/quantization/quant_bp3.c src/model_files/quantization/quant_q4.c \
   src/tests/correct_answers/gemv_bp3_oracle.c src/tests/correct_answers/gemv_q4_oracle.c -lm -o /tmp/xqb
 /tmp/xqb 8 1536; /tmp/xqb 16 1536

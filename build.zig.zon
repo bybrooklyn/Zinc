@@ -8,7 +8,7 @@
         "build.zig",
         "build.zig.zon",
         "src",
-        "tools/tune",
+        "dev_tools/tune",
         "docs",
         "README.md",
     },

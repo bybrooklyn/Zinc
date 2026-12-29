@@ -1,5 +1,5 @@
 //! The VRAM ledger against the driver on the tiny model: what the accounts take is what free
-//! VRAM loses, and frees give it back. GPU tier (tools/test_runner/tiers.zig).
+//! VRAM loses, and frees give it back. GPU tier (dev_tools/test_runner/tiers.zig).
 const std = @import("std");
 const testing = std.testing;
 const mem = @import("mem.zig");

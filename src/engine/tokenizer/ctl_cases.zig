@@ -1,4 +1,4 @@
-//! The control-tag cases (tests/testdata/ctl_cases.json, made by tools/golden/make_ctl_cases.py
+//! The control-tag cases (tests/testdata/ctl_cases.json, made by dev_tools/golden/make_ctl_cases.py
 //! from the vendor's tokenizer and parser): replies in real Qwen4 ids whose ordinary text
 //! spells the tags, and what parse_assistant_response_ids makes of them. Tests only.
 const std = @import("std");

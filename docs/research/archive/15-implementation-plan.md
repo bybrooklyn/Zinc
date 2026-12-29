@@ -24,9 +24,9 @@ src/
   kv/           pages (paged KV, wired in), nvfp4 (opt-in KV codec), fp8 (codec only), store (unused)
   sched/, trace/  expert cache, router, trace: unit-tested sketches, not wired in
   third_party/  Wuffs v0.4 (PNG/JPEG decode)
-tools/golden/   NumPy oracle, transformers check, tokenizer comparison, vision reference
-tools/gate/     held-out gate texts and thresholds
-tools/needle.py long-context check
+dev_tools/golden/   NumPy oracle, transformers check, tokenizer comparison, vision reference
+dev_tools/gate/     held-out gate texts and thresholds
+dev_tools/needle.py long-context check
 gui/            desktop client for zn serve (PR #6)
 ```
 

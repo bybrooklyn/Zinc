@@ -1,5 +1,5 @@
 //! The system prompt section for the web UI's opt-in rich answers (per-turn `settings.rich`).
-//! The UI's validator (ui/apps/chat/src/lib/components/app/zinc/rich/) must accept what it describes.
+//! The UI's validator (web_ui/apps/chat/src/lib/components/app/zinc/rich/) must accept what it describes.
 
 pub const text =
     \\Rich answers are on: this chat can show a few UI blocks inside your reply. Use one only when it shows data better than prose (a comparison, numbers to chart, label/value facts, a procedure, follow-up questions); otherwise answer in plain markdown. A block is a fenced code block with the language zinc-ui holding one JSON object:

@@ -4,14 +4,14 @@
 
 ### Running the gate
 
-`zn gate --model DIR [--experts FILE|none] --refs DIR [--json OUT] [--thresholds FILE]` compares the model with every `DIR/<set>.logits` reference that `zn kld --save` wrote from the BF16 model. For each set and for all positions pooled it reports KL mean, median, p99 and max, top-1, top-5 (the reference's top token in our top 5), top-5 overlap and perplexity before and after. It judges mean KL (the code bound for `code*` sets), p99 KL, top-1, top-5 and non-finite logits against the ship gates below. Defaults are built in; `tools/gate/thresholds.json` holds the same values. A value between target and hard fail is a MISS. A hard fail, a missing set (prose, code, tools, math) or a NaN logit gives exit 3 (`gate_failed` in src/config.zig); a pass gives exit 0. The text report and the `--json` file record the commit, the model and experts fingerprints, the KV codec (`ZINC_KV`), the PLE codec, int8 activations, the GPU trunk weight format (bf16, int8 or tiered — hyper and GDN bf16 beside int8 elsewhere; picked by free VRAM) and the thresholds used. With `--prefill N` the first `N` tokens of each set go in as a prompt through the GPU-resident prefill (`st.trunk`, as serving runs it) and only the rest is scored, from position `N-1`; without it, decode is scored from token 0 and the GPU prefill path is never measured. When the trunk upload left matrices on the CPU, the report also records those bytes and says so on the codecs line: part of the trunk was exact BF16 on the CPU, which is not what serve runs after its retry.
+`zn gate --model DIR [--experts FILE|none] --refs DIR [--json OUT] [--thresholds FILE]` compares the model with every `DIR/<set>.logits` reference that `zn kld --save` wrote from the BF16 model. For each set and for all positions pooled it reports KL mean, median, p99 and max, top-1, top-5 (the reference's top token in our top 5), top-5 overlap and perplexity before and after. It judges mean KL (the code bound for `code*` sets), p99 KL, top-1, top-5 and non-finite logits against the ship gates below. Defaults are built in; `dev_tools/gate/thresholds.json` holds the same values. A value between target and hard fail is a MISS. A hard fail, a missing set (prose, code, tools, math) or a NaN logit gives exit 3 (`gate_failed` in src/config.zig); a pass gives exit 0. The text report and the `--json` file record the commit, the model and experts fingerprints, the KV codec (`ZINC_KV`), the PLE codec, int8 activations, the GPU trunk weight format (bf16, int8 or tiered — hyper and GDN bf16 beside int8 elsewhere; picked by free VRAM) and the thresholds used. With `--prefill N` the first `N` tokens of each set go in as a prompt through the GPU-resident prefill (`st.trunk`, as serving runs it) and only the rest is scored, from position `N-1`; without it, decode is scored from token 0 and the GPU prefill path is never measured. When the trunk upload left matrices on the CPU, the report also records those bytes and says so on the codecs line: part of the trunk was exact BF16 on the CPU, which is not what serve runs after its retry.
 
 ```
-just gate-refs   # real model, BF16: tools/gate/*.txt -> ~/.zinc/gate/*.logits (~1 MB a token)
+just gate-refs   # real model, BF16: dev_tools/gate/*.txt -> ~/.zinc/gate/*.logits (~1 MB a token)
 just gate        # real model: ~/.zinc/gate/report.txt and report.json, exit 3 on a hard fail
 ```
 
-The texts in `tools/gate/` are held out: never use them for `zn calib`. The gate covers the five fast (unmarked) rows of the ship-gate table. Needle, IFEval, HumanEval+ and the agentic trace are not built.
+The texts in `dev_tools/gate/` are held out: never use them for `zn calib`. The gate covers the five fast (unmarked) rows of the ship-gate table. Needle, IFEval, HumanEval+ and the agentic trace are not built.
 
 ### Stale references: refused, not scored
 
@@ -19,7 +19,7 @@ A reference whose own perplexity on its text is absurd (`max_ref_ppl`, default 1
 
 ```
 zn gate --model M --experts E --refs ~/.zinc/gate   # refuses a stale set, exit 3
-zn kld --model M --text tools/gate/tools.txt --save ~/.zinc/gate/tools.logits --tokens 512
+zn kld --model M --text dev_tools/gate/tools.txt --save ~/.zinc/gate/tools.logits --tokens 512
 zn gate --model M --experts E --refs ~/.zinc/gate   # now judged for real
 ```
 
@@ -27,14 +27,14 @@ zn gate --model M --experts E --refs ~/.zinc/gate   # now judged for real
 
 ### Long-context gate (`zn gate --long`)
 
-Short prompts cannot see quality loss that grows with context. `zn gate --long` judges the same thresholds per position bucket — 0-1k, 1-4k, 4-16k, 16k+ — on long references, so a pack that is fine at 500 tokens and rotten at 12k fails in the bucket where it rots. Two sets ship in `tools/gate/`: `long.txt` (natural long text, ~16k tokens at 4 chars a token) and `longneedle.txt` (a multi-hop needle text in the style of `tools/needle.py`: an access code, a named keeper, and a town-to-pet hop planted mid-document). Without `--thresholds`, `--long` wants exactly those two sets (`longprose`, `longneedle`); with one, its `sets` list wins.
+Short prompts cannot see quality loss that grows with context. `zn gate --long` judges the same thresholds per position bucket — 0-1k, 1-4k, 4-16k, 16k+ — on long references, so a pack that is fine at 500 tokens and rotten at 12k fails in the bucket where it rots. Two sets ship in `dev_tools/gate/`: `long.txt` (natural long text, ~16k tokens at 4 chars a token) and `longneedle.txt` (a multi-hop needle text in the style of `dev_tools/needle.py`: an access code, a named keeper, and a town-to-pet hop planted mid-document). Without `--thresholds`, `--long` wants exactly those two sets (`longprose`, `longneedle`); with one, its `sets` list wins.
 
 Make the references once, on the raw BF16 model (never `--experts`, never a package; `zn kld --save` refuses those), then gate:
 
 ```
 mkdir -p ~/.zinc/gate-long
-zn kld --model M --text tools/gate/long.txt --save ~/.zinc/gate-long/longprose.logits --tokens 16384
-zn kld --model M --text tools/gate/longneedle.txt --save ~/.zinc/gate-long/longneedle.logits --tokens 32768
+zn kld --model M --text dev_tools/gate/long.txt --save ~/.zinc/gate-long/longprose.logits --tokens 16384
+zn kld --model M --text dev_tools/gate/longneedle.txt --save ~/.zinc/gate-long/longneedle.logits --tokens 32768
 zn gate --long --model M --experts E --refs ~/.zinc/gate-long --json ~/.zinc/gate-long/report.json
 ```
 
@@ -42,7 +42,7 @@ Each reference is ~1 MB a token (16 GB and 32 GB of logits); `--skip` exists for
 
 ### Small task set (`zn eval --only tasks`)
 
-Alongside the public suites, `evals/tasks/items.jsonl` is a tiny curated set scored by the same harness, one category (`tasks`): exact-answer math, code with a hidden test (run in the sandbox), and multi-hop retrieval from a generated haystack (`src/app/commands/eval/recall.zig`). Run it with:
+Alongside the public suites, `benchmarks/answer_quality/tasks/items.jsonl` is a tiny curated set scored by the same harness, one category (`tasks`): exact-answer math, code with a hidden test (run in the sandbox), and multi-hop retrieval from a generated haystack (`src/app/commands/eval/recall.zig`). Run it with:
 
 ```
 zn eval --local M --only tasks            # against a server it starts
@@ -112,7 +112,7 @@ So the honest promise is: **the default run is translation, and it may well be e
 ## Calibration volume (measured 2026-12-09, real model, gate n=1, KL vs BF16)
 
 Calibrating the GPTQ+rotation experts on more balanced text keeps helping. Default is now the
-balanced mix (`calib/mix`, built by `tools/calib/mix_fetch.py` + `mix_build.py --tokens`,
+balanced mix (`calibration_texts/mix`, built by `dev_tools/calib/mix_fetch.py` + `mix_build.py --tokens`,
 default 131072) at 128K tokens:
 
 | calibration | prose KL | code KL | math KL |
@@ -126,7 +126,7 @@ stay separate — the table is measured, the times below are modelled from H2's 
 
 ### Memory-bounded quantization
 
-`zn quant --gptq` (and `scripts/recal.sh`) now stream by default (`--stream DIR`,
+`zn quant --gptq` (and `dev_tools/recal.sh`) now stream by default (`--stream DIR`,
 `--no-stream` for the old path; GPTAQ/AWQ/AutoRound/`--errors`/`--probe` still use the
 in-memory walk). Each expert's Hessian `X^T X` is accumulated in exactly-256-row flushes during the
 layer-major walk, the walk's HC streams spill under `--stream DIR` past 65536 tokens, and
@@ -161,10 +161,10 @@ Fetch/build the bigger mix first (same sources, permissive licenses only; hashes
 licenses land in the manifest):
 
 ```
-python3 tools/calib/mix_fetch.py calib/mix-fetch --tokens 262144   # or 524288 for 512K
-python3 tools/calib/mix_build.py calib/mix-fetch ~/.zinc/models/raw/tokenizer.json calib/mix-fetch --tokens 262144
-TOKENS=262144 OUT=$HOME/.zinc/models/experts-mix256k.q4x scripts/recal.sh
-TOKENS=524288 OUT=$HOME/.zinc/models/experts-mix512k.q4x scripts/recal.sh
+python3 dev_tools/calib/mix_fetch.py calibration_texts/mix-fetch --tokens 262144   # or 524288 for 512K
+python3 dev_tools/calib/mix_build.py calibration_texts/mix-fetch ~/.zinc/models/raw/tokenizer.json calibration_texts/mix-fetch --tokens 262144
+TOKENS=262144 OUT=$HOME/.zinc/models/experts-mix256k.q4x dev_tools/recal.sh
+TOKENS=524288 OUT=$HOME/.zinc/models/experts-mix512k.q4x dev_tools/recal.sh
 ```
 
 `recal.sh` quantizes (streamed, resumable under `$WORK/stream`) and gates old vs new against

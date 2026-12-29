@@ -364,7 +364,7 @@ overlap in that layer); deferral rounds run batched. `zn bench step streams` (sy
 loaded box): two streams 1.68-1.77 ms a token ping-ponged against 2.37-2.50 batched (+40%),
 1.78-2.00 for one stream alone.
 
-*Measured 2026-12-08, real model* (`tools/loadgen.py` against `zn serve --sessions 8`, 128 tokens
+*Measured 2026-12-08, real model* (`dev_tools/loadgen.py` against `zn serve --sessions 8`, 128 tokens
 each, greedy, lookup drafts, no MTP; 2 servers x 2 reps per cell; box shared, load 4-10, so one
 stream alone swung 61-94 tok/s between runs). Aggregate tok/s, median of 4:
 

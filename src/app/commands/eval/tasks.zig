@@ -1,4 +1,4 @@
-//! Small task set (evals/tasks/items.jsonl): one file, three kinds.
+//! Small task set (benchmarks/answer_quality/tasks/items.jsonl): one file, three kinds.
 //! math: exact numeric answer (scored by math.score). code: Python reply run
 //! against hidden tests (coding.score). hop: a question over a generated
 //! haystack (recall.generate), scored by recall.score; the item names the
@@ -99,7 +99,7 @@ test "tasks: code items score through the sandbox" {
     try t.expect(!try score(t.io, a, it, "```python\ndef sq(x):\n    return x\n```"));
 }
 
-test "tasks: evals/tasks/items.jsonl plumbing (every reference passes, wrong ones fail)" {
+test "tasks: benchmarks/answer_quality/tasks/items.jsonl plumbing (every reference passes, wrong ones fail)" {
     const t = std.testing;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
