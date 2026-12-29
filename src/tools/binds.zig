@@ -12,6 +12,40 @@ pub const Binds = struct {
     top: i32, // that folder, open
     git: []const u8, // git's folder, where commands write too ("": none)
     files: std.ArrayList(std.Io.File) = .empty, // what bwrap has to inherit
+    seen: std.ArrayList(struct { at: []const u8, id: Id }) = .empty, // what has to be there in the sandbox
+
+    const Id = @import("held.zig").Held.Id;
+
+    /// `at` in the sandbox is now what is open as `fd`; -1: something else, which is not looked at.
+    /// What lay there before, or below it, is no longer to be seen.
+    pub fn put(b: *Binds, a: Allocator, io: std.Io, at: []const u8, fd: i32) !void {
+        var i = b.seen.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (inside(b.seen.items[i].at, at)) _ = b.seen.orderedRemove(i);
+        }
+        if (fd >= 0) try b.seen.append(a, .{ .at = at, .id = try @import("held.zig").Held.idOf(io, .{ .handle = fd }) });
+    }
+
+    /// The words behind bash's -c: `line` as it is, but first a look whether each folder is the one that
+    /// was open. bwrap goes to it by the path it has just then, and a link can stand there by the time
+    /// it mounts. From 0.10.0 on it looks itself; Ubuntu 24.04 put --bind-fd into its 0.9.0 without
+    /// that, and a command was given the user's files (2026-12-26).
+    pub fn checked(b: *const Binds, a: Allocator, comptime line: []const u8, command: []const u8) ![]const []const u8 {
+        var v: std.ArrayList([]const u8) = .empty;
+        var want: std.ArrayList(u8) = .empty;
+        for (b.seen.items, 0..) |x, i| {
+            const major, const minor = .{ x.id.dev >> 32, x.id.dev & 0xffff_ffff };
+            const dev = (major & 0xffff_f000) << 32 | (major & 0xfff) << 8 | (minor & 0xffff_ff00) << 12 | (minor & 0xff); // as stat(1) has it
+            try want.print(a, "{s}{d}:{d}", .{ if (i > 0) "\n" else "", dev, x.id.ino });
+        }
+        try v.appendSlice(a, &.{ look ++ line, "bash", command, want.items });
+        for (b.seen.items) |x| try v.append(a, x.at);
+        return v.items;
+    }
+
+    const look = "[ \"$(/usr/bin/stat -c %d:%i -- \"${@:3}\" 2>/dev/null)\" = \"$2\" ] || { echo '" ++ moved ++ "'; exit 1; }; set -- \"$1\"; ";
+    pub const moved = "[The command did not run: a folder that it is shown was moved or replaced while it started]";
 
     /// `words` for bwrap, in threes but for --tmpfs: the same with open files.
     pub fn add(b: *Binds, a: Allocator, io: std.Io, v: *std.ArrayList([]const u8), words: []const []const u8) !void {
@@ -20,17 +54,20 @@ pub const Binds = struct {
         while (i + 1 < words.len) : (i += n) {
             n = if (eql(u8, words[i], "--tmpfs")) 2 else 3;
             if (n == 2) {
+                try b.put(a, io, words[i + 1], -1);
                 try v.appendSlice(a, words[i..][0..2]);
                 continue;
             }
             const from = words[i + 1];
             const list = eql(u8, words[i + 2], @import("gitbox.zig").git_file) and !inside(from, b.root) and !inside(from, b.git);
             if (list or eql(u8, from, "/dev/null")) { // (the user's own list for git: by a link maybe)
+                try b.put(a, io, words[i + 2], -1);
                 try v.appendSlice(a, words[i..][0..3]);
                 continue;
             }
             const fd = b.open(io, from) catch |e| if (eql(u8, words[i], "--ro-bind-try")) continue else return e;
             try b.files.append(a, .{ .handle = fd, .flags = .{ .nonblocking = false } });
+            try b.put(a, io, words[i + 2], fd);
             try v.appendSlice(a, &.{ if (eql(u8, words[i], "--bind")) "--bind-fd" else "--ro-bind-fd", try std.fmt.allocPrint(a, "{d}", .{fd}), words[i + 2] });
         }
     }
@@ -98,6 +135,34 @@ pub const Turn = struct {
         t.fds.clearRetainingCapacity();
     }
 };
+
+test "binds: what the sandbox has to show is the last thing put at each place" {
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    var d = std.testing.tmpDir(.{});
+    defer d.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "x", "y" }) |n| try d.dir.createDirPath(io, n);
+    const x, const y = .{ try d.dir.openDir(io, "x", .{}), try d.dir.openDir(io, "y", .{}) };
+    defer x.close(io);
+    defer y.close(io);
+    var b: Binds = .{ .root = "/p", .top = -1, .git = "" };
+    for ([_]struct { []const u8, i32 }{ .{ "/p", x.handle }, .{ "/p/a", x.handle }, .{ "/p/ab", x.handle }, .{ "/p/a/in", x.handle }, .{ "/p/a", y.handle }, .{ "/p/ab", -1 }, .{ "/q", y.handle } }) |o| try b.put(a, io, o[0], o[1]);
+    var at: std.ArrayList(u8) = .empty;
+    for (b.seen.items) |s| try at.print(a, "{s} ", .{s.at});
+    try std.testing.expectEqualStrings("/p /p/a /q ", at.items);
+    // the same numbers as stat(1), and a folder that is another one stops the command
+    const top = try d.dir.realPathFileAlloc(io, ".", a);
+    b.seen.clearRetainingCapacity();
+    try b.put(a, io, try std.fs.path.join(a, &.{ top, "x" }), x.handle);
+    for ([_]struct { i32, []const u8 }{ .{ y.handle, "ran a b 1\n" }, .{ x.handle, Binds.moved ++ "\n" } }) |o| {
+        try b.put(a, io, try std.fs.path.join(a, &.{ top, "y" }), o[0]);
+        const v = try std.mem.concat(a, []const u8, &.{ &.{ "/usr/bin/bash", "-c" }, try b.checked(a, "echo \"$1\" $#", "ran a b") });
+        try std.testing.expectEqualStrings(o[1], (try std.process.run(a, io, .{ .argv = v })).stdout);
+    }
+}
 
 test "binds: for an old bwrap, one command at a time in a project and in those around it" {
     if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;

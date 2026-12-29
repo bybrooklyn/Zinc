@@ -132,6 +132,22 @@ test "sandbox net: a request goes through, plain and by tunnel; nothing else doe
     try testing.expectEqual(@as(usize, 7), w.n);
 }
 
+test "sandbox net: a request without a single header goes through" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    var w: Web = undefined;
+    try w.start();
+    defer w.stop();
+    net.local_ok = true;
+    defer net.local_ok = false;
+    const a = b.ar.allocator();
+    const r = try shell.run(a, io, .{ .root = b.root, .cache = b.cache, .net = .open, .command = try std.fmt.allocPrint(a, "h=${{http_proxy#*//}}; h=${{h%/}}; exec 3<>/dev/tcp/${{h%:*}}/${{h#*:}} && printf 'GET http://localhost:{d}/x HTTP/1.0\\r\\n\\r\\n' >&3; timeout 5 cat <&3", .{w.port}) });
+    errdefer std.debug.print("{s}\n", .{r.text});
+    try testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, r.text, "\n"), "hello"));
+}
+
 test "sandbox net: a host's name with a 0 or other odd letters in it is refused before anybody is asked" {
     if (@import("builtin").os.tag != .linux and @import("builtin").os.tag != .macos) return error.SkipZigTest;
     var b: Box = undefined;

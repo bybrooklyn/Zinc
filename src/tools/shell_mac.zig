@@ -150,7 +150,7 @@ fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Pla
         try p.bwrap(box.args.items);
         for (box.absent.items) |x| try p.never(x);
         // settings that start programs of the user's own agents
-        for ([_][]const u8{ ".claude", ".zinc" }) |x| try p.never(try std.fs.path.join(a, &.{ o.root, x }));
+        for (try @import("agent_dirs.zig").shut(a, io, o.root)) |x| try p.never(x);
         for (o.fixed) |x| try p.never(x); // and the scripts these name
     }
     for (o.hide) |x| try p.gone(x);

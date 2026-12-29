@@ -148,6 +148,8 @@ pub fn outside(c: *Ctx, all: []const Word) !Verdict {
     if (eql(u8, s, "branch")) return if (onlyLists(w, "-a -r -v -vv -l --list --all --remotes --show-current --verbose --merged --no-merged --contains")) quiet else changes(c, w, strange);
     if (eql(u8, s, "tag")) return if (w.len == 1 or (w.len > 1 and in("-l --list -n --points-at --contains --merged", w[1].text) and onlyLists(w, "-l --list -n --points-at --contains --merged"))) quiet else changes(c, w, strange);
     if (eql(u8, s, "remote")) return if (w.len == 1 or (w.len == 2 and eql(u8, w[1].text, "-v")) or in("show get-url", w[1].text)) quiet else .{ .ask = "It changes where git sends to and gets from." };
+    // (these take the options of `git log`, too: one of them writes what it shows into a file)
+    if (in("stash reflog worktree notes", s)) for (w[1..]) |x| if (long(x.text, "--output")) return c.dim();
     if (eql(u8, s, "stash") and w.len > 1 and in("list show", w[1].text)) return quiet;
     if (eql(u8, s, "worktree") and w.len > 1 and eql(u8, w[1].text, "list")) return quiet;
     if (eql(u8, s, "reflog") and (w.len == 1 or eql(u8, w[1].text, "show"))) return quiet;
@@ -205,7 +207,7 @@ fn web(t: []const u8) bool {
 
 /// A git command that writes: in this repository and to files in the project.
 fn changes(c: *Ctx, w: []const Word, strange: bool) !Verdict {
-    if (c.at.auto and !strange and !in("submodule archive bundle remote", w[0].text) and try gets(c, w, w[0].text)) return .run;
+    if (c.at.auto and !strange and !in("submodule archive bundle remote lfs", w[0].text) and try gets(c, w, w[0].text)) return .run;
     for (c.bases.items) |b| if (try c.at.of(c.a, "/", b) != .inside) return c.dim();
     return (try rules.args(c, w[1..], .write)).worse(.judge);
 }

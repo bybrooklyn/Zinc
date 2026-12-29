@@ -138,6 +138,9 @@ fn free(c: *rules.Ctx, w: []const Word, n: []const u8) Verdict {
         if (in("-H -A -e --header --user-agent --referer", w[i].text) and url_out.wordsCarry(x.text, &.{})) return .{ .ask = "Something in it looks like a key." };
         defer value = x.text.len > 1 and x.text[0] == '-' and valued(x.text);
         if (x.unknown) return .judge;
+        // curl's file:// reads what is on this computer, in any case of letters, and -w can write into a file
+        if (std.ascii.findIgnoreCase(x.text, "file:") != null or std.mem.indexOf(u8, x.text, "%output{") != null) return .judge;
+        if (std.mem.indexOf(u8, x.text, "w@") != null or (i > 0 and std.mem.startsWith(u8, x.text, "@") and (long(w[i].text, "--write-out") or short(w[i].text, "w")))) return .judge; // (its text from a file)
         const web = std.mem.indexOf(u8, x.text, "://") != null;
         if (!web and (value or (x.text.len > 0 and x.text[0] == '-') or std.mem.indexOfAny(u8, x.text, ".:") == null)) continue;
         any = true;
@@ -231,9 +234,9 @@ pub fn sends(w: []const Word, n: []const u8) Sends {
 }
 
 const curl_logins = [_][]const u8{ "--user", "--cookie", "--netrc", "--netrc-file", "--netrc-optional", "--cert", "--key", "--oauth2-bearer" };
-const curl_data = [_][]const u8{ "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json", "--form", "--form-string", "--upload-file", "--config", "--quote", "--unix-socket", "--abstract-unix-socket", "--url-query", "--mail-from", "--telnet-option" };
+const curl_data = [_][]const u8{ "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json", "--form", "--form-string", "--upload-file", "--config", "--quote", "--unix-socket", "--abstract-unix-socket", "--url-query", "--mail-from", "--telnet-option", "--engine", "--proto-default" };
 const wget_logins = [_][]const u8{ "--user", "--password", "--http-user", "--http-password", "--load-cookies", "--use-askpass", "--certificate", "--private-key" };
-const wget_data = [_][]const u8{ "--post-data", "--post-file", "--body-data", "--body-file", "--method", "--execute", "--config", "--input-file", "--on-download-complete", "--conf-path", "--rpc-secret" };
+const wget_data = [_][]const u8{ "--post-data", "--post-file", "--body-data", "--body-file", "--method", "--execute", "--config", "--input-file", "--on-download-start", "--on-download-pause", "--on-download-stop", "--on-download-complete", "--on-download-error", "--on-bt-download-complete", "--conf-path", "--rpc-secret" };
 fn login(header: []const u8) bool {
     for ([_][]const u8{ "auth", "token", "cookie", "key", "secret" }) |s| if (std.ascii.findIgnoreCase(header, s) != null) return true;
     return header.len == 0 or header[0] == '@';

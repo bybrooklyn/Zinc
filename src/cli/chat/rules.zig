@@ -420,6 +420,11 @@ fn setting(s: words_zig.Set, before: bool) Verdict {
     return if (before) .judge else .run; // alone it does nothing: using $x asks
 }
 
+/// One of the devices that keep nothing, by its own name: /dev/../x is a file like any other.
+fn device(t: []const u8) bool {
+    return in("/dev/null /dev/stdin /dev/stdout /dev/stderr /dev/zero", t);
+}
+
 fn file(c: *Ctx, f: words_zig.File) !Verdict {
     if (f.to.unknown or f.to.glob) return c.dim();
     const p = try c.place(f.to.text);
@@ -429,7 +434,7 @@ fn file(c: *Ctx, f: words_zig.File) !Verdict {
     if (f.write) if (try auto.write(c, f.to.text, f.add)) |v| return v;
     if (!f.write and p == .hidden and c.at.auto) return .run;
     return switch (p) {
-        .inside => if (!f.write or std.mem.startsWith(u8, f.to.text, "/dev/")) .run else if (inGit(f.to.text)) .{ .ask = "It writes into .git." } else .judge,
+        .inside => if (!f.write or device(f.to.text)) .run else if (inGit(f.to.text)) .{ .ask = "It writes into .git." } else .judge,
         .plain => if (f.write) c.dim() else .run,
         .hidden => if (f.write and try dot(c, f.to.text, false) == .yes) .run else if (!f.write or try c.data(f.to.text)) c.dim() else .{ .ask = logins },
         .login, .secret => .{ .ask = logins },
@@ -558,7 +563,7 @@ const own_words = "eval source . trap alias bind enable hash read mapfile readar
 
 /// Programs that only read what they are given; the paths are looked at too.
 pub const reads = " cat head tail wc nl tac cut tr rev fold fmt grep egrep fgrep zgrep diff cmp comm cksum md5sum sha1sum sha256sum sha512sum b2sum strings od hexdump column paste join expand rg find fd fdfind sort uniq jq sed awk gawk mawk date ";
-pub const lists = " ls dir du df stat file tree realpath readlink basename dirname which whereis type test [ echo printf true false : pwd whoami id uname nproc free uptime lscpu lsblk arch groups sleep wait exit unset shift return seq ";
+pub const lists = " ls dir du df stat file tree realpath readlink basename dirname which whereis type test [ echo printf true false : pwd whoami id uname nproc free uptime lscpu lsblk groups sleep wait exit unset shift return seq ";
 /// ... and these change it.
 const writes = " mv ln install truncate touch mkdir rmdir chmod chown chgrp rsync tar unzip zip gzip gunzip xz unxz zstd bzip2 7z patch tee split csplit mktemp mkfifo rm unlink trash trash-put gio ";
 
@@ -719,7 +724,7 @@ fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
         return v.worse(try args(c, w[1..@max(to, 1)], .other)).worse(try args(c, w[@max(to, 1)..], .write)).worse(.judge);
     }
     if (eql(u8, n, "rsync")) for (w[1..]) |x| if (std.mem.indexOfScalar(u8, x.text, ':') != null or short(x.text, "e") or long(x.text, "--rsh")) return c.dim();
-    if (eql(u8, n, "tar")) for (w[1..]) |x| for ([_][]const u8{ "--to-command", "--checkpoint-action", "--use-compress-program", "--rsh-command", "--info-script", "--new-volume-script" }) |f| if (long(x.text, f) or short(x.text, "IF")) return c.dim();
+    if (eql(u8, n, "tar")) for (w[1..], 1..) |x, i| for ([_][]const u8{ "--to-command", "--checkpoint-action", "--use-compress-program", "--rsh-command", "--info-script", "--new-volume-script" }) |f| if (long(x.text, f) or short(x.text, "IF") or (i == 1 and x.text.len > 0 and x.text[0] != '-' and std.mem.indexOfAny(u8, x.text, "IF") != null)) return c.dim(); // (`tar xIf`: its first word needs no dash)
     if (in(writes, n)) return v.worse(try args(c, if (eql(u8, n, "rsync")) try auto.copied(c, w[1..]) else w[1..], .write)).worse(.judge);
     return v.worse(try args(c, w[1..], .other)).worse(net.others(c, w, n)).worse(.judge);
 }
@@ -738,6 +743,7 @@ const wrappers = [_]struct { []const u8, []const u8, []const u8 }{
     .{ "command", "-p", "" },
     .{ "builtin", "", "" },
     .{ "exec", "-c -l", "-a" },
+    .{ "arch", "-x86_64 -x86_64h -arm64 -arm64e -i386 -32 -64 -c", "-arch -d -e" }, // (macOS; alone it tells the processor)
 };
 
 /// `env X=1 cmd`, `timeout 5 cmd`, `bash -c '...'`: what counts is the command in it.
@@ -760,6 +766,7 @@ fn unwrapped(c: *Ctx, w: []const Word, n: []const u8) !?Verdict {
         return null;
     }
     if (eql(u8, n, "command") and w.len > 1 and in("-v -V", w[1].text)) return .run;
+    if (eql(u8, n, "arch")) for (w[1..]) |x| if (eql(u8, x.text, "-e")) return c.stuck(); // (a variable for it)
     const own = for (wrappers) |x| {
         if (eql(u8, x[0], n)) break x;
     } else return null;
@@ -970,7 +977,7 @@ fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Error!Ve
     const p = try c.place(t);
     if (role == .write and p != .inside) try c.wrote(t);
     if (role == .write or role == .other) try c.mayWrite(t);
-    if (p == .inside and role != .list and !std.mem.startsWith(u8, t, "/dev/")) c.mine = true;
+    if (p == .inside and role != .list and !device(t)) c.mine = true;
     return switch (p) {
         .inside => if (role == .write and c.at.auto) (try auto.given(c, t) orelse .run) else .run,
         .plain => switch (role) {

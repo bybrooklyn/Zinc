@@ -8,6 +8,7 @@ const libc = @import("../sys/pc.zig").c;
 const sandbox = @import("sandbox.zig");
 const seccomp = @import("seccomp.zig");
 const gitbox = @import("gitbox.zig");
+const agent_dirs = @import("agent_dirs.zig");
 const apart = @import("../sys/apart.zig");
 const net_zig = @import("sandbox_net.zig");
 const held_zig = @import("held.zig");
@@ -203,7 +204,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     try std.Io.Dir.cwd().createDirPath(io, o.cache);
     if (o.tmp) |t| try std.Io.Dir.cwd().createDirPath(io, t);
     var keep: std.ArrayList([]const u8) = .empty; // settings that make programs run outside, and the scripts these name
-    for ([_][]const u8{ ".claude", ".zinc" }) |n| try keep.append(a, try std.fs.path.join(a, &.{ o.root, n }));
+    try keep.appendSlice(a, try agent_dirs.shut(a, io, o.root));
     try keep.appendSlice(a, o.fixed);
     var box: gitbox.Box = if (o.ground) .{ .io = io, .root = o.root, .off = true } else try gitbox.plan(a, io, o.root, keep.items);
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (what git has there was looked up by its path)
@@ -465,7 +466,10 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
             var words: std.ArrayList([]const u8) = .empty;
             try show(a, io, &words, s.p, home);
             // (a folder of the user's own tools may be a link of theirs, and no command writes there)
-            if (open != null and !s.fixed) try open.?.add(a, io, &v, words.items) else try v.appendSlice(a, words.items);
+            if (open != null and !s.fixed) try open.?.add(a, io, &v, words.items) else {
+                if (open) |b| try b.put(a, io, s.p, -1);
+                try v.appendSlice(a, words.items);
+            }
         }
         const crates = "/.cargo/registry"; // with a network cargo fills its own
         if (join == null and !o.own_crates) try v.appendSlice(a, &.{ "--ro-bind-try", try std.mem.concat(a, u8, &.{ home, crates }), guest_home ++ crates });
@@ -479,12 +483,19 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     if (o.ground) {
         try v.appendSlice(a, &.{ "--dir", o.root });
     } else if (open) |b| {
+        try b.put(a, io, o.root, b.top);
         try v.appendSlice(a, &.{ if (o.look) "--ro-bind-fd" else "--bind-fd", try std.fmt.allocPrint(a, "{d}", .{b.top}), o.root });
     } else try v.appendSlice(a, &.{ if (o.look) "--ro-bind" else "--bind", o.root, o.root });
-    if (o.over) |x| try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });
+    if (o.over) |x| {
+        if (open) |b| try b.put(a, io, x[1], -1);
+        try v.appendSlice(a, &.{ "--ro-bind", x[0], x[1] });
+    }
     // after the folder's own bind, so that these win
     if (!o.look) if (open) |b| try b.add(a, io, &v, box.args.items) else try v.appendSlice(a, box.args.items);
-    for (o.hide) |p| try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", p });
+    for (o.hide) |p| {
+        if (open) |b| try b.put(a, io, p, -1);
+        try v.appendSlice(a, &.{ "--ro-bind", "/dev/null", p });
+    }
     try v.appendSlice(a, &.{ "--remount-ro", "/dev", "--remount-ro", "/", "--chdir", o.root, "--clearenv" });
     const set = [_][2][]const u8{ .{ "PATH", on.text }, .{ "HOME", guest_home }, .{ "LANG", "C.UTF-8" }, .{ "TERM", "dumb" }, .{ "NO_COLOR", "1" }, .{ "PAGER", "cat" }, .{ "GIT_PAGER", "cat" }, .{ "GIT_EDITOR", "true" }, .{ "GIT_OPTIONAL_LOCKS", "0" }, .{ "GIT_TERMINAL_PROMPT", "0" } };
     for (set) |s| try v.appendSlice(a, &.{ "--setenv", s[0], s[1] });
@@ -497,7 +508,8 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
         try v.appendSlice(a, &.{ "--setenv", "NODE_USE_ENV_PROXY", "1" });
     }
     // one pipe for both streams keeps their lines in order
-    try v.appendSlice(a, &.{ "--", "/usr/bin/bash", "-c", run_line, "bash", o.command });
+    try v.appendSlice(a, &.{ "--", "/usr/bin/bash", "-c" });
+    try v.appendSlice(a, if (open) |b| try b.checked(a, run_line, o.command) else &.{ run_line, "bash", o.command });
     return v.items;
 }
 
