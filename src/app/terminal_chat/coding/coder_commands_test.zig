@@ -1,0 +1,311 @@
+//! Commands that the model runs: how they are asked about, waited for and told.
+pub const std = @import("std");
+const coder_test = @import("coder_test.zig");
+pub const testing = coder_test.testing;
+pub const io = coder_test.io;
+const calls = coder_test.calls;
+const says = coder_test.says;
+const Rig = coder_test.Rig;
+const has = coder_test.has;
+
+test "coder: a command runs in the project after a yes; its result has the exit code" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const cmd = "{\\\"command\\\":\\\"echo hi > made; echo out; exit 4\\\"}";
+    try g.init(&.{ comptime calls(&.{ .{ "run_command", cmd }, .{ "run_command", cmd } }), says("ok") });
+    defer g.deinit();
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    g.answers = &.{ "n", "y" };
+    try g.c.send("go");
+    try testing.expectEqualStrings("hi\n", try g.file("made"));
+    try has(g.s.seen.items[1], "The user said no to this command.");
+    try has(g.s.seen.items[1], "out\\n[exit 4]");
+    try has(g.out.written(), "echo hi > made; echo out; exit 4"); // all of it, before the question
+}
+
+test "coder: a command that deletes a file of the user's is told so, with a copy; its own file is its own" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"echo x > own.txt; mv moved.txt there.txt; rm mine.txt\\\"}";
+    const two = "{\\\"command\\\":\\\"rm own.txt; cat /tmp/deleted/mine.txt\\\"}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), comptime calls(&.{.{ "run_command", two }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "mine.txt", .data = "the user's\n" });
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "moved.txt", .data = "goes elsewhere\n" });
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "[This deleted files that were here before you: mine.txt. Unless the user asked");
+    const last = g.s.seen.items[2];
+    try has(last, "the user's\\n[exit 0]");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "This deleted files"));
+}
+
+test "coder: write_file and edit_file work in the chat's own /tmp, unasked, and commands see it" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        comptime calls(&.{ .{ "write_file", "{\\\"path\\\":\\\"/tmp/t/x.sh\\\",\\\"content\\\":\\\"echo one\\\"}" }, .{ "write_file", "{\\\"path\\\":\\\"/tmp/t/x.sh\\\",\\\"content\\\":\\\"echo two\\\"}" } }),
+        comptime calls(&.{ .{ "edit_file", "{\\\"path\\\":\\\"/tmp/t/x.sh\\\",\\\"old\\\":\\\"two\\\",\\\"new\\\":\\\"three\\\"}" }, .{ "write_file", "{\\\"path\\\":\\\"/tmp/../etc/x\\\",\\\"content\\\":\\\"x\\\"}" }, .{ "run_command", "{\\\"command\\\":\\\"bash /tmp/t/x.sh\\\"}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    g.answers = &.{"y"}; // Manual: for the command alone
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+    try has(g.s.seen.items[1], "Created /tmp/t/x.sh, 1 line.");
+    try has(g.s.seen.items[1], "Wrote /tmp/t/x.sh, 1 line.");
+    const last = g.s.seen.items[2];
+    try has(last, "Changed /tmp/t/x.sh at line 1.");
+    try has(last, "outside the project, or not allowed");
+    try has(last, "three\\n[exit 0]");
+}
+
+test "coder: what a command took away for good is named, to the model and to the user" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    @import("../../../agent_tools/undo/undo_copies.zig").no_clones = true;
+    defer @import("../../../agent_tools/undo/undo_copies.zig").no_clones = false;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"eval 'rm video.mp4 small.txt; : > film.mp4'\\\"}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    for ([_]struct { []const u8, u64 }{ .{ "video.mp4", 17 << 20 }, .{ "film.mp4", 17 << 20 }, .{ "small.txt", 5 } }) |x| {
+        const f = try g.tmp.dir.createFile(io, x[0], .{});
+        defer f.close(io);
+        try f.setLength(io, x[1]);
+    }
+    try g.c.send("go");
+    const got = g.s.seen.items[1];
+    errdefer std.debug.print("{s}\n", .{got[got.len -| 1500..]});
+    try has(got, "deleted files that were here before you: small.txt, video.mp4.");
+    try has(got, "copies of small.txt are in /tmp/deleted. Either way");
+    try has(got, "Nothing has a copy of video.mp4, not even /undo: gone for good.");
+    try has(got, "This changed film.mp4, and nothing has a copy of what was in there before");
+    try testing.expect(std.mem.indexOf(u8, got, "git restore") == null); // there is no repository
+    try has(g.out.written(), "Gone for good, /undo has no copy: video.mp4, film.mp4");
+}
+
+test "coder: a command meant for the background gives the turn back, and its end comes with a later result" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"echo first; sleep 3; echo late; exit 5\\\",\\\"background\\\":true}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), comptime calls(&.{.{ "background", "{\\\"job\\\":1}" }}), comptime calls(&.{.{ "background", "{\\\"job\\\":2}" }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "It runs in the background as job 1.");
+    try has(g.s.seen.items[2], "first\\nlate\\n[exit 5 after ");
+    try has(g.s.seen.items[3], "there is no job 2");
+}
+
+test "coder: a job of the chat before /clear is nothing to the new chat's model; /undo brings back both" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"(seq 1 50; sleep 3) | tail -2\\\",\\\"background\\\":true}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), says("it runs"), comptime calls(&.{.{ "read_file", "{\\\"path\\\":\\\"a.txt\\\"}" }}), says("read") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    try g.c.send("count");
+    try testing.expect(try g.c.line("/clear"));
+    while (jobs.running() > 0) std.Io.sleep(io, .fromMilliseconds(10), .awake) catch {};
+    try testing.expect(jobs.news() == null and jobs.stray().?.id == 1); // (the user hears of it: loop.zig)
+    try g.c.send("read a.txt");
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[3], "Job 1") == null);
+    try testing.expect(try g.c.line("/undo") and try g.c.line("/undo"));
+    const news = try g.k.news(a);
+    try has(news, "[Job 1 ended, exit 0 after ");
+    // its pipe shows two lines: where all of them are is said as when it went to the background
+    const at = std.mem.indexOf(u8, news, "read_file /tmp/").? + "read_file ".len;
+    const name = news[at .. at + std.mem.indexOf(u8, news[at..], ". ").?];
+    try has(g.c.convo.msgs.items[2].content, name);
+    const all = try std.Io.Dir.cwd().readFileAlloc(io, try std.mem.concat(a, u8, &.{ g.k.tmp.?, name["/tmp".len..] }), a, .limited(1 << 20));
+    try testing.expect(std.mem.startsWith(u8, all, "1\n2\n"));
+}
+
+test "coder: a command is waited for two minutes at most, however long the model would wait" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"echo begun; sleep 30\\\",\\\"timeout\\\":900}" }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try testing.expectEqual(@as(usize, 120), g.k.waits_s);
+    g.k.waits_s = 1;
+    try g.c.send("go");
+    try has(g.s.seen.items[1], "It is still running and goes on in the background as job 1.");
+}
+
+test "coder: how a command ended: nothing printed is said, a search without a hit is no failure, a test that failed is" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const T = struct { []const u8, []const u8, []const u8, []const u8 }; // the command, its end, its room to think after a change, how it stands
+    const all = [_]T{
+        .{ "true", "\"[exit 0, and it printed nothing]\"", "1024", "Ran 1 command\n" },
+        .{ "echo ===; grep x made", "===\\n[exit 1]", "1024", "Ran 1 command\n" },
+        .{ "grep x made", "\"[exit 1: no match]\"", "1024", "Ran 1 command\n" },
+        .{ "(echo a; echo b; exit 2) | tail -1", "[It failed, so all of it is here and not only the last 1 lines.]\\na\\nb\\n[exit 2]", "4096", "Ran 1 command, read 1 file, 1 failed\n" },
+    };
+    try g.init(&.{
+        comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"made\\\",\\\"content\\\":\\\"y\\\"}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"" ++ all[0][0] ++ "\\\"}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"" ++ all[1][0] ++ "\\\"}" }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"" ++ all[2][0] ++ "\\\"}" }}),
+        // the one that failed is not the last of its reply
+        comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"" ++ all[3][0] ++ "\\\"}" }, .{ "read_file", "{\\\"path\\\":\\\"made\\\"}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    g.c.convo.think = .auto;
+    try g.c.send("go");
+    for (all, 2..) |t, i| {
+        errdefer std.debug.print("{s}\n", .{t[0]});
+        try has(g.s.seen.items[i], t[1]);
+        try has(g.s.seen.items[i], try std.fmt.allocPrint(a, "\"thinking_budget\": {s}", .{t[2]}));
+        try has(g.out.written(), t[3]);
+    }
+}
+
+test "coder: outside the sandbox a command has the user's own environment, and is asked for each time" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const cmd = "{\\\"command\\\":\\\"echo at=$PATH; echo $TERM; sleep 60 & exit 3\\\",\\\"outside\\\":true}";
+    const in = "{\\\"command\\\":\\\"echo in=$HOME\\\"}";
+    try g.init(&.{ comptime calls(&.{ .{ "run_command", in }, .{ "run_command", cmd }, .{ "run_command", cmd } }), says("ok"), comptime calls(&.{.{ "run_command", cmd }}), says("no") });
+    defer g.deinit();
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    g.answers = &.{ "always", "y", "n" };
+    const t0 = std.Io.Clock.awake.now(io).nanoseconds;
+    try g.c.send("go");
+    try testing.expectEqual(@as(usize, 0), g.answers.len); // "always" was for the sandbox
+    const path = std.mem.span(std.c.getenv("PATH").?); // (HOME is not the real one there in a test: shell.zig, ofTest)
+    try has(g.s.seen.items[1], "in=/zn-home");
+    try has(g.s.seen.items[1], try std.fmt.allocPrint(g.ar.allocator(), "at={s}\\ndumb\\n", .{path}));
+    try has(g.s.seen.items[1], "[exit 3]");
+    try has(g.s.seen.items[1], "The user said no to this command.");
+    try has(g.out.written(), "With your logins:\n  echo at=");
+    try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s); // not for the sleep
+}
+
+test "coder: a sandboxed command that writes to ~ is told that this is not the user's home" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined; // (in the sandbox, whose home is a folder of this test)
+    try g.init(&.{ comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"echo x > ~/made.txt && echo ok\\\"}" }, .{ "run_command", "{\\\"command\\\":\\\"echo y > here.txt\\\"}" } }), says("done") });
+    defer g.deinit();
+    g.answers = &.{ "y", "y" }; // (in Manual: in auto mode it would run in the user's own home by itself)
+    g.k.home = "/nonexistent/home-of-a-test";
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{g.k.project.root});
+    try g.c.send("go");
+    const last = g.s.seen.items[1];
+    try has(last, "That went to a home of its own, not to the user's: ~/made.txt. Run it again with outside.");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, last, "a home of its own"));
+}
+
+test "coder: a command is one line, whatever it said; Ctrl+O has all of it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"seq 101 140\\\"}" }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fs.path.join(a, &.{ g.k.project.root, "cache" });
+    try g.c.send("go");
+    try has(g.out.written(), "Ran 1 command\n\nok");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "120") == null);
+    try g.c.disp.expandLast();
+    try has(g.out.written(), "    120\n");
+}
+
+test "coder: a command that was refused says that it did not run" {
+    var g: Rig = undefined;
+    try g.init(&.{ calls(&.{.{ "run_command", "{\\\"command\\\":\\\"rm a.txt\\\"}" }}), says("I left it.") });
+    defer g.deinit();
+    g.k.mode = .manual;
+    g.k.cache = ""; // (it is never started)
+    g.answers = &.{"n"};
+    try g.c.send("clean up");
+    try has(g.s.seen.items[1], "The user said no to this command");
+    try has(g.out.written(), "Run rm a.txt");
+    try has(g.out.written(), "1 command not run");
+}
+
+test "coder: while a job works in the project, what only reads there runs beside it, not outside" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const cat = "{\\\"command\\\":\\\"cat a.txt\\\",\\\"outside\\\":true}";
+    try g.init(&.{
+        comptime calls(&.{.{ "run_command", cat }}),
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 60\\\",\\\"background\\\":true}" }}),
+        comptime calls(&.{ .{ "run_command", cat }, .{ "run_command", "{\\\"command\\\":\\\"gh pr list; cat a.txt\\\",\\\"outside\\\":true}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "AAA\n" });
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    const last = g.s.seen.items[3];
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, last, "AAA\\n[exit 0]"));
+    try has(last, "A job is still running in the project");
+}
+
+test "coder: what a command deletes once it is in the background comes back with /undo, and what others changed meanwhile stays theirs" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{
+        comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 4; rm -rf src\\\",\\\"background\\\":true}" }}),
+        comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"echo mine > b.txt\\\"}" }, .{ "background", "{\\\"job\\\":1}" } }),
+        says("ok"),
+    });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.tmp.dir.createDirPath(io, "src");
+    for ([_][]const u8{ "src/a.txt", "b.txt" }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "work\n" });
+    g.k.mode = .auto;
+    g.k.user = true;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    try testing.expectError(error.FileNotFound, g.tmp.dir.access(io, "src/a.txt", .{}));
+    var n: usize = 0;
+    for (g.k.project.undo.steps.items) |s| for (s.changes) |x| {
+        n += @intFromBool(std.mem.eql(u8, x.path, "b.txt"));
+    };
+    try testing.expectEqual(@as(usize, 1), n);
+    _ = try g.k.project.takeBack(a, 0);
+    for ([_][]const u8{ "src/a.txt", "b.txt" }) |f| try testing.expectEqualStrings("work\n", try g.file(f));
+}

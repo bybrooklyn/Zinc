@@ -8,7 +8,7 @@ pub const Tier = enum { unit, gpu, e2e, all };
 
 /// Unit tests all the same, though a word of the lists below is in their titles.
 const unit = [_][]const u8{
-    "app.setup.wizard", "app.mcp_server.", "server.access.http_limits_test.", "agent_tools.document_search.rag", "agent_tools.files.files_test.", "agent_tools.loop_test.test.parallel round",
+    "app.setup.wizard", "app.mcp_server.", "server.access.http_limits_test.", "agent_tools.document_search.rag", "agent_tools.files.files_test.", "agent_tools.loop_parallel_test.test.parallel round",
 };
 
 /// Processes: forked servers, signals, sandboxes (bwrap; "in the sandbox": the eval
@@ -35,6 +35,7 @@ const gpu = [_][]const u8{
     "engine.prompt_processing.prefill_dev.",
     "engine.prompt_processing.ttft_test.",
     "engine.speculative_decoding.checking.verify_test.",
+    "engine.speculative_decoding.checking.verify_drafters_test.",
     "engine.vision.vision_gpu_test.",
     "engine.experts.vram_cache.xadapt_test.",
     "engine.experts.vram_cache.xrot_test.",
@@ -43,8 +44,18 @@ const gpu = [_][]const u8{
     "engine.text_generation.many_chats.vram_own_test.",
     "engine.experts.vram_cache.vram_share_test.",
     "engine.hardware.gpu_test.",
+    "engine.hardware.gpu_attention_test.",
+    "engine.hardware.gpu_autotune_test.",
+    "engine.hardware.gpu_fork_test.",
+    "engine.hardware.gpu_host_rows_test.",
+    "engine.hardware.gpu_linear_attention_test.",
+    "engine.hardware.gpu_memory_test.",
+    "engine.hardware.gpu_prompt_multiply_test.",
+    "engine.hardware.gpu_routing_test.",
     "engine.hardware.mlp_fork_test.",
     "engine.attention.sparse.attn_dev_test.",
+    "engine.attention.sparse.attn_dev_codecs_test.",
+    "engine.attention.sparse.attn_dev_rounds_test.",
     "engine.text_generation.one_step.determinism_test.",
     "engine.text_generation.one_step.repeat_test.",
     "engine.experts.vram_cache.xcache_test.",
@@ -54,6 +65,8 @@ const gpu = [_][]const u8{
     "expert kernels by format",
     "engine.experts.loading.file.xhost_test.",
     "engine.prompt_processing.experts.xpf_test.",
+    "engine.prompt_processing.experts.xpf_cost_test.",
+    "engine.prompt_processing.experts.xpf_resident_test.",
     "engine.prompt_processing.experts.xpf_wide_test.",
     "engine.hardware.nvidia.q8g_test.",
     "engine.hardware.hal_test.",
@@ -91,6 +104,7 @@ const gpu = [_][]const u8{
     "PTX twin",
     "engine.hardware.nvidia.fused_q_test.",
     "engine.models.qwen4.parity_gpu_test.",
+    "engine.models.qwen4.parity_experts_gpu_test.",
     "engine.hardware.nvidia.q6_kernel_test.",
     "engine.hardware.nvidia.q6_dispatch_test.",
     "q4q: weights with -8",

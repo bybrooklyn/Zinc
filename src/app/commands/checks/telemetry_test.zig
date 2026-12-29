@@ -5,6 +5,7 @@ const libc = @import("../../../operating_systems/pc.zig").c;
 const config = @import("../../../config.zig");
 const wizard = @import("../../setup/wizard.zig");
 const telemetry_zig = @import("telemetry.zig");
+const last_lines = @import("telemetry/last_lines.zig");
 const default_url = telemetry_zig.default_url;
 const safeCommand = telemetry_zig.safeCommand;
 const send_timeout_ms = telemetry_zig.send_timeout_ms;
@@ -37,10 +38,10 @@ const crash_heap = telemetry_zig.crash_heap;
 const sendOnStart = telemetry_zig.sendOnStart;
 
 fn ringReset() void {
-    telemetry_zig.ring_pos = 0;
-    telemetry_zig.ring_count = 0;
-    telemetry_zig.ring_cur_len = 0;
-    telemetry_zig.ring_cut = false;
+    last_lines.ring_pos = 0;
+    last_lines.ring_count = 0;
+    last_lines.ring_cur_len = 0;
+    last_lines.ring_cut = false;
 }
 
 test "telemetry: https reports verify against the system's CA roots, not an empty bundle" {

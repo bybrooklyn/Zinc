@@ -1,19 +1,19 @@
 //! Loading a package: the tiny model widened to 128 (so Q4ZB applies), real Q4ZB experts
 //! from bpx.fill, packaged by the builder; logits against the raw checkpoint.
 const std = @import("std");
-const testing = std.testing;
+pub const testing = std.testing;
 const zb = @import("build.zig");
 const zv = @import("verify.zig");
 const mount = @import("mount.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
 const tiny = engine.testdata;
-const Checkpoint = engine.Checkpoint;
+pub const Checkpoint = engine.Checkpoint;
 const Mat = @import("../../engine/hardware/cpu/mat.zig").Mat;
 const safetensors = @import("safetensors.zig");
-const load = @import("../../app/commands/server/load.zig");
+pub const load = @import("../../app/commands/server/load.zig");
 const gen = @import("../../app/commands/chat/gen.zig");
-const ple = @import("../../engine/engram/ple.zig");
-const rowq = @import("../quantization/formats/rowq.zig");
+pub const ple = @import("../../engine/engram/ple.zig");
+pub const rowq = @import("../quantization/formats/rowq.zig");
 const tc = engine.trunk_cache;
 
 const tok_json =
@@ -30,10 +30,10 @@ const Fx = struct {
     st: []const u8, // the raw safetensors
     q4zb: []align(64) u8,
 
-    fn path(f: *Fx, sub: []const u8) []const u8 {
+    pub fn path(f: *Fx, sub: []const u8) []const u8 {
         return std.fmt.allocPrint(f.arena.allocator(), "{s}/{s}", .{ f.root, sub }) catch unreachable;
     }
-    fn deinit(f: *Fx) void {
+    pub fn deinit(f: *Fx) void {
         testing.allocator.free(f.q4zb);
         f.tmp.cleanup();
         f.arena.deinit();
@@ -90,7 +90,7 @@ fn widen(a: std.mem.Allocator) ![]u8 {
     return out;
 }
 
-fn fixture() !Fx {
+pub fn fixture() !Fx {
     const io = testing.io;
     const gpa = testing.allocator;
     var f: Fx = .{ .arena = .init(gpa), .tmp = testing.tmpDir(.{}), .root = undefined, .cfg = undefined, .st = undefined, .q4zb = &.{} };
@@ -131,7 +131,7 @@ fn fixture() !Fx {
     return f;
 }
 
-fn opts(f: *Fx, out: []const u8, q8: bool) zb.Options {
+pub fn opts(f: *Fx, out: []const u8, q8: bool) zb.Options {
     return .{
         .model_dir = f.path("model"),
         .experts = f.path("experts.q4x"),
@@ -145,7 +145,7 @@ fn opts(f: *Fx, out: []const u8, q8: bool) zb.Options {
 const tokens = [_]u32{ 7, 231, 101, 88, 175, 303, 257, 283, 173, 28, 34 };
 
 /// Logits for every token in `tokens`, back to back.
-fn logits(a: std.mem.Allocator, model: *const engine.Model) ![]f32 {
+pub fn logits(a: std.mem.Allocator, model: *const engine.Model) ![]f32 {
     var st = try engine.State.init(testing.allocator, model);
     defer st.deinit();
     return logits2(a, model, &st);
@@ -158,14 +158,14 @@ fn logits2(a: std.mem.Allocator, model: *const engine.Model, st: *engine.State) 
     return out;
 }
 
-fn rawLogits(f: *Fx, ck: *const Checkpoint) ![]f32 {
+pub fn rawLogits(f: *Fx, ck: *const Checkpoint) ![]f32 {
     var model = try engine.Model.init(testing.allocator, ck, f.cfg);
     defer model.deinit();
     try engine.bpx.attach(&model, f.q4zb);
     return logits(f.arena.allocator(), &model);
 }
 
-fn pkgModel(ck: *Checkpoint) !engine.Model {
+pub fn pkgModel(ck: *Checkpoint) !engine.Model {
     var model = try engine.Model.init(testing.allocator, ck, ck.files.get("config.json").?);
     errdefer model.deinit();
     try engine.bpx.attach(&model, ck.experts.?.bytes);
@@ -355,129 +355,6 @@ test "zir load: a package's int8 trunk writes no trunk cache file, logits unchan
     try testing.expectEqualSlices(f32, want, try logits(a, &model));
 }
 
-test "zir load: PLE tables in q8g128/q4g32 load as rowq tables, close to BF16" {
-    var f = try fixture();
-    defer f.deinit();
-    const io = testing.io;
-    const gpa = testing.allocator;
-    const a = f.arena.allocator();
-    var raw = Checkpoint.init(gpa);
-    defer raw.deinit();
-    try raw.addSafetensors(f.st);
-    var rm = try engine.Model.init(gpa, &raw, f.cfg);
-    defer rm.deinit();
-    try engine.bpx.attach(&rm, f.q4zb);
-    const want = try logits(a, &rm);
-    const rp = plePtr(&rm);
-    var kl: [2]f64 = undefined;
-    for ([_]rowq.Codec{ .q8g128, .q4g32 }, &kl, [_][]const u8{ "pq8", "pq4" }) |codec, *k, out| {
-        var o = opts(&f, out, false); // only the PLE differs from the raw checkpoint
-        o.ple_rows = codec;
-        _ = try zb.build(io, gpa, &o, null);
-        _ = try zv.verify(io, gpa, o.out_dir, null);
-        var ck = try mount.open(io, gpa, o.out_dir);
-        defer ck.deinit();
-        var model = try pkgModel(&ck);
-        defer model.deinit();
-        const p = plePtr(&model);
-        try testing.expectEqual(rp.shards.len, p.tables.len);
-        try testing.expectEqual(0, p.shards.len);
-        try testing.expectEqual(codec, p.tables[0].codec);
-        try testing.expectEqual(rp.rows_per_shard, p.rows_per_shard);
-        const got = try logits(a, &model);
-        // the same rows as the raw model's tables encoded in memory: logits bit for bit
-        const ts = try ple.encodeTables(gpa, rp, codec);
-        defer ple.freeTables(gpa, ts);
-        for (ts, p.tables) |x, y| try testing.expectEqualSlices(u8, x.data, y.data);
-        rp.tables = ts;
-        const enc = try logits(a, &rm);
-        rp.tables = &.{};
-        try testing.expectEqualSlices(f32, enc, got);
-        try testing.expect(!std.mem.eql(f32, want, got));
-        k.* = meanKl(want, got, rm.cfg.vocab_size);
-    }
-    std.debug.print("zir PLE tables, mean KL vs BF16: q8g128 {e:.3}, q4g32 {e:.3}\n", .{ kl[0], kl[1] });
-    try testing.expect(kl[0] < kl[1]);
-    try testing.expect(kl[0] < 1e-4 and kl[1] < 3e-2); // the bounds of ple_test's tiny-model test
-
-    // a table of another width (here 24: twice the row bytes of 10) or a cut one is refused
-    var ck = try mount.open(io, gpa, f.path("pq4"));
-    defer ck.deinit();
-    const sh0 = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight";
-    var kb: [256]u8 = undefined;
-    const key = try a.dupe(u8, try ple.tableName(&kb, .q4g32, 10, sh0));
-    const data = ck.files.get(key).?;
-    try testing.expect(ck.files.remove(key));
-    const wide = try a.dupe(u8, try ple.tableName(&kb, .q4g32, 24, sh0));
-    try ck.files.put(a, wide, data[0 .. data.len - 7]); // 14 rows of 7 bytes = 7 of 14
-    try testing.expectError(error.ShapeMismatch, engine.Model.init(gpa, &ck, f.cfg));
-    try testing.expect(ck.files.remove(wide));
-    try ck.files.put(a, key, data[0 .. data.len - 1]);
-    try testing.expectError(error.ShapeMismatch, engine.Model.init(gpa, &ck, f.cfg));
-}
-
-test "zir load: q8g32 PLE with hot rows: marked rows read back exact BF16" {
-    var f = try fixture();
-    defer f.deinit();
-    const io = testing.io;
-    const gpa = testing.allocator;
-    const a = f.arena.allocator();
-    try f.tmp.dir.writeFile(io, .{ .sub_path = "hot.txt", .data = "hi go\nhigo hi go hi\n" });
-    var o = opts(&f, "phot", false);
-    o.ple_rows = .q8g32;
-    o.ple_hot = 6;
-    o.hot_text = f.path("hot.txt");
-    _ = try zb.build(io, gpa, &o, null);
-    _ = try zv.verify(io, gpa, o.out_dir, null);
-    {
-        var pkg = try zv.open(io, gpa, o.out_dir);
-        defer pkg.deinit();
-        var needs = false;
-        for (pkg.manifest().requires) |r| needs = needs or std.mem.eql(u8, r, "ple.hot1");
-        try testing.expect(needs);
-        // hot rows without the capability: refused
-        const bad = try std.mem.replaceOwned(u8, a, pkg.raw, "\"ple.hot1\"", "\"codec.raw\"");
-        try testing.expectError(error.BadEntry, @import("manifest.zig").parse(gpa, bad));
-    }
-    var ck = try mount.open(io, gpa, o.out_dir);
-    defer ck.deinit();
-    var model = try pkgModel(&ck);
-    defer model.deinit();
-    var raw = Checkpoint.init(gpa);
-    defer raw.deinit();
-    try raw.addSafetensors(f.st);
-    var rm = try engine.Model.init(gpa, &raw, f.cfg);
-    defer rm.deinit();
-    const p = plePtr(&model);
-    const rp = plePtr(&rm);
-    const ids_t = ck.get("model.language_model.layers.1.ple.ple_embedding.ngram_embedding.hot_ids").?;
-    const n = ids_t.shape[0];
-    try testing.expect(n > 0 and n <= 6);
-    try testing.expectEqual(@import("../../engine/engram/ple_hot.zig").hashBytes(ids_t.data), p.tables[0].hot_id);
-    try testing.expectEqual(n * 2 * p.row_dim, p.tables[0].hot.len);
-    const want = try a.alloc(f32, p.row_dim);
-    const got = try a.alloc(f32, p.row_dim);
-    var hot_seen: usize = 0;
-    for (0..rp.shards.len * rp.rows_per_shard) |r| {
-        rp.shards[r / rp.rows_per_shard].row(r % rp.rows_per_shard, want);
-        p.tables[r / p.rows_per_shard].row(r % p.rows_per_shard, got);
-        const is_hot = for (0..n) |i| {
-            if (std.mem.readInt(u32, ids_t.data[4 * i ..][0..4], .little) == r) break true;
-        } else false;
-        if (is_hot) {
-            hot_seen += 1;
-            try testing.expectEqualSlices(f32, want, got);
-        } else {
-            var enc: [64]u8 = undefined;
-            const raw_row = enc[0..rowq.Codec.q8g32.rowBytes(p.row_dim)];
-            rowq.encodeRow(.q8g32, want, raw_row);
-            rowq.decodeRow(.q8g32, raw_row, want);
-            try testing.expectEqualSlices(f32, want, got);
-        }
-    }
-    try testing.expectEqual(n, hot_seen);
-}
-
 test "zn doctor: an installed package needs no checkpoint, experts file or MTP download" {
     var f = try fixture();
     defer f.deinit();
@@ -519,55 +396,6 @@ test "zn doctor: an installed package needs no checkpoint, experts file or MTP d
     try doctor.files(io, gpa, a, &r, p.model, null, p, false);
     try testing.expectEqual(@as(usize, 1), r.blocks);
     try testing.expect(std.mem.indexOf(u8, text.written(), "zn pull   (") != null);
-}
-
-/// Every row of p through d: the mapping's bytes.
-fn rowsDirect(a: std.mem.Allocator, p: *const ple.Ple, d: anytype) !void {
-    const got = try a.alloc(u8, d.row_bytes);
-    for (0..p.tables.len * p.rows_per_shard) |r| {
-        @memset(got, 0xaa);
-        try testing.expect(d.fetch(r, got));
-        try testing.expectEqualSlices(u8, ple.rowBytes(p, r), got);
-    }
-    try testing.expectEqual(@as(u64, 0), d.fails.load(.monotonic));
-}
-
-test "zir load: a package's table rows are read directly from its shards, the same bytes" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no direct reads there
-    if (!@import("../../engine/engram/ple_direct.zig").wanted()) return error.SkipZigTest;
-    var f = try fixture();
-    defer f.deinit();
-    const io = testing.io;
-    const gpa = testing.allocator;
-    const a = f.arena.allocator();
-    var o = opts(&f, "pdio", true);
-    o.ple_rows = .q8g32;
-    _ = try zb.build(io, gpa, &o, null);
-    _ = try zv.verify(io, gpa, o.out_dir, null);
-    var sink: std.Io.Writer.Allocating = .init(a);
-    var ck: Checkpoint = undefined;
-    var model = try load.model(io, gpa, a, o.out_dir, &ck, &sink.writer);
-    defer ck.deinit();
-    defer model.deinit();
-    const p = plePtr(&model);
-    try testing.expect(p.direct != null);
-    try testing.expectEqual(p.tables.len, p.parts.len);
-    try testing.expect(p.tables.len > 1);
-    try rowsDirect(a, p, p.direct.?);
-    // the real tables fill many shards: here the second half is read from a second file
-    const Part = @TypeOf(p.parts[0]);
-    const two = try a.dupe(Part, p.parts);
-    const copy = try a.dupeSentinel(u8, f.path("pdio-2"), 0);
-    try std.Io.Dir.cwd().copyFile(two[0].path, std.Io.Dir.cwd(), copy, io, .{});
-    for (two[two.len / 2 ..]) |*x| x.path = copy;
-    const Direct = @TypeOf(p.direct.?.*);
-    const d = try Direct.openParts(two, p.rows_per_shard, p.cache.?.row_bytes);
-    defer d.close();
-    try testing.expectEqual(@as(usize, 2), d.files.len);
-    try rowsDirect(a, p, d);
-    // a file cut short is refused, not read past its end
-    two[two.len - 1].off = d.files[1].size;
-    try testing.expectError(error.Mismatch, Direct.openParts(two, p.rows_per_shard, p.cache.?.row_bytes));
 }
 
 test "zir load: --mtp PKG drafts with the package's head and draft vocabulary" {
@@ -645,13 +473,13 @@ pub const HeadPkg = struct {
     }
 };
 
-fn plePtr(model: *engine.Model) *ple.Ple {
+pub fn plePtr(model: *engine.Model) *ple.Ple {
     for (model.layers) |*l| if (l.ple) |*p| return p;
     unreachable;
 }
 
 /// Mean KL(want || got) over the rows of `tokens`.
-fn meanKl(want: []const f32, got: []const f32, V: usize) f64 {
+pub fn meanKl(want: []const f32, got: []const f32, V: usize) f64 {
     var s: f64 = 0;
     for (0..tokens.len) |i| s += engine.kld.kl(want[i * V ..][0..V], got[i * V ..][0..V]);
     return s / tokens.len;
@@ -848,272 +676,6 @@ test "zir load: vision and mtp may be left out at install, required parts may no
     try testing.expectError(error.MissingShard, mount.open(io, gpa, o.out_dir));
 }
 
-/// Resident pages of a mapping, Linux /proc/self/pagemap present bits over [ptr,ptr+len);
-/// null elsewhere. (mincore reports page-cache presence for file mappings, which
-/// readahead fills without faulting the PTEs — not residency.)
-fn residentPages(ptr: [*]const u8, len: usize) ?usize {
-    if (@import("builtin").os.tag != .linux) return null;
-    const page = std.heap.pageSize();
-    const npages = len / page;
-    if (npages == 0) return 0;
-    const io = testing.io;
-    var f = std.Io.Dir.cwd().openFile(io, "/proc/self/pagemap", .{}) catch return null;
-    defer f.close(io);
-    var buf: [8192]u8 = undefined;
-    var at: usize = @intFromPtr(ptr) / page * 8;
-    var n: usize = 0;
-    while (at < (@intFromPtr(ptr) / page + npages) * 8) {
-        const want: usize = @min(buf.len, (@intFromPtr(ptr) / page + npages) * 8 - at);
-        const got = f.readPositionalAll(io, buf[0..want], at) catch return null;
-        if (got != want) return null;
-        for (0..want / 8) |i| if (buf[i * 8 + 7] & 0x80 != 0) {
-            n += 1;
-        };
-        at += want;
-    }
-    return n;
-}
-
-/// A total split() accepts whose experts share is below a file of `len` bytes: down 1 MiB at a time
-/// from where the room (n - fixed - ple - kv) is safely positive.
-fn cappingBudget(len: usize) !u64 {
-    var z = engine.placement.qwen4;
-    z.experts_file = len;
-    const p = engine.ram_budget.Params{};
-    const ctx = engine.placement.want.ctx;
-    const base: u64 = p.fixed + p.ple_max + z.conv_fixed + @min(ctx, engine.placement.working) * z.conv_tok + 2 * len;
-    var probe: u64 = base + base / 31; // covers sess0 = n/32 at the result
-    while ((try engine.ram_budget.split(z, probe, ctx, p)).experts >= len) probe -= 1 << 20;
-    return probe;
-}
-
-test "zir load: a tier of file pages holds the budget and gives the checkpoint's logits" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const xtier = @import("../../engine/experts/loading/small_ram/xtier.zig");
-    const env = struct {
-        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-    };
-    if (std.c.getenv("ZINC_XTIER") != null) return error.SkipZigTest;
-    _ = env.setenv("ZINC_XTIER", "paged", 1); // (what a Mac does by itself)
-    defer _ = env.unsetenv("ZINC_XTIER");
-    var f = try fixture();
-    defer f.deinit();
-    const io = testing.io;
-    const gpa = testing.allocator;
-    const a = f.arena.allocator();
-    const o = opts(&f, "ppaged", false);
-    _ = try zb.build(io, gpa, &o, null);
-    _ = try zv.verify(io, gpa, o.out_dir, null);
-    var sink: std.Io.Writer.Allocating = .init(a);
-    var ck: Checkpoint = undefined;
-    var model = try load.model(io, gpa, a, o.out_dir, &ck, &sink.writer);
-    defer ck.deinit();
-    defer model.deinit();
-    const rb = engine.ram_budget;
-    const saved = .{ rb.request, rb.current };
-    defer rb.request, rb.current = saved;
-    rb.current = null;
-    rb.request = try cappingBudget(ck.experts.?.bytes.len);
-    _ = try load.useExperts(io, a, &ck, &model, null, &sink.writer);
-    const t = xtier.current orelse return error.NoTier;
-    defer {
-        xtier.stop();
-        t.destroy(std.heap.page_allocator);
-        xtier.current = null;
-    }
-    try testing.expect(t.paged != null);
-    try testing.expect(std.mem.indexOf(u8, sink.written(), "stay in memory as pages of the model file") != null);
-    var raw = Checkpoint.init(gpa);
-    defer raw.deinit();
-    try raw.addSafetensors(f.st);
-    const want = try rawLogits(&f, &raw);
-    try testing.expectEqualSlices(f32, want, try logits(a, &model));
-    try testing.expect(t.resident.load(.acquire) <= t.budget.load(.acquire));
-    t.setBudget(0); // everything given back: read from the file again, the same
-    try testing.expectEqualSlices(f32, want, try logits(a, &model));
-}
-
-test "zir load: experts stay demand-faulted under a small --ram budget" {
-    var f = try fixture();
-    defer f.deinit();
-    const io = testing.io;
-    const gpa = testing.allocator;
-    const page = std.heap.pageSize();
-    const o = opts(&f, "plazy", false);
-    _ = try zb.build(io, gpa, &o, null);
-    _ = try zv.verify(io, gpa, o.out_dir, null);
-    var sink: std.Io.Writer.Allocating = .init(f.arena.allocator());
-    defer sink.deinit();
-    var ck: Checkpoint = undefined;
-    var model = try load.model(io, gpa, f.arena.allocator(), o.out_dir, &ck, &sink.writer);
-    defer ck.deinit();
-    defer model.deinit();
-    const w = ck.experts_window orelse return error.SkipZigTest; // single part: already lazy
-    const pages = w.len / page;
-    // Before attach: mount copied only edge pages (<=2 per 64 KiB part); the
-    // file-backed interiors must still be cold. A whole-file copy (the macOS
-    // flood) would fault every page here. (Linux mincore; null elsewhere.)
-    if (residentPages(w.ptr, w.len)) |rp| {
-        var interior_pages: usize = 0;
-        for (w.file_ranges orelse &.{}) |r| interior_pages += (r[1] - r[0]) / page;
-        try testing.expect(rp <= pages - interior_pages); // only copied edges resident
-    }
-    // Attach under a budget smaller than the file: the plan must really cap
-    // resident experts (rb.current.experts < w.len), capResident must release
-    // the tail, and the logits must stay bit-exact (demand faults read back).
-    const rb = engine.ram_budget;
-    const saved = .{ rb.request, rb.current };
-    defer rb.request, rb.current = saved;
-    // 4 GiB was larger than the tiny file and capped nothing.
-    rb.request = null;
-    rb.current = null;
-    rb.request = try cappingBudget(w.len);
-    rb.current = null;
-    _ = try load.useExperts(io, f.arena.allocator(), &ck, &model, null, &sink.writer);
-    try testing.expect(rb.current != null);
-    try testing.expect(rb.current.?.experts < w.len); // the budget really caps this file
-    // Per-page present check: no run of 4+ resident pages past `keep` in a file range.
-    if (residentPages(w.ptr, w.len)) |_| {
-        const keep = @as(usize, @intCast(std.mem.alignBackward(u64, rb.current.?.experts, page)));
-        const vec = try testing.allocator.alloc(u8, w.len / page * 8);
-        defer testing.allocator.free(vec);
-        var pm = std.Io.Dir.cwd().openFile(io, "/proc/self/pagemap", .{}) catch return error.SkipZigTest;
-        defer pm.close(io);
-        _ = try pm.readPositionalAll(io, vec, @intFromPtr(w.ptr) / page * 8);
-        for (w.file_ranges orelse &.{}) |r| {
-            const a: usize = @max(r[0], keep);
-            if (r[1] <= a) continue;
-            var run: usize = 0;
-            var i: usize = a;
-            while (i < r[1]) : (i += page) {
-                const pno = i / page;
-                run = if (vec[pno * 8 + 7] & 0x80 != 0) run + 1 else 0;
-                try testing.expect(run < 4);
-            }
-        }
-    }
-    // Demand-faulted bytes read back exact: logits match the raw checkpoint's.
-    var raw = Checkpoint.init(gpa);
-    defer raw.deinit();
-    try raw.addSafetensors(f.st);
-    const want = try rawLogits(&f, &raw);
-    const got = try logits(f.arena.allocator(), &model);
-    // useExperts installed expert tiers (load_tier.setup) over this model: stop
-    // their driver thread and clear the global before the model goes, so no
-    // later test rebalances over freed layers.
-    @import("../../engine/experts/loading/small_ram/xtier.zig").stop();
-    if (@import("../../engine/experts/loading/small_ram/xtier.zig").current) |t| t.destroy(std.heap.page_allocator);
-    @import("../../engine/experts/loading/small_ram/xtier.zig").current = null;
-    try testing.expectEqualSlices(f32, want, got);
-}
-
-test "zir load: random_views advises the experts' file views themselves (smaps rr)" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var f = try fixture();
-    defer f.deinit();
-    const io = testing.io;
-    const o = opts(&f, "prand", false);
-    _ = try zb.build(io, testing.allocator, &o, null);
-    _ = try zv.verify(io, testing.allocator, o.out_dir, null);
-    const filemap = @import("../../engine/hardware/filemap.zig");
-    const saved = filemap.random_views;
-    defer filemap.random_views = saved;
-    for ([_]bool{ true, false }) |on| {
-        filemap.random_views = on;
-        var sink: std.Io.Writer.Allocating = .init(f.arena.allocator());
-        defer sink.deinit();
-        var ck: Checkpoint = undefined;
-        var model = try load.model(io, testing.allocator, f.arena.allocator(), o.out_dir, &ck, &sink.writer);
-        defer ck.deinit();
-        defer model.deinit();
-        if (ck.experts_window) |w| {
-            const r = (w.file_ranges orelse return error.SkipZigTest)[0];
-            try testing.expectEqual(@as(?bool, on), filemap.randomAt(testing.allocator, @intFromPtr(w.ptr) + r[0]));
-        } else {
-            const b = ck.experts.?.bytes; // single part: bytes() view, advised in experts()
-            try testing.expectEqual(@as(?bool, on), filemap.randomAt(testing.allocator, @intFromPtr(b.ptr)));
-        }
-    }
-}
-
-test "zir load: random_views advises a single-part package's experts view (smaps rr)" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var f = try fixture();
-    defer f.deinit();
-    const io = testing.io;
-    var o = opts(&f, "prand1", false);
-    o.shard_max = 1 << 30; // one part: experts() takes bytes(), not the window
-    _ = try zb.build(io, testing.allocator, &o, null);
-    _ = try zv.verify(io, testing.allocator, o.out_dir, null);
-    const filemap = @import("../../engine/hardware/filemap.zig");
-    const saved = filemap.random_views;
-    defer filemap.random_views = saved;
-    for ([_]bool{ true, false }) |on| {
-        filemap.random_views = on;
-        var sink: std.Io.Writer.Allocating = .init(f.arena.allocator());
-        defer sink.deinit();
-        var ck: Checkpoint = undefined;
-        var model = try load.model(io, testing.allocator, f.arena.allocator(), o.out_dir, &ck, &sink.writer);
-        defer ck.deinit();
-        defer model.deinit();
-        try testing.expect(ck.experts_window == null); // the single-part path
-        try testing.expectEqual(@as(?bool, on), filemap.randomAt(testing.allocator, @intFromPtr(ck.experts.?.bytes.ptr)));
-    }
-}
-
-test "zir load: capResident never releases copied (non-file-backed) pages" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no anonymous mmap
-    const page = std.heap.pageSize();
-    const len = page * 64;
-    const m = try std.posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-    defer std.posix.munmap(m);
-    for (0..len / page) |i| m[i * page] = @truncate(i + 1); // copied bytes: only copy
-    // Window whose file-backed range is pages [32,48): budget keeps 8 pages.
-    // The copied tail past the budget must stay resident and exact; only the
-    // file-backed range may go cold.
-    const ranges = [_][2]usize{.{ page * 32, page * 48 }};
-    mount.capResident(.{ .ptr = m.ptr, .len = len, .budget = page * 8, .file_ranges = &ranges });
-    if (residentPages(m.ptr, len)) |rp| {
-        try testing.expectEqual(@as(usize, len / page - 16), rp); // only [32,48) released
-        for (48..64) |i| try testing.expectEqual(@as(u8, @truncate(i + 1)), m[i * page]); // copied tail intact
-        for (0..8) |i| try testing.expectEqual(@as(u8, @truncate(i + 1)), m[i * page]);
-    }
-}
-
-test "zir load: partEdges clamps a short mid-page congruent part" {
-    const pg: usize = 4096;
-    const addr: usize = pg + 100; // mid-page
-    // 50-byte part, congruent (off % pg == addr % pg): no interior, whole part copied
-    try std.testing.expectEqual([2]usize{ 50, 50 }, mount.partEdges(addr, 50, pg, true));
-    // part ending exactly at the next page boundary: lead may reach n, tail=lead
-    try std.testing.expectEqual([2]usize{ pg - 100, pg - 100 }, mount.partEdges(addr, pg - 100, pg, true));
-    // longer congruent part: interior [lead, aligned tail)
-    try std.testing.expectEqual([2]usize{ pg - 100, 2 * pg - 100 }, mount.partEdges(addr, 2 * pg, pg, true));
-    // non-congruent: whole part copied
-    try std.testing.expectEqual([2]usize{ 5000, 5000 }, mount.partEdges(addr, 5000, pg, false));
-    // page-aligned start: no lead copy
-    try std.testing.expectEqual([2]usize{ 0, pg }, mount.partEdges(0, pg + 10, pg, true));
-}
-
-test "zir load: capResident hands back pages past the budget without reading" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no anonymous mmap
-    const page = std.heap.pageSize();
-    const len = page * 64;
-    const m = try std.posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-    defer std.posix.munmap(m);
-    // Fault every page in, then cap to 8 pages: the tail must go cold again.
-    for (0..len / page) |i| m[i * page] = 1;
-    if (residentPages(m.ptr, len)) |rp| try testing.expectEqual(@as(usize, len / page), rp);
-    mount.capResident(.{ .ptr = m.ptr, .len = len, .budget = page * 8 });
-    if (residentPages(m.ptr, len)) |rp| try testing.expect(rp <= 8);
-    // Untouched mapping: capResident faults nothing in.
-    const m2 = try std.posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-    defer std.posix.munmap(m2);
-    mount.capResident(.{ .ptr = m2.ptr, .len = len, .budget = page * 8 });
-    if (residentPages(m2.ptr, len)) |rp| try testing.expectEqual(@as(usize, 0), rp);
-}
-
 test "zir pull --from: a directory mirror mounts and gens with no checkpoint present" {
     var f = try fixture();
     defer f.deinit();
@@ -1144,4 +706,9 @@ test "zir pull --from: a directory mirror mounts and gens with no checkpoint pre
     sink.clearRetainingCapacity();
     try testing.expectError(error.FileNotFound, load.model(io, gpa, a, f.path("nowhere"), &ck2, &sink.writer));
     try testing.expect(std.mem.indexOf(u8, sink.written(), "zn pull") != null);
+}
+
+test {
+    _ = @import("mount_ram_test.zig");
+    _ = @import("mount_tables_test.zig");
 }

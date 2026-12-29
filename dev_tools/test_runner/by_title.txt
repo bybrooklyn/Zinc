@@ -45,7 +45,7 @@ engine.experts.vram_cache.xmix_test.test.a whole model with tcq3r and tcq4 exper
 engine.experts.vram_cache.xmix_test.test.expert kernels by format: microseconds an expert on the GPU
 engine.experts.vram_cache.xmix_test.test.the VRAM cache runs wide layers as the CPU does, bit for bit (every pair of bp2, tcq3r, tcq4, q6, q8s; slots, packed resident layers)
 engine.experts.vram_cache.xmix_test.test.the VRAM cache runs tcq3r and tcq4 experts of one layer as the CPU does, bit for bit (slots, resident; 1 to 16 rows)
-engine.prompt_processing.experts.xpf_test.test.a streamer on the GPU locks no RAM of others between two layers: freed and handed out again, it uploads right
+engine.prompt_processing.experts.xpf_resident_test.test.a streamer on the GPU locks no RAM of others between two layers: freed and handed out again, it uploads right
 app.commands.eval.heplus.test.heplus: replies judged against the canonical outputs in the sandbox
 app.commands.eval.judge.test.judge: a driver reads its files in the sandbox, without network
 app.commands.eval.lcb.test.lcb: stdin and call-based problems judged in the sandbox
@@ -57,13 +57,13 @@ engine.text_generation.many_chats.replay_test.test.replay: out of memory again a
 engine.text_generation.many_chats.replay_test.test.replay: the GPU trunk, a dead device retires it and every stream goes on on the host
 engine.text_generation.many_chats.replay_test.test.replay: the GPU trunk, a failed keep after the walk changes no token
 engine.text_generation.many_chats.replay_test.test.replay: the GPU trunk, out of memory keeps the device (plain, batched, drafts)
-engine.text_generation.many_chats.scheduler_test.test.grow park: device kept sel long state is dropped on park (Low)
-engine.text_generation.many_chats.scheduler_test.test.scheduler: 4/8/16 concurrent streams under VRAM pressure all complete (greedy)
-engine.text_generation.many_chats.scheduler_test.test.scheduler: VRAM pressure at admission runs 4 streams on the host path, no NotAttached
-engine.text_generation.many_chats.scheduler_test.test.scheduler: ZINC_KV_VRAM_ONLY refuses a mirror VRAM cannot hold, never the CPU core
-engine.text_generation.many_chats.scheduler_test.test.scheduler: an injected GPU fault mid-decode recovers on the host, later requests still work
-engine.text_generation.many_chats.scheduler_test.test.scheduler: drafts inside the batch on the GPU trunk keep greedy replies
-engine.text_generation.many_chats.scheduler_test.test.scheduler: drafts kept and cut per request in the batch, two branches alone, as plain greedy
+engine.text_generation.many_chats.scheduler_growing_test.test.grow park: device kept sel long state is dropped on park (Low)
+engine.text_generation.many_chats.scheduler_memory_test.test.scheduler: 4/8/16 concurrent streams under VRAM pressure all complete (greedy)
+engine.text_generation.many_chats.scheduler_memory_test.test.scheduler: VRAM pressure at admission runs 4 streams on the host path, no NotAttached
+engine.text_generation.many_chats.scheduler_memory_test.test.scheduler: ZINC_KV_VRAM_ONLY refuses a mirror VRAM cannot hold, never the CPU core
+engine.text_generation.many_chats.scheduler_memory_test.test.scheduler: an injected GPU fault mid-decode recovers on the host, later requests still work
+engine.text_generation.many_chats.scheduler_drafts_test.test.scheduler: drafts inside the batch on the GPU trunk keep greedy replies
+engine.text_generation.many_chats.scheduler_drafts_test.test.scheduler: drafts kept and cut per request in the batch, two branches alone, as plain greedy
 engine.text_generation.many_chats.scheduler_test.test.scheduler: streams with and without VRAM slots decode together
 engine.text_generation.many_chats.scheduler_test.test.scheduler: streams without a VRAM slot step alone, with the same replies
 engine.text_generation.many_chats.scheduler_test.test.scheduler: the same on the GPU trunk (batch_dev)
@@ -72,5 +72,5 @@ engine.text_generation.many_chats.stop_sched_test.test.scheduler: the same on th
 engine.text_generation.many_chats.think_sched_test.test.a thinking cap in serve, on the GPU: the same
 agent_tools.builtins_test.test.run_code: a long stdout keeps the exit code, stderr and its last lines within the cap
 agent_tools.builtins_test.test.run_code: real code in the sandbox, files back as workspace links
-agent_tools.loop_test.test.run_code through the loop: real code in the sandbox, its files, no host files
+agent_tools.loop_parallel_test.test.run_code through the loop: real code in the sandbox, its files, no host files
 model_files.packages.mount_test.test.zir load: q8r64 entries give the logits of their decoded rows
