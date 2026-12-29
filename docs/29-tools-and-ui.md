@@ -375,7 +375,9 @@ terminal's process, not in the server.
 - **On Linux** the project's folders go into the sandbox as open files (tools/binds.zig), so a command that
   still runs cannot put a link in their place while the next one starts. That takes bubblewrap 0.10.0 or
   later (or 0.6.3). With one between those, only one command at a time runs in a project: the next is
-  refused with a sentence that says why, for as long as one in the background goes on.
+  refused with a sentence that says why, for as long as one in the background goes on. Before a command
+  runs, the sandbox looks whether each folder in it is the one that was open: bubblewrap does that from
+  0.10.0 on, but not Ubuntu 24.04's 0.9.0, which takes open files too.
 - **On macOS** the same rules are kept by the system's own sandbox, Seatbelt, through `sandbox-exec`
   (tools/seatbelt.zig writes the profile, shell_mac.zig runs it). All is refused but what the profile
   names, and the folders in it come from the same code as on Linux. What is different there:

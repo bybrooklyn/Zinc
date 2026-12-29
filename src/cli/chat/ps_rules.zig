@@ -270,7 +270,8 @@ fn secret(x: []const u8) bool {
 
 fn gitReads(args: Words) bool {
     if (args.len == 0 or args[0].len == 0 or args[0][0] == '-') return false; // (-c sets a program)
-    for (args) |x| for ([_][]const u8{ "--output", "--ext-diff", "--textconv", "--exec", "--upload-pack", "-O", "--open" }) |f| if (std.mem.startsWith(u8, x, f)) return false;
+    // (git takes a long option cut short: --ope is --open-files-in-pager)
+    for (args) |x| for ([_][]const u8{ "--output", "--output-directory", "--ext-diff", "--textconv", "--exec", "--upload-pack", "--open-files-in-pager" }) |f| if (std.mem.startsWith(u8, x, "-O") or std.mem.startsWith(u8, x, f) or (x.len > 2 and x[2] != '=' and std.mem.startsWith(u8, x, "--") and std.mem.startsWith(u8, f, std.mem.sliceTo(x, '=')))) return false;
     const rest = args[1..];
     if (in("status diff log show rev-parse ls-files blame describe shortlog cat-file ls-tree rev-list merge-base name-rev grep", args[0])) return true;
     if (eq(args[0], "branch")) return for (rest) |x| {
@@ -330,12 +331,13 @@ test "ps rules: what only reads in the project runs, and nothing else" {
         "Get-Date -Format yyyy",
     }, null, true);
     try want(&.{
-        "npm test",                     "Get-Content C:\\Users\\u\\notes.txt", "gc ..\\other\\x",                  "ls ~",                   "cd ..; ls",
-        "ls /",                         "gc $file",                            "ls | % { $_.Name }",               "echo x > a.txt",         "gc a.txt | Out-File b.txt",
-        "gc a.txt | Set-Content b.txt", "git commit -m x",                     "git -c core.pager=x log",          "git diff --output=x",    "git branch new",
-        "git diff C:\\x",               "& Get-Content x",                     "ls (npm bin)",                     "echo \u{201c}a\u{201d}", "Get`-Content x",
-        ".\\ls.exe",                    "type HKCU:\\Software",                "node --version --eval x",          "",                       "# nothing",
-        "Get-Content function:prompt",  "ls \"$(npm bin)\"",                   "New-Item -ItemType Directory out", "Copy-Item a b",          "dotnet build",
+        "npm test",                     "Get-Content C:\\Users\\u\\notes.txt", "gc ..\\other\\x",             "ls ~",                 "cd ..; ls",
+        "ls /",                         "gc $file",                            "ls | % { $_.Name }",          "echo x > a.txt",       "gc a.txt | Out-File b.txt",
+        "gc a.txt | Set-Content b.txt", "git commit -m x",                     "git -c core.pager=x log",     "git diff --output=x",  "git branch new",
+        "git grep --ope=x a",           "git log --outp=x",                    "git diff C:\\x",              "& Get-Content x",      "ls (npm bin)",
+        "echo \u{201c}a\u{201d}",       "Get`-Content x",                      ".\\ls.exe",                   "type HKCU:\\Software", "node --version --eval x",
+        "",                             "# nothing",                           "Get-Content function:prompt", "ls \"$(npm bin)\"",    "New-Item -ItemType Directory out",
+        "Copy-Item a b",                "dotnet build",
     }, null, false);
 }
 

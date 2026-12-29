@@ -272,7 +272,7 @@ pub const Remote = struct {
             cv.system = f.system;
             tools = f.tools;
             began = f.effort;
-        }
+        } else if (convo.knows) held = .{ .all = convo.held.items, .start = 0 }; // (a subagent's)
         const search = if (convo.first(c.by)) |f| f.search else convo.search;
         const got = c.reply(r.gpa, &cv, .{ .tools = if (r.tools) tools else "", .level = convo.think, .began = began, .held = held, .max = if (r.no_calls) 0 else r.max_tokens, .whole = r.whole, .params = r.params, .seed = r.seed, .no_calls = r.no_calls, .hour = r.hour, .chat = r.conv_id, .search = search, .sources = if (r.who) |w| &w.web.sources else null, .bare = &r.bare }, sink, said) catch |e| {
             if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], said.cost);

@@ -11,7 +11,7 @@ pub const Held = struct {
     dir: Dir,
     id: Id,
 
-    const Id = struct { dev: u64 = 0, ino: u64 };
+    pub const Id = struct { dev: u64 = 0, ino: u64 };
 
     /// `path` is a full one. No part of it may be a link.
     pub fn of(io: std.Io, path: []const u8) !Held {
@@ -42,7 +42,7 @@ pub const Held = struct {
         return d;
     }
 
-    fn idOf(io: std.Io, d: Dir) !Id {
+    pub fn idOf(io: std.Io, d: Dir) !Id {
         if (comptime !is_linux) return .{ .ino = @intCast((try d.stat(io)).inode) };
         var st: linux.Statx = undefined;
         if (linux.errno(linux.statx(d.handle, "", linux.AT.EMPTY_PATH, .{ .INO = true, .TYPE = true }, &st)) != .SUCCESS) return error.NotThere;

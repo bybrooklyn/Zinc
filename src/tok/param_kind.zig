@@ -49,14 +49,16 @@ pub const Kinds = struct {
 /// `prop`: the parameter's schema; `root`: the tool's, for $ref.
 pub fn of(root: ?Value, prop: Value) Kinds {
     var k: Kinds = .{};
-    add(&k, root orelse .null, prop, 8);
+    var looked: usize = 1000; // schemas: those that name themselves in a choice would be gone through for ever
+    add(&k, root orelse .null, prop, 8, &looked);
     return k;
 }
 
-fn add(k: *Kinds, root: Value, v: Value, left: u8) void {
-    if (v != .object or left == 0) return;
+fn add(k: *Kinds, root: Value, v: Value, left: u8, looked: *usize) void {
+    if (v != .object or left == 0 or looked.* == 0) return;
+    looked.* -= 1;
     const o = v.object;
-    if (o.get("$ref")) |r| if (r == .string) if (target(root, r.string)) |t| return add(k, root, t, left - 1);
+    if (o.get("$ref")) |r| if (r == .string) if (target(root, r.string)) |t| return add(k, root, t, left - 1, looked);
     if (o.get("type")) |t| switch (t) {
         .string => |s| return k.named(s),
         .array => |l| {
@@ -70,7 +72,7 @@ fn add(k: *Kinds, root: Value, v: Value, left: u8) void {
         for (e.array.items) |x| k.valued(x);
         return;
     };
-    for ([_][]const u8{ "anyOf", "oneOf", "allOf" }) |key| if (o.get(key)) |alts| if (alts == .array) for (alts.array.items) |x| add(k, root, x, left - 1);
+    for ([_][]const u8{ "anyOf", "oneOf", "allOf" }) |key| if (o.get(key)) |alts| if (alts == .array) for (alts.array.items) |x| add(k, root, x, left - 1, looked);
     if (o.get("properties") != null) k.object = true;
     if (o.get("items") != null) k.list = true;
 }
@@ -109,4 +111,19 @@ test "what a parameter may be, with and without a type" {
         try std.testing.expectEqual(t[2], k.text());
         try std.testing.expectEqual(t[3], k.json(t[1]));
     }
+}
+
+test "a schema that names itself in many choices is looked at for a while only" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var s: std.ArrayList(u8) = .empty;
+    try s.appendSlice(a, "{\"properties\":{\"x\":{\"$ref\":\"#/$defs/A\"}},\"$defs\":{\"A\":{\"anyOf\":[{\"type\":\"integer\"}");
+    for (0..150) |_| try s.appendSlice(a, ",{\"$ref\":\"#/$defs/A\"}");
+    try s.appendSlice(a, "]}}}");
+    const root = try std.json.parseFromSliceLeaky(Value, a, s.items, .{});
+    const io = std.testing.io;
+    const t0 = std.Io.Clock.awake.now(io).nanoseconds;
+    try std.testing.expect(of(root, root.object.get("properties").?.object.get("x").?).json("5"));
+    try std.testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < std.time.ns_per_s);
 }

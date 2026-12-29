@@ -293,6 +293,15 @@ fn one(t: *Team, j: *Job, m: *Mate, r: *@import("remote.zig").Remote) !Got {
             r.no_calls = true;
         }
         if (c.convo.think == .auto and !asked and r.far() == null) cv.think = .{ .tokens = @max(think_after, @min(think, m.think)) };
+        if (r.far()) |x| {
+            var ar: std.heap.ArenaAllocator = .init(c.gpa);
+            defer ar.deinit();
+            q.lock();
+            const tops = trim.tops(c, ar.allocator());
+            q.unlock();
+            const s = q.sink();
+            trim.know(ar.allocator(), c.io, cv, x, try tops, .{ .ctx = s.ctx, .f = s.stop }) catch |e| return if (e == error.Interrupted) (if (k.time.closing(c.io)) too_late else stopped) else e;
+        }
         if (j.pane()) |p| p.disp.begin();
         const got = size.reply(q.sink());
         if (j.pane()) |p| p.disp.end() catch {};
