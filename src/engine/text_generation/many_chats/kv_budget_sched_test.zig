@@ -2,15 +2,15 @@
 //! room as it grows, and under a --ram plan concurrent replies share it. Stepped by hand.
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
-const Thread = std.Thread;
+pub const Thread = std.Thread;
 const testing = std.testing;
 const http = @import("../../../server/api/http.zig");
 const hf = @import("../../../server/api/http_fuzz.zig");
 const engine = @import("../../models/qwen4/model.zig");
 const slots_mod = @import("slots.zig");
-const Slots = slots_mod.Slots;
+pub const Slots = slots_mod.Slots;
 const Scheduler = @import("scheduler.zig").Scheduler;
-const kv_room = engine.kv_room;
+pub const kv_room = engine.kv_room;
 const rb = engine.ram_budget;
 
 fn ample() ?u64 {
@@ -62,11 +62,11 @@ const Call = struct {
     req: []const u8,
     out: []u8 = &.{},
     done: std.atomic.Value(bool) = .init(false),
-    fn run(c: *Call) void {
+    pub fn run(c: *Call) void {
         c.out = hf.exchange(testing.allocator, c.cfg, c.req) catch &.{};
         c.done.store(true, .release);
     }
-    fn tokens(c: *const Call) !usize {
+    pub fn tokens(c: *const Call) !usize {
         const k = "\"completion_tokens\":";
         const at = std.mem.indexOf(u8, c.out, k) orelse return error.NoUsage;
         var it = std.mem.tokenizeAny(u8, c.out[at + k.len ..], ",}");
@@ -92,7 +92,7 @@ const Env = struct {
     ids: [318]u32 = undefined, // noEnd's
     out: engine.RestrictedOutput = undefined,
 
-    fn init(e: *Env) !void {
+    pub fn init(e: *Env) !void {
         e.out = try engine.RestrictedOutput.init(testing.allocator, noEnd(&e.ids));
         e.ckpt = engine.Checkpoint.init(testing.allocator);
         try e.ckpt.addSafetensors(engine.testdata.model);
@@ -103,7 +103,7 @@ const Env = struct {
         kv_room.reply_horizon = 32; // re-checked every 4 reply tokens
         try http.ignoreSigpipe(null);
     }
-    fn deinit(e: *Env) void {
+    pub fn deinit(e: *Env) void {
         kv_room.avail, kv_room.reply_horizon, rb.current = e.saved;
         e.tok.deinit();
         e.model.deinit();
@@ -289,10 +289,10 @@ test "keepalive flag on: a request queued for memory past the wait bound still g
     var e: Env = undefined;
     try e.init();
     defer e.deinit();
-    http.test_early200 = true; // ZINC_EARLY_200=1
-    defer http.test_early200 = null;
-    http.test_interval_ms = 0; // every ping is due: the early 200 would fire pre-admission
-    defer http.test_interval_ms = null;
+    http.keep_waiting.test_early200 = true; // ZINC_EARLY_200=1
+    defer http.keep_waiting.test_early200 = null;
+    http.keep_waiting.test_interval_ms = 0; // every ping is due: the early 200 would fire pre-admission
+    defer http.keep_waiting.test_interval_ms = null;
     defer http.resetEarlyHeaders();
     const body = "{\"max_tokens\":400,\"messages\":[{\"role\":\"user\",\"content\":\"abcdefgh\"}]}";
     const p = try http.promptIds(testing.allocator, &e.tok, .openai, body, .{});

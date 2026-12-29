@@ -6,16 +6,20 @@
 //! up for it; when it takes fewer they stay free, and the text goes on into them.
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
-const text = @import("text.zig");
+pub const text = @import("text.zig");
 const wrap = @import("wrap.zig");
-const theme = @import("theme.zig");
-const term = @import("term.zig");
-const Row = @import("../typing/menu.zig").Row;
+pub const theme = @import("theme.zig");
+pub const term = @import("term.zig");
+pub const Row = @import("../typing/menu.zig").Row;
 const screen = @import("screen.zig");
-const Pen = @import("cells.zig").Pen;
-const Style = @import("cells.zig").Style;
+pub const Pen = @import("cells.zig").Pen;
+pub const Style = @import("cells.zig").Style;
 
 const begin_name = @import("../who_answers/begin.zig").name;
+const text_zig = @import("dock/text.zig");
+const box_zig = @import("dock/box.zig");
+const rows_zig = @import("dock/rows.zig");
+const mouse_rows = @import("dock/mouse_rows.zig");
 
 const View_ = struct {
     line: []const u8 = "",
@@ -75,14 +79,14 @@ const View_ = struct {
 };
 
 /// The rows as they are drawn, to write only what changed.
-const Rows = struct {
+pub const Rows = struct {
     b: std.ArrayList(u8) = .empty,
     ends: [512]usize = undefined,
     n: usize = 0,
     free: usize = 0, // empty rows from `free_at` on: the text has not needed them yet
     free_at: usize = 0,
 
-    fn end(r: *Rows) void {
+    pub fn end(r: *Rows) void {
         if (r.n == r.ends.len) return;
         r.ends[r.n] = r.b.items.len;
         r.n += 1;
@@ -92,14 +96,14 @@ const Rows = struct {
         return r.b.items[if (i == 0) 0 else r.ends[i - 1]..r.ends[i]];
     }
 
-    fn clear(r: *Rows) void {
+    pub fn clear(r: *Rows) void {
         r.b.clearRetainingCapacity();
         r.n = 0;
         r.free = 0;
     }
 
     /// `n` empty rows more (less than 0: fewer) at `at`.
-    fn pad(r: *Rows, at: usize, n: isize) void {
+    pub fn pad(r: *Rows, at: usize, n: isize) void {
         const by: usize = @abs(n);
         const here = if (at == 0) 0 else r.ends[at - 1];
         if (n > 0) {
@@ -128,7 +132,7 @@ const Hit = struct {
     panel: usize = 0,
     place: usize = 0,
 
-    fn move(h: *Hit, by: isize) void {
+    pub fn move(h: *Hit, by: isize) void {
         for ([_]*usize{ &h.line, &h.menu, &h.recent, &h.under, &h.panel, &h.place }) |x| if (x.* > 0) {
             x.* = @intCast(@as(isize, @intCast(x.*)) + by);
         };
@@ -240,318 +244,10 @@ pub const Dock = struct {
         d.send();
     }
 
-    pub fn stop(d: *Dock) void {
-        d.lock();
-        defer d.unlock();
-        d.o.clearRetainingCapacity();
-        d.held = false;
-        if (d.far and !term.takes(d.fd, 500)) {
-            term.discard(d.fd);
-            d.late.clearRetainingCapacity(); // the terminal's own settings must get through
-        }
-        if (d.scr == null) d.words();
-        if (d.keys) d.print("{s}", .{screen.keys_off});
-        if (d.scr != null) {
-            d.print("\x1b[?25h\x1b[0m{s}", .{screen.leave});
-        } else d.print("\x1b[?25h\x1b8\x1b[0m{s}\x1b7\x1b[r\x1b8\r\x1b[J", .{if (d.fresh) "" else "\n"});
-        d.send();
-        d.free();
-        if (d.own_fd >= 0) _ = libc.close(d.own_fd);
-    }
-
-    pub fn free(d: *Dock) void {
-        if (d.scr) |*x| x.deinit();
-        for ([_]*std.ArrayList(u8){ &d.pend, &d.past, &d.o, &d.late, &d.new.b, &d.was.b, &d.of }) |l| l.deinit(d.gpa);
-        d.starts.deinit(d.gpa);
-    }
-
-    /// Another program has the terminal (`to`), or it is the chat's again. What is written
-    /// meanwhile shows then. The caller holds the lock.
-    pub fn lend(d: *Dock, to: bool) void {
-        if (to and d.scr == null) d.words();
-        d.held = to;
-        d.begin();
-        if (d.keys and to) d.print("{s}", .{screen.keys_off});
-        if (d.scr != null) {
-            d.print("\x1b[?25h\x1b[0m{s}", .{if (to) screen.leave else screen.enter});
-            d.front().?.forget();
-            d.anew = true;
-        } else if (to) {
-            d.print("\x1b[?25h\x1b8\x1b[0m{s}\x1b7\x1b[r\x1b8\r\x1b[J", .{if (d.fresh) "" else "\n"});
-            d.fresh = true;
-            d.ended = true;
-        } else {
-            d.addN('\n', d.h);
-            d.region();
-        }
-        if (d.keys and !to) d.print("{s}", .{screen.keys_on});
-        d.send();
-        d.hidden = false;
-        d.stale = true;
-        d.was.clear();
-    }
-
-    pub fn lock(d: *Dock) void {
-        d.mu.lockUncancelable(d.io);
-    }
-
-    pub fn unlock(d: *Dock) void {
-        d.mu.unlock(d.io);
-    }
-
     // ---- the text above ----
 
-    /// The writer's buffer is full: its text is taken in, not drawn. A long text (a file of 400 KB)
-    /// is one picture when all of it is there, or one now and then at the composer's beat.
-    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-        const d: *Dock = @alignCast(@fieldParentPtr("w", w));
-        d.lock();
-        defer d.unlock();
-        var n: usize = 0;
-        d.keep(w.buffered());
-        w.end = 0;
-        for (data[0 .. data.len - 1]) |s| {
-            d.keep(s);
-            n += s.len;
-        }
-        for (0..splat) |_| d.keep(data[data.len - 1]);
-        n += splat * data[data.len - 1].len;
-        d.take();
-        return n;
-    }
-
-    fn flush(w: *std.Io.Writer) std.Io.Writer.Error!void {
-        const d: *Dock = @alignCast(@fieldParentPtr("w", w));
-        d.lock();
-        defer d.unlock();
-        d.keep(w.buffered());
-        w.end = 0;
-        d.take();
-        if (d.stale and !d.rung()) d.paint();
-    }
-
-    fn keep(d: *Dock, s: []const u8) void {
-        d.pend.appendSlice(d.gpa, s) catch {};
-    }
-
-    /// Take what came, up to its last whole character and escape sequence.
-    fn take(d: *Dock) void {
-        const n = whole(d.pend.items[d.seen..]) + d.seen;
-        if (n == d.seen) return;
-        if (lastShown(d.pend.items[d.seen..n])) |b| d.fresh = b == '\n';
-        d.seen = n;
-        if (d.scr) |*x| {
-            x.add(d.pend.items[0..n], &d.past) catch {};
-            d.took(n);
-            if (d.over != null or !d.rung()) x.lit = null else if (x.lit != null) d.stream.came(term.nowMs(), x.dark());
-        }
-        d.news();
-    }
-
-    /// The text changed. Who draws the box draws it too, as one picture of both (`shared`).
-    fn news(d: *Dock) void {
-        if (d.stale) return;
-        d.stale = true;
-        d.stale_at = term.nowMs();
-        if (d.rung()) term.ring();
-    }
-
-    fn rung(d: *const Dock) bool {
-        return d.far or d.shared;
-    }
-
-    fn took(d: *Dock, n: usize) void {
-        d.pend.replaceRangeAssumeCapacity(0, n, &.{});
-        d.seen -|= n;
-    }
-
-    /// What came for another text than the conversation. The caller holds the lock.
-    pub fn takeSheet(d: *Dock, s: *Sheet, all: bool) void {
-        const n = whole(s.pend.items);
-        if (n > 0) {
-            if (lastShown(s.pend.items[0..n])) |b| s.fresh = b == '\n';
-            var none: std.ArrayList(u8) = .empty; // (it draws no pictures)
-            defer none.deinit(d.gpa);
-            s.scr.add(s.pend.items[0..n], &none) catch {};
-            s.pend.replaceRangeAssumeCapacity(0, n, &.{});
-            if (d.over != s or !d.rung()) s.scr.lit = null else if (s.scr.lit != null) d.stream.came(term.nowMs(), s.scr.dark());
-            if (d.over != s) return;
-            d.news();
-        }
-        if (all and d.over == s and d.stale and !d.rung()) d.paint();
-    }
-
-    /// From now on that text shows, or (null) the conversation. The caller holds the lock.
-    pub fn turnTo(d: *Dock, to: ?*Sheet) void {
-        if (d.scr == null or d.over == to) return;
-        if (d.front()) |x| x.lit = null;
-        d.over = to;
-        const x = d.front().?;
-        if (x.width != d.cols) x.resize(d.cols) catch {};
-        d.clear();
-    }
-
-    /// The text that shows; null: it is in the terminal's own history.
-    pub fn front(d: *Dock) ?*screen.Screen {
-        return if (d.over) |s| &s.scr else if (d.scr) |*x| x else null;
-    }
-
-    /// The text as it is now, by itself.
-    fn paint(d: *Dock) void {
-        d.begin();
-        d.words();
-        d.send();
-    }
-
-    fn flows(d: *const Dock) bool {
-        return if (d.over) |s| s.scr.lit != null else if (d.scr) |*x| x.lit != null else false;
-    }
-
-    /// The letters of the model's words that are due.
-    fn flow(d: *Dock) void {
-        const x = d.front() orelse return;
-        if (x.lit == null or d.held) return;
-        x.light(d.stream.due(term.nowMs(), x.dark()));
-        d.stale = true;
-    }
-
-    /// The text into `o`, where it changed.
-    fn words(d: *Dock) void {
-        if (!d.stale or d.held) return; // (`flow` has set it)
-        d.stale = false;
-        d.moved = false;
-        d.drawn_at = term.nowMs();
-        const at = d.open();
-        const from = d.o.items.len;
-        if (d.front()) |x| {
-            d.passed();
-            d.grown(x);
-            x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
-        } else if (whole(d.pend.items) > 0) {
-            const n = whole(d.pend.items);
-            d.empty = false;
-            d.print("\x1b8", .{});
-            if (d.mono) Style.plainOf(d.gpa, &d.o, d.pend.items[0..n]) catch {} else d.print("{s}", .{d.pend.items[0..n]});
-            d.print("\x1b7", .{});
-            d.took(n);
-            d.ended = d.fresh;
-            d.pen = .{ .mono = d.mono };
-        }
-        d.close(at, from, false);
-    }
-
-    /// The text has more rows than its window: it takes of the free ones down here, and what stands
-    /// between the two moves along.
-    fn grown(d: *Dock, x: *const screen.Screen) void {
-        const n = x.total() - @min(x.base, x.total() - 1);
-        const r = &d.was;
-        const by = @min(n -| (d.rows - d.h), r.free);
-        if (by == 0) return;
-        r.pad(r.free_at, -@as(isize, @intCast(by)));
-        r.free -= by;
-        d.h -= by;
-        d.at_row -|= by;
-        d.hit.move(-@as(isize, @intCast(by)));
-        for (0..r.free_at) |i| d.pen.row(d.gpa, &d.o, d.rows - d.h + 1 + i, null, r.get(i), d.cols) catch {};
-    }
-
-    fn passed(d: *Dock) void {
-        d.o.appendSlice(d.gpa, d.past.items) catch {};
-        d.past.clearRetainingCapacity();
-        d.pen.at = null;
-    }
-
-    /// In how many ms the text is to be drawn; null: it stands as it is.
-    pub fn due(d: *const Dock) ?i32 {
-        if (d.stuck) return if (term.takes(d.fd, 0)) 0 else 500; // (all of it anew, once it takes something again)
-        if (d.held) return null;
-        const now = term.nowMs();
-        if (!d.stale and !d.flows()) return if (d.still_till == 0) null else @intCast(std.math.clamp(d.still_till - now, 0, 1000));
-        if (d.moved and !d.far) return 0;
-        // (what comes a moment later, the line that says what goes on, is in the same picture)
-        const left = if (d.far or !d.shared) d.drawn_at + pause - now else @max(d.drawn_at + pause_near, d.stale_at + 4) - now;
-        if (left <= 0 and d.far and !term.takes(d.fd, 0)) return 10; // what was sent is still on its way out
-        return @intCast(std.math.clamp(left, 0, pause));
-    }
-
-    /// Text has come, and its picture is a moment away: whoever woke the box for it is early.
-    pub fn soon(d: *const Dock) bool {
-        return (d.stale or d.flows()) and if (d.due()) |ms| ms > 0 else false;
-    }
-
-    const pause = 33; // ms: 30 pictures a second are smooth, and a line can carry them;
-    const pause_near = 16; // the terminal of this computer shows twice as many
-
-    /// What stands there stays for a moment: a line was sent, and what comes of it needs the rows.
-    pub fn still(d: *Dock) void {
-        d.still_till = term.nowMs() + 200;
-    }
-
-    /// Another text (null: an empty one) for the one over the box, which it gives; null: there is no
-    /// screen of its own. For the thread that writes the text; it holds the lock.
-    pub fn swap(d: *Dock, x: ?screen.Screen) ?screen.Screen {
-        d.keep(d.w.buffered()); // that is still of the old one
-        d.w.end = 0;
-        d.take();
-        d.pend.clearRetainingCapacity();
-        d.seen = 0;
-        const now = if (d.scr) |*s| s else return null;
-        var new = x orelse screen.Screen{ .gpa = d.gpa, .th = now.th, .max = now.max };
-        if (x != null) new.old.appendSlice(d.gpa, now.old.items) catch {}; // (the themes since then)
-        now.top = null;
-        now.mark = null;
-        now.lay = null; // (its words are not the text's own: whoever laid it there frees them)
-        if (new.width != d.cols) new.resize(d.cols) catch {};
-        // what the window shows is known: only what differs is written
-        std.mem.swap(@TypeOf(new.drawn), &new.drawn, &now.drawn);
-        std.mem.swap(usize, &new.high, &now.high);
-        new.at = @intCast(new.topmost(d.rows - d.h));
-        const old = now.*;
-        d.scr = new;
-        d.fresh = new.b.items.len == 0 or new.b.items[new.b.items.len - 1] == '\n';
-        d.stale = true;
-        if (d.rung()) term.ring() else if (x != null) d.paint();
-        return old;
-    }
-
-    /// Nothing is drawn until it is let go: an old chat comes back in one piece.
-    pub fn hold(d: *Dock, on: bool) void {
-        d.lock();
-        defer d.unlock();
-        d.held = on;
-        if (on) return;
-        d.stale = true;
-        if (d.shared) term.ring() else d.paint();
-    }
-
-    /// Up (less than 0) or down in the conversation. The caller holds the lock, and shows it
-    /// (`show`): many steps of a wheel are one picture.
-    pub fn scroll(d: *Dock, by: isize) void {
-        const x = d.front() orelse return;
-        // up from the newest: the empty rows under them go first
-        x.lit = null;
-        const slack: isize = if (by < 0 and x.top == null and !x.low) @intCast(@min(d.was.free, x.base, @as(usize, @intCast(-by)))) else 0;
-        x.base -= @intCast(slack);
-        d.still_till = 0;
-        x.floor = 0;
-        if (by + slack != 0) x.scroll(by + slack, d.rows - d.h + @as(usize, @intCast(slack))); // (the window has those rows then)
-        d.marked();
-    }
-
-    /// The user moved what shows, or marked something.
-    pub fn marked(d: *Dock) void {
-        d.stale = true;
-        d.moved = true;
-    }
-
-    pub fn page(d: *const Dock) isize {
-        return @intCast(d.rows - d.h -| 2);
-    }
-
-    /// Rows under those that show; 0: it follows the newest.
-    pub fn below(d: *Dock) usize {
-        return if (d.front()) |x| x.below(d.rows - d.h + d.was.free) else 0; // (who looks further up has no empty ones)
-    }
+    pub const pause = 33; // ms: 30 pictures a second are smooth, and a line can carry them;
+    pub const pause_near = 16; // the terminal of this computer shows twice as many
 
     /// Straight to the terminal (the clipboard). The caller holds the lock.
     pub fn raw(d: *Dock, s: []const u8) void {
@@ -581,14 +277,14 @@ pub const Dock = struct {
 
     // ---- pictures ----
 
-    fn begin(d: *Dock) void {
+    pub fn begin(d: *Dock) void {
         d.o.clearRetainingCapacity();
         d.pen = .{ .mono = d.mono };
     }
 
     /// A picture begins: the terminal shows it once it is closed, or at least no cursor that
     /// runs about. Where it began.
-    fn open(d: *Dock) usize {
+    pub fn open(d: *Dock) usize {
         const at = d.o.items.len;
         if (d.deep == 0) d.print("{s}", .{if (d.sync) "\x1b[?2026h" else "\x1b[?25l"});
         d.deep += 1;
@@ -596,7 +292,7 @@ pub const Dock = struct {
     }
 
     /// What it wrote starts at `from`. `cursor`: that alone changed.
-    fn close(d: *Dock, at: usize, from: usize, cursor: bool) void {
+    pub fn close(d: *Dock, at: usize, from: usize, cursor: bool) void {
         d.deep -= 1;
         d.parks = d.parks or cursor;
         if (d.deep > 0) return;
@@ -611,632 +307,87 @@ pub const Dock = struct {
         } else d.print("{s}", .{if (d.sync) "\x1b[?2026l" else if (!d.hidden) "\x1b[?25h" else ""});
     }
 
-    /// The composer's picture, one write. The rows down here come first: a typed letter waits for
-    /// nothing. Then the text, when it is due. The caller holds the lock.
-    pub fn show(d: *Dock, v: View) void {
-        if (d.stuck) {
-            if (!term.takes(d.fd, 0)) return;
-            d.stuck = false;
-            d.clear();
-        }
-        d.begin();
-        const all = d.anew;
-        const one = all or !d.far; // (on a slow line the letter that was typed does not wait for the text)
-        const at = if (one) d.open() else 0;
-        const from = d.o.items.len;
-        const now = d.due() == 0;
-        if (d.still_till > 0 and term.nowMs() >= d.still_till) d.still_till = 0;
-        if (now or all) d.flow();
-        d.box(v);
-        if (all or now or d.footed) d.words();
-        d.footed = false;
-        if (one) d.close(at, from, all);
-        d.anew = false;
-        d.send();
-    }
-
-    /// The rows down here alone.
-    pub fn draw(d: *Dock, v: View) void {
-        d.begin();
-        d.box(v);
-        d.send();
-    }
-
     // ---- the rows down here ----
 
-    /// They as `v` says, into `o`, where they changed.
-    fn box(d: *Dock, v: View) void {
-        const dim = if (d.color) theme.dim else "";
-        const off = if (d.color) theme.reset else "";
-        const r = &d.new;
-        r.clear();
-        d.hit = .{};
-        if (v.panel.len > 0) return d.asking(v);
+    // Text over the box: written, let up, scrolled (dock/text.zig)
+    pub const stop = text_zig.stop;
+    pub const free = text_zig.free;
+    pub const lend = text_zig.lend;
+    pub const lock = text_zig.lock;
+    pub const unlock = text_zig.unlock;
+    const drain = text_zig.drain;
+    pub const flush = text_zig.flush;
+    pub const keep = text_zig.keep;
+    pub const take = text_zig.take;
+    pub const news = text_zig.news;
+    pub const rung = text_zig.rung;
+    pub const took = text_zig.took;
+    pub const takeSheet = text_zig.takeSheet;
+    pub const turnTo = text_zig.turnTo;
+    pub const front = text_zig.front;
+    pub const paint = text_zig.paint;
+    pub const flows = text_zig.flows;
+    pub const flow = text_zig.flow;
+    pub const words = text_zig.words;
+    pub const grown = text_zig.grown;
+    pub const passed = text_zig.passed;
+    pub const due = text_zig.due;
+    pub const soon = text_zig.soon;
+    pub const still = text_zig.still;
+    pub const swap = text_zig.swap;
+    pub const hold = text_zig.hold;
+    pub const scroll = text_zig.scroll;
+    pub const marked = text_zig.marked;
+    pub const page = text_zig.page;
+    pub const below = text_zig.below;
 
-        // what is thought stands right under the text; the line that says what goes on keeps its place
-        // above the composer, however little text there is. Under text from before (scrolled up) it
-        // stands alone
-        const up = d.below() > 0;
-        var soft: usize = 0; // rows that the user opened: the text comes back when they go
-        // (in the terminal's own history a line still being written has no blank one under it yet)
-        if ((up or (d.scr == null and !d.fresh)) and v.aside.len + v.sent.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
-        if (!up and v.sent.len > 0) d.lines(v.sent);
-        if (v.aside.len > 0) {
-            var rows = std.mem.splitScalar(u8, v.aside[0 .. v.aside.len - 1], '\n');
-            while (rows.next()) |l| {
-                r.b.appendSlice(d.gpa, l) catch {};
-                r.end();
-            }
-            r.end();
-            soft += r.n;
-        }
-        const before = r.n;
-        if (!up and std.mem.trim(u8, v.thought, "\n").len > 0) {
-            d.quiet(v.thought, theme.note);
-            for (@min(r.n - before, v.deep)..v.deep) |_| r.end();
-            r.end();
-        }
-        const low = r.n; // free rows go in here
-        if (!up and v.now.len > 0 and v.tail.len > 0) {
-            if (v.deep > 0) for (@min(std.mem.count(u8, v.tail, "\n"), v.deep)..v.deep) |_| r.end();
-            d.quiet(v.tail, theme.dim);
-        }
-        if (v.waiting.len > 0 and r.n > low) r.end();
-        // as a message that is sent looks, but dim, and it says that it waits
-        for (v.waiting) |m| {
-            var cut: [600]u8 = undefined;
-            const nl = std.mem.indexOfScalar(u8, m.name, '\n') orelse m.name.len;
-            const label = if (m.on) "editing" else "queued";
-            const have = d.wide() -| (label.len + 6);
-            const t = wrap.truncate(&cut, m.name[0..nl], have);
-            const more = if (nl < m.name.len) " …" else "";
-            d.put(&r.b, "{s}{s}" ++ theme.pick ++ " {f}{s}", .{ v.tone, dimOn(d), text.safe(t), more });
-            r.b.appendNTimes(d.gpa, ' ', d.wide() -| (2 + text.width(t) + text.width(more) + label.len + 2)) catch {};
-            d.put(&r.b, "{s}  {s}", .{ label, off });
-            r.end();
-        }
-        if (v.waiting.len > 0 and v.now.len > 0) r.end();
-        if (v.now.len > 0) {
-            d.working(v);
-            r.end();
-        }
-        // (the button stands in the empty row over the line, else over the last row of the text)
-        const gap = v.now.len + v.waiting.len > 0;
-        d.jump = null;
-        if (gap and up and v.jump.len > 0) d.button(v.jump, &r.b);
-        if (gap) r.end();
-        const place_ = if (gap and up and v.jump.len > 0) r.n else 0;
-        d.foot(if (up and !gap) v.jump else "");
-        const recent = r.n;
-        if (v.recent.len > 0 and !up) {
-            if (r.n == 0 and d.scr == null and !d.fresh) r.end();
-            d.lines(v.recent);
-            r.end();
-        }
-        if (v.menu.len == 0) {
-            d.menu_rows = 0;
-            d.menu_wide = 0;
-        }
-        const top = r.n;
-        d.rule();
-        if (v.alone) {
-            d.hit.place = r.n;
-            d.place(v);
-            r.end();
-            const free_ = d.fill(low, soft);
-            d.put_rows(free_ + top, 0, false);
-            return d.jumps(if (place_ > 0) free_ + place_ else 0);
-        }
-        if (d.scr) |*x| x.low = v.start;
+    // The box with the line and what stands around it (dock/box.zig)
+    pub const show = box_zig.show;
+    pub const draw = box_zig.draw;
+    pub const box = box_zig.box;
+    pub const lines = box_zig.lines;
+    pub const asking = box_zig.asking;
+    pub const button = box_zig.button;
+    pub const foot = box_zig.foot;
 
-        const inner = d.cols - 3; // "› ", and the cursor after the last column
-        d.wrapped(v.line, inner);
-        const all = d.starts.items;
-        const at = wrap.rowOf(all, v.cur);
-        const seen = @min(all.len, @max(1, @min(10, d.rows / 3)));
-        const first = @min(at -| (seen - 1), all.len - seen); // the cursor's row shows
-        for (first..first + seen) |i| {
-            // (in a list the mark is there, and this one steps back)
-            const mark = if (!d.color) "" else if (v.root.len > 0) theme.live else if (v.listed) dim else d.th.blue.seq();
-            d.put(&r.b, "{s}{s}{s}{s} ", .{ mark, if (d.color and !v.listed) theme.bold else "", if (i > 0) " " else if (v.root.len > 0) "#" else theme.pick, off });
-            if (v.line.len == 0) { // the words stand behind the cursor: nothing is typed yet
-                var cut: [200]u8 = undefined;
-                d.put(&r.b, "  {s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner -| 2), off });
-            } else {
-                const from = r.b.items.len;
-                d.put(&r.b, "{f}", .{text.safe(clip(d.row(v.line, i), inner))}); // (what is typed is clean; a line can come from a file too)
-                std.mem.replaceScalar(u8, r.b.items[from..], '\t', ' ');
-                if (v.ghost.len > 0 and i + 1 == all.len and text.width(d.row(v.line, i)) + text.width(v.ghost) <= inner) d.put(&r.b, "{s}{f}{s}", .{ dim, text.safe(v.ghost), off });
-            }
-            r.end();
-        }
-        d.rule();
-        d.hit = .{ .line = top + 1, .first = first, .seen = seen, .recent = recent, .recent_n = if (top > recent) top - recent - 1 else 0 };
-        if (v.menu.len > 0) {
-            d.hit.menu = r.n;
-            const low_ = d.rows < 14; // no room for an empty row
-            d.list(v.menu, (d.rows - 2) -| (seen + 3 + @as(usize, @intFromBool(!low_))));
-            // (with each letter fewer commands are left: the line that is typed in stays where it is)
-            d.menu_rows = @max(d.menu_rows, r.n - d.hit.menu);
-            if (!low_) for (r.n - d.hit.menu..d.menu_rows + 1) |_| r.end();
-            soft += r.n - d.hit.menu;
-        } else if (v.under.len > 0) {
-            d.hit.under = r.n;
-            d.lines(v.under);
-            d.hit.under_n = r.n - d.hit.under;
-            // (rows of it go, and the line does not move for each of them; what the user looked up goes at once)
-            if (!v.listed) d.under_rows = if (d.was_listed) d.hit.under_n else @max(d.under_rows, d.hit.under_n);
-            const own = d.hit.under_n -| d.under_rows;
-            for (d.hit.under_n..@max(d.under_rows, d.hit.under_n)) |_| r.end();
-            r.end();
-            soft += if (d.under_rows == 0) r.n - d.hit.under else own;
-        } else d.under_rows = 0;
-        d.was_listed = v.listed;
-        d.hit.place = r.n; // always the last row
-        d.place(v);
-        r.end();
+    // The rows under and over the line, one by one (dock/rows.zig)
+    pub const jumps = rows_zig.jumps;
+    pub const inJump = rows_zig.inJump;
+    pub const quiet = rows_zig.quiet;
+    pub const fill = rows_zig.fill;
+    pub const scrTotal = rows_zig.scrTotal;
+    pub const wide = rows_zig.wide;
+    pub const put_rows = rows_zig.put_rows;
+    pub const working = rows_zig.working;
+    pub const lit = rows_zig.lit;
+    pub const right = rows_zig.right;
+    pub const rule = rows_zig.rule;
+    pub const place = rows_zig.place;
+    pub const dimOn = rows_zig.dimOn;
+    pub const list = rows_zig.list;
 
-        const free_ = if (v.start) 0 else d.fill(low, soft + seen - 1);
-        d.put_rows(free_ + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
-        d.jumps(if (place_ > 0) free_ + place_ else 0);
-    }
-
-    /// Rows that are drawn already, a '\n' after each.
-    fn lines(d: *Dock, s: []const u8) void {
-        var it = std.mem.splitScalar(u8, s[0 .. s.len - 1], '\n');
-        while (it.next()) |l| {
-            d.new.b.appendSlice(d.gpa, l) catch {};
-            d.new.end();
-        }
-    }
-
-    fn asking(d: *Dock, v: View) void {
-        const r = &d.new;
-        d.rule();
-        var it = std.mem.splitScalar(u8, v.panel[0 .. v.panel.len - 1], '\n');
-        while (it.next()) |l| {
-            r.b.appendSlice(d.gpa, l) catch {};
-            r.end();
-        }
-        d.rule();
-        d.hit.place = r.n;
-        d.place(v);
-        r.end();
-        d.hit.panel = 1;
-        d.foot(if (d.below() > 0) v.jump else "");
-        const c = v.panel_cur orelse .{ 0, 0 };
-        d.put_rows(d.fill(0, if (v.own) r.n -| 4 else 0) + 1 + c[0], c[1], v.panel_cur != null);
-        d.jumps(0);
-    }
-
-    /// "  Jump to the end   click or esc  ", in the middle of the row, on the ground of a message.
-    fn button(d: *Dock, s: []const u8, o: *std.ArrayList(u8)) void {
-        const w = text.width(s) + 4;
-        const tone = if (!d.color) "" else if (d.th.user.n > 0) d.th.user.seq() else theme.invert;
-        d.jump_x = .{ (d.wide() -| w) / 2, (d.wide() -| w) / 2 + w };
-        o.appendNTimes(d.gpa, ' ', d.jump_x[0]) catch {};
-        d.put(o, "{s}  {f}  {s}", .{ tone, text.safe(s), if (d.color) theme.reset else "" });
-    }
-
-    /// The same over the text's last row, or ("") nothing there.
-    fn foot(d: *Dock, s: []const u8) void {
-        const x = d.front() orelse return;
-        var o: std.ArrayList(u8) = .empty;
-        defer o.deinit(d.gpa);
-        if (s.len > 0) d.button(s, &o);
-        const n = if (o.items.len > x.foot.len) 0 else o.items.len;
-        if (std.mem.eql(u8, x.foot[0..x.foot_n], o.items[0..n])) return;
-        @memcpy(x.foot[0..n], o.items[0..n]);
-        x.foot_n = n;
-        d.stale = true;
-        d.footed = true;
-    }
-
-    /// Where the button came to stand: row `at` of these (from 1), 0: over the text, if at all.
-    fn jumps(d: *Dock, at: usize) void {
-        const x = d.front() orelse return;
-        d.jump = if (at > d.cut) d.rows - d.h + at - d.cut - 1 else if (at == 0 and x.foot_n > 0) d.rows - d.h -| 1 else null;
-    }
-
-    /// Whether a click there means the button.
-    pub fn inJump(d: *const Dock, y: usize, x: usize) bool {
-        return if (d.jump) |j| y == j and x >= d.jump_x[0] and x < d.jump_x[1] else false;
-    }
-
-    /// Rows that step back, set in like the text.
-    fn quiet(d: *Dock, rows: []const u8, look: []const u8) void {
-        var it = std.mem.splitScalar(u8, rows, '\n');
-        while (it.next()) |l| if (l.len > 0) {
-            var cut: [600]u8 = undefined;
-            d.put(&d.new.b, "  {s}{f}{s}", .{ if (d.color) look else "", text.safe(wrap.truncate(&cut, l, d.wide() - 4)), if (d.color) theme.reset else "" });
-            d.new.end();
-        };
-    }
-
-    /// The text begins at the top of the window, and what went up stays there. The rows it does not
-    /// need stand empty over the line, from row `at` on. How many those are. `soft` rows down here are
-    /// there for as long as the user wants them, and give their place back.
-    fn fill(d: *Dock, at: usize, soft: usize) usize {
-        const r = &d.new;
-        const x = d.front() orelse return 0;
-        const room = d.rows -| r.n;
-        x.floor = 0;
-        if (x.top == null) x.base = x.topmost(room + soft);
-        if ((d.still_till > 0 or (d.kept and soft > 0)) and x.top == null) x.floor = @intCast(@max(x.at, 0));
-        d.kept = soft > 0; // (a list that gets shorter while one types in it leaves the text where it is)
-        const n = @min(room -| (x.total() - x.topmost(room)), r.ends.len - r.n);
-        r.pad(at, @intCast(n));
-        r.free = n;
-        r.free_at = at;
-        d.hit.move(@intCast(n));
-        return n;
-    }
-
-    /// Rows of the text that shows; not known in the terminal's own history.
-    pub fn scrTotal(d: *Dock) usize {
-        return if (d.front()) |x| x.total() else 0;
-    }
-
-    /// Columns for all that has an end at the right.
-    pub fn wide(d: *const Dock) usize {
-        return @min(d.cols, screen.cap);
-    }
-
-    /// Write the new rows where they differ, and stand at `cur_row`, `cur_col` of them.
-    fn put_rows(d: *Dock, cur_row: usize, cur_col: usize, cursor: bool) void {
-        const r = &d.new;
-        const h = @min(r.n, d.rows - @as(usize, if (d.scr == null) 2 else 1));
-        const cut = r.n - h; // a window too low for all of it: the first rows go
-        d.cut = cut;
-        const moved = h != d.h or cur_row -| cut != d.at_row or cur_col != d.at_col or cursor == d.hidden;
-        const at = d.open();
-        const from = d.o.items.len;
-        if (h != d.h) d.fit(h);
-        for (0..h) |k| { // from the last row up: those keep their place when `h` changes
-            const i = r.n - 1 - k;
-            const was: ?[]const u8 = if (k < d.was.n) d.was.get(d.was.n - 1 - k) else null;
-            if (was) |x| if (std.mem.eql(u8, x, r.get(i))) continue;
-            d.pen.row(d.gpa, &d.o, d.rows - k, was, r.get(i), d.cols) catch {};
-        }
-        if (cursor == d.hidden) d.print("\x1b[?25{s}", .{if (cursor) "h" else "l"});
-        d.hidden = !cursor;
-        d.at_row = cur_row -| cut;
-        d.at_col = cur_col;
-        d.close(at, from, moved);
-        std.mem.swap(Rows, &d.new, &d.was);
-    }
-
-    /// "⠹ Running the tests   12s   1.2K tokens   esc stops it"
-    fn working(d: *Dock, v: View) void {
-        const b = &d.new.b;
-        const dim = if (d.color) theme.dim else "";
-        const off = if (d.color) theme.reset else "";
-        const live = if (d.color) v.heat else "";
-        const have = d.wide() - 4;
-        var cut: [400]u8 = undefined;
-        const now = wrap.truncate(&cut, v.now, have);
-        const spin = if (v.spin.len > 0) v.spin else "?";
-        if (v.shine) |s| d.lit(s, spin, now) else d.put(b, "{s}{s} {f}{s}", .{ live, spin, text.safe(now), off });
-        var w = text.width(now);
-        const bar = 20;
-        if (v.read[1] > 0 and w + 2 + bar < have) {
-            const n = @min(bar, (v.read[0] * bar + v.read[1] / 2) / v.read[1]);
-            d.put(b, "  ", .{});
-            for (0..n) |_| b.appendSlice(d.gpa, "━") catch {};
-            d.put(b, "{s}", .{dim});
-            for (n..bar) |_| b.appendSlice(d.gpa, "─") catch {};
-            b.appendSlice(d.gpa, off) catch {};
-            w += 2 + bar;
-        }
-        b.appendSlice(d.gpa, dim) catch {};
-        for ([_][]const u8{ v.figures, v.hint }) |s| { // what does not fit is left out, the last first
-            var it = std.mem.splitSequence(u8, s, text.sep);
-            while (it.next()) |x| {
-                const n = text.sep.len + text.width(x);
-                if (x.len == 0 or w + n > have) continue;
-                d.put(b, "{s}{f}", .{ text.sep, text.safe(x) });
-                w += n;
-            }
-        }
-        b.appendSlice(d.gpa, off) catch {};
-    }
-
-    /// `s`, and the light that runs over it from left to right.
-    fn lit(d: *Dock, shine: theme.Shine, spin: []const u8, s: []const u8) void {
-        const b = &d.new.b;
-        var one: [32]u8 = undefined;
-        var two: [32]u8 = undefined;
-        var was = shine.seq(d.th, &one, null);
-        d.put(b, "{s}{s} ", .{ was, spin });
-        var i: usize = 0;
-        var col: f32 = 0;
-        while (i < s.len) {
-            const j = text.next(s, i);
-            const w: f32 = @floatFromInt(text.seqWidth(s[i..j]));
-            const c = shine.seq(d.th, if (was.ptr == &one) &two else &one, col + w / 2);
-            if (!std.mem.eql(u8, was, c)) {
-                b.appendSlice(d.gpa, c) catch {};
-                was = c;
-            }
-            d.put(b, "{f}", .{text.safe(s[i..j])});
-            col += w;
-            i = j;
-        }
-        b.appendSlice(d.gpa, theme.reset) catch {};
-    }
-
-    /// Figures to the row's end, `w` columns being taken; the first ones go where they do not fit.
-    fn right(d: *Dock, w: usize, figures: []const u8) void {
-        const have = d.wide() - 4;
-        var r = figures;
-        while (r.len > 0 and w + text.width(r) + 2 > have) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else "";
-        if (r.len == 0) return;
-        d.new.b.appendNTimes(d.gpa, ' ', have -| w -| text.width(r)) catch {};
-        d.put(&d.new.b, "{f}", .{text.safe(r)});
-    }
-
-    fn rule(d: *Dock) void {
-        const b = &d.new.b;
-        if (d.color) b.appendSlice(d.gpa, d.th.line.seq()) catch {};
-        for (0..d.wide()) |_| b.appendSlice(d.gpa, "─") catch {};
-        if (d.color) b.appendSlice(d.gpa, theme.reset) catch {};
-        d.new.end();
-    }
-
-    /// "auto mode   Qwen4-35B-A3B   117 tok/s   14K of 64K   Copied": the mode always shows, and what
-    /// there is to say. Of the rest goes what does not fit.
-    fn place(d: *Dock, v: View) void {
-        const b = &d.new.b;
-        const dim = if (d.color) theme.dim else "";
-        const off = if (d.color) theme.reset else "";
-        const live = if (d.color) theme.live else "";
-        const have = d.wide() - 4;
-        var lb: [300]u8 = undefined;
-        if (v.alone) {
-            const name = wrap.truncate(&lb, v.whose, d.wide() * 3 / 5);
-            const w = text.width(name);
-            const more = w + text.sep.len + text.width(v.left) < have;
-            d.put(b, "  {f}{s}{s}{f}", .{ text.safe(name), dim, if (more) text.sep else "", text.safe(if (more) v.left else "") });
-            d.right(if (more) w + text.sep.len + text.width(v.left) else w, v.right);
-            b.appendSlice(d.gpa, off) catch {};
-            return;
-        }
-        const say = wrap.truncate(&lb, v.left, have -| (text.width(v.mode) + text.sep.len));
-        var need: usize = 0;
-        for ([_][]const u8{ v.mode, v.root, say }) |s| need += if (s.len > 0) text.sep.len + text.width(s) else 0;
-        need -|= text.sep.len;
-        var fb: [400]u8 = undefined;
-        const word = if (v.mode.len > 0) " mode" else "";
-        // Zinc's own model on its way stands where its name will; or behind the one that answers meanwhile
-        var gb: std.ArrayList(u8) = .empty;
-        defer gb.deinit(d.gpa);
-        const look = if (d.color) d.th else null;
-        const load = if (v.who > 0) null else v.load;
-        const lw = if (load) |g| g.draw(d.gpa, &gb, begin_name, look, have -| (need + word.len + text.sep.len)) catch 0 else 0;
-        if (lw > 0) need += lw + text.sep.len;
-        const whole_ = need + word.len + (if (v.right.len > 0) text.sep.len + text.width(v.right) else 0) <= have;
-        const rest = fitting(&fb, v.right, have -| (need + text.sep.len));
-        const root = need <= have or v.root.len == 0; // (a very narrow window)
-        const blue = if (d.color) d.th.blue.seq() else "";
-        const odd = v.loose or v.root.len > 0;
-        d.put(b, "  {s}{s}{f}{s}{s}", .{ if (odd) live else blue, if (d.color) theme.bold else "", text.safe(v.mode), if (whole_) word else "", off });
-        var any = v.mode.len > 0;
-        if (v.root.len > 0 and root) {
-            d.put(b, "{s}{s}{f}{s}", .{ if (any) text.sep else "", live, text.safe(v.root), off });
-            any = true;
-        }
-        if (lw > 0) {
-            d.put(b, "{s}{s}", .{ if (any) text.sep else "", gb.items });
-            any = true;
-        }
-        if (rest.len > 0) {
-            const n = if (v.who <= rest.len and std.mem.startsWith(u8, v.right, rest[0..v.who])) v.who else 0;
-            d.put(b, "{s}{s}{f}{s}{s}{f}{s}", .{ if (any) text.sep else "", if (n > 0) blue else "", text.safe(rest[0..n]), if (n > 0) off else "", if (n < rest.len) dim else "", text.safe(rest[n..]), if (n < rest.len) off else "" });
-            any = true;
-        }
-        const used = need + 2 * text.sep.len + text.width(rest);
-        if (load == null) if (v.load) |g| if (used + 8 < have) {
-            b.appendSlice(d.gpa, text.sep) catch {};
-            _ = g.draw(d.gpa, b, begin_name, look, have - used) catch 0;
-        };
-        if (v.stage.len > 0 and used + text.width(v.stage) <= have) d.put(b, text.sep ++ "{s}{f}{s}", .{ dim, text.safe(v.stage), off });
-        if (say.len > 0) d.put(b, "{s}{f}", .{ if (any) text.sep else "", text.safe(say) });
-    }
-
-    fn dimOn(d: *const Dock) []const u8 {
-        return if (d.color) theme.dim else "";
-    }
-
-    /// The menu, in at most `room` rows: in a low window the line it is for stays in sight, and so
-    /// does the chosen one.
-    fn list(d: *Dock, all: []const Row, room: usize) void {
-        const on = for (all, 0..) |m, i| {
-            if (m.on) break i;
-        } else 0;
-        const n = @min(all.len, @max(room, 1));
-        d.hit.menu_first = @min(on -| (n - 1), all.len - n);
-        d.hit.menu_n = n;
-        const menu = all[d.hit.menu_first..][0..n];
-        const dim = if (d.color) theme.dim else "";
-        const off = if (d.color) theme.reset else "";
-        const have = d.wide() - 4;
-        var w: usize = 0;
-        for (menu) |m| w = @max(w, text.width(m.name));
-        d.menu_wide = @max(d.menu_wide, w);
-        w = @min(d.menu_wide, have);
-        for (menu) |m| {
-            var nb: [400]u8 = undefined;
-            var tb: [400]u8 = undefined;
-            const name = wrap.truncate(&nb, m.name, w);
-            d.put(&d.new.b, "{s}{s} {f}{s}", .{ if (m.on and d.color) theme.picked else "", if (m.on) theme.pick else " ", text.safe(name), off });
-            if (m.note.len > 0 and w + 8 < have) {
-                d.new.b.appendNTimes(d.gpa, ' ', w - text.width(name) + 2) catch {};
-                d.put(&d.new.b, "{s}{f}{s}", .{ if (m.on) "" else dim, text.safe(wrap.truncate(&tb, m.note, have - w - 2)), off });
-            }
-            d.new.end();
-        }
-    }
-
-    /// The row of the start's list under a click.
-    pub fn inRecent(d: *const Dock, y: usize) ?usize {
-        const at = (y + d.cut) -% d.hit.recent;
-        return if (at < d.hit.recent_n) at else null;
-    }
-
-    /// The byte of the line under a click, `y` from the first of the rows down here; null: not in the line.
-    pub fn inLine(d: *const Dock, line: []const u8, y: usize, x: usize) ?usize {
-        const at = (y + d.cut) -% d.hit.line;
-        if (at >= d.hit.seen or !std.mem.eql(u8, line, d.of.items)) return null;
-        const from = d.starts.items[d.hit.first + at];
-        const s = d.row(line, d.hit.first + at);
-        var i: usize = 0;
-        while (i < s.len and text.width(s[0..text.next(s, i)]) <= x -| 2) i = text.next(s, i);
-        return from + i;
-    }
-
-    /// The row of the menu under a click.
-    pub fn inMenu(d: *const Dock, y: usize) ?usize {
-        const at = (y + d.cut) -% d.hit.menu;
-        return if (at < d.hit.menu_n) d.hit.menu_first + at else null;
-    }
-
-    /// The row of the list of subagents and jobs under a click.
-    pub fn inUnder(d: *const Dock, y: usize) ?usize {
-        const at = (y + d.cut) -% d.hit.under;
-        return if (at < d.hit.under_n) at else null;
-    }
-
-    /// Whether that is the row that says where you are.
-    pub fn inPlace(d: *const Dock, y: usize) bool {
-        return d.hit.place > 0 and y + d.cut == d.hit.place;
-    }
-
-    /// The row of the question under a click.
-    pub fn inPanel(d: *const Dock, y: usize) ?usize {
-        return if (d.hit.panel > 0 and y + d.cut >= d.hit.panel) y + d.cut - d.hit.panel else null;
-    }
-
-    /// Where the line's rows begin; found again only when the line or the width changed.
-    fn wrapped(d: *Dock, s: []const u8, width: usize) void {
-        if (d.starts.items.len > 0 and width == d.of_width and std.mem.eql(u8, s, d.of.items)) return;
-        wrap.starts(d.gpa, &d.starts, s, width) catch {};
-        d.of.clearRetainingCapacity();
-        d.of.appendSlice(d.gpa, s) catch {};
-        d.of_width = width;
-    }
-
-    fn row(d: *const Dock, s: []const u8, i: usize) []const u8 {
-        const all = d.starts.items;
-        return std.mem.trimEnd(u8, s[all[i]..if (i + 1 < all.len) all[i + 1] else s.len], "\n");
-    }
-
-    /// They take `h` rows from now on.
-    fn fit(d: *Dock, h: usize) void {
-        if (d.front()) |x| {
-            d.h = h;
-            if (d.held) return;
-            d.passed();
-            x.draw(&d.o, &d.pen, d.rows - h) catch {};
-            d.stale = false;
-            return;
-        }
-        d.pen.off(d.gpa, &d.o) catch {};
-        d.pen.at = null;
-        if (h > d.h) {
-            const n = h - d.h;
-            d.print("\x1b8", .{});
-            for (0..n) |_| d.print("\x1bD", .{}); // down, scrolling at the end: the column stays
-            d.print("\x1b[{d}A\x1b7", .{n});
-            d.pen.style = null; // (the text's own came back with its place)
-        } else for (d.rows - d.h + 1..d.rows - h + 1) |y| d.print("\x1b[{d};1H\x1b[0m\x1b[K", .{y});
-        d.print("\x1b[1;{d}r", .{d.rows - h});
-        d.h = h;
-    }
-
-    /// The terminal has another size: take the box away, and put it at the new bottom.
-    pub fn resize(d: *Dock) bool {
-        const s = term.size(d.fd);
-        const cols = @max(s.cols, 16);
-        const rows = @max(s.rows, 6);
-        if (cols == d.cols and rows == d.rows) return false;
-        if (d.scr) |*x| {
-            d.cols = cols;
-            d.rows = rows;
-            d.h = @min(d.h, rows - 2);
-            x.resize(cols) catch {};
-            if (d.over) |o| o.scr.resize(cols) catch {};
-            d.was.clear();
-            d.stale = true;
-            d.anew = true;
-            return true;
-        }
-        // a narrower terminal has wrapped each of the box's rows
-        const each = (d.cols + cols - 1) / cols;
-        d.begin();
-        d.print("\x1b[?2026h\x1b[{d}A\r\x1b[J\x1b7\x1b[r\x1b8", .{d.at_row * each + d.at_col / cols});
-        d.cols = cols;
-        d.rows = rows;
-        d.h = @min(d.h, rows - 2);
-        d.addN('\n', d.h - @intFromBool(d.ended));
-        d.region();
-        d.print("\x1b[?2026l", .{});
-        d.ended = true;
-        if (d.seen == 0) d.fresh = true;
-        d.words(); // (not before: it would go over the box's old rows, and they stayed in the history)
-        d.send();
-        d.was.clear();
-        return true;
-    }
-
-    /// The scroll region over the box; the text's place at its last row.
-    fn region(d: *Dock) void {
-        d.print("\x1b[1;{d}r\x1b[{d};1H\x1b[0m\x1b7", .{ d.rows - d.h, d.rows - d.h });
-    }
-
-    fn park(d: *Dock) void {
-        const y = d.rows - d.h + 1 + d.at_row;
-        if (d.pen.at) |p| if (p[0] == y and p[1] == d.at_col + 1) return;
-        d.pen.at = .{ y, d.at_col + 1 };
-        d.print("\x1b[{d};{d}H", .{ y, d.at_col + 1 });
-    }
-
-    fn print(d: *Dock, comptime f: []const u8, a: anytype) void {
-        d.put(&d.o, f, a);
-    }
-
-    fn put(d: *Dock, l: *std.ArrayList(u8), comptime f: []const u8, a: anytype) void {
-        l.print(d.gpa, f, a) catch {};
-    }
-
-    fn addN(d: *Dock, b: u8, n: usize) void {
-        d.o.appendNTimes(d.gpa, b, n) catch {};
-    }
-
-    fn send(d: *Dock) void {
-        if (d.late.items.len > 0) { // first, from the byte where it was cut
-            d.o.insertSlice(d.gpa, 0, d.late.items) catch {};
-            d.late.clearRetainingCapacity();
-        }
-        var s: []const u8 = d.o.items;
-        while (s.len > 0) {
-            const n = libc.write(d.fd, s.ptr, s.len);
-            if (n <= 0) {
-                const e = std.c.errno(n);
-                if (n < 0 and e == .INTR) continue;
-                if (n < 0 and e == .AGAIN and term.takes(d.fd, 2000)) continue;
-                d.stuck = n < 0 and e == .AGAIN;
-                // (the text in the terminal's own history is kept nowhere else)
-                if (d.stuck and d.scr == null) d.late.appendSlice(d.gpa, s) catch {};
-                return;
-            }
-            s = s[@intCast(n)..];
-        }
-    }
+    // What a row under the mouse is, and what goes to the terminal (dock/mouse_rows.zig)
+    pub const inRecent = mouse_rows.inRecent;
+    pub const inLine = mouse_rows.inLine;
+    pub const inMenu = mouse_rows.inMenu;
+    pub const inUnder = mouse_rows.inUnder;
+    pub const inPlace = mouse_rows.inPlace;
+    pub const inPanel = mouse_rows.inPanel;
+    pub const wrapped = mouse_rows.wrapped;
+    pub const row = mouse_rows.row;
+    pub const fit = mouse_rows.fit;
+    pub const resize = mouse_rows.resize;
+    pub const region = mouse_rows.region;
+    const park = mouse_rows.park;
+    pub const print = mouse_rows.print;
+    pub const put = mouse_rows.put;
+    pub const addN = mouse_rows.addN;
+    pub const send = mouse_rows.send;
 };
 
 /// As many of the parts of `s` as fit in `width`: the speed goes first, then those from the left on,
 /// so that how full the chat is and what it cost stay the longest.
-fn fitting(b: []u8, s: []const u8, width: usize) []const u8 {
+pub fn fitting(b: []u8, s: []const u8, width: usize) []const u8 {
     if (s.len > b.len) return "";
     var r = b[0..s.len];
     @memcpy(r, s);
@@ -1261,14 +412,14 @@ test "in a narrower window the speed goes first, with the places it left" {
 }
 
 /// `s` without the spaces that stand past `width`.
-fn clip(s: []const u8, width: usize) []const u8 {
+pub fn clip(s: []const u8, width: usize) []const u8 {
     var n = s.len;
     while (n > 0 and s[n - 1] == ' ' and text.width(s[0..n]) > width) n -= 1;
     return s[0..n];
 }
 
 /// How much of `s` ends on a whole character and a whole escape sequence.
-fn whole(s: []const u8) usize {
+pub fn whole(s: []const u8) usize {
     const n = text.completePrefix(s).len;
     const e = std.mem.lastIndexOfScalar(u8, s[0..n], 0x1b) orelse return n;
     const t = s[e..n];
@@ -1285,7 +436,7 @@ fn whole(s: []const u8) usize {
 }
 
 /// The last byte that is no part of an escape sequence.
-fn lastShown(s: []const u8) ?u8 {
+pub fn lastShown(s: []const u8) ?u8 {
     var last: ?u8 = null;
     var i: usize = 0;
     while (i < s.len) : (i += 1) {

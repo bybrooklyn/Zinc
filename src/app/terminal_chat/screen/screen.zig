@@ -2,11 +2,14 @@
 //! scrolled, marked with the mouse and drawn again in a window of another size. Leaving the
 //! chat gives the terminal back as it was before. dock.zig writes it, over its own rows.
 const std = @import("std");
-const text = @import("text.zig");
+pub const text = @import("text.zig");
 const cells = @import("cells.zig");
-const theme = @import("theme.zig");
-const Renderer = @import("render.zig").Renderer;
-const Allocator = std.mem.Allocator;
+pub const theme = @import("theme.zig");
+pub const Renderer = @import("render.zig").Renderer;
+pub const writing = @import("screen_parts/writing.zig");
+pub const steps = @import("screen_parts/steps.zig");
+const scrolling = @import("screen_parts/scrolling.zig");
+pub const Allocator = std.mem.Allocator;
 
 /// (No line wraps by itself: a character that is wider there than here cannot push its row into the next.)
 pub const enter = "\x1b[?1049h\x1b[?7l\x1b[H\x1b[2J\x1b[?1002h\x1b[?1006h";
@@ -27,9 +30,9 @@ pub fn edge(width: usize) usize {
 
 /// A table or a rule: where it stands in the text, and what it was drawn from. Or (`id`) a step of
 /// the model's: when it is open, `src` is what stood there before.
-const Block = struct { at: usize, to: usize = 0, margin: usize = 0, id: u32 = 0, open: bool = false, src: []u8 = &.{} };
+pub const Block = struct { at: usize, to: usize = 0, margin: usize = 0, id: u32 = 0, open: bool = false, src: []u8 = &.{} };
 
-const Row = struct { line: u32, from: u32, to: u32 }; // offsets in `b`: where its line begins, and its own part
+pub const Row = struct { line: u32, from: u32, to: u32 }; // offsets in `b`: where its line begins, and its own part
 
 /// How a line goes on in further rows of the window. It is written before the line (render.zig,
 /// display.zig) and stays here: the text is wrapped anew when the window changes, and what is
@@ -59,7 +62,7 @@ pub const Flow = struct {
 pub const Spot = struct { row: usize, col: usize };
 /// Words that lie over the text, in one row of the window (at_mouse.zig).
 pub const Lay = struct { y: usize, x: usize, w: usize, s: []const u8 };
-const Shown = struct { s: std.ArrayList(u8) = .empty, known: bool = false }; // what stands in a row of the window
+pub const Shown = struct { s: std.ArrayList(u8) = .empty, known: bool = false }; // what stands in a row of the window
 
 pub const Screen = struct {
     gpa: Allocator,
@@ -111,547 +114,7 @@ pub const Screen = struct {
         s.old.deinit(s.gpa);
     }
 
-    /// More text, whole characters and sequences. What is for the terminal itself (a picture's
-    /// data, the clipboard) goes into `past`.
-    pub fn add(s: *Screen, t: []const u8, past: *std.ArrayList(u8)) !void {
-        const open_ = if (s.b.items.len > 0 and s.b.items[s.b.items.len - 1] != '\n') s.rows.getLastOrNull() else null;
-        const line = if (open_) |r| r.line else s.b.items.len;
-        s.from = line;
-        const old = s.lit orelse s.b.items.len;
-        const cuts = s.cuts;
-        s.lit = null;
-        defer if (std.mem.endsWith(u8, t, flowing) and s.top == null and cuts == s.cuts and old < s.b.items.len) {
-            s.lit = old;
-        };
-        var i: usize = 0;
-        while (i < t.len) {
-            const j = i;
-            switch (t[i]) {
-                0x1b => {
-                    i += seq(t[i..]);
-                    const e = t[j..i];
-                    if (e.len < 3) continue;
-                    if (std.mem.startsWith(u8, e, block)) {
-                        try s.noted(e[block.len .. e.len - 1]);
-                        continue;
-                    }
-                    if (e[1] == ']' or e[1] == '_') try past.appendSlice(s.gpa, e);
-                    if (e[1] != '[') continue;
-                    if (e[e.len - 1] == 'z') try s.b.appendSlice(s.gpa, e);
-                    if (e[e.len - 1] != 'm' and e[e.len - 1] != 'X') continue;
-                    if (e[e.len - 1] == 'X') try s.pay() else try s.tint(e);
-                    if (!s.owed) try s.b.appendSlice(s.gpa, e);
-                },
-                '\n' => {
-                    if (s.style.items.len > 0 and !s.owed) try s.b.appendSlice(s.gpa, theme.reset);
-                    try s.b.append(s.gpa, '\n');
-                    s.owed = s.style.items.len > 0;
-                    i += 1;
-                },
-                '\t' => {
-                    try s.pay();
-                    try s.b.appendSlice(s.gpa, "    ");
-                    i += 1;
-                },
-                0...8, 0x0b...0x1a, 0x1c...0x1f, 0x7f => i += 1,
-                else => {
-                    while (i < t.len and t[i] >= 0x20 and t[i] != 0x7f) i += 1;
-                    try s.pay();
-                    try s.b.appendSlice(s.gpa, t[j..i]);
-                },
-            }
-        }
-        const n = s.rows.items.len;
-        if (open_ != null and s.from == line) try s.wrapOn(open_.?) else try s.wrap(s.from);
-        if (s.top != null and s.rows.items.len > n) s.more = true;
-        if (s.b.items.len > s.max + s.held) try s.shorten();
-    }
-
-    fn noted(s: *Screen, t: []const u8) !void {
-        if (t.len == 0) {
-            if (s.anew) |x| return s.renew(x.id, x.at);
-            var i = s.blocks.items.len;
-            while (i > 0) { // (the innermost that is not closed)
-                i -= 1;
-                if (s.blocks.items[i].to == 0) {
-                    s.blocks.items[i].to = s.b.items.len;
-                    break;
-                }
-            }
-            return;
-        }
-        if (std.mem.eql(u8, t, "f")) return;
-        if (std.mem.startsWith(u8, t, "u;")) {
-            s.anew = .{ .id = std.fmt.parseInt(u32, t[2..], 10) catch 0, .at = s.b.items.len };
-            return;
-        }
-        if (std.mem.startsWith(u8, t, "s;")) return s.blocks.append(s.gpa, .{ .at = s.b.items.len, .id = std.fmt.parseInt(u32, t[2..], 10) catch 0 });
-        const semi = std.mem.indexOfScalarPos(u8, t, 1, ';') orelse return;
-        const src = try s.gpa.dupe(u8, t[semi + 1 ..]);
-        errdefer s.gpa.free(src);
-        try s.blocks.append(s.gpa, .{ .at = s.b.items.len, .margin = std.fmt.parseInt(usize, t[1..semi], 10) catch 0, .src = src });
-    }
-
-    /// What was written since `at` stands where step `id` did (one that is open keeps its rows).
-    fn renew(s: *Screen, id: u32, at: usize) !void {
-        s.anew = null;
-        const new = try s.gpa.dupe(u8, s.b.items[at..]);
-        defer s.gpa.free(new);
-        s.b.items.len = at;
-        s.from = @min(s.from, at); // (it may have come in several parts)
-        const i = s.step(id) orelse return;
-        const x = &s.blocks.items[i];
-        if (x.open and new.len > 0) {
-            const src = try s.gpa.dupe(u8, new);
-            s.gpa.free(x.src);
-            x.src = src;
-            return;
-        }
-        s.from = @min(s.from, x.at);
-        var none: ?u32 = null;
-        try s.swap(i, new, &none);
-        if (new.len == 0) {
-            s.gpa.free(s.blocks.items[i].src);
-            _ = s.blocks.orderedRemove(i);
-        }
-    }
-
-    /// The blocks as they are in a window of this width. `keep`: a place in the text, moved along.
-    fn redraw(s: *Screen, keep: *?u32) !void {
-        var i = s.blocks.items.len;
-        while (i > 0) {
-            i -= 1;
-            const x = &s.blocks.items[i];
-            if (x.to <= x.at or x.id > 0) continue; // (its end is still to come; a step wraps as text does)
-            var out: std.Io.Writer.Allocating = .init(s.gpa);
-            defer out.deinit();
-            var r: Renderer = .{ .out = &out.writer, .width = edge(s.width), .margin = x.margin, .flows = true, .redrawn = true, .gpa = s.gpa, .th = s.th };
-            r.feed(x.src) catch continue;
-            r.finish() catch continue;
-            try s.swap(i, out.written(), keep);
-        }
-    }
-
-    /// Other text for a block. What stands behind it moves, `keep` too.
-    fn swap(s: *Screen, i: usize, new: []const u8, keep: *?u32) !void {
-        const x = &s.blocks.items[i];
-        const was = x.to;
-        s.lit = null;
-        s.cuts += 1;
-        try s.b.replaceRange(s.gpa, x.at, was - x.at, new);
-        x.to = x.at + new.len;
-        while (i + 1 < s.blocks.items.len and s.blocks.items[i + 1].at < was) s.gpa.free(s.blocks.orderedRemove(i + 1).src); // (what stood in it)
-        const moved = struct {
-            fn f(n: usize, from: usize, to: usize) usize {
-                return n + to - from;
-            }
-        }.f;
-        for (s.blocks.items, 0..) |*y, k| if (k != i) {
-            if (y.at >= was) y.at = moved(y.at, was, x.to);
-            if (y.to >= was) y.to = moved(y.to, was, x.to); // (and the one it stands in)
-        };
-        if (keep.*) |k| keep.* = if (k >= was) @intCast(moved(k, was, x.to)) else @min(k, @as(u32, @intCast(x.at)));
-    }
-
     // ---- steps that open ----
-
-    fn step(s: *const Screen, id: u32) ?usize {
-        for (s.blocks.items, 0..) |x, i| if (id > 0 and x.id == id and x.to > x.at) return i;
-        return null;
-    }
-
-    /// The step that stands at a spot (0: none), and whether its row says that there is more.
-    /// `l` over the row in `tmp`. The colours of the text go on behind it.
-    fn laid(s: *Screen, l: Lay) !void {
-        const gpa = s.gpa;
-        var o: std.ArrayList(u8) = .empty;
-        defer o.deinit(gpa);
-        var on: std.ArrayList(u8) = .empty; // the colours at a place
-        defer on.deinit(gpa);
-        const t = s.tmp.items;
-        var col: usize = 0;
-        var k: usize = 0;
-        while (k < t.len) { // what stays before it
-            if (t[k] == 0x1b) {
-                const e = t[k..][0..seq(t[k..])];
-                try colour(gpa, &on, e);
-                try o.appendSlice(gpa, e);
-                k += e.len;
-                continue;
-            }
-            const j = text.next(t, k);
-            const w = text.seqWidth(t[k..j]);
-            if (col + w > l.x) break;
-            try o.appendSlice(gpa, t[k..j]);
-            col += w;
-            k = j;
-        }
-        try o.appendSlice(gpa, theme.reset);
-        try o.appendNTimes(gpa, ' ', l.x - col);
-        try o.print(gpa, "{s}{s}", .{ l.s, theme.reset });
-        while (k < t.len and col < l.x + l.w) { // what lies under it
-            if (t[k] == 0x1b) {
-                const e = t[k..][0..seq(t[k..])];
-                try colour(gpa, &on, e);
-                if (e[e.len - 1] != 'm') try o.appendSlice(gpa, e);
-                k += e.len;
-                continue;
-            }
-            const j = text.next(t, k);
-            col += text.seqWidth(t[k..j]);
-            k = j;
-        }
-        try o.appendNTimes(gpa, ' ', col -| (l.x + l.w)); // (half a wide letter)
-        try o.appendSlice(gpa, on.items);
-        try o.appendSlice(gpa, t[k..]);
-        s.tmp.clearRetainingCapacity();
-        try s.tmp.appendSlice(gpa, o.items);
-    }
-
-    fn colour(gpa: Allocator, on: *std.ArrayList(u8), e: []const u8) !void {
-        if (e[e.len - 1] != 'm') return;
-        if (std.mem.eql(u8, e, theme.reset)) on.clearRetainingCapacity() else try on.appendSlice(gpa, e);
-    }
-
-    /// Whether it shows that a click there takes something: a file (they are blue), a link, the first line
-    /// of a step or the one that says there is more of it.
-    pub fn takes(s: *const Screen, a: Allocator, p: Spot) bool {
-        if (p.row >= s.rows.items.len) return false;
-        const r = s.rows.items[p.row];
-        const b = s.b.items;
-        var col = s.textAt(r);
-        if (p.col < col) return false;
-        var blue = false;
-        var k: usize = r.line;
-        while (k < r.to) {
-            if (b[k] == 0x1b) {
-                const n = seq(b[k..r.to]);
-                if (b[k + n - 1] == 'm') blue = std.mem.eql(u8, b[k..][0..n], theme.code) or (blue and !std.mem.eql(u8, b[k..][0..n], theme.reset));
-                k += n;
-                continue;
-            }
-            const j = text.next(b, k);
-            if (k >= r.from) {
-                col += text.seqWidth(b[k..j]);
-                if (p.col < col) break;
-            }
-            k = j;
-        } else return false; // (behind its end)
-        if (blue) return true;
-        const x = s.stepAt(p);
-        if (x.id > 0 and (x.more or x.first)) return true;
-        const line = b[r.line .. std.mem.indexOfScalarPos(u8, b, r.line, '\n') orelse b.len];
-        return std.mem.indexOf(u8, line, "://") != null and (s.linkAt(a, p) catch null) != null;
-    }
-
-    pub fn stepAt(s: *const Screen, p: Spot) struct { id: u32 = 0, more: bool = false, first: bool = false } {
-        if (p.row >= s.rows.items.len or p.col >= s.width) return .{};
-        const r = s.rows.items[p.row];
-        var k_ = s.blocks.items.len;
-        while (k_ > 0) { // the innermost
-            k_ -= 1;
-            const x = s.blocks.items[k_];
-            if (x.id > 0 and r.line >= x.at and r.line < x.to) {
-                var k: usize = r.line;
-                while (k < r.to) k += if (s.b.items[k] == 0x1b) seq(s.b.items[k..]) else if (s.b.items[k] == ' ') 1 else break;
-                return .{ .id = x.id, .more = std.mem.startsWith(u8, s.b.items[k..r.to], "…"), .first = r.line == x.at };
-            }
-        }
-        return .{};
-    }
-
-    /// The whole line under a spot, over all its rows and without its colours, and where in it that is.
-    pub fn under(s: *const Screen, a: Allocator, p: Spot) !?struct { line: []const u8, at: usize } {
-        if (p.row >= s.rows.items.len) return null;
-        const r = s.rows.items[p.row];
-        const b = s.b.items;
-        const end = std.mem.indexOfScalarPos(u8, b, r.line, '\n') orelse b.len;
-        var line: std.ArrayList(u8) = .empty; // without colours
-        var at: ?usize = null;
-        var col = s.textAt(r);
-        var k: usize = r.line;
-        while (k < end) {
-            const j = k + if (b[k] == 0x1b) seq(b[k..end]) else text.next(b, k) - k;
-            if (b[k] != 0x1b) {
-                if (k >= r.from and k < r.to) {
-                    if (p.col >= col and p.col < col + text.seqWidth(b[k..j])) at = line.items.len;
-                    col += text.seqWidth(b[k..j]);
-                }
-                try line.appendSlice(a, b[k..j]);
-            }
-            k = j;
-        }
-        return .{ .line = line.items, .at = at orelse return null };
-    }
-
-    /// The web address at a spot, whole also where it goes over several rows; null: there is none.
-    pub fn linkAt(s: *const Screen, a: Allocator, p: Spot) !?[]const u8 {
-        const u = try s.under(a, p) orelse return null;
-        const line = u.line;
-        const i = u.at;
-        const stop = " \t<>\"'`|{}";
-        if (std.mem.indexOfScalar(u8, stop, line[i]) != null) return null;
-        const from = if (std.mem.lastIndexOfAny(u8, line[0..i], stop)) |x| x + 1 else 0;
-        const word = line[from .. std.mem.indexOfAnyPos(u8, line, i, stop) orelse line.len];
-        const http = std.mem.indexOf(u8, word, "https://") orelse std.mem.indexOf(u8, word, "http://") orelse return null;
-        if (from + http > i) return null; // (what stands before it: "(see")
-        var url = word[http..];
-        while (url.len > 0) { // the sentence goes on behind it
-            const c = url[url.len - 1];
-            const open_ = std.mem.count(u8, url, "(") >= std.mem.count(u8, url, ")");
-            if (std.mem.indexOfScalar(u8, ".,;:!?", c) == null and !(c == ')' and !open_)) break;
-            url.len -= 1;
-        }
-        return if (url.len > "https://".len) url else null;
-    }
-
-    /// For the key: the last step that a window of `h` rows shows, else the last of all; 0: there is none.
-    pub fn stepNear(s: *const Screen, h: usize) u32 {
-        const all = s.rows.items;
-        if (all.len == 0) return 0;
-        const a: usize = @intCast(@max(s.at, 0));
-        const top = all[@min(a, all.len - 1)].line;
-        const end = all[@min(a + h -| 1, all.len - 1)].to;
-        var last: u32 = 0;
-        var i = s.blocks.items.len;
-        while (i > 0) {
-            i -= 1;
-            const x = s.blocks.items[i];
-            if (x.id == 0 or x.to <= x.at) continue;
-            const inside = for (s.blocks.items[0..i]) |y| {
-                if (y.id > 0 and y.at <= x.at and y.to >= x.to) break true;
-            } else false;
-            if (inside) continue;
-            if (last == 0) last = x.id;
-            if (x.at <= end and x.to > top) return x.id;
-        }
-        return last;
-    }
-
-    pub fn isOpen(s: *const Screen, id: u32) bool {
-        return if (s.step(id)) |i| s.blocks.items[i].open else false;
-    }
-
-    /// Step `id` opens where it stands: `more` comes under its rows, or (`anew`) instead of them.
-    /// False: that is all there is.
-    pub fn open(s: *Screen, id: u32, more: []const u8, anew: bool) !bool {
-        const i = s.step(id) orelse return false;
-        const x = &s.blocks.items[i];
-        if (x.open) return false;
-        var t: Screen = .{ .gpa = s.gpa, .width = s.width }; // (as text that is written comes in)
-        defer t.deinit();
-        var past: std.ArrayList(u8) = .empty;
-        defer past.deinit(s.gpa);
-        if (!anew) try t.b.appendSlice(s.gpa, s.b.items[x.at..x.to]);
-        const from = t.b.items.len;
-        if (from > 0) try t.wrap(0);
-        try t.add(more, &past);
-        if (t.b.items.len == from or (anew and try s.alike(s.b.items[x.at..x.to], t.b.items))) return false;
-        const old = try s.gpa.dupe(u8, s.b.items[x.at..x.to]);
-        errdefer s.gpa.free(old);
-        try s.blocks.ensureUnusedCapacity(s.gpa, t.blocks.items.len);
-        try s.inPlace(i, t.b.items);
-        const y = &s.blocks.items[i];
-        y.src = old;
-        y.open = true;
-        for (t.blocks.items, 1..) |z, n| { // the steps in it, each to be opened by itself
-            var c = z;
-            c.at += y.at;
-            c.to += y.at;
-            s.blocks.insertAssumeCapacity(i + n, c);
-        }
-        t.blocks.items.len = 0;
-        return true;
-    }
-
-    pub fn fold(s: *Screen, id: u32) !void {
-        const i = s.step(id) orelse return;
-        const x = &s.blocks.items[i];
-        if (!x.open) return;
-        const src = x.src;
-        defer s.gpa.free(src);
-        x.src = &.{};
-        x.open = false;
-        try s.inPlace(i, src);
-    }
-
-    /// The rows over it stay where they are.
-    fn inPlace(s: *Screen, i: usize, new: []const u8) !void {
-        const n = s.rows.items.len;
-        var keep: ?u32 = if (n == 0) null else s.rows.items[@min(n - 1, @as(usize, @intCast(@max(s.at, 0))))].from;
-        const from = s.blocks.items[i].at;
-        try s.swap(i, new, &keep);
-        try s.wrap(from);
-        s.mark = null;
-        const top = for (s.rows.items, 0..) |r, k| {
-            if (r.to >= keep orelse 0) break k;
-        } else 0;
-        s.base = @min(s.base, top);
-        s.top = if (top >= s.total() -| s.high) null else top;
-    }
-
-    /// The same words, whatever their colours and rows.
-    fn alike(s: *Screen, a: []const u8, b: []const u8) !bool {
-        var two: [2]std.ArrayList(u8) = @splat(.empty);
-        defer for (&two) |*l| l.deinit(s.gpa);
-        for ([_][]const u8{ a, b }, &two) |t, *l| {
-            var k: usize = 0;
-            while (k < t.len) {
-                const j = k + if (t[k] == 0x1b) seq(t[k..]) else 1;
-                if (t[k] > ' ') if (t[k] != 0x1b) try l.append(s.gpa, t[k]);
-                k = j;
-            }
-        }
-        return std.mem.eql(u8, two[0].items, two[1].items);
-    }
-
-    /// The colours that go on over the end of a line.
-    fn pay(s: *Screen) !void {
-        if (s.owed) try s.b.appendSlice(s.gpa, s.style.items);
-        s.owed = false;
-    }
-
-    fn tint(s: *Screen, e: []const u8) !void {
-        const p = e[2 .. e.len - 1];
-        const off = p.len == 0 or std.mem.eql(u8, p, "0");
-        if (off or std.mem.startsWith(u8, p, "0;")) s.style.clearRetainingCapacity();
-        if (!off) try s.style.appendSlice(s.gpa, e);
-        if (s.style.items.len == 0) s.owed = false;
-    }
-
-    /// The rows of all lines from the offset `from` on.
-    fn wrap(s: *Screen, from: usize) !void {
-        const b = s.b.items;
-        while (s.rows.items.len > 0 and s.rows.items[s.rows.items.len - 1].line >= from) s.rows.items.len -= 1;
-        var line = from;
-        while (line < b.len) {
-            const end = std.mem.indexOfScalarPos(u8, b, line, '\n') orelse b.len;
-            try s.wrapLine(line, end);
-            line = end + 1;
-        }
-    }
-
-    /// The same after the last line grew: the rows before its last one stay. (A line can have
-    /// megabytes, and it comes word by word.)
-    fn wrapOn(s: *Screen, last: Row) !void {
-        s.rows.items.len -= 1;
-        const end = std.mem.indexOfScalarPos(u8, s.b.items, last.from, '\n') orelse s.b.items.len;
-        try s.wrapFrom(last.line, last.from, end);
-        if (end < s.b.items.len) try s.wrap(end + 1);
-    }
-
-    fn wrapLine(s: *Screen, line: usize, end: usize) !void {
-        return s.wrapFrom(line, line, end);
-    }
-
-    /// The rows of a line from the one that begins at `from`.
-    fn wrapFrom(s: *Screen, line: usize, from: usize, end: usize) !void {
-        const b = s.b.items;
-        const f = Flow.of(b[line..end]);
-        const hang = s.hangs(f);
-        const last = if (f.most > 0) @min(f.most, edge(s.width)) else if (f.cut and s.width < 30) s.width else edge(s.width);
-        var start = from;
-        var i = from;
-        var w: usize = if (from == line) 0 else hang;
-        var lead = if (from == line) @max(hang, f.own) else hang; // no row ends before this column
-        var gap: ?[2]usize = null; // the last spaces in the row: it can end before them, and go on after them
-        while (i < end) {
-            if (b[i] == 0x1b) {
-                i += seq(b[i..end]);
-                continue;
-            }
-            const j = @min(text.next(b, i), end);
-            const c = text.seqWidth(b[i..j]);
-            const space = b[i] == ' ' and !f.cut;
-            if (space and w >= lead) {
-                const first = if (gap) |g| (if (g[1] == i) g[0] else i) else i; // (apart: `gap = .{...gap...}` reads what it has begun to write)
-                gap = .{ first, j };
-            } else if (c == 2 and !f.cut and w > lead) gap = .{ i, i }; // (日本語 has no spaces)
-            if (!space and w + c > last and w > lead) {
-                const g = gap orelse .{ i, i };
-                try s.rows.append(s.gpa, .{ .line = @intCast(line), .from = @intCast(start), .to = @intCast(g[0]) });
-                start = g[1];
-                lead = hang;
-                w = hang + wide(b[start..i]);
-                gap = null;
-                if (w + c > last and w > lead) continue; // (what was carried over fills this row already)
-            }
-            w += c;
-            i = j;
-        }
-        // spaces that stand past the edge do not show
-        const to = if (w > last) if (gap) |g| (if (g[1] == end) g[0] else end) else end else end;
-        try s.rows.append(s.gpa, .{ .line = @intCast(line), .from = @intCast(start), .to = @intCast(to) });
-    }
-
-    fn hangs(s: *const Screen, f: Flow) usize {
-        return @min(f.hang, s.width / 2);
-    }
-
-    /// Where the text of row `r` begins.
-    fn textAt(s: *const Screen, r: Row) usize {
-        return if (r.from == r.line) 0 else s.hangs(.of(s.b.items[r.line..r.to]));
-    }
-
-    fn wide(t: []const u8) usize {
-        var w: usize = 0;
-        var i: usize = 0;
-        while (i < t.len) {
-            const j = if (t[i] == 0x1b) i + seq(t[i..]) else text.next(t, i);
-            if (t[i] != 0x1b) w += text.seqWidth(t[i..j]);
-            i = j;
-        }
-        return w;
-    }
-
-    /// Too long: the oldest quarter goes.
-    fn shorten(s: *Screen) !void {
-        s.held = 0;
-        const cut = (std.mem.indexOfScalarPos(u8, s.b.items, s.b.items.len - s.max / 4 * 3, '\n') orelse {
-            s.held = s.b.items.len + s.max / 4 - s.max; // (looked for again when it has grown as much)
-            return;
-        }) + 1;
-        const n = for (s.rows.items, 0..) |r, i| {
-            if (r.line >= cut) break i;
-        } else s.rows.items.len;
-        s.b.replaceRangeAssumeCapacity(0, cut, "");
-        var gone: usize = 0;
-        for (s.blocks.items) |*x| {
-            if (x.at < cut) {
-                s.gpa.free(x.src);
-                gone += 1;
-            } else {
-                x.at -= cut;
-                x.to -|= cut;
-            }
-        }
-        s.blocks.replaceRangeAssumeCapacity(0, gone, &.{});
-        s.rows.replaceRangeAssumeCapacity(0, n, &.{});
-        for (s.rows.items) |*r| r.* = .{ .line = r.line - @as(u32, @intCast(cut)), .from = r.from - @as(u32, @intCast(cut)), .to = r.to - @as(u32, @intCast(cut)) };
-        if (s.top) |t| s.top = t -| n;
-        s.mark = null;
-        s.base -|= n;
-        s.floor = 0;
-        s.lit = null;
-        s.cuts += 1;
-        s.at -= @intCast(n);
-    }
-
-    /// Another width; the rows shown stay about where they are.
-    pub fn resize(s: *Screen, width: usize) !void {
-        var keep: ?u32 = if (s.top) |t| (if (t < s.rows.items.len) s.rows.items[t].from else null) else null;
-        s.width = @max(width, 2);
-        try s.redraw(&keep);
-        try s.wrap(0);
-        s.top = if (keep) |k| for (s.rows.items, 0..) |r, i| {
-            if (r.to >= k) break i;
-        } else null else null;
-        s.base = 0;
-        s.floor = 0;
-        s.lit = null;
-        s.mark = null;
-        s.forget();
-    }
 
     /// The window was cleared: everything is written again.
     pub fn forget(s: *Screen) void {
@@ -659,327 +122,61 @@ pub const Screen = struct {
         s.high = 0;
     }
 
-    /// Rows, with an empty one behind them, also while the last line is still being written: what
-    /// stands under the text does not move when that ends.
-    pub fn total(s: *const Screen) usize {
-        return s.up() + 1;
-    }
-
-    /// The rows of which something shows.
-    fn up(s: *const Screen) usize {
-        var n = s.rows.items.len;
-        if (s.lit) |l| while (n > 0 and s.rows.items[n - 1].from >= l) {
-            n -= 1;
-        };
-        return n;
-    }
-
-    /// Letters that do not show yet.
-    pub fn dark(s: *const Screen) usize {
-        var n: usize = 0;
-        var i = s.lit orelse return 0;
-        const b = s.b.items;
-        while (i < b.len) i = if (b[i] == 0x1b) i + seq(b[i..]) else blk: {
-            n += @intFromBool(b[i] != '\n');
-            break :blk text.next(b, i);
-        };
-        return n;
-    }
-
-    /// `n` letters more, with what stands behind them and is none.
-    pub fn light(s: *Screen, n: usize) void {
-        var i = s.lit orelse return;
-        var k = n;
-        const b = s.b.items;
-        while (i < b.len) {
-            const none = b[i] == 0x1b or b[i] == '\n';
-            if (!none and k == 0) break;
-            k -= @intFromBool(!none);
-            i = if (b[i] == 0x1b) i + seq(b[i..]) else text.next(b, i);
-        }
-        s.lit = if (i < b.len) i else null;
-    }
-
-    /// The first row of a window of `h` rows that shows the newest.
-    pub fn topmost(s: *const Screen, h: usize) usize {
-        const n = s.total();
-        return @max(@min(@max(s.base, s.floor), n - 1), n -| h);
-    }
-
-    pub fn scroll(s: *Screen, by: isize, h: usize) void {
-        const end = s.total() -| h;
-        const to = @as(isize, @intCast(@min(s.top orelse s.topmost(h), end))) + by;
-        s.top = if (to >= end) null else @intCast(@max(to, 0));
-    }
-
-    /// Rows under the window, when it does not show the newest.
-    pub fn below(s: *const Screen, h: usize) usize {
-        return if (s.top) |t| s.total() -| (t + h) else 0;
-    }
-
-    /// Write a window of `h` rows, what changed in it.
-    pub fn draw(s: *Screen, o: *std.ArrayList(u8), pen: *cells.Pen, h: usize) !void {
-        const n = s.total();
-        const end = n -| h;
-        if (s.top) |t| if (t >= end) {
-            s.top = null; // (the box took fewer rows: the newest shows, and what comes is followed)
-        };
-        // (few rows stand at the top of the window, or, `low`, right above the box)
-        const at = if (s.low) @as(isize, @intCast(@min(s.top orelse end, end))) - @as(isize, @intCast(h -| n)) else @as(isize, @intCast(s.top orelse s.topmost(h)));
-        if (s.top == null) s.more = false;
-        const head = s.asked();
-        const over = [2]bool{ head != null, s.top != null and s.foot_n > 0 };
-        const all = @max(s.high, h);
-        while (s.drawn.items.len < all) try s.drawn.append(s.gpa, .{});
-        const d = s.drawn.items;
-        for (d[s.high..]) |*x| x.known = false; // (the box stood there)
-        // the terminal moves what only moves
-        const by = at - s.at;
-        const k: usize = @intCast(@abs(by));
-        // (but those two, which stay)
-        const a: usize = @intFromBool(over[0] and s.over[0]);
-        const z = all - @as(usize, @intFromBool(over[1] and s.over[1] and s.high == h));
-        if (s.high > 0 and k > 0 and a + k < z) {
-            try pen.off(s.gpa, o);
-            try o.print(s.gpa, "\x1b[{d};{d}r\x1b[{d}{s}\x1b[r", .{ a + 1, z, k, if (by > 0) "S" else "T" });
-            pen.at = null;
-            std.mem.rotate(Shown, d[a..z], if (by > 0) k else z - a - k);
-            for (if (by > 0) d[z - k .. z] else d[a..][0..k]) |*x| {
-                x.known = true;
-                x.s.clearRetainingCapacity();
-            }
-        }
-        s.high = h;
-        s.at = at;
-        s.over = over;
-        const shown = s.up();
-        for (d[0..h], 0..) |*x, y| {
-            const i = at + @as(isize, @intCast(y));
-            s.tmp.clearRetainingCapacity();
-            if (y == 0 and over[0]) try s.putAsked(head.?) else if (y + 1 == h and over[1]) {
-                try s.tmp.appendSlice(s.gpa, s.foot[0..s.foot_n]);
-            } else if (i >= 0 and i < shown) try s.put(@intCast(i));
-            if (s.lay) |l| if (l.y == y) try s.laid(l);
-            if (x.known and std.mem.eql(u8, x.s.items, s.tmp.items)) continue;
-            try pen.row(s.gpa, o, y + 1, if (x.known) x.s.items else null, s.tmp.items, s.width);
-            std.mem.swap(std.ArrayList(u8), &x.s, &s.tmp);
-            x.known = true;
-        }
-    }
-
-    /// The row where the message begins that the window's first row belongs to, when that has gone out
-    /// of the window; null: nothing is scrolled up, or it stands there.
-    pub fn asked(s: *const Screen) ?usize {
-        var i = s.top orelse return null;
-        if (i >= s.rows.items.len) return null;
-        const from = i;
-        while (true) : (i -= 1) {
-            const r = s.rows.items[i];
-            if (r.from == r.line and s.sent(r)) return if (i == from) null else i;
-            if (i == 0) return null;
-        }
-    }
-
-    /// Whether a message of the user's begins there: its mark stands in the margin, and alone has its
-    /// colour (a command is all of one).
-    fn sent(s: *const Screen, r: Row) bool {
-        const t = s.b.items[r.from..r.to];
-        var i: usize = 0;
-        while (i < t.len and t[i] == 0x1b) i += seq(t[i..]);
-        return std.mem.startsWith(u8, t[i..], theme.pick ++ "\x1b");
-    }
-
-    /// The message that begins in row `i`, as one dim row.
-    fn putAsked(s: *Screen, i: usize) !void {
-        const b = s.b.items;
-        const line = s.rows.items[i].line;
-        const end = std.mem.indexOfScalarPos(u8, b, line, '\n') orelse b.len;
-        const most = edge(s.width) -| 1;
-        try s.tmp.appendSlice(s.gpa, theme.dim);
-        var w: usize = 0;
-        var k: usize = line;
-        while (k < end) {
-            const j = k + if (b[k] == 0x1b) seq(b[k..end]) else text.next(b, k) - k;
-            if (b[k] != 0x1b) {
-                w += text.seqWidth(b[k..j]);
-                if (w > most) {
-                    try s.tmp.appendSlice(s.gpa, "…");
-                    break;
-                }
-                try s.tmp.appendSlice(s.gpa, b[k..j]);
-            }
-            k = j;
-        }
-        try s.tmp.appendSlice(s.gpa, theme.reset);
-    }
-
-    /// Row `i` into `tmp`, with the colours its line has there and what is marked.
-    fn put(s: *Screen, i: usize) !void {
-        const r = s.rows.items[i];
-        const b = s.b.items;
-        const to = @min(r.to, s.lit orelse r.to);
-        const f = Flow.of(b[r.line..r.to]);
-        const m = s.marked(i) orelse .{ 0, 0 };
-        const lead = if (r.from == r.line) 0 else s.hangs(f);
-        var k: usize = r.line;
-        var col: usize = 0;
-        while (k < r.from) { // what stands before each row of the line: its bar and its tone
-            if (b[k] != 0x1b and col >= lead) { // (the rest is only passed over: it can be megabytes)
-                k = std.mem.indexOfScalarPos(u8, b[0..r.from], k, 0x1b) orelse r.from;
-                continue;
-            }
-            const j = k + if (b[k] == 0x1b) seq(b[k..]) else text.next(b, k) - k;
-            if (b[k] == 0x1b) try s.pass(b[k..j], col) else if (col < lead) {
-                const c = text.seqWidth(b[k..j]);
-                if (std.mem.eql(u8, b[k..j], "│") or std.mem.eql(u8, b[k..j], "▌")) try s.tmp.appendSlice(s.gpa, b[k..j]) else try s.tmp.appendNTimes(s.gpa, ' ', @min(c, lead - col));
-                col += c;
-            }
-            k = j;
-        }
-        col = lead;
-        const own = if (r.from == r.line) f.own else 0;
-        var on = false;
-        while (k < to) {
-            const want = col >= m[0] and col < m[1] and col >= own;
-            const j = k + if (b[k] == 0x1b) seq(b[k..to]) else text.next(b, k) - k;
-            if (b[k] == 0x1b) {
-                try s.pass(b[k..j], col);
-                if (on) try s.tmp.appendSlice(s.gpa, theme.invert);
-            } else {
-                if (want != on) try s.tmp.appendSlice(s.gpa, if (want) theme.invert else theme.invert_off);
-                on = want;
-                try s.tmp.appendSlice(s.gpa, b[k..j]);
-                col += text.seqWidth(b[k..j]);
-            }
-            k = j;
-        }
-    }
-
-    /// A sequence of the text for the terminal. A tone goes to the edge of the window as it is now:
-    /// one that begins at its left edge to the right one, else to where text ends.
-    fn pass(s: *Screen, e: []const u8, col: usize) !void {
-        switch (e[e.len - 1]) {
-            'm' => try s.tmp.appendSlice(s.gpa, for (s.old.items) |*t| {
-                if (s.th.now(t, e)) |x| break x;
-            } else e),
-            'X' => try s.tmp.print(s.gpa, "\x1b[{d}X", .{@max(1, (if (col == 0) @min(s.width, cap) else edge(s.width)) -| col)}),
-            else => {},
-        }
-    }
-
-    /// All of the text with its colours, for a pager.
-    pub fn everything(s: *const Screen, o: *std.ArrayList(u8)) !void {
-        const b = s.b.items;
-        var i: usize = 0;
-        while (i < b.len) {
-            const at = std.mem.indexOfScalarPos(u8, b, i, 0x1b) orelse b.len;
-            try o.appendSlice(s.gpa, b[i..at]);
-            if (at == b.len) return;
-            i = at + seq(b[at..]);
-            if (b[i - 1] == 'm') try o.appendSlice(s.gpa, b[at..i]);
-        }
-    }
-
     // ---- the mouse ----
 
-    /// What stands at a place of the window (`y` from 0).
-    pub fn spot(s: *const Screen, y: isize, col: usize) Spot {
-        const i = s.at + y;
-        if (i < 0 or s.rows.items.len == 0) return .{ .row = 0, .col = 0 };
-        if (i >= s.rows.items.len) return .{ .row = s.rows.items.len - 1, .col = s.width };
-        return .{ .row = @intCast(i), .col = col };
-    }
+    // What is written onto the screen, and its lines at a width (screen_parts/writing.zig)
+    pub const add = writing.add;
+    pub const noted = writing.noted;
+    pub const renew = writing.renew;
+    pub const redraw = writing.redraw;
+    pub const swap = writing.swap;
+    pub const step = writing.step;
+    pub const laid = writing.laid;
+    pub const tint = writing.tint;
+    pub const wrap = writing.wrap;
+    pub const wrapOn = writing.wrapOn;
+    pub const wrapLine = writing.wrapLine;
+    pub const wrapFrom = writing.wrapFrom;
+    pub const hangs = writing.hangs;
+    pub const textAt = writing.textAt;
+    pub const wide = writing.wide;
+    pub const shorten = writing.shorten;
+    pub const resize = writing.resize;
 
-    /// Mark the word (or, `line`, all of the line) at a spot.
-    pub fn grow(s: *Screen, p: Spot, line: bool) void {
-        if (p.row >= s.rows.items.len) return;
-        const all = s.rows.items;
-        if (line) {
-            var a = p.row;
-            var z = p.row;
-            while (a > 0 and all[a - 1].line == all[p.row].line) a -= 1;
-            while (z + 1 < all.len and all[z + 1].line == all[p.row].line) z += 1;
-            s.mark = .{ .{ .row = a, .col = 0 }, .{ .row = z, .col = s.width } };
-            return;
-        }
-        const b = s.b.items[0..all[p.row].to];
-        const own = if (all[p.row].from == all[p.row].line) Flow.of(b[all[p.row].line..]).own else 0;
-        var k: usize = all[p.row].from;
-        var col = s.textAt(all[p.row]);
-        var from = @max(col, own);
-        while (k < b.len) {
-            if (b[k] == 0x1b) {
-                k += seq(b[k..]);
-                continue;
-            }
-            const j = text.next(b, k);
-            if (col >= own and std.mem.indexOfScalar(u8, " \t()[]{}<>\"'`,;", b[k]) != null) {
-                if (col > p.col) break;
-                from = col + 1;
-            }
-            col += text.seqWidth(b[k..j]);
-            k = j;
-        }
-        s.mark = if (from > p.col) null else .{ .{ .row = p.row, .col = from }, .{ .row = p.row, .col = col } };
-    }
+    // Steps that open and fold, and links (screen_parts/steps.zig)
+    pub const colour = steps.colour;
+    pub const takes = steps.takes;
+    pub const stepAt = steps.stepAt;
+    pub const under = steps.under;
+    pub const linkAt = steps.linkAt;
+    pub const stepNear = steps.stepNear;
+    pub const isOpen = steps.isOpen;
+    pub const open = steps.open;
+    pub const fold = steps.fold;
+    pub const inPlace = steps.inPlace;
+    pub const alike = steps.alike;
+    pub const pay = steps.pay;
 
-    /// The columns of row `i` that are marked.
-    pub fn marked(s: *const Screen, i: usize) ?[2]usize {
-        const m = s.mark orelse return null;
-        const back = m[1].row < m[0].row or (m[1].row == m[0].row and m[1].col < m[0].col);
-        const a, const z = if (back) .{ m[1], m[0] } else .{ m[0], m[1] };
-        if (i < a.row or i > z.row) return null;
-        return .{ if (i == a.row) a.col else 0, if (i == z.row) z.col else std.math.maxInt(usize) };
-    }
-
-    /// The picture that this row and the next are part of, when both are marked.
-    fn picture(s: *const Screen, i: usize) ?*const Block {
-        if (i + 1 >= s.rows.items.len or s.marked(i + 1) == null) return null;
-        const r = s.rows.items[i];
-        for (s.blocks.items) |*x| {
-            if (r.line >= x.at and r.line < x.to and x.id == 0 and std.mem.startsWith(u8, x.src, "```")) return if (s.rows.items[i + 1].line < x.to) x else null;
-        }
-        return null;
-    }
-
-    /// The marked text as it was written: no colours, nothing of ours, and a line that takes
-    /// several rows here in one piece.
-    pub fn taken(s: *const Screen, a: Allocator) ![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
-        const b = s.b.items;
-        var past: usize = 0; // a picture whose source was taken
-        for (s.rows.items, 0..) |r, i| {
-            const m = s.marked(i) orelse continue;
-            if (r.line < past) continue;
-            if (s.picture(i)) |x| { // more than a row of one: its source, which can be drawn again elsewhere
-                try out.appendSlice(a, x.src);
-                try out.append(a, '\n');
-                past = x.to;
-                continue;
-            }
-            const f = Flow.of(b[r.line..r.to]);
-            var k: usize = r.from;
-            var col = s.textAt(r);
-            while (k < r.to) {
-                const j = k + if (b[k] == 0x1b) seq(b[k..r.to]) else text.next(b, k) - k;
-                if (b[k] != 0x1b) {
-                    const ours = r.from == r.line and (col < f.own or (f.own == 0 and col < 2 and b[k] == ' '));
-                    if (col >= m[0] and col < m[1] and !ours) try out.appendSlice(a, b[k..j]);
-                    col += text.seqWidth(b[k..j]);
-                }
-                k = j;
-            }
-            const more = i + 1 < s.rows.items.len and s.rows.items[i + 1].line == r.line;
-            if (s.marked(i + 1) == null) continue;
-            if (more) { // the spaces it was wrapped at
-                for (b[r.to..s.rows.items[i + 1].from]) |c| if (c == ' ') try out.append(a, c);
-                continue;
-            }
-            out.items.len = std.mem.trimEnd(u8, out.items, " ").len;
-            try out.append(a, '\n');
-        }
-        return std.mem.trimEnd(u8, out.items, " \n");
-    }
+    // Where the screen stands, and its rows drawn (screen_parts/scrolling.zig)
+    pub const total = scrolling.total;
+    pub const up = scrolling.up;
+    pub const dark = scrolling.dark;
+    pub const light = scrolling.light;
+    pub const topmost = scrolling.topmost;
+    pub const scroll = scrolling.scroll;
+    pub const below = scrolling.below;
+    pub const draw = scrolling.draw;
+    pub const asked = scrolling.asked;
+    pub const sent = scrolling.sent;
+    pub const putAsked = scrolling.putAsked;
+    pub const put = scrolling.put;
+    pub const pass = scrolling.pass;
+    pub const everything = scrolling.everything;
+    pub const spot = scrolling.spot;
+    pub const grow = scrolling.grow;
+    pub const marked = scrolling.marked;
+    pub const picture = scrolling.picture;
+    pub const taken = scrolling.taken;
 };
 
 /// How long the escape sequence at the start of `s` is.

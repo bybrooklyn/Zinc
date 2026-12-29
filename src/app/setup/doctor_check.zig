@@ -35,7 +35,7 @@ pub fn hasFlag(cpuinfo: []const u8, name: []const u8) bool {
     return false;
 }
 
-/// What the expert kernels test for (`src/engine/hardware/cpu/*_avx512.c`), in cpuinfo spelling.
+/// What the expert kernels test for (`src/engine/hardware/cpu/kernels/*_avx512.c`), in cpuinfo spelling.
 pub const kernel_flags = [_][]const u8{ "avx512f", "avx512bw", "avx512_vnni", "gfni", "f16c" };
 
 /// Zig feature names a build may assume, with their cpuinfo spelling.

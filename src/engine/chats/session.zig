@@ -5,17 +5,17 @@ const std = @import("std");
 const model_zig = @import("../models/qwen4/model.zig");
 const spec = @import("../speculative_decoding/spec.zig");
 const sampler = @import("../text_generation/choosing_words/sampler.zig");
-const Snapshot = @import("snapshot.zig").Snapshot;
-const gdn_round = @import("../attention/linear/gdn_round.zig");
+pub const Snapshot = @import("snapshot.zig").Snapshot;
+pub const gdn_round = @import("../attention/linear/gdn_round.zig");
 const host_keep = @import("../speculative_decoding/checking/host_keep.zig");
 const ttft = @import("../prompt_processing/ttft.zig");
 const disk_cache = @import("disk_cache.zig");
 const disk_saver = @import("disk_saver.zig");
 const prefill = @import("../prompt_processing/prefill.zig");
 const verify_dev = @import("../speculative_decoding/checking/verify_dev.zig");
-const Gpu = @import("../hardware/gpu.zig").Gpu;
+pub const Gpu = @import("../hardware/gpu.zig").Gpu;
 const Constraint = @import("../text_generation/answer_format/grammar_constraint.zig").Constraint;
-const Tokenizer = @import("../tokenizer/bpe.zig").Tokenizer;
+pub const Tokenizer = @import("../tokenizer/bpe.zig").Tokenizer;
 const constrained = @import("../text_generation/answer_format/constrained.zig");
 const prefix_cache = @import("prefix_cache.zig");
 const pf_cut = @import("../prompt_processing/pf_cut.zig");
@@ -23,12 +23,16 @@ const pf_marks = @import("../prompt_processing/pf_marks.zig");
 const PrefixCache = prefix_cache.Cache;
 const kv_room = @import("../kv_cache/kv_room.zig");
 const ConvStore = @import("conv_store.zig").Store;
-const spec_sel = @import("../speculative_decoding/spec_sel.zig");
+pub const spec_sel = @import("../speculative_decoding/spec_sel.zig");
 const round_log = @import("../speculative_decoding/checking/round_log.zig");
 const think_budget = @import("../text_generation/thinking/think_budget.zig");
 const predict_trace = @import("../experts/choosing/predict_trace.zig");
-const repeat_guard = @import("../text_generation/choosing_words/repeat_guard.zig");
-const gen_limit = @import("../text_generation/choosing_words/gen_limit.zig");
+pub const repeat_guard = @import("../text_generation/choosing_words/repeat_guard.zig");
+pub const gen_limit = @import("../text_generation/choosing_words/gen_limit.zig");
+const reuse_zig = @import("session/reuse.zig");
+const reading = @import("session/reading.zig");
+const writing = @import("session/writing.zig");
+const drafting = @import("session/drafting.zig");
 
 /// One conversation's worth of model state, plus the generation loop.
 /// An image in a prompt: its pad tokens start at `start`, h x w merged patches, the vision
@@ -50,7 +54,7 @@ pub const Session = struct {
             return if (self.begin_ns == 0 or self.tokens == 0) null else self.first_ns -| self.begin_ns;
         }
 
-        fn record(self: *GenerationUsage, now: u64) void {
+        pub fn record(self: *GenerationUsage, now: u64) void {
             if (self.tokens == 0) self.first_ns = now;
             self.last_ns = now;
             self.tokens += 1;
@@ -183,7 +187,7 @@ pub const Session = struct {
         return @intCast(std.Io.Timestamp.now(std.Io.Threaded.global_single_threaded.io(), .awake).nanoseconds);
     }
 
-    fn generationNow(self: *const Session) u64 {
+    pub fn generationNow(self: *const Session) u64 {
         const io = if (self.st.pool) |pool| pool.io else std.Io.Threaded.global_single_threaded.io();
         return @intCast(std.Io.Timestamp.now(io, .awake).nanoseconds);
     }
@@ -221,186 +225,6 @@ pub const Session = struct {
         self.unfile();
     }
 
-    /// The state filed is no longer the one held.
-    fn unfile(self: *Session) void {
-        if (self.conv_saved > 0) if (self.conv) |cs| cs.hold(self, null);
-        self.conv_saved = 0;
-    }
-
-    /// File the end-of-prompt state in `conv` unless it is there already (an idle,
-    /// evicted or shut-down conversation; the state must be on the host).
-    pub fn saveConv(self: *Session) void {
-        if (!self.convPending()) return;
-        const n = self.snap_tokens.items.len;
-        // failed: not tried again for this state (cut short by a stop: still pending)
-        self.conv.?.save(&self.snap.?, self.snap_tokens.items) catch |e| if (e == error.Interrupted) return;
-        self.conv_saved = n;
-        self.conv.?.hold(self, self.conv.?.entryOf(self.snap.?.codec, self.snap_tokens.items));
-    }
-
-    /// Whether saveConv has a state to file.
-    pub fn convPending(self: *const Session) bool {
-        const cs = self.conv orelse return false;
-        if (self.aside == .over) return false;
-        const sn = if (self.snap) |*x| x else return false;
-        const n = self.snap_tokens.items.len;
-        return n >= cs.min_tokens and n != self.conv_saved and n == sn.pos and sn.spans_len == 0 and !sn.kv_f32;
-    }
-
-    /// Restore from `conv` (or the prefix cache's spill store) if it holds more of `prompt`
-    /// than `have` tokens and reading it beats prefilling the difference.
-    /// wiped: a load failed after the state was forgotten (nothing in memory is left).
-    fn convRestore(self: *Session, prompt: []const u32, have: usize) enum { no, yes, wiped } {
-        if (@import("../text_generation/many_chats/exact.zig").on()) return .no;
-        const cost: prefix_cache.Cost = if (self.prefixes) |pc| pc.cost else .{};
-        const spill = if (self.prefixes) |pc| pc.spill else null;
-        var cs: *ConvStore = undefined;
-        var codec = self.kv_base;
-        var best: ?@import("conv_store.zig").Entry = null;
-        // any codec: kv_room may have switched the saved conversation to NVFP4, and the codec new
-        // ones start in (--kv, the GPU) may have been another then
-        for ([_]?*ConvStore{ self.conv, if (spill != null and spill != self.conv) spill else null }) |c| {
-            const store = c orelse continue;
-            for (std.enums.values(@TypeOf(codec))) |k| {
-                best = store.matchPast(prompt, k, if (best) |b| b.n else have) orelse continue;
-                codec = k;
-                cs = store;
-            }
-        }
-        const e = best orelse return .no;
-        if (!cost.reloadWins(e.n - have, e.size) or (self.images.len > 0 and self.images[0].start < e.n)) return .no;
-        const t0 = self.generationNow();
-        self.forget();
-        self.st.kv_codec = codec; // the file's (forget went back to kv_base)
-        const n = cs.load(&self.st, prompt, e) orelse {
-            self.forget(); // a file that failed halfway may have touched the state
-            return .wiped;
-        };
-        self.history.appendSlice(self.gpa, prompt[0..n]) catch {
-            self.forget();
-            return .wiped;
-        };
-        self.restore_ns = self.generationNow() - t0;
-        self.restored_tokens = n;
-        self.conv_loads += 1;
-        return .yes;
-    }
-
-    /// Whether the state's images match the prompt's images that start before `upto`.
-    fn imagesMatch(self: *const Session, upto: usize) bool {
-        var n: usize = 0;
-        for (self.images) |img| {
-            if (img.start >= upto) break;
-            if (n >= self.img_hashes.items.len or self.img_hashes.items[n] != img.hash or self.st.spans.items[n].start != img.start) return false;
-            n += 1;
-        }
-        return n == self.st.spans.items.len or (n < self.st.spans.items.len and self.st.spans.items[n].start >= upto);
-    }
-
-    pub fn lcp(a: []const u32, b: []const u32) usize {
-        const n = @min(a.len, b.len);
-        for (0..n) |i| if (a[i] != b[i]) return i;
-        return n;
-    }
-
-    fn extends(prefix: []const u32, prompt: []const u32) bool {
-        return prefix.len > 0 and prefix.len < prompt.len and std.mem.eql(u32, prefix, prompt[0..prefix.len]);
-    }
-
-    /// Where `prompt` starts after reusing this state, its snapshot, the shared prefix
-    /// cache or the disk cache (the rest is to prefill); the prompt's new images go into
-    /// the state. kept: the state is the last one, or the snapshot's (not rebuilt).
-    pub fn reuse(self: *Session, prompt: []const u32) !struct { start: usize, kept: bool, hit: bool = false } {
-        const images = self.images;
-        var start: usize = 0;
-        var kept = true;
-        var src: prefix_cache.Source = .slot;
-        var own = if ((extends(self.history.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.history.items, prompt))) and self.imagesMatch(self.history.items.len)) self.history.items.len else 0;
-        // not one a switched conversation left (kv_room): this one starts in its own codec
-        const shared = if (self.prefixes) |pc| (if (pc.match(prompt, images)) |e| (if (e.snap.codec == self.kv_base) e else null) else null) else null;
-        var snap_len = if (self.snap != null and self.snap.?.intact() and (extends(self.snap_tokens.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.snap_tokens.items, prompt)))) self.snap_tokens.items.len else 0;
-        self.restored_tokens = 0;
-        self.restore_ns = 0;
-        self.reuse_src = null;
-        const conv = self.convRestore(prompt, @max(own, snap_len, if (shared) |x| x.len else 0));
-        if (conv == .wiped) { // only the shared prefixes and the disk cache are left
-            own = 0;
-            snap_len = 0;
-        }
-        if (conv == .yes) {
-            start = self.history.items.len;
-            kept = false;
-            src = .disk;
-        } else if (own > 0 and (shared == null or shared.?.len <= own)) {
-            start = own;
-        } else if (shared != null and shared.?.len > snap_len) {
-            try shared.?.snap.restore(&self.st);
-            self.img_hashes.clearRetainingCapacity();
-            self.history.clearRetainingCapacity();
-            try self.history.appendSlice(self.gpa, prompt[0..shared.?.len]);
-            start = shared.?.len;
-            kept = false;
-            src = .shared;
-            self.prefixes.?.hit(shared.?);
-        } else if (snap_len > 0 and blk: {
-            try self.snap.?.restore(&self.st);
-            self.img_hashes.shrinkRetainingCapacity(self.st.spans.items.len);
-            break :blk self.imagesMatch(self.snap_tokens.items.len);
-        }) {
-            start = self.snap_tokens.items.len;
-            self.history.clearRetainingCapacity();
-            try self.history.appendSlice(self.gpa, self.snap_tokens.items);
-        } else {
-            self.forget();
-            kept = false;
-            if (self.disk) |d| {
-                const hit = disk_cache.load(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch null;
-                // a cached state has no images: no use if the prompt has one inside it
-                if (hit != null and (images.len == 0 or images[0].start >= hit.?)) {
-                    start = hit.?;
-                    try self.history.appendSlice(self.gpa, prompt[0..start]);
-                    self.disk_loads += 1;
-                    src = .disk;
-                } else self.forget(); // a file that failed halfway may have touched the state
-            }
-        }
-        if (start > 0) self.prefix_reuses += 1;
-        self.reused_tokens = start;
-        self.reuse_src = if (start == 0) null else src;
-        if (self.prefixes) |pc| pc.noteReuse(src, start);
-        // the new images go into the state at their places in the prompt
-        for (images) |img| {
-            if (img.start < start) continue;
-            try self.st.addImage(img.start, img.h, img.w, img.emb);
-            try self.img_hashes.append(self.gpa, img.hash);
-        }
-        // an exact retry: the state already holds every token, so the first token
-        // comes from the head over its last hidden state (nothing new to feed).
-        // hit is set by the callers that prefill; the serial path reads it here.
-        return .{ .start = start, .kept = kept, .hit = start == prompt.len and prompt.len > 0 };
-    }
-
-    /// Prefill prompt[start..], leaving prefix-cache entries at its marks and every
-    /// `every` tokens on the way.
-    fn prefillMarked(self: *Session, prompt: []const u32, start: usize, part: usize, sink: ?prefill.Sink) !?[]const f32 {
-        var at = start;
-        const fixed = self.marks(prompt, start, part);
-        const img: ?usize = if (self.images.len > 0) self.images[0].start else null;
-        var in: Inside = .{ .ss = self, .prompt = prompt, .img = img, .fixed = fixed };
-        self.st.pf_want = in.want();
-        defer self.st.pf_want = null;
-        while (true) {
-            const mk = self.nextCut(prompt, at, fixed, img);
-            if (mk == 0) break;
-            const t0 = self.generationNow();
-            _ = try self.model.prefillFed(&self.st, prompt[at..mk], false, self.output, sink);
-            if (self.prefixes) |pc| pc.cost.noteTps(mk - at, self.generationNow() - t0);
-            self.share(prompt, if (isFixed(fixed, mk)) .marked else .periodic);
-            at = mk;
-        }
-        return self.model.prefillFed(&self.st, prompt[at..], true, self.output, sink);
-    }
-
     /// The cadence points of `prompt` for a prefill to save inside its chunks (pf_marks.zig).
     pub const Inside = struct {
         ss: *Session,
@@ -431,228 +255,9 @@ pub const Session = struct {
         }
     };
 
-    /// Whether cadence points are saved without cutting the prompt: each must end an index
-    /// group, and the state be in the codec entries are kept in (share). ZINC_PF_MARKS=0: no.
-    fn savesInside(self: *const Session) bool {
-        const pc = self.prefixes orelse return false;
-        const g = self.model.cfg.idx_group;
-        if (pc.every == 0 or pc.every % g != 0 or pc.wide_every % g != 0 or self.st.kv_codec != self.kv_base) return false;
-        return if (std.c.getenv("ZINC_PF_MARKS")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
-    }
-
-    /// The next mark past `from` a prefill has to stop at (0: none): `fixed`'s, and of the
-    /// cadence's those that end a slice (all, where they cannot be saved on the way).
-    pub fn nextCut(self: *const Session, prompt: []const u32, from: usize, fixed: [3]usize, img: ?usize) usize {
-        if (!self.savesInside()) return self.nextMark(prompt, from, fixed, img);
-        var best = self.prefixes.?.nextEnd(from, prompt.len, img);
-        for (fixed) |m| if (m > from and !onTheWay(m, prompt.len) and (best == 0 or m < best)) {
-            best = m;
-        };
-        return best;
-    }
-
-    /// Whether a mark needs no cut: between the blocks the cadence's points stand between too, and with
-    /// no end so short behind it that its tokens would be summed one by one (pf_cut.zig).
-    fn onTheWay(m: usize, end: usize) bool {
-        return m % pf_cut.block == 0 and end - m > pf_cut.short;
-    }
-
-    fn isFixed(fixed: [3]usize, at: usize) bool {
-        return std.mem.indexOfScalar(usize, &fixed, at) != null;
-    }
-
-    /// The next place past `from` where prefill leaves a prefix-cache entry (0: none): the
-    /// first of `fixed` (marks) and the cache's periodic ones; `img`: the first image's start.
-    pub fn nextMark(self: *const Session, prompt: []const u32, from: usize, fixed: [3]usize, img: ?usize) usize {
-        var best: usize = 0;
-        for (fixed) |m| if (m > from and (best == 0 or m < best)) {
-            best = m;
-        };
-        if (self.prefixes) |pc| {
-            const p = pc.nextPeriodic(from, prompt.len, img);
-            if (p > 0 and (best == 0 or p < best)) best = p;
-        }
-        return best;
-    }
-
-    /// How much of `prompt` this state's last prompt or history shares (before reuse).
-    pub fn near(self: *const Session, prompt: []const u32) usize {
-        return @max(lcp(self.history.items, prompt), lcp(self.snap_tokens.items, prompt));
-    }
-
-    const long_read = 1024;
-
-    /// Where prompt[from..] leaves prefix-cache entries, ascending (0: unused): the system
-    /// turns' ends (turn) and `part`, where it parts from another conversation.
-    pub fn marks(self: *const Session, prompt: []const u32, from: usize, part: usize) [3]usize {
-        const pc = self.prefixes orelse return @splat(0);
-        const tm = if (self.turn) |t| prefix_cache.turnMarks(prompt, t) else [2]usize{ 0, 0 };
-        var m = [3]usize{ part, tm[0], tm[1] };
-        // a long prompt is not cut where it parts: the few tokens behind would stream every expert once
-        // more. The point stands up to a block or two before, and is saved on the way.
-        if (prompt.len - @min(from, prompt.len) >= long_read and self.savesInside() and part < prompt.len) {
-            m[0] = part - part % pf_cut.block;
-            if (!onTheWay(m[0], prompt.len)) m[0] -|= pf_cut.block;
-        }
-        for (&m) |*x| {
-            const img = self.images.len > 0 and self.images[0].start < x.*;
-            if (x.* <= from or x.* < pc.min_len or x.* >= prompt.len or img) x.* = 0;
-        }
-        std.mem.sort(usize, &m, {}, std.sort.asc(usize));
-        return m;
-    }
-
-    /// File the state as the end of prompt[0..pos] (not one kv_room switched to NVFP4).
-    pub fn share(self: *Session, prompt: []const u32, kind: prefix_cache.Kind) void {
-        if (self.st.kv_codec != self.kv_base) return;
-        const pc = self.prefixes.?;
-        self.say(pc, prompt, self.st.pos);
-        defer pc.aside, pc.base = .{ false, false };
-        pc.putKind(&self.st, prompt[0..self.st.pos], kind) catch {};
-    }
-
-    /// Tell the cache what prompt[0..pos] is, put next: the end of the system text, or of no use to
-    /// another chat (past it, in one that nobody goes on with).
-    fn say(self: *const Session, pc: *prefix_cache.Cache, prompt: []const u32, pos: usize) void {
-        const ends = if (self.turn) |t| prefix_cache.bases(prompt, t) else [2]usize{ 0, 0 };
-        // (the folder's own part of it, when it is quicker read again than worth a file of 125 MB)
-        const short = ends[1] > 0 and ends[0] - ends[1] < 80;
-        pc.base = pos > 0 and (pos == ends[1] or (pos == ends[0] and !short));
-        pc.aside = self.aside != .no and pos > ends[0];
-    }
+    pub const long_read = 1024;
 
     pub const Warmed = enum { held, disk, prefilled };
-
-    /// Prefill `prefix[start..]` for warm(), switching to NVFP4 first if BF16 would
-    /// not fit and the prefix is past nvfp4_after (kv_room's check): warm prefills
-    /// long system prefixes that must not grow BF16 either.
-    fn roomForWarm(self: *Session, prefix_len: usize, start: usize) !void {
-        _ = start;
-        const total = @min(self.max_context, prefix_len);
-        if (try kv_room.check(self.model, &self.st, total) == .keep) return;
-        if (self.startNvfp4()) return;
-        if (self.snap) |*sn| sn.release();
-        self.snap_tokens.clearRetainingCapacity();
-        kv_room.toNvfp4(&self.st, self.model) catch |e| {
-            self.forget();
-            return e;
-        };
-    }
-
-    /// The state at the end of `prefix` as the shared prefix cache's pinned entry, for the
-    /// chats that start with it (serve's system prompt and tools): held there already, read
-    /// back from the spill store (a restart), or prefilled once; this session is left at its
-    /// end. A stop (SIGINT/SIGTERM) ends the prefill at its next chunk.
-    pub fn warm(self: *Session, prefix: []const u32) !Warmed {
-        const pc = self.prefixes orelse return error.NoPrefixCache;
-        if (prefix.len < pc.min_len) return error.PrefixTooShort; // the cache would not keep it
-        if (pc.pin(prefix)) return .held;
-        self.images = &.{};
-        self.forget();
-        // a saved state that ends at `prefix` matches a prompt one token longer: the next turn
-        const probe = if (self.turn) |t| try std.mem.concat(self.gpa, u32, &.{ prefix, &.{t} }) else try self.gpa.dupe(u32, prefix);
-        defer self.gpa.free(probe);
-        const start = (try self.reuse(probe)).start; // the spill store, or the template's turn shared
-        const how: Warmed = if (start == prefix.len and self.reuse_src == .disk) .disk else .prefilled;
-        if (start < prefix.len) {
-            try self.roomForWarm(prefix.len, start);
-            const hook = self.st.chunk_hook;
-            defer self.st.chunk_hook = hook;
-            self.st.chunk_hook = .{ .ctx = self, .f = stopped };
-            _ = try self.model.prefillFed(&self.st, prefix[start..], false, self.output, null);
-        }
-        self.history.shrinkRetainingCapacity(start);
-        try self.history.appendSlice(self.gpa, prefix[start..]);
-        self.share(prefix, .pinned);
-        if (!pc.pin(prefix)) return error.NotKept; // larger than the whole budget
-        return how;
-    }
-
-    fn stopped(_: *anyopaque) anyerror!void {
-        if (@import("../../operating_systems/shutdown.zig").requested()) return error.ShuttingDown;
-    }
-
-    /// Held in 4 bits though chats start in more (kv_room.zig: memory was short).
-    pub fn in4(self: *const Session) bool {
-        return self.st.kv_codec == .nvfp4 and self.kv_base != .nvfp4;
-    }
-
-    /// Start in NVFP4 before the first token (kv_room chose it: BF16 or int8 would not fit
-    /// and the request is past nvfp4_after). kv_base (a new conversation) is untouched.
-    pub fn startNvfp4(self: *Session) bool {
-        if (self.st.pos != 0 or self.st.kv_codec == .nvfp4 or self.st.kv_f32) return false;
-        if (self.model.cfg.head_dim % @import("../kv_cache/nvfp4.zig").blk != 0) return false;
-        self.st.kv_codec = .nvfp4;
-        return true;
-    }
-
-    /// Room in RAM for the prompt's and the reply's KV (after reuse, before prefill): keep
-    /// the codec, re-encode or start NVFP4 (decided from this request's length), or
-    /// error.ContextTooLargeForMemory with kv_room.last_fit the prompt that would fit.
-    /// Returns the reply tokens granted: max_tokens, cut to the context and to what fits in
-    /// RAM now (the reply then ends with finish "length"). Refused for the reply's horizon
-    /// alone, a request is admitted with that cut while min(max_tokens, replyFloor()) fits,
-    /// in its codec as it is: the cut never switches it to NVFP4.
-    pub fn room(self: *Session, prompt_len: usize, max_tokens: usize) !usize {
-        const total = @min(self.max_context, prompt_len +| @min(max_tokens, kv_room.reply_horizon));
-        const floor = @min(max_tokens, kv_room.replyFloor());
-        var reach: usize = undefined;
-        if (kv_room.check(self.model, &self.st, total)) |c| {
-            // counted before a switch, as check() counted it (the BF16 rows it frees)
-            reach = kv_room.reach(self.model, &self.st, total, c);
-            // a context set to the RAM budget's fit clamps `total` to it, so the check
-            // passes whatever the reply's room: the same floor applies (RAM binds, not --ctx)
-            if (reach < prompt_len +| floor) return refuseFor(reach, floor);
-            if (c != .keep) try self.toNvfp4Now();
-        } else |e| {
-            if (e != error.ContextTooLargeForMemory) return e;
-            reach = kv_room.reach(self.model, &self.st, total, .keep);
-            if (reach < prompt_len +| floor) return refuseFor(reach, floor);
-            if (try kv_room.check(self.model, &self.st, reach) != .keep) return e;
-        }
-        self.granted = @min(max_tokens, self.max_context -| prompt_len, reach - prompt_len);
-        return self.granted.?;
-    }
-
-    /// Refused for memory: kv_room.last_fit is the prompt that fits with a short reply.
-    fn refuseFor(fit: usize, floor: usize) error{ContextTooLargeForMemory} {
-        kv_room.last_fit = fit -| floor;
-        return error.ContextTooLargeForMemory;
-    }
-
-    /// max_tokens as the last admission granted it (room's cut to the context and to RAM).
-    pub fn replyCap(self: *const Session, max_tokens: usize) usize {
-        return @min(max_tokens, self.granted orelse max_tokens);
-    }
-
-    /// kv_room chose NVFP4: start in it, or re-encode the held BF16 KV.
-    fn toNvfp4Now(self: *Session) !void {
-        if (self.startNvfp4()) return; // empty state: nothing to re-encode
-        // the snapshot shares the BF16 pages: drop it so they go back
-        if (self.snap) |*sn| sn.release();
-        self.snap_tokens.clearRetainingCapacity();
-        // it converts layer by layer: failed half way, the KV is neither codec's
-        kv_room.toNvfp4(&self.st, self.model) catch |e| {
-            self.forget();
-            return e;
-        };
-    }
-
-    /// After prefilling prompt[start..]: the history, the end-of-prompt snapshot and, after
-    /// real work, the disk cache.
-    pub fn endPrompt(self: *Session, prompt: []const u32, start: usize) !void {
-        try self.history.appendSlice(self.gpa, prompt[start..]);
-        if (self.mid_reply) return;
-        if (self.snap == null) self.snap = try Snapshot.init(self.gpa, &self.st);
-        try self.snap.?.save(&self.st);
-        self.snap_tokens.clearRetainingCapacity();
-        try self.snap_tokens.appendSlice(self.gpa, prompt);
-        self.unfile();
-        // only after real work: a routine turn that added a little should not rewrite 300 MB
-        if (self.disk) |d| if (prompt.len - start >= 1024) {
-            if (d.saver) |sv| sv.offer(&self.st, prompt, d.dir, d.variant) else disk_cache.save(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch {};
-        };
-    }
 
     /// Streaming prefill (agent_tools/loop.zig): begin fixes `prompt`'s prefix (reuse +
     /// room, a rollback stash at the reused end, host state), feedStream prefills
@@ -668,874 +273,25 @@ pub const Session = struct {
         saved_dev: @FieldType(model_zig.State, "dev") = null,
     };
 
-    /// Forget the images that start at or after `start` (the ones reuse() added).
-    fn dropNewImages(self: *Session, start: usize) void {
-        var n: usize = 0;
-        for (self.st.spans.items) |sp| n += @intFromBool(sp.start < start);
-        self.st.truncateSpans(n);
-        self.img_hashes.shrinkRetainingCapacity(@min(n, self.img_hashes.items.len));
-    }
-
-    /// Fix `prompt` (history + header): reuse it, room for it, stash its end state.
-    /// Returns `part` (where it parts from another conversation, for marks).
-    pub fn beginStream(self: *Session, prompt: []const u32) !usize {
-        if (prompt.len == 0) return error.EmptyPrompt;
-        if (prompt.len >= self.max_context) return error.ContextTooLong;
-        if (self.stream.active) self.rollbackStream(); // a refused begin left one open unfed
-        const saved_dev = self.st.dev;
-        self.st.dev = null; // streamed prefill runs on the host state, as in streamPlain
-        errdefer self.st.dev = saved_dev;
-        const part = if (self.prefixes != null) self.near(prompt) else 0;
-        const r = self.reuse(prompt) catch |e| {
-            self.forget();
-            return e;
-        };
-        // a refusal keeps the reused conversation (a shorter retry reuses it) but not the
-        // image spans reuse() just added for this prompt
-        errdefer self.dropNewImages(r.start);
-        _ = try self.room(prompt.len, 0);
-        var stash = try Snapshot.init(self.gpa, &self.st);
-        errdefer stash.deinit();
-        try stash.save(&self.st);
-        const hashes = try self.gpa.dupe(u64, self.img_hashes.items);
-        errdefer self.gpa.free(hashes);
-        self.stream = .{ .active = true, .start = r.start, .part = part, .stash = stash, .img_hashes = hashes, .saved_dev = saved_dev };
-        return part;
-    }
-
-    /// Prefill the next stable chunk (`ids` extends the prompt fed so far).
-    pub fn feedStream(self: *Session, ids: []const u32) !void {
-        if (!self.stream.active) return error.NotStreaming;
-        _ = try self.model.prefillFed(&self.st, ids, false, self.output, null);
-    }
-
-    /// The streamed prompt is complete: file it like a finished prefill.
-    pub fn endStream(self: *Session, prompt: []const u32) !void {
-        if (!self.stream.active) return error.NotStreaming;
-        try self.endPrompt(prompt, self.stream.start);
-        self.clearStream();
-    }
-
-    /// Undo a stream: the state goes back to the stash, history and image hashes to
-    /// what beginStream found, as if nothing was fed.
-    pub fn rollbackStream(self: *Session) void {
-        if (!self.stream.active) return;
-        if (self.stream.stash) |*sn| {
-            sn.restore(&self.st) catch self.forget();
-        } else self.forget();
-        self.history.shrinkRetainingCapacity(@min(self.stream.start, self.history.items.len));
-        self.img_hashes.clearRetainingCapacity();
-        self.img_hashes.appendSlice(self.gpa, self.stream.img_hashes) catch self.forget();
-        self.clearStream();
-    }
-
-    fn clearStream(self: *Session) void {
-        if (self.stream.stash) |*sn| sn.deinit();
-        self.gpa.free(self.stream.img_hashes);
-        self.st.dev = self.stream.saved_dev;
-        self.stream = .{};
-    }
-
-    /// A Session whose generateStream runs elsewhere (engine/text_generation/many_chats/scheduler.zig): it carries a
-    /// request's settings and results; its state is never made (only st.chunk_hook is set).
-    pub fn front(gpa: std.mem.Allocator, model: *const model_zig.Model, runner: Runner, max_context: usize) Session {
-        var s: Session = .{ .model = model, .st = undefined, .gpa = gpa, .runner = runner, .max_context = max_context };
-        s.st.chunk_hook = null;
-        return s;
-    }
-
     pub const Runner = struct {
         ctx: *anyopaque,
         f: *const fn (ctx: *anyopaque, s: *Session, alloc: std.mem.Allocator, prompt: []const u32, max_tokens: usize, stop_id: ?u32, params: sampler.SampleParams, cb_ctx: *anyopaque, cb: *const fn (*anyopaque, u32) anyerror!void) anyerror!usize,
     };
 
-    /// Feed `prompt`, then sample up to `max_tokens`, calling `on_token` for each.
-    /// Stops at `stop_id` or the model's EOS; neither is reported.
-    pub fn generateStream(
-        self: *Session,
-        alloc: std.mem.Allocator,
-        prompt: []const u32,
-        max_tokens: usize,
-        stop_id: ?u32,
-        params: sampler.SampleParams,
-        ctx: anytype,
-        comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void,
-    ) !usize {
-        self.limit.begin(); // one clock for both of think_budget's legs
-        if (self.think) |b| return think_budget.run(self, b, alloc, prompt, max_tokens, stop_id, params, ctx, on_token);
-        return self.streamPlain(alloc, prompt, max_tokens, stop_id, params, ctx, on_token);
-    }
-
-    /// generateStream without the thinking budget (what think_budget.run calls: a call back
-    /// into generateStream would instantiate run again with each wrapper, without end).
-    pub fn streamPlain(
-        self: *Session,
-        alloc: std.mem.Allocator,
-        prompt: []const u32,
-        max_tokens: usize,
-        stop_id: ?u32,
-        params: sampler.SampleParams,
-        ctx: anytype,
-        comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void,
-    ) !usize {
-        self.granted = null;
-        self.looping = false; // the runner sets it only on a clean end: never a stale one
-        if (self.runner) |r| {
-            const Erased = struct {
-                fn cb(p: *anyopaque, id: u32) anyerror!void {
-                    return on_token(@ptrCast(@alignCast(p)), id);
-                }
-            };
-            return r.f(r.ctx, self, alloc, prompt, max_tokens, stop_id, params, @ptrCast(@constCast(ctx)), Erased.cb);
-        }
-        self.last_fit = null;
-        if (prompt.len == 0) return error.EmptyPrompt;
-        if (prompt.len >= self.max_context) return error.ContextTooLong;
-        if (self.guard_repeat and self.guard == null and self.constraint == null) {
-            self.guard_owned = repeat_guard.Guard.init(self.gpa, 0) catch null;
-            if (self.guard_owned) |*gg| {
-                gg.skip = self.guard_skip;
-                self.guard = gg;
-                const n = self.streamPlain(alloc, prompt, max_tokens, stop_id, params, ctx, on_token) catch |e| {
-                    self.guard = null;
-                    gg.deinit(self.gpa);
-                    self.guard_owned = null;
-                    return e;
-                };
-                self.guard = null;
-                gg.deinit(self.gpa);
-                self.guard_owned = null;
-                return n;
-            }
-        }
-        // Outer call: counts carry across think_budget's two legs by pointer: if a
-        // previous map is held (the first leg), keep using it; else install a fresh
-        // one for this reply and restore the previous value (null) on the way out.
-        // The guard-owned nested call re-enters with self.counts still null.
-        var fresh: sampler.Counts = .{};
-        const install = self.counts == null;
-        if (install) self.counts = &fresh;
-        defer if (install) {
-            self.counts = null;
-            fresh.deinit(self.gpa);
-        };
-        // the time caps, checked before each token (one instantiation: always wrapped)
-        const W = struct {
-            s: *Session,
-            inner: @TypeOf(ctx),
-            fn on(w: *@This(), id: u32) anyerror!void {
-                if (w.s.cancel) |c| if (c.load(.acquire)) return error.RequestCancelled;
-                if (w.s.limit.over()) return error.StopSequence; // a clean end, marked below
-                try on_token(w.inner, id);
-                w.s.limit.token();
-            }
-        };
-        var w: W = .{ .s = self, .inner = ctx };
-        const n = try self.streamGenerate(alloc, prompt, max_tokens, stop_id, params, &w, W.on);
-        if (self.limit.cut != null) {
-            self.truncated = true;
-            self.limit.note(n);
-        }
-        return n;
-    }
-
-    fn streamGenerate(
-        self: *Session,
-        alloc: std.mem.Allocator,
-        prompt: []const u32,
-        max_tokens: usize,
-        stop_id: ?u32,
-        params: sampler.SampleParams,
-        ctx: anytype,
-        comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void,
-    ) !usize {
-        const ptrace = predict_trace.enabled() and self.st.ptrace;
-        // Function scope, NOT inside this block: a defer inside the if runs at
-        // the block's end, closing the file before any decode lands in it.
-        defer if (ptrace) predict_trace.endGen(self.gpa);
-        if (ptrace) {
-            var routers: [256]@import("../hardware/cpu/mat.zig").Mat = undefined;
-            const L = @min(self.model.layers.len, routers.len);
-            for (self.model.layers[0..L], 0..) |*layer, i| routers[i] = layer.moe.router;
-            const c = &self.model.cfg;
-            // beginGen claims the single global sink for this thread; if
-            // another generation (a second serve session) holds it, this one
-            // traces nothing rather than interleaving records into its file.
-            try predict_trace.beginGen(self.gpa, routers[0..L], c.top_k, c.hc_count, c.vocab_size, c.moe_inter, c.shared_inter, self.speculative != null);
-        }
-        const lookup_start = ttft.lookupStart();
-        // prefill runs on the CPU state; the device step is for decode only (set below)
-        const saved_dev = self.st.dev;
-        self.st.dev = null;
-        defer self.st.dev = saved_dev;
-        var keep = false; // a client that left mid-prefill keeps the chunks already done
-        errdefer if (!keep) self.forget();
-
-        defer self.images = &.{};
-        const part = if (self.prefixes != null) self.near(prompt) else 0;
-        const r = try self.reuse(prompt);
-        const start = r.start;
-        const kept = r.kept;
-        const granted = self.room(prompt.len, max_tokens) catch |e| {
-            self.last_fit = kv_room.last_fit;
-            return e;
-        };
-
-        const options = self.specOptions();
-        const drafter = if (options) |o| o.drafter else null;
-        // Stream-fed drafters see each finished prefill chunk.
-        var sink: ?prefill.Sink = null;
-        if (drafter) |d| {
-            if (d.prompt) |begin| begin(d.ctx, prompt[0..start], kept);
-            if (d.accept) |accept| sink = .{ .ctx = d.ctx, .f = accept, .tail = d.tail };
-        }
-        if (options) |o| if (o.alt) |a| if (a.prompt) |begin| begin(a.ctx, prompt[0..start], kept);
-        const pos0 = self.st.pos;
-        ttft.add(.lookup, lookup_start);
-        ttft.note(prompt.len - start, start, 0, "");
-        const prompt_start = self.usageNow();
-        // exact retry: nothing to feed, the head over the restored state samples
-        var logits: []const f32 = if (r.hit) self.model.headLogits(&self.st, self.output) else (self.prefillMarked(prompt, start, part, sink) catch |e| {
-            if (e == error.ClientDisconnected or e == error.SocketWriteFailed or e == error.RequestCancelled) {
-                // every finished chunk left a consistent state: keep it, so the client's retry
-                // (agents retry long requests) resumes instead of starting over
-                if (self.history.appendSlice(self.gpa, prompt[start..][0 .. self.st.pos - pos0])) {
-                    keep = true;
-                    // images not reached yet go in again with the retry
-                    var n: usize = 0;
-                    while (n < self.st.spans.items.len and self.st.spans.items[n].start < self.st.pos) n += 1;
-                    self.st.truncateSpans(n);
-                    self.img_hashes.shrinkRetainingCapacity(@min(n, self.img_hashes.items.len));
-                } else |_| {}
-            }
-            return e;
-        }).?;
-        if (self.generation_usage) |usage| usage.prompt_ns = self.generationNow() - prompt_start;
-        self.limit.touch(); // a long prefill is progress: the idle cap counts from its end
-        if (debug_env.logitsOut()) |p| dumpLogits(p.ptr, logits);
-        const snap_start = ttft.now();
-        try self.endPrompt(prompt, start);
-        if (drafter) |d| if (d.mark) |m| m(d.ctx);
-
-        ttft.add(.snapshot, snap_start);
-        // decode on the GPU-resident trunk: its GDN state goes over now and comes back after.
-        // Speculation verifies there too (verify_dev.zig), unless traced, calibrating or
-        // ZINC_HOST_VERIFY=1 (the host batch, for A/B).
-        // Traced generations therefore record host (not device-trunk) routing:
-        // the device step never calls the host MoE hooks the trace listens to.
-        // The file's flag_host marks this; do not read a trace as device data.
-        const host_verify = self.st.trace != null or self.st.calib != null or ptrace or debug_env.hostVerify();
-        const dev = if (options == null or !host_verify) saved_dev else null;
-        self.st.dev = dev;
-        const push_start = ttft.now();
-        if (dev) |d| try d.push(&self.st);
-        ttft.add(.push, push_start);
-        defer if (dev) |d| d.pull(&self.st) catch {};
-        defer self.st.decode_profile = null;
-        const budget = granted;
-        if (self.constraint) |c| if (options == null or self.st.trace != null or self.st.calib != null or budget <= 1) {
-            return constrained.run(self, alloc, logits, budget, stop_id, params, c, ctx, on_token);
-        };
-        if (options) |o| {
-            if (self.st.trace == null and self.st.calib == null and budget > 1) {
-                const n = try self.generateSpeculative(alloc, @constCast(logits), budget, stop_id, params, o, ctx, on_token);
-                self.truncated = n >= budget and !self.looping;
-                return n;
-            }
-        }
-        var produced: usize = 0;
-        self.truncated = false;
-        defer self.truncated = budget != 0 and produced >= budget;
-        var work_start = self.usageNow();
-        // Greedy on the device trunk: each step's token arrives as an id (stepArgmax)
-        // instead of a row to argmax here (greedyStep: nothing else reads the row).
-        var argmax_step = dev != null and self.greedyStep(params);
-        var next_id: ?u32 = null; // already chosen by the previous stepArgmax
-        while (produced < budget) {
-            const sample_start = self.st.decodeNow();
-            const index = if (next_id) |id| id else blk: {
-                // compact (restricted-output) row: penalties by token id, in place;
-                // head() refills o.logits next step, so no restore (as verifyIds)
-                if (self.output) |o| {
-                    if (self.counts) |c| sampler.applyPenaltyIds(@constCast(logits), o.ids, params, c);
-                    break :blk if (params.temperature <= 0) sampler.argmax(logits) else try sampler.samplePenalised(alloc, logits, params, self.prng.random());
-                }
-                // greedy with penalties: argmaxPenalised over the row (never the
-                // raw argmax, and never a device argmax that ignores penalties)
-                if (params.temperature <= 0 and params.hasPenalties()) break :blk sampler.argmaxPenalised(logits, params, self.counts);
-                // save only the touched ids: no full-row copy per token
-                const mut: []f32 = @constCast(logits);
-                const saved = try sampler.penaliseRow(alloc, mut, params, self.counts);
-                defer {
-                    sampler.restoreRow(mut, saved);
-                    if (saved.len > 0) alloc.free(saved);
-                }
-                break :blk try sampler.samplePenalised(alloc, logits, params, self.prng.random());
-            };
-            self.st.timeDecode(.sample, sample_start);
-            if (self.st.decode_profile) |profile| profile.samples += 1;
-            var next = if (self.output) |o| o.ids[index] else index;
-            if (debug_env.topIn()) |p| next = @import("../text_generation/choosing_words/likely.zig").next(p) orelse break;
-            if (debug_env.topOut()) |p| @import("../text_generation/choosing_words/likely.zig").note(p, logits, next);
-            if (next == self.model.cfg.eos_token_id) break;
-            if (stop_id) |s| {
-                if (next == s) break;
-            }
-            if (self.counts) |c| try c.add(self.gpa, next);
-            if (self.guard) |g| {
-                if (try g.feed(self.gpa, next)) {
-                    self.looping = true;
-                    break; // the looping token is not handed over
-                }
-            }
-            self.recordWork(work_start);
-            ttft.report();
-            on_token(ctx, next) catch |e| {
-                if (e == error.StopSequence) break; // the client's stop string: a normal end
-                return e;
-            };
-            produced += 1;
-            self.tokens_generated += 1;
-            if (produced == budget) break;
-            work_start = self.usageNow();
-            self.st.decode_profile = self.decode_profile;
-            if (argmax_step) {
-                if (try self.model.stepArgmax(&self.st, next)) |id| {
-                    next_id = id;
-                } else {
-                    argmax_step = false; // no trunk after all: full rows from here
-                    next_id = null; // the fresh row decides the next token, not the stale id
-                    logits = (try self.model.stepWithOutput(&self.st, next, true, self.output)).?;
-                }
-            } else {
-                logits = (try self.model.stepWithOutput(&self.st, next, true, self.output)).?;
-            }
-            if (ptrace and !argmax_step) predict_trace.headRows(self.gpa, self.st.streams, 1); // (an argmax step has no row)
-            try self.history.append(self.gpa, next);
-            if (drafter) |d| if (d.accept) |accept| accept(d.ctx, &.{next}, self.st.streams);
-        }
-        return produced;
-    }
-
-    /// ZINC_LOGITS_OUT=FILE: the logits after each prompt, raw F32 (two prefill paths' A/B).
-    fn dumpLogits(path: [*:0]const u8, lg: []const f32) void {
-        const f = std.c.fopen(path, "wb") orelse return;
-        defer _ = std.c.fclose(f);
-        _ = std.c.fwrite(std.mem.sliceAsBytes(lg).ptr, 1, 4 * lg.len, f);
-    }
-
-    pub fn specOptions(self: *Session) ?spec.Options {
-        if (self.speculative) |o| { // with a lookup drafter too, it is the second branch
-            var x = o;
-            if (x.alt == null) if (self.lookup) |*lookup| {
-                x.alt = lookup.specOptions().drafter;
-            };
-            return x;
-        }
-        return if (self.lookup) |*lookup| lookup.specOptions() else null;
-    }
-
-    /// The drafter of long copied runs, made on use (null: switched off).
-    pub fn longCopy(self: *Session) ?*spec.Copy {
-        if (@import("../text_generation/many_chats/exact.zig").on()) return null; // (its length is picked by time)
-        if (self.copy == null and debug_env.longLookup()) self.copy = spec.Copy.init(self.gpa);
-        const c = if (self.copy) |*x| x else return null;
-        if (self.stops.tok) |t| c.tok = t; // (the request's: numbered listings need it)
-        return c;
-    }
-
-    fn isStop(self: *const Session, token: u32, stop_id: ?u32) bool {
-        return token == self.model.cfg.eos_token_id or token == stop_id;
-    }
-
-    /// The first sample after the prompt, masked by the constraint if any. Takes a
-    /// mutable row: penalties apply in place and are restored by sampleC; without
-    /// penalties nothing is written (sampleC is a pass-through).
-    fn sampleFirst(self: *Session, alloc: std.mem.Allocator, logits: []f32, params: sampler.SampleParams, stop_id: ?u32) !u32 {
-        const c = self.constraint orelse {
-            // compact row: penalise by id in place (head() refills it; no restore)
-            const index = if (self.output) |o| blk: {
-                if (self.counts) |cnt| sampler.applyPenaltyIds(logits, o.ids, params, cnt);
-                break :blk if (params.temperature <= 0) sampler.argmax(logits) else try sampler.samplePenalised(alloc, logits, params, self.prng.random());
-            } else try sampler.sampleC(alloc, logits, params, self.counts, self.prng.random());
-            const id = if (self.output) |o| o.ids[index] else index;
-            if (self.counts) |ct| try ct.add(self.gpa, id);
-            return id;
-        };
-        const row = try alloc.dupe(f32, logits);
-        defer alloc.free(row);
-        const ids = if (self.output) |o| o.ids else null;
-        if (c.apply(row, ids) == 0) return stop_id orelse self.model.cfg.eos_token_id;
-        // compact row: penalise by id (row is a scratch copy, no restore needed)
-        const index = if (ids) |l| blk: {
-            if (self.counts) |cnt| sampler.applyPenaltyIds(row, l, params, cnt);
-            break :blk try sampler.samplePenalised(alloc, row, params, self.prng.random());
-        } else try sampler.sampleC(alloc, row, params, self.counts, self.prng.random());
-        const id = if (ids) |l| l[index] else index;
-        if (self.counts) |ct| try ct.add(self.gpa, id);
-        c.advance(id);
-        return id;
-    }
-
-    /// drawn: the drafter's own guess for this position and its q (spec.Dice), checked in
-    /// place of draft.
-    fn sampleVerified(self: *Session, alloc: std.mem.Allocator, full: []f32, params: sampler.SampleParams, draft: ?u32, drawn: ?sampler.Drawn) !u32 {
-        if (self.output) |o| {
-            for (o.ids, o.logits) |id, *logit| logit.* = full[id];
-            const index = if (draft) |id| std.sort.binarySearch(u32, o.ids, id, struct {
-                fn order(key: u32, value: u32) std.math.Order {
-                    return std.math.order(key, value);
-                }
-            }.order) else null;
-            const compact_draft: ?u32 = if (index) |j| @intCast(j) else null;
-            return o.ids[try sampler.verifyIds(alloc, o.logits, o.ids, params, self.counts, compact_draft, self.prng.random())];
-        }
-        // speculative rows live in a scratch buffer the caller owns: penalise in place
-        if (drawn) |q| {
-            const saved = try sampler.penaliseRow(alloc, full, params, self.counts);
-            defer {
-                sampler.restoreRow(full, saved);
-                if (saved.len > 0) alloc.free(saved);
-            }
-            return sampler.verifySampled(alloc, full, params, q.x, q.ids, q.w, self.prng.random());
-        }
-        return sampler.verifyC(alloc, full, params, self.counts, draft, self.prng.random());
-    }
-
-    fn generateSpeculative(
-        self: *Session,
-        alloc: std.mem.Allocator,
-        first_logits: []f32,
-        budget: usize,
-        stop_id: ?u32,
-        params: sampler.SampleParams,
-        options: spec.Options,
-        ctx: anytype,
-        comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void,
-    ) !usize {
-        const first_start = self.usageNow();
-        var last = try self.sampleFirst(alloc, first_logits, params, stop_id);
-        if (self.isStop(last, stop_id)) return 0;
-        self.recordWork(first_start);
-        // forced runs may go deeper than the drafter's own depth
-        const depth = if (self.constraint != null) @max(options.max_draft, constrained.max_run / 2) else options.max_draft;
-        var cap = @min(depth, budget - 2);
-        if (self.st.dev != null) cap = @min(cap, verify_dev.Verify.maxTokens(&self.st) - 1);
-        const V = self.model.cfg.vocab_size;
-        // a second drafter's branch (on the device trunk): room for two paths
-        // a grammar constraint advances while walking, so one path only
-        // (a block drafter's taps: the kept branch's rows move first, verifyTree)
-        const tree = options.alt != null and self.st.dev != null and self.constraint == null and spec.treeAt(params.temperature);
-        self.spec_depth.fixed_draft = options.drafter.taps;
-        @import("../speculative_decoding/drafters/metal_drafts.zig").price(&self.st, &self.spec_depth);
-        const paths: usize = if (tree) 2 else 1;
-        const tokens = try alloc.alloc(u32, cap + 2);
-        defer alloc.free(tokens);
-        const alt_out = try alloc.alloc(u32, if (tree) cap else 0);
-        defer alloc.free(alt_out);
-        const own_buf = try alloc.alloc(u32, cap);
-        defer alloc.free(own_buf);
-        const nodes = try alloc.alloc(u32, if (tree) 2 * (cap + 1) else 0);
-        defer alloc.free(nodes);
-        const chain = try alloc.alloc(u32, cap + 1); // a chain round's nodes, for recycling
-        defer alloc.free(chain);
-        const logits = try alloc.alloc(f32, try std.math.mul(usize, paths * (cap + 1), V));
-        defer alloc.free(logits);
-        // the main model's final streams of each verified position, for an MTP drafter
-        const d = options.drafter;
-        const rows = try alloc.alloc(f32, if (d.accept != null and !d.taps) paths * (cap + 1) * self.st.streams.len else 0);
-        defer alloc.free(rows);
-        var snapshot: ?Snapshot = null;
-        defer if (snapshot) |*snap| snap.deinit();
-
-        ttft.report();
-        on_token(ctx, last) catch |e| {
-            if (e == error.StopSequence) return 0; // the caller's stop: a normal end
-            return e;
-        };
-        self.tokens_generated += 1;
-        var produced: usize = 1;
-        self.st.decode_profile = self.decode_profile;
-        var gate: Gate = .{};
-        const copy = if (d.long and self.st.dev != null) self.longCopy() else null;
-        var run: std.ArrayList(u32) = .empty; // a long round's [pending | drafts], room for the next sample
-        defer run.deinit(alloc);
-        var run_rows: std.ArrayList(f32) = .empty; // its final streams, for an MTP drafter
-        defer run_rows.deinit(alloc);
-        while (produced < budget) {
-            const work_start = self.usageNow();
-            const round_start = self.st.decodeNow();
-            const start_ns = Gpu.now();
-            if (copy) |c| if (self.constraint == null or self.constraint.?.forced().len == 0) {
-                if (try self.longRound(alloc, params, stop_id, last, budget - produced - 1, c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
-                    if (d.accept) |accept| accept(d.ctx, run.items[0..consumed], run_rows.items);
-                    if (self.st.decode_profile) |profile| {
-                        profile.device_calls += 1;
-                        self.spec_stats.draft.rounds += 1;
-                        self.spec_stats.draft.total_ns += self.decodeElapsed(round_start);
-                    }
-                    self.spec_stats.rounds += 1;
-                    if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
-                    if (try self.emitRound(run.items[1 .. consumed + 1], stop_id, &produced, &last, ctx, on_token)) return produced;
-                    continue;
-                }
-            };
-            const out = tokens[1..][0..@min(cap, budget - produced - 1)];
-            const history_len = self.history.items.len;
-            try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
-            self.history.appendAssumeCapacity(last);
-            var dice: ?*const spec.Dice = null; // the drafter drew this round's guesses here
-            var propose_ns: u64 = 0;
-            var draft_ns: u64 = 0; // (always timed: Depth reads it)
-            if (options.mix) |mx| mx.skip(); // (plan sets it when the mix drafts)
-            const forced = if (self.constraint) |c| c.forced() else &.{};
-            const proposed = if (forced.len > 0 and out.len > 0) blk: {
-                const n = @min(forced.len, out.len); // the grammar's forced run: drafts that hold
-                @memcpy(out[0..n], forced[0..n]);
-                break :blk n;
-            } else if (out.len > 0 and gate.paused == 0) blk: {
-                const most = @min(out.len, options.max_draft);
-                if (options.adapt) self.spec_depth.atContext(self.st.pos);
-                if (options.prior) |pr| self.spec_depth.seed(pr);
-                const want = if (options.mix) |mx| (if (mx.plan(&self.spec_depth, most, tree, self.history.items).a) |a| a.k else 0) else if (options.adapt) self.spec_depth.pick(most) else most;
-                if (want == 0) break :blk 0;
-                const clock = HeadClock.start(self);
-                const t0 = Gpu.now();
-                if (d.dice) |dc| { // (not under a grammar or an output set: their rows are not p)
-                    dc.ask = if (params.temperature > 0 and self.constraint == null and self.output == null) .{ .params = params, .rnd = self.prng.random() } else null;
-                    dc.made = 0;
-                    dice = dc;
-                }
-                defer if (d.dice) |dc| {
-                    dc.ask = null;
-                };
-                const count = options.drafter.propose(options.drafter.ctx, self.history.items, out[0..want]);
-                draft_ns = Gpu.now() - t0;
-                propose_ns = clock.stop(self);
-                break :blk count;
-            } else 0;
-            var conf_buf: [32]f32 = undefined; // the drafts' confidences, if the drafter has them
-            const conf: []const f32 = if (proposed > 0 and forced.len == 0 and d.confidence != null) conf_buf[0..d.confidence.?(d.ctx, conf_buf[0..@min(conf_buf.len, proposed)])] else &.{};
-            gate.paused -|= 1;
-            var alt_n: usize = 0;
-            if (tree and out.len > 0) {
-                const a = options.alt.?;
-                const got = @min(a.propose(a.ctx, self.history.items, alt_out[0..out.len]), out.len);
-                while (alt_n < got and alt_out[alt_n] < V) alt_n += 1; // up to an invalid ID
-            }
-            self.history.shrinkRetainingCapacity(history_len);
-            if (proposed > out.len) return error.InvalidDraftCount;
-
-            // An invalid ID cannot go through the embedding. Verify its valid
-            // prefix and sample the next token from the corresponding row.
-            var k: usize = 0;
-            while (k < proposed and out[k] < V) : (k += 1) {}
-            var own = own_buf[0..k]; // the first drafter's drafts, for its own score
-            @memcpy(own, out[0..k]);
-            // a branch that is a prefix of the other adds nothing; one alone is a chain
-            var alt: []const u32 = alt_out[0..alt_n];
-            if (alt.len <= k and std.mem.eql(u32, alt, out[0..alt.len])) alt = &.{};
-            if (alt.len > k and std.mem.eql(u32, alt[0..k], out[0..k])) {
-                @memcpy(out[0..alt.len], alt);
-                k = alt.len;
-                alt = &.{};
-            }
-            // drafts priced by the experts they add (spec_pick): fewer, or the second alone.
-            // Adaptive rounds already ran it; fixed-depth and mix rounds opt in through
-            // ZINC_SPEC_EVICT (on by default, =0 off) on a second Sel that also learns
-            // routing for Depth's calibration (its rows end below).
-            var drafted = proposed; // the first drafter's drafts verified (its score's count)
-            const sel = if (forced.len == 0 and self.constraint == null) blk: {
-                if (options.adapt and options.mix == null) break :blk self.specSel();
-                if (spec_sel.Sel.onSetup()) break :blk self.selFixed(); // fixed-depth and mix rounds
-                break :blk null;
-            } else null;
-            const prev = if (history_len > 0) self.history.items[history_len - 1] else last;
-            if (sel) |s| {
-                const was_k = k;
-                const was_kb = alt.len;
-                const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf);
-                const cut = a.k < was_k or a.kb < was_kb;
-                if (cut) self.spec_stats.sel_trimmed += 1;
-                k = a.k;
-                alt = alt[0..a.kb];
-                if (a.own < own.len) {
-                    own = own[0..a.own];
-                    drafted = a.own;
-                }
-                if (options.mix) |mx| {
-                    if (cut) mx.trimmed += 1;
-                    mx.syncPlan(a.k, a.kb, a.swapped);
-                }
-                s.begin(&self.st, prev, last, out[0..k], alt, a.guess);
-            }
-            const alt_v = spec_sel.altVerified(alt_out[0..alt_n], alt.len, out[0..k]);
-            tokens[0] = last;
-            @memcpy(chain[0 .. k + 1], tokens[0 .. k + 1]);
-            const verify_start = Gpu.now();
-            const round = self.verifyRound(alloc, params, stop_id, tokens, k, logits, rows, &snapshot, alt, nodes, dice) catch |e| {
-                if (sel) |s| s.abort(&self.st);
-                return e;
-            };
-            const verify_ns = Gpu.now() - verify_start;
-            // two branches that went as one (no mirror, no room): the mix stops planning trees
-            if (options.mix) |mx| if (k > 0 and alt.len > 0 and !round.tree) mx.treeFailed();
-            const distinct = if (sel) |s| s.end(&self.spec_depth, &self.st) else null;
-            // a round's rows as verified (drafts dropped for want of room: a plain step)
-            const rows_n = if (!round.verified_draft) 1 else if (round.tree) k + alt.len + 2 else k + 1;
-            self.recycle(options, params, round, if (round.tree) nodes[0..rows_n] else chain[0..rows_n], logits);
-            // each drafter scored by how many of its own drafts lead what came out
-            const emitted = tokens[1 .. round.consumed + 1];
-            const own_accepted = leading(own, emitted);
-            // a plain argmax round's streams go to the drafter as one step's would;
-            // Depth times it as a plain (1-row) round in `timed` below
-            if (alt_v > 0) {
-                const alt_accepted = leading(alt_out[0..alt_v], emitted);
-                if (options.alt.?.observe) |observe| observe(options.alt.?.ctx, alt_accepted, alt_v);
-                if (options.adapt and round.verified_draft) self.spec_depth.observeAlt(alt_accepted, alt_v);
-            }
-            self.history.appendSliceAssumeCapacity(tokens[0..round.consumed]);
-            if (self.st.ptrace and rows.len > 0) predict_trace.headRows(self.gpa, rows[0 .. round.consumed * self.st.streams.len], round.consumed);
-            const feed_start = Gpu.now();
-            if (d.accept) |accept| {
-                const clock = HeadClock.start(self);
-                accept(d.ctx, tokens[0..round.consumed], if (rows.len > 0) rows[0 .. round.consumed * self.st.streams.len] else &.{});
-                _ = clock.stop(self);
-            }
-            // the head's feed is part of a round's time (plain rounds feed it too)
-            const feed_ns = Gpu.now() - feed_start;
-            if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, proposed, distinct);
-            if (self.st.decode_profile) |profile| {
-                const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
-                timing.total_ns += self.decodeElapsed(round_start);
-                timing.rounds += 1;
-                timing.propose_ns += propose_ns;
-                timing.sample_ns += round.sample_ns;
-                profile.sample += round.sample_ns;
-                profile.samples += round.consumed;
-            }
-            self.spec_stats.rounds += 1;
-            self.spec_stats.drafted += proposed;
-            self.spec_stats.accepted += own_accepted;
-            if (drafted > 0) {
-                if (d.observe) |observe| observe(d.ctx, own_accepted, drafted);
-                // a grammar's forced run holds by construction: not the drafter's to score
-                if (!options.adapt) gate.score(options, own_accepted, drafted) else if (round.verified_draft and forced.len == 0) {
-                    self.spec_depth.observe(own_accepted, drafted);
-                    self.spec_depth.observeConf(conf[0..@min(conf.len, drafted)], own_accepted);
-                }
-            }
-            if (options.adapt and round_log.wanted()) {
-                var one: round_log.Round = .{ .rows = rows_n, .ms = @as(f64, @floatFromInt(verify_ns + feed_ns)) / 1e6, .reads = if (distinct) |n| @intCast(n) else -1, .draft_ms = @as(f64, @floatFromInt(draft_ns)) / 1e6, .proposed = proposed, .checked = drafted, .accepted = own_accepted };
-                const m = @min(one.conf.len, conf.len);
-                @memcpy(one.conf[0..m], conf[0..m]);
-                round_log.add(one);
-            }
-            if (self.generation_usage) |usage| usage.work_ns += self.generationNow() - work_start;
-            if (copy) |c| c.usual(round.consumed, Gpu.now() - start_ns);
-            if (try self.emitRound(tokens[1 .. round.consumed + 1], stop_id, &produced, &last, ctx, on_token)) return produced;
-        }
-        return produced;
-    }
-
-    /// A round's tokens handed over, the last one pending. True: the reply ends in them.
-    fn emitRound(self: *Session, toks: []const u32, stop_id: ?u32, produced: *usize, last: *u32, ctx: anytype, comptime on_token: fn (@TypeOf(ctx), u32) anyerror!void) !bool {
-        // All output IDs from one verification round become available together.
-        const generated_at = if (self.generation_usage != null) self.generationNow() else 0;
-        for (toks) |token| {
-            if (self.isStop(token, stop_id)) return true;
-            if (self.guard) |g| {
-                if (try g.feed(self.gpa, token)) {
-                    self.looping = true;
-                    return true;
-                }
-            }
-            if (self.generation_usage) |usage| usage.record(generated_at);
-            on_token(ctx, token) catch |e| {
-                if (e == error.StopSequence) return true;
-                return e;
-            };
-            produced.* += 1;
-            self.tokens_generated += 1;
-            self.spec_stats.tokens += 1;
-            last.* = token;
-        }
-        return false;
-    }
-
-    /// Text written again (spec_copy): its next tokens, up to `most`, verified in one round on
-    /// the device trunk. run: [last | drafts], the next sample at the count returned, which is
-    /// what the state and the history took. Null: no such round pays now.
-    fn longRound(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, last: u32, most: usize, c: *spec.Copy, run: *std.ArrayList(u32), logits: []f32, streams: ?*std.ArrayList(f32)) !?usize {
-        const d = self.st.dev.?;
-        const t0 = Gpu.now();
-        try self.history.append(self.gpa, last);
-        const want = c.propose(self.history.items, most, run) catch 0;
-        _ = self.history.pop();
-        if (want == 0) return null;
-        const had = d.vfw;
-        const n = verify_dev.longRows(self.model, &self.st, d, want + 1) -| 1;
-        if (n < spec.copy_least) return null;
-        run.shrinkRetainingCapacity(n);
-        for (run.items) |t| if (t >= self.model.cfg.vocab_size) return null;
-        try run.insert(alloc, 0, last);
-        const start = self.st.decodeNow();
-        try verify_dev.runLong(self.model, &self.st, d, run.items);
-        self.spec_stats.device_verify_ns += self.decodeElapsed(start);
-        var rows: verify_dev.Rows = .{ .m = self.model, .d = d, .n = n + 1, .buf = if (self.greedyRounds(params)) &.{} else logits };
-        const w = try self.walk(alloc, params, stop_id, run.items, &.{}, null, &rows, null);
-        const consumed = w.position + 1;
-        if (self.output == null) try verify_dev.rowTo(d, w.position, self.st.logits);
-        if (streams) |x| {
-            try x.resize(alloc, consumed * self.st.streams.len);
-            try verify_dev.streamsTo(d, consumed, x.items);
-        }
-        const cut = self.st.decodeNow();
-        try verify_dev.keep(self.model, &self.st, d, 0, run.items, consumed);
-        self.spec_stats.device_cutback_ns += self.decodeElapsed(cut);
-        try self.history.appendSlice(self.gpa, run.items[0..consumed]);
-        try run.resize(alloc, consumed + 1);
-        run.items[consumed] = w.next;
-        c.observe(n + 1, w.accepted, Gpu.now() - t0, d.vfw != had);
-        self.spec_stats.long_rounds += 1;
-        self.spec_stats.long_drafted += n;
-        self.spec_stats.long_accepted += w.accepted;
-        self.spec_stats.drafted += n;
-        self.spec_stats.accepted += w.accepted;
-        return consumed;
-    }
-
-    /// Drafters that recycle (Drafter.rows) get each verified node and the top token after it.
-    fn recycle(self: *Session, options: spec.Options, params: sampler.SampleParams, round: Round, toks: []const u32, logits: []const f32) void {
-        const a = options.drafter.rows;
-        const b = if (options.alt) |x| x.rows else null;
-        var top: [64]u32 = undefined;
-        if (a == null and b == null or toks.len > top.len) return;
-        const V = self.model.cfg.vocab_size;
-        const ids = if (self.st.dev != null and round.verified_draft and self.greedyRounds(params)) verify_dev.ids(self.st.dev.?) else null;
-        if (round.plain_id) |pid| { // a plain argmax round: only the last node's top is the id
-            for (top[0..toks.len], 0..) |*t, r| t.* = if (r == toks.len - 1) pid else sampler.argmax(logits[r * V ..][0..V]);
-        } else for (top[0..toks.len], 0..) |*t, r| t.* = if (ids) |g| g[r] else sampler.argmax(logits[r * V ..][0..V]);
-        if (a) |f| f(options.drafter.ctx, toks, top[0..toks.len]);
-        if (b) |f| f(options.alt.?.ctx, toks, top[0..toks.len]);
-    }
-
-    pub fn specSel(self: *Session) ?*spec_sel.Sel {
-        if (!self.spec_sel_tried) self.spec_sel = spec_sel.Sel.create(self.gpa, self.model);
-        self.spec_sel_tried = true;
-        return self.spec_sel;
-    }
-
-    /// Expert pricing for fixed-depth and mix rounds, where Depth.pick does not govern.
-    pub fn selFixed(self: *Session) ?*spec_sel.Sel {
-        if (!self.sel_fixed_tried) self.sel_fixed = spec_sel.Sel.create(self.gpa, self.model);
-        self.sel_fixed_tried = true;
-        return self.sel_fixed;
-    }
-
-    /// How many of drafts lead `emitted` (the round's tokens after its root).
-    fn leading(drafts: []const u32, emitted: []const u32) usize {
-        var i: usize = 0;
-        while (i < drafts.len and i < emitted.len and drafts[i] == emitted[i]) i += 1;
-        return i;
-    }
-
-    pub fn usageNow(self: *const Session) u64 {
-        return if (self.generation_usage != null) self.generationNow() else 0;
-    }
-
-    pub fn recordWork(self: *Session, start: u64) void {
-        if (self.generation_usage) |usage| {
-            const now = self.generationNow();
-            usage.work_ns += now - start;
-            usage.record(now);
-        }
-    }
-
-    fn decodeElapsed(self: *const Session, start: u64) u64 {
-        return self.st.decodeNow() - start;
-    }
-
-    const Round = struct { consumed: usize, accepted: usize, sample_ns: u64, verified_draft: bool, tree: bool = false, alt_won: bool = false, plain_id: ?u32 = null };
+    pub const Round = struct { consumed: usize, accepted: usize, sample_ns: u64, verified_draft: bool, tree: bool = false, alt_won: bool = false, plain_id: ?u32 = null };
 
     /// A path's verification: the drafts after its root accepted while they match the
     /// samples (or up to a stop); position is the row of the next sample.
-    const Walk = struct { position: usize, accepted: usize, next: u32, ns: u64 };
-
-    /// Greedy rounds on the device can bring back each row's argmax instead of the rows
-    /// (nothing else reads them then); ZINC_ROUND_ROWS=1 keeps the rows (A/B).
-    fn greedyRounds(self: *const Session, params: sampler.SampleParams) bool {
-        // no penalty active: argmax fast paths ignore penalties and skip counts
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows();
-    }
-
-    /// Plain greedy decode here can likewise bring back only the argmax: at
-    /// temperature <= 0 sampling is exactly argmax (top_p/min_p/top_k never apply,
-    /// and there are no penalties or logit bias to apply), so the full row is read
-    /// by nobody once the conditions below hold. ZINC_HOST_ARGMAX=1, and a logit
-    /// dump, keep the full row. Read once per generation, as ZINC_HOST_VERIFY is.
-    fn greedyStep(self: *const Session, params: sampler.SampleParams) bool {
-        return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and self.st.trace == null and self.st.calib == null and !debug_env.hostArgmax() and debug_env.logitsOut() == null and debug_env.topOut() == null and debug_env.topIn() == null;
-    }
-
-    /// walk, where ids (if set) are the rows' argmaxes (what greedy sampling picks); long: a
-    /// long round's rows, in place of lg and ids.
-    fn walk(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, path: []const u32, lg: []f32, ids: ?[]const u32, long: ?*verify_dev.Rows, dice: ?*const spec.Dice) !Walk {
-        const V = self.model.cfg.vocab_size;
-        var w: Walk = .{ .position = 0, .accepted = 0, .next = 0, .ns = 0 };
-        w.next = while (true) : (w.position += 1) {
-            const draft = if (w.position + 1 < path.len) path[w.position + 1] else null;
-            const start = self.st.decodeNow();
-            if (long) |r| try r.fetch(w.position);
-            const top: ?u32 = if (ids) |g| g[w.position] else if (long) |r| (if (r.buf.len == 0) r.id(w.position) else null) else null;
-            const row: []f32 = if (long) |r| (if (r.buf.len > 0) r.row(w.position) else &.{}) else lg[w.position * V ..][0..V];
-            if (self.constraint) |c| if (c.apply(row, null) == 0) break stop_id orelse self.model.cfg.eos_token_id;
-            const chosen = top orelse try self.sampleVerified(alloc, row, params, draft, if (dice) |x| x.at(w.position) else null);
-            if (self.counts) |ct| try ct.add(self.gpa, chosen);
-            if (self.constraint) |c| c.advance(chosen);
-            w.ns += self.decodeElapsed(start);
-            if (chosen != draft) break chosen;
-            w.accepted += 1;
-            if (self.isStop(chosen, stop_id)) break chosen;
-        };
-        return w;
-    }
-
-    /// walk over a two-branch tree (nodes[0..la], then the second branch): one sample a
-    /// position from a live branch's row (both share the prefix), each branch whose draft it
-    /// is followed on. Exact at any temperature: the drafts are point masses. b: the second
-    /// branch is the one kept (the first on a tie).
-    fn walkTree(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, nodes: []const u32, la: usize, lg: []f32, ids: ?[]const u32, dice: ?*const spec.Dice) !struct { w: Walk, b: bool } {
-        const V = self.model.cfg.vocab_size;
-        const lb = nodes.len - la;
-        var w: Walk = .{ .position = 0, .accepted = 0, .next = 0, .ns = 0 };
-        var on = [2]bool{ true, true };
-        w.next = while (true) : (w.position += 1) {
-            const p = w.position;
-            const da: ?u32 = if (on[0] and p + 1 < la) nodes[p + 1] else null;
-            const db: ?u32 = if (on[1] and p + 1 < lb) nodes[la + p + 1] else null;
-            const r = if (on[0]) p else la + p;
-            const start = self.st.decodeNow();
-            const chosen = if (ids) |g| g[r] else try self.sampleVerified(alloc, lg[r * V ..][0..V], params, da orelse db, if (dice) |x| x.at(p) else null);
-            if (self.counts) |ct| try ct.add(self.gpa, chosen);
-            w.ns += self.decodeElapsed(start);
-            const next = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };
-            if (!next[0] and !next[1]) break chosen;
-            on = next;
-            w.accepted += 1;
-            if (self.isStop(chosen, stop_id)) break chosen;
-        };
-        return .{ .w = w, .b = !on[0] };
-    }
+    pub const Walk = struct { position: usize, accepted: usize, next: u32, ns: u64 };
 
     /// Time and GPU round trips spent in the drafter (spec_stats.head_*).
-    const HeadClock = struct {
+    pub const HeadClock = struct {
         t: u64,
         trips: u64,
-        fn start(self: *const Session) HeadClock {
+        pub fn start(self: *const Session) HeadClock {
             return .{ .t = self.st.decodeNow(), .trips = if (self.st.gpu) |g| g.trips else 0 };
         }
-        fn stop(c: HeadClock, self: *Session) u64 {
+        pub fn stop(c: HeadClock, self: *Session) u64 {
             const ns = self.decodeElapsed(c.t);
             self.spec_stats.head_ns += ns;
             if (self.st.gpu) |g| self.spec_stats.head_trips += g.trips - c.trips;
@@ -1544,10 +300,10 @@ pub const Session = struct {
     };
 
     /// Drafting pauses while the running share of drafts accepted is under min_accept.
-    const Gate = struct {
+    pub const Gate = struct {
         rate: f32 = 1,
         paused: u32 = 0,
-        fn score(g: *Gate, o: spec.Options, accepted: usize, proposed: usize) void {
+        pub fn score(g: *Gate, o: spec.Options, accepted: usize, proposed: usize) void {
             const r = @as(f32, @floatFromInt(accepted)) / @as(f32, @floatFromInt(proposed));
             g.rate = 0.7 * g.rate + 0.3 * r;
             if (g.rate >= o.min_accept) return;
@@ -1555,179 +311,6 @@ pub const Session = struct {
             g.rate = o.min_accept; // a clean slate after the pause
         }
     };
-
-    fn verifyRound(
-        self: *Session,
-        alloc: std.mem.Allocator,
-        params: sampler.SampleParams,
-        stop_id: ?u32,
-        tokens: []u32,
-        k_in: usize,
-        logits: []f32,
-        rows: []f32,
-        snapshot: *?Snapshot,
-        alt: []const u32,
-        nodes: []u32,
-        dice: ?*const spec.Dice,
-    ) !Round {
-        const V = self.model.cfg.vocab_size;
-        const W = self.st.streams.len;
-        const dev = self.st.dev;
-        // a second drafter's branch: both verified in one round (a tree)
-        if (dev != null and k_in > 0 and alt.len > 0 and spec.treeAt(params.temperature)) {
-            if (try self.verifyTree(alloc, params, stop_id, tokens, k_in, logits, rows, alt, nodes, dice)) |r| return r;
-        }
-        // no VRAM for a round's buffers: the drafts go unverified, a plain step instead
-        const k = if (dev != null and k_in > 0 and !verify_dev.ready(self.model, &self.st, dev.?, k_in + 1)) 0 else k_in;
-        const streams = if (rows.len > 0) rows[0 .. (k + 1) * W] else null;
-        // No draft, greedy, device trunk: plain greedy's own path (stepArgmax) -
-        // the id only comes down, no logits row, no host sample; the caller keeps
-        // the carried id in step with plain decode (next_id). A stream drafter
-        // (MTP head) still gets the step's streams, as one plain step feeds it.
-        if (dev != null and k == 0 and self.greedyStep(params) and alt.len == 0) {
-            const d = dev.?;
-            const start = self.st.decodeNow();
-            if (d.ad) |a| if (a.pos != self.st.pos) try a.sync(&self.st); // rows from rounds
-            d.want_streams = streams != null;
-            defer d.want_streams = false;
-            const id = try self.model.stepArgmax(&self.st, tokens[0]);
-            if (id) |x| {
-                if (streams) |out| @memcpy(out, self.st.streams);
-                self.spec_stats.plain_ns += self.decodeElapsed(start);
-                tokens[1] = x;
-                return .{ .consumed = 1, .accepted = 0, .sample_ns = 0, .verified_draft = false, .plain_id = x };
-            }
-            // no trunk after all: fall through to the full-logits step below
-        }
-        if (dev) |d| { // on the GPU trunk: one device step, or a batched round
-            if (k == 0) {
-                const start = self.st.decodeNow();
-                if (d.ad) |a| if (a.pos != self.st.pos) try a.sync(&self.st); // rows from rounds
-                d.want_streams = streams != null;
-                defer d.want_streams = false;
-                @memcpy(logits[0..V], (try self.model.step(&self.st, tokens[0], true)).?);
-                if (streams) |out| @memcpy(out, self.st.streams);
-                self.spec_stats.plain_ns += self.decodeElapsed(start);
-            } else {
-                const start = self.st.decodeNow();
-                d.greedy_rounds = self.greedyRounds(params);
-                defer d.greedy_rounds = false;
-                try verify_dev.run(self.model, &self.st, d, tokens[0 .. k + 1], &.{k + 1}, logits[0 .. (k + 1) * V], streams);
-                const ns = self.decodeElapsed(start);
-                self.spec_stats.device_verify_ns += ns;
-                if (self.st.decode_profile) |profile| {
-                    profile.device += ns;
-                    profile.device_calls += 1;
-                }
-            }
-        } else {
-            // Save one copy of the recurrent buffers per batch. On rejection,
-            // restore them and truncate the append-only caches, then run one
-            // headless replay.
-            // Without ZINC_GDN_SNAP the GDN state is not copied: the round leaves it as it
-            // was (gdn_round), and keeping every row commits them; a cut back's replay
-            // starts from it.
-            if (k > 0) {
-                if (snapshot.* == null) snapshot.* = try Snapshot.initGdn(self.gpa, &self.st, gdn_round.old());
-                if (self.st.ptrace) predict_trace.checkpoint();
-                const start = self.st.decodeNow();
-                try snapshot.*.?.save(&self.st);
-                self.spec_stats.save_ns += self.decodeElapsed(start);
-                if (self.st.decode_profile != null) self.spec_stats.save_bytes += snapshot.*.?.copy_bytes;
-                if (!snapshot.*.?.gdn) try gdn_round.beginChain(&self.gdn_rd, self.gpa, self.model, &self.st, k + 1);
-            }
-            defer self.st.gdn_round = null;
-            const start = self.st.decodeNow();
-            try self.model.decodeBatchStreams(&self.st, tokens[0 .. k + 1], logits[0 .. (k + 1) * V], streams);
-            const ns = self.decodeElapsed(start);
-            if (k > 0) self.spec_stats.verify_ns += ns else self.spec_stats.plain_ns += ns;
-        }
-
-        const gids = if (dev != null and k > 0 and self.greedyRounds(params)) verify_dev.ids(dev.?) else null;
-        const w = try self.walk(alloc, params, stop_id, tokens[0 .. k + 1], logits, gids, null, dice);
-        const accepted = w.accepted;
-        const position = w.position;
-        const sample_ns = w.ns;
-        const next = w.next;
-
-        // Keep the last sample pending, as in generateStream. Replay the old
-        // pending token and the accepted non-stop prefix. The replacement or
-        // bonus token enters the model at the start of the next round.
-        const consumed = position + 1;
-        if (dev) |d| {
-            if (k > 0) { // the kept rows go into the host state (and a cut back if short)
-                const start = self.st.decodeNow();
-                try verify_dev.keep(self.model, &self.st, d, 0, tokens[0 .. k + 1], consumed);
-                self.spec_stats.device_cutback_ns += self.decodeElapsed(start);
-            }
-        } else if (consumed < k + 1 and self.gdn_rd != null and !self.st.ptrace and
-            host_keep.keep(self.model, &self.st, &snapshot.*.?, &self.gdn_rd.?, tokens[0 .. k + 1], consumed))
-        {
-            self.spec_stats.cut_back += 1;
-        } else if (consumed < k + 1) {
-            const restore_start = self.st.decodeNow();
-            try snapshot.*.?.restore(&self.st);
-            if (self.st.decode_profile != null) {
-                self.spec_stats.restore_ns += self.decodeElapsed(restore_start);
-                self.spec_stats.restore_bytes += snapshot.*.?.copy_bytes;
-            }
-            const replay_start = self.st.decodeNow();
-            if (self.st.ptrace) predict_trace.rollback();
-            try self.model.decodeBatch(&self.st, tokens[0..consumed], null);
-            if (self.st.decode_profile != null) self.spec_stats.replay_ns += self.decodeElapsed(replay_start);
-        } else if (k > 0 and !snapshot.*.?.gdn) {
-            const start = self.st.decodeNow();
-            gdn_round.commitChain(&self.gdn_rd.?, self.model, &self.st, consumed);
-            if (self.st.decode_profile != null) self.spec_stats.replay_ns += self.decodeElapsed(start);
-        }
-        if (gids != null) try verify_dev.rowTo(dev.?, position, self.st.logits) else if (self.output == null) @memcpy(self.st.logits, logits[position * V ..][0..V]);
-        tokens[consumed] = next;
-        return .{ .consumed = consumed, .accepted = accepted, .sample_ns = sample_ns, .verified_draft = k > 0 };
-    }
-
-    /// Two branches from the pending token, tokens[0..k+1] and [tokens[0], alt...], in one
-    /// device round, walked together (walkTree); the kept one is written back into tokens
-    /// and rows. Null: no room for it (the caller verifies the first branch alone).
-    fn verifyTree(self: *Session, alloc: std.mem.Allocator, params: sampler.SampleParams, stop_id: ?u32, tokens: []u32, k: usize, logits: []f32, rows: []f32, alt: []const u32, nodes: []u32, dice: ?*const spec.Dice) !?Round {
-        const V = self.model.cfg.vocab_size;
-        const W = self.st.streams.len;
-        const d = self.st.dev.?;
-        const la = k + 1;
-        const lb = alt.len + 1;
-        const n = la + lb;
-        if (nodes.len < n or logits.len < n * V or (rows.len > 0 and rows.len < n * W)) return null;
-        if (!verify_dev.readyTree(self.model, &self.st, d, n, @max(la, lb))) return null;
-        @memcpy(nodes[0..la], tokens[0..la]);
-        nodes[la] = tokens[0];
-        @memcpy(nodes[la + 1 ..][0..alt.len], alt);
-        const start = self.st.decodeNow();
-        const greedy = self.greedyRounds(params);
-        d.greedy_rounds = greedy;
-        defer d.greedy_rounds = false;
-        verify_dev.run(self.model, &self.st, d, nodes[0..n], &.{ la, lb }, logits[0 .. n * V], if (rows.len > 0) rows[0 .. n * W] else null) catch |e| {
-            if (e == error.TreeUnsupported) return null;
-            return e;
-        };
-        self.spec_stats.device_verify_ns += self.decodeElapsed(start);
-        const gids = if (greedy) verify_dev.ids(d) else null;
-        const tw = try self.walkTree(alloc, params, stop_id, nodes[0..n], la, logits, if (gids) |g| g[0..n] else null, dice);
-        const b_wins = tw.b;
-        const w = tw.w;
-        const consumed = w.position + 1;
-        const o: usize = if (b_wins) la else 0;
-        const cut = self.st.decodeNow();
-        try verify_dev.keep(self.model, &self.st, d, @intFromBool(b_wins), nodes[o..][0..consumed], consumed);
-        self.spec_stats.device_cutback_ns += self.decodeElapsed(cut);
-        // the kept path in the places the caller reads
-        @memcpy(tokens[0..consumed], nodes[o..][0..consumed]);
-        if (rows.len > 0 and b_wins) std.mem.copyForwards(f32, rows[0 .. consumed * W], rows[o * W ..][0 .. consumed * W]);
-        if (b_wins) if (self.st.taps) |tp| tp.keep(o, consumed);
-        if (greedy) try verify_dev.rowTo(d, o + w.position, self.st.logits) else if (self.output == null) @memcpy(self.st.logits, logits[(o + w.position) * V ..][0..V]);
-        tokens[consumed] = w.next;
-        self.spec_stats.tree_rounds += 1;
-        self.spec_stats.alt_wins += @intFromBool(b_wins);
-        return .{ .consumed = consumed, .accepted = w.accepted, .sample_ns = w.ns, .verified_draft = true, .tree = true, .alt_won = b_wins };
-    }
 
     pub fn generate(self: *Session, alloc: std.mem.Allocator, prompt: []const u32, max_tokens: usize, stop_id: ?u32, params: sampler.SampleParams) ![]u32 {
         const Ctx = struct {
@@ -1742,9 +325,77 @@ pub const Session = struct {
         _ = try self.generateStream(alloc, prompt, max_tokens, stop_id, params, &ctx, Ctx.cb);
         return ctx.list.toOwnedSlice(alloc);
     }
+
+    // What of a new prompt is there already: in the slot, among the saved points, on disk (session/reuse.zig)
+    pub const unfile = reuse_zig.unfile;
+    pub const saveConv = reuse_zig.saveConv;
+    pub const convPending = reuse_zig.convPending;
+    pub const convRestore = reuse_zig.convRestore;
+    pub const imagesMatch = reuse_zig.imagesMatch;
+    pub const lcp = reuse_zig.lcp;
+    const extends = reuse_zig.extends;
+    pub const reuse = reuse_zig.reuse;
+
+    // Reading a prompt: where it is cut, where points are saved, and whether it fits (session/reading.zig)
+    pub const prefillMarked = reading.prefillMarked;
+    pub const savesInside = reading.savesInside;
+    pub const nextCut = reading.nextCut;
+    const onTheWay = reading.onTheWay;
+    const isFixed = reading.isFixed;
+    pub const nextMark = reading.nextMark;
+    pub const near = reading.near;
+    pub const marks = reading.marks;
+    pub const share = reading.share;
+    pub const say = reading.say;
+    pub const roomForWarm = reading.roomForWarm;
+    pub const warm = reading.warm;
+    pub const stopped = reading.stopped;
+    pub const in4 = reading.in4;
+    pub const startNvfp4 = reading.startNvfp4;
+    pub const room = reading.room;
+    const refuseFor = reading.refuseFor;
+    pub const replyCap = reading.replyCap;
+    pub const toNvfp4Now = reading.toNvfp4Now;
+    pub const endPrompt = reading.endPrompt;
+
+    // Writing a reply, word by word (session/writing.zig)
+    pub const dropNewImages = writing.dropNewImages;
+    pub const beginStream = writing.beginStream;
+    pub const feedStream = writing.feedStream;
+    pub const endStream = writing.endStream;
+    pub const rollbackStream = writing.rollbackStream;
+    pub const clearStream = writing.clearStream;
+    pub const front = writing.front;
+    pub const generateStream = writing.generateStream;
+    pub const streamPlain = writing.streamPlain;
+    pub const streamGenerate = writing.streamGenerate;
+    const dumpLogits = writing.dumpLogits;
+    pub const specOptions = writing.specOptions;
+    pub const longCopy = writing.longCopy;
+    pub const isStop = writing.isStop;
+    pub const sampleFirst = writing.sampleFirst;
+    pub const usageNow = writing.usageNow;
+    pub const recordWork = writing.recordWork;
+    pub const decodeElapsed = writing.decodeElapsed;
+
+    // Writing a reply with drafts that are checked several at a time (session/drafting.zig)
+    pub const sampleVerified = drafting.sampleVerified;
+    pub const generateSpeculative = drafting.generateSpeculative;
+    pub const emitRound = drafting.emitRound;
+    pub const longRound = drafting.longRound;
+    pub const recycle = drafting.recycle;
+    pub const specSel = drafting.specSel;
+    pub const selFixed = drafting.selFixed;
+    const leading = drafting.leading;
+    pub const greedyRounds = drafting.greedyRounds;
+    pub const greedyStep = drafting.greedyStep;
+    pub const walk = drafting.walk;
+    pub const walkTree = drafting.walkTree;
+    pub const verifyRound = drafting.verifyRound;
+    pub const verifyTree = drafting.verifyTree;
 };
 
-const testing = std.testing;
+pub const testing = std.testing;
 const testdata = @import("../../tests/testdata.zig");
 
 fn tinySession(gpa: std.mem.Allocator, model: *const model_zig.Model) !Session {
@@ -2194,7 +845,7 @@ const TestDrafter = struct {
     mode: enum { right, wrong, random, partial },
     rng: std.Random.DefaultPrng = .init(9431),
 
-    fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
+    pub fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
         const self: *TestDrafter = @ptrCast(@alignCast(ctx));
         const offset = history.len - self.prompt.len;
         testing.expectEqualSlices(u32, self.prompt, history[0..self.prompt.len]) catch unreachable;
@@ -2548,11 +1199,11 @@ pub const OracleMtp = struct {
     pub fn drafter(self: *OracleMtp) spec.Drafter {
         return .{ .ctx = self, .propose = propose, .prompt = prompt, .accept = accept, .mark = mark };
     }
-    fn mark(ctx: *anyopaque) void {
+    pub fn mark(ctx: *anyopaque) void {
         const self: *OracleMtp = @ptrCast(@alignCast(ctx));
         self.inner.mark.?(self.inner.ctx);
     }
-    fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
+    pub fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
         const self: *OracleMtp = @ptrCast(@alignCast(ctx));
         _ = self.inner.propose(self.inner.ctx, history, out);
         const offset = history.len - self.prompt_len;
@@ -2563,11 +1214,11 @@ pub const OracleMtp = struct {
         self.round += 1;
         return n;
     }
-    fn prompt(ctx: *anyopaque, prefix: []const u32, kept: bool) void {
+    pub fn prompt(ctx: *anyopaque, prefix: []const u32, kept: bool) void {
         const self: *OracleMtp = @ptrCast(@alignCast(ctx));
         self.inner.prompt.?(self.inner.ctx, prefix, kept);
     }
-    fn accept(ctx: *anyopaque, tokens: []const u32, streams: []const f32) void {
+    pub fn accept(ctx: *anyopaque, tokens: []const u32, streams: []const f32) void {
         const self: *OracleMtp = @ptrCast(@alignCast(ctx));
         self.inner.accept.?(self.inner.ctx, tokens, streams);
     }

@@ -2,7 +2,7 @@
 //! approval through /zinc/tools/approve, the JSON reply, and /zinc/files.
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
-const testing = std.testing;
+pub const testing = std.testing;
 const http = @import("../http.zig");
 const engine = @import("../../../engine/models/qwen4/model.zig");
 const fixture = @import("../../../engine/text_generation/answer_format/grammar_fixture.zig");
@@ -191,10 +191,10 @@ test "keepalive: a slow tool-loop turn has one status line, stream and not" {
     try agent_test.registry(&rt.reg);
     const cfg: http.ServerConfig = .{ .io = testing.io, .loaded_model = &session, .tokenizer = &tok, .max_tokens = 400, .tools = &rt };
     // every tick is due: as a reply slower than the interval on a slow box
-    http.test_interval_ms = 0;
-    defer http.test_interval_ms = null;
-    http.test_early200 = true; // ZINC_EARLY_200=1: the early 200 is what this test exercises
-    defer http.test_early200 = null;
+    http.keep_waiting.test_interval_ms = 0;
+    defer http.keep_waiting.test_interval_ms = null;
+    http.keep_waiting.test_early200 = true; // ZINC_EARLY_200=1: the early 200 is what this test exercises
+    defer http.keep_waiting.test_early200 = null;
     @import("../status/fallbacks.zig").experts("mapped");
     defer @import("../status/fallbacks.zig").experts("");
     const on = "{\"zinc_tools\":true," ++ agent_test.body[1..];
