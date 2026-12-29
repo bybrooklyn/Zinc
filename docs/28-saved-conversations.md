@@ -10,7 +10,7 @@ GDN state, PLE history and ring, its tokens) to `~/.zinc/cache/conv/` when:
 - its slot is evicted. A new chat takes the slot unused for longest, or a shorter one's when that
   is a long chat not yet on disk (it may be waiting for its subagents). While there is RAM for
   both, a thread of its own writes the file and no reply waits for it,
-- the server stops on SIGINT/SIGTERM (`src/sys/shutdown.zig`). Replies break off at
+- the server stops on SIGINT/SIGTERM (`src/operating_systems/shutdown.zig`). Replies break off at
   their next token and say so (a stream ends with an error, a whole reply and queued requests get 503), so
   that no client takes half an answer for all of it; `zn chat` asks again once the server is back. A turn
   of the web UI keeps what came, marked as stopped. Once the connections have drained (at most 1.5 s)
@@ -55,7 +55,7 @@ States with images, or with f32 KV, are not saved. The directory is made uncompr
 (`chattr +m`, btrfs) and files are read in 8 MiB sequential calls, straight into fresh KV
 pages.
 
-Code: `src/engine/conv_file.zig` (format), `src/engine/conv_store.zig` (names, lookup,
+Code: `src/engine/chats/conv_file.zig` (format), `src/engine/chats/conv_store.zig` (names, lookup,
 budget), `Session.saveConv`/`convRestore`, `Slots.saveIdle`/`saveAll`, `shutdown.overdue`.
 
 ### Restore against re-prefill
@@ -78,7 +78,7 @@ Reads run at about 4 GB/s. The machine was shared with other jobs and its RAM wa
 pressure. One run of 128K BF16 took 5.2 s cold and 9.1 s warm while that was so.
 
 A restore needs the prompt to extend the saved one exactly. That holds for the chat
-template, with thinking on or off (`src/tok/chat_resume_test.zig`).
+template, with thinking on or off (`src/engine/tokenizer/chat_resume_test.zig`).
 
 ## Notifications
 
@@ -88,12 +88,12 @@ key). The title is what the window's title says it is about, the text the first 
 uses `notify-send` on a desktop session (DISPLAY or WAYLAND_DISPLAY set), `osascript` in macOS' own
 Terminal, else the terminal's OSC 777 (Ghostty, foot, rxvt) or OSC 9, wrapped for tmux. The terminal has
 to be allowed to: on a Mac in System Settings, Notifications. Control bytes and `;` are removed. "Notifications"
-in `/config` switches it off. Code: `src/cli/chat/notify.zig`.
+in `/config` switches it off. Code: `src/app/terminal_chat/notify.zig`.
 
 The window's title says what goes on and what it is about: "zinc: website", "working: audit the
 website", "waiting for you: ...", "done: ...", also "stopped" and "failed". It is written when that
 changes, cleaned like all else that goes to a terminal, and the old title comes back at the end (OSC 2,
-XTWINOPS 22 and 23). In tmux it is the pane's. Code: `src/cli/chat/title.zig`.
+XTWINOPS 22 and 23). In tmux it is the pane's. Code: `src/app/terminal_chat/title.zig`.
 
 ### For the web UI (ui/ fork)
 
@@ -115,7 +115,7 @@ reports `conv_saves` and `conv_loads`.
 
 ## Prefix checkpoints, content lookup and spill
 
-The shared prefix cache (`src/engine/prefix_cache.zig`) is the one mechanism for reusing
+The shared prefix cache (`src/engine/chats/prefix_cache.zig`) is the one mechanism for reusing
 any prefix; read-ahead while typing uses it through `Session.share` too.
 
 - **Checkpoints.** Any prefill leaves an entry (GDN state copy plus KV page-table forks)
@@ -124,7 +124,7 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
   absolute positions, so the same prefix leaves the same entries in every conversation.
   Multiples of 4096 end a prefill slice, so a resumed run is cut where a cold one is, unless
   4096 tokens at a time from where it starts takes fewer slices. The other points are
-  saved as the slice passes them (`src/engine/pf_marks.zig`), because each slice streams the
+  saved as the slice passes them (`src/engine/prompt_processing/pf_marks.zig`), because each slice streams the
   experts once (`ZINC_PF_MARKS=0` ends a slice at every checkpoint). An edit, regeneration or branch restores the longest entry
   that is a prefix of the new prompt: the nearest checkpoint at or before the first changed
   token. Entries also stay at the system-turn ends (the older marks).
@@ -168,7 +168,7 @@ any prefix; read-ahead while typing uses it through `Session.share` too.
   slot, its restore points, writes that wait, its files here and `~/.zinc/cache/*.state`. A reply being
   written in it is ended first. Each state has its chat's mark; one without (from before 24 December) is told
   by the chat's own messages of 16 tokens and more. A state that another chat goes on from stays, for it has
-  nothing past what the two share, and so does a system text alone. `src/server/forget.zig`.
+  nothing past what the two share, and so does a system text alone. `src/server/chat_history/forget.zig`.
 - **Stats.** `/health` `prefix_cache`: entries, bytes, budget, hits, puts, evictions,
   spilled, misses, and `reuse` by source (`slot`, `shared`, `disk`) with hits and tokens.
   The request log line ends with `from slot|shared|disk` when a prefix was reused.
@@ -214,4 +214,4 @@ only). Code: `src/server/compact*.zig`.
   message, then a long tool loop) is not compacted mid-turn; tool-loop compaction is later work.
 - **Eval.** `zn eval --compaction N`: N scripted coding sessions with planted facts, compacted and
   probed with the summary and tail (B) and with the whole history (A); files by code, facts by
-  substring. Code: `src/eval/compaction.zig`; in-process on the tiny model in `compact_eval_test.zig`.
+  substring. Code: `src/app/commands/eval/compaction.zig`; in-process on the tiny model in `compact_eval_test.zig`.

@@ -4,12 +4,12 @@
 //! (the layers before PLE), then on cached rows as bf16 / q8 / q4 (ZINC_PLE_CODEC).
 //! Reads only the table, ~0.5 GB a rep. Args: [model dir] [chunk] [gap ms] [reps].
 const std = @import("std");
-const libc = @import("sys/pc.zig").c;
-const engine = @import("engine/model.zig");
-const ple = @import("engine/ple.zig");
-const Warm = @import("engine/ple_warm.zig").Warm;
-const rowq = @import("quant/rowq.zig");
-const LayerState = @import("engine/state.zig").LayerState;
+const libc = @import("operating_systems/pc.zig").c;
+const engine = @import("engine/models/qwen4/model.zig");
+const ple = @import("engine/engram/ple.zig");
+const Warm = @import("engine/engram/ple_warm.zig").Warm;
+const rowq = @import("model_files/quantization/rowq.zig");
+const LayerState = @import("engine/models/qwen4/state.zig").LayerState;
 
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();

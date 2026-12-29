@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/cli/chat/widths.zig: which code points take no column of a terminal, and which take two."""
+"""Writes src/app/terminal_chat/widths.zig: which code points take no column of a terminal, and which take two."""
 import pathlib
 import unicodedata as u
 
@@ -39,7 +39,7 @@ def table(name, rows):
 
 
 root = pathlib.Path(__file__).resolve().parent.parent
-(root / "src/cli/chat/widths.zig").write_text(
+(root / "src/app/terminal_chat/widths.zig").write_text(
     f"//! Columns of characters in a terminal, Unicode {u.unidata_version}. Made by scripts/gen_widths.py.\n\n"
     "/// None: marks and signs that join the character before them, or do not show.\n"
     + table("zero", ranges(zero))

@@ -58,7 +58,7 @@ What each one measures, and how it is scored:
   compared lowercased without ` ,./-_*^`, an int accepted for a float parameter. Nested
   types are strict: `[1, 3]` is not a list of floats, exactly as in BFCL. Parallel
   calls match in any order; multiple means one call to the right function.
-- **agent** (`evals/agent`, `src/eval/agent.zig`): the calls a coding agent makes: change a
+- **agent** (`evals/agent`, `src/app/commands/eval/agent.zig`): the calls a coding agent makes: change a
   file it has read, write one, read, search, run a command, wait for a job, or need no tool at
   all. How often each comes and what goes wrong follows Zinc's own runs of its test tasks; the
   projects, names and texts are invented by the generator. A change is applied to the file as
@@ -73,7 +73,7 @@ What each one measures, and how it is scored:
   skipped, and the run is then invalid, not passed. Full runs need `zn serve --ctx 65536`
   or more; quick runs need 16384.
 
-The sandbox is the one `run_code` uses (`src/tools/sandbox.zig`): bwrap with no network,
+The sandbox is the one `run_code` uses (`src/agent_tools/sandbox/sandbox.zig`): bwrap with no network,
 read-only `/usr`, seccomp, 2 GB address space per process, and a 3 GB systemd scope when
 there is a user manager. HumanEval+ gets 120 s of CPU and 180 s of wall clock a task.
 LiveCodeBench gets 60 s plus 7 s a test (6 s a test, as upstream, plus start-up), at most
@@ -202,9 +202,9 @@ docs/04 is in the calibration text's held-out list but shares no 13-gram with it
 
 ## Held out from calibration
 
-The GPTQ calibration text is `src/cli/calib.txt`, built from our docs and source
+The GPTQ calibration text is `src/app/commands/calib.txt`, built from our docs and source
 (`tools/calib/make.py`), plus `zn calib-gen` chat. The check is a word 13-gram
-overlap (`src/eval/ngram.zig`, the GPT-3 decontamination test), and where it runs
+overlap (`src/app/commands/eval/ngram.zig`, the GPT-3 decontamination test), and where it runs
 depends on the text:
 
 - Texts in the repo (docs/04, `tools/gate/*.txt`, `evals/**/*.jsonl`) are checked by a

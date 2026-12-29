@@ -1,5 +1,5 @@
 // ZInC: rich answers (opt-in, settings key zincRich). The model writes ```zinc-ui fenced blocks of
-// one JSON object (src/server/rich.zig). A valid block renders as a component; anything else,
+// one JSON object (src/server/web_page/rich.zig). A valid block renders as a component; anything else,
 // or a block still streaming, stays in the markdown. Only whitelisted fields are copied out.
 
 export type RichBlock =

@@ -42,7 +42,7 @@ Each reference is ~1 MB a token (16 GB and 32 GB of logits); `--skip` exists for
 
 ### Small task set (`zn eval --only tasks`)
 
-Alongside the public suites, `evals/tasks/items.jsonl` is a tiny curated set scored by the same harness, one category (`tasks`): exact-answer math, code with a hidden test (run in the sandbox), and multi-hop retrieval from a generated haystack (`src/eval/recall.zig`). Run it with:
+Alongside the public suites, `evals/tasks/items.jsonl` is a tiny curated set scored by the same harness, one category (`tasks`): exact-answer math, code with a hidden test (run in the sandbox), and multi-hop retrieval from a generated haystack (`src/app/commands/eval/recall.zig`). Run it with:
 
 ```
 zn eval --local M --only tasks            # against a server it starts

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate src/cli/calib.txt, the default calibration text `zn setup` uses for GPTQ.
+"""Regenerate src/app/commands/calib.txt, the default calibration text `zn setup` uses for GPTQ.
 
 Docs and source interleaved in ~3 KB pieces, so any prefix mixes prose and code.
 Held out (never calibrate on them): docs/04 (the KL text) and tools/gate/*; any piece
@@ -9,8 +9,8 @@ import pathlib
 import sys
 
 root = pathlib.Path(__file__).resolve().parents[2]
-held = {"docs/04-quality-pipeline.md", "src/engine/kld.zig", "src/cli/calib.txt", "docs/40-evals.md"}
-held |= {p.relative_to(root).as_posix() for p in root.glob("src/eval/*.zig")}  # prompts, RULER recipes
+held = {"docs/04-quality-pipeline.md", "src/model_files/quantization/kld.zig", "src/app/commands/calib.txt", "docs/40-evals.md"}
+held |= {p.relative_to(root).as_posix() for p in root.glob("src/app/commands/eval/*.zig")}  # prompts, RULER recipes
 limit = 400_000
 held_lines = {
     ln.strip()
@@ -48,5 +48,5 @@ for d, c in zip(docs, code):
         break
     out += [d, c]
     n += len(d) + len(c)
-(root / "src/cli/calib.txt").write_text("".join(out), encoding="utf-8")
-print(f"src/cli/calib.txt: {n} bytes", file=sys.stderr)
+(root / "src/app/commands/calib.txt").write_text("".join(out), encoding="utf-8")
+print(f"src/app/commands/calib.txt: {n} bytes", file=sys.stderr)

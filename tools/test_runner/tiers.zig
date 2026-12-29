@@ -1,4 +1,4 @@
-//! Which tier each test belongs to, by its full name ("engine.gpu_test.test.…"): a prefix
+//! Which tier each test belongs to, by its full name ("engine.hardware.gpu_test.test.…"): a prefix
 //! (a file) or a substring (one test). unit: `zig build test`; all: every test.
 //! The gpu list is what a full run on a GPU machine saw touch the GPU (the report flags
 //! a unit-tier test that tries, and the unit tier hides the GPU from it).
@@ -8,69 +8,69 @@ pub const Tier = enum { unit, gpu, e2e, all };
 
 /// Unit tests all the same, though a word of the lists below is in their titles.
 const unit = [_][]const u8{
-    "cli.wizard.", "cli.mcp_server.", "server.http_limits_test.", "tools.rag.", "tools.files_test.", "tools.loop_test.test.parallel round",
+    "app.setup.wizard.", "cli.mcp_server.", "server.access.http_limits_test.", "agent_tools.document_search.rag.", "agent_tools.files.files_test.", "agent_tools.loop_test.test.parallel round",
 };
 
 /// Processes: forked servers, signals, sandboxes (bwrap; "in the sandbox": the eval
 /// judges), MCP servers over stdio.
 const e2e = [_][]const u8{
-    "cli.serve_stop_test.", "cli.serve_conv_test.",          "cli.serve_prefix_test.", "sys.shutdown_test.",
-    "sys.resid_test.",      "sys.child.",                    "tools.sandbox_test.",    "eval.sandbox.",
-    "eval.coding.",         "tools.mcp_test.test.mcp stdio", "run_code",               "in the sandbox",
+    "app.commands.serve_stop_test.", "app.commands.serve_conv_test.",           "app.commands.serve_prefix_test.",   "operating_systems.shutdown_test.",
+    "operating_systems.resid_test.", "operating_systems.child.",                "agent_tools.sandbox.sandbox_test.", "app.commands.eval.sandbox.",
+    "app.commands.eval.coding.",     "agent_tools.mcp.mcp_test.test.mcp stdio", "run_code",                          "in the sandbox",
 };
 
 const gpu = [_][]const u8{
     // every test in these files
-    "engine.batch_dev_test.",
-    "engine.batch_pp_test.",
-    "engine.defer_round_test.",
-    "engine.defer_test.",
-    "engine.handoff_test.",
-    "engine.ple_gpu_test.",
-    "engine.ple_vram_test.",
-    "engine.pf_attn_test.",
-    "engine.pf_marks_test.test.restart points inside a chunk, GPU",
-    "engine.prefill_vram_test.",
-    "engine.pf_xcache_test.",
-    "engine.prefill_dev.",
-    "engine.ttft_test.",
-    "engine.verify_test.",
-    "engine.vision_gpu_test.",
-    "engine.xadapt_test.",
-    "engine.xrot_test.",
-    "engine.xslab_test.",
-    "server.defer_sched_test.",
-    "server.vram_own_test.",
-    "engine.vram_share_test.",
-    "engine.gpu_test.",
-    "engine.mlp_fork_test.",
-    "engine.attn_dev_test.",
-    "engine.determinism_test.",
-    "engine.repeat_test.",
-    "engine.xcache_test.",
+    "engine.text_generation.batch_dev_test.",
+    "engine.text_generation.batch_pp_test.",
+    "engine.experts.choosing.defer_round_test.",
+    "engine.experts.choosing.defer_test.",
+    "engine.text_generation.handoff_test.",
+    "engine.engram.ple_gpu_test.",
+    "engine.engram.ple_vram_test.",
+    "engine.attention.sparse.pf_attn_test.",
+    "engine.prompt_processing.pf_marks_test.test.restart points inside a chunk, GPU",
+    "engine.prompt_processing.prefill_vram_test.",
+    "engine.prompt_processing.pf_xcache_test.",
+    "engine.prompt_processing.prefill_dev.",
+    "engine.prompt_processing.ttft_test.",
+    "engine.speculative_decoding.verify_test.",
+    "engine.vision.vision_gpu_test.",
+    "engine.experts.vram_cache.xadapt_test.",
+    "engine.experts.vram_cache.xrot_test.",
+    "engine.experts.vram_cache.xslab_test.",
+    "engine.text_generation.defer_sched_test.",
+    "engine.text_generation.vram_own_test.",
+    "engine.experts.vram_cache.vram_share_test.",
+    "engine.hardware.gpu_test.",
+    "engine.hardware.mlp_fork_test.",
+    "engine.attention.sparse.attn_dev_test.",
+    "engine.text_generation.determinism_test.",
+    "engine.text_generation.repeat_test.",
+    "engine.experts.vram_cache.xcache_test.",
     "the VRAM cache runs tcq3r",
     "the VRAM cache runs wide layers",
     "decodes on the GPU's cache",
     "expert kernels by format",
-    "engine.xhost_test.",
-    "engine.xpf_test.",
-    "engine.xpf_wide_test.",
-    "engine.q8g_test.",
-    "gpu.hal.test.",
-    "gpu.hip_test.",
-    "engine.skinny_test.",
-    "engine.dspine2_test.",
-    "engine.round_x_test.",
-    "engine.chain_test.",
-    "engine.xwrap_test.",
-    "engine.xroute_test.",
-    "engine.xround_test.",
+    "engine.experts.loading.xhost_test.",
+    "engine.prompt_processing.xpf_test.",
+    "engine.prompt_processing.xpf_wide_test.",
+    "engine.hardware.nvidia.q8g_test.",
+    "engine.hardware.hal.test.",
+    "engine.hardware.amd.hip_test.",
+    "engine.hardware.nvidia.skinny_test.",
+    "engine.speculative_decoding.dspine2_test.",
+    "engine.speculative_decoding.round_x_test.",
+    "engine.models.qwen4.chain_test.",
+    "engine.experts.loading.xwrap_test.",
+    "engine.experts.choosing.xroute_test.",
+    "engine.experts.choosing.xround_test.",
     "engine.split_test.",
-    "engine.trunk_wrap.",
-    "engine.needle_test.",
-    "engine.pf_sel_test.",
-    "engine.route_test.",
-    "mem.mem_gpu_test.",
+    "engine.hardware.apple.trunk_wrap.",
+    "engine.speculative_decoding.needle_test.",
+    "engine.attention.sparse.pf_sel_test.",
+    "engine.experts.choosing.route_test.",
+    "engine.memory_planner.mem_gpu_test.",
     // and these tests in mixed files
     "ZINC_PTX=61 loads",
     "on the GPU",
@@ -89,21 +89,21 @@ const gpu = [_][]const u8{
     "bitplane head experts",
     "unplanned plan (no room)",
     "PTX twin",
-    "engine.fused_q_test.",
-    "engine.parity_gpu_test.",
-    "engine.q6_kernel_test.",
-    "engine.q6_dispatch_test.",
+    "engine.hardware.nvidia.fused_q_test.",
+    "engine.models.qwen4.parity_gpu_test.",
+    "engine.hardware.nvidia.q6_kernel_test.",
+    "engine.hardware.nvidia.q6_dispatch_test.",
     "q4q: weights with -8",
     "q4q: ZINC_TRUNK_Q4_KEEP",
     "q6q: weights with -32",
     "q6q: a mixed trunk",
     "q6q: a layer run",
     "q6q: an unpack scratch",
-    "gpu.vulkan.",
-    "cli.gpu_opt.test.item 3",
-    "cli.gpu_opt.test.gpu auto: a failed weight upload",
-    "cli.gpu_opt.test.gpu auto: a default 4-bit trunk",
-    "cli.gpu_opt.test.offload group: a failed group upload",
+    "engine.hardware.vulkan.vulkan.",
+    "app.commands.gpu_opt.test.item 3",
+    "app.commands.gpu_opt.test.gpu auto: a failed weight upload",
+    "app.commands.gpu_opt.test.gpu auto: a default 4-bit trunk",
+    "app.commands.gpu_opt.test.offload group: a failed group upload",
     "gate --prefill sets st.trunk",
     // the fake-card hold test inits the backend; the tools' pure tests stay unit
     "the hold loop drives a fake card",
@@ -145,13 +145,13 @@ pub fn strayHere(name: []const u8) ?[]const u8 {
 
 test "tiers: a word in a title moves no test unseen" {
     const eql = std.testing.expectEqualStrings;
-    try eql("in the sandbox", stray("cli.chat.x.test.x: files in the sandbox", "").?);
+    try eql("in the sandbox", stray("app.commands.chat.x.test.x: files in the sandbox", "").?);
     try eql("device", stray("server.x.test.x: a device is named", "a\nb\n").?);
     for ([_][2][]const u8{
         .{ "server.x.test.x: a device is named", "a\r\nserver.x.test.x: a device is named\r\n" }, // listed
-        .{ "gpu.hip_test.test.x on the GPU", "" }, // by its file
-        .{ "tools.rag.test.rag rejects device names", "" }, // a unit test whatever its title says
-        .{ "cli.chat.x.test.x: plain", "" },
+        .{ "engine.hardware.amd.hip_test.test.x on the GPU", "" }, // by its file
+        .{ "agent_tools.document_search.rag.test.rag rejects device names", "" }, // a unit test whatever its title says
+        .{ "app.commands.chat.x.test.x: plain", "" },
     }) |c| try std.testing.expect(stray(c[0], c[1]) == null);
-    try std.testing.expectEqual(Tier.unit, of("tools.rag.test.rag rejects device names"));
+    try std.testing.expectEqual(Tier.unit, of("agent_tools.document_search.rag.test.rag rejects device names"));
 }

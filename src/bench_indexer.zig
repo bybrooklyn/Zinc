@@ -1,12 +1,12 @@
 //! Indexer scoring + selection for a prefill chunk: token by token (attn.core) against
-//! indexer.selectChunk, on random keys in pages (kv/pages.zig, the default size) and in
+//! indexer.selectChunk, on random keys in pages (engine/kv_cache/pages.zig, the default size) and in
 //! one contiguous slice. Args: [groups] [chunk] [threads] [reps]; use [groups] 0 for a
 //! decode scoreGroups microbench only (one token, [reps] rounds, best kept).
 const std = @import("std");
-const indexer = @import("engine/indexer.zig");
-const selectTopK = @import("engine/math.zig").selectTopK;
-const Pool = @import("engine/pool.zig").Pool;
-const Rows = @import("kv/pages.zig").Rows;
+const indexer = @import("engine/attention/sparse/indexer.zig");
+const selectTopK = @import("engine/hardware/cpu/math.zig").selectTopK;
+const Pool = @import("engine/hardware/cpu/pool.zig").Pool;
+const Rows = @import("engine/kv_cache/pages.zig").Rows;
 
 pub fn main(init: std.process.Init) !void {
     const alloc = init.arena.allocator();

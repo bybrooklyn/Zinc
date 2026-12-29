@@ -6,15 +6,15 @@
 //! chunks 0: the hash-only parts alone (no table reads, no pages dropped), with misses a
 //! decode token and a verify round, and a draft's rows read a step early (docs/36).
 const std = @import("std");
-const vmem = @import("sys/vmem.zig");
-const libc = @import("sys/pc.zig").c;
+const vmem = @import("operating_systems/vmem.zig");
+const libc = @import("operating_systems/pc.zig").c;
 const linux = std.os.linux;
-const engine = @import("engine/model.zig");
-const ple = @import("engine/ple.zig");
-const pf = @import("engine/ple_file.zig");
-const Warm = @import("engine/ple_warm.zig").Warm;
-const LayerState = @import("engine/state.zig").LayerState;
-const bpe = @import("tok/bpe.zig");
+const engine = @import("engine/models/qwen4/model.zig");
+const ple = @import("engine/engram/ple.zig");
+const pf = @import("engine/engram/ple_file.zig");
+const Warm = @import("engine/engram/ple_warm.zig").Warm;
+const LayerState = @import("engine/models/qwen4/state.zig").LayerState;
+const bpe = @import("engine/tokenizer/bpe.zig");
 const config = @import("config.zig");
 
 var io: std.Io = undefined;
@@ -229,7 +229,7 @@ fn extractBench(a: std.mem.Allocator, p: *ple.Ple, path: []const u8, rows: usize
     const rb = p.shards[0].rowBytes();
     const n_sh = rows / p.rows_per_shard;
     if (n_sh == 0 or len < pf.header_size + n_sh * p.rows_per_shard * rb) return error.ExtractTooShort;
-    const shards = try a.alloc(@import("engine/mat.zig").Mat, n_sh);
+    const shards = try a.alloc(@import("engine/hardware/cpu/mat.zig").Mat, n_sh);
     const per = p.rows_per_shard * rb;
     for (shards, 0..) |*s, i| {
         s.* = .{ .enc = p.shards[0].enc, .rows = p.rows_per_shard, .cols = p.row_dim, .data = map[pf.header_size + i * per ..][0..per] };

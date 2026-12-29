@@ -37,6 +37,6 @@ Added, in upstream's components and style (`components/app/zinc/` unless named):
 - `mock/server.ts`: a dev mock of docs/29; `scripts/dead-files.ts`: the reachability check.
 - `utils/safe-url.ts`: links from model output keep only http(s), mailto, `#` and relative
   hrefs (Markdown links, the image fallback, which also escapes its URL); `bun test`.
-- Live headlines: the closed reasoning block shows one line while it streams, a headline read off the thinking (`utils/headline.ts`, the rules of `src/tok/headline.zig`) and a timer, in place of the last raw lines; click opens the whole.
+- Live headlines: the closed reasoning block shows one line while it streams, a headline read off the thinking (`utils/headline.ts`, the rules of `src/engine/text_generation/headline.zig`) and a timer, in place of the last raw lines; click opens the whole.
 - `static/preview.html`: the frame of the HTML preview, in place of `srcdoc`: the page itself allows no inline script that it did not come with, and `srcdoc` would inherit that.
 - `styles/tokens/primitives.css` holds the neutral greys of `@ggml-org/llama-brand` (MIT); the package, and the Llama fonts nothing used, are gone.

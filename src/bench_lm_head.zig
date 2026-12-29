@@ -1,6 +1,6 @@
 const std = @import("std");
-const mat = @import("engine/mat.zig");
-const Pool = @import("engine/pool.zig").Pool;
+const mat = @import("engine/hardware/cpu/mat.zig");
+const Pool = @import("engine/hardware/cpu/pool.zig").Pool;
 
 pub fn main(init: std.process.Init) !void {
     const rows = 248320;
@@ -76,7 +76,7 @@ test "bench-lm-head restricted rows reproduce the full projection, bit exact, an
     const t = std.testing;
     const gpa = t.allocator;
     const io = t.io;
-    const bf = @import("pack/safetensors.zig");
+    const bf = @import("model_files/packages/safetensors.zig");
     const rows = 37;
     const cols = 24;
     const w = try gpa.alloc(u16, rows * cols);

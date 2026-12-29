@@ -10,7 +10,7 @@ p=$(mktemp -d); trap 'rm -rf "$p"' EXIT
 $ZBUILD zig build install test-exe -j1 --release=safe -Dtarget=x86_64-windows -Dcpu=x86_64_v3 -Dui=off --prefix "$p"
 cp "$p/bin/zn.exe" "$p/bin/zn-tests.exe" "$out/"
 cp tools/win-check.ps1 "$out/"
-cp -r src/testdata "$out/src/"
+cp -r src/tests/testdata "$out/src/"
 # (a file that came from another computer carries a mark, and Windows asks about each of them)
 printf '%s\r\n' '@echo off' 'cd /d "%~dp0"' \
   'powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Recurse | Unblock-File"' \

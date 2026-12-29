@@ -2,7 +2,7 @@
 
     python3 tools/golden/make_ctl_cases.py <tokenizer.json> <tiktoken.model> <encoding_qwen4.py>
 
-Writes src/testdata/ctl_cases.json: a tokenizer.json holding only the tokens the cases use
+Writes src/tests/testdata/ctl_cases.json: a tokenizer.json holding only the tokens the cases use
 (at their real ids) plus `cases`, each the reply's ids and what the vendor's
 parse_assistant_response_ids makes of them. Text segments are tiktoken's ordinary encoding
 (data never becomes a control token); the tags between them are the control ids.

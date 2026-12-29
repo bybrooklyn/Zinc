@@ -411,7 +411,7 @@ pub fn pfGpuprep() bool {
     return read("ZINC_PF_GPUPREP", bool, notZero);
 }
 
-/// ZINC_EXACT=1: runs that repeat word for word (engine/exact.zig).
+/// ZINC_EXACT=1: runs that repeat word for word (engine/text_generation/exact.zig).
 pub fn exact() bool {
     return read("ZINC_EXACT", bool, switchedOn);
 }
@@ -694,7 +694,7 @@ pub fn testGpuHang() ?u64 {
     return read("ZINC_TEST_GPU_HANG", ?u64, optionalInt(u64));
 }
 
-/// Seconds after its start at which serve takes the card's memory for lost (server/after_sleep.zig).
+/// Seconds after its start at which serve takes the card's memory for lost (engine/text_generation/after_sleep.zig).
 pub fn testGpuGone() ?u64 {
     return read("ZINC_TEST_GPU_GONE", ?u64, optionalInt(u64));
 }

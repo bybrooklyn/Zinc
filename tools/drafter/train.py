@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train the tiny dense drafter (docs/39) on `zn draft-dump` data; write a ZDR1 file.
 
-Model (must match src/engine/drafter.zig exactly):
+Model (must match src/engine/speculative_decoding/drafter.zig exactly):
   feat = Wh @ rms(hidden) + We @ rms(embed(token))      (embed/lm_head frozen from target)
   y_k  = feat + sum of L residual blocks (rms -> W1 -> silu -> W2), chained on y_{k-1}
   logits = lm_head_subset(Wo @ rms(y))                  (mode=target)
@@ -13,7 +13,7 @@ next token, and --target-col next uses the sequence's own next token instead).
 Reports held-out top-1 acceptance per draft step and chained tokens/round.
 
 Needs torch (any recent CPU/GPU build). Writes ZDR1 with qmat 4-bit packing that
-matches src/engine/qmat.zig/quantize.zig group-64 packing exactly.
+matches src/model_files/quantization/qmat.zig/quantize.zig group-64 packing exactly.
 """
 import argparse, json, math, struct, sys
 import numpy as np

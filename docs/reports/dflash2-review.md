@@ -1,12 +1,12 @@
 # Review: DFlash2 (`gen --dflash DIR`)
 
-Scope: `src/engine/dflash.zig`, `src/engine/taps.zig`, `src/engine/spec_mix.zig`,
-`src/engine/dflash_test.zig`, and every DFlash2-related change to shared code: PR #34
+Scope: `src/engine/speculative_decoding/dflash.zig`, `src/engine/speculative_decoding/taps.zig`, `src/engine/speculative_decoding/spec_mix.zig`,
+`src/engine/speculative_decoding/dflash_test.zig`, and every DFlash2-related change to shared code: PR #34
 (merge `56e5fd0`: `gen.zig`, `plan.zig`, `devstep.zig`, `model.zig`, `placement.zig`,
 `prefill.zig`, `prefill_dev.zig`, `round_dev.zig`, `session.zig`, `spec.zig`, `state.zig`) and
 the later `be70fd2`, `d7f01ec`, `b29f2df`, `cff5c23`. Found with `git log -i --grep=dflash`
 and `git log -S dflash`. Reviewed on a machine with no GPU and no model files: the CUDA kernels
-(`k_df_*` in `src/gpu/matvec.cu`) and the `DevSide` GPU path were read but not run.
+(`k_df_*` in `src/engine/hardware/nvidia/matvec.cu`) and the `DevSide` GPU path were read but not run.
 
 ## Fixed (with tests that fail before and pass after)
 

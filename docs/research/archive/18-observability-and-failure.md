@@ -51,7 +51,7 @@ One file per run in `$QUARRY_HOME/log/`, plain text, 20 kept. Header records pac
 | # | Condition | Detection | Behaviour | Exit |
 |---|---|---|---|---|
 | 1 | RAM short at startup | preflight vs `Sizing` | refuse, print shortfall and the tier that would fit | 2 |
-| 2 | Swap already in use > 256 MB | `swapon --show` equivalent | warn and continue; preflight prints `!` (`src/preflight.zig`) | 0 |
+| 2 | Swap already in use > 256 MB | `swapon --show` equivalent | warn and continue; preflight prints `!` (`src/app/setup/preflight.zig`) | 0 |
 | 3 | `MADV_COLLAPSE` fails | return code | continue with 4 KB pages, log once, expect −6% | 0 |
 | 4 | VRAM free drops (display, browser) | periodic query every 256 tokens | shrink cache by coldest slots to the 1.5 GiB floor; below floor disable and re-plan | 0 |
 | 5 | GPU reset / driver loss | CUDA error on next launch | seal and flush KV pages, write manifest, stop | 7 |

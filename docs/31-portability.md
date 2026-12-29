@@ -7,7 +7,7 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
 ## 1. Pascal (GTX 10-series, sm_61): built
 
 - **Two PTX modules**, both committed and both rebuilt by `just ptx`:
-  - `matvec.ptx`: nvcc, compute_75, PTX ISA 6.5 (needs a CUDA 10.2 driver; `matvec_sm80.ptx` 7.0 / CUDA 11.0, `matvec_sm120.ptx` 8.8 / CUDA 12.9; pinned in `src/gpu/ptx_pin.zig`, rewritten and ptxas-checked by `zig build ptx`).
+  - `matvec.ptx`: nvcc, compute_75, PTX ISA 6.5 (needs a CUDA 10.2 driver; `matvec_sm80.ptx` 7.0 / CUDA 11.0, `matvec_sm120.ptx` 8.8 / CUDA 12.9; pinned in `src/engine/hardware/nvidia/ptx_pin.zig`, rewritten and ptxas-checked by `zig build ptx`).
   - `matvec_sm61.ptx`: clang++, sm_61, ISA 6.4 (needs a CUDA 10.1 driver).
   - nvcc 13.5 (`/opt/cuda`) rejects compute_61 because CUDA 13 dropped sm_5x-7.0.
   - clang 23 targets sm_61 using the CUDA 13.5 headers and libdevice. It lacks a body for
@@ -26,7 +26,7 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
     72), so it stays on the GPU. Wider heads take the vision tower to the CPU.
   - The driver floor is CUDA 10.1 for the PTX. CUDA graphs (`cuGraphInstantiateWithFlags`)
     need 11.4; on an older driver `cuda_hal.c` reports no graphs and launches directly.
-- **Selection** (`engine/gpu.zig` `loadMod`): the sm_61 module is loaded in three cases:
+- **Selection** (`engine/hardware/gpu.zig` `loadMod`): the sm_61 module is loaded in three cases:
   - compute below 7.5;
   - `ZINC_PTX=61`;
   - the driver rejects the sm_75 module (a driver older than CUDA 10.2), after a message that says to update it. The sm_80 and sm_120 overlays
@@ -63,7 +63,7 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
   unmeasured. The driver compiles a PTX file as a whole when it is loaded, one after the other however many
   threads ask (20 MB: about half a minute on a Ryzen 9700X), and caches it in `~/.nv/ComputeCache`
   (Windows: `%APPDATA%\NVIDIA\ComputeCache`) until the PTX or the driver changes. `zn setup` and `zn pull`
-  let it do so in a process of its own beside the download (`cli/card_ready.zig`), so the first start
+  let it do so in a process of its own beside the download (`app/setup/card_ready.zig`), so the first start
   finds it done, or waits up to a minute for it where it is still at work; `install.sh` ends with `zn setup`, which covers updates. Where the cache is off
   (`CUDA_CACHE_DISABLE=1`) or very small (`CUDA_CACHE_MAXSIZE`) each start compiles, and the loading line says so.
 
@@ -74,21 +74,21 @@ sm_75 kernels. The cards have no tensor cores, but seem to run the tensor core i
 (AnandTech read its GTX 1660 Ti measurements that way in 2019). Whether the tensor or the plain dp4a
 kernels read prompts faster there is not known: nobody has run zn on one. So zn times both int8 GEMMs once
 at start on these cards, takes the faster, and prints one line with both times
-(`gpu/tensor_cores.zig`, `Gpu.tcFaster`). Both give the same floats. `ZINC_TC=1` or `0` decides instead.
+(`engine/hardware/nvidia/tensor_cores.zig`, `Gpu.tcFaster`). Both give the same floats. `ZINC_TC=1` or `0` decides instead.
 The vision kernels stay as on the RTX 20 series; `ZINC_VISION_REF=1` takes the plain ones.
 
 ## 2. Hard dependencies today (grep, 2026-12-07)
 
 | Where | Dependency | Effect elsewhere |
 |---|---|---|
-| `src/gpu/cuda_hal.c` | CUDA Driver API via dlopen(libcuda.so.1): graphs, pinned/mapped host memory, events | NVIDIA; `vulkan_hal.c` (§4) covers the rest; `hip_hal.c` runs the same kernels on AMD (docs/37); `intel_hal.c` only probes |
-| `src/gpu/matvec.cu` + `vision.cu` (84 entry points) | CUDA C, PTX; dp4a; mma/ldmatrix (vision) | every GPU kernel |
-| ~45 files import `gpu/hal.zig` or `engine/gpu.zig` | `hal.Backend` is the CUDA struct, `DevPtr` a CUdeviceptr, `Func` a CUfunction; launch geometry assumes warps of 32 | the backend seam exists but is CUDA-shaped |
-| `engine/gpu.zig` `ptxParams` | parses PTX for graph-record parameter sizes | per-backend |
+| `src/engine/hardware/nvidia/cuda_hal.c` | CUDA Driver API via dlopen(libcuda.so.1): graphs, pinned/mapped host memory, events | NVIDIA; `vulkan_hal.c` (§4) covers the rest; `hip_hal.c` runs the same kernels on AMD (docs/37); `intel_hal.c` only probes |
+| `src/engine/hardware/nvidia/matvec.cu` + `vision.cu` (84 entry points) | CUDA C, PTX; dp4a; mma/ldmatrix (vision) | every GPU kernel |
+| ~45 files import `engine/hardware/hal.zig` or `engine/hardware/gpu.zig` | `hal.Backend` is the CUDA struct, `DevPtr` a CUdeviceptr, `Func` a CUfunction; launch geometry assumes warps of 32 | the backend seam exists but is CUDA-shaped |
+| `engine/hardware/gpu.zig` `ptxParams` | parses PTX for graph-record parameter sizes | per-backend |
 | `src/cpu/*_avx512.c`, `act64.h` | AVX-512F/BW/VNNI + GFNI + F16C, selected at **compile time** (`-Dcpu=native`) | without them: the scalar oracles (~10x slower experts) |
 | `src/cpu/gemv_bp{2,3}_zen5.S` | hand-written AVX-512 asm, x86_64 only | already guarded by arch |
-| `engine/xmat.zig`, `bpx.zig`, `quant/bp2.zig`, `bp3.zig`, `q4.zig` | comptime `featureSetHas(.avx512*)` picks kernel or oracle | dispatch is comptime, not runtime |
-| `src/sys/hw_probe.c` | `<cpuid.h>` | does not compile on ARM |
+| `engine/experts/loading/xmat.zig`, `bpx.zig`, `model_files/quantization/bp2.zig`, `bp3.zig`, `q4.zig` | comptime `featureSetHas(.avx512*)` picks kernel or oracle | dispatch is comptime, not runtime |
+| `src/operating_systems/hw_probe.c` | `<cpuid.h>` | does not compile on ARM |
 | `preflight.zig`, `doctor*.zig` | avx512 flags, `/proc/cpuinfo`, CUDA driver version | Linux + x86 wording |
 | `ple*.zig`, `mat.zig`, `offload.zig`, `load.zig`, `trunk_cache.zig`, `warm.zig` | Linux mmap/madvise/mlock/statfs, `/proc/meminfo` | macOS needs a small `sys` layer |
 | Zig `@Vector` code (attention, rot, quant, indexer, gdn) | portable: LLVM lowers to any ISA | fine on AVX2 and NEON |
@@ -186,7 +186,7 @@ answers and Vulkan otherwise (a Mac: Metal with `ZINC_GPU=metal` or `ZINC_METAL=
     kernels' order, so the floats are the same (two tests say so). `gpu.hasTc()` picks them
     on either backend, on by default where the device has them; `ZINC_VK_NO_COOP` turns them
     off.
-- **Ported** (`src/gpu/vk/kernels.zig` lists them, ~200): float and int8 matvecs, batches and skinny
+- **Ported** (`src/engine/hardware/vulkan/kernels.zig` lists them, ~200): float and int8 matvecs, batches and skinny
   multiplies, `k_quant_x`, `q8q8`, the trunk glue and its fused int8 variants, GDN (decode, one-pass
   dk 128, conv+head, the prefill token loop, the chunkwise WY kernels, speculative rounds), routing,
   the VRAM expert cache (BP2, BP3, Q4 and the two trellises, `mix.comp`), the decode attention core

@@ -5,7 +5,7 @@ unless the plan or the governor picks it. Every figure here is synthetic (files 
 a scratch folder on this NVMe, the box under load: load average ~20, IO PSI ~20%) or
 modelled; nothing was run on the real model.
 
-## 1. PLE rows by direct I/O (`ple_direct.zig`, `sys/dio.zig`)
+## 1. PLE rows by direct I/O (`ple_direct.zig`, `operating_systems/dio.zig`)
 
 As Strata does: the read-ahead (decode) and warmer
 (prefill) threads `pread` the 4 KiB page(s) under each row from the extract opened with
@@ -73,10 +73,10 @@ no longer prints them; it says where the experts go.)
 experts stayed wholly file-mapped (4-8 tok/s measured on a loaded desktop, older figures).
 VRAM-resident layers and the VRAM cache leave fewer CPU uses than the model's 320 a token.
 
-## 3. KV spill store (`kv/spill.zig`)
+## 3. KV spill store (`engine/kv_cache/spill.zig`)
 
 **Not in use:** no server spills a conversation. The store is built and tested on its own, not wired into
-`kv/pages.zig`, and only `bench-lowram` runs it.
+`engine/kv_cache/pages.zig`, and only `bench-lowram` runs it.
 Pages go to an unlinked `O_DIRECT` file in whole 4 KiB slots; a token's selected groups come
 back with parallel reads of only the pages under each group; `coldest` picks pages not
 selected within `keep` steps. `bench-lowram spill 2` (512 KiB pages, 8 KiB groups): 256
@@ -85,7 +85,7 @@ Worth it only when few selected groups are cold (docs/35). Next: a governor rung
 spills the coldest full, unshared pages of idle conversations, and a fault-back in the
 attention gather.
 
-## 4. Idle release and pause (`gov/idle.zig`, `server/idle_api.zig`)
+## 4. Idle release and pause (`engine/memory_planner/idle.zig`, `server/api/idle_api.zig`)
 
 After `ZINC_IDLE_RELEASE_MIN` minutes with no request (default 15, 0: never) the governor,
 holding its gate, sets the tiers' budget to 0 (the file mapped back over the copy), the PLE
@@ -134,7 +134,7 @@ copied as usual. `bench model` accepts a tiered run without `--force`.
 
 Not enforced: the fixed share; "KV before eviction" is the conversation budget (past it
 serve evicts conversations, it does not spill: the spill store is still not wired to
-`kv/pages.zig`, so the 1M context is reachable but its KV is in RAM; since issue #73 a reply
+`engine/kv_cache/pages.zig`, so the 1M context is reachable but its KV is in RAM; since issue #73 a reply
 that grows evicts the idle conversations as it goes, and with a budget the replies running
 at once share its KV share, counted as admission counts it: they are cut, finish length,
 where it is full; the prefix cache has its own budget; serial serving, ZINC_SERIAL=1, has

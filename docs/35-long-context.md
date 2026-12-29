@@ -1,7 +1,7 @@
 # 35 — Long context: cost model, what runs where, 1M on a 30 GB box (2026-12-07)
 
 Synthetic, no model: `zn bench long` (`ZINC_BENCH_CTX=128,512,1024` in K tokens,
-`ZINC_BENCH_DISK=DIR` adds spilled-KV reads). The model: `src/engine/long_cost.zig`.
+`ZINC_BENCH_DISK=DIR` adds spilled-KV reads). The model: `src/engine/kv_cache/long_cost.zig`.
 RTX 3070 Ti beside a desktop and another zn using 5 GB of it, Ryzen 9700X at load 7-12:
 GPU figures moved 2x between runs; best of 3 below.
 
@@ -150,7 +150,7 @@ pf_sel's 1.25 GiB of keys + 64 MB of scores fit just; if not, the CPU selects (n
 fallback yet). The gathered K/V takes its share (`placement.gather_bytes`) and as much
 pageable RAM for staging, which kv_room counts as taken past 32K.
 
-Spilling KV to disk: no server does it. The store for it is written (`src/kv/spill.zig`), and only its
+Spilling KV to disk: no server does it. The store for it is written (`src/engine/kv_cache/spill.zig`), and only its
 benchmark uses it (`zig build bench-lowram -- spill 2`, docs/42 §3). Random 4 KiB O_DIRECT reads on this NVMe are 68 us on one
 thread, 4.4 us with eight; a token whose 5120 selected groups all came from disk would wait
 23 ms (and 350 ms on one thread). Only worth it if few selected groups are cold.

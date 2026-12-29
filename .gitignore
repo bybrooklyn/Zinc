@@ -29,7 +29,7 @@ zig-pkg/
 
 # Model weights and expert files (the tiny test model is tracked)
 *.safetensors
-!src/testdata/**/*.safetensors
+!src/tests/testdata/**/*.safetensors
 *.gguf
 *.q4zb
 *.e3

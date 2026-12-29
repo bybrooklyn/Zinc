@@ -3,7 +3,7 @@ const libc = @import("zinc").libc;
 const zinc = @import("zinc");
 
 /// The stack for signals is part of each thread's own data and so written for every thread: 256 KB
-/// as it comes. sys/guard.zig's handlers print a line, on 64 KB in the main thread too.
+/// as it comes. operating_systems/guard.zig's handlers print a line, on 64 KB in the main thread too.
 pub const std_options: std.Options = .{ .signal_stack_size = if (@import("builtin").mode == .debug) 1 << 18 else 1 << 16 };
 
 /// The terminal goes back to normal even on a panic.
@@ -16,7 +16,7 @@ fn onPanic(msg: []const u8, addr: ?usize) noreturn {
 }
 
 pub fn main(init: std.process.Init) !u8 {
-    // a job stopped by Ctrl+C at a safe point (sys/shutdown.zig)
+    // a job stopped by Ctrl+C at a safe point (operating_systems/shutdown.zig)
     return run(init) catch |e| {
         if (e == error.Interrupted) return zinc.shutdown.forced_code;
         // fatal error exit: leave an opt-in report (never blocks, never when off)
@@ -32,22 +32,22 @@ pub fn main(init: std.process.Init) !u8 {
 
 fn run(init: std.process.Init) !u8 {
     {
-        // as the `sudo` of a command (tools/sudo_door.zig), and as what lets a program leave our session
+        // as the `sudo` of a command (agent_tools/permissions/sudo_door.zig), and as what lets a program leave our session
         const args = try init.minimal.args.toSlice(init.arena.allocator());
         if (args.len > 0 and zinc.sudo_door.wanted(args[0])) return zinc.sudo_door.knock(args);
         if (args.len > 2 and std.mem.eql(u8, args[1], zinc.apart.name)) return zinc.apart.run(args[2..]);
     }
     // Before any AVX2/AVX-512 code can run: name a missing CPU feature
-    // instead of dying with a bare SIGILL (sys/guard.zig). First thing.
+    // instead of dying with a bare SIGILL (operating_systems/guard.zig). First thing.
     if (zinc.guard.checkCpu() != 0) return zinc.guard.cpu_exit;
     zinc.guard.install();
-    zinc.child.dieWithParent(); // started by another zn (sys/child.zig)
+    zinc.child.dieWithParent(); // started by another zn (operating_systems/child.zig)
     zinc.sys_pc.initConsole();
     defer zinc.sys_pc.leaveConsole();
     const arena = init.arena.allocator();
     const args = try zinc.names.asZn(arena, try init.minimal.args.toSlice(arena));
     const io = zinc.win_spawn.guard(init.io);
-    // zn doctor's GPU probe (cli/doctor_gpu.zig): a child that only asks one driver
+    // zn doctor's GPU probe (app/setup/doctor_gpu.zig): a child that only asks one driver
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-probe")) return zinc.doctor_gpu.child(args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], zinc.card_ready.verb)) return zinc.card_ready.child(init.gpa, io);
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-trial")) return zinc.gpu_trial.child(init.gpa, args[2]);
@@ -136,7 +136,7 @@ fn run(init: std.process.Init) !u8 {
         var auto = false;
         for (args[2..]) |a| {
             if (std.mem.eql(u8, a, "--list")) list_only = true else if (std.mem.eql(u8, a, "--yes")) auto = true;
-            // setup in the browser: a server in setup mode (src/cli/setup_web.zig)
+            // setup in the browser: a server in setup mode (src/app/setup/setup_web.zig)
             if (std.mem.eql(u8, a, "--web")) return zinc.setup_web_cmd.run(io, init.gpa, arena, args[2..], stdout);
         }
         zinc.wizard.runWizard(io, arena, list_only, auto, stdout) catch |e| {

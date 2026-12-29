@@ -2,7 +2,7 @@
 
     python3 tools/golden/make_chat_cases.py <Qwen/Qwen4-35B-A3B tokenizer-compat/chat_template.jinja>
 
-Writes src/testdata/chat_cases.json: request bodies and the prompt text they must become.
+Writes src/tests/testdata/chat_cases.json: request bodies and the prompt text they must become.
 The template runs in jinja2's sandbox with transformers' settings. Needs jinja2.
 """
 

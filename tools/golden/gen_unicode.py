@@ -2,8 +2,8 @@
 
     python3 tools/golden/gen_unicode.py
 
-Writes src/tok/unicode_tables.zig (L / M / N category ranges) and
-src/testdata/pretok_cases.json. The expected splits come from Python's `re` running the
+Writes src/engine/tokenizer/unicode_tables.zig (L / M / N category ranges) and
+src/tests/testdata/pretok_cases.json. The expected splits come from Python's `re` running the
 tokenizer.json pattern with \\p{..} and \\s expanded to explicit classes, so the Zig
 hand-written matcher is checked against a real regex engine. Stdlib only.
 """
@@ -43,7 +43,7 @@ def main():
         for i in range(0, len(rs), 6):
             lines.append("    " + " ".join(f".{{ 0x{a:X}, 0x{b:X} }}," for a, b in rs[i : i + 6]))
         lines.append("};\n")
-    (ROOT / "src/tok/unicode_tables.zig").write_text("\n".join(lines))
+    (ROOT / "src/engine/tokenizer/unicode_tables.zig").write_text("\n".join(lines))
 
     L, M, N, S = (cls(tables[k]) for k in "LMN"), None, None, cls(SPACE)
     L, M, N = L
@@ -65,7 +65,7 @@ def main():
         pieces = [m.group(0) for m in rx.finditer(t)]
         assert "".join(pieces) == t, t
         cases.append({"text": t, "pieces": pieces})
-    (ROOT / "src/testdata/pretok_cases.json").write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
+    (ROOT / "src/tests/testdata/pretok_cases.json").write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
     print({k: len(v) for k, v in tables.items()}, len(cases), "cases")
     print(cases[1]["pieces"])
     print(cases[4]["pieces"])

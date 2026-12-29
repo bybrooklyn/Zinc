@@ -5,7 +5,7 @@ const reference = @import("reference.zig");
 
 const Shape = struct { rows: u32, cols: u32 };
 
-// Decode shapes from src/cli/gpu_bench.zig (cols 512, 2048, 4096), plus the
+// Decode shapes from src/tests/speed/gpu_bench.zig (cols 512, 2048, 4096), plus the
 // vocabulary head from src/config.zig.
 const shapes = [_]Shape{
     .{ .rows = 512, .cols = 2048 },

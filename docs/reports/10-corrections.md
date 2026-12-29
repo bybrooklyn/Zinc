@@ -193,7 +193,7 @@ Even after C20 / D22 made `.qpk` device-neutral and moved machine metadata to `<
 
 ### C31. Hardcoded thread affinity `[0,2,4,6,8,10,12,14]` pinned 2 threads per core on Ryzen 7 9700X
 
-`14` and `16` assumed Intel-style adjacent SMT numbering `(0,1), (2,3), ...` and hardcoded `affinity = [0,2,4,6,8,10,12,14]`. Live `/sys/devices/system/cpu/cpu*/topology/thread_siblings_list` on this Ryzen 7 9700X shows siblings `(0,8), (1,9), ..., (7,15)` — so the hardcoded list put two threads on cores 0, 2, 4, 6 and left cores 1, 3, 5, 7 completely idle! Fixed in `14`, `16`, and the preflight probe (`src/preflight.zig`, `src/sys/hw_probe.c`; auto-discovered from `thread_siblings_list`, yielding `[0,1,2,3,4,5,6,7]`).
+`14` and `16` assumed Intel-style adjacent SMT numbering `(0,1), (2,3), ...` and hardcoded `affinity = [0,2,4,6,8,10,12,14]`. Live `/sys/devices/system/cpu/cpu*/topology/thread_siblings_list` on this Ryzen 7 9700X shows siblings `(0,8), (1,9), ..., (7,15)` — so the hardcoded list put two threads on cores 0, 2, 4, 6 and left cores 1, 3, 5, 7 completely idle! Fixed in `14`, `16`, and the preflight probe (`src/app/setup/preflight.zig`, `src/operating_systems/hw_probe.c`; auto-discovered from `thread_siblings_list`, yielding `[0,1,2,3,4,5,6,7]`).
 
 ### C32. M0 live hardware measurements (2026-12-04): DDR5 < 50 GB/s, PCIe 26.5 GB/s, NVMe 4.75 GB/s
 

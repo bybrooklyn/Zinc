@@ -3,9 +3,9 @@
 //! ZINC_REFINE=N adds N passes of rounding refinement, ZINC_SCALE_TUNE=1 the scale tune.
 const debug_env = @import("debug_env");
 const std = @import("std");
-const gl = @import("engine/gptq_layer.zig");
-const Pool = @import("engine/pool.zig").Pool;
-const Format = @import("engine/qmat.zig").Format;
+const gl = @import("model_files/quantization/gptq_layer.zig");
+const Pool = @import("engine/hardware/cpu/pool.zig").Pool;
+const Format = @import("model_files/quantization/qmat.zig").Format;
 
 const H = 2048;
 const I = 512;

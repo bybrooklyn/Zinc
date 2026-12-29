@@ -1,6 +1,6 @@
-// Split-link decode bench (docs/36). Build: nvcc -O2 -arch=sm_86 -Isrc/quant -o split
-// tools/split_bench.cu with src/cpu/gemv_{bp3,q4}_avx512.c, src/oracle/gemv_{bp3,q4}_oracle.c and
-// src/quant/quant_{bp3,q4}.c compiled by clang -std=c23 -O2 -march=znver4 -ffp-contract=off -c.
+// Split-link decode bench (docs/36). Build: nvcc -O2 -arch=sm_86 -Isrc/model_files/quantization -o split
+// tools/split_bench.cu with src/engine/hardware/cpu/gemv_{bp3,q4}_avx512.c, src/tests/correct_answers/gemv_{bp3,q4}_oracle.c and
+// src/model_files/quantization/quant_{bp3,q4}.c compiled by clang -std=c23 -O2 -march=znver4 -ffp-contract=off -c.
 // Run: ./split [layers]   (./split 1 gpu: the GPU kernel alone; NB blocks, SPIN_US busy time)
 // Split-link decode prototype: per layer, the GPU runs k experts' gate_up straight from
 // page-locked host RAM (PCIe), bit-identical to the CPU oracle; the CPU runs the other

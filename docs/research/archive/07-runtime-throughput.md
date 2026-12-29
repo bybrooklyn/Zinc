@@ -164,7 +164,7 @@ zn mtp-accept --model $M/raw --mtp $M/mtp.safetensors --text tools/gate/code.txt
 #   (also prose, math, tools) -> "draft 1: NN% ... tokens a round at depth k", "head: X ms a draft"
 zn mtp-tune --model $M/raw --mtp $M/mtp.safetensors --out $M/mtp-tuned.safetensors \
   --data $S/mtp.data --text $S/chat.txt --text ~/.zinc/calib.txt --text evals/coding/humaneval.jsonl \
-  --text evals/math/gsm8k.jsonl --text src/cli/perf_long.txt --minutes 35
+  --text evals/math/gsm8k.jsonl --text src/tests/speed/perf_long.txt --minutes 35
 #   collection: ~16.5 KB a position into $S (a rerun resumes); "draft vocabulary ... covers NN%";
 #   "acceptance before ... draft 1..4"; "step N: ... held-out top-1 NN% (best)"; early stop;
 #   "acceptance after ..." (expect draft 1 up); writes mtp-tuned.safetensors and .vocab

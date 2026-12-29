@@ -1,6 +1,6 @@
 //! Time per sampled token at top_p = 1, top_k off: the full sort against the head path.
 const std = @import("std");
-const sampler = @import("tok/sampler.zig");
+const sampler = @import("engine/text_generation/sampler.zig");
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;

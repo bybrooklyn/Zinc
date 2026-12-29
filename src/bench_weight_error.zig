@@ -4,8 +4,8 @@
 //! the rows read from each matrix, so large tables such as the embedding stay small. The NVFP4
 //! tensor scale is always taken from the whole checkpoint tensor, even when rows are capped.
 const std = @import("std");
-const Checkpoint = @import("engine/checkpoint.zig").Checkpoint;
-const we = @import("quant/weight_error.zig");
+const Checkpoint = @import("engine/models/qwen4/checkpoint.zig").Checkpoint;
+const we = @import("model_files/quantization/weight_error.zig");
 
 fn usage() u8 {
     std.debug.print("usage: bench-weight-error --model DIR [--rows N] [--formats int8,int4,nvfp4,sq4] TENSOR[@EXPERT] ...\n", .{});

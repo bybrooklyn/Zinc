@@ -1,7 +1,7 @@
 """Unit tests for the golden-fixture generators (run: python3 tools/golden/test_golden.py).
 
 Pins the small pure helpers the Zig tests rely on as oracles: BF16 conversion must
-match src/pack/safetensors.zig exactly, PLE n-gram ids must give one row per token,
+match src/model_files/packages/safetensors.zig exactly, PLE n-gram ids must give one row per token,
 and gen_unicode ranges must cover the whole category.
 """
 import os

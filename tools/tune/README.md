@@ -24,7 +24,7 @@ That is 27 variants per kernel and 162 in total. The default variant is the CUDA
 
 Shapes are rows × cols. The `cols` values are 512, 2048, and 4096.
 
-- 512×2048, 1024×2048, 4096×2048, 8192×2048, 32×2048, 2048×4096, and 2048×512 come from the decode shapes in `src/cli/gpu_bench.zig`.
+- 512×2048, 1024×2048, 4096×2048, 8192×2048, 32×2048, 2048×4096, and 2048×512 come from the decode shapes in `src/tests/speed/gpu_bench.zig`.
 - 248320×2048 is the vocabulary head from `src/config.zig`.
 
 ## Method

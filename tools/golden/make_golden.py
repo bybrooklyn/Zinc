@@ -1,4 +1,4 @@
-"""Write the tiny golden fixture (src/testdata/qwen4_tiny) from the NumPy oracle.
+"""Write the tiny golden fixture (src/tests/testdata/qwen4_tiny) from the NumPy oracle.
 
 Real checkpoint layout, with a config chosen to break hard-coded assumptions: irregular
 layer pattern, unequal head counts/dims, a small indexer budget, EOS mid-sequence, and

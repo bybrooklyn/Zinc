@@ -1,11 +1,11 @@
-//! Restore time of saved conversations (engine/conv_file.zig) at 8K/32K/128K tokens, in
+//! Restore time of saved conversations (engine/chats/conv_file.zig) at 8K/32K/128K tokens, in
 //! the real model's shapes (10 attention layers of 2 KV heads x 256, index keys of 128
 //! per 4 tokens, 30 GDN layers): synthetic files, cold (evicted from the page cache)
 //! and warm, against re-prefill at a given rate. `zig build bench-conv -- [DIR] [TOK/S]`
 const std = @import("std");
-const libc = @import("sys/pc.zig").c;
-const conv_file = @import("engine/conv_file.zig");
-const Store = @import("engine/conv_store.zig").Store;
+const libc = @import("operating_systems/pc.zig").c;
+const conv_file = @import("engine/chats/conv_file.zig");
+const Store = @import("engine/chats/conv_store.zig").Store;
 const linux = std.os.linux;
 
 const attn_layers = 10;

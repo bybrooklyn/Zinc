@@ -5,7 +5,7 @@ instead of the 104 GiB BF16 checkpoint plus a `zn quant` run. Stage 1 (built) is
 converter and a verifier. Stage 2 (built) is the engine loading a package. Stage 3 is download,
 signing and publishing. Published since 2026-12-10 as `Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B`
 (`default` 42.0 GB, `lite` 30.8 GB, built 12-10); it is what `zn pull` and `zn setup` fetch. Code: `src/zir/`, CLI
-`src/cli/zir.zig`, `zir_pull.zig`, `zir_publish.zig`.
+`src/app/commands/zir.zig`, `zir_pull.zig`, `zir_publish.zig`.
 
 ```
 zn zir build --model DIR --experts FILE --out DIR [--mtp FILE] [--mtp-vocab FILE] [--no-vision]
@@ -30,7 +30,7 @@ pkg/shards/<sha256 hex>    immutable shards; the file name is the SHA-256 of the
 All binary data is little-endian. A shard's name comes from its hash, never from a path in
 the manifest, so a manifest cannot name a file outside `shards/`. Shards hold data only: no
 code, scripts or pickles. `chat_template.jinja` is shipped for other clients. zinc does not
-read it, because its chat format is built in (`src/tok/chat.zig`). `verify` ignores files in
+read it, because its chat format is built in (`src/engine/tokenizer/chat.zig`). `verify` ignores files in
 `shards/` that the manifest does not list, such as leftovers from an interrupted build.
 
 ## Manifest (schema 1)
@@ -175,15 +175,15 @@ The PLE tables are most of the size. `q8r64` pads each 128-wide row to 144 bytes
 
 ## Relation to `.qpk`
 
-ZIR replaces the experimental `.qpk` (`src/pack/qpk.zig`, `packer.zig`). The engine never
-loaded `.qpk`. ZIR reuses the parts that were in use: `pack/safetensors.zig` (through
+ZIR replaces the experimental `.qpk` (`src/model_files/packages/qpk.zig`, `packer.zig`). The engine never
+loaded `.qpk`. ZIR reuses the parts that were in use: `model_files/packages/safetensors.zig` (through
 `Checkpoint`) and the Q4ZB layout. It does not copy `.qpk`'s descriptor code. With the stage-2
 loader in, `zn pack`/`inspect` and `src/pack/{qpk,packer}.zig` can be deleted.
 
 ## Stage 2: loading a package (built)
 
 `--model DIR` of `gen`, `serve` and `kld` takes a package when `DIR/manifest.json` exists
-(`cli/load.zig`). Code: `zir/stamp.zig`, `zir/mount.zig`.
+(`app/commands/load.zig`). Code: `model_files/packages/stamp.zig`, `model_files/packages/mount.zig`.
 
 1. **Stamp.** `zir verify` deletes `verified.stamp` first, so a failed verify leaves the
    package unloadable, and ends by writing it again (atomically): a version line
@@ -222,7 +222,7 @@ loader in, `zn pack`/`inspect` and `src/pack/{qpk,packer}.zig` can be deleted.
 7. **Raw only.** `quant`, `calib`, `mtp-accept` and `kld --save` need the BF16 experts and
    refuse a package.
 
-Tests (`zir/mount_test.zig`) widen the tiny model to 128, so `bpx.fill` makes real Q4ZB
+Tests (`model_files/packages/mount_test.zig`) widen the tiny model to 128, so `bpx.fill` makes real Q4ZB
 experts, and package it with the builder. A package with every entry raw (`Options.q8 =
 false`) gives the raw checkpoint's logits bit for bit. With q8r64 entries, the logits match
 the raw model with those rows decoded to f32 (to 1e-4), on the CPU and on the GPU. The
@@ -257,7 +257,7 @@ bf16 on the real model are still to be measured. Found on the way: at width 128 
 ## Stage 3: today's formats, download, signing, publishing (built)
 
 **Build defaults.** `zir build` stores the PLE tables as `q8g32` with hot rows: each PLE
-layer's rows that the built-in calibration text (`src/cli/calib.txt`, so builds are
+layer's rows that the built-in calibration text (`src/app/commands/calib.txt`, so builds are
 reproducible) reads most, at most 1% (`--ple-hot N`; `0`: none), stay BF16, as `zn ple-extract`
 keeps them (KL 0.06425 against 0.06512 for BF16 rows). `--ple-codec bf16` keeps raw tables.
 The experts file's header decides `experts.rot1`/`experts.plan1`. `--mtp FILE` takes
@@ -279,7 +279,7 @@ hash matches; a damaged part is fetched again once from zero, a damaged download
 (with `--allow-missing-optional` after `--no-vision`/`--no-mtp`) writes the stamp. Default
 destination `~/.zinc/models/zir`, which `gen`/`serve`/`chat` then open by default. `zn pull`
 with `--run` or `--mtp` is the raw checkpoint or MTP head as before. `zn setup` offers the
-package first (`official_repo`, `cli/zir_pull.zig`).
+package first (`official_repo`, `app/commands/zir_pull.zig`).
 
 **Variants.** A repository may hold several packages: `variants.json` at its root,
 `{"variants":[{"name","path","bytes","min_ram_gib"}]}`, best first; each `path/manifest.json`
@@ -309,7 +309,7 @@ gates and the HC mixer as `q8r64`; since 2026-12-18 the builder keeps those BF16
 checkpoint runs the gates and the mixer. A card with room for the tiered or BF16 trunk cannot use it
 from any package: the rest of the trunk is int8 there.
 
-**Published variants.** Two are published (defined in `cli/zir_pull.zig`
+**Published variants.** Two are published (defined in `app/commands/zir_pull.zig`
 `published_variants`; sizes modelled from the checkpoint headers and the measured macpkg
 below, exact numbers from each build's own manifest at publish time). Both share the trunk:
 int8 (`q8r64`) trunk + lm_head, BF16 embed, the owner's `experts-mix128k.q4x` (12.97 GiB,
@@ -363,7 +363,7 @@ and a missing one unless `--allow-unsigned` (local builds, mirrors of one's own 
 signature is detached, so the manifest's hash and the stamp are unchanged.
 
 *Which keys count.* The ones built into zn (`sign.trusted`), until a newer list says otherwise.
-The list is the file `zir-keys` at the root of the repository (`src/zir/trust.zig`): a serial
+The list is the file `zir-keys` at the root of the repository (`src/model_files/packages/trust.zig`): a serial
 number, the oldest release still good, the keys, and a signature by a root key that signs
 nothing else. zn knows the root keys (`trust.roots`; **none yet, so no list is looked for**),
 asks for the list with every pull, and keeps the newest one in `~/.zinc/zir-keys`. It replaces
@@ -410,14 +410,14 @@ public key to `sign.trusted` and rebuild zn; `publish --yes`.
 
 1. Keygen once, outside every repository (mode 0600, never overwrites):
    `zn zir keygen ~/.zinc/zir-release.key` — keep the seed offline; only the printed public
-   key goes into `src/zir/sign.zig` `trusted`.
+   key goes into `src/model_files/packages/sign.zig` `trusted`.
 2. Build both variants (above), verify each unsigned (`zn zir verify --allow-unsigned DIR`),
    sign each (`zn zir sign --key ~/.zinc/zir-release.key --release N DIR`, the same N for all;
    it goes into the manifest, so verify DIR once more after it), and run the quality gate:
    `zn kld --model DIR --ref <bf16-ref>` for each variant (record the KL; the existing
    104 GiB checkpoint and `experts-mix128k.q4x` stay the source of truth for `--save`).
 3. Add the public key to `sign.trusted`, rebuild zn (`zig build --release=fast`), and set
-   `official_repo` in `cli/zir_pull.zig` to the final repository id; rebuild again.
+   `official_repo` in `app/commands/zir_pull.zig` to the final repository id; rebuild again.
 4. Private first, under the staging name (the real name waits for the owner's rename
    decision): `zn zir publish --repo bybrooklyn/<name>-Qwen4-35B-A3B --private --variant default ~/zir-pkg/default`
    then the same with `--variant lite ~/zir-pkg/lite`. Dry-run first (no `--yes`), check the

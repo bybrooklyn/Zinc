@@ -197,8 +197,8 @@ describe('tables', () => {
 	});
 });
 
-test('the server prompt (src/server/rich.zig) names every type and its fields', () => {
-	const zig = readFileSync(join(import.meta.dir, '../../../../src/server/rich.zig'), 'utf8');
+test('the server prompt (src/server/web_page/rich.zig) names every type and its fields', () => {
+	const zig = readFileSync(join(import.meta.dir, '../../../../src/server/web_page/rich.zig'), 'utf8');
 	expect(zig).toContain('zinc-ui');
 	for (const w of ['table:', 'columns', 'rows', 'chart:', '"bar"', '"line"', 'labels', 'series', 'values', 'unit', 'card:', 'label, value', 'steps:', 'text, done', 'buttons:', 'label, prompt'])
 		expect(zig).toContain(w);

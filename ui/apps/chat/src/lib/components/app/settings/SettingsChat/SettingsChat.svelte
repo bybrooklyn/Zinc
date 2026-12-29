@@ -66,14 +66,14 @@
 			type: SettingsFieldType.CHECKBOX
 		},
 		{
-			// ZInC: the draft goes to zn (src/server/draft.zig), which prefills it only when idle
+			// ZInC: the draft goes to zn (src/server/chat_history/draft.zig), which prefills it only when idle
 			help: 'While you type or paste, zn reads your message ahead in its free time, so the reply starts sooner. It never slows another request.',
 			key: SETTINGS_KEYS.READ_AHEAD,
 			label: 'Read ahead while typing',
 			type: SettingsFieldType.CHECKBOX
 		},
 		{
-			// ZInC: zn adds a short system prompt section to this browser's turns (src/server/rich.zig)
+			// ZInC: zn adds a short system prompt section to this browser's turns (src/server/web_page/rich.zig)
 			help: 'Replies may include tables, charts, cards, checklists and follow-up buttons. Adds a short section to the system prompt.',
 			key: SETTINGS_KEYS.RICH,
 			label: 'Rich answers (experimental)',

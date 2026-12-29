@@ -43,7 +43,7 @@ class ChatStore {
 		this.errorDialogState = null;
 	}
 
-	/** zn reads the message box ahead (src/server/draft.zig); a chat with no conversation yet drafts as "new" */
+	/** zn reads the message box ahead (src/server/chat_history/draft.zig); a chat with no conversation yet drafts as "new" */
 	private ahead = new ReadAhead((d, signal) =>
 		call(`/zinc/conversations/${encodeURIComponent(d.conversation)}/draft`, {
 			body: JSON.stringify({ content: d.content, attachments: d.attachments, settings: this.turnSettings() }),

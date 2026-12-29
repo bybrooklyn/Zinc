@@ -1,11 +1,11 @@
-//! gen-mvspec: writes src/gpu/mv_spec_instances.inc from the model descriptors.
+//! gen-mvspec: writes src/engine/hardware/nvidia/mv_spec_instances.inc from the model descriptors.
 //! --check re-renders in memory and exits 1 with the diff when the committed file is stale.
 const std = @import("std");
 const mvspec = @import("mvspec");
 const mv_gen = mvspec.mv_gen;
 const descr = mvspec.descr;
 
-const path = "src/gpu/mv_spec_instances.inc";
+const path = "src/engine/hardware/nvidia/mv_spec_instances.inc";
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();

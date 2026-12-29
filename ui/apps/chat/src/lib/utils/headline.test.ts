@@ -1,4 +1,4 @@
-// ZInC: the same vectors as src/tok/headline.zig
+// ZInC: the same vectors as src/engine/text_generation/headline.zig
 import { describe, expect, test } from 'bun:test';
 import { cleanLine, Headliner, HEADLINE_MAX } from './headline.ts';
 

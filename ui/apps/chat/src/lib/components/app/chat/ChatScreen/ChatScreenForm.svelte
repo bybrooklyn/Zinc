@@ -144,7 +144,7 @@
 		tick().then(() => chatFormRef?.focus());
 	});
 
-	// ZInC: read ahead while typing (src/server/draft.zig): after a pause, or at once on a paste
+	// ZInC: read ahead while typing (src/server/chat_history/draft.zig): after a pause, or at once on a paste
 	let pasted = false;
 	function markPaste() {
 		pasted = true;

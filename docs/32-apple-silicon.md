@@ -17,15 +17,15 @@ published numbers), **guess**.
 
 | Piece | Where | State |
 |---|---|---|
-| Kernel tables picked at run time (x86, NEON, +SDOT, +SMMLA, scalar) | `src/cpu/kern.zig` | x86: tested, same kernels as before. aarch64: bit for bit equal to the scalar oracles under `qemu-aarch64` on cortex-a53 (NEON only), cortex-a76 (+dotprod), neoverse-v1 and max (+i8mm) |
-| NEON / SDOT / SMMLA expert kernels (BP2, BP3, Q4, Q8; gemv, gemm; activation quantization) | `src/cpu/neon_body.h`, `gemv_neon*.c` | bit-exact on the M4 too (all four tables); speed in §7 |
+| Kernel tables picked at run time (x86, NEON, +SDOT, +SMMLA, scalar) | `src/engine/hardware/cpu/kern.zig` | x86: tested, same kernels as before. aarch64: bit for bit equal to the scalar oracles under `qemu-aarch64` on cortex-a53 (NEON only), cortex-a76 (+dotprod), neoverse-v1 and max (+i8mm) |
+| NEON / SDOT / SMMLA expert kernels (BP2, BP3, Q4, Q8; gemv, gemm; activation quantization) | `src/engine/hardware/cpu/neon_body.h`, `gemv_neon*.c` | bit-exact on the M4 too (all four tables); speed in §7 |
 | `zig build` for aarch64-linux and aarch64-macos (CPU path) | `build.zig`, `src/sys/` | native on the M4: every test passes (§7) |
-| macOS memory signals (hw.memsize, host_statistics64, vm.swapusage, pressure level) | `src/sys/mac_mem.c`, `os.zig` | run on the M4 (doctor, plan, /zinc/stats) |
-| Metal HAL through the Objective-C runtime | `src/gpu/metal_hal.c`, `metal.zig` | runs on the M4 |
+| macOS memory signals (hw.memsize, host_statistics64, vm.swapusage, pressure level) | `src/operating_systems/mac/mac_mem.c`, `os.zig` | run on the M4 (doctor, plan, /zinc/stats) |
+| Metal HAL through the Objective-C runtime | `src/engine/hardware/apple/metal_hal.c`, `metal.zig` | runs on the M4 |
 | MSL kernels (34) | `src/gpu/metal/*.metal` | compile at run time on the M4 (no Xcode Metal toolchain needed) |
-| `zn metal-check` (every MSL kernel against a CPU reference) | `src/cli/metal_check.zig` | 36 of 36 PASS on the M4; `--bench` times the experts |
-| Unified-memory plan, used when a model starts and while it runs (§4) | `src/engine/placement_mac.zig`, `xpaged.zig`, `src/cli/mac_start.zig` | tested with made-up memory sizes and, as `ZINC_XTIER=paged`, on Linux; run with the real model on the M4 (§5) |
-| `zn doctor` on macOS | `src/cli/doctor_mac.zig` | runs on the M4 |
+| `zn metal-check` (every MSL kernel against a CPU reference) | `src/engine/hardware/apple/metal_check.zig` | 36 of 36 PASS on the M4; `--bench` times the experts |
+| Unified-memory plan, used when a model starts and while it runs (§4) | `src/engine/memory_planner/placement_mac.zig`, `xpaged.zig`, `src/app/setup/mac_start.zig` | tested with made-up memory sizes and, as `ZINC_XTIER=paged`, on Linux; run with the real model on the M4 (§5) |
+| `zn doctor` on macOS | `src/app/setup/doctor_mac.zig` | runs on the M4 |
 
 ## 2. CPU kernels
 
@@ -171,7 +171,7 @@ most in serve after a prompt of 2,966 tokens; the program itself 0.25 GB; the sa
   critical level it is zero, and the governor's ladder gives back the caches.
 - `ZINC_XTIER=paged` runs the same tier on Linux, for tests.
 - **Threads**: the pool (one thread a core, the slow ones too: every part ran faster so, §7) and serve's step thread ask macOS for the class
-  `USER_INITIATED` (`gov/prio.zig`): the fast cores, one step below what the user touches. Its helpers run
+  `USER_INITIATED` (`engine/hardware/cpu/prio.zig`): the fast cores, one step below what the user touches. Its helpers run
   in the default class, what can wait in `UTILITY`. A thread that sleeps costs nothing in any class.
 - **Prompts** go through the model 1,024 tokens at a time (512 elsewhere): every chunk uses nearly every expert, so
   those that are not kept are read once a chunk. The web page's own instructions are not read ahead at the

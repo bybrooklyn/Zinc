@@ -3,9 +3,9 @@
 //!   ple      a token's 16 PLE rows (136 B, q8g32) by direct pread on 16 threads vs mmap
 const debug_env = @import("debug_env");
 const std = @import("std");
-const dio = @import("sys/dio.zig");
-const os = @import("sys/os.zig");
-const px = @import("engine/ple_extract.zig");
+const dio = @import("operating_systems/dio.zig");
+const os = @import("operating_systems/os.zig");
+const px = @import("engine/engram/ple_extract.zig");
 
 var scratch: []const u8 = undefined;
 
@@ -27,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
 /// 4 rows of 2 KiB) read back at 1, 8 and 16 in flight, for 5% and 100% of 5120 groups cold.
 fn spill(a: std.mem.Allocator, gib: u64) !void {
     if (gib == 0) return std.debug.print("spill: needs at least 1 GiB\n", .{});
-    const Spill = @import("kv/spill.zig").Spill;
+    const Spill = @import("engine/kv_cache/spill.zig").Spill;
     const page = 512 << 10;
     const s = try Spill.create(std.heap.page_allocator, scratch, page);
     defer s.destroy();
@@ -99,7 +99,7 @@ fn experts(a: std.mem.Allocator, gib: u64) !void {
         std.debug.print("{s} {d} in flight: {d:.2} GB/s, {d:.2} ms an expert\n", .{ if (direct) "direct" else "faults", qd, gbs, secs * 1e3 / @as(f64, @floatFromInt(per)) });
     };
     dropCache(path);
-    const xm = @import("engine/xtier_model.zig");
+    const xm = @import("tests/speed/xtier_model.zig");
     std.debug.print("modelled decode (base 42.5 tok/s, misses read serially at {d:.2} GB/s):\n", .{fault_gb_s});
     for ([_]f64{ 1, 0.9, 0.75, 0.6, 0.5, 0.4, 0.25, 0.1, 0 }) |r|
         std.debug.print("  resident {d:>3.0}%: hit {d:>5.1}%, {d:>5.1} tok/s\n", .{ r * 100, xm.hitRate(r) * 100, xm.tokS(.{ .resident = r, .read_gb_s = fault_gb_s }) });
@@ -108,9 +108,9 @@ fn experts(a: std.mem.Allocator, gib: u64) !void {
 /// Resume after a release: experts moved back into RAM (warm.moveChunk, 4 threads) from
 /// the SSD (cold) and from the page cache (the idle release leaves it there).
 fn @"resume"(a: std.mem.Allocator, gib: u64) !void {
-    const warm = @import("engine/warm.zig");
-    const xt = @import("engine/xtier.zig");
-    const filemap = @import("engine/filemap.zig");
+    const warm = @import("engine/experts/loading/warm.zig");
+    const xt = @import("engine/experts/loading/xtier.zig");
+    const filemap = @import("engine/hardware/filemap.zig");
     const path = try makeFile(a, "experts-synth.bin", gib);
     const f = try dio.File.open(path);
     defer f.close();

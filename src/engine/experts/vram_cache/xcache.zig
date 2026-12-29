@@ -1,0 +1,1846 @@
+//! VRAM expert cache. Routing is concentrated (the busiest 10% of a layer's experts take about
+//! half its choices), so a few percent of the experts in VRAM serve much of the expert work on
+//! the GPU while the CPU runs the rest. Each layer owns a fixed number of slots (docs/01 D24);
+//! xslots.zig picks what they hold. A slot holds an expert as the file stores it (8x128 tiles
+//! and f16 scales, BP2/BP3/Q4: bpx.cacheable), so a fill is a copy; the kernels (xexact.cuh)
+//! decode the tiles and give the CPU's bits.
+const debug_env = @import("debug_env");
+const std = @import("std");
+const libc = @import("../../../operating_systems/pc.zig").c;
+const hal = @import("../../hardware/hal.zig");
+const Gpu = @import("../../hardware/gpu.zig").Gpu;
+const bpx = @import("../loading/bpx.zig");
+const xrot = @import("xrot.zig");
+const xslots = @import("xslots.zig");
+const xshares = @import("xshares.zig");
+const xslab = @import("xslab.zig");
+const xsizes = @import("xsizes.zig");
+const NC = xslots.max_classes;
+const xhost = @import("../loading/xhost.zig");
+const gpu_mix = @import("../../hardware/nvidia/gpu_mix.zig");
+const mem = @import("../../memory_planner/mem.zig");
+
+const Ptr = hal.DevPtr;
+pub const max_hits = 8;
+
+/// Grouped multi-row launches (routeN/hitsGrouped) on CUDA; off (the batched path) unless
+/// tests set it.
+pub var xe_group: ?bool = null;
+pub fn groupedOn() bool {
+    // CUDA only: Vulkan, HIP and Metal keep the per-row path (the grouped kernels are
+    // in the CUDA-only list of the Vulkan manifest test, gpu.zig).
+    return (xe_group orelse false) and !hal.metal and hal.api == .cuda and !hal.hip;
+}
+
+/// Device work buffers of hitsGrouped, caller-owned (round_x.Scratch, tests): gate_up
+/// [rows * max_hits][2I], act [rows * max_hits][I] i8 and its scales.
+pub const GroupWs = struct { gu: Ptr, aq: Ptr, as_: Ptr };
+/// Rows table/wts are sized for once, at init: a round's first reserveRows used to
+/// free and realloc them, moving the pointers every plain-step graph segment had
+/// hashed in - the next plain step re-recorded them all (80 on the 40-layer rig).
+pub const max_route_rows = 66; // the widest round (spec_sel.max_rows)
+/// Slab size of the slot pool (xslab.zig) and a slot stride other than slot_bytes (tests: a
+/// slab a rank of slots on the tiny model).
+pub var slab_bytes: usize = 64 << 20;
+pub var slot_stride: ?usize = null;
+/// Tests: that setQuotas copy (of the moved entries) fails.
+pub var fail_copy: ?usize = null;
+/// Tests, benches: one slot size for experts of every format, the largest one's.
+pub var one_size = false;
+/// Make a cache with no slots rather than none (serve, when xadapt may grow it).
+pub var keep_empty = false;
+/// ZINC_ROUTE_ROWS=0: a round routes a row a launch, as before (A/B); tests set it.
+pub var route_rows_on: ?bool = null;
+
+pub fn rowsBatched() bool {
+    return route_rows_on orelse debug_env.routeRows();
+}
+
+/// ZINC_XCACHE_POLICY (lfu, lru2), ZINC_XCACHE_FILLS (a token), ZINC_XCACHE_HALF (tokens),
+/// ZINC_XCACHE_WEIGHTED=1 (lfu counts router weight, not uses), ZINC_XCACHE_STRATA=N (Strata's
+/// batched swaps, N fills a round), ZINC_XCACHE_REBAL=N (per-layer quotas every N tokens).
+/// lru2 is the old cache exactly: 2 fills a token unless ZINC_XCACHE_FILLS says otherwise.
+/// A chain of launches to run beside a multi-row experts call (Vulkan overlap): step i goes
+/// in right after its launch i, without a barrier, so it may run alongside it. Step i may
+/// read only what steps < i wrote, and nothing the routed launch i touches. The caller
+/// runs what is left (finish) after the routed experts.
+pub const Side = struct {
+    ctx: *anyopaque,
+    f: *const fn (ctx: *anyopaque, i: usize) anyerror!void,
+    n: usize,
+    done: usize = 0,
+
+    fn after(sd: *Side, gpu: *Gpu) !void {
+        if (sd.done >= sd.n) return;
+        gpu.noBarrier();
+        try sd.f(sd.ctx, sd.done);
+        sd.done += 1;
+    }
+
+    /// The steps not yet run, in order (each after a barrier).
+    pub fn finish(sd: *Side) !void {
+        while (sd.done < sd.n) : (sd.done += 1) try sd.f(sd.ctx, sd.done);
+    }
+};
+pub var side: ?*Side = null; // set around one multi-row experts call by its caller
+
+pub fn envOpts() xslots.Opts {
+    // STRATA is the base preset: the settings below still apply on top of it
+    const strata = libc.getenv("ZINC_XCACHE_STRATA");
+    var o: xslots.Opts = if (strata) |v| xslots.Opts.strata(@min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 16)) else .{}; // (rowbuf: fills x a slot, pinned)
+    if (libc.getenv("ZINC_XCACHE_POLICY")) |v| o.policy = std.meta.stringToEnum(xslots.Policy, std.mem.span(v)) orelse o.policy;
+    if (strata == null) {
+        if (o.policy == .lru2) o.fills = 2 else o.empty_fills = 32;
+    }
+    if (libc.getenv("ZINC_XCACHE_FILLS")) |v| {
+        o.fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.fills);
+        o.empty_fills = o.fills;
+    }
+    if (libc.getenv("ZINC_XCACHE_EMPTY_FILLS")) |v| o.empty_fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.empty_fills);
+    if (libc.getenv("ZINC_XCACHE_HALF")) |v| { // inf ok (no decay); 0/-1/NaN would NaN the counts
+        const h = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
+        if (h > 0) o.half = h;
+    }
+    if (libc.getenv("ZINC_XCACHE_WEIGHTED")) |v| o.weighted = v[0] != '0';
+    if (libc.getenv("ZINC_XCACHE_REBAL")) |v|
+        o.rebal = std.fmt.parseInt(u32, std.mem.span(v), 10) catch 0
+    else
+        o.rebal = 128;
+    if (libc.getenv("ZINC_XCACHE_FLOOR")) |v| xshares.floor = std.fmt.parseInt(usize, std.mem.span(v), 10) catch xshares.floor;
+    if (libc.getenv("ZINC_XCACHE_REBAL_MARGIN")) |v| {
+        const m = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
+        if (m >= 1.0) xshares.margin = m;
+    }
+    return o;
+}
+
+pub const XCache = struct {
+    gpa: std.mem.Allocator,
+    gpu: *Gpu,
+    layers: usize,
+    experts: usize,
+    hidden: usize,
+    inter: usize,
+    quota: usize, // slots per layer
+    slot_bytes: usize,
+    pool: Ptr, // region.base: slot p at pool + p * stride
+    stride: usize,
+    region: xslab.Region,
+    moves: u32 = 0, // times slots or resident layers changed place (setQuotas, setResident)
+    phys: []u32 = &.{}, // [slots] xslots slot -> pool slot (resizing moves slots between slabs)
+    res: []Ptr = &.{}, // [L] every expert of a resident layer, by expert; 0: not resident
+    s: xslots.Slots, // what the slots hold; fills land after the step (flushFills)
+    lbp: []bpx.Layer, // [L] each layer's experts, for its fills
+    // per-layer work buffers in VRAM
+    table: Ptr, // [count | slots..] u32; routeRows: [rows][1 + k]
+    wts: Ptr, // [max_hits] f32; routeRows: [rows][k]
+    route_rows: usize = max_route_rows, // rows table/wts hold (sized once at init, never moved)
+    gu: Ptr, // [max_hits][2I] f32
+    aq: Ptr, // [max_hits][I] i8
+    as: Ptr, // [max_hits][I/64] f32
+    yk: Ptr, // [max_hits][H] f32
+    yg: Ptr, // [H] f32
+    xq: Ptr, // [H] i8: x quantized as the CPU does it (quantIn)
+    xs: Ptr, // [H/64] f32
+    mix: Ptr, // [n | codes] u32, [w] f32 (max_hits each), [max_hits][H] f32 CPU rows: sumMixed
+    mixbuf: []f32 = &.{}, // its host copy, in `putr` when the ring took it (else gpa'd)
+    putr: hal.HostRing = .{}, // mixbuf + runEach's table, mapped: puts stay in the segment (k_fetch)
+    putbuf: []f32 = &.{}, // runEach's table [1 + max_hits]; putHits stays on the stack (looped callers rewrite it per row within a segment)
+    rowbuf: []u8, // [fills a token][slot_bytes], page-locked if it can be (async uploads)
+    pin: hal.HostRing = .{},
+    hreg: ?[]const u8 = null, // the experts' RAM, page-locked (xhost): fills upload from it, no staging copy
+    hreg_again: bool = false, // not locked while the experts move (load, idle release): the next streamed prefill asks again
+    n_staged: usize = 0, // pending fills copied into rowbuf already (prepFills)
+    sent: hal.Event = null, // recorded after the last fills' uploads (rowbuf free again)
+    fstream: hal.Stream = null, // fills upload here (D3): they overlap the next token's compute
+    fdone: hal.Event = null, // recorded after the last queued fills on fstream
+    fmain: hal.Event = null, // a token's main-stream tail, for the next fills to wait on
+    fills_waited: bool = false, // the main stream has waited on fdone since the last flush (tests read it)
+    /// Fills land once their uploads are done (fdone, asked at each step's start and end); until
+    /// then their experts miss, and no kernel waits for a fill. One batch uploads at a time.
+    background: bool = false,
+    fill_pool: ?*@import("../../hardware/cpu/pool.zig").Pool = null, // worker pool for parallel fill staging
+    k: [7]hal.Func,
+    kg_bad: bool = false, // a grouped kernel is missing: groupedFor says no
+    kg: [5]hal.Func = .{ null, null, null, null, null }, // grouped kernels, fetched on first grouped use (CUDA only)
+    kl: hal.Func = null, // k_xloop_mv (CUDA only, made on first use: runEntries)
+    kb: [9]hal.Func = .{ null, null, null, null, null, null, null, null, null }, // k_xe_group_rows, k_xe_mv_grp, k_xe_act_rows, k_xe_sum_routed_rows, k_xe_rot_x_rows, k_xe_act_rot_rows, k_xe_tp4, k_xe_tp6
+    /// Layers with tcq3r experts (bpx.Layer.mix_): their kernels k_xm_mv and k_xm_mv_grp, the class of every expert (cls:
+    /// 1 is tcq4 beside tcq3r ones), which goes with a slot's number as bit 30, and the resident mixed layers' classes in
+    /// VRAM (rcls: their tables name experts, not slots). A slot takes the larger format, whichever expert it holds.
+    km: [2]?hal.Func = .{ null, null },
+    cls: []u8 = &.{},
+    rcls: []Ptr = &.{},
+    /// Slots of several sizes (xsizes.zig), when the file has experts at 3 and at 4 bits, or wide layers: a slot number
+    /// then counts sh.unit bytes, and quotas count the largest slots a layer's bytes would hold.
+    two: ?Two = null,
+    /// Wide layers (bpx.isWide): matvec_wide.cu's kernels kz, which layers those are (wide [L], empty: none), and the
+    /// resident ones' experts, packed: rmap [E] u32 in VRAM (offset / wide_align | formats << id_shift), rat the same on
+    /// the host, rlen the bytes.
+    kz: [3]?hal.Func = .{ null, null, null }, // k_xz_mv, k_xz_mv_grp, k_xz_tp_grp
+    zt: [2]Trellis = .{ .none, .none }, // which experts of the layer set last k_xz_tp_grp takes, gate_up and down
+    wide: []bool = &.{},
+    rmap: []Ptr = &.{},
+    rat: [][]u32 = &.{},
+    rlen: []u64 = &.{},
+    on_wide: bool = false, // the layer set last is one
+    on_mix: bool = false, // the layer set last has them
+    fm: [2]u32 = .{ 0, 0 }, // its gate_up formats by class; down's are the same but for a uniform layer (fd)
+    fd: [2]u32 = .{ 0, 0 },
+    /// Rotated experts (xrot.zig): h goes in rotated by the layer's rot_seed (set per layer).
+    rot: ?*xrot.XRot = null,
+    rot_seed: u32 = 0,
+    /// The layer's zero points (gate_up, down), set by setLayer only: per-layer format state
+    /// goes through it, so no path that runs a layer can leave a field of it stale.
+    layer_zp: [2]f32 = .{ 3.5, 7.5 },
+    /// Routed decode entries of every layer (note), and those on resident layers: with
+    /// s.hits, the hit rate per routed entry as Strata counts it.
+    uses: u64 = 0,
+    res_uses: u64 = 0,
+    /// The layer's formats (gate_up, down), set with layer_zp (setLayer).
+    kinds: [2]bpx.Kind = .{ .bp3, .q4 },
+    /// Where gate_up's tiles, its scales, down's tiles and its scales sit in a slot.
+    off: [4]usize = .{ 0, 0, 0, 0 },
+    bits: [2]u8 = .{ 4, 4 }, // the widest formats a slot takes (o.bits)
+    /// Run after every step's fills (xadapt.zig resizes here, between steps).
+    after_step: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) void } = null,
+
+    /// A slot id's bits below the expert's formats (cls), and the step of a packed resident layer's offsets.
+    pub const id_shift = 26;
+    pub const id_mask: u32 = (1 << id_shift) - 1;
+    pub const wide_align = 256;
+
+    const Two = struct {
+        sh: xsizes.Shape, // (sh.bytes[0..sh.n] ascending: a class is an expert's bytes)
+        by_bits: bool, // some layer is wide: a slot may be wider than what a uniform layer's kernels read
+        cls: []u8, // [L][E] the expert's size class
+        slabs: []u8, // each slab's class
+        room: []usize, // [L] the quotas asked for last
+    };
+
+    const mix_head = 1 + 2 * max_hits;
+    /// sumMixed's code for the CPU's row i
+    pub const miss_bit: u32 = 1 << 31;
+
+    /// VRAM bytes of one cached expert, at most Q4 (the widest format the cache takes).
+    pub fn slotBytes(hidden: usize, inter: usize) usize {
+        return slotBytesBits(hidden, inter, .{ 4, 4 });
+    }
+
+    /// slotBytes for gate_up and down formats of at most bits[0], bits[1].
+    pub fn slotBytesBits(hidden: usize, inter: usize, bits: [2]u8) usize {
+        return offsets(hidden, inter, bits)[4];
+    }
+
+    /// Byte offsets in a slot: gate_up tiles, scales, down tiles, scales, end (16-aligned).
+    pub fn offsets(hidden: usize, inter: usize, bits: [2]u8) [5]usize {
+        const a = std.mem.alignForward;
+        const ng = hidden / bpx.xmat.G;
+        const ni = inter / bpx.xmat.G;
+        var o: [5]usize = undefined;
+        o[0] = 0;
+        o[1] = a(usize, 2 * inter / 8 * ng * @as(usize, bits[0]) * bpx.xmat.G, 16);
+        o[2] = o[1] + a(usize, 2 * inter * ng * 2, 16);
+        o[3] = o[2] + a(usize, hidden / 8 * ni * @as(usize, bits[1]) * bpx.xmat.G, 16);
+        o[4] = o[3] + a(usize, hidden * ni * 2, 16);
+        return o;
+    }
+
+    const Trellis = enum { none, some, all };
+    /// Whether a wide layer's halves are in the trellis formats of k_xz_tp_grp.
+    fn trellisOf(halves: anytype) Trellis {
+        var seen = [2]bool{ false, false };
+        for (halves) |m| {
+            seen[@intFromBool(m.kind == .tcq3r or m.kind == .tcq4)] = true;
+            if (seen[0] and seen[1]) return .some;
+        }
+        return if (seen[1]) .all else .none;
+    }
+
+    /// Layer bp's formats for the kernels that follow (before running any of its experts).
+    pub fn setLayer(x: *XCache, bp: bpx.Layer) void {
+        x.layer_zp = bpx.zeroPoints(bp);
+        x.kinds = .{ bp.gu[0].kind, bp.dn[0].kind };
+        x.on_mix = bpx.onMix(bp);
+        x.on_wide = bpx.isWide(bp);
+        if (!x.on_mix) return;
+        if (x.on_wide) x.zt = .{ trellisOf(bp.gu), trellisOf(bp.dn) };
+        x.fm = @splat(x.kinds[0].gpuFmt());
+        x.fd = @splat(x.kinds[1].gpuFmt());
+        for (bp.gu) |g| if (g.kind != x.kinds[0]) { // two formats: class 0 tcq3r, 1 tcq4, both halves alike
+            x.fm = .{ bpx.Kind.tcq3r.gpuFmt(), bpx.Kind.tcq4.gpuFmt() };
+            x.fd = x.fm;
+            break;
+        };
+    }
+
+    /// The layers' formats, before the first slot is filled: a layer with tcq3r experts or a wide one needs this (and the
+    /// kernels it fetches: error.Unsupported without them). Nothing for the other files.
+    pub fn takeFormats(x: *XCache, layers: []const ?bpx.Layer) !void {
+        var pair = false;
+        var wide = false;
+        for (layers) |ol| if (ol) |l| if (bpx.onMix(l) and bpx.cacheable(l)) {
+            if (bpx.isWide(l)) wide = true else pair = true;
+        };
+        if (!pair and !wide) return;
+        if (pair) try x.mixKernels();
+        if (wide) {
+            for (&x.kz, [_][*:0]const u8{ "k_xz_mv", "k_xz_mv_grp", "k_xz_tp_grp" }) |*k, name| k.* = try gpu_mix.wide(x.gpu, name) orelse return error.Unsupported;
+            if (x.wide.len == 0) x.wide = try x.gpa.alloc(bool, x.layers);
+            for (x.wide, 0..) |*v, li| v.* = if (layers[li]) |l| bpx.isWide(l) else false;
+        }
+        if (x.cls.len == 0) x.cls = try x.gpa.alloc(u8, x.layers * x.experts);
+        for (0..x.layers) |li| for (0..x.experts) |e| {
+            x.cls[li * x.experts + e] = if (layers[li]) |l| (if (bpx.isWide(l)) bpx.wideCode(l, e) else @as(u8, bpx.slotClass(l, e)) << 30 - id_shift) else 0;
+        };
+        // (a slot takes the largest expert: devstep sizes it so, by bpx.widest)
+        if (wide and x.quota > 0) for (layers) |ol| if (ol) |l| if (bpx.cacheable(l)) for (l.gu, l.dn) |g, d| {
+            if (expertBytes(x.hidden, x.inter, g.kind, d.kind) > x.slot_bytes) return error.Unsupported;
+        };
+        try x.multiSizes(layers);
+    }
+
+    pub fn mixKernels(x: *XCache) !void {
+        for (&x.km, [_][*:0]const u8{ "k_xm_mv", "k_xm_mv_grp" }) |*k, name| k.* = try gpu_mix.func(x.gpu, name) orelse return error.Unsupported;
+    }
+
+    /// takeFormats for a model's layers (anything with moe.bp).
+    pub fn takeModel(x: *XCache, layers: anytype) !void {
+        const bps = try x.gpa.alloc(?bpx.Layer, layers.len);
+        defer x.gpa.free(bps);
+        for (bps, layers) |*b, *l| b.* = l.moe.bp;
+        return x.takeFormats(bps);
+    }
+
+    /// Slots of several sizes where the cached layers are row trellises of both, or some layer is wide; else one size
+    /// stays (also beside 8-bit experts).
+    fn multiSizes(x: *XCache, layers: []const ?bpx.Layer) !void {
+        if (x.two != null or one_size or x.region.fixed or x.s.o.policy != .lfu) return;
+        var by_bits = false;
+        for (layers) |ol| if (ol) |l| if (bpx.cacheable(l) and bpx.isWide(l)) {
+            by_bits = true;
+        };
+        var sizes: [NC]usize = undefined; // the experts' bytes, ascending
+        var n: usize = 0;
+        for (layers) |ol| if (ol) |l| if (bpx.cacheable(l)) for (l.gu, l.dn) |g, d| {
+            if (!by_bits and (!g.kind.rowTrellis() or !d.kind.rowTrellis())) return;
+            const b = expertBytes(x.hidden, x.inter, g.kind, d.kind);
+            var at: usize = 0;
+            while (at < n and sizes[at] < b) at += 1;
+            if (at < n and sizes[at] == b) continue;
+            if (n == NC) return;
+            std.mem.copyBackwards(usize, sizes[at + 1 .. n + 1], sizes[at..n]);
+            sizes[at] = b;
+            n += 1;
+        };
+        if (by_bits and x.region.maxSlabs() < n) return; // (a size without a slab would have no slot at all)
+        const sh = xsizes.Shape.of(sizes[0..n], x.region.slab) orelse return;
+        const q = try x.gpa.alloc(usize, x.layers);
+        defer x.gpa.free(q);
+        x.two = two: {
+            const cls = try x.gpa.alloc(u8, x.layers * x.experts);
+            errdefer x.gpa.free(cls);
+            @memset(cls, 0);
+            const slabs = try x.gpa.alloc(u8, x.region.maxSlabs());
+            errdefer x.gpa.free(slabs);
+            @memset(slabs, 0);
+            const room = try x.gpa.alloc(usize, x.layers);
+            for (room, 0..) |*r, l| r.* = x.s.base[l + 1] - x.s.base[l];
+            for (layers, 0..) |ol, li| if (ol) |l| if (bpx.cacheable(l)) for (l.gu, l.dn, 0..) |g, d, e| {
+                const b = expertBytes(x.hidden, x.inter, g.kind, d.kind);
+                cls[li * x.experts + e] = @intCast(std.mem.indexOfScalar(usize, sh.bytes[0..sh.n], b).?);
+            };
+            break :two .{ .sh = sh, .by_bits = by_bits, .cls = cls, .slabs = slabs, .room = room };
+        };
+        x.s.cls = x.two.?.cls;
+        @memcpy(q, x.two.?.room);
+        try x.setQuotas(q, x.quota);
+    }
+
+    /// Where slot sl of the pool starts, and the bytes from one slot number to the next.
+    pub fn slotAddr(x: *const XCache, sl: usize) Ptr {
+        return x.pool + @as(usize, x.phys[sl]) * x.poolStride();
+    }
+    pub fn poolStride(x: *const XCache) usize {
+        return if (x.two) |w| w.sh.unit else x.stride;
+    }
+    /// The layout (gate_up tiles, scales, down tiles, scales, end) of (li, e)'s slot: its own widths where slots are
+    /// sized or the layer is wide, else the widest's.
+    fn slotOff(x: *const XCache, li: usize, e: usize, bp: bpx.Layer) [5]usize {
+        if (x.two == null and !x.isWideLayer(li)) return .{ x.off[0], x.off[1], x.off[2], x.off[3], x.slot_bytes };
+        return offsets(x.hidden, x.inter, .{ bp.gu[e].kind.bits(), bp.dn[e].kind.bits() });
+    }
+    /// slotOff for the layer set last, uniform, in the pool or (one size) resident.
+    fn layerOff(x: *const XCache, pool_: Ptr) [4]usize {
+        if (x.two == null or pool_ != x.pool) return x.off;
+        return offsets(x.hidden, x.inter, .{ x.kinds[0].bits(), x.kinds[1].bits() })[0..4].*;
+    }
+
+    /// The number the kernels' tables name (li, e)'s slot sl by: its place in the pool, with its class.
+    fn slotId(x: *const XCache, li: usize, e: usize, sl: u32) u32 {
+        return x.idAt(li * x.experts + e, sl);
+    }
+    /// slotId for expert i = li * experts + e (the routing maps).
+    pub fn idAt(x: *const XCache, i: usize, sl: u32) u32 {
+        return x.phys[sl] | if (x.cls.len > 0) @as(u32, x.cls[i]) << id_shift else 0;
+    }
+
+    /// The slots an average layer has: more than quota with two sizes.
+    pub fn slotsALayer(x: *const XCache) usize {
+        var on: usize = 0;
+        for (0..x.layers) |l| on += @intFromBool(x.s.base[l + 1] > x.s.base[l]);
+        return if (on == 0) 0 else x.s.total() / on;
+    }
+
+    /// The classes of the experts of the resident layer at pool_, for tables that name experts; 0 for the slots' pool
+    /// (their numbers carry the class) and for uniform layers.
+    fn residentClasses(x: *const XCache, pool_: Ptr) Ptr {
+        if (pool_ == x.pool or x.rcls.len == 0) return 0;
+        for (x.res, x.rcls) |p, c| if (p == pool_) return c;
+        return 0;
+    }
+
+    /// Resident layer li's classes in VRAM, made once: a layer of two formats only.
+    fn residentReady(x: *XCache, li: usize) !void {
+        if (x.cls.len == 0 or x.isWideLayer(li)) return;
+        const c = x.cls[li * x.experts ..][0..x.experts];
+        if (std.mem.allEqual(u8, c, 0)) return;
+        if (x.rcls.len == 0) {
+            x.rcls = try x.gpa.alloc(Ptr, x.layers);
+            @memset(x.rcls, 0);
+        }
+        if (x.rcls[li] != 0) return;
+        const p = try x.gpu.allocFor(.scratch, (x.experts + 3) / 4);
+        errdefer x.gpu.freeDev(p);
+        const one = try x.gpa.alloc(u8, c.len);
+        defer x.gpa.free(one);
+        for (one, c) |*d, v| d.* = @intFromBool(v != 0); // (matvec_mix.cu's: 0 or 1)
+        try hal.Backend.upload(p, one, x.gpu.stream);
+        try hal.Backend.syncStream(x.gpu.stream);
+        x.rcls[li] = p;
+    }
+
+    pub fn isWideLayer(x: *const XCache, li: usize) bool {
+        return li < x.wide.len and x.wide[li];
+    }
+
+    /// VRAM layer li takes resident, as this cache makes it.
+    pub fn residentSize(x: *const XCache, li: usize, bp: bpx.Layer) u64 {
+        return if (x.isWideLayer(li)) residentBytes(x.hidden, x.inter, x.bits, bp) else x.experts * x.slot_bytes;
+    }
+
+    /// The map of the packed resident layer at pool_ (tables name experts), 0: pool_ is no such layer.
+    fn residentMap(x: *const XCache, pool_: Ptr) Ptr {
+        if (pool_ == x.pool or x.rmap.len == 0) return 0;
+        for (x.res, x.rmap) |p, m| if (p == pool_) return m;
+        return 0;
+    }
+
+    /// Bytes of one expert with both halves at its own width: what a packed resident layer takes for it.
+    pub fn expertBytes(hidden: usize, inter: usize, g: bpx.Kind, d: bpx.Kind) usize {
+        return offsets(hidden, inter, .{ g.bits(), d.bits() })[4];
+    }
+
+    /// VRAM a resident layer of bp takes: a wide one packed, another every expert at the slot of `bits`.
+    pub fn residentBytes(hidden: usize, inter: usize, bits: [2]u8, bp: bpx.Layer) u64 {
+        if (!bpx.isWide(bp)) return slotBytesBits(hidden, inter, bits) * bp.gu.len;
+        var n: u64 = 0;
+        for (bp.gu, bp.dn) |g, d| n += std.mem.alignForward(usize, expertBytes(hidden, inter, g.kind, d.kind), wide_align);
+        return n;
+    }
+
+    /// The bytes an expert costs on average, for VRAM plans: the slot's, or less in a model with wide layers.
+    pub fn planBytes(hidden: usize, inter: usize, model: anytype) usize {
+        const slot = slotBytesBits(hidden, inter, bpx.widest(model));
+        var wide = false;
+        var sum: u64 = 0;
+        var n: u64 = 0;
+        for (model.layers) |*l| if (l.moe.bp) |bp| if (bpx.cacheable(bp)) {
+            wide = wide or bpx.isWide(bp);
+            for (bp.gu, bp.dn) |g, d| sum += expertBytes(hidden, inter, g.kind, d.kind);
+            n += bp.gu.len;
+        };
+        return if (!wide or n == 0) slot else @intCast((sum + n - 1) / n);
+    }
+
+    /// Up to `budget` bytes of slots, for the layers past o.res_layers; null if that is less
+    /// than a slot a layer, or if a token can route to more than max_hits experts (the hit
+    /// lists are that long). A budget of 0 gives no slots, for resident layers only.
+    pub fn init(gpa: std.mem.Allocator, gpu: *Gpu, layers: usize, experts: usize, hidden: usize, inter: usize, budget: u64, top_k: usize, o: xslots.Opts) !?*XCache {
+        if (top_k > max_hits) return null;
+        const ofs = offsets(hidden, inter, o.bits);
+        const slot_bytes = ofs[4];
+        std.debug.assert((slot_stride orelse slot_bytes) % 16 == 0); // k_xe_mv's 16-byte loads
+        const nres = @min(o.res_layers, layers);
+        const quota: usize = if (nres == layers) 0 else @intCast(@min(experts, budget / slot_bytes / (layers - nres)));
+        if (quota == 0 and budget != 0 and nres < layers) return null; // (all layers resident: no slots wanted, the residency is the cache)
+        const q = try gpa.alloc(usize, layers);
+        defer gpa.free(q);
+        for (q, 0..) |*v, l| v.* = if (l < nres) 0 else quota;
+        const x = try gpa.create(XCache);
+        const n = quota * (layers - nres);
+        // empty first, so deinit can unwind a partial init (it also destroys x)
+        x.* = .{ .gpa = gpa, .gpu = gpu, .layers = layers, .experts = experts, .hidden = hidden, .inter = inter, .quota = quota, .slot_bytes = slot_bytes, .pool = 0, .stride = slot_stride orelse slot_bytes, .region = .{ .gpa = gpa, .slab = 0, .fixed = true }, .s = undefined, .lbp = &.{}, .table = 0, .wts = 0, .gu = 0, .aq = 0, .as = 0, .yk = 0, .yg = 0, .xq = 0, .xs = 0, .mix = 0, .rowbuf = &.{}, .k = undefined };
+        x.s = xslots.Slots.init(gpa, experts, q, o) catch |e| {
+            gpa.destroy(x);
+            return e;
+        };
+        errdefer x.deinit();
+        x.off = ofs[0..4].*;
+        x.bits = o.bits;
+        x.region = try xslab.Region.initFor(.experts, gpa, layers * experts * x.stride, slab_bytes, n * x.stride);
+        x.pool = x.region.base;
+        x.phys = try gpa.alloc(u32, n);
+        for (x.phys, 0..) |*v, i| v.* = @intCast(i);
+        x.lbp = try gpa.alloc(bpx.Layer, layers);
+        x.table = try gpu.allocFor(.scratch, max_route_rows * (1 + max_hits));
+        x.wts = try gpu.allocFor(.scratch, max_route_rows * max_hits);
+        x.gu = try gpu.allocFor(.scratch, max_hits * 2 * inter);
+        x.aq = try gpu.allocFor(.scratch, max_hits * inter / 4);
+        x.as = try gpu.allocFor(.scratch, max_hits * inter / 64);
+        x.yk = try gpu.allocFor(.scratch, max_hits * hidden);
+        x.yg = try gpu.allocFor(.scratch, hidden);
+        x.xq = try gpu.allocFor(.scratch, hidden / 4);
+        x.xs = try gpu.allocFor(.scratch, hidden / 64);
+        x.mix = try gpu.allocFor(.scratch, mix_head + max_hits * hidden);
+        // runEach and sumMixed upload through one mapped ring, so their puts are k_fetch
+        // launches inside the segment, not pageable copies that cut it (audit D2). The
+        // real model's mixbuf is mix_head + 8*2048 floats, over handoff.max_n, so the
+        // ring puts the head and the rows separately, as the CPU's rows are ready.
+        // One use a segment: the next layer's get ends it before these are rewritten.
+        const putn = mix_head + (1 + max_hits) + max_hits * hidden;
+        if (hal.Backend.allocHostRing(putn * 4)) |r| blk: {
+            x.putr = r;
+            x.mixbuf = @as([*]f32, @ptrCast(@alignCast(r.host_ptr.?)))[0 .. mix_head + max_hits * hidden];
+            x.putbuf = @as([*]f32, @ptrCast(@alignCast(r.host_ptr.?)))[mix_head + max_hits * hidden ..][0 .. putn - (mix_head + max_hits * hidden)];
+            break :blk;
+        } else |_| {
+            x.mixbuf = try gpa.alloc(f32, mix_head + max_hits * hidden);
+            x.putbuf = try gpa.alloc(f32, putn - (mix_head + max_hits * hidden));
+        }
+        if (!gpu.hand.mapped(x.mixbuf)) gpu.hand.map(x.putr); // a full maps set: puts stay copies
+        const nb = @max(1, @max(x.s.o.fills, x.s.o.empty_fills)) * slot_bytes;
+        x.rowbuf = if (hal.Backend.allocHostRing(nb)) |r| blk: {
+            x.pin = r;
+            break :blk @as([*]u8, @ptrCast(r.host_ptr.?))[0..nb];
+        } else |_| try gpa.alloc(u8, nb);
+        x.k = .{ try gpu.func("k_xe_mv"), try gpu.func("k_xe_act"), try gpu.func("k_xe_sum"), try gpu.func("k_route"), try gpu.func("k_xe_quant"), try gpu.func("k_xe_sum_rows"), if (hal.metal) null else gpu.func("k_route_rows") catch null };
+        if (!hal.metal) {
+            x.kb = .{
+                gpu.func("k_xe_group_rows") catch null,
+                gpu.func("k_xe_mv_grp") catch null,
+                gpu.func("k_xe_act_rows") catch null,
+                gpu.func("k_xe_sum_routed_rows") catch null,
+                gpu.func("k_xe_rot_x_rows") catch null,
+                gpu.func("k_xe_act_rot_rows") catch null,
+                gpu.func("k_xe_tp4") catch null,
+                gpu.func("k_xe_tp6") catch null,
+                gpu.func("k_xe_tpt4") catch null,
+            };
+        }
+        return x;
+    }
+
+    pub fn deinit(x: *XCache) void {
+        if (x.rot) |r| r.deinit(x.gpa);
+        hal.Backend.syncStream(x.gpu.stream) catch {};
+        if (x.fstream != null) hal.Backend.syncStream(x.fstream) catch {}; // fills write the pool: done before it goes
+        x.region.deinit();
+        if (x.putr.host_ptr != null) {
+            x.gpu.hand.unmap(x.putr);
+            hal.Backend.freeHostRing(&x.putr);
+        } else {
+            x.gpa.free(x.mixbuf);
+            x.gpa.free(x.putbuf);
+        }
+        x.gpa.free(x.phys);
+        for (x.res) |p| if (p != 0) hal.Backend.free(p);
+        x.gpa.free(x.res);
+        for (x.rmap) |p| if (p != 0) x.gpu.freeDev(p);
+        x.gpa.free(x.rmap);
+        for (x.rat) |m| x.gpa.free(m);
+        x.gpa.free(x.rat);
+        x.gpa.free(x.rlen);
+        x.gpa.free(x.wide);
+        for (x.rcls) |p| if (p != 0) x.gpu.freeDev(p);
+        x.gpa.free(x.rcls);
+        x.gpa.free(x.cls);
+        if (x.two) |w| {
+            x.gpa.free(w.cls);
+            x.gpa.free(w.slabs);
+            x.gpa.free(w.room);
+        }
+        for ([_]Ptr{ x.table, x.wts, x.gu, x.aq, x.as, x.yk, x.yg, x.xq, x.xs, x.mix }) |p| x.gpu.freeDev(p);
+        x.s.deinit(x.gpa);
+        x.gpa.free(x.lbp);
+        if (x.sent != null) hal.Backend.destroyEvent(x.sent);
+        if (x.fdone != null) hal.Backend.destroyEvent(x.fdone);
+        if (x.fmain != null) hal.Backend.destroyEvent(x.fmain);
+        if (x.fstream != null) hal.Backend.destroyStream(x.fstream);
+        if (x.hreg) |r| xhost.release(r);
+        if (x.pin.host_ptr != null) {
+            hal.Backend.syncStream(x.gpu.stream) catch {}; // (the main stream may still read the pool; fstream synced above, before its destroy)
+            hal.Backend.freeHostRing(&x.pin);
+        } else x.gpa.free(x.rowbuf);
+        x.gpa.destroy(x);
+    }
+
+    /// Page-lock the RAM the layers' experts lie in, once, so fills copy from it as they are
+    /// (four uploads a slot) instead of through the pinned rowbuf. Any reason it cannot be
+    /// done keeps the staging path; ZINC_NO_XREG=1 keeps it too.
+    pub fn registerExperts(x: *XCache, bps: []const ?bpx.Layer) void {
+        x.hreg_again = false;
+        if (x.hreg != null or hal.metal or hal.vulkan() or hal.hip or debug_env.noXreg()) return;
+        var spans: [2]std.ArrayList([]const u8) = @splat(.empty); // the cache's layers, others between them
+        defer for (&spans) |*s| s.deinit(x.gpa);
+        for (bps) |ob| {
+            const bp = ob orelse continue;
+            const to = &spans[@intFromBool(!bpx.cacheable(bp))];
+            for ([_][]const bpx.XMat{ bp.gu, bp.dn }) |ms| for (ms) |*m| {
+                const tb = m.n_row_tiles * m.n_groups * m.kind.tileBytes();
+                const sb = m.rows * m.n_groups * 2;
+                to.appendSlice(x.gpa, &.{ m.data[0..tb], std.mem.sliceAsBytes(m.scales[0 .. sb / 2]) }) catch return;
+            };
+        }
+        if (spans[0].items.len == 0) return;
+        x.hreg_again = @import("../loading/warm.zig").pinUnsafe();
+        const got = if (x.hreg_again) null else @import("../loading/xrange.zig").block(x.gpa, spans[0].items, spans[1].items);
+        const r = got orelse {
+            std.debug.print("zn: experts not registered for fills ({s}); fills use the staging copy\n", .{if (x.hreg_again) "the experts are being moved in RAM" else "the experts do not lie in one block"});
+            return;
+        };
+        const t0 = Gpu.now();
+        if (xhost.acquire(r)) {
+            x.hreg = r;
+            if (!@import("builtin").is_test) std.debug.print("zn: experts registered for fills ({d:.2} GiB in {d:.2}s)\n", .{ @as(f64, @floatFromInt(r.len)) / (1 << 30), @as(f64, @floatFromInt(Gpu.now() - t0)) / 1e9 });
+        } else std.debug.print("zn: experts not registered for fills (the GPU driver refused the page-lock: a read-only file mapping, memlock or a RAM limit); fills use the staging copy\n", .{});
+    }
+
+    /// Before the experts move in RAM (Dev.dropXpf): the lock goes once its uploads are done,
+    /// and fills use the staging copy. Held, the old pages stay and the refill doubles them.
+    pub fn unregisterExperts(x: *XCache) void {
+        const r = x.hreg orelse return;
+        if (x.fstream != null) hal.Backend.syncStream(x.fstream) catch {};
+        xhost.release(r);
+        x.hreg = null;
+        x.hreg_again = true;
+        x.n_staged = 0; // (fills that needed no staging do now)
+    }
+
+    const Piece = struct { src: []const u8, off: usize };
+
+    /// The expert's four pieces (gate_up tiles, scales, down tiles, scales) as they sit in the
+    /// registered RAM, when they fill their slot's spans exactly (a narrower format's zero
+    /// padding needs the staging copy; tcq3r in a 4-bit slot needs none, its kernels stop at its end); else null.
+    fn pieces(x: *const XCache, o: [5]usize, gu: *const bpx.XMat, dn: *const bpx.XMat) ?[4]Piece {
+        const r = x.hreg orelse return null;
+        const ends = o[1..5];
+        var out: [4]Piece = undefined;
+        for ([2]*const bpx.XMat{ gu, dn }, 0..) |m, k| {
+            const tb = m.n_row_tiles * m.n_groups * m.kind.tileBytes();
+            const sb = m.rows * m.n_groups * 2;
+            const span = ends[2 * k] - o[2 * k];
+            if ((tb != span and !(m.kind == .tcq3r and tb < span)) or sb != ends[2 * k + 1] - o[2 * k + 1]) return null;
+            out[2 * k] = .{ .src = m.data[0..tb], .off = o[2 * k] };
+            out[2 * k + 1] = .{ .src = std.mem.sliceAsBytes(m.scales[0 .. sb / 2]), .off = o[2 * k + 1] };
+        }
+        const a = @intFromPtr(r.ptr);
+        for (out) |p| {
+            const q = @intFromPtr(p.src.ptr);
+            if (q < a or q + p.src.len > a + r.len) return null;
+        }
+        return out;
+    }
+
+    /// Every expert of layer li in VRAM, indexed by expert: no lookups, fills or CPU work.
+    /// acct: the ledger's account (the MTP head's experts are `mtp`, as the plan has them).
+    pub fn makeResident(x: *XCache, li: usize, bp: bpx.Layer, acct: mem.Vram) !void {
+        if (x.res.len == 0) {
+            x.res = try x.gpa.alloc(Ptr, x.layers);
+            @memset(x.res, 0);
+        }
+        if (x.isWideLayer(li)) return x.makePacked(li, bp, acct);
+        try x.residentReady(li);
+        const p = try hal.Backend.allocFor(acct, x.experts * x.slot_bytes);
+        errdefer hal.Backend.free(p);
+        for (0..x.experts) |e| {
+            try x.fillAt(p + e * x.slot_bytes, &bp.gu[e], &bp.dn[e], x.rowbuf[0..x.slot_bytes]);
+            try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
+        }
+        x.res[li] = p;
+    }
+
+    /// makeResident for a wide layer: each expert at its own size, back to back, and its map.
+    fn makePacked(x: *XCache, li: usize, bp: bpx.Layer, acct: mem.Vram) !void {
+        const p = try hal.Backend.allocFor(acct, try x.packMap(li, bp));
+        errdefer hal.Backend.free(p);
+        for (0..x.experts) |e| {
+            try x.packExpert(li, e, bp, p, x.rowbuf, x.gpu.stream);
+            try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
+        }
+        x.res[li] = p;
+    }
+
+    /// Wide layer li's places as a packed resident layer (rat, and rmap in VRAM): its bytes in all.
+    pub fn packMap(x: *XCache, li: usize, bp: bpx.Layer) !u64 {
+        if (x.rmap.len == 0) {
+            const rmap = try x.gpa.alloc(Ptr, x.layers);
+            errdefer x.gpa.free(rmap);
+            const rat = try x.gpa.alloc([]u32, x.layers);
+            errdefer x.gpa.free(rat);
+            x.rlen = try x.gpa.alloc(u64, x.layers);
+            x.rmap = rmap;
+            x.rat = rat;
+            @memset(rmap, 0);
+            @memset(rat, &.{});
+            @memset(x.rlen, 0);
+        }
+        if (x.rat[li].len == 0) x.rat[li] = try x.gpa.alloc(u32, x.experts);
+        const at = x.rat[li];
+        var bytes: u64 = 0;
+        for (at, bp.gu, bp.dn, 0..) |*v, g, d, e| {
+            const at_ = bytes / wide_align;
+            if (at_ > id_mask) return error.Unsupported;
+            v.* = @intCast(at_ | @as(u64, bpx.wideCode(bp, e)) << id_shift);
+            bytes += std.mem.alignForward(u64, expertBytes(x.hidden, x.inter, g.kind, d.kind), wide_align);
+        }
+        if (x.rmap[li] == 0) x.rmap[li] = try x.gpu.allocFor(.scratch, x.experts);
+        try hal.Backend.upload(x.rmap[li], std.mem.sliceAsBytes(at), x.gpu.stream);
+        try hal.Backend.syncStream(x.gpu.stream);
+        x.rlen[li] = bytes;
+        return bytes;
+    }
+
+    /// Expert e of wide layer li to its place in the packed layer at p (after packMap), through b on `stream`; b
+    /// stays in use until the stream has read it.
+    pub fn packExpert(x: *XCache, li: usize, e: usize, bp: bpx.Layer, p: Ptr, b: []u8, stream: hal.Stream) !void {
+        const g = &bp.gu[e];
+        const d = &bp.dn[e];
+        const o = offsets(x.hidden, x.inter, .{ g.kind.bits(), d.kind.bits() });
+        if (o[4] > b.len) return error.Unsupported;
+        stageAt(o, g, d, b[0..o[4]]);
+        try hal.Backend.upload(p + @as(u64, x.rat[li][e] & id_mask) * wide_align, b[0..o[4]], stream);
+    }
+
+    /// n routed entries of layer li (decode, verify rows included).
+    pub fn note(x: *XCache, li: usize, n: usize) void {
+        x.uses += n;
+        if (x.resident(li)) x.res_uses += n;
+    }
+
+    /// Share of the noted entries served from VRAM (resident layers and slot hits).
+    pub fn hitRate(x: *const XCache) f64 {
+        return if (x.uses == 0) 0 else @as(f64, @floatFromInt(x.s.hits + x.res_uses)) / @as(f64, @floatFromInt(x.uses));
+    }
+
+    pub fn resident(x: *const XCache, li: usize) bool {
+        return li < x.res.len and x.res[li] != 0;
+    }
+
+    /// The slot of (layer, expert) if cached (and count the use).
+    pub fn lookup(x: *XCache, li: usize, e: usize) ?u32 {
+        return if (x.s.lookup(li, e)) |sl| x.slotId(li, e, sl) else null;
+    }
+
+    /// lookup, the use counted as the router's weight w.
+    pub fn lookupW(x: *XCache, li: usize, e: usize, w: f32) ?u32 {
+        return if (x.s.lookupW(li, e, w)) |sl| x.slotId(li, e, sl) else null;
+    }
+
+    /// The slot of (layer, expert) if it has landed, counting nothing (Slots.peek,
+    /// physical slot): prefill may serve experts decode filled, but its uses are not
+    /// decode's, so they must not move LFU, hit/miss stats or admission (B4).
+    pub fn peek(x: *XCache, li: usize, e: usize) ?u32 {
+        return if (x.s.peek(li, e)) |sl| x.slotId(li, e, sl) else null;
+    }
+
+    /// Device pointer of (layer, expert) if the VRAM cache already holds it: a resident
+    /// layer's expert, else a landed slot (no use counted: a copy is not routing, and it
+    /// would skew decode's LFU and hit rate). The expert sits at off[] per span, so a
+    /// streamer whose spans match the slot's (bits square with the file's) can copy it
+    /// device-to-device instead of re-streaming it from RAM (audit B3). The copy goes on
+    /// the main stream after waitFills: fills, resizes and frees are all ordered on it.
+    pub fn held(x: *XCache, li: usize, e: usize) ?Ptr {
+        if (x.resident(li)) return x.res[li] + if (x.isWideLayer(li)) @as(u64, x.rat[li][e] & id_mask) * wide_align else e * x.slot_bytes;
+        if (x.mixedSlots()) return null;
+        const sl = x.s.peek(li, e) orelse return null;
+        return x.slotAddr(sl);
+    }
+
+    /// Whether held() points into a slot of the expert's own size (else the larger one's layout).
+    pub fn tight(x: *const XCache, li: usize) bool {
+        return x.isWideLayer(li) or (!x.resident(li) and x.two != null);
+    }
+
+    /// Sizes by bits (wide layers): a slot may be wider than its expert's matrices, so it is not copied from.
+    fn mixedSlots(x: *const XCache) bool {
+        return if (x.two) |w| w.by_bits else false;
+    }
+
+    /// Share of a layer's experts resident in the cache (resident: 1; else landed
+    /// slots / experts): what the streamer can reuse, not the slot quota. The
+    /// prefill cost model (xpf.zig heldShare) credits exactly this.
+    pub fn heldShare(x: *const XCache, li: usize) f32 {
+        if (x.resident(li)) return 1;
+        if (x.mixedSlots()) return 0;
+        return @floatCast(@as(f64, @floatFromInt(x.s.heldCount(li))) / @as(f64, @floatFromInt(x.experts)));
+    }
+
+    /// The main stream waits for fills still uploading on the fill stream (D3), as the
+    /// decode step's first pool reader does: for a reader outside it (prefill's streamer).
+    pub fn waitFills(x: *XCache) !void {
+        return x.fillsReady();
+    }
+
+    /// VRAM the slots and resident layers hold.
+    pub fn heldBytes(x: *const XCache) u64 {
+        var n: u64 = x.region.bytes();
+        for (x.res, 0..) |p, li| if (p != 0) {
+            n += if (x.isWideLayer(li)) x.rlen[li] else x.experts * x.slot_bytes;
+        };
+        return n;
+    }
+
+    /// Between steps (no fill pending): the first `nres` layers hold no slots, the others
+    /// `quota` each. Slabs are mapped before and unmapped after; an entry kept from a slab
+    /// that goes moves down first (a copy in VRAM). A refused map changes nothing.
+    pub fn setQuota(x: *XCache, nres: usize, quota: usize) !void {
+        const q = try x.gpa.alloc(usize, x.layers);
+        defer x.gpa.free(q);
+        for (q, 0..) |*v, l| v.* = if (l < nres) 0 else @min(quota, x.experts);
+        try x.setQuotas(q, quota);
+    }
+
+    /// setQuota with each layer's own quota (xshares); `quota` is the nominal one a layer.
+    pub fn setQuotas(x: *XCache, q: []const usize, quota: usize) !void {
+        if (x.two != null) return x.setTwo(q, quota);
+        hal.Backend.settle(); // (a round's pending layer counts against the slots it was routed with)
+        x.moves +%= 1;
+        try x.finishFills();
+        try x.fillsReady(); // the copy loop reads and writes pool slots fills may still hold (D3)
+        var total: usize = 0;
+        for (q) |v| total += @min(v, x.experts);
+        const r = &x.region;
+        const slabs = if (r.fixed) r.mapped else std.math.divCeil(usize, total * x.stride, r.slab) catch unreachable;
+        if (r.fixed and total * x.stride > r.bytes()) return error.Fixed;
+        if (slabs > r.mapped) try r.resize(slabs);
+        const cap = if (r.fixed) r.bytes() / x.stride else slabs * r.slab / x.stride;
+        const phys = try x.gpa.alloc(u32, total);
+        var phys_owned = true; // until installed below (errdefer frees the rest)
+        errdefer if (phys_owned) x.gpa.free(phys);
+        var taken = try std.DynamicBitSetUnmanaged.initEmpty(x.gpa, @max(cap, 1));
+        defer taken.deinit(x.gpa);
+        x.n_staged = 0;
+        const from = try x.s.resize(x.gpa, q);
+        defer x.gpa.free(from);
+        const none = std.math.maxInt(u32);
+        for (from, phys) |f, *p| {
+            p.* = none;
+            if (f >= 0 and x.phys[@intCast(f)] < cap) {
+                p.* = x.phys[@intCast(f)];
+                taken.set(p.*);
+            }
+        }
+        // s has the new layout now: phys is installed before any return below, so the
+        // two never disagree. A failed copy evicts its entry (and later moved ones,
+        // their copies skipped); the slabs stay mapped for the caller to retry.
+        var next: u32 = 0;
+        var moved: usize = 0;
+        var failed: ?anyerror = null;
+        for (from, phys, 0..) |f, *p, sl| if (p.* == none) {
+            while (taken.isSet(next)) next += 1;
+            taken.set(next);
+            if (f >= 0) {
+                if (failed != null) {
+                    x.s.evict(sl);
+                } else if (fail_copy != null and fail_copy.? == moved) {
+                    failed = error.GpuTransferFailed;
+                    x.s.evict(sl);
+                } else {
+                    hal.Backend.copy(x.pool + next * x.stride, x.pool + x.phys[@intCast(f)] * x.stride, x.slot_bytes, x.gpu.stream) catch |e| {
+                        failed = e;
+                        x.s.evict(sl);
+                    };
+                }
+                moved += 1;
+            }
+            p.* = next;
+        };
+        x.gpa.free(x.phys);
+        x.phys = phys;
+        phys_owned = false;
+        x.quota = quota;
+        if (failed) |e| return e;
+        if (slabs < r.mapped) {
+            hal.Backend.syncStream(x.gpu.stream) catch |e| return e; // slots and phys agree; slabs stay mapped
+            try r.resize(slabs);
+        }
+    }
+
+    /// setQuotas with slots of several sizes: the slabs that q's slots of the largest size would take, split by use.
+    fn setTwo(x: *XCache, q: []const usize, quota: usize) !void {
+        const w = &x.two.?;
+        hal.Backend.settle();
+        x.moves +%= 1;
+        try x.finishFills();
+        try x.fillsReady();
+        var arena = std.heap.ArenaAllocator.init(x.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const r = &x.region;
+        var total: usize = 0;
+        const on = try a.alloc(bool, x.layers);
+        for (q, on) |v, *o| {
+            total += @min(v, x.experts);
+            o.* = v > 0;
+        }
+        const slabs = @min(r.maxSlabs(), std.math.divCeil(usize, total * x.stride, r.slab) catch unreachable);
+        const sp = try xsizes.split(a, &x.s, w.sh, slabs, on, xshares.floor);
+        if (slabs > r.mapped) try r.resize(slabs);
+        var n: usize = 0;
+        for (0..w.sh.n) |c| for (sp.q[c]) |v| {
+            n += v;
+        };
+        const class_of = try a.alloc(u8, n);
+        const num = try a.alloc(?u32, n);
+        const phys = try x.gpa.alloc(u32, n);
+        var phys_owned = true; // until installed below, as in setQuotas
+        errdefer if (phys_owned) x.gpa.free(phys);
+        var quotas: [NC][]const usize = undefined;
+        for (&quotas, sp.q) |*d, v| d.* = v;
+        const from = try x.s.resizeN(x.gpa, quotas[0..w.sh.n]);
+        defer x.gpa.free(from);
+        // from here on s has the new layout: nothing returns before phys agrees with it
+        for (0..x.layers) |l| for (0..w.sh.n) |c| {
+            const g = x.s.range(l, @intCast(c));
+            @memset(class_of[g[0]..g[1]], @intCast(c));
+        };
+        for (from, num) |f, *v| v.* = if (f >= 0) x.phys[@intCast(f)] else null;
+        x.n_staged = 0;
+        var failed: ?anyerror = null;
+        if (xsizes.place(a, w.sh, r.slab, w.slabs[0..slabs], sp.slabs, class_of, num, phys)) |pl| {
+            for (pl.lost) |sl| x.s.evict(sl);
+            for (pl.moves, 0..) |m, i| {
+                if (failed == null and fail_copy != null and fail_copy.? == i) failed = error.GpuTransferFailed;
+                if (failed == null) hal.Backend.copy(x.pool + @as(usize, m.to) * w.sh.unit, x.pool + @as(usize, m.from) * w.sh.unit, w.sh.bytes[class_of[m.slot]], x.gpu.stream) catch |e| {
+                    failed = e;
+                };
+                if (failed != null) x.s.evict(m.slot); // (as setQuotas: this entry and the later ones)
+            }
+        } else |e| { // no memory for the plan: every entry given up, the slots in slab order
+            failed = e;
+            for (0..n) |sl| x.s.evict(sl);
+            var s_at: usize = 0;
+            for (sp.slabs, 0..) |k, c| {
+                @memset(w.slabs[s_at..][0..k], @intCast(c));
+                s_at += k;
+            }
+            var at: [NC][2]usize = @splat(.{ 0, 0 });
+            for (phys, class_of) |*p, c| {
+                const f = &at[c];
+                while (w.slabs[f[0]] != c or f[1] == w.sh.per[c]) f.* = .{ f[0] + 1, 0 };
+                p.* = w.sh.number(r.slab, f[0], f[1], c);
+                f[1] += 1;
+            }
+        }
+        x.gpa.free(x.phys);
+        x.phys = phys;
+        phys_owned = false;
+        x.quota = quota;
+        @memcpy(w.room, q);
+        if (failed) |e| return e;
+        if (slabs < r.mapped) {
+            try hal.Backend.syncStream(x.gpu.stream);
+            try r.resize(slabs);
+        }
+    }
+
+    /// Every o.rebal tokens (and once the last session's counts are read): with several sizes, the slabs and slots by the
+    /// counts now, if that holds 2 % more of the uses.
+    pub fn rebalanceTwo(x: *XCache) !void {
+        const w = if (x.two) |*w| w else return;
+        var arena = std.heap.ArenaAllocator.init(x.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const on = try a.alloc(bool, x.layers);
+        const q = try a.dupe(usize, w.room);
+        var now: [NC][]usize = undefined;
+        for (&now) |*v| v.* = try a.alloc(usize, x.layers);
+        for (q, on, 0..) |v, *o, l| {
+            o.* = v > 0;
+            for (0..NC) |c| {
+                const g = x.s.range(l, @intCast(c));
+                now[c][l] = g[1] - g[0];
+            }
+        }
+        const sp = try xsizes.split(a, &x.s, w.sh, x.region.mapped, on, xshares.floor);
+        if (try xsizes.worth(a, &x.s, sp.q) > 1.02 * try xsizes.worth(a, &x.s, now)) try x.setQuotas(q, x.quota);
+    }
+
+    /// Publish a filled layer (every expert at p + e * slot_bytes), or take one back (p = 0;
+    /// the caller frees it once the GPU is done with it).
+    pub fn setResident(x: *XCache, li: usize, p: Ptr) !void {
+        hal.Backend.settle();
+        x.moves +%= 1;
+        if (x.res.len == 0) {
+            x.res = try x.gpa.alloc(Ptr, x.layers);
+            @memset(x.res, 0);
+        }
+        if (p != 0) try x.residentReady(li);
+        x.res[li] = p;
+    }
+
+    /// At the start of a token: refill the budget of fills.
+    pub fn beginToken(x: *XCache) void {
+        x.landDone();
+        x.s.beginToken();
+        x.n_staged = 0;
+        x.fills_waited = false; // every token waits once, filled or not: its graph segments stay put
+    }
+
+    /// Background fills whose uploads are done: lookups find them now.
+    fn landDone(x: *XCache) void {
+        if (x.s.n_flying > 0 and hal.Backend.eventDone(x.fdone)) x.s.landFlying();
+    }
+
+    /// Wait for the background fills and land them: before slots move or their VRAM goes.
+    pub fn finishFills(x: *XCache) !void {
+        if (x.s.n_flying == 0) return;
+        try hal.Backend.syncEvent(x.fdone);
+        x.s.landFlying();
+    }
+
+    /// After a miss: the expert may be admitted (xslots), filled after the step.
+    pub fn missed(x: *XCache, li: usize, e: usize, bp: bpx.Layer) !void {
+        x.lbp[li] = bp;
+        _ = x.s.missed(li, e);
+    }
+
+    /// Decide the token's fills (xslots.endToken); how many.
+    pub fn decide(x: *XCache) usize {
+        if (x.s.n_flying > 0) return 0; // (flushFills asks again whether they are done)
+        x.s.endToken();
+        return x.s.n_pending;
+    }
+
+    /// Decide the token's fills and stage them now (while the GPU runs the lm_head);
+    /// flushFills uploads.
+    pub fn prepFills(x: *XCache) !void {
+        return x.prepFillsPool(x.fill_pool);
+    }
+
+    /// Stage queued expert fills across the CPU thread pool when multiple fills are pending.
+    pub fn prepFillsPool(x: *XCache, pool: ?*@import("../../hardware/cpu/pool.zig").Pool) !void {
+        x.s.endToken();
+        const s = &x.s;
+        if (x.n_staged >= s.n_pending) return;
+        const start = x.n_staged;
+        const count = s.n_pending - start;
+        // fills that upload from the registered RAM need no staging
+        var need: usize = 0;
+        for (s.pending[start..s.n_pending]) |p| {
+            const bp = x.lbp[p.li];
+            if (x.pieces(x.slotOff(p.li, p.e, bp), &bp.gu[p.e], &bp.dn[p.e]) == null) need += 1;
+        }
+        if (need == 0) {
+            x.n_staged = s.n_pending;
+            return;
+        }
+        // Wait on the host for the fill stream to finish reading the staging buffer.
+        if (x.sent != null) try hal.Backend.syncEvent(x.sent);
+        if (pool != null and need >= 2) {
+            const Job = struct {
+                x: *const XCache,
+                start: usize,
+                fn work(ptr: *anyopaque, ti: usize) void {
+                    const j: *@This() = @ptrCast(@alignCast(ptr));
+                    const i = j.start + ti;
+                    const p = j.x.s.pending[i];
+                    const bp = j.x.lbp[p.li];
+                    const o = j.x.slotOff(p.li, p.e, bp);
+                    if (j.x.pieces(o, &bp.gu[p.e], &bp.dn[p.e]) != null) return;
+                    stageAt(o, &bp.gu[p.e], &bp.dn[p.e], j.x.rowbuf[i * j.x.slot_bytes ..][0..o[4]]);
+                }
+            };
+            var job: Job = .{ .x = x, .start = start };
+            pool.?.run(count, &job, Job.work);
+        } else {
+            for (s.pending[start..s.n_pending], start..) |p, i| {
+                const bp = x.lbp[p.li];
+                const o = x.slotOff(p.li, p.e, bp);
+                if (x.pieces(o, &bp.gu[p.e], &bp.dn[p.e]) != null) continue;
+                stageAt(o, &bp.gu[p.e], &bp.dn[p.e], x.buf(i)[0..o[4]]);
+            }
+        }
+        x.n_staged = s.n_pending;
+    }
+
+    fn buf(x: *XCache, i: usize) []u8 {
+        return x.rowbuf[i * x.slot_bytes ..][0..x.slot_bytes];
+    }
+
+    /// After the step (outside any graph segment): upload the queued experts on the fill
+    /// stream and only then let lookups find them. The uploads run ahead of the next token
+    /// (D3); the first kernel that reads the pool waits on fdone in hitKernels. A fill is
+    /// only ever queued by flushFills, so fdone names exactly the slots lookups can hit.
+    /// Every pool reader waits on it first: hitKernels (pool_ == pool), runEntries (ent
+    /// may name pool slots), and setQuotas' copies below. Resident reads never do.
+    pub fn flushFills(x: *XCache) !void {
+        defer if (x.after_step) |h| h.f(h.ctx); // last: after the fills' uploads are queued
+        defer x.rebalance();
+        defer if (@import("../loading/xtier.zig").current) |t| @import("xhome.zig").tell(&x.s, t);
+        defer x.n_staged = 0;
+        x.landDone();
+        if (x.s.n_flying > 0) return;
+        try x.prepFills();
+        if (x.s.n_pending == 0) return;
+        // The copy stream waits on the main stream's tail first: a slot being overwritten
+        // may still be read by the step's last kernels (and rowbuf reused, below, is
+        // covered by prepFills' syncEvent on sent). The tail event is recorded here, so
+        // this wait drains nothing already queued behind it: uploads only.
+        if (x.fstream == null) { // (all three or none: a half-made set would fail every later flush)
+            const st = hal.Backend.createStream() orelse return error.NoGpu;
+            const done = hal.Backend.createEvent();
+            const main = hal.Backend.createEvent();
+            if (done == null or main == null) {
+                if (done) |e| hal.Backend.destroyEvent(e);
+                if (main) |e| hal.Backend.destroyEvent(e);
+                hal.Backend.destroyStream(st);
+                return error.NoGpu;
+            }
+            x.fstream = st;
+            x.fdone = done;
+            x.fmain = main;
+        }
+        try x.gpu.segEnd(); // fmain must name the step's last launches, not sit inside a live segment
+        try hal.Backend.recordEvent(x.fmain, x.gpu.stream);
+        try hal.Backend.waitEvent(x.fstream, x.fmain);
+        if (x.sent == null) x.sent = hal.Backend.createEvent();
+        if (x.sent == null) return error.NoGpu; // (no sent: prepFills could not wait for the uploads reading rowbuf)
+        // sent now names the copy stream: prepFills syncs it before rowbuf is rewritten.
+        errdefer hal.Backend.recordEvent(x.sent, x.fstream) catch {};
+        errdefer hal.Backend.recordEvent(x.fdone, x.fstream) catch {};
+        for (x.s.pending[0..x.s.n_pending], 0..) |p, i| {
+            const dst = x.slotAddr(p.slot);
+            const bp = x.lbp[p.li];
+            const o = x.slotOff(p.li, p.e, bp);
+            if (x.pieces(o, &bp.gu[p.e], &bp.dn[p.e])) |ps| {
+                for (ps) |pc| try hal.Backend.upload(dst + pc.off, pc.src, x.fstream);
+            } else try hal.Backend.upload(dst, x.buf(i)[0..o[4]], x.fstream);
+        }
+        // (recorded before land: slots must not become hits with no event naming their uploads)
+        try hal.Backend.recordEvent(x.sent, x.fstream);
+        try hal.Backend.recordEvent(x.fdone, x.fstream);
+        if (x.background) x.s.launch() else x.s.land();
+        x.fills_waited = false;
+    }
+
+    /// The main stream waits for the queued fills before a kernel reads the pool. The open
+    /// segment ends first (put() does the same): a recorded graph has no node for the wait,
+    /// so the wait goes on the stream between segments and later launches start a new one.
+    /// The segment ends once a token whether or not anything was filled (beginToken): a cut
+    /// only after fills moved every later segment's number, and the step's graphs were
+    /// re-recorded each time a token with fills followed one without.
+    fn fillsReady(x: *XCache) !void {
+        if (x.fills_waited or x.background) return; // (background: a slot lookups find is written)
+        try x.gpu.segEnd();
+        if (x.fdone != null) try hal.Backend.waitEvent(x.gpu.stream, x.fdone);
+        x.fills_waited = true;
+    }
+
+    /// Every o.rebal tokens: shift slots toward hotter layers with hysteresis (xshares), same total.
+    fn rebalance(x: *XCache) void {
+        const rb = x.s.o.rebal;
+        if (rb == 0 or x.s.token < rb or x.s.token % rb != 0 or x.s.n_pending != 0) return; // (setQuotas waits for flying fills)
+        if (x.two != null) return x.rebalanceTwo() catch {};
+        const q = x.gpa.alloc(usize, x.layers) catch return;
+        defer x.gpa.free(q);
+        const moved = xshares.sharesHyst(x.gpa, &x.s, xshares.floor, xshares.margin, 0, q) catch return;
+        if (moved >= xshares.min_moves) x.setQuotas(q, x.quota) catch {};
+    }
+
+    /// Copy one expert into b and upload it to dst.
+    fn fillAt(x: *XCache, dst: Ptr, gu: *const bpx.XMat, dn: *const bpx.XMat, b: []u8) !void {
+        x.stage(gu, dn, b);
+        try hal.Backend.upload(dst, b, x.gpu.stream);
+    }
+
+    /// One expert's slot bytes into b: its tiles and scales as stored, copied (the rest of
+    /// a block, for a format narrower than the slot's, zero).
+    pub fn stage(x: *const XCache, gu: *const bpx.XMat, dn: *const bpx.XMat, b: []u8) void {
+        std.debug.assert(b.len == x.slot_bytes and gu.kind.bits() <= x.bits[0] and dn.kind.bits() <= x.bits[1]);
+        stageAt(.{ x.off[0], x.off[1], x.off[2], x.off[3], x.slot_bytes }, gu, dn, b);
+    }
+
+    fn stageAt(o: [5]usize, gu: *const bpx.XMat, dn: *const bpx.XMat, b: []u8) void {
+        put(gu, b[o[0]..o[1]], b[o[1]..o[2]]);
+        put(dn, b[o[2]..o[3]], b[o[3]..o[4]]);
+    }
+
+    /// Upload (li, e) into pool slot sl now, through rowbuf (xfreq's seeding, before any step).
+    pub fn fillSlot(x: *XCache, li: usize, e: usize, sl: usize, bp: bpx.Layer) !void {
+        const o = x.slotOff(li, e, bp);
+        stageAt(o, &bp.gu[e], &bp.dn[e], x.rowbuf[0..o[4]]);
+        try hal.Backend.upload(x.slotAddr(sl), x.rowbuf[0..o[4]], x.gpu.stream);
+        try hal.Backend.syncStream(x.gpu.stream); // before rowbuf is written again
+    }
+
+    fn put(m: *const bpx.XMat, tiles: []u8, scales: []u8) void {
+        const tb = m.n_row_tiles * m.n_groups * m.kind.tileBytes();
+        const sb = m.rows * m.n_groups * 2;
+        @memcpy(tiles[0..tb], m.data[0..tb]);
+        @memset(tiles[tb..], 0);
+        @memcpy(scales[0..sb], std.mem.sliceAsBytes(m.scales[0 .. sb / 2]));
+        @memset(scales[sb..], 0);
+    }
+
+    /// Run the hits (slots and weights, at most max_hits) on x, whose int8 copy is xq/xs;
+    /// the weighted sum lands in yg. The launches are the same whatever the hits.
+    pub fn run(x: *XCache, slots: []const u32, weights: []const f32, xq: Ptr, xs: Ptr) !void {
+        try x.putHits(slots, weights);
+        return x.runOn(x.pool, x.poolStride(), xq, xs, x.yg);
+    }
+
+    /// x [hidden] in VRAM as int8 per 64, rounded as the CPU's experts round it (the GPU's
+    /// own int8 copies round ties to even): the input of runHits for unrotated experts.
+    pub fn quantIn(x: *XCache, xf: Ptr) ![2]Ptr {
+        var px = xf;
+        var pq = x.xq;
+        var ps = x.xs;
+        var c: u32 = @intCast(x.hidden);
+        var p = [_]?*anyopaque{ &px, &pq, &ps, &c };
+        try x.gpu.launch(x.k[4], .{ @intCast((x.hidden / 64 + 7) / 8), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+        return .{ x.xq, x.xs };
+    }
+
+    /// run on the hits already in table/wts (xroute.zig's lookup put them there).
+    pub fn runHits(x: *XCache, xq: Ptr, xs: Ptr) !void {
+        return x.runOn(x.pool, x.poolStride(), xq, xs, x.yg);
+    }
+
+    /// The hits' outputs into yk, unsummed: sumMixed adds them with the CPU's.
+    pub fn runEach(x: *XCache, slots: []const u32, xq: Ptr, xs: Ptr) !void {
+        const pb = x.putbuf;
+        const tbl = std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(pb[0 .. 1 + max_hits]));
+        tbl[0] = @intCast(slots.len);
+        @memset(tbl[1..], 0);
+        @memcpy(tbl[1..][0..slots.len], slots);
+        try x.gpu.put(x.table, pb[0 .. 1 + max_hits]);
+        return x.hitKernels(x.pool, x.poolStride(), x.table, xq, xs, x.yk);
+    }
+
+    /// y = sum over the routed experts in routing order of w[o] * expert o's output, as the
+    /// CPU sums them (moe.runExperts): codes[o] is hit i (runHits' order) or miss_bit | i, the
+    /// CPU's row i of cpu. Placement changes no bit of y.
+    pub fn sumMixed(x: *XCache, codes: []const u32, w: []const f32, cpu: []const f32, y: Ptr) !void {
+        const H = x.hidden;
+        const mb = x.mixbuf;
+        const head = std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(mb[0 .. 1 + max_hits]));
+        head[0] = @intCast(codes.len);
+        @memcpy(head[1..][0..codes.len], codes);
+        @memcpy(mb[1 + max_hits ..][0..w.len], w);
+        @memcpy(mb[mix_head..][0..cpu.len], cpu);
+        // head and rows in two puts (the rows alone reach handoff.max_n on the real model),
+        // both at fixed sizes: k_fetch's length is a launch parameter, so rows sized by this
+        // token's misses changed the segment's graph signature (a re-record whenever the
+        // miss count moved; no misses even cut the segment). Rows past cpu.len go unread.
+        try x.gpu.put(x.mix, mb[0..mix_head]);
+        try x.gpu.put(x.mix + mix_head * 4, mb[mix_head..][0 .. max_hits * H]);
+        var yk = x.yk;
+        var yc = x.mix + mix_head * 4;
+        var ord = x.mix;
+        var wp = x.mix + (1 + max_hits) * 4;
+        var cnt = x.table;
+        var yp = y;
+        var Hu: u32 = @intCast(H);
+        var p = [_]?*anyopaque{ &yk, &yc, &ord, &wp, &cnt, &yp, &Hu };
+        try x.gpu.launch(x.k[2], .{ @intCast((H + 255) / 256), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    /// run on resident layer li: `experts` are expert numbers; the sum into y.
+    pub fn runLayer(x: *XCache, li: usize, experts: []const u32, weights: []const f32, xq: Ptr, xs: Ptr, y: Ptr) !void {
+        try x.putHits(experts, weights);
+        return x.runOn(x.res[li], x.slot_bytes, xq, xs, y);
+    }
+
+    /// Run resident layer li on what route chose, the sum written to y: nothing comes back.
+    pub fn runRouted(x: *XCache, li: usize, xq: Ptr, xs: Ptr, y: Ptr) !void {
+        return x.runOn(x.res[li], x.slot_bytes, xq, xs, y);
+    }
+
+    /// runRouted for row r of a routeRows launch.
+    pub fn runRoutedRow(x: *XCache, li: usize, r: usize, k: usize, xq: Ptr, xs: Ptr, y: Ptr) !void {
+        return x.runRowStride(x.res[li], x.slot_bytes, x.table + r * (1 + k) * 4, x.wts + r * k * 4, xq, xs, y);
+    }
+
+    /// moe.route on the GPU: the choice into table, the weights into wts.
+    pub fn route(x: *XCache, logits: Ptr, experts: usize, k: usize, norm: bool) !void {
+        return x.routeAt(logits, experts, k, norm, x.table, x.wts);
+    }
+
+    fn routeAt(x: *XCache, logits: Ptr, experts: usize, k: usize, norm: bool, table: Ptr, wts: Ptr) !void {
+        var lp = logits;
+        var e: u32 = @intCast(experts);
+        var kk: u32 = @intCast(k);
+        var nm: u32 = @intFromBool(norm);
+        var tb = table;
+        var wp = wts;
+        var p = [_]?*anyopaque{ &lp, &e, &kk, &nm, &tb, &wp };
+        try x.gpu.launch(x.k[3], .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &p);
+    }
+
+    /// n rows of moe.route in one launch: row r's choice into table [r (1 + k)], its
+    /// weights at wts + r k. Without k_route_rows (Vulkan, HIP, Metal) or for one row, n
+    /// k_route launches, each at its row's place: the same bytes.
+    pub fn routeRows(x: *XCache, logits: Ptr, experts: usize, k: usize, norm: bool, n: usize) !void {
+        if (n == 0) return;
+        std.debug.assert(k <= max_hits);
+        // table/wts hold the round's rows: reserveRows(n) at its start (a capture can't allocate)
+        if (n > x.route_rows) return error.RouteRowsUnreserved;
+        if (n == 1 or x.k[6] == null) {
+            for (0..n) |r| try x.routeAt(logits + r * experts * 4, experts, k, norm, x.table + r * (1 + k) * 4, x.wts + r * k * 4);
+            return;
+        }
+        var lp = logits;
+        var e: u32 = @intCast(experts);
+        var kk: u32 = @intCast(k);
+        var nm: u32 = @intFromBool(norm);
+        var tb = x.table;
+        var wp = x.wts;
+        var p = [_]?*anyopaque{ &lp, &e, &kk, &nm, &tb, &wp };
+        try x.gpu.launch(x.k[6], .{ @intCast(n), 1, 1 }, .{ 32, 1, 1 }, 0, &p);
+    }
+
+    /// Before a round of n rows: table/wts hold n rows. They are sized once at init
+    /// (max_route_rows), so this only checks: reallocating would move the pointers
+    /// the plain step's recorded graphs hashed in, forcing their re-recording.
+    pub fn reserveRows(x: *XCache, n: usize) !void {
+        if (n <= x.route_rows) return;
+        return error.RouteRowsUnreserved;
+    }
+
+    fn putHits(x: *XCache, slots: []const u32, weights: []const f32) !void {
+        var tbl: [1 + max_hits]u32 = @splat(0);
+        tbl[0] = @intCast(slots.len);
+        @memcpy(tbl[1..][0..slots.len], slots);
+        var w: [max_hits]f32 = @splat(0);
+        @memcpy(w[0..weights.len], weights);
+        try x.gpu.put(x.table, std.mem.bytesAsSlice(f32, std.mem.sliceAsBytes(&tbl)));
+        try x.gpu.put(x.wts, &w);
+    }
+
+    /// The hits in table/wts on pool, the weighted sum into y.
+    fn runOn(x: *XCache, pool_: Ptr, stride: usize, xq: Ptr, xs: Ptr, y: Ptr) !void {
+        return x.runRowStride(pool_, stride, x.table, x.wts, xq, xs, y);
+    }
+
+    fn runRowStride(x: *XCache, pool_: Ptr, stride: usize, table: Ptr, wts: Ptr, xq: Ptr, xs: Ptr, y: Ptr) !void {
+        try x.hitKernels(pool_, stride, table, xq, xs, x.yk);
+        var yk = x.yk;
+        var yc: Ptr = 0;
+        var ord: Ptr = 0;
+        var wp = wts;
+        var cnt = table;
+        var yp = y;
+        var Hu: u32 = @intCast(x.hidden);
+        var p = [_]?*anyopaque{ &yk, &yc, &ord, &wp, &cnt, &yp, &Hu };
+        try x.gpu.launch(x.k[2], .{ @intCast((x.hidden + 255) / 256), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    /// Whether multi-row grouped verify/serving expert batching is enabled (ZINC_ROUND_BATCH=0 disables).
+    var batch_cached: ?bool = null;
+    pub fn batchOn() bool {
+        if (batch_cached == null) batch_cached = if (libc.getenv("ZINC_ROUND_BATCH")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        return batch_cached.?;
+    }
+
+    pub fn canBatchRows(x: *const XCache, rotated: bool) bool {
+        if (x.on_mix and (if (x.on_wide) x.kz[2] else x.km[1]) == null) return false;
+        if (!batchOn() or x.kb[0] == null or x.kb[1] == null or x.kb[2] == null or x.kb[3] == null or x.hidden > 2048 or x.inter > 2048) return false;
+        return !rotated or (x.kb[4] != null and x.kb[5] != null);
+    }
+
+    /// Quantize (and FWHT-rotate when rot_seed is set) n contiguous rows from x_in into xq/xs.
+    pub fn quantRows(x: *XCache, x_in: Ptr, xq: Ptr, xs: Ptr, n: usize, rot_seed: ?u32) !void {
+        if (rot_seed) |s| {
+            var px = x_in;
+            var pq = xq;
+            var ps = xs;
+            var Hu: u32 = @intCast(x.hidden);
+            var su: u32 = s;
+            var p = [_]?*anyopaque{ &px, &pq, &ps, &Hu, &su };
+            try x.gpu.launch(x.kb[4].?, .{ @intCast(n), 1, 1 }, .{ 1024, 1, 1 }, 0, &p);
+            return;
+        }
+        var px = x_in;
+        var pq = xq;
+        var ps = xs;
+        var cols: u32 = @intCast(n * x.hidden);
+        var p = [_]?*anyopaque{ &px, &pq, &ps, &cols };
+        try x.gpu.launch(x.k[4], .{ @intCast((n * x.hidden / 64 + 7) / 8), 1, 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    /// Whether n rows (table capacity cap) take the grouped path: xe_group, the batched
+    /// path's own guards (canBatchRows, ZINC_ROUTE_ROWS), and the k_xe_g_* kernels present
+    /// (probed once; a missing one means the batched path).
+    pub fn groupedFor(x: *XCache, n: usize, cap: usize, rotated: bool) bool {
+        if (!groupedOn() or x.on_mix or x.two != null or n < 2 or n > cap or !rowsBatched() or !x.canBatchRows(rotated) or x.kg_bad) return false;
+        x.ensureGrouped() catch {
+            x.kg_bad = true;
+            return false;
+        };
+        return true;
+    }
+
+    fn ensureGrouped(x: *XCache) !void {
+        if (x.kg[0] != null) return;
+        x.kg = .{ try x.gpu.func("k_xe_g_mv"), try x.gpu.func("k_xe_g_act"), try x.gpu.func("k_xe_g_act_rot"), try x.gpu.func("k_xe_g_route"), try x.gpu.func("k_xe_g_rot_x") };
+    }
+
+    /// moe.route for n rows in one launch (grid.x = n): row r's [k | ids..] into
+    /// tables + r (1 + max_hits), its weights into wts + r max_hits, and the hit indices
+    /// in routing order into ord + r (1 + max_hits) for sumRows. CUDA only (groupedOn).
+    pub fn routeN(x: *XCache, logits: Ptr, n: usize, experts: usize, k: usize, norm: bool, tables: Ptr, ord: Ptr, wts: Ptr) !void {
+        try x.ensureGrouped();
+        var lp = logits;
+        var e: u32 = @intCast(experts);
+        var kk: u32 = @intCast(k);
+        var nm: u32 = @intFromBool(norm);
+        var tb = tables;
+        var od = ord;
+        var wp = wts;
+        var mh: u32 = max_hits;
+        var p = [_]?*anyopaque{ &lp, &e, &kk, &nm, &tb, &od, &wp, &mh };
+        try x.gpu.launch(x.kg[3], .{ @intCast(n), 1, 1 }, .{ 32, 1, 1 }, 0, &p);
+    }
+
+    /// R x for n rows at once (grid.y = n): each row's int8 into its own slice of xq/xs,
+    /// the grouped counterpart of xrot.XRot.x (which writes one shared buffer).
+    pub fn rotXGrouped(x: *XCache, xp: Ptr, n: usize, xq: Ptr, xs: Ptr, seed: u32) !void {
+        try x.ensureGrouped();
+        var px = xp;
+        var pq = xq;
+        var ps = xs;
+        var cols: u32 = @intCast(x.hidden);
+        var sd = seed;
+        var nr: u32 = @intCast(n);
+        var p = [_]?*anyopaque{ &px, &pq, &ps, &cols, &sd, &nr };
+        try x.gpu.launch(x.kg[4], .{ 1, @intCast(n), 1 }, .{ 1024, 1, 1 }, 0, &p);
+    }
+
+    /// n rows' hits (tables [n][1 + max_hits], as hitsRow's, at most kb <= max_hits a row):
+    /// gate_up, act and down once per layer for all rows (k_xe_g_mv/act), each distinct
+    /// expert read once for the rows that chose it. Row r's x is at xq + r hidden; each
+    /// (row, hit) lands in yk at (r max_hits + hit) hidden, where hitsRow puts it, for the
+    /// caller's sumRows to sum each row in routing order. grid.y is the n kb (row, hit)
+    /// pairs, not the data-dependent count of hits or experts: recorded launches replay.
+    pub fn hitsGrouped(x: *XCache, pool_: Ptr, stride: usize, tables: Ptr, n: usize, kb: usize, xq: Ptr, xs: Ptr, yk_: Ptr, ws: GroupWs) !void {
+        std.debug.assert(kb <= max_hits and n < 1 << 16);
+        if (pool_ == x.pool) try x.fillsReady();
+        try x.ensureGrouped();
+        if (n == 0 or kb == 0) return;
+        const I = x.inter;
+        const H = x.hidden;
+        const gy: u32 = @intCast(n * kb);
+        const tz: u32 = @intCast((n + 7) / 8); // an expert's rows, 8 a block
+        var pool = pool_;
+        var tb = tables;
+        var nu: u32 = @intCast(n);
+        var kbu: u32 = @intCast(kb);
+        var mhu: u32 = max_hits;
+        var sb: u64 = stride;
+        var pxq = xq;
+        var pxs = xs;
+        // gate_up: token rows in, (row, hit) rows out
+        var moff: u64 = x.off[0];
+        var soff: u64 = x.off[1];
+        var istride: u32 = @intCast(H);
+        var mode: u32 = 0;
+        var gu = ws.gu;
+        var nrow: u32 = @intCast(2 * I);
+        var cols: u32 = @intCast(H);
+        var zp: f32 = x.layer_zp[0];
+        var L1 = lanes(H);
+        var f1: u32 = x.kinds[0].gpuFmt();
+        var p1 = [_]?*anyopaque{ &pool, &tb, &nu, &kbu, &mhu, &sb, &moff, &soff, &pxq, &pxs, &istride, &mode, &gu, &nrow, &cols, &zp, &L1, &f1 };
+        try x.gpu.launch(x.kg[0], .{ blocks(2 * I), gy, tz }, .{ 256, 1, 1 }, 0, &p1);
+        // act, per (row, hit)
+        var aq = ws.aq;
+        var as_ = ws.as_;
+        var Iu: u32 = @intCast(I);
+        if (x.rot != null) {
+            var sd = x.rot_seed;
+            var p2 = [_]?*anyopaque{ &gu, &tb, &kbu, &mhu, &aq, &as_, &Iu, &sd };
+            try x.gpu.launch(x.kg[2], .{ gy, 1, 1 }, .{ @intCast(@min(1024, I / 2)), 1, 1 }, 0, &p2);
+        } else {
+            var p2 = [_]?*anyopaque{ &gu, &tb, &kbu, &mhu, &aq, &as_, &Iu };
+            try x.gpu.launch(x.kg[1], .{ @intCast((I / 64 + 7) / 8), gy, 1 }, .{ 256, 1, 1 }, 0, &p2);
+        }
+        // down: (row, hit) rows in and out
+        var moff2: u64 = x.off[2];
+        var soff2: u64 = x.off[3];
+        var istride2: u32 = @intCast(I);
+        var mode2: u32 = 1;
+        var yk = yk_;
+        var rows2: u32 = @intCast(H);
+        var cols2: u32 = @intCast(I);
+        var zp2: f32 = x.layer_zp[1];
+        var L2 = lanes(I);
+        var f2: u32 = x.kinds[1].gpuFmt();
+        var p3 = [_]?*anyopaque{ &pool, &tb, &nu, &kbu, &mhu, &sb, &moff2, &soff2, &aq, &as_, &istride2, &mode2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
+        try x.gpu.launch(x.kg[0], .{ blocks(H), gy, tz }, .{ 256, 1, 1 }, 0, &p3);
+    }
+
+    /// Batched gate_up, act, down across n <= 16 rows: groups distinct experts so each expert's weights load once.
+    pub fn hitsRowsBatch(x: *XCache, pool_: Ptr, table: Ptr, tstride: usize, n: usize, xq: Ptr, xs: Ptr, b_gu: Ptr, b_aq: Ptr, b_as: Ptr, b_grp: Ptr, yk: Ptr, dn_rot_seed: ?u32) !void {
+        std.debug.assert(n >= 1 and n <= 16);
+        if (pool_ == x.pool) try x.fillsReady();
+        const stride = if (pool_ == x.pool) x.poolStride() else x.slot_bytes;
+        const I = x.inter;
+        const H = x.hidden;
+        {
+            var pt = table;
+            var nu: u32 = @intCast(n);
+            var ts: u32 = @intCast(tstride);
+            var pg = b_grp;
+            var p0 = [_]?*anyopaque{ &pt, &nu, &ts, &pg };
+            try x.gpu.launch(x.kb[0].?, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &p0);
+            if (side) |sc| try sc.after(x.gpu);
+        }
+        const max_g: u32 = @intCast(n * max_hits);
+        var pool = pool_;
+        var pg = b_grp;
+        var sb: u64 = stride;
+        const off = x.layerOff(pool_);
+        var moff: u64 = off[0];
+        var soff: u64 = off[1];
+        var pxq = xq;
+        var pxs = xs;
+        var xr1: u64 = H;
+        var xh1: u64 = 0;
+        var gu = b_gu;
+        var ors1: u32 = @intCast(max_hits * 2 * I);
+        var nrow: u32 = @intCast(2 * I);
+        var cols: u32 = @intCast(H);
+        var zp: f32 = x.layer_zp[0];
+        var L1 = lanes(H);
+        var f1: u32 = x.kinds[0].gpuFmt();
+        var p1 = [_]?*anyopaque{ &pool, &pg, &sb, &moff, &soff, &pxq, &pxs, &xr1, &xh1, &gu, &ors1, &nrow, &cols, &zp, &L1, &f1 };
+        const cls = x.residentClasses(pool_);
+        if (x.on_mix) try x.mixGroups(pool_, stride, b_grp, xq, xs, .{ H, 0 }, b_gu, ors1, 0, cls, max_g) else if (x.tpFor(f1, 2 * I, H)) |ktp| {
+            var p1t = [_]?*anyopaque{ &pool, &pg, &sb, &moff, &soff, &pxq, &pxs, &xr1, &xh1, &gu, &ors1, &nrow, &cols, &zp };
+            try x.gpu.launch(ktp, .{ blocks(2 * I), max_g, 1 }, .{ 128, 1, 1 }, 0, &p1t);
+        } else try x.gpu.launch(x.kb[1].?, .{ blocks(2 * I), max_g, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        if (side) |sc| try sc.after(x.gpu);
+        if (dn_rot_seed) |s| {
+            var pt = table;
+            var ts: u32 = @intCast(tstride);
+            var mhu: u32 = max_hits;
+            var aq = b_aq;
+            var as = b_as;
+            var Iu: u32 = @intCast(I);
+            var su: u32 = s;
+            var p2 = [_]?*anyopaque{ &gu, &pt, &ts, &mhu, &aq, &as, &Iu, &su };
+            try x.gpu.launch(x.kb[5].?, .{ max_hits, @intCast(n), 1 }, .{ @intCast(@min(1024, I / 2)), 1, 1 }, 0, &p2);
+            if (side) |sc| try sc.after(x.gpu);
+        } else {
+            var pt = table;
+            var ts: u32 = @intCast(tstride);
+            var mhu: u32 = max_hits;
+            var aq = b_aq;
+            var as = b_as;
+            var Iu: u32 = @intCast(I);
+            var p2 = [_]?*anyopaque{ &gu, &pt, &ts, &mhu, &aq, &as, &Iu };
+            try x.gpu.launch(x.kb[2].?, .{ @intCast((I / 64 + 7) / 8), max_hits, @intCast(n) }, .{ 256, 1, 1 }, 0, &p2);
+            if (side) |sc| try sc.after(x.gpu);
+        }
+        var moff2: u64 = off[2];
+        var soff2: u64 = off[3];
+        var aq = b_aq;
+        var as = b_as;
+        var xr2: u64 = max_hits * I;
+        var xh2: u64 = I;
+        var pyk = yk;
+        var ors2: u32 = @intCast(max_hits * H);
+        var rows2: u32 = @intCast(H);
+        var cols2: u32 = @intCast(I);
+        var zp2: f32 = x.layer_zp[1];
+        var L2 = lanes(I);
+        var f2: u32 = x.kinds[1].gpuFmt();
+        var p3 = [_]?*anyopaque{ &pool, &pg, &sb, &moff2, &soff2, &aq, &as, &xr2, &xh2, &pyk, &ors2, &rows2, &cols2, &zp2, &L2, &f2 };
+        if (x.on_mix) try x.mixGroups(pool_, stride, b_grp, b_aq, b_as, .{ max_hits * I, I }, yk, ors2, 1, cls, max_g) else if (x.tpFor(f2, H, I)) |ktp| {
+            var p3t = [_]?*anyopaque{ &pool, &pg, &sb, &moff2, &soff2, &aq, &as, &xr2, &xh2, &pyk, &ors2, &rows2, &cols2, &zp2 };
+            try x.gpu.launch(ktp, .{ blocks(H), max_g, 1 }, .{ 128, 1, 1 }, 0, &p3t);
+        } else try x.gpu.launch(x.kb[1].?, .{ blocks(H), max_g, 1 }, .{ 256, 1, 1 }, 0, &p3);
+        if (side) |sc| try sc.after(x.gpu);
+    }
+
+    /// Batched resident GPU-routed experts across n <= 16 rows (after routeRows).
+    pub fn runRoutedRowsBatch(x: *XCache, li: usize, n: usize, k: usize, xq: Ptr, xs: Ptr, b_gu: Ptr, b_aq: Ptr, b_as: Ptr, b_grp: Ptr, yk: Ptr, y: Ptr, dn_rot_seed: ?u32) !void {
+        try x.hitsRowsBatch(x.res[li], x.table, 1 + k, n, xq, xs, b_gu, b_aq, b_as, b_grp, yk, dn_rot_seed);
+        var pyk = yk;
+        var pt = x.table;
+        var ts: u32 = @intCast(1 + k);
+        var pw = x.wts;
+        var ws: u32 = @intCast(k);
+        var py = y;
+        var Hu: u32 = @intCast(x.hidden);
+        var mhu: u32 = max_hits;
+        var p4 = [_]?*anyopaque{ &pyk, &pt, &ts, &pw, &ws, &py, &Hu, &mhu };
+        try x.gpu.launch(x.kb[3].?, .{ @intCast((x.hidden + 255) / 256), @intCast(n), 1 }, .{ 256, 1, 1 }, 0, &p4);
+        if (side) |sc| try sc.after(x.gpu);
+    }
+
+    /// A row's hits (its own table, [count | slots]) unsummed into yk ([max_hits][H]) for
+    /// sumRows: pool is `pool` (its slab stride) or a resident layer's res[li] (slot_bytes).
+    pub fn hitsRow(x: *XCache, pool_: Ptr, table: Ptr, xq: Ptr, xs: Ptr, yk: Ptr) !void {
+        return x.hitKernels(pool_, if (pool_ == x.pool) x.poolStride() else x.slot_bytes, table, xq, xs, yk);
+    }
+
+    /// sumMixed for n rows (round_x.mixed): ord [n][1 + max_hits] codes, w [n][max_hits],
+    /// row r's hits at yk + r max_hits H, the CPU's rows at yc; row r's sum to y + r H.
+    pub fn sumRows(x: *XCache, n: usize, ord: Ptr, w: Ptr, yk: Ptr, yc: Ptr, y: Ptr) !void {
+        var pk = yk;
+        var pc = yc;
+        var po = ord;
+        var pw = w;
+        var py = y;
+        var Hu: u32 = @intCast(x.hidden);
+        var m: u32 = max_hits;
+        var p = [_]?*anyopaque{ &pk, &pc, &po, &pw, &py, &Hu, &m };
+        try x.gpu.launch(x.k[5], .{ @intCast((x.hidden + 255) / 256), @intCast(n), 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    /// A layer's k experts from k_xloop_route's entries (ent [8][4] addresses, a hit's slot or
+    /// a miss's mapped file bytes; cnt[0] = k, w the weights, all in route order): gate_up,
+    /// act, down into yk, summed into y in route order as runRouted's.
+    pub fn runEntries(x: *XCache, ent: Ptr, cnt: Ptr, w: Ptr, xq: Ptr, xs: Ptr, y: Ptr) !void {
+        try x.fillsReady(); // ent may name pool slots a fill is writing (D3)
+        if (x.kl == null) x.kl = try x.gpu.func("k_xloop_mv");
+        const I = x.inter;
+        const H = x.hidden;
+        var pe = ent;
+        var which: u32 = 0;
+        var c = cnt;
+        var pxq = xq;
+        var pxs = xs;
+        var xstride: u64 = 0;
+        var gu = x.gu;
+        var nrow: u32 = @intCast(2 * I);
+        var cols: u32 = @intCast(H);
+        var zp: f32 = x.layer_zp[0];
+        var L1 = lanes(H);
+        var f1: u32 = x.kinds[0].gpuFmt();
+        var p1 = [_]?*anyopaque{ &pe, &which, &c, &pxq, &pxs, &xstride, &gu, &nrow, &cols, &zp, &L1, &f1 };
+        try x.gpu.launch(x.kl, .{ blocks(2 * I), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        var aq = x.aq;
+        var as = x.as;
+        var Iu: u32 = @intCast(I);
+        var p2 = [_]?*anyopaque{ &gu, &c, &aq, &as, &Iu };
+        if (x.rot) |r| try r.act(gu, cnt, aq, as, I, max_hits, x.rot_seed) else try x.gpu.launch(x.k[1], .{ @intCast((I / 64 + 7) / 8), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p2);
+        var which2: u32 = 2;
+        var xstride2: u64 = I;
+        var yk = x.yk;
+        var rows2: u32 = @intCast(H);
+        var cols2: u32 = @intCast(I);
+        var zp2: f32 = x.layer_zp[1];
+        var L2 = lanes(I);
+        var f2: u32 = x.kinds[1].gpuFmt();
+        var p3 = [_]?*anyopaque{ &pe, &which2, &c, &aq, &as, &xstride2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
+        try x.gpu.launch(x.kl, .{ blocks(H), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p3);
+        var yc: Ptr = 0;
+        var ord: Ptr = 0;
+        var wp = w;
+        var yp = y;
+        var Hu: u32 = @intCast(H);
+        var p4 = [_]?*anyopaque{ &yk, &yc, &ord, &wp, &c, &yp, &Hu };
+        try x.gpu.launch(x.k[2], .{ @intCast((H + 255) / 256), 1, 1 }, .{ 256, 1, 1 }, 0, &p4);
+    }
+
+    /// gate_up, act, down of the hits in table into yk_.
+    fn hitKernels(x: *XCache, pool_: Ptr, stride: usize, table: Ptr, xq: Ptr, xs: Ptr, yk_: Ptr) !void {
+        if (pool_ == x.pool) try x.fillsReady(); // the pool is what the fills write (D3)
+        if (x.on_mix) return x.mixHits(pool_, stride, table, xq, xs, yk_);
+        const I = x.inter;
+        const H = x.hidden;
+        var pool = pool_;
+        var sl = table + 4;
+        var cnt = table;
+        var sb: u64 = stride;
+        const off = x.layerOff(pool_);
+        var moff: u64 = off[0];
+        var soff: u64 = off[1];
+        var pxq = xq;
+        var pxs = xs;
+        var xstride: u64 = 0; // gate_up: every hit reads the same x
+        var gu = x.gu;
+        var nrow: u32 = @intCast(2 * I);
+        var cols: u32 = @intCast(H);
+        var zp: f32 = x.layer_zp[0];
+        var L1 = lanes(H);
+        var f1: u32 = x.kinds[0].gpuFmt();
+        var p1 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff, &soff, &pxq, &pxs, &xstride, &gu, &nrow, &cols, &zp, &L1, &f1 };
+        try x.gpu.launch(x.k[0], .{ blocks(2 * I), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p1);
+        var aq = x.aq;
+        var as = x.as;
+        var Iu: u32 = @intCast(I);
+        var p2 = [_]?*anyopaque{ &gu, &cnt, &aq, &as, &Iu };
+        if (x.rot) |r| try r.act(gu, cnt, aq, as, I, max_hits, x.rot_seed) else try x.gpu.launch(x.k[1], .{ @intCast((I / 64 + 7) / 8), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p2);
+        var moff2: u64 = off[2];
+        var soff2: u64 = off[3];
+        var xstride2: u64 = I;
+        var yk = yk_;
+        var rows2: u32 = @intCast(H);
+        var cols2: u32 = @intCast(I);
+        var zp2: f32 = x.layer_zp[1];
+        var L2 = lanes(I);
+        var f2: u32 = x.kinds[1].gpuFmt();
+        var p3 = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &moff2, &soff2, &aq, &as, &xstride2, &yk, &rows2, &cols2, &zp2, &L2, &f2 };
+        try x.gpu.launch(x.k[0], .{ blocks(H), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p3);
+    }
+
+    /// hitKernels for a layer with tcq3r experts: k_xm_mv, the same act between.
+    fn mixHits(x: *XCache, pool_: Ptr, stride: usize, table: Ptr, xq: Ptr, xs: Ptr, yk_: Ptr) !void {
+        const I = x.inter;
+        const cls = x.residentClasses(pool_);
+        try x.mixMv(pool_, stride, table, xq, xs, 0, x.gu, 0, cls);
+        var gu = x.gu;
+        var cnt = table;
+        var aq = x.aq;
+        var as = x.as;
+        var Iu: u32 = @intCast(I);
+        var p2 = [_]?*anyopaque{ &gu, &cnt, &aq, &as, &Iu };
+        if (x.rot) |r| try r.act(gu, cnt, aq, as, I, max_hits, x.rot_seed) else try x.gpu.launch(x.k[1], .{ @intCast((I / 64 + 7) / 8), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p2);
+        try x.mixMv(pool_, stride, table, aq, as, I, yk_, 1, cls);
+    }
+
+    /// Where a half's tiles and scales lie in a slot of class 0 and in one of class 1.
+    fn mixAt(x: *const XCache, pool_: Ptr, half: usize) [4]u64 {
+        const o: [2][4]usize = if (x.two != null and pool_ == x.pool and x.fm[0] != x.fm[1]) blk: {
+            break :blk .{ offsets(x.hidden, x.inter, .{ 3, 3 })[0..4].*, offsets(x.hidden, x.inter, .{ 4, 4 })[0..4].* };
+        } else @splat(x.layerOff(pool_));
+        return .{ o[0][2 * half], o[0][2 * half + 1], o[1][2 * half], o[1][2 * half + 1] };
+    }
+
+    /// One half (0 gate_up, 1 down) of table's hits: hit i on the int8 x at i xstride, into out + i rows.
+    fn mixMv(x: *XCache, pool_: Ptr, stride: usize, table: Ptr, xq: Ptr, xs: Ptr, xstride_: usize, out_: Ptr, half: usize, cls_: Ptr) !void {
+        if (x.on_wide) return x.wideMv(pool_, stride, table, xq, xs, xstride_, out_, half);
+        var pool = pool_;
+        var sl = table + 4;
+        var cnt = table;
+        var sb: u64 = stride;
+        var at = x.mixAt(pool_, half);
+        var pq = xq;
+        var ps = xs;
+        var xstride: u64 = xstride_;
+        var out = out_;
+        var rows: u32 = @intCast(if (half == 0) 2 * x.inter else x.hidden);
+        var cols: u32 = @intCast(if (half == 0) x.hidden else x.inter);
+        var f = if (half == 0) x.fm else x.fd;
+        var cls = cls_;
+        var p = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &at[0], &at[1], &at[2], &at[3], &pq, &ps, &xstride, &out, &rows, &cols, &f[0], &f[1], &cls };
+        try x.gpu.launch(x.km[0] orelse return error.Unsupported, .{ blocks(rows), max_hits, 1 }, .{ 128, 1, 1 }, 0, &p);
+    }
+
+    /// One half of the grouped experts (k_xe_group_rows' table): xst the input's stride a row and a hit.
+    fn mixGroups(x: *XCache, pool_: Ptr, stride: usize, grp: Ptr, xq: Ptr, xs: Ptr, xst: [2]usize, out_: Ptr, out_row: u32, half: usize, cls_: Ptr, max_g: u32) !void {
+        if (x.on_wide) return x.wideGroups(pool_, stride, grp, xq, xs, xst, out_, out_row, half, max_g);
+        var pool = pool_;
+        var pg = grp;
+        var sb: u64 = stride;
+        var at = x.mixAt(pool_, half);
+        var pq = xq;
+        var ps = xs;
+        var xr: u64 = xst[0];
+        var xh: u64 = xst[1];
+        var out = out_;
+        var ors = out_row;
+        var rows: u32 = @intCast(if (half == 0) 2 * x.inter else x.hidden);
+        var cols: u32 = @intCast(if (half == 0) x.hidden else x.inter);
+        var f = if (half == 0) x.fm else x.fd;
+        var cls = cls_;
+        var p = [_]?*anyopaque{ &pool, &pg, &sb, &at[0], &at[1], &at[2], &at[3], &pq, &ps, &xr, &xh, &out, &ors, &rows, &cols, &f[0], &f[1], &cls };
+        try x.gpu.launch(x.km[1] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 128, 1, 1 }, 0, &p);
+    }
+
+    /// mixMv for a wide layer (k_xz_mv).
+    fn wideMv(x: *XCache, pool_: Ptr, stride: usize, table: Ptr, xq: Ptr, xs: Ptr, xstride_: usize, out_: Ptr, half: usize) !void {
+        var pool = pool_;
+        var sl = table + 4;
+        var cnt = table;
+        var map = x.residentMap(pool_);
+        var sb: u64 = if (map != 0) wide_align else stride;
+        var hf: u32 = @intCast(half);
+        var pq = xq;
+        var ps = xs;
+        var xstride: u64 = xstride_;
+        var out = out_;
+        var rows: u32 = @intCast(if (half == 0) 2 * x.inter else x.hidden);
+        var cols: u32 = @intCast(if (half == 0) x.hidden else x.inter);
+        var L = lanes(cols);
+        var p = [_]?*anyopaque{ &pool, &sl, &cnt, &sb, &hf, &pq, &ps, &xstride, &out, &rows, &cols, &L, &map };
+        try x.gpu.launch(x.kz[0] orelse return error.Unsupported, .{ blocks(rows), max_hits, 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    /// mixGroups for a wide layer (k_xz_tp_grp, k_xz_mv_grp).
+    fn wideGroups(x: *XCache, pool_: Ptr, stride: usize, grp: Ptr, xq: Ptr, xs: Ptr, xst: [2]usize, out_: Ptr, out_row: u32, half: usize, max_g: u32) !void {
+        var pool = pool_;
+        var pg = grp;
+        var map = x.residentMap(pool_);
+        var sb: u64 = if (map != 0) wide_align else stride;
+        var hf: u32 = @intCast(half);
+        var pq = xq;
+        var ps = xs;
+        var xr: u64 = xst[0];
+        var xh: u64 = xst[1];
+        var out = out_;
+        var ors = out_row;
+        var rows: u32 = @intCast(if (half == 0) 2 * x.inter else x.hidden);
+        var cols: u32 = @intCast(if (half == 0) x.hidden else x.inter);
+        var L = lanes(cols);
+        var p = [_]?*anyopaque{ &pool, &pg, &sb, &hf, &pq, &ps, &xr, &xh, &out, &ors, &rows, &cols, &L, &map };
+        // each takes the groups in its formats and leaves the others
+        if (x.zt[half] != .none) try x.gpu.launch(x.kz[2] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 128, 1, 1 }, 0, &p);
+        if (x.zt[half] != .all) try x.gpu.launch(x.kz[1] orelse return error.Unsupported, .{ blocks(rows), max_g, 1 }, .{ 256, 1, 1 }, 0, &p);
+    }
+
+    /// The tile-per-warp grouped kernel (k_xe_tp4 / k_xe_tp6) for a Q4 / Q6 matrix, or null: k_xe_mv_grp then.
+    fn tpFor(x: *XCache, fmt: u32, rows: usize, cols: usize) hal.Func {
+        if (rows % 8 != 0 or (cols != 256 and cols != 512 and cols != 1024 and cols != 2048)) return null;
+        return switch (fmt) {
+            4 => x.kb[6],
+            14 => x.kb[8],
+            6 => if (cols <= 512) x.kb[7] else null,
+            else => null,
+        };
+    }
+
+    /// k_xe_mv's lanes a row: cols / 64 terms over a power of two up to a warp.
+    fn lanes(cols: usize) u32 {
+        return @intCast(@min(32, std.math.ceilPowerOfTwoAssert(usize, cols / 64)));
+    }
+    /// k_xe_mv's blocks: 8 warps of XE_RW (4) rows.
+    fn blocks(n: usize) u32 {
+        return @intCast((n + 31) / 32);
+    }
+};
+
+test "no cache when a token can pick more experts than the hit lists hold" {
+    // returns before touching the GPU
+    const gpu: *Gpu = undefined;
+    try std.testing.expect(try XCache.init(std.testing.allocator, gpu, 2, 64, 128, 128, 1 << 30, max_hits + 1, .{}) == null);
+}
+
+test "ZINC_XCACHE_STRATA is a preset: the other settings still apply on top" {
+    const setenv = @import("../../../operating_systems/pc.zig").setenv;
+    const ue = struct {
+        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+    };
+    defer _ = ue.unsetenv("ZINC_XCACHE_STRATA");
+    defer _ = ue.unsetenv("ZINC_XCACHE_FILLS");
+    _ = setenv("ZINC_XCACHE_STRATA", "16", 1);
+    _ = setenv("ZINC_XCACHE_FILLS", "5", 1);
+    const o = envOpts();
+    try std.testing.expectEqual(@as(usize, 5), o.fills);
+    try std.testing.expectEqual(xslots.Opts.strata(16).every, o.every);
+}

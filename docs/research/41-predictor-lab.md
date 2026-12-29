@@ -3,11 +3,11 @@
 Try every expert predictor on real routing traces before it touches decode, for
 both target boxes: 30 GB (warm CPU cache/VRAM a layer ahead) and 16 GB (hide
 SSD reads a layer or more ahead). Today's predictor is `ZINC_ROUTE_PREDICT` in
-`src/engine/prefetch.zig`: layer L+1's router on layer L's MoE input. Measured
+`src/engine/experts/loading/prefetch.zig`: layer L+1's router on layer L's MoE input. Measured
 on the real model: top-8 recall 57.4%, top-16 72.4% (per layer 12–80%; L0 11.7%,
 L1 14.9%, L14 22%, L6 31%) vs last-token 39.8%; as prefetch +4–10% decode.
 
-## Recording (`ZINC_TRACE_DUMP=DIR`, `src/engine/predict_trace.zig`)
+## Recording (`ZINC_TRACE_DUMP=DIR`, `src/engine/experts/choosing/predict_trace.zig`)
 
 One `trace-<n>.zpt` per generation (`Session.generateStream`), forced onto the
 host-routed path (like `ZINC_ROUTE_TRACE`): a trace records **host** routing,
@@ -81,7 +81,7 @@ MTP on for one of them. MODEL_DIR/SPECS as in `zn bench model`:
       --user "$(cat traces/chat_prompt.txt)" --max-tokens 20000
     # long context (perf_long.txt as prompt, 20K out)
     ZINC_TRACE_DUMP=traces/long zn gen --model MODEL \
-      --prompt-file src/cli/perf_long.txt --max-tokens 20000 --think off
+      --prompt-file src/tests/speed/perf_long.txt --max-tokens 20000 --think off
     # MTP on (draft rows + H rows; speculative rounds are rolled back on reject)
     ZINC_TRACE_DUMP=traces/code-mtp zn gen --model MODEL --mtp MTP.safetensors \
       --prompt-file tools/gate/code.txt --max-tokens 20000 --spec 4 --think off

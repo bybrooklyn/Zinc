@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""13-gram contamination check (src/eval/ngram.zig's rule: ASCII alphanumeric words, lowercased).
+"""13-gram contamination check (src/app/commands/eval/ngram.zig's rule: ASCII alphanumeric words, lowercased).
 usage: mix_check.py MIXDIR HELDOUT_FILE...   prints, per mix file, the 13-grams shared with each held-out file
 A held-out .jsonl is read line by line as JSON, all its string values joined (the eval items)."""
 import gzip, json, os, re, sys

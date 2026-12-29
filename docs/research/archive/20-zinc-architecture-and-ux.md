@@ -67,7 +67,7 @@ Inspired by Hadamard-rotated low-bit formats (e.g. PrismML Bonsai's blockwise Ha
 
 Coding agents (`claude`, `codex`, `pi`, `hermes`) resend the entire conversation + system prompt on every tool turn. On a 3:1 hybrid GDN+QSA model, caching only QSA KV pages is not enough — you must also restore the 30 GDN recurrent states.
 
-- Every sealed 256-token page in `src/kv/store.zig` is content-addressed by **Blake3(prefix_tokens)** and stores **both**:
+- Every sealed 256-token page in `src/engine/kv_cache/store.zig` is content-addressed by **Blake3(prefix_tokens)** and stores **both**:
   1. The 10-layer QSA 4-bit KV page + 2-bit superkey, and
   2. The 30-layer GDN recurrent state snapshot at that exact token boundary.
 - **Result:** Multi-turn agent prompts and forked subagent branches restore 30K+ prefixes in **O(1) (~0 ms)** across all 40 layers, prefilling only the newly appended tokens.

@@ -1,4 +1,4 @@
-"""mix_check's 13-gram rule against the eval's (src/eval/ngram.zig): ASCII words, lowercased.
+"""mix_check's 13-gram rule against the eval's (src/app/commands/eval/ngram.zig): ASCII words, lowercased.
 (run: python3 tools/calib/test_mix_check.py)"""
 import gzip, io, os, sys, tempfile, unittest
 from contextlib import redirect_stdout

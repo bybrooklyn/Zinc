@@ -4,12 +4,12 @@
 //! small pages cannot, which is most of the BF16 gap). Build with --release=fast.
 const debug_env = @import("debug_env");
 const std = @import("std");
-const attn = @import("engine/attn.zig");
-const Config = @import("engine/config.zig").Config;
-const Pool = @import("engine/pool.zig").Pool;
-const pages = @import("kv/pages.zig");
-const nvfp4 = @import("kv/nvfp4.zig");
-const int8kv = @import("kv/int8kv.zig");
+const attn = @import("engine/attention/sparse/attn.zig");
+const Config = @import("engine/models/qwen4/config.zig").Config;
+const Pool = @import("engine/hardware/cpu/pool.zig").Pool;
+const pages = @import("engine/kv_cache/pages.zig");
+const nvfp4 = @import("engine/kv_cache/nvfp4.zig");
+const int8kv = @import("engine/kv_cache/int8kv.zig");
 
 const nh = 16;
 const nkv = 2;
@@ -105,7 +105,7 @@ fn bf16(x: f32) u16 {
 
 test "bench-kv-pages bf16 truncates where the rounding encoder rounds up" {
     const t = std.testing;
-    const enc = @import("pack/safetensors.zig");
+    const enc = @import("model_files/packages/safetensors.zig");
     // Exactly representable values agree with the rounding encoder.
     for ([_]f32{ 0, 1, -1, 0.5, -2.5, 256.5 }) |x| try t.expectEqual(enc.f32ToBf16(x), bf16(x));
     // A dropped half rounds to even in f32ToBf16 (0x3F80 is even, stays); bf16() here

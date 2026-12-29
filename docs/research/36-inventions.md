@@ -101,7 +101,7 @@ with k = 0 by layer index (`tools/split_bench.cu`, 200-300 layers a run):
   busy in real use; the bench runs a 300 us spin kernel before each layer to match.
 
 **In tree:**
-- `k_tl_gu` in `src/gpu/matvec.cu`, with the PTX regenerated. The generator gives no churn on
+- `k_tl_gu` in `src/engine/hardware/nvidia/matvec.cu`, with the PTX regenerated. The generator gives no churn on
   a clean tree; the change is additions only.
 - `src/engine/split_test.zig` checks it bit for bit against `quarry_gemv_bp3_oracle`, reading
   from page-locked host RAM. It covers quantizer-made 1024x2048 experts, a zero activation

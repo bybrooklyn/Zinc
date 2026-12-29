@@ -20,7 +20,7 @@ safety checks: a read past the end stops the test. In `--release=fast`, which is
 
 ## Fuzz targets
 
-What reads other people's bytes has a target in a `*_fuzz.zig` (listed in `src/fuzz_tests.zig`):
+What reads other people's bytes has a target in a `*_fuzz.zig` (listed in `src/tests/broken_input/fuzz_tests.zig`):
 web pages, search results, PDF, zip, pictures, a provider's or an MCP server's answers, a
 project's own files, program output, text for the terminal, requests to our servers. They are unit
 tests that run a few hundred changed inputs each. Longer, and with the checks on:
@@ -51,18 +51,18 @@ Per-test lines are in `.zig-cache/tmp/test-<step>-<binary>-<tier>.tsv`.
 ## Writing tests
 
 - No sleeps as synchronisation: wait for a condition with a generous timeout, or hold the
-  scheduler (`hold` plus `pause`/`tick`, see `server/conv_http_test.zig`).
-- Skip with `testkit.skip("why", .{})` (`src/testkit.zig`), GPU unavailability with
+  scheduler (`hold` plus `pause`/`tick`, see `server/chat_history/conv_http_test.zig`).
+- Skip with `testkit.skip("why", .{})` (`src/tests/testkit.zig`), GPU unavailability with
   `testkit.noGpu`; a bare `error.SkipZigTest` shows as "no reason given".
 - Small memory; temp files with `std.testing.tmpDir` (under `.zig-cache/tmp`, on disk;
   `TMPDIR` points there too: `/tmp` may be a ramdisk).
 - Restore globals and env vars you change (`defer`), so test order does not matter.
 - A spawned `zn` gets `zinc.child.mark(&env)` (or `child.environ`): it dies with its parent,
-  even a SIGKILLed one (`src/sys/child.zig`). Kill other children on every exit path.
+  even a SIGKILLed one (`src/operating_systems/child.zig`). Kill other children on every exit path.
 - A test that needs the GPU goes in the GPU tier; one that forks a server goes in e2e.
 - The library's test binary has some defaults of `zn serve` off (`builtin.is_test`): GPU attention,
   pinned threads, `zn tune`'s and the first run's kernel picks, the caches of the trunk and of
-  expert counts. A test of one of them sets it itself. `src/e2e_defaults_test.zig` starts the real
+  expert counts. A test of one of them sets it itself. `src/tests/whole_program/e2e_defaults_test.zig` starts the real
   program with nothing set, twice, so all of them run together, with a card on the card.
 - The tier comes from the test's name: a title with "device", "on the GPU", "run_code" or "in the sandbox"
   (all in `tiers.zig`) leaves the unit tier, and `zig build test` does not run it. The runner fails on

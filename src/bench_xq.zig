@@ -9,14 +9,14 @@
 //! ZINC_XQ_SF=X (trellis scale factor, 1.15).
 const debug_env = @import("debug_env");
 const std = @import("std");
-const la = @import("engine/linalg.zig");
-const gptq = @import("engine/gptq.zig");
-const gl = @import("engine/gptq_layer.zig");
-const gg = @import("engine/gptq_grid.zig");
-const rot = @import("engine/rot.zig");
-const tcq = @import("quant/tcq.zig");
-const Pool = @import("engine/pool.zig").Pool;
-const Format = @import("engine/qmat.zig").Format;
+const la = @import("engine/hardware/cpu/linalg.zig");
+const gptq = @import("model_files/quantization/gptq.zig");
+const gl = @import("model_files/quantization/gptq_layer.zig");
+const gg = @import("model_files/quantization/gptq_grid.zig");
+const rot = @import("engine/experts/loading/rot.zig");
+const tcq = @import("model_files/quantization/tcq.zig");
+const Pool = @import("engine/hardware/cpu/pool.zig").Pool;
+const Format = @import("model_files/quantization/qmat.zig").Format;
 
 const H = 2048;
 const I = 512;
