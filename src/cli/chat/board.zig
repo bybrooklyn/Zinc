@@ -229,6 +229,12 @@ pub const Board = struct {
 
     const widest = 104; // longer lines are hard to read
     const most = 7; // rows at once; a line under the title takes the place of one
+    const field = "Search  "; // of a long list: what is typed goes behind it
+
+    /// A long list takes up to a third of a high window.
+    fn tallest(b: *const Board, high: usize) usize {
+        return if (b.short) most else std.math.clamp(high / 3, most, 14);
+    }
 
     pub fn draw(b: *Board, w: *std.Io.Writer, width: usize, high: usize, color: bool) !panel.Panel.Drawn {
         if (b.live) |l| l.f(l.ctx, b) catch {};
@@ -248,11 +254,14 @@ pub const Board = struct {
         }
         if (!b.short) {
             const q = b.query.items;
-            const s = wrap.truncate(&cut, if (q.len > 0) q else b.hint, W -| 2);
-            try w.print("  {s}{f}{s}", .{ if (q.len > 0) "" else c.dim, text.safe(s), if (q.len > 0) "" else c.off });
-            if (q.len > 0) out.cursor = .{ .row = y, .col = 2 + text.width(s) };
-            const no = "   nothing has that";
-            if (b.seen.items.len == 0 and 2 + text.width(s) + no.len <= W) try w.print("{s}{s}{s}", .{ c.dim, no, c.off });
+            const from = 2 + field.len;
+            const s = wrap.truncate(&cut, if (q.len > 0) q else b.hint, W -| from);
+            // (the cursor stands in it from the start: it is there to be typed in)
+            out.cursor = .{ .row = y, .col = from + if (q.len > 0) text.width(s) else 0 };
+            try w.print("  {s}{s}{s}{s}{f}{s}", .{ c.bold, field, c.off, if (q.len > 0) "" else c.dim, text.safe(s), if (q.len > 0) "" else c.off });
+            var nb: [64]u8 = undefined;
+            const found_ = if (q.len == 0) "" else if (b.seen.items.len == 0) "   nothing has that" else try std.fmt.bufPrint(&nb, "   {d} of {d}", .{ b.seen.items.len, b.rows.len });
+            if (from + text.width(s) + found_.len <= W) try w.print("{s}{s}{s}", .{ c.dim, found_, c.off });
             try b.line(w, &y, none);
         }
         const head = y - 1;
@@ -264,7 +273,7 @@ pub const Board = struct {
         const free = high -| (y + 2);
         const fits = @min(b.deep + 1, free -| 4);
         const under = if (fits < 2) 0 else fits;
-        const room = @max(1, @min(free - under, @max(4, most -| head)));
+        const room = @max(1, @min(free - under, @max(4, b.tallest(high) -| head)));
         // as many rows as fit, the marked one among them
         const all = b.seen.items.len;
         const at = std.mem.indexOfScalar(usize, b.seen.items, b.cur) orelse 0;
@@ -372,7 +381,7 @@ const Rig = struct {
         r.out.deinit();
     }
     fn page(_: *anyopaque, b: *Board) anyerror!void {
-        b.hint = "Type to search all 7.";
+        b.hint = "type a name, 7 in all";
         b.leave = if (b.short) "esc closes" else "esc back";
         b.numbers = if (b.short) 2 else 0;
         try b.renew(if (b.short) &few else &all, 0);
@@ -418,14 +427,14 @@ test "a board: a short list has numbers, a long one a search, and what is said o
         \\
         \\  enter takes it   esc closes
         \\
-    , try r.drawn(78, 30));
+    , try r.drawn(78, 21));
     try r.press("\x1b[B\x1b[B"); // nothing is said of this one, and all stands where it stood
-    try t.expectEqual(10, std.mem.count(u8, try r.drawn(78, 30), "\n"));
+    try t.expectEqual(10, std.mem.count(u8, try r.drawn(78, 21), "\n"));
     try r.press("\r");
     try t.expect(r.p.state == .open);
     try t.expectEqualStrings(
         \\  Models
-        \\  Type to search all 7.
+        \\  Search  type a name, 7 in all
         \\
         \\› Claude Opus 5.6    Anthropic
         \\  Claude Haiku 5.5   Anthropic
@@ -439,12 +448,14 @@ test "a board: a short list has numbers, a long one a search, and what is said o
         \\
         \\  enter takes it   esc back
         \\
-    , try r.drawn(78, 30));
+    , try r.drawn(78, 21));
+    try t.expect(std.mem.indexOf(u8, try r.drawn(78, 30), "  Another provider") != null); // (a higher window has more of them)
+    r.b.tall = 0;
     try r.press("\x1b[A"); // round to the last: the list scrolls
-    const end = try r.drawn(78, 30);
+    const end = try r.drawn(78, 21);
     try t.expect(std.mem.indexOf(u8, end, "› Another provider   OpenRouter, ChatGPT, OpenAI and 32 more\n") != null and std.mem.indexOf(u8, end, "Haiku") == null);
     for ([_]usize{ 60, 43, 30 }) |n| {
-        var it = std.mem.splitScalar(u8, try r.drawn(n, 30), '\n');
+        var it = std.mem.splitScalar(u8, try r.drawn(n, 21), '\n');
         while (it.next()) |l| try t.expect(text.width(l) < n);
     }
     try r.press("\x1b[H\x1b[A\x1b[B\x1b[C\x1b[C\x1b[D\t");
@@ -481,7 +492,7 @@ test "a board: a click marks a row and a second takes it, the wheel stops at the
     var r: Rig = undefined;
     try r.init(false);
     defer r.deinit();
-    const d = try r.p.draw(&r.out.writer, 78, 30, false);
+    const d = try r.p.draw(&r.out.writer, 78, 21, false);
     for ([_]usize{ 0, 1, 2, 9, 200 }) |y| try t.expect(!r.p.click(&d, y, 5)); // the title, a gap, below it
     try t.expectEqual(0, r.b.cur);
     try t.expect(!r.p.click(&d, 6, 5) and r.b.cur == 3);
@@ -503,7 +514,7 @@ test "a board: a search takes the names first, beginnings before middles, then w
     const rows = std.mem.count(u8, r.out.written(), "\n");
     try r.press("pus");
     const s = try r.drawn(78, 30);
-    try t.expect(std.mem.startsWith(u8, s, "  Models\n  opus\n\n› Claude Opus 5.6   Anthropic\n  Claude Opus 4.8   Anthropic\n\n"));
+    try t.expect(std.mem.startsWith(u8, s, "  Models\n  Search  opus   2 of 8\n\n› Claude Opus 5.6   Anthropic\n  Claude Opus 4.8   Anthropic\n\n"));
     try t.expectEqual(rows, std.mem.count(u8, s, "\n")); // (nothing jumps)
     try r.press("\x15cloud");
     try t.expect(std.mem.indexOf(u8, try r.drawn(78, 30), "› glm-5.2      Ollama Cloud\n  gemma4:31b   Ollama Cloud\n\n") != null); // (and near their names)

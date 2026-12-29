@@ -40,7 +40,7 @@ test "models: an address that wants a key, a wrong one first; the key shows nowh
     s.asked.clearRetainingCapacity();
     s.press = &.{ "\r", "2" };
     try t.expect(try s.g.c.line("/providers"));
-    try has(s.asked.items, "  Providers\n  Type to search all ");
+    try has(s.asked.items, "  Providers\n  Search  type a name, ");
     try has(s.asked.items, "connected\n");
     try has(s.asked.items, "Its key goes, too.");
     try has(s.asked.items, "Give it another key");
@@ -55,7 +55,7 @@ test "models: a bare address finds its /v1, and its models stand first then" {
     try s.init(&.{}, &.{.{ .path = "/v1/models", .kind = "application/json", .body = "{\"data\":[{\"id\":\"only\",\"max_model_len\":9000}]}" }});
     defer s.deinit();
     try t.expect(try s.g.c.line(try std.mem.concat(s.g.ar.allocator(), u8, &.{ "/providers ", s.f.url("") })));
-    try has(s.asked.items, " is connected.\n  Type to search all 2.\n\n› only ");
+    try has(s.asked.items, " is connected.\n  Search  type a name, 2 in all\n\n› only ");
     try has(s.asked.items, "  9K tokens of context\n");
     try t.expect(std.mem.endsWith(u8, s.w.s.d.providers[0].url, "/v1") and s.w.helps() == null); // (one on this computer does not help by itself)
 }
@@ -154,7 +154,7 @@ test "models: what is known stands at once, a slow provider says so and nobody w
     try t.expect(wire.ms(io) - t0 < 2000);
     try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
     try t.expect(try s.g.c.line("/providers"));
-    try has(s.asked.items, "› Anthropic       no answer yet\n");
+    try has(s.asked.items, "› Anthropic         no answer yet\n");
 }
 
 test "models: Tab puts a model on top, also Zinc's own, and takes it down again" {
@@ -195,7 +195,7 @@ test "/config: who helps Qwen when it gets stuck" {
     try t.expect(try s.g.c.line("/config"));
     try has(s.asked.items, "When Qwen gets stuck   Nobody helps yet");
     try has(s.asked.items, "It asks another model by itself");
-    try has(s.asked.items, "  Who helps Qwen?\n  Type to search all 4.\n");
+    try has(s.asked.items, "  Who helps Qwen?\n  Search  type a name, 4 in all\n");
     try has(s.asked.items, "When Qwen gets stuck   Claude Haiku 5.5, by itself");
     try t.expect(s.w.s.d.advice == .yes and std.mem.eql(u8, s.w.s.d.helper.?, "anthropic/claude-haiku-5-5"));
     try t.expect(s.w.now.load(.acquire) == null); // Zinc's own answers as before
@@ -212,7 +212,7 @@ test "models: what cannot be is said where it was asked for, and the list stays"
     s.press = &.{ "kimi\x1b", "zz\r" };
     try t.expect(try s.g.c.line("/providers nowhere"));
     try has(s.asked.items, "Zinc does not know nowhere.");
-    try has(s.asked.items, "› OpenRouter      Nearly every maker, one key\n");
+    try has(s.asked.items, "› OpenRouter        Nearly every maker, one key\n");
     try has(s.asked.items, "  Connecting it lets Zinc send it this chat and the code it reads.\n\n  enter connects it   esc back\n");
     // nobody can answer: the mark is at what helps, and Zinc's own is a download away
     s.asked.clearRetainingCapacity();

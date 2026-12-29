@@ -125,7 +125,7 @@ const Live = struct {
         const pc = l.w.s.d.ssh.len > 0;
         if (pc) try l.put(table.find(other_pc.id).?.*, try std.fmt.allocPrint(l.a, "connected, {s}", .{other_pc.which(l.w)}));
         for (table.all) |*e| if (l.w.s.d.provider(e.id) == null and !(pc and e.sign_in == .ssh)) try l.put(e.*, e.note);
-        b.hint = try std.fmt.allocPrint(l.a, "Type to search all {d}.", .{l.rows.items.len});
+        b.hint = try std.fmt.allocPrint(l.a, "type a name, {d} in all", .{l.rows.items.len});
         try b.renew(l.rows.items, cur);
     }
 

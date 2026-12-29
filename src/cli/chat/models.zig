@@ -127,7 +127,7 @@ const Live = struct {
         var n: usize = 0;
         for (l.acts.items) |x| n += @intFromBool(x == .model or x == .own);
         b.numbers = if (b.short) n else 0;
-        b.hint = try std.fmt.allocPrint(l.a, "Type to search all {d}.", .{n});
+        b.hint = try std.fmt.allocPrint(l.a, "type a name, {d} in all", .{n});
         try b.renew(l.rows.items, if (was) |x| x.in(l.acts.items) orelse l.at else l.at);
     }
 

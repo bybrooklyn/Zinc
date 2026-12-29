@@ -42,7 +42,7 @@ pub fn run(c: *Chat) !void {
         var b: board.Board = .{ .gpa = c.gpa, .title = "What Zinc remembers", .enter = "enter opens it", .short = all.len <= 7 };
         defer b.deinit();
         b.numbers = if (b.short) all.len else 0;
-        b.hint = try std.fmt.allocPrint(a, "Type to search all {d}.", .{all.len});
+        b.hint = try std.fmt.allocPrint(a, "type a word, {d} in all", .{all.len});
         const past = try m.over(a, all);
         if (past > 0) b.say = try std.fmt.allocPrint(a, "{d} too many for Zinc's own model to be told all at the start: the oldest it knows only by name.", .{past});
         b.more = .{ .ctx = &say, .below = Say.below };
