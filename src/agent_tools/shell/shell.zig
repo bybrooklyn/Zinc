@@ -398,7 +398,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
     if (join) |j| try v.appendSlice(a, &.{ "--info-fd", try std.fmt.allocPrint(a, "{d}", .{j.info[1]}), "--block-fd", try std.fmt.allocPrint(a, "{d}", .{j.block[0]}) });
     if (o.tmp) |t| try v.appendSlice(a, &.{ "--bind", t, "/tmp" }); // over the empty one
     // programs outside /usr, and what TLS needs
-    for ([_][]const u8{ "/etc/passwd", "/etc/group", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/gitconfig", "/etc/fonts", "/opt" }) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
+    for ([_][]const u8{ "/etc/passwd", "/etc/group", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/crypto-policies", "/etc/gitconfig", "/etc/fonts", "/opt" }) |p| try v.appendSlice(a, &.{ "--ro-bind-try", p, p });
     const hosts = try std.mem.concat(a, u8, &.{ o.cache, "-hosts" }); // the computer's own names stay out
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = hosts, .data = "127.0.0.1 localhost\n::1 localhost\n" }) catch {};
     try v.appendSlice(a, &.{ "--ro-bind-try", hosts, "/etc/hosts" });
