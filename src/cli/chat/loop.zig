@@ -2652,6 +2652,7 @@ test "chat composer: a paste whose end comes in two parts, or never, does not ho
     const a = std.testing.allocator;
     var c: Chat = undefined;
     c.audit = .{};
+    c.eng = .{ .local = undefined }; // a letter asks who answers
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
