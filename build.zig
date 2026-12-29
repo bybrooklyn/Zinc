@@ -220,7 +220,7 @@ pub fn build(b: *std.Build) void {
     const vram_hold = b.addExecutable(.{
         .name = "vram-hold",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("dev_tools/vram_hold.zig"),
+            .root_source_file = b.path("dev_tools/load_tests/vram_hold.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
@@ -237,7 +237,7 @@ pub fn build(b: *std.Build) void {
     const vram_frag = b.addExecutable(.{
         .name = "vram-frag",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("dev_tools/vram_frag.zig"),
+            .root_source_file = b.path("dev_tools/load_tests/vram_frag.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
@@ -363,8 +363,8 @@ pub fn build(b: *std.Build) void {
 
     const filters = b.option([]const []const u8, "test-filter", "Run only tests whose names contain this") orelse &.{};
     // the vram tools' tests ride the unit tier too (same names, no GPU touched)
-    const vram_h = b.createModule(.{ .root_source_file = b.path("dev_tools/vram_hold.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
-    const vram_f = b.createModule(.{ .root_source_file = b.path("dev_tools/vram_frag.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_h = b.createModule(.{ .root_source_file = b.path("dev_tools/load_tests/vram_hold.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_f = b.createModule(.{ .root_source_file = b.path("dev_tools/load_tests/vram_frag.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
     const vram_tests = b.addTest(.{ .name = "vram-tools", .filters = filters, .test_runner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server }, .root_module = b.createModule(.{
         .root_source_file = b.path("src/tests/whole_program/vram_tools_test.zig"),
         .target = target,
@@ -379,7 +379,7 @@ pub fn build(b: *std.Build) void {
     // tiers (dev_tools/test_runner/tiers.zig, docs/TESTING.md): one binary, the runner picks the tests
     const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server };
     const tests = b.addTest(.{ .root_module = lib, .filters = filters, .test_runner = runner });
-    // for a computer without Zig (dev_tools/win-check-kit.sh)
+    // for a computer without Zig (dev_tools/other_computers/win-check-kit.sh)
     b.step("test-exe", "The unit tests as a program: zig-out/bin/zn-tests").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = if (target.result.os.tag == .windows) "zn-tests.exe" else "zn-tests" }).step);
     // some tests keep MiBs on the stack (as Linux's main thread allows); Windows reserves 1 MiB
     if (target.result.os.tag == .windows) {
@@ -416,7 +416,7 @@ pub fn build(b: *std.Build) void {
     const mvspec = b.addExecutable(.{
         .name = "gen-mvspec",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("dev_tools/gen_mv_spec.zig"),
+            .root_source_file = b.path("dev_tools/generated_code/gen_mv_spec.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseFast,
             .link_libc = true,
@@ -501,7 +501,7 @@ pub fn build(b: *std.Build) void {
     // then pin each file's `.version` (engine/hardware/nvidia/ptx_pin.zig) and check it with ptxas for every arch it loads on
     const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_wide.step, &clang_wide.step, &nvcc_wide80.step };
     for (@import("src/engine/hardware/nvidia/ptx_pin.zig").pins, gen_steps) |pn, gen| {
-        const run = b.addSystemCommand(&.{ "sh", "dev_tools/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{pn.file}), pn.isa });
+        const run = b.addSystemCommand(&.{ "sh", "dev_tools/generated_code/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);
         if (env.get("NVCC")) |n| if (std.fs.path.dirname(n)) |d| run.setEnvironmentVariable("PTXAS", b.fmt("{s}/ptxas", .{d}));
         run.step.dependOn(gen);
@@ -615,14 +615,14 @@ fn named(b: *std.Build, exe: *std.Build.Step.Compile) void {
     exe.root_module.addOptions("program", o);
 }
 
-/// Embeds the chat UI bundle in build/ui (dev_tools/get-ui.sh) as the module "ui_bundle";
+/// Embeds the chat UI bundle in build/ui (dev_tools/web_page/get-ui.sh) as the module "ui_bundle";
 /// returns the packer's tests.
 fn addUi(b: *std.Build, lib: *std.Build.Module) *std.Build.Step {
     const mode = b.option(UiMode, "ui", "Embed the chat UI from build/ui: auto (if built), on (build it; needs bun), off") orelse .auto;
     const pack = b.addExecutable(.{
         .name = "uipack",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("dev_tools/uipack.zig"),
+            .root_source_file = b.path("dev_tools/web_page/uipack.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
             .imports = &.{.{ .name = "static_ui", .module = b.createModule(.{ .root_source_file = b.path("src/server/web_page/static_ui.zig") }) }},
@@ -638,7 +638,7 @@ fn addUi(b: *std.Build, lib: *std.Build.Module) *std.Build.Step {
         .off => null,
         .auto => if (built) packUi(b, pack, b.path("build/ui"), null) else null,
         .on => blk: {
-            const get = b.addSystemCommand(&.{ "bash", "dev_tools/get-ui.sh", "build/ui" });
+            const get = b.addSystemCommand(&.{ "bash", "dev_tools/web_page/get-ui.sh", "build/ui" });
             get.has_side_effects = true; // it returns at once when build/ui matches its pinned commit
             break :blk packUi(b, pack, b.path("build/ui"), &get.step);
         },

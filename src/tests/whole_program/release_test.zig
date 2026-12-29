@@ -3,7 +3,7 @@
 //! own helpers — checked against the files themselves, so a rename in one place fails here
 //! instead of in a release. Files are read at run time (the repo root is the test cwd):
 //! @embedFile cannot leave the package, and build.zig.zon's .paths is src-only.
-//! dev_tools/release_test.sh runs the same helpers for real.
+//! dev_tools/release/release_test.sh runs the same helpers for real.
 const std = @import("std");
 const t = std.testing;
 
@@ -27,7 +27,7 @@ fn load(io: std.Io, a: std.mem.Allocator) !Files {
         .install_ps1 = try rd(io, a, "install.ps1"),
         .release_yml = try rd(io, a, ".github/workflows/release.yml"),
         .ci_yml = try rd(io, a, ".github/workflows/ci.yml"),
-        .verify_sh = try rd(io, a, "dev_tools/release-verify.sh"),
+        .verify_sh = try rd(io, a, "dev_tools/release/release-verify.sh"),
         .zon = try rd(io, a, "build.zig.zon"),
     };
 }
@@ -371,12 +371,12 @@ test "install.sh helpers: zig_new_enough refuses pre-releases and too-old zigs" 
     }
 }
 
-test "install.sh against a made-up release, and signing one (dev_tools/install_test.sh, sign_release_test.sh)" {
+test "install.sh against a made-up release, and signing one (dev_tools/release/install_test.sh, sign_release_test.sh)" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = t.io;
     var ar = arena();
     defer ar.deinit();
-    const r = try runv(io, ar.allocator(), "{ bash dev_tools/install_test.sh && bash dev_tools/sign_release_test.sh; } 2>&1", null);
+    const r = try runv(io, ar.allocator(), "{ bash dev_tools/release/install_test.sh && bash dev_tools/release/sign_release_test.sh; } 2>&1", null);
     if (r.code != 0) std.debug.print("{s}\n", .{r.out});
     try t.expectEqual(@as(u8, 0), r.code);
 }

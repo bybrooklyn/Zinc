@@ -423,7 +423,7 @@ terminal's process, not in the server.
     source with the fence: that can be pasted into GitHub or an editor, and it is a picture there too.
   - Grey lines, the terminal's own colour for words, and the blue of the message line for bars and curves.
 - A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
-  dev_tools/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
+  dev_tools/generated_code/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
   wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws
   one narrower still has the rest in its place.
 - Keys come in kitty's keyboard protocol where the terminal says it knows it (theme.zig asks, keys.zig

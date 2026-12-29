@@ -27,7 +27,7 @@ zn gate --model M --experts E --refs ~/.zinc/gate   # now judged for real
 
 ### Long-context gate (`zn gate --long`)
 
-Short prompts cannot see quality loss that grows with context. `zn gate --long` judges the same thresholds per position bucket — 0-1k, 1-4k, 4-16k, 16k+ — on long references, so a pack that is fine at 500 tokens and rotten at 12k fails in the bucket where it rots. Two sets ship in `dev_tools/gate/`: `long.txt` (natural long text, ~16k tokens at 4 chars a token) and `longneedle.txt` (a multi-hop needle text in the style of `dev_tools/needle.py`: an access code, a named keeper, and a town-to-pet hop planted mid-document). Without `--thresholds`, `--long` wants exactly those two sets (`longprose`, `longneedle`); with one, its `sets` list wins.
+Short prompts cannot see quality loss that grows with context. `zn gate --long` judges the same thresholds per position bucket — 0-1k, 1-4k, 4-16k, 16k+ — on long references, so a pack that is fine at 500 tokens and rotten at 12k fails in the bucket where it rots. Two sets ship in `dev_tools/gate/`: `long.txt` (natural long text, ~16k tokens at 4 chars a token) and `longneedle.txt` (a multi-hop needle text in the style of `dev_tools/load_tests/needle.py`: an access code, a named keeper, and a town-to-pet hop planted mid-document). Without `--thresholds`, `--long` wants exactly those two sets (`longprose`, `longneedle`); with one, its `sets` list wins.
 
 Make the references once, on the raw BF16 model (never `--experts`, never a package; `zn kld --save` refuses those), then gate:
 
@@ -126,7 +126,7 @@ stay separate — the table is measured, the times below are modelled from H2's 
 
 ### Memory-bounded quantization
 
-`zn quant --gptq` (and `dev_tools/recal.sh`) now stream by default (`--stream DIR`,
+`zn quant --gptq` (and `dev_tools/make_experts/recal.sh`) now stream by default (`--stream DIR`,
 `--no-stream` for the old path; GPTAQ/AWQ/AutoRound/`--errors`/`--probe` still use the
 in-memory walk). Each expert's Hessian `X^T X` is accumulated in exactly-256-row flushes during the
 layer-major walk, the walk's HC streams spill under `--stream DIR` past 65536 tokens, and
@@ -163,8 +163,8 @@ licenses land in the manifest):
 ```
 python3 dev_tools/calib/mix_fetch.py calibration_texts/mix-fetch --tokens 262144   # or 524288 for 512K
 python3 dev_tools/calib/mix_build.py calibration_texts/mix-fetch ~/.zinc/models/raw/tokenizer.json calibration_texts/mix-fetch --tokens 262144
-TOKENS=262144 OUT=$HOME/.zinc/models/experts-mix256k.q4x dev_tools/recal.sh
-TOKENS=524288 OUT=$HOME/.zinc/models/experts-mix512k.q4x dev_tools/recal.sh
+TOKENS=262144 OUT=$HOME/.zinc/models/experts-mix256k.q4x dev_tools/make_experts/recal.sh
+TOKENS=524288 OUT=$HOME/.zinc/models/experts-mix512k.q4x dev_tools/make_experts/recal.sh
 ```
 
 `recal.sh` quantizes (streamed, resumable under `$WORK/stream`) and gates old vs new against

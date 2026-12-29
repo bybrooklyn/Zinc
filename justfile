@@ -34,13 +34,13 @@ setup:
 
 # build the chat UI in web_ui/ (our llama.cpp fork) into build/ui (needs bun)
 ui:
-    dev_tools/get-ui.sh build/ui
+    dev_tools/web_page/get-ui.sh build/ui
 
 # release build, chat UI compiled in when bun is here (else the built-in page)
 build:
     #!/usr/bin/env bash
     set -euo pipefail
-    if command -v bun >/dev/null || [[ -x "$HOME/.bun/bin/bun" ]]; then dev_tools/get-ui.sh build/ui || echo "just: chat UI build failed; zn gets the built-in page"; fi
+    if command -v bun >/dev/null || [[ -x "$HOME/.bun/bin/bun" ]]; then dev_tools/web_page/get-ui.sh build/ui || echo "just: chat UI build failed; zn gets the built-in page"; fi
     zig build --release=fast -Dcpu=native
 
 # the fast unit tier, while iterating: no GPU, no spawned servers (docs/TESTING.md)
@@ -74,11 +74,11 @@ check:
 
 # format the sources
 fmt:
-    zig fmt src build.zig dev_tools/uipack.zig dev_tools/test_runner
+    zig fmt src build.zig dev_tools/web_page/uipack.zig dev_tools/test_runner
 
 # fail if anything is not formatted
 fmt-check:
-    zig fmt --check src build.zig dev_tools/uipack.zig dev_tools/test_runner
+    zig fmt --check src build.zig dev_tools/web_page/uipack.zig dev_tools/test_runner
 
 # rebuild src/engine/hardware/nvidia/kernels/matvec.ptx (nvcc, sm_75), matvec_sm80.ptx (nvcc, Ampere+) and matvec_sm61.ptx (clang++, Pascal) from matvec.cu
 ptx:
@@ -225,7 +225,7 @@ gate-long: build
 
 # (real model) long-context check: a fact hidden at DEPTH (0-1) in CHARS of text (~4 chars a token)
 needle chars="40000" depth="0.5": build
-    python3 dev_tools/needle.py {{chars}} {{depth}} > /tmp/zinc-needle.txt
+    python3 dev_tools/load_tests/needle.py {{chars}} {{depth}} > /tmp/zinc-needle.txt
     {{bin}} gen --model {{model}} --user "$(cat /tmp/zinc-needle.txt)" --max-tokens 400 | tail -8
 
 # launch a coding agent against a running server (claude, codex, pi, hermes)
@@ -234,4 +234,4 @@ agent name="claude": build
 
 # peak RSS and tok/s at --ram 8, 12, 16 (real model; BUDGETS="8 12" to pick)
 lite-bench *args:
-    dev_tools/lite_bench.sh {{args}}
+    dev_tools/load_tests/lite_bench.sh {{args}}

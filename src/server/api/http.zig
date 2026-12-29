@@ -53,7 +53,7 @@ const live_stream = @import("formats/live_stream.zig");
 const request_settings = @import("request_settings.zig");
 const prompt_tokens_zig = @import("prompt_tokens.zig");
 const failure_zig = @import("status/failure.zig");
-const json_limits = @import("json_limits.zig");
+const json_limits = @import("formats/json_limits.zig");
 const serve_files = @import("../web_page/serve_files.zig");
 pub const keep_waiting = @import("keep_waiting.zig");
 const http_thinking_test = @import("http_thinking_test.zig");
@@ -791,7 +791,7 @@ test {
     _ = @import("http_stream_test.zig");
     _ = @import("http_thinking_test.zig");
     _ = @import("http_wire_test.zig");
-    _ = @import("json_limits.zig");
+    _ = @import("formats/json_limits.zig");
     _ = @import("keep_waiting.zig");
     _ = @import("model_queue.zig");
     _ = @import("prompt_tokens.zig");

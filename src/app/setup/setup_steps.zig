@@ -14,7 +14,7 @@ pub const calib_text = @embedFile("../commands/make_models/calib.txt");
 /// so a default run over it alone reads 40K, not 128K.
 pub const calib_tokens = "131072";
 pub const mix_tokens = "131072";
-/// Shares of --tokens for calibration_texts/mix (dev_tools/recal.sh's weights).
+/// Shares of --tokens for calibration_texts/mix (dev_tools/make_experts/recal.sh's weights).
 pub const mix_weights = [_][]const u8{ "prose:3", "chat:3", "code:4", "math:2", "tools:2", "multi:1" };
 
 fn size(io: std.Io, path: []const u8) ?u64 {

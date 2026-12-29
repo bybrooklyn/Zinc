@@ -15,6 +15,18 @@ if not os.path.exists(HERE + "/where.txt"):
 # the folders beside src/: old -> new (the first that fits)
 OUTER = {"assets/logo/": "logos/", "assets/": "logos/", "tools/": "dev_tools/", "scripts/": "dev_tools/", "calib/": "calibration_texts/",
          "ui/": "web_ui/", "evals/": "benchmarks/answer_quality/", "bench/": "benchmarks/coding_agents/"}
+# the subfolders of dev_tools
+TOOLS = {n: d for d, names in {
+    "start": "start-gui.sh start-server.sh run-benchmark.sh run-tests.sh",
+    "release": "install_test.sh release_test.sh release-verify.sh sign-release.sh sign_release_test.sh star_chart.py",
+    "web_page": "get-ui.sh uipack.zig",
+    "other_computers": "amd-check.ps1 amd-check.sh win-check-kit.sh win-check.ps1",
+    "experiments": "bp3_lut_bench.c lqer_spectrum.py lsbdrop_error.py planesplit_model.py planesplit_traces.py ple_rowlat.c split_bench.cu twolink_bench.cu xcode_entropy.c xq_bench.c",
+    "load_tests": "loadgen.py serve_soak.py lite_bench.sh xtier16_bench.sh needle.py perf_ab.py vram_frag.zig vram_hold.zig",
+    "make_experts": "alloc.sh recal.sh",
+    "generated_code": "gen_mv_spec.zig gen_widths.py ptx_pin.sh",
+    "chat_demo": "chat-demo.py test_chat_demo.py",
+}.items() for n in names.split()}
 NEW = ("agent_tools", "app", "engine", "model_files", "operating_systems", "server", "tests", "third_party")
 CODE = (".zig", ".c", ".h", ".cu", ".cuh", ".cpp", ".comp", ".glsl", ".metal", ".S", ".inc")
 
@@ -78,7 +90,9 @@ def plan(files, old):
 def outer(p):
     for a, b in OUTER.items():
         if p.startswith(a):
-            return b + p[len(a):]
+            p = b + p[len(a):]
+            name = p.removeprefix("dev_tools/")
+            return f"dev_tools/{TOOLS[name]}/{name}" if name in TOOLS else p
     return None
 
 
@@ -157,7 +171,7 @@ def main():
 
     for f in files:
         now = go.get(f, f)
-        if not os.path.isfile(now) or os.path.islink(now) or "/engine_split/" in now:
+        if not os.path.isfile(now) or os.path.islink(now) or "/engine_split/" in now or now.endswith(("git/gitbox_test.zig", "shell/shell_mac_test.zig")):
             continue
         ext = os.path.splitext(now)[1]
         if ext in (".ptx", ".spv", ".jsonl", ".png", ".jpg", ".webp", ".f32", ".safetensors", ".pdf", ".zip", ".docx", ".csv", ".log"):

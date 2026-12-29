@@ -393,7 +393,7 @@ that is why it is used for nothing else and stays off every computer between two
 **The program itself.** The installers check the download against `SHA256SUMS`, and that file
 against its signature `SHA256SUMS.sig` (SSH, namespace `zinc-release`) once `RELEASE_KEYS` in
 `install.sh` and `$ReleaseKeys` in `install.ps1` name a key; they name none yet. With one, the
-release workflow stops at the draft and `dev_tools/sign-release.sh TAG KEYFILE` signs and publishes
+release workflow stops at the draft and `dev_tools/release/sign-release.sh TAG KEYFILE` signs and publishes
 it on the computer of whoever holds the key, after comparing the files with what the workflow's
 log says it built. Not covered: an installer that was changed itself, and an old signed release
 shown as the newest one (`zn version` says what is installed).

@@ -1,6 +1,6 @@
 # Balanced calibration mix
 
-Calibration text for re-quantizing Zinc's routed experts (`dev_tools/recal.sh`, and `zn compile`'s
+Calibration text for re-quantizing Zinc's routed experts (`dev_tools/make_experts/recal.sh`, and `zn compile`'s
 default). This in-repo copy is the 40K-token seed; the default token count is 131072 (docs/04:
 measured prose KL 0.161 default -> 0.145 full 40K -> 0.127 at 128K). Bigger corpora are fetched
 on demand (not kept in git): `dev_tools/calib/mix_fetch.py calib/mix-fetch --tokens 262144` then

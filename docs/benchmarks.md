@@ -125,7 +125,7 @@ Not run on the real model at all yet.
 | Coding (55 HumanEval + 13 original) | TBD (measuring) | |
 | Tool calls (22 scenarios) | TBD (measuring) | |
 | Long-context recall, 8K / 32K | TBD (measuring) | |
-| Long-context recall, 128K (`--long`) and 1M needle (`dev_tools/needle.py`) | TBD (measuring). Tools exist; no real-model run | |
+| Long-context recall, 128K (`--long`) and 1M needle (`dev_tools/load_tests/needle.py`) | TBD (measuring). Tools exist; no real-model run | |
 | Math (100 GSM8K + 16 harder) | TBD (measuring) | |
 
 Reproduce: `just eval` (full, ~1 h; `just eval --quick` ~5-10 min) against a running `zn serve`, or `zn eval --local DIR`. Records go to `~/.zinc/evals/history.jsonl`, 95% intervals included. Needle: `just needle 40000 0.5`.

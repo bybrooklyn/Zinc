@@ -1,5 +1,5 @@
 //! TCQ prototype: bitshift trellis-coded quantization (QTIP-style) at 3 bits a weight, laid out
-//! as BP3 (8 rows x 128 tiles, 384 bytes) for dev_tools/xq_bench.c's kernel. Weight i of a row's
+//! as BP3 (8 rows x 128 tiles, 384 bytes) for dev_tools/experiments/xq_bench.c's kernel. Weight i of a row's
 //! 128-weight group reads an L-bit window of the group's 384-bit stream, bits [3i-5, 3i-5+L)
 //! mod 384 (tail-biting), as an index into a 2^L-entry integer codebook; w = s * cb[state].
 //! Stream bit b of row r sits in byte 24 (b / 24) + 3r + (b % 24) / 8, bit b % 8 of that.

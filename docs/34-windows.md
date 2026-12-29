@@ -69,7 +69,7 @@ plain AppContainer (it needs changed rights on each folder).
 
 ## To try all of it on a real PC
 
-`dev_tools/win-check-kit.sh` builds a folder and a zip here: `zn.exe`, Zinc's unit tests as a program, a toy
+`dev_tools/other_computers/win-check-kit.sh` builds a folder and a zip here: `zn.exe`, Zinc's unit tests as a program, a toy
 model and `START.cmd`. On the PC: unpack, double-click `START.cmd`, answer what it asks. In about five
 minutes it tries the sandbox's rules, which programs run in it, the file tools in odd places (long
 paths, OneDrive, a file that another program holds), the unit tests, the clipboard, the keys, and
