@@ -234,12 +234,23 @@ fn probeScope(a: std.mem.Allocator, io: std.Io) Probe {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const ar = arena.allocator();
-    var argv: std.ArrayList([]const u8) = .empty;
-    const base = scopeArgv(ar, io, .{}) catch |e| return if (e == error.NoSystemdRun) .no else .unsure;
-    argv.appendSlice(ar, base) catch return .unsure;
-    argv.append(ar, "true") catch return .unsure;
-    return probeArgv(io, argv.items, probe_timeout_ms);
+    // (first with the option that leaves `${x}` alone; a systemd before 254 does not know it, and does so anyway)
+    for ([_]bool{ true, false }) |as_is| {
+        scope_as_is.store(as_is, .release);
+        var argv: std.ArrayList([]const u8) = .empty;
+        const base = scopeArgv(ar, io, .{}) catch |e| return if (e == error.NoSystemdRun) .no else .unsure;
+        argv.appendSlice(ar, base) catch return .unsure;
+        argv.append(ar, "true") catch return .unsure;
+        const p = probeArgv(io, argv.items, probe_timeout_ms);
+        if (p != .no) return p;
+    }
+    return .no;
 }
+
+/// Else systemd-run puts its own variables into the command's `${x}`, which mostly are empty: `rm -r ${d}/x`
+/// was `rm -r /x` by the time bash had it (2026-12-28).
+pub const as_it_is = "--expand-environment=no";
+var scope_as_is: std.atomic.Value(bool) = .init(true);
 
 /// Run `argv` and judge it: exit 0 is yes, any other exit status is no (no user bus here), and
 /// only a failure to start, a signal or running past `timeout_ms` (killed) is unsure.
@@ -278,7 +289,8 @@ test "probeArgv: exit 0 yes, other exit no, no program or a hang unsure (review 
 pub fn scopeArgv(ar: std.mem.Allocator, io: std.Io, L: Limits) ![]const []const u8 {
     const base = try scopeBase(ar, io, L);
     const env = which(ar, io, "env") orelse return error.NoSystemdRun;
-    return ar.dupe([]const u8, &.{ base[0], base[1], base[2], base[3], base[4], "-p", base[6], "-p", base[8], "-p", base[10], "-p", base[12], "--", env, "-i", "PATH=/usr/bin:/bin" });
+    const plain = if (scope_as_is.load(.acquire)) as_it_is else base[3]; // (--quiet once more)
+    return ar.dupe([]const u8, &.{ base[0], base[1], base[2], base[3], base[4], plain, "-p", base[6], "-p", base[8], "-p", base[10], "-p", base[12], "--", env, "-i", "PATH=/usr/bin:/bin" });
 }
 
 /// `systemd-run --user --scope --quiet --collect -p MemoryMax=.. -p MemorySwapMax=0
