@@ -14,7 +14,7 @@ const stats = @import("stats.zig");
 const Cat = @import("record.zig").Cat;
 
 pub const Opts = struct {
-    data: []const u8 = "evals",
+    data: []const u8 = "benchmarks/answer_quality",
     coding: usize = 0, // items per category; 0: all
     tasks: usize = 0,
     tools: usize = 0,

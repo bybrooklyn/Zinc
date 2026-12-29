@@ -79,7 +79,7 @@ test "coding: every reference solution in benchmarks/answer_quality/coding passe
     const io = t.io;
     if (!sandbox.available(io, a)) return error.SkipZigTest;
     const data = @import("data.zig");
-    const items = data.load(Item, io, a, "evals", "coding") catch |e| switch (e) {
+    const items = data.load(Item, io, a, "benchmarks/answer_quality", "coding") catch |e| switch (e) {
         error.FileNotFound => return error.SkipZigTest,
         else => return e,
     };

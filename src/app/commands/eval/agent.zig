@@ -138,7 +138,7 @@ test "agent set: every scenario can be won, and one lost letter loses it" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const set = try @import("bench.zig").agentSet(t.io, a, "evals");
+    const set = try @import("bench.zig").agentSet(t.io, a, "benchmarks/answer_quality");
     try t.expect(set.items.len >= 350);
     var lost: usize = 0;
     var tried: usize = 0;

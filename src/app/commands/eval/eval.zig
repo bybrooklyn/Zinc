@@ -205,7 +205,7 @@ pub fn evalsDir(io: std.Io, a: std.mem.Allocator) ![]const u8 {
 
 /// `zn eval fetch`: the datasets into ~/.zinc/evals/data, checked; the KL texts after.
 fn fetchCmd(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
-    const src = findData(io, a, if (args.len == 2 and std.mem.eql(u8, args[0], "--data")) args[1] else "evals");
+    const src = findData(io, a, if (args.len == 2 and std.mem.eql(u8, args[0], "--data")) args[1] else "benchmarks/answer_quality");
     const m = manifest.load(io, a, try std.fs.path.join(a, &.{ src, "manifest.json" })) catch |e| {
         try out.print("zn eval fetch: no manifest in {s}: {s}\n", .{ src, @errorName(e) });
         try out.flush();
@@ -224,11 +224,11 @@ pub fn str(v: ?std.json.Value) []const u8 {
     return if (x == .string) x.string else "";
 }
 
-/// DIR as given if it exists, else evals/ next to the binary's repo (zig-out/bin/zn).
+/// DIR as given if it exists, else benchmarks/answer_quality/ next to the binary's repo (zig-out/bin/zn).
 pub fn findData(io: std.Io, a: std.mem.Allocator, d: []const u8) []const u8 {
     std.Io.Dir.cwd().access(io, d, .{}) catch {
         const exe = std.process.executablePathAlloc(io, a) catch return d;
-        const p = std.fs.path.join(a, &.{ std.fs.path.dirname(exe) orelse ".", "..", "..", "evals" }) catch return d;
+        const p = std.fs.path.join(a, &.{ std.fs.path.dirname(exe) orelse ".", "..", "..", "benchmarks", "answer_quality" }) catch return d;
         std.Io.Dir.cwd().access(io, p, .{}) catch return d;
         return p;
     };

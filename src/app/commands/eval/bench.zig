@@ -47,7 +47,7 @@ pub fn Ctx(comptime C: type) type {
         c: *C,
         m: man.Manifest,
         dir: []const u8, // ~/.zinc/evals: data/ and work/ under it
-        src: []const u8 = "evals", // the sets that come with the source
+        src: []const u8 = "benchmarks/answer_quality", // the sets that come with the source
         o: Opts,
         out: *std.Io.Writer,
         n_ctx: usize,

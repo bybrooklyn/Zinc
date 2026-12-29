@@ -106,7 +106,7 @@ test "tasks: benchmarks/answer_quality/tasks/items.jsonl plumbing (every referen
     const a = arena.allocator();
     if (!sandbox.available(t.io, a)) return error.SkipZigTest;
     const data = @import("data.zig");
-    const items = data.load(Item, t.io, a, "evals", "tasks") catch |e| switch (e) {
+    const items = data.load(Item, t.io, a, "benchmarks/answer_quality", "tasks") catch |e| switch (e) {
         error.FileNotFound => return error.SkipZigTest,
         else => return e,
     };

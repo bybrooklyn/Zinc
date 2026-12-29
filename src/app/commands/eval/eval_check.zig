@@ -16,7 +16,7 @@ const Value = std.json.Value;
 
 pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
     var only: []const u8 = "";
-    var src_arg: []const u8 = "evals";
+    var src_arg: []const u8 = "benchmarks/answer_quality";
     var i: usize = 0;
     while (i + 1 < args.len) : (i += 2) {
         if (std.mem.eql(u8, args[i], "--only")) only = args[i + 1] else if (std.mem.eql(u8, args[i], "--data")) src_arg = args[i + 1] else return badFlag(out, args[i]);

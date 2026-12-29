@@ -7,8 +7,6 @@ engine.speculative_decoding.drafters.dflash_test.test.DFlash2 in a two-branch mi
 engine.speculative_decoding.drafters.dflash_test.test.DFlash2 on the device trunk: greedy output unchanged, taps from device steps and rounds
 engine.speculative_decoding.drafters.dflash_test.test.the DFlash2 drafter on the GPU (BF16 and int8 weights) matches the CPU one, across the ring's wrap
 engine.attention.linear.gdn_tree_test.test.a GDN round on the GPU: branches as run alone, the state untouched, any prefix kept
-engine.hardware.gpu_own_test.test.ZINC_PTX=61 loads the sm_61 kernels
-engine.hardware.gpu_own_test.test.every Vulkan kernel has its PTX twin's parameter sizes
 engine.kv_cache.long_cost.test.decode: the scan grows with n, the attend does not; keys on the GPU beat the CPU
 engine.speculative_decoding.drafters.metal_drafts_test.test.Metal: drafts from the processor, checked by rounds on the GPU, give the words of plain steps
 engine.models.qwen4.mtp_test.test.chained MTP drafts on the GPU match the host chain, draft by draft
@@ -74,3 +72,5 @@ agent_tools.builtins_test.test.run_code: a long stdout keeps the exit code, stde
 agent_tools.builtins_test.test.run_code: real code in the sandbox, files back as workspace links
 agent_tools.loop_parallel_test.test.run_code through the loop: real code in the sandbox, its files, no host files
 model_files.packages.mount_test.test.zir load: q8r64 entries give the logits of their decoded rows
+engine.hardware.gpu_kernels_test.test.ZINC_PTX=61 loads the sm_61 kernels
+engine.hardware.gpu_kernels_test.test.every Vulkan kernel has its PTX twin's parameter sizes
