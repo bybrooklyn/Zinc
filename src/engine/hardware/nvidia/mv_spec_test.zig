@@ -8,7 +8,7 @@ const sf = @import("../../../model_files/packages/safetensors.zig");
 
 test "int8 mirror kernels are in both PTX builds" {
     // the branch claimed regenerated PTX while these were absent (null launched)
-    inline for (.{ @embedFile("matvec.ptx"), @embedFile("matvec_sm61.ptx") }) |ptx| {
+    inline for (.{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
         for ([_][]const u8{ ".entry k_attn_attend8(", ".entry k_i8_rows(", ".entry k_attn_prepq(" }) |name| {
             try testing.expect(std.mem.indexOf(u8, ptx, name) != null);
         }
@@ -18,11 +18,11 @@ test "int8 mirror kernels are in both PTX builds" {
 test "the matvec instance list is what the descriptors generate" {
     const mv_gen = @import("mv_gen.zig");
     const text = mv_gen.render(&descr.all);
-    try testing.expectEqualStrings(text.slice(), @embedFile("mv_spec_instances.inc"));
+    try testing.expectEqualStrings(text.slice(), @embedFile("kernels/mv_spec_instances.inc"));
 }
 
 test "every descriptor shape has its kernels in both PTX builds" {
-    inline for (.{ @embedFile("matvec.ptx"), @embedFile("matvec_sm61.ptx") }) |ptx| {
+    inline for (.{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
         inline for (descr.all) |d| {
             inline for (comptime d.shapes()) |s| {
                 for ([_]spec.Fmt{ .q8q8, .q8g, .bf16, .q6q8, .q4q8 }) |f| {
@@ -40,7 +40,7 @@ test "every descriptor shape has its kernels in both PTX builds" {
 }
 
 test "every (width, T, RW) matvec is in both PTX builds" {
-    inline for (.{ @embedFile("matvec.ptx"), @embedFile("matvec_sm61.ptx") }) |ptx| {
+    inline for (.{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
         inline for (descr.all) |d| inline for (comptime d.widths()) |w| {
             for ([_]spec.Fmt{ .q8q8, .q8g, .bf16, .q6q8, .q4q8 }) |f| for (spec.choices(f, w)) |t| for (spec.rwChoices(f, w, t)) |rw| {
                 var buf: [64]u8 = undefined;
@@ -93,7 +93,7 @@ test "the one-block-per-SM kernels stay at half threads with two blocks an SM" {
     // __launch_bounds__(512, 2) / (256, 2) in matvec.cu puts them in one wave. A rebuild
     // that loses the bounds (stale PTX) must fail here. (k_gdn_head1n stays at 512: its
     // 64 registers already fit two blocks an SM.)
-    for ([_][]const u8{ @embedFile("matvec.ptx"), @embedFile("matvec_sm61.ptx") }) |ptx| {
+    for ([_][]const u8{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
         for ([_][2][]const u8{ .{ "k_hc_up_mix", ".maxntid 512" }, .{ "k_gdn_conv_head1n", ".maxntid 256" } }) |e| {
             var buf: [64]u8 = undefined;
             const at = std.mem.indexOf(u8, ptx, try std.fmt.bufPrint(&buf, ".entry {s}(", .{e[0]})) orelse return error.NoKernel;
@@ -110,8 +110,8 @@ test "the sm_61 PTX keeps nvcc's 16-byte loads and inlining in the matvecs and G
     // the stack (matvec.cu AL, zu4, ZI); nvcc's PTX is the yardstick
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const nv = try mixes(arena.allocator(), @embedFile("matvec.ptx"));
-    const p61 = try mixes(arena.allocator(), @embedFile("matvec_sm61.ptx"));
+    const nv = try mixes(arena.allocator(), @embedFile("kernels/matvec.ptx"));
+    const p61 = try mixes(arena.allocator(), @embedFile("kernels/matvec_sm61.ptx"));
     const named = [_][]const u8{ "mm_q8q8", "k_xpf_gu", "k_xpf_dn", "k_xloop_copy", "vg_ref_bf16", "vg_ref_f16", "vg_ref_f32" };
     var n: usize = 0;
     var it = p61.iterator();
@@ -157,13 +157,13 @@ test "the sm_61 PTX keeps nvcc's wide loads and inlining in the decode kernels" 
     // in both halves, not fewer bytes. k_route*/k_xroute/k_xloop_route called ad_route and
     // k_attn_attend4 called ad_attend under clang (ZI inlines all three).
     for ([_][]const u8{ "k_route", "k_route_n", "k_route_t", "k_route_rows", "k_xroute", "k_xloop_route", "k_attn_attend4", "k_attn_attend8" }) |k| {
-        const nv = try wide(@embedFile("matvec.ptx"), k);
-        const got = try wide(@embedFile("matvec_sm61.ptx"), k);
+        const nv = try wide(@embedFile("kernels/matvec.ptx"), k);
+        const got = try wide(@embedFile("kernels/matvec_sm61.ptx"), k);
         try testing.expect(got[0] + got[1] >= nv[0] + nv[1] or nv[0] + nv[1] == 0);
         try testing.expect(got[2] <= nv[2]);
     }
     for ([_][]const u8{ "k_xe_mv", "k_xloop_mv" }) |k| {
-        const got = try wide(@embedFile("matvec_sm61.ptx"), k);
+        const got = try wide(@embedFile("kernels/matvec_sm61.ptx"), k);
         // v4 counts as 2x v2 (clang upgrades some v2 + scalar pairs to v4)
         try testing.expect(got[0] >= 60 and got[0] * 2 + got[1] >= 60 * 2 + 88 and got[2] == 0);
     }

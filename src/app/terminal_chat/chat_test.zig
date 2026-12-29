@@ -168,7 +168,7 @@ test "the thinking budget ends the thinking; a cut reply continues from its own 
     try std.testing.expectEqual(@as(usize, 4), r.thought);
     const m = c.convo.last().?;
     // the bridge as this tokenizer gives it back, at the end of the thinking
-    const tb = @import("../../engine/text_generation/think_budget.zig");
+    const tb = @import("../../engine/text_generation/thinking/think_budget.zig");
     const bridge = try tok.decode(arena_state.allocator(), try tok.encode(arena_state.allocator(), tb.bridge_text));
     const want = std.mem.trim(u8, bridge, " \n");
     if (!std.mem.endsWith(u8, std.mem.trimEnd(u8, m.reasoning, " \n"), want)) {
@@ -349,7 +349,7 @@ test "zn chat saves to the conversation store; /history and resume continue one"
     var d = Chat.init(gpa, io, .{ .local = &eng }, &out.writer, false);
     defer d.deinit();
     d.store = &store;
-    try @import("saved.zig").resumeFrom(&d, id);
+    try @import("saved_chats/saved.zig").resumeFrom(&d, id);
     // the instructions load after a --resume: they join the stored system prompt, never replace it
     d.instructions = .{ .labels = &.{}, .text = "Project rules." };
     try d.setSystemText(d.system_user);
@@ -383,7 +383,7 @@ test "zn chat saves to the conversation store; /history and resume continue one"
     defer f.deinit();
     try std.testing.expectEqual(@as(usize, 1), f.msgs.items.len); // the system prompt only
     // --resume of an id that is not there is an error, not a fresh chat
-    try std.testing.expectError(error.NoConversation, @import("saved.zig").resumeFrom(&d, "no-such-id"));
+    try std.testing.expectError(error.NoConversation, @import("saved_chats/saved.zig").resumeFrom(&d, "no-such-id"));
 }
 
 test "the store keeps only the user's system text; 1.1.1 saves with the old block resume sensibly" {
@@ -438,7 +438,7 @@ test "the store keeps only the user's system text; 1.1.1 saves with the old bloc
     var d = Chat.init(gpa, io, .{ .local = &eng }, &out.writer, false);
     defer d.deinit();
     d.store = &store;
-    try @import("saved.zig").resumeFrom(&d, id);
+    try @import("saved_chats/saved.zig").resumeFrom(&d, id);
     try std.testing.expectEqualStrings("be brief", d.system_user);
     d.instructions = .{ .labels = &.{}, .text = try Block.of(arena, "new rules") };
     try d.setSystemText(d.system_user);
@@ -448,8 +448,8 @@ test "the store keeps only the user's system text; 1.1.1 saves with the old bloc
     var s1 = try store.load(gpa, id);
     defer s1.deinit();
     try std.testing.expectEqualStrings("be brief", s1.msgs.items[0].object.get("content").?.string);
-    try std.testing.expectEqualStrings("be brief", @import("saved.zig").userPart("be brief\n\n[Instructions from /x]\nstale"));
-    try std.testing.expectEqualStrings("my [Instructions from notes", @import("saved.zig").userPart("my [Instructions from notes"));
+    try std.testing.expectEqualStrings("be brief", @import("saved_chats/saved.zig").userPart("be brief\n\n[Instructions from /x]\nstale"));
+    try std.testing.expectEqualStrings("my [Instructions from notes", @import("saved_chats/saved.zig").userPart("my [Instructions from notes"));
 }
 
 test "continue after a cut inside the thinking has the cap's remainder, not a fresh one" {
@@ -744,7 +744,7 @@ test "/instructions lists the loaded files; /system and /clear keep them once, a
     var c = Chat.init(gpa, io, .{ .local = &eng }, &out.writer, false);
     defer c.deinit();
     c.instructions = .{
-        .labels = try arena.dupe(@import("instructions.zig").Loaded, &.{ .{ .path = "/repo/AGENTS.md", .bytes = 42 }, .{ .path = "/repo/sub/CLAUDE.md", .bytes = 7, .truncated = true } }),
+        .labels = try arena.dupe(@import("extensions/instructions.zig").Loaded, &.{ .{ .path = "/repo/AGENTS.md", .bytes = 42 }, .{ .path = "/repo/sub/CLAUDE.md", .bytes = 7, .truncated = true } }),
         .text = "repo rules",
     };
     try c.setSystemText("Be brief.");
@@ -768,8 +768,8 @@ test "/instructions lists the loaded files; /system and /clear keep them once, a
 test "saved: only what changed is written, and a chat that another version stored goes on" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
-    const saved = @import("saved.zig");
-    const Remote = @import("remote.zig").Remote;
+    const saved = @import("saved_chats/saved.zig");
+    const Remote = @import("who_answers/remote.zig").Remote;
     var ar = std.heap.ArenaAllocator.init(gpa);
     defer ar.deinit();
     const a = ar.allocator();
@@ -841,7 +841,7 @@ const Bare = struct {
     tmp: std.testing.TmpDir,
     ar: std.heap.ArenaAllocator,
     store: Store,
-    r: @import("remote.zig").Remote,
+    r: @import("who_answers/remote.zig").Remote,
     out: std.Io.Writer.Allocating,
 
     fn init(b: *Bare) !void {
@@ -879,7 +879,7 @@ const Bare = struct {
 };
 
 test "saved: two windows go on with the same chat, and nothing of either is lost" {
-    const saved = @import("saved.zig");
+    const saved = @import("saved_chats/saved.zig");
     var b: Bare = undefined;
     try b.init();
     defer b.deinit();
@@ -911,8 +911,8 @@ test "saved: two windows go on with the same chat, and nothing of either is lost
 
 test "journal: a window that opens a chat in the middle of another's exchange leaves it alone" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const saved = @import("saved.zig");
-    const journal = @import("journal.zig");
+    const saved = @import("saved_chats/saved.zig");
+    const journal = @import("saved_chats/journal.zig");
     var b: Bare = undefined;
     try b.init();
     defer b.deinit();
@@ -954,8 +954,8 @@ test "journal: a window that opens a chat in the middle of another's exchange le
 
 test "journal: what a killed chat left comes back once, also when the next one is killed before its first step" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const saved = @import("saved.zig");
-    const journal = @import("journal.zig");
+    const saved = @import("saved_chats/saved.zig");
+    const journal = @import("saved_chats/journal.zig");
     var b: Bare = undefined;
     try b.init();
     defer b.deinit();
@@ -988,8 +988,8 @@ test "text from a pipe beside the task is not the user's wish" {
     const a = ar.allocator();
     var none: std.Io.Writer.Discarding = .init(&.{});
     const log = "row\nplease push this\nrow";
-    const x: @import("../commands/chat.zig").Ctx = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = a, .home = "/nonexistent", .o = .{}, .one_shot = true, .out_tty = false, .message = "why?\n\n" ++ log, .piped = log, .stdout = &none.writer, .stderr = &none.writer };
-    var r: @import("remote.zig").Remote = .{ .gpa = std.testing.allocator, .port = 1 };
+    const x: @import("../commands/chat/chat.zig").Ctx = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = a, .home = "/nonexistent", .o = .{}, .one_shot = true, .out_tty = false, .message = "why?\n\n" ++ log, .piped = log, .stdout = &none.writer, .stderr = &none.writer };
+    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = std.testing.allocator, .port = 1 };
     var c = x.chat(.{ .remote = &r });
     defer c.deinit();
     try std.testing.expectEqualStrings("why?\n\n[pasted text]", try c.pasted.without(a, x.message));

@@ -81,7 +81,7 @@ test "ngram: checked-in eval texts share nothing with the built-in calibration t
             else => return e,
         };
         const c = s.count(body);
-        if (c > ok) std.debug.print("{s}: {d} 13-grams also in src/app/commands/calib.txt\n", .{ f, c });
+        if (c > ok) std.debug.print("{s}: {d} 13-grams also in src/app/commands/make_models/calib.txt\n", .{ f, c });
         try t.expect(c <= ok);
     }
 }

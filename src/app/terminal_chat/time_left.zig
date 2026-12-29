@@ -4,7 +4,7 @@
 //! each time for half of what was left, and its work, right and checked, ended without a word.)
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Coder = @import("coder.zig").Coder;
+const Coder = @import("coding/coder.zig").Coder;
 const second = std.time.ns_per_s;
 
 pub const Time = struct {

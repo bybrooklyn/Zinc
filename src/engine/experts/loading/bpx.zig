@@ -5,15 +5,15 @@
 //! scale per 64 values (quantAct), as the GPU's int8 path.
 const std = @import("std");
 const shutdown = @import("../../../operating_systems/shutdown.zig");
-const bp3 = @import("../../../model_files/quantization/bp3.zig");
-const q4 = @import("../../../model_files/quantization/q4.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
 const Model = @import("../../models/qwen4/model.zig").Model;
 const Pool = @import("../../hardware/cpu/pool.zig").Pool;
-const quantize = @import("../../../model_files/quantization/quantize.zig");
-const qmat = @import("../../../model_files/quantization/qmat.zig");
+const quantize = @import("../../../model_files/quantization/formats/quantize.zig");
+const qmat = @import("../../../model_files/quantization/formats/qmat.zig");
 const hal = @import("../../hardware/hal.zig");
-const xfile = @import("xfile.zig");
-const Calib = @import("../../../model_files/quantization/calib.zig").Calib;
+const xfile = @import("file/xfile.zig");
+const Calib = @import("../../../model_files/quantization/measuring/calib.zig").Calib;
 const diag = @import("../../hardware/diag.zig");
 const rot = @import("rot.zig");
 
@@ -25,7 +25,7 @@ pub fn actGroups(cols: usize) usize {
     return 2 * ((cols + G - 1) / G);
 }
 
-const xl = @import("xlayout.zig");
+const xl = @import("file/xlayout.zig");
 pub const Header = xl.Header;
 pub const Plan = xl.Plan;
 pub const Layout = xl.Layout;
@@ -340,7 +340,7 @@ pub fn quantExpertKind(pool: ?*Pool, m: @import("../../hardware/cpu/mat.zig").Ma
     return s;
 }
 
-const Stats = @import("xwrite.zig").Stats;
+const Stats = @import("file/xwrite.zig").Stats;
 pub const Totals = struct { gate_up: Stats = .{}, down: Stats = .{} };
 
 /// Quantize every expert into `sink` (`put(offset, bytes)`), weighted by `calib` if given.
@@ -492,7 +492,7 @@ pub const TokUse = enum { prefill, decode, noted }; // noted: the caller told xt
 pub fn expertTokens(l: Layer, e: usize, aq: []const [*]const i8, sum: []const [*]const i32, scale: []const [*]const f32, inter: usize, y: []const [*]f32, kind: TokUse) void {
     const nt = aq.len;
     std.debug.assert(nt <= max_tokens and inter <= max_inter);
-    const xt = @import("xtier.zig");
+    const xt = @import("small_ram/xtier.zig");
     switch (kind) { // caller classifies (moe.Batch.prefill)
         .prefill => xt.notePrefill(l, @intCast(e), nt),
         .decode => xt.noteDecode(l, @intCast(e)),
@@ -648,7 +648,7 @@ pub fn q4Tiles(m: *const q4.Q4Matrix, t0: usize, t1: usize) q4.Q4Matrix {
 /// make 8 * parts tasks per phase: every thread gets work, and one slow thread no longer
 /// holds up the layer. gu is [sel][2I], y is [sel][H].
 pub fn experts(pool: ?*Pool, l: Layer, sel: []const u32, aq: []const i8, sum: []const i32, scale: []const f32, inter: usize, hidden: usize, parts: usize, gu: []f32, y: []f32) void {
-    @import("xtier.zig").note(l, sel); // residency tiers count uses
+    @import("small_ram/xtier.zig").note(l, sel); // residency tiers count uses
     const Job = struct {
         l: Layer,
         sel: []const u32,

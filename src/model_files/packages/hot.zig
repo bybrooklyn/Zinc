@@ -9,7 +9,7 @@ const ple = @import("../../engine/engram/ple.zig");
 const ple_hot = @import("../../engine/engram/ple_hot.zig");
 const bpe = @import("../../engine/tokenizer/bpe.zig");
 
-pub const calib_text = @embedFile("../../app/commands/calib.txt");
+pub const calib_text = @embedFile("../../app/commands/make_models/calib.txt");
 pub const ngram = "ple.ple_embedding.ngram_embedding.";
 pub const rows_name = ngram ++ "hot_rows";
 pub const ids_name = ngram ++ "hot_ids";

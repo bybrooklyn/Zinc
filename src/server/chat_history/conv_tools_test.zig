@@ -7,7 +7,7 @@ const http = @import("../api/http.zig");
 const hf = @import("../api/http_fuzz.zig");
 const cs = @import("conv_store.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
-const fixture = @import("../../engine/text_generation/grammar_fixture.zig");
+const fixture = @import("../../engine/text_generation/answer_format/grammar_fixture.zig");
 const tools = @import("../../agent_tools/tools.zig");
 const conv_tools = @import("conv_tools.zig");
 const conv_ids = @import("conv_ids.zig");
@@ -155,7 +155,7 @@ test "conversation turns with tools: a reply that left a call open is reused nex
     // max_tokens at most twice (bridge + 2) leaves thinking no token (think_budget.thinkLimit);
     // the bridge and </think> take bridge + 1, and the call has 40 of its hundreds of tokens,
     // which the session takes in but for the last run (constrained.run feeds runs of 16)
-    const bridge = (try tok.encode(a, @import("../../engine/text_generation/think_budget.zig").bridge_text)).len;
+    const bridge = (try tok.encode(a, @import("../../engine/text_generation/thinking/think_budget.zig").bridge_text)).len;
     try testing.expect(bridge >= 40); // so bridge + 41 is at most twice (bridge + 2)
     const body = try std.fmt.allocPrint(a, "{{\"content\":\"hi\",\"settings\":{{\"thinking\":\"low\",\"seed\":3,\"temperature\":0,\"tool_choice\":\"required\",\"max_tokens\":{d}}}}}", .{bridge + 41});
     try testing.expect(std.mem.endsWith(u8, try post(a, cfg, path, body), "data: [DONE]\n\n"));
@@ -224,8 +224,8 @@ test "conversation turns: settings.project_instructions starts the turn tainted"
 }
 
 const live = @import("conv_live.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 const approvals = @import("../../agent_tools/permissions/approvals.zig");
 
 /// A conversation with tools on the tiny model (conversation turns are harness turns).

@@ -6,7 +6,7 @@ const std = @import("std");
 const client = @import("client.zig");
 const edit = @import("../../../agent_tools/files/edit.zig");
 const edits = @import("../../../agent_tools/files/edits.zig");
-const coder = @import("../../terminal_chat/coder.zig");
+const coder = @import("../../terminal_chat/coding/coder.zig");
 const tools = @import("tools.zig");
 const Value = std.json.Value;
 

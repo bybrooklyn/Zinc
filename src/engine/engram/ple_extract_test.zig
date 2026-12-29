@@ -6,7 +6,7 @@ const pf = @import("ple_file.zig");
 const px = @import("ple_extract.zig");
 const po = @import("ple_out.zig");
 const hot_zig = @import("ple_hot.zig");
-const rowq = @import("../../model_files/quantization/rowq.zig");
+const rowq = @import("../../model_files/quantization/formats/rowq.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const Fixture = @import("ple_cache_test.zig").Fixture;
 

@@ -5,12 +5,12 @@ const hal = @import("../hal.zig");
 const B = hal.Backend;
 const Gpu = @import("../gpu.zig").Gpu;
 
-pub const ptx: [:0]const u8 = if (hal.metal) "" else @embedFile("matvec_mix.ptx");
-pub const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("matvec_mix80.ptx");
-const ptx61: [:0]const u8 = if (hal.metal) "" else @embedFile("matvec_mix_sm61.ptx");
-const ptx_wide: [:0]const u8 = if (hal.metal) "" else @embedFile("matvec_wide.ptx");
-const ptx_wide80: [:0]const u8 = if (hal.metal) "" else @embedFile("matvec_wide80.ptx");
-const ptx_wide61: [:0]const u8 = if (hal.metal) "" else @embedFile("matvec_wide_sm61.ptx");
+pub const ptx: [:0]const u8 = if (hal.metal) "" else @embedFile("kernels/matvec_mix.ptx");
+pub const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("kernels/matvec_mix80.ptx");
+const ptx61: [:0]const u8 = if (hal.metal) "" else @embedFile("kernels/matvec_mix_sm61.ptx");
+const ptx_wide: [:0]const u8 = if (hal.metal) "" else @embedFile("kernels/matvec_wide.ptx");
+const ptx_wide80: [:0]const u8 = if (hal.metal) "" else @embedFile("kernels/matvec_wide80.ptx");
+const ptx_wide61: [:0]const u8 = if (hal.metal) "" else @embedFile("kernels/matvec_wide_sm61.ptx");
 
 /// Kernel `name` of the module, or null: neither CUDA nor Vulkan, or the driver refused it.
 pub fn func(gpu: *Gpu, name: [*:0]const u8) !?hal.Func {

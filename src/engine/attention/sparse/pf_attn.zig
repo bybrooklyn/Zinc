@@ -225,7 +225,7 @@ pub const PfAttn = struct {
         const kvd = c.num_kv_heads * c.head_dim;
         const fixed = bytes(c, 0, 0, n);
         // not reserved: the adaptive planner frees cache VRAM for it first
-        if (gather_vram == null) if (@import("../../prompt_processing/xpf.zig").planner) |p| {
+        if (gather_vram == null) if (@import("../../prompt_processing/experts/xpf.zig").planner) |p| {
             const want = @min(rows, max_gather) * 4 * kvd + fixed + reserve;
             if (@import("../../memory_planner/placement.zig").avail(gpu) < want) _ = p(want, want);
         };

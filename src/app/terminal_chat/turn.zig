@@ -6,15 +6,15 @@ const Snapshot = @import("../../engine/chats/snapshot.zig").Snapshot;
 const Image = @import("../../engine/chats/session.zig").Image;
 const bpe = @import("../../engine/tokenizer/bpe.zig");
 const chat = @import("../../engine/tokenizer/chat.zig");
-const sampler = @import("../../engine/text_generation/sampler.zig");
+const sampler = @import("../../engine/text_generation/choosing_words/sampler.zig");
 const sd = @import("../../engine/tokenizer/stream_decoder.zig");
 const convo_zig = @import("convo.zig");
 const Convo = convo_zig.Convo;
-const text = @import("text.zig");
+const text = @import("screen/text.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
-const think_level = @import("../../engine/text_generation/think_level.zig");
-const think_budget = @import("../../engine/text_generation/think_budget.zig");
-const repeat_guard = @import("../../engine/text_generation/repeat_guard.zig");
+const think_level = @import("../../engine/text_generation/thinking/think_level.zig");
+const think_budget = @import("../../engine/text_generation/thinking/think_budget.zig");
+const repeat_guard = @import("../../engine/text_generation/choosing_words/repeat_guard.zig");
 const Picture = @import("../../agent_tools/files/picture.zig").Picture;
 
 pub const once = "run_command outside";
@@ -69,7 +69,7 @@ pub const Sink = struct {
     /// what its command prints goes here; null: into the chat's own (Coder.peek)
     peek: ?*@import("../../agent_tools/shell/shell.zig").Peek = null,
     /// the model's own questions to the user (ask.zig)
-    questions: ?@import("ask.zig").Asker = null,
+    questions: ?@import("permissions/ask.zig").Asker = null,
 };
 
 /// The same words whether Zinc's server or a provider broke off.
@@ -105,8 +105,8 @@ pub const Stats = struct {
     max: usize = 0,
     /// dollars, of a provider's reply (0: nothing, or it does not say)
     cost: f64 = 0,
-    /// what ran worse than it could (server/api/fallbacks.zig)
-    worse: @import("../../server/api/fallbacks.zig").Set = .{},
+    /// what ran worse than it could (server/api/status/fallbacks.zig)
+    worse: @import("../../server/api/status/fallbacks.zig").Set = .{},
 
     /// Something came back: the prompt was read, also when the user broke it off then.
     pub fn reached(s: Stats) bool {

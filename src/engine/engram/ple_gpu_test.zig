@@ -9,7 +9,7 @@ const Config = @import("../models/qwen4/config.zig").Config;
 const model_zig = @import("../models/qwen4/model.zig");
 const offload = @import("../experts/loading/offload.zig");
 const tiny = @import("../../tests/testdata.zig");
-const devstep = @import("../text_generation/devstep.zig");
+const devstep = @import("../text_generation/one_step/devstep.zig");
 const math = @import("../hardware/cpu/math.zig");
 
 const H = 2048;

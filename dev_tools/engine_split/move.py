@@ -49,18 +49,29 @@ def fits(name, pat):
 def plan(files, old):
     """old path -> new path, for files that lie in an old folder"""
     r, out, lost = rules(), dict(old), []
-    done = set(old.values())
+    came = {}
+    for a, b in old.items():
+        came.setdefault(b, []).append(a)
     for f in files:
-        if not f.startswith("src/") or f in done or f in out or f.endswith("/.gitkeep"):
+        if not f.startswith("src/") or f in out or f.endswith("/.gitkeep"):
             continue
         d, n = os.path.split(f[4:])
         for to, names in r.get(d, []):
             if any(fits(n, p) for p in names):
                 out[f] = f"src/{to}/{n}"
+                for a in came.get(f, []):
+                    out[a] = out[f]
                 break
         else:
             if d and not d.startswith("third_party") and not (d.split("/")[0] in NEW and d not in r):
                 lost.append(f)
+    for a in out:
+        for _ in range(3):
+            d, n = os.path.split(out[a][4:])
+            to = next((to for to, names in r.get(d, []) if any(fits(n, p) for p in names)), None)
+            if not to or to == d:
+                break
+            out[a] = f"src/{to}/{n}"
     return out, lost
 
 
@@ -85,7 +96,7 @@ def main():
     twice = {}
     for a, b in m.items():
         twice.setdefault(b, []).append(a)
-    bad = {b: a for b, a in twice.items() if len(a) > 1}
+    bad = {b: a for b, a in twice.items() if len([x for x in a if x in have or x not in old]) > 1}
     if "--list" in sys.argv:
         for a, b in sorted(m.items(), key=lambda x: x[1]):
             print(b, "<-", a)
@@ -107,7 +118,10 @@ def main():
             for d in (a, b):
                 if f.startswith(d):
                     first[a].add(f[len(d):].split("/")[0])
-    back = {b: a for a, b in [*m.items(), *out.items()]}
+    back = {}
+    for a, b in [*m.items(), *out.items()]:
+        if a != b:
+            back.setdefault(b, []).append(a)
     known = set(m) | set(m.values()) | have
     for a, b in go.items():
         if b in have:
@@ -130,8 +144,8 @@ def main():
         return x[1] + outer(f"{x[2]}/{x[3]}/").removesuffix("/")
 
     def target(ref, at, now):
-        """What `ref`, written in a file that lay at `at`, names: its new path"""
-        for base in (os.path.dirname(at), os.path.dirname(now), "src"):
+        """What `ref`, written in a file that lay at one of `at`, names: its new path"""
+        for base in (*map(os.path.dirname, at), "src"):
             p = os.path.normpath(os.path.join(base, ref))
             if p in m:
                 return m[p]
@@ -156,7 +170,7 @@ def main():
             text = open(now, encoding="utf-8", newline="").read()
         except UnicodeDecodeError:
             continue
-        at = back.get(now, f)
+        at = [f, now] if f in go else [now, *back.get(now, [])]
         new = text
         if ext in CODE and now.startswith("src/") or now in ("build.zig",) or now.startswith("dev_tools/"):
 
@@ -165,7 +179,7 @@ def main():
                 t = target(r, at, now)
                 if t is None:
                     return x[0]
-                from_src = os.path.normpath(os.path.join(os.path.dirname(at), r)) not in known and os.path.normpath(os.path.join(os.path.dirname(now), r)) not in known
+                from_src = all(os.path.normpath(os.path.join(os.path.dirname(x), r)) not in known for x in at)
                 to = t[4:] if from_src and t.startswith("src/") else os.path.relpath(t, os.path.dirname(now) or ".")
                 return f'{word}("{to}")' if x[1] else f'{word}"{to}"'
 

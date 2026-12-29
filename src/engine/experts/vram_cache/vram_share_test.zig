@@ -8,12 +8,12 @@ const hal = @import("../../hardware/hal.zig");
 const mem = @import("../../memory_planner/mem.zig");
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const offload = @import("../loading/offload.zig");
-const devstep = @import("../../text_generation/devstep.zig");
+const devstep = @import("../../text_generation/one_step/devstep.zig");
 const xcache = @import("xcache.zig");
 const xadapt = @import("xadapt.zig");
 const placement = @import("../../memory_planner/placement.zig");
 const bpx = @import("../loading/bpx.zig");
-const Wide = @import("../../text_generation/determinism_test.zig").Wide;
+const Wide = @import("../../text_generation/one_step/determinism_test.zig").Wide;
 
 const MiB: u64 = 1 << 20;
 

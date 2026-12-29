@@ -6,10 +6,10 @@
 const std = @import("std");
 const http = @import("../../server/api/http.zig");
 const conv_turn = @import("../../server/chat_history/conv_turn.zig");
-const prompt_srv = @import("../../server/api/prompt_srv.zig");
-const settings_api = @import("../../server/api/settings_api.zig");
-const sys_prompt = @import("../../server/api/sys_prompt.zig");
-const agent = @import("../../server/api/agent.zig");
+const prompt_srv = @import("../../server/api/agent/prompt_srv.zig");
+const settings_api = @import("../../server/api/settings/settings_api.zig");
+const sys_prompt = @import("../../server/api/agent/sys_prompt.zig");
+const agent = @import("../../server/api/agent/agent.zig");
 const chat = @import("../tokenizer/chat.zig");
 
 /// The tokens a new chat under the saved settings starts with, to the stable turn's end
@@ -34,7 +34,7 @@ pub fn slow() bool {
 }
 
 pub fn off() bool {
-    if (@import("../text_generation/exact.zig").on()) return true;
+    if (@import("../text_generation/many_chats/exact.zig").on()) return true;
     // A Mac's processor takes about a minute for it, and the first message would wait behind it, only to
     // have its own instructions read then (zinc's are others than the web page's). A chat's system
     // text is kept on the disk after its first use either way.

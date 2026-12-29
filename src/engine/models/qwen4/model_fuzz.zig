@@ -5,9 +5,9 @@ const fuzz = @import("../../../tests/broken_input/fuzz.zig");
 const m = @import("model.zig");
 const tiny = @import("../../../tests/testdata.zig");
 const safetensors = @import("../../../model_files/packages/safetensors.zig");
-const qmat = @import("../../../model_files/quantization/qmat.zig");
-const serve = @import("../../../app/commands/serve.zig");
-const pull = @import("../../../app/commands/pull.zig");
+const qmat = @import("../../../model_files/quantization/formats/qmat.zig");
+const serve = @import("../../../app/commands/server/serve.zig");
+const pull = @import("../../../app/commands/download/pull.zig");
 const wizard = @import("../../../app/setup/wizard.zig");
 
 fn tinySafetensors(gpa: std.mem.Allocator) ![]u8 {

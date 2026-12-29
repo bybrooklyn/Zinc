@@ -4,7 +4,7 @@ const std = @import("std");
 const config = @import("../../config.zig");
 const http = @import("../../server/api/http.zig");
 const ui_embed = @import("../../server/web_page/ui_embed.zig");
-const setup_web = @import("../../server/api/setup_web.zig");
+const setup_web = @import("../../server/api/settings/setup_web.zig");
 
 pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
     var port: u16 = 8080;

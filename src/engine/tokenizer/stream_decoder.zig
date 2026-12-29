@@ -165,7 +165,7 @@ pub const StreamDecoder = struct {
                     // Count it once per decoder and keep the tag text in the
                     // reasoning, so clients see exactly what the model wrote.
                     if (next_tag == 3 and pos < buf.len) {
-                        if (!self.tool_in_think_counted) @import("../../server/api/tool_fail.zig").note(.in_thinking, "<tool_call> inside <think>");
+                        if (!self.tool_in_think_counted) @import("../../server/api/formats/tool_fail.zig").note(.in_thinking, "<tool_call> inside <think>");
                         self.tool_in_think_counted = true;
                         self.tool_in_think = "in_thinking";
                     }
@@ -214,7 +214,7 @@ pub const StreamDecoder = struct {
 
     pub fn flush(self: *StreamDecoder, ctx: anytype, comptime on_event: fn (@TypeOf(ctx), Event) anyerror!void) !void {
         if (self.mode == .tool_call) { // cut inside a call: no call, and the caller says "length"
-            if (!self.cut_tool) @import("../../server/api/tool_fail.zig").note(.truncated, "cut inside <tool_call>");
+            if (!self.cut_tool) @import("../../server/api/formats/tool_fail.zig").note(.truncated, "cut inside <tool_call>");
             self.tool_in_think = "truncated";
             self.cut_tool = true;
             self.pending.clearRetainingCapacity();
@@ -374,7 +374,7 @@ test "StreamDecoder: tag text written as ordinary tokens stays text; only contro
 
 test "StreamDecoder: a cut call counts truncated once; a call in thinking counts in_thinking once" {
     const alloc = std.testing.allocator;
-    const tf = @import("../../server/api/tool_fail.zig");
+    const tf = @import("../../server/api/formats/tool_fail.zig");
     const C = struct {
         text: std.ArrayList(u8) = .empty,
         think: std.ArrayList(u8) = .empty,

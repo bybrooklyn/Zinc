@@ -4,7 +4,7 @@
 //! Read only: nothing here changes what runs.
 const std = @import("std");
 const XCache = @import("../experts/vram_cache/xcache.zig").XCache;
-const xtier = @import("../experts/loading/xtier.zig");
+const xtier = @import("../experts/loading/small_ram/xtier.zig");
 
 pub const none: u16 = 0xffff;
 pub const cached_bit: u16 = 0x8000;

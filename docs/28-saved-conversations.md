@@ -88,12 +88,12 @@ key). The title is what the window's title says it is about, the text the first 
 uses `notify-send` on a desktop session (DISPLAY or WAYLAND_DISPLAY set), `osascript` in macOS' own
 Terminal, else the terminal's OSC 777 (Ghostty, foot, rxvt) or OSC 9, wrapped for tmux. The terminal has
 to be allowed to: on a Mac in System Settings, Notifications. Control bytes and `;` are removed. "Notifications"
-in `/config` switches it off. Code: `src/app/terminal_chat/notify.zig`.
+in `/config` switches it off. Code: `src/app/terminal_chat/screen/notify.zig`.
 
 The window's title says what goes on and what it is about: "zinc: website", "working: audit the
 website", "waiting for you: ...", "done: ...", also "stopped" and "failed". It is written when that
 changes, cleaned like all else that goes to a terminal, and the old title comes back at the end (OSC 2,
-XTWINOPS 22 and 23). In tmux it is the pane's. Code: `src/app/terminal_chat/title.zig`.
+XTWINOPS 22 and 23). In tmux it is the pane's. Code: `src/app/terminal_chat/screen/title.zig`.
 
 ### For the web UI (ui/ fork)
 

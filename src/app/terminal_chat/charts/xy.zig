@@ -1,8 +1,8 @@
 //! Numbers: "xychart-beta" and "pie". Bars lie, each with its name before it and its number behind it:
 //! so they can be read off, and long names have room. Lines are drawn in dots, with their axes grey.
 const std = @import("std");
-const text = @import("../text.zig");
-const theme = @import("../theme.zig");
+const text = @import("../screen/text.zig");
+const theme = @import("../screen/theme.zig");
 const canvas = @import("canvas.zig");
 const graph = @import("graph.zig");
 const Canvas = canvas.Canvas;

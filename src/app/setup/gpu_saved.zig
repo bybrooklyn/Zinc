@@ -4,7 +4,7 @@
 const std = @import("std");
 const hal = @import("../../engine/hardware/hal.zig");
 const vk = @import("../../engine/hardware/vulkan/vk_facts.zig");
-const Spec = @import("../commands/gpu_opt.zig").Spec;
+const Spec = @import("../commands/checks/gpu_opt.zig").Spec;
 const SavedConfig = @import("wizard.zig").SavedConfig;
 
 pub fn spec(c: *const SavedConfig) Spec {

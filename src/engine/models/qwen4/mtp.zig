@@ -4,16 +4,16 @@ const std = @import("std");
 const engine = @import("model.zig");
 const Mat = @import("../../hardware/cpu/mat.zig").Mat;
 const math = @import("../../hardware/cpu/math.zig");
-const sampler = @import("../../text_generation/sampler.zig");
+const sampler = @import("../../text_generation/choosing_words/sampler.zig");
 const prefill = @import("../../prompt_processing/prefill.zig");
 const ttft = @import("../../prompt_processing/ttft.zig");
-const qmat = @import("../../../model_files/quantization/qmat.zig");
-const quantize = @import("../../../model_files/quantization/quantize.zig");
+const qmat = @import("../../../model_files/quantization/formats/qmat.zig");
+const quantize = @import("../../../model_files/quantization/formats/quantize.zig");
 const trunk_cache = @import("../../hardware/trunk_cache.zig");
 const mtp_x = @import("mtp_x.zig");
 const mtp_file = @import("mtp_file.zig");
 const trunk8 = @import("../../hardware/cpu/trunk8.zig");
-const lowrank = @import("../../speculative_decoding/lowrank_head.zig");
+const lowrank = @import("../../speculative_decoding/drafters/lowrank_head.zig");
 const predict_trace = @import("../../experts/choosing/predict_trace.zig");
 const mem = @import("../../memory_planner/mem.zig");
 
@@ -26,7 +26,7 @@ pub const Mtp = struct {
     hidden_norm: []const f32,
     // The open QSA group's sum after each entry, so truncation can put it back.
     tails: std.ArrayList(f32) = .empty,
-    /// The ledger's account for tails (a slot's head: drafts, engine/text_generation/drafts.zig; null: not
+    /// The ledger's account for tails (a slot's head: drafts, engine/text_generation/many_chats/drafts.zig; null: not
     /// counted) and the capacity counted there.
     tails_acct: ?mem.Ram = null,
     tails_held: usize = 0,
@@ -177,7 +177,7 @@ pub const Mtp = struct {
             d.ad_cap = p.mtp_cap;
         };
         d.ad_no_keys = true; // no keys-only layer, no lazy long grant (nothing releases its grant)
-        d.bank = @import("../../speculative_decoding/round_dev.zig").head_bank;
+        d.bank = @import("../../speculative_decoding/checking/round_dev.zig").head_bank;
         self.dev = d;
         self.setChain(chainEnv()) catch {
             d.chain_hid = false;
@@ -601,7 +601,7 @@ pub const Mtp = struct {
     pub const TopDraft = struct { id: u32, conf: f32 };
     pub fn topOn(self: *const Mtp) bool {
         const hal = @import("../../hardware/hal.zig");
-        return debug_env.mtpTop() and hal.vulkan() and self.dev != null and self.lr == null and !self.state.ptrace and self.dev.?.host_xl.len > @import("../../speculative_decoding/round_dev.zig").argmax_split;
+        return debug_env.mtpTop() and hal.vulkan() and self.dev != null and self.lr == null and !self.state.ptrace and self.dev.?.host_xl.len > @import("../../speculative_decoding/checking/round_dev.zig").argmax_split;
     }
     pub fn draftTop(self: *Mtp, state_hidden: ?[]const f32, token: u32, pos: usize) !TopDraft {
         const d = self.dev.?;

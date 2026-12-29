@@ -3,7 +3,7 @@
 //! ready line. --verbose / ZINC_VERBOSE=1 passes every line through unchanged.
 const debug_env = @import("debug_env");
 const std = @import("std");
-const ui = @import("../terminal_chat/ui.zig");
+const ui = @import("../terminal_chat/screen/ui.zig");
 
 const gib: f64 = 1 << 30;
 const max_rows = 8;
@@ -292,7 +292,7 @@ pub const Filter = struct {
         w.print("\n{s: >16}context {s}, {d} session{s}, {s}{s}; OpenAI and Anthropic APIs", .{ "", ui.count(&cb, fx.ctx), fx.sessions, if (fx.sessions == 1) "" else "s", if (fx.dspine2) "DSpine2 on" else if (fx.mtp) "MTP on" else "MTP off", if (fx.batched) ", batched" else "" }) catch {};
         if (fx.keep != null or fx.cache_max != null) {
             w.print("\n{s: >16}", .{""}) catch {};
-            @import("../commands/vram_knobs.zig").describe(.{ .keep = fx.keep, .cache_max = fx.cache_max }, w) catch {};
+            @import("../commands/server/vram_knobs.zig").describe(.{ .keep = fx.keep, .cache_max = fx.cache_max }, w) catch {};
         }
         f.style.off(w) catch {};
         w.writeAll("\n") catch {};

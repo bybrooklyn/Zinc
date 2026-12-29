@@ -1,7 +1,7 @@
 /* Q8 and BP2 expert oracles with per-64 activation scales: each 128-group's halves are dotted
  * and scaled apart, summed in two accumulators added at the end (gemv_q4_oracle.c's order). */
-#include "../../model_files/quantization/quant_q8.h"
-#include "../../model_files/quantization/quant_bp3.h"
+#include "../../model_files/quantization/formats/quant_q8.h"
+#include "../../model_files/quantization/formats/quant_bp3.h"
 
 static inline int32_t bp2_code(const uint8_t *tile, size_t rr, size_t c) {
     const uint8_t *sub = tile + (c / 8) * 16 + (rr >> 2) * 8;

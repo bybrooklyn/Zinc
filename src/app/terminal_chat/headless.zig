@@ -6,11 +6,11 @@
 const std = @import("std");
 const loop = @import("../../agent_tools/loop.zig");
 const turn = @import("turn.zig");
-const text_mod = @import("text.zig");
+const text_mod = @import("screen/text.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const agent_turn = @import("agent_turn.zig");
 const tools_mod = @import("../../agent_tools/tools.zig");
-const vocab_zig = @import("../../engine/text_generation/grammar_vocab.zig");
+const vocab_zig = @import("../../engine/text_generation/answer_format/grammar_vocab.zig");
 const config = @import("../../config.zig");
 const tools_settings = @import("../../agent_tools/permissions/settings.zig");
 
@@ -248,7 +248,7 @@ pub fn allowedList(a: std.mem.Allocator, spec: ?[]const u8) !?[][]const u8 {
 /// (a saved "manual" denies what nobody can approve; a saved off offers no tools).
 /// Returns the switch; the mode is read through tools_settings.get().
 pub fn useSavedTools(io: std.Io, home: []const u8) bool {
-    const api = @import("../../server/api/settings_api.zig");
+    const api = @import("../../server/api/settings/settings_api.zig");
     api.loadTools(io, home);
     tools_settings.source = api.toolSettings;
     return tools_settings.get().enabled;
@@ -288,7 +288,7 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
     // the built-ins (and the user's MCP servers), as serve registers them
     const data = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.home, config.dataDirName(io, x.home) });
     var store: tools_mod.files.Store = .{ .root = data, .io = io };
-    const search_keys: @import("../other_ai_providers/keys.zig").Keys = try .of(a, io, data);
+    const search_keys: @import("../other_ai_providers/sign_in/keys.zig").Keys = try .of(a, io, data);
     const search: tools_mod.engines.Config = .{ .file = try std.fmt.allocPrint(a, "{s}/search.json", .{data}), .keys = search_keys.forSearch() };
     var reg: tools_mod.tool.Registry = .{ .gpa = gpa };
     defer reg.deinit();
@@ -331,7 +331,7 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
         .reg = &reg,
         .conversation = c.conv_id,
         .allowed = allowed,
-        .project_instructions = @import("instructions.zig").fromProject(c.instructions.labels), // the repo's files, not the user's own
+        .project_instructions = @import("extensions/instructions.zig").fromProject(c.instructions.labels), // the repo's files, not the user's own
         .tenv = .{ .io = io, .store = &store, .search = search },
         .grammar_vocab = if (gv) |*v| v else null,
     };
@@ -590,7 +590,7 @@ test "-p honours the saved tools switch and approval mode" {
     const a = arena.allocator();
     const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     defer tools_settings.source = tools_settings.defaults;
-    const api = @import("../../server/api/settings_api.zig");
+    const api = @import("../../server/api/settings/settings_api.zig");
     defer api.loadTools(io, "/nonexistent");
     try std.testing.expect(useSavedTools(io, home)); // nothing saved: on, auto
     try std.testing.expectEqual(tools_settings.Mode.auto, tools_settings.get().mode);

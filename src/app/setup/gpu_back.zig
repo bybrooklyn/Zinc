@@ -1,5 +1,5 @@
-//! A server that lost the graphics card (a failed round, engine/text_generation/replay.zig; a sleep that cleared its
-//! memory, engine/text_generation/after_sleep.zig) goes on on the CPU, much slower. Its driver context is dead for
+//! A server that lost the graphics card (a failed round, engine/text_generation/many_chats/replay.zig; a sleep that cleared its
+//! memory, engine/text_generation/many_chats/after_sleep.zig) goes on on the CPU, much slower. Its driver context is dead for
 //! good, so only a new process gets the card back: when nobody needs the server and a child process
 //! finds the card in order, serve ends as at POST /zinc/admin/restart (chats saved) and execs itself.
 //! At most once in 30 minutes. ZINC_GPU_RESTART=0 or "gpu_restart": 0 in config.json turns it off.
@@ -7,7 +7,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../../operating_systems/pc.zig").c;
 const hal = @import("../../engine/hardware/hal.zig");
-const fallbacks = @import("../../server/api/fallbacks.zig");
+const fallbacks = @import("../../server/api/status/fallbacks.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const dg = @import("doctor_gpu.zig");
 
@@ -110,7 +110,7 @@ const Here = struct {
             else => return null,
         };
         if (if (vk) !got.vk else !got.cuda.gpu_available) return null;
-        const ours = if (vk) 0 else @import("../commands/ctl.zig").vramMib(ar.allocator(), w.io, libc.getpid()) orelse 0;
+        const ours = if (vk) 0 else @import("../commands/server/ctl.zig").vramMib(ar.allocator(), w.io, libc.getpid()) orelse 0;
         return (if (vk) got.vk_free else got.cuda.vram_free_bytes) + (ours << 20);
     }
 

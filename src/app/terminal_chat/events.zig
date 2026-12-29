@@ -6,7 +6,7 @@ const std = @import("std");
 const turn = @import("turn.zig");
 const convo = @import("convo.zig");
 const Picture = @import("../../agent_tools/files/picture.zig").Picture;
-const Question = @import("panel.zig").Question;
+const Question = @import("screen/panel.zig").Question;
 const Allocator = std.mem.Allocator;
 
 /// `data` is one JSON object, its "type" the same as `kind`.
@@ -273,7 +273,7 @@ test "events: a screen that comes back gets what it missed; one that is too late
 
 test "events: a whole exchange, read by another thread while it runs" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const rig = @import("coder_test.zig");
+    const rig = @import("coding/coder_test.zig");
     var g: rig.Rig = undefined;
     try g.init(&.{ rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a.txt\\\",\\\"content\\\":\\\"one\\\"}" }}), rig.says("It is there.") });
     defer g.deinit();

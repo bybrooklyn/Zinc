@@ -7,10 +7,10 @@ const offload = @import("../loading/offload.zig");
 const model = @import("../../models/qwen4/model.zig");
 const Pool = @import("../../hardware/cpu/pool.zig").Pool;
 const Defer = @import("defer.zig").Defer;
-const verify_dev = @import("../../speculative_decoding/verify_dev.zig");
-const BatchDev = @import("../../text_generation/batch_dev.zig").BatchDev;
-const argmax = @import("../../text_generation/sampler.zig").argmax;
-const dt = @import("../../text_generation/determinism_test.zig");
+const verify_dev = @import("../../speculative_decoding/checking/verify_dev.zig");
+const BatchDev = @import("../../text_generation/many_chats/batch_dev.zig").BatchDev;
+const argmax = @import("../../text_generation/choosing_words/sampler.zig").argmax;
+const dt = @import("../../text_generation/one_step/determinism_test.zig");
 
 test "Stage.ensure after a failed one makes every buffer again" {
     var fa: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 1 });
@@ -207,7 +207,7 @@ test "batched streams, one drafting, defer each row as each stream alone does" {
     const logits = try gpa.alloc(f32, 5 * V);
     defer gpa.free(logits);
     // stream 0 drafts two a round (the second wrong: one kept), the others none
-    const Item = @import("../../text_generation/batch_dev.zig").Item;
+    const Item = @import("../../text_generation/many_chats/batch_dev.zig").Item;
     var d: [prompts.len]usize = @splat(0);
     for (next, want) |nx, w0| try testing.expectEqual(w0[0], nx);
     while (true) {

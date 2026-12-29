@@ -5,7 +5,7 @@
 //! ReplaySSM's rollback as nothing to undo. ZINC_GDN_SNAP=1 keeps the old copies.
 const std = @import("std");
 const hal = @import("../../hardware/hal.zig");
-const devstep = @import("../../text_generation/devstep.zig");
+const devstep = @import("../../text_generation/one_step/devstep.zig");
 const Dev = devstep.Dev;
 const Ptr = hal.DevPtr;
 

@@ -428,7 +428,7 @@ test "a start with little free VRAM: trunk stays on CPU, retry moves it, tokens 
     var model = try model_zig.Model.init(gpa, &ckpt, tiny.config);
     defer model.deinit();
     const Session = @import("../chats/session.zig").Session;
-    const samplers = @import("../text_generation/sampler.zig");
+    const samplers = @import("../text_generation/choosing_words/sampler.zig");
     const prompt = [_]u32{ 11, 22, 33, 44, 55 };
     var cpu = try Session.init(gpa, &model, null);
     defer cpu.deinit();
@@ -477,7 +477,7 @@ test "plain greedy decode: GPU argmax gives the full-logits chain's 32 tokens" {
     defer model.deinit();
     const s = try offload.upload(gpu, &model, .{ .reserve = 0 });
     try testing.expectEqual(@as(u64, 0), s.skipped_bytes);
-    const sampler = @import("../text_generation/sampler.zig");
+    const sampler = @import("../text_generation/choosing_words/sampler.zig");
     const prompt = [_]u32{ 11, 22, 33, 44, 55 };
     // Two chains: full rows down + host argmax, vs stepArgmax ids only (4 bytes down).
     var want: [32]u32 = undefined;
@@ -2102,8 +2102,8 @@ test "the expert cache's init frees exactly what it made when an allocation fail
 }
 
 test "an admitted expert is found only after its fill lands, after the step" {
-    const bp3 = @import("../../model_files/quantization/bp3.zig");
-    const q4 = @import("../../model_files/quantization/q4.zig");
+    const bp3 = @import("../../model_files/quantization/formats/bp3.zig");
+    const q4 = @import("../../model_files/quantization/formats/q4.zig");
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
     const H = 128;
@@ -3040,7 +3040,7 @@ test "k_xroute_tab: round_x.tables' bytes for n rows (ties, zero weights, NaN, a
     const gpu = try gpuOrSkip();
     defer gpu.deinit();
     if (hal.api != .cuda or hal.hip) return error.SkipZigTest; // k_xroute_tab is CUDA's, as in xround.begin
-    const round_x = @import("../speculative_decoding/round_x.zig");
+    const round_x = @import("../speculative_decoding/checking/round_x.zig");
     const moe = @import("../experts/choosing/moe.zig");
     const Config = @import("../models/qwen4/config.zig").Config;
     const mh = @import("../experts/vram_cache/xcache.zig").max_hits;

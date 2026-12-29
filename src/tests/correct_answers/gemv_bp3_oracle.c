@@ -1,4 +1,4 @@
-#include "../../model_files/quantization/quant_bp3.h"
+#include "../../model_files/quantization/formats/quant_bp3.h"
 
 /* Per row: each 64-value half h of a group adds (as[h] ws) (dot_h - zp sum[h]) to its own
  * sum (lo, hi); y = lo + hi. The SIMD kernels keep the halves in 16 lanes, same order. */

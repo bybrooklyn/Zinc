@@ -17,7 +17,7 @@ const hal = @import("../../hardware/hal.zig");
 const B = hal.Backend;
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const prof = @import("../../hardware/gpu_prof.zig");
-const devstep = @import("../../text_generation/devstep.zig");
+const devstep = @import("../../text_generation/one_step/devstep.zig");
 const Dev = devstep.Dev;
 const Model = @import("../../models/qwen4/model.zig").Model;
 const State = @import("../../models/qwen4/state.zig").State;
@@ -25,9 +25,9 @@ const XCache = @import("../vram_cache/xcache.zig").XCache;
 const bpx = @import("../loading/bpx.zig");
 const moe = @import("moe.zig");
 const prefill = @import("../../prompt_processing/prefill.zig");
-const batch_round = @import("../../text_generation/batch_round.zig");
-const round_x = @import("../../speculative_decoding/round_x.zig");
-const Prof = @import("../../speculative_decoding/round_dev.zig").Prof;
+const batch_round = @import("../../text_generation/many_chats/batch_round.zig");
+const round_x = @import("../../speculative_decoding/checking/round_x.zig");
+const Prof = @import("../../speculative_decoding/checking/round_dev.zig").Prof;
 const Ptr = hal.DevPtr;
 const off = Dev.off;
 const mh = @import("../vram_cache/xcache.zig").max_hits;
@@ -298,7 +298,7 @@ pub fn again(e: anyerror) bool {
 /// outside any segment, the GPU done with the last round. Its layers' prof goes to p.
 pub fn begin(d: *Dev, m: *const Model, st: *State, n: usize, segs: usize, ch: *prefill.Chunk, xs: hal.HostRing, p: *Prof) !?*XRound {
     const xc = d.xc orelse return null;
-    if (!on or d.xrr_off or hal.metal or hal.hip or hal.api != .cuda or @import("../../text_generation/handoff.zig").sync) return null;
+    if (!on or d.xrr_off or hal.metal or hal.hip or hal.api != .cuda or @import("../../text_generation/one_step/handoff.zig").sync) return null;
     if (segs != 1 or n > max_rows or !d.gpu.graphs_on or prof.on or prof.segs) return null;
     if (devstep.cpu_route or devstep.serial_shared or d.dfr != null or moe.routeBiasEps() != 0) return null;
     if (st.trace != null or @import("route_trace.zig").on() or st.route_hist != null or st.calib != null or st.collect != null) return null;

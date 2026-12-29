@@ -1,13 +1,13 @@
 //! The resumable steps of `zn setup`: each checks whether its result is already there.
 const std = @import("std");
-const pull = @import("../commands/pull.zig");
+const pull = @import("../commands/download/pull.zig");
 const fsinfo = @import("fsinfo.zig");
 const chk = @import("doctor_check.zig");
 const ecfg = @import("../../engine/models/qwen4/config.zig");
 
 /// Docs and source, not the KL or gate texts (dev_tools/calib/make.py). The fallback when
 /// calibration_texts/mix is not fetched (see mixTexts in compile.zig).
-pub const calib_text = @embedFile("../commands/calib.txt");
+pub const calib_text = @embedFile("../commands/make_models/calib.txt");
 /// The balanced mix at 128K tokens measured best on the real model (docs/04,
 /// prose 0.161 -> 0.145 -> 0.127 over default -> 40K -> 128K).
 /// That is a fetched corpus: the in-repo calibration_texts/mix seed is ~40K tokens (MANIFEST.md),

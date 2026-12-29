@@ -5,10 +5,10 @@ const std = @import("std");
 const testing = std.testing;
 const http = @import("../api/http.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
-const turn_mode = @import("../api/turn_mode.zig");
-const sched_test = @import("../../engine/text_generation/http_sched_test.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const turn_mode = @import("../api/agent/turn_mode.zig");
+const sched_test = @import("../../engine/text_generation/many_chats/http_sched_test.zig");
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 
 pub const max = 400;
 // greedy, and a negative frequency penalty: the tiny model repeats itself (it never does

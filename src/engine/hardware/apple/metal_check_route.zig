@@ -14,7 +14,7 @@ const moe = @import("../../experts/choosing/moe.zig");
 const bpx = @import("../../experts/loading/bpx.zig");
 const rot = @import("../../experts/loading/rot.zig");
 const xmat = @import("../../experts/loading/xmat.zig");
-const groups = @import("../../experts/loading/xwrap.zig").groups;
+const groups = @import("../../experts/loading/mac/xwrap.zig").groups;
 const kern = @import("../cpu/kern.zig");
 const Config = @import("../../models/qwen4/config.zig").Config;
 

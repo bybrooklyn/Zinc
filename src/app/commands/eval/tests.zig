@@ -24,6 +24,6 @@ test {
     _ = @import("ruler.zig");
     _ = @import("bench_test.zig");
     _ = @import("gate.zig");
-    _ = @import("../../../tests/speed/eval_bench.zig");
-    _ = @import("../eval.zig");
+    _ = @import("../../../tests/speed/quality/eval_bench.zig");
+    _ = @import("eval.zig");
 }

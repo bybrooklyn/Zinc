@@ -1,44 +1,44 @@
 //! The chat session: messages go to the engine, slash commands change settings or the
 //! conversation. No terminal handling here (chat.zig and the editor do that).
 const std = @import("std");
-const cmds = @import("commands.zig");
-const text_mod = @import("text.zig");
-const Title = @import("title.zig");
+const cmds = @import("slash_commands/commands.zig");
+const text_mod = @import("screen/text.zig");
+const Title = @import("screen/title.zig");
 const convo_zig = @import("convo.zig");
 const turn = @import("turn.zig");
-const sampler = @import("../../engine/text_generation/sampler.zig");
-const Remote = @import("remote.zig").Remote;
-const info = @import("remote_info.zig");
-const theme_zig = @import("theme.zig");
-const Display = @import("display.zig").Display;
-const stats_line = @import("stats.zig");
-const Renderer = @import("render.zig").Renderer;
+const sampler = @import("../../engine/text_generation/choosing_words/sampler.zig");
+const Remote = @import("who_answers/remote.zig").Remote;
+const info = @import("who_answers/remote_info.zig");
+const theme_zig = @import("screen/theme.zig");
+const Display = @import("screen/display.zig").Display;
+const stats_line = @import("screen/stats.zig");
+const Renderer = @import("screen/render.zig").Renderer;
 const Convo = convo_zig.Convo;
-const saved = @import("saved.zig");
-const shorten = @import("shorten.zig");
-const takeback = @import("takeback.zig");
-const btw = @import("btw.zig");
-const trim = @import("trim.zig");
-const journal = @import("journal.zig");
-const sent_zig = @import("sent.zig");
-const Leave = @import("leaving.zig").Leave;
-const clip = @import("clip.zig");
-const panel = @import("panel.zig");
-const hooks_zig = @import("hooks.zig");
-const subagent = @import("subagent.zig");
-const coder_zig = @import("coder.zig");
+const saved = @import("saved_chats/saved.zig");
+const shorten = @import("saved_chats/shorten.zig");
+const takeback = @import("saved_chats/takeback.zig");
+const btw = @import("slash_commands/btw.zig");
+const trim = @import("saved_chats/trim.zig");
+const journal = @import("saved_chats/journal.zig");
+const sent_zig = @import("saved_chats/sent.zig");
+const Leave = @import("saved_chats/leaving.zig").Leave;
+const clip = @import("typing/clip.zig");
+const panel = @import("screen/panel.zig");
+const hooks_zig = @import("extensions/hooks.zig");
+const subagent = @import("subagents/subagent.zig");
+const coder_zig = @import("coding/coder.zig");
 const shell_zig = @import("../../agent_tools/shell/shell.zig");
-const skills_zig = @import("skills.zig");
-const mcp_zig = @import("mcp.zig");
-const find_zig = @import("find.zig");
+const skills_zig = @import("extensions/skills.zig");
+const mcp_zig = @import("extensions/mcp.zig");
+const find_zig = @import("slash_commands/find.zig");
 const diag = @import("diag.zig");
 const conv_store = @import("../../server/chat_history/conv_store.zig");
 const Store = conv_store.Store;
-const think_level = @import("../../engine/text_generation/think_level.zig");
+const think_level = @import("../../engine/text_generation/thinking/think_level.zig");
 const picture = @import("../../agent_tools/files/picture.zig");
-const setting = @import("setting.zig");
-const self_zig = @import("self.zig");
-const Attached = @import("attach.zig").Attached;
+const setting = @import("slash_commands/setting.zig");
+const self_zig = @import("who_answers/self.zig");
+const Attached = @import("typing/attach.zig").Attached;
 
 pub const Info = struct {
     model: []const u8 = "",
@@ -50,7 +50,7 @@ pub const Info = struct {
 /// What the project instructions loaded (instructions.zig): one line per file when
 /// /instructions lists them; empty when none was found.
 pub const InstructionsInfo = struct {
-    labels: []@import("instructions.zig").Loaded = &.{},
+    labels: []@import("extensions/instructions.zig").Loaded = &.{},
     text: []const u8 = "",
 };
 
@@ -134,14 +134,14 @@ pub const Chat = struct {
     /// the pictures of the messages to come
     attached: Attached,
     /// worse.zig's
-    told_worse: @import("../../server/api/fallbacks.zig").Set = .{},
+    told_worse: @import("../../server/api/status/fallbacks.zig").Set = .{},
     /// notes, errors and the status line (stderr for one-shot replies)
     log: *std.Io.Writer,
     log_color: bool,
     first: []const u8 = "", // sent as soon as the chat stands
     then: []const u8 = "", // and this one after it
     asks: bool = false, // and before that: whether Zinc's server is to be started (other_pc.zig)
-    own_start: @import("begin.zig").How = .no, // or how it comes up behind the chat
+    own_start: @import("who_answers/begin.zig").How = .no, // or how it comes up behind the chat
     own_always: bool = false, // the user said: each time, and it goes on when the chat ends
     refill: ?[]u8 = null, // a message for the line again, to be changed (takeback.zig)
     before: []const u8 = "", // what there was to say before that: a line each
@@ -155,8 +155,8 @@ pub const Chat = struct {
     own_screen: bool = true, // the conversation on a screen that is gone when it ends (screen.zig)
     /// a word on the desktop after a long turn, and when a question waits (notify.zig)
     notify: bool = false,
-    opens_in: @import("opens.zig").Choice = .auto, // a file that is clicked
-    awake: @import("awake.zig").Awake = .{}, // the computer does not go to sleep in a turn
+    opens_in: @import("typing/opens.zig").Choice = .auto, // a file that is clicked
+    awake: @import("who_answers/awake.zig").Awake = .{}, // the computer does not go to sleep in a turn
     /// The conversation store (saved.zig); null: nothing is saved.
     store: ?*Store = null,
     conv_id: ?[]u8 = null,
@@ -202,8 +202,8 @@ pub const Chat = struct {
     names_skills: bool = false, // the user types here: a skill's /name counts anywhere in a message, not only at its start
     skills: skills_zig.Skills = .{},
     mcp: mcp_zig.Here = .{},
-    memory: @import("memory.zig").Memory = .{}, // what it remembers of earlier chats
-    mates: @import("mates.zig").Mates = .{}, // subagents that are over and can go on
+    memory: @import("memory/memory.zig").Memory = .{}, // what it remembers of earlier chats
+    mates: @import("subagents/mates.zig").Mates = .{}, // subagents that are over and can go on
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends
@@ -213,10 +213,10 @@ pub const Chat = struct {
     /// what was said and done so far, for a side question from the box's thread
     account: []u8 = "",
     account_mu: std.Io.Mutex = .init,
-    still: ?*@import("beside.zig").Still = null, // what commands read while this works
+    still: ?*@import("slash_commands/beside.zig").Still = null, // what commands read while this works
     notes_to: ?*std.ArrayList(u8) = null, // a screen that stands says them itself (models.zig)
     /// A message the user finished while the exchange ran (loop.zig), owned by the caller.
-    steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("editor.zig").Line } = null,
+    steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("typing/editor.zig").Line } = null,
     /// this exchange: when it began, and the calls it ran
     t0: i96 = 0,
     spent0: f64 = 0, // dollars, when the exchange began
@@ -258,10 +258,10 @@ pub const Chat = struct {
     fn setTools(c: *Chat) void {
         const k = c.coder.?;
         k.own = c.eng.remote.far() == null;
-        if (k.symbol == null) k.symbol = @import("servers.zig").offered(k, std.heap.page_allocator) catch false;
+        if (k.symbol == null) k.symbol = @import("coding/servers.zig").offered(k, std.heap.page_allocator) catch false;
         var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.? });
         c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
-        if (c.memory.offered) zincs = @import("memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
+        if (c.memory.offered) zincs = @import("memory/memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
         const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
         c.eng.remote.project = own_;
@@ -396,7 +396,7 @@ pub const Chat = struct {
             c.eng.remote.last.context = 0; // that was the other one's
             c.disp.seedMeters(0, c.eng.remote.n_ctx, 0);
         }
-        @import("web_here.zig").forget();
+        @import("coding/web_here.zig").forget();
         c.told_plan = false;
         if (c.coder) |k| k.forget();
         c.skills.forget();
@@ -517,7 +517,7 @@ pub const Chat = struct {
     pub fn banner(c: *Chat) !void {
         try c.head();
         if (c.eng == .remote) {
-            const said = if (c.own_start != .no) "" else try @import("who.zig").banner(c.gpa, c.eng.remote);
+            const said = if (c.own_start != .no) "" else try @import("who_answers/who.zig").banner(c.gpa, c.eng.remote);
             defer c.gpa.free(said);
             if (said.len > 0) try c.note("{s}", .{said});
         }
@@ -628,7 +628,7 @@ pub const Chat = struct {
         const p = &k.plugins;
         if (std.mem.eql(u8, arg, "add")) {
             if (p.offered.len == 0) return c.note("No project plugins to turn on.", .{});
-            @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = p.key, .outside = true }) catch |e| return if (e == error.Damaged) c.note("{s}", .{@import("allowed.zig").damaged_text}) else e;
+            @import("permissions/allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = p.key, .outside = true }) catch |e| return if (e == error.Damaged) c.note("{s}", .{@import("permissions/allowed.zig").damaged_text}) else e;
             return c.note("On from the next start; zinc -c keeps this chat. If they change, Zinc asks again.", .{});
         }
         for (p.faults) |f| try c.fail("{s}", .{f});
@@ -654,7 +654,7 @@ pub const Chat = struct {
         const k = c.coder orelse return c.note("Hooks need a project.", .{});
         if (std.mem.eql(u8, arg, "add")) {
             if (h.offered.len == 0) return c.note("No project hooks to turn on.", .{});
-            @import("allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = h.key, .outside = true }) catch |e| return if (e == error.Damaged) c.note("{s}", .{@import("allowed.zig").damaged_text}) else e;
+            @import("permissions/allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = h.key, .outside = true }) catch |e| return if (e == error.Damaged) c.note("{s}", .{@import("permissions/allowed.zig").damaged_text}) else e;
             const all = try c.gpa.alloc(hooks_zig.Hook, h.all.len + h.offered.len); // (as long as the chat)
             @memcpy(all[0..h.all.len], h.all);
             @memcpy(all[h.all.len..], h.offered);
@@ -722,9 +722,9 @@ pub const Chat = struct {
         c.tell();
         if (!c.disp.docked) c.disp.last = .none;
         if (c.coder != null) try c.save(); // the message is safe before the work begins
-        try @import("new_dirs.zig").look(c);
+        try @import("permissions/new_dirs.zig").look(c);
         try c.work(at);
-        try @import("new_dirs.zig").look(c);
+        try @import("permissions/new_dirs.zig").look(c);
     }
 
     /// Replies until the exchange ends. One that breaks stays as far as it came: the files are
@@ -1067,8 +1067,8 @@ pub const Chat = struct {
     fn reply(c: *Chat, more: bool) !bool {
         if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
         if (c.eng == .remote) c.eng.remote.keptAs(c.conv_id);
-        if (c.eng == .remote) c.eng.remote.foreign = @import("web_here.zig").foreign(c);
-        if (c.eng == .remote) c.eng.remote.calm = if (c.coder) |k| @import("quiet.zig").on(k, c.sink()) else false;
+        if (c.eng == .remote) c.eng.remote.foreign = @import("coding/web_here.zig").foreign(c);
+        if (c.eng == .remote) c.eng.remote.calm = if (c.coder) |k| @import("permissions/quiet.zig").on(k, c.sink()) else false;
         if (c.eng == .remote) c.eng.remote.own = .{ .pasted = &c.pasted };
         if (c.eng == .remote) c.eng.remote.keep = &c.convo; // (what its own tools read goes in as they end)
         defer if (c.eng == .remote) {
@@ -1101,11 +1101,11 @@ pub const Chat = struct {
                 else => false,
             };
             switch (e) {
-                error.ContextTooLong => try c.fail("The chat is longer than the context of {d} tokens. /compact shortens it, /clear starts a new one. For more room start zinc again with {s}.", .{ c.eng.limit(), if (@import("../../server/api/friendly_err.zig").ctx_from_ram) "more RAM (--ram N), which sets the context" else "a larger --ctx" }),
+                error.ContextTooLong => try c.fail("The chat is longer than the context of {d} tokens. /compact shortens it, /clear starts a new one. For more room start zinc again with {s}.", .{ c.eng.limit(), if (@import("../../server/api/status/friendly_err.zig").ctx_from_ram) "more RAM (--ram N), which sets the context" else "a larger --ctx" }),
                 error.Server => if (c.eng == .remote and c.eng.remote.wrong.kind != null) try c.trouble() else try c.fail("{s}", .{c.eng.remote.err_msg}),
                 error.ContextTooLargeForMemory => {
                     var buf: [512]u8 = undefined;
-                    try c.fail("{s}", .{@import("../../server/api/friendly_err.zig").kvRefusedText(c.eng.fit(), .harness, &buf)});
+                    try c.fail("{s}", .{@import("../../server/api/status/friendly_err.zig").kvRefusedText(c.eng.fit(), .harness, &buf)});
                 },
                 error.OutOfMemory => try c.fail("Not enough memory. Close other programs, or start zinc --lite. zn doctor shows what fits.", .{}),
                 error.NoVision => try c.fail("this model has no vision encoder; images are refused", .{}),
@@ -1119,7 +1119,7 @@ pub const Chat = struct {
         if (c.tee) |t| try t.end(r.calls, r.stats.tokens, r.stats.truncated);
         try c.disp.end();
         c.disp.counted(r.stats.tokens);
-        try @import("worse.zig").tell(c, r.stats.worse);
+        try @import("who_answers/worse.zig").tell(c, r.stats.worse);
         if (c.eng == .remote) if (c.eng.remote.far()) |x| {
             var lb: [320]u8 = undefined;
             const s = x.little(&lb);
@@ -1243,7 +1243,7 @@ pub const Chat = struct {
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
         var b: [32]u8 = undefined;
-        try c.note("{s}. {s} reads this chat anew for that: about {s}.", .{ try setting.thinking(ar.allocator(), x, c.convo.think), x.model.label(), @import("who.zig").money(&b, costs) });
+        try c.note("{s}. {s} reads this chat anew for that: about {s}.", .{ try setting.thinking(ar.allocator(), x, c.convo.think), x.model.label(), @import("who_answers/who.zig").money(&b, costs) });
         return true;
     }
 
@@ -1451,17 +1451,17 @@ pub const Chat = struct {
                 p.planning = true;
                 c.send(what) catch |e| if (e != error.ReplyFailed) return e;
             },
-            .sudo => |arg| try @import("sudo_panel.zig").run(c, arg),
+            .sudo => |arg| try @import("permissions/sudo_panel.zig").run(c, arg),
             .undo => try takeback.undo(c),
             .rewind => try takeback.rewind(c),
-            .diff => |name| try @import("diff.zig").run(c, name),
+            .diff => |name| try @import("slash_commands/diff.zig").run(c, name),
             .redo => try takeback.redo(c),
-            .model => |arg| try @import("models.zig").run(c, arg),
-            .providers => |arg| try @import("providers.zig").run(c, arg),
+            .model => |arg| try @import("who_answers/models.zig").run(c, arg),
+            .providers => |arg| try @import("who_answers/providers.zig").run(c, arg),
             .compact => |focus| shorten.run(c, focus, null) catch |e| if (e != error.ReplyFailed) return e,
-            .context => try @import("context.zig").run(c),
+            .context => try @import("slash_commands/context.zig").run(c),
             .copy => try c.copy(),
-            .config => try @import("prefs.zig").run(c),
+            .config => try @import("slash_commands/prefs.zig").run(c),
             .history => |arg| try saved.history(c, arg),
             .instructions => {
                 if (c.instructions.labels.len == 0) {
@@ -1473,11 +1473,11 @@ pub const Chat = struct {
                 for (c.instructions.labels) |l| try c.note("  {s}{s}", .{ info.short(&b, l.path), if (l.truncated) "   too long: its end is left out" else "" });
             },
             .skills => try skills_zig.show(c),
-            .memory => try @import("memory_screen.zig").run(c),
+            .memory => try @import("memory/memory_screen.zig").run(c),
             .mcp => |arg| try mcp_zig.run(c, arg),
             .hooks => |arg| try c.showHooks(arg),
             .plugins => |arg| try c.showPlugins(arg),
-            .tasks => |arg| try @import("tasks.zig").command(c, arg),
+            .tasks => |arg| try @import("slash_commands/tasks.zig").command(c, arg),
             .find => |text| try find_zig.run(c, text),
         }
         if (!c.quiet) {

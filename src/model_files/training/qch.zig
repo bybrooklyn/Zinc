@@ -66,7 +66,7 @@ pub const Net = struct {
     }
 };
 
-/// x / rms(x) (the runtime's norm: model_files/quantization/qch.zig).
+/// x / rms(x) (the runtime's norm: model_files/quantization/fitting/qch.zig).
 pub fn norm(x: []const f32, y: []f32) void {
     var ss: f32 = 0;
     for (x) |v| ss += v * v;

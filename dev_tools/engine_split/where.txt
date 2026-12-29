@@ -148,3 +148,82 @@ tests/broken_input: fuzz fuzz_tests
 tests: testkit test_line
 app/setup: preflight
 operating_systems/windows: zn.manifest
+# the folders that were still too full
+[app/terminal_chat]
+app/terminal_chat/permissions: allowed ask ask_title asks block hot judge places places_win plainly ps_rules ps_words rules rules_* sudo sudo_panel words quiet only dots ground near new_dirs held_dirs own_home own_path own_tmp npm_box scratch
+app/terminal_chat/screen: board cells change display dock exit_line hand highlight kind live loading page pane panel pictures progress render screen screen_fuzz slide stats stream table term text theme title ui under widths wrap pty notify deeds
+app/terminal_chat/typing: at_mouse attach clip far_clip mac_clip win_clip editor keys history files guess menu offers uses waiting outside opens
+app/terminal_chat/saved_chats: sent sent_held saved journal redo replay last start leaving texts cached recap shorten trim takeback keep
+app/terminal_chat/who_answers: models providers signin lists who own_model self thinks ollama other_pc remote remote_info wire own_start begin pulse worse awake spend retry
+app/terminal_chat/subagents: apart crew mates subagent does sub_model helpers advice
+app/terminal_chat/extensions: brings hooks hook_run mcp plugins skills skill_file skills_fit instructions project_fuzz
+app/terminal_chat/memory: memory memory_*
+app/terminal_chat/slash_commands: commands prefs setting search_set btw beside context context_view diff tasks find
+app/terminal_chat/coding: coder check checks tools missing behind servers web_here pages meant
+app/terminal_chat: *
+[engine/text_generation]
+engine/text_generation/answer_format: constrained grammar* param_kind
+engine/text_generation/thinking: think_budget* think_cap think_level headline
+engine/text_generation/choosing_words: sampler scan repeat_guard dash stops likely gen_limit
+engine/text_generation/one_step: devstep handoff repeat determinism spec
+engine/text_generation/many_chats: *
+[app/commands]
+app/commands/eval: eval eval_check
+app/commands/make_models: alloc calib calib.txt calib_* compile compile_* kld gate gate_* mtp_* qch_train quant quant_gptq small_head draft_dump ple_extract texts zir zir_keys zir_publish
+app/commands/download: pull pull_* small_pull zir_pull
+app/commands/server: serve serve_* running launch autostart hclient ctl mcp conv_setup load load_tier plan vram_knobs vram_users
+app/commands/chat: chat gen tokenize
+app/commands/checks: rss_check sandbox_check vision_check ktune_run gpu_opt telemetry absent
+app/commands: *
+[server/api]
+server/api/formats: responses srv_* count_tokens json_* think_req usage embed_http tool_call tool_fail
+server/api/agent: agent agent_* turn_mode sys_prompt prompt_srv tools_http mcp_secrets runtime_info capture harness
+server/api/settings: settings_api setup_web idle_api
+server/api/status: stats nvml reqlog fallbacks friendly_err request_cancel ctx_limit
+server/api: *
+[server/api/testdata/harness]
+server/api/agent/testdata/harness: *
+[app/other_ai_providers]
+app/other_ai_providers/formats: as_* got reply_fuzz sent_back searches own_search pause prep formats want
+app/other_ai_providers/sign_in: chatgpt oauth openrouter keys
+app/other_ai_providers/keep_private: hold reads
+app/other_ai_providers/models: model models table list.zon ollama ratio takes store shared
+app/other_ai_providers/connection: conn pool ahead wire fault fake
+app/other_ai_providers: *
+[tests/speed]
+tests/speed/programs: bench_*
+tests/speed/quality: kld_* eval_bench
+tests/speed/experts: expert_* xcache_bench xhot_bench xpf_bench xsim xsim_* xtier_* xladder router trace prefetch_bench defer_bench coldread_bench pick_bench mix_bench recycle_bench
+tests/speed/graphics_card: gpu_bench dma_bench vram_bench step_* rows_bench round_bench gdn_* dev_* metal_* host_round_bench pf_bench mtp_bench
+tests/speed/whole_model: perf perf_* share_bench prompt_bench long_bench long_bench_*
+tests/speed: *
+[model_files/quantization]
+model_files/quantization/formats: bp2 bp3 q4 quant_*.c quant_*.h tcq tcq3r qmat rowq q4_quant quantize
+model_files/quantization/fitting: autoround awq gptaq gptq gptq_* refine stune xtune xtune_probe qch qch_dev shifter
+model_files/quantization/measuring: calib kld sensitivity sensitivity_cmd weight_error xerr xalloc
+model_files/quantization: *
+[engine/hardware/nvidia]
+engine/hardware/nvidia/kernels: *.cu *.cuh *.ptx *.inc
+engine/hardware/nvidia: *
+[engine/hardware/cpu]
+engine/hardware/cpu/kernels: *.c *.h *.S
+engine/hardware/cpu: *
+[engine/hardware/vulkan]
+engine/hardware/vulkan/kernels: *.comp *.glsl
+engine/hardware/vulkan/driver: *.c *.h
+engine/hardware/vulkan: *
+[engine/hardware/vulkan/spv]
+engine/hardware/vulkan/kernels/spv: *
+[engine/experts/loading]
+engine/experts/loading/mac: xgpu xgpu_* xpaged xpaged_look xwrap xroom xshared
+engine/experts/loading/small_ram: xtier xtier3 xtier_* xahead willneed
+engine/experts/loading/file: xfile xlayout xwrite xrange xhost
+engine/experts/loading: *
+[engine/speculative_decoding]
+engine/speculative_decoding/drafters: dflash dspine2 dspine2_design drafter draft_vocab draft_host lowrank_head metal_drafts taps
+engine/speculative_decoding/copying: spec_copy spec_ngram spec_bare needle
+engine/speculative_decoding/checking: verify_dev verify round_* host_*
+engine/speculative_decoding: *
+[engine/prompt_processing]
+engine/prompt_processing/experts: xpf xpf_* xhot pf_xcache pf_warm
+engine/prompt_processing: *

@@ -2,11 +2,11 @@
 //! Ollama with models on this computer; the 42 GB of Zinc's own model are one way of several.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Who = @import("../terminal_chat/who.zig").Who;
-const lists = @import("../terminal_chat/lists.zig");
-const wire = @import("../other_ai_providers/wire.zig");
+const Who = @import("../terminal_chat/who_answers/who.zig").Who;
+const lists = @import("../terminal_chat/who_answers/lists.zig");
+const wire = @import("../other_ai_providers/connection/wire.zig");
 const friendly = @import("friendly.zig");
-const load = @import("../commands/load.zig");
+const load = @import("../commands/server/load.zig");
 const wizard = @import("wizard.zig");
 const config = @import("../../config.zig");
 const Ask = @import("setup.zig").Ask;
@@ -84,7 +84,7 @@ fn there(a: Allocator, w: *Who) ![]const u8 {
 
 /// "gemma4:12b and 2 more"
 fn some(a: Allocator, g: *const lists.Group) ![]const u8 {
-    const first = g.models[(try @import("../other_ai_providers/models.zig").front(a, g.models, 1, &.{}))[0]].label();
+    const first = g.models[(try @import("../other_ai_providers/models/models.zig").front(a, g.models, 1, &.{}))[0]].label();
     return if (g.models.len == 1) first else std.fmt.allocPrint(a, "{s} and {d} more", .{ first, g.models.len - 1 });
 }
 

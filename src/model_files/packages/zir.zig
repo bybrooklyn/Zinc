@@ -2,7 +2,7 @@
 pub const manifest = @import("manifest.zig");
 pub const build = @import("build.zig");
 pub const verify = @import("verify.zig");
-pub const rowq = @import("../quantization/rowq.zig"); // codecs of q8g128/q4g32 entries
+pub const rowq = @import("../quantization/formats/rowq.zig"); // codecs of q8g128/q4g32 entries
 pub const stamp = @import("stamp.zig");
 pub const mount = @import("mount.zig");
 pub const sign = @import("sign.zig");

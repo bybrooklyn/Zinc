@@ -2,7 +2,7 @@
 //! new revision and the old ones, and what must not be possible.
 const std = @import("std");
 const libc = @import("../../operating_systems/pc.zig").c;
-const fake = @import("../terminal_chat/coder_test.zig");
+const fake = @import("../terminal_chat/coding/coder_test.zig");
 const wire = @import("wire.zig");
 const work = @import("work.zig");
 const stdio = @import("stdio.zig");
@@ -52,7 +52,7 @@ pub const Home = struct {
         // (the saved settings of this home were loaded: back to none)
         const s = @import("../../agent_tools/permissions/settings.zig");
         s.source = s.defaults;
-        @import("../../server/api/settings_api.zig").loadTools(io, "/nonexistent");
+        @import("../../server/api/settings/settings_api.zig").loadTools(io, "/nonexistent");
         g.ar.deinit();
         g.tmp.cleanup();
     }
@@ -515,12 +515,12 @@ test "mcp server: a terminal chat, too, does not follow its folder when another 
     try h.tmp.dir.createDirPath(io, "home/other");
     try h.put("home/other/a", "SECRET");
     var none: std.Io.Writer.Discarding = .init(&.{});
-    const x: @import("../commands/chat.zig").Ctx = .{ .io = io, .gpa = testing.allocator, .arena = a, .home = h.home, .o = .{ .cwd = h.p }, .one_shot = false, .out_tty = false, .message = "", .stdout = &none.writer, .stderr = &none.writer };
-    var k: @import("../terminal_chat/coder.zig").Coder = undefined;
+    const x: @import("../commands/chat/chat.zig").Ctx = .{ .io = io, .gpa = testing.allocator, .arena = a, .home = h.home, .o = .{ .cwd = h.p }, .one_shot = false, .out_tty = false, .message = "", .stdout = &none.writer, .stderr = &none.writer };
+    var k: @import("../terminal_chat/coding/coder.zig").Coder = undefined;
     try testing.expect(try x.openProject(&k));
     defer k.deinit();
     k.mode = .auto;
-    const quiet = @import("../other_ai_providers/got.zig").quiet.sink;
+    const quiet = @import("../other_ai_providers/formats/got.zig").quiet.sink;
     const cat: @import("../terminal_chat/convo.zig").Call = .{ .id = "1", .name = "run_command", .args = "{\"command\":\"cat a; touch b\"}" };
     try h.put("home/p/a", "mine");
     try has((try k.call(a, cat, quiet)).text, "mine");

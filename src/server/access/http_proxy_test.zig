@@ -7,9 +7,9 @@ const libc = @import("../../operating_systems/pc.zig").c;
 const testing = std.testing;
 const http = @import("../api/http.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
-const fixture = @import("../../engine/text_generation/grammar_fixture.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const fixture = @import("../../engine/text_generation/answer_format/grammar_fixture.zig");
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 
 /// What LiteLLM 1.113.2 (openai/ provider, OpenAI SDK 3.66.0) sent upstream for a plain
 /// chat request, captured with a socket listener. The key is the test config's dummy.

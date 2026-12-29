@@ -218,7 +218,7 @@ fn accept(gpa: std.mem.Allocator, model: *const engine.Model, mtp: *engine.Mtp, 
     var next: u32 = 0;
     for (0..toks.len - 2) |t| {
         const z = (try model.step(&st, toks[t], true)).?;
-        if (t > 0) hits[1] += @intFromBool(next == @import("../../engine/text_generation/sampler.zig").argmax(z));
+        if (t > 0) hits[1] += @intFromBool(next == @import("../../engine/text_generation/choosing_words/sampler.zig").argmax(z));
         next = try mtp.draftNext(st.streams, toks[t + 1], t);
         hits[0] += @intFromBool(next == toks[t + 2]);
     }

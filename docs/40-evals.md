@@ -202,7 +202,7 @@ docs/04 is in the calibration text's held-out list but shares no 13-gram with it
 
 ## Held out from calibration
 
-The GPTQ calibration text is `src/app/commands/calib.txt`, built from our docs and source
+The GPTQ calibration text is `src/app/commands/make_models/calib.txt`, built from our docs and source
 (`dev_tools/calib/make.py`), plus `zn calib-gen` chat. The check is a word 13-gram
 overlap (`src/app/commands/eval/ngram.zig`, the GPT-3 decontamination test), and where it runs
 depends on the text:

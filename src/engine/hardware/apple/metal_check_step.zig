@@ -4,9 +4,9 @@
 const std = @import("std");
 const mc = @import("metal_check.zig");
 const engine = @import("../../models/qwen4/model.zig");
-const xwrap = @import("../../experts/loading/xwrap.zig");
+const xwrap = @import("../../experts/loading/mac/xwrap.zig");
 const offload = engine.offload;
-const mm = @import("../../../tests/speed/metal_model.zig");
+const mm = @import("../../../tests/speed/graphics_card/metal_model.zig");
 const os = @import("../../../operating_systems/os.zig");
 const tape = @import("metal_tape.zig");
 

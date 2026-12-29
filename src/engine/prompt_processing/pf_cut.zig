@@ -5,7 +5,7 @@
 const std = @import("std");
 
 pub const block = 64;
-pub const short = @import("../text_generation/devstep.zig").gdn_seq_max;
+pub const short = @import("../text_generation/one_step/devstep.zig").gdn_seq_max;
 
 /// The next chunk's tokens with `left` to go, `per` at most.
 pub fn next(left: usize, per: usize) usize {

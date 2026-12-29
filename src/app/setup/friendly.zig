@@ -30,7 +30,7 @@ pub fn explain(out: *std.Io.Writer, err: anyerror, detail: []const u8, dir: []co
             const ours = for ([_][]const u8{ "/models/raw", "/models/zir" }) |e| {
                 if (std.mem.endsWith(u8, dir, e)) break true;
             } else false;
-            if (ours) try out.writeAll("There is no model yet.\n") else try @import("../commands/telemetry.zig").unmirroredPrint(out, "There is no model in {s}{s}\n", .{ dir, detail });
+            if (ours) try out.writeAll("There is no model yet.\n") else try @import("../commands/checks/telemetry.zig").unmirroredPrint(out, "There is no model in {s}{s}\n", .{ dir, detail });
             try out.writeAll("  zn setup    get it, step by step\n  zn pull     only download it (42 GB)\n  zn doctor   check this computer\n");
         },
         error.OutOfMemory => {
@@ -146,7 +146,7 @@ fn ownerName(a: std.mem.Allocator, inode: []const u8) ?[]const u8 {
 pub fn portTaken(a: std.mem.Allocator, port: u16) ?[]const u8 {
     const who = portOwner(a, port) orelse blk: {
         if (builtin.os.tag == .linux) return null;
-        const fd = @import("../commands/hclient.zig").connect(port, 2) orelse return null; // (no /proc there)
+        const fd = @import("../commands/server/hclient.zig").connect(port, 2) orelse return null; // (no /proc there)
         _ = @import("../../operating_systems/pc.zig").c.close(fd);
         break :blk "another program";
     };
@@ -179,7 +179,7 @@ pub fn startupFailure(out: *std.Io.Writer, io: std.Io, a: std.mem.Allocator, dir
     } else if (portTaken(a, port)) |s| {
         try out.print("zinc: {s}\n", .{s});
     } else if (err == error.ServerDidNotStart) {
-        try out.print("zinc: {s}\n", .{try @import("../terminal_chat/own_start.zig").sentence(a, "Zinc's server", detail)});
+        try out.print("zinc: {s}\n", .{try @import("../terminal_chat/who_answers/own_start.zig").sentence(a, "Zinc's server", detail)});
     } else if (err == error.OutOfMemory) {
         try out.print("zinc: could not start (not enough RAM){s}: close other apps or try `zinc --lite`; `zn doctor` shows what fits\n", .{detail});
     } else {

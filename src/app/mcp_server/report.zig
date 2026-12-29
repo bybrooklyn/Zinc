@@ -4,7 +4,7 @@
 const std = @import("std");
 const undo_zig = @import("../../agent_tools/undo/undo.zig");
 const cut = @import("../../server/chat_history/conv_store.zig").utf8Cut;
-const clean = @import("../terminal_chat/text.zig").utf8Clean;
+const clean = @import("../terminal_chat/screen/text.zig").utf8Clean;
 const Allocator = std.mem.Allocator;
 
 pub const max_answer = 40_000; // bytes: past 50,000 characters Claude Code puts a result into a file

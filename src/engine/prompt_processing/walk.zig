@@ -19,7 +19,7 @@ pub const Walk = struct {
     /// Index of the chunk's first token, for collectors.
     base: usize = 0,
     /// The GPU-resident trunk (walk_dev.zig), or null: the CPU path.
-    dev: ?*@import("../text_generation/devstep.zig").Dev = null,
+    dev: ?*@import("../text_generation/one_step/devstep.zig").Dev = null,
     /// Streams on disk past `mem_cap` tokens, else null.
     spill: ?std.Io.File = null,
     /// The spill file's path when it is kept (under a stream dir), else null (unlinked).

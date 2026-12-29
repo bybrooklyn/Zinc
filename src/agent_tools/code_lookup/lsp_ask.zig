@@ -406,7 +406,7 @@ fn spot(k: *const Client, text: []const u8, p: Value) ?usize {
 fn plain(a: Allocator, s: []const u8) ![]const u8 {
     var n = s.len;
     while (n > 0 and !std.unicode.utf8ValidateSlice(s[0..n]) and s.len - n < 4) n -= 1;
-    return @import("../../app/terminal_chat/plainly.zig").of(a, std.mem.trimEnd(u8, s[0..n], " \r\n"));
+    return @import("../../app/terminal_chat/permissions/plainly.zig").of(a, std.mem.trimEnd(u8, s[0..n], " \r\n"));
 }
 
 test "lsp ask: names as servers write them" {

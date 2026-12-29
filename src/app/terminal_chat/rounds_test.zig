@@ -2,8 +2,8 @@
 const std = @import("std");
 const Chat = @import("repl.zig").Chat;
 const Store = @import("../../server/chat_history/conv_store.zig").Store;
-const saved = @import("saved.zig");
-const rig = @import("coder_test.zig");
+const saved = @import("saved_chats/saved.zig");
+const rig = @import("coding/coder_test.zig");
 const testing = std.testing;
 const io = testing.io;
 
@@ -21,7 +21,7 @@ fn words(comptime s: []const u8) []const u8 {
 }
 
 // (longer than what gist() leaves alone: behind a page it goes back shortened, too, for the server goes on from
-// the page's end then: engine/text_generation/grow_points_test.zig)
+// the page's end then: engine/text_generation/many_chats/grow_points_test.zig)
 const then = "Now the file. Let me look at what it has, since the port has to go in there, and I want to see how the other settings are written before I add a line.";
 
 fn count(s: []const u8, part: []const u8) usize {

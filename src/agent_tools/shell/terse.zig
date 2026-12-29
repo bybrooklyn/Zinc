@@ -4,7 +4,7 @@
 //! stays as it came, and the first line says what went and where all of it is. One that failed is
 //! errors.zig's.
 const std = @import("std");
-const js = @import("../../server/api/json_fast.zig");
+const js = @import("../../server/api/formats/json_fast.zig");
 const errors = @import("errors.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -194,7 +194,7 @@ fn section(a: Allocator, out: *std.ArrayList(u8), name: [2][]const u8, lines: []
 fn github(a: Allocator, cmd: []const u8, text: []const u8) !?[]const u8 {
     if (std.mem.indexOf(u8, cmd, "gh api") == null and std.mem.indexOf(u8, cmd, "api.github.com") == null) return null;
     const t = std.mem.trim(u8, text, " \n\r");
-    if (t.len < 2 or (t[0] != '[' and t[0] != '{') or @import("../../server/api/json_deep.zig").tooDeep(t)) return null;
+    if (t.len < 2 or (t[0] != '[' and t[0] != '{') or @import("../../server/api/formats/json_deep.zig").tooDeep(t)) return null;
     const v = js.parse(a, t) catch |e| return if (e == error.OutOfMemory) e else null;
     const w = try lean(a, v, 0) orelse return null;
     if (w != .array) return try js.text(a, w);

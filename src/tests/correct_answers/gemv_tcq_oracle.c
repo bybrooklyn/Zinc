@@ -1,5 +1,5 @@
-#include "../../model_files/quantization/quant_bp3.h"
-#include "../../model_files/quantization/quant_tcq.h"
+#include "../../model_files/quantization/formats/quant_bp3.h"
+#include "../../model_files/quantization/formats/quant_tcq.h"
 
 static unsigned tcq3_state(const uint8_t *step, unsigned p) {
     unsigned st = 0;

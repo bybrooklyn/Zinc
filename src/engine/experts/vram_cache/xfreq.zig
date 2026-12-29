@@ -90,7 +90,7 @@ pub fn load(x: *XCache, layers: []const ?bpx.Layer) void {
     @memset(x.s.at, x.s.token);
     x.rebalanceTwo() catch {};
     seed(x, layers) catch {};
-    const t = @import("../loading/xtier.zig").current orelse return;
+    const t = @import("../loading/small_ram/xtier.zig").current orelse return;
     const prior = x.gpa.alloc(f32, x.layers * x.experts) catch return;
     defer x.gpa.free(prior);
     tierSeed(x, prior);

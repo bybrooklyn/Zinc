@@ -1,4 +1,4 @@
-// ZInC: the shape of GET /zinc/stats (src/server/api/stats.zig) and its formatting.
+// ZInC: the shape of GET /zinc/stats (src/server/api/status/stats.zig) and its formatting.
 // A field the server could not read is left out.
 
 export interface ZincStats {

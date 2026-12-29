@@ -2,7 +2,7 @@
 //! is not in it is moved out of its frame. Where that does not work out the frames are left away and the
 //! groups are named under the picture (mermaid.zig).
 const std = @import("std");
-const text = @import("../text.zig");
+const text = @import("../screen/text.zig");
 const canvas = @import("canvas.zig");
 const graph = @import("graph.zig");
 const Item = @import("layout.zig").Item;

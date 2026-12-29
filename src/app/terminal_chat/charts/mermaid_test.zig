@@ -1,7 +1,7 @@
 //! The pictures of answers: what they look like, and that none is ever broken, whatever the source is.
 const std = @import("std");
-const text = @import("../text.zig");
-const theme = @import("../theme.zig");
+const text = @import("../screen/text.zig");
+const theme = @import("../screen/theme.zig");
 const mermaid = @import("mermaid.zig");
 const Allocator = std.mem.Allocator;
 

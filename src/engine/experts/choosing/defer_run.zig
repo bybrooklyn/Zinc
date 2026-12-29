@@ -246,8 +246,8 @@ pub fn expert(bp: bpx.Layer, e: u32, aq: []const i8, sum: []const i32, scale: []
 
 test "the runner's experts match bpx.experts bit for bit, whatever its threads" {
     const gpa = std.testing.allocator;
-    const bp3 = @import("../../../model_files/quantization/bp3.zig");
-    const q4 = @import("../../../model_files/quantization/q4.zig");
+    const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+    const q4 = @import("../../../model_files/quantization/formats/q4.zig");
     const H = 256;
     const I = 128;
     const E = 6;
@@ -306,8 +306,8 @@ test "the runner's experts match bpx.experts bit for bit, whatever its threads" 
 
 test "own threads, task counts growing and shrinking: every result bit for bit, done ends at n" {
     const gpa = std.testing.allocator;
-    const bp3 = @import("../../../model_files/quantization/bp3.zig");
-    const q4 = @import("../../../model_files/quantization/q4.zig");
+    const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+    const q4 = @import("../../../model_files/quantization/formats/q4.zig");
     const H = 256;
     const I = 128;
     const E = 6;

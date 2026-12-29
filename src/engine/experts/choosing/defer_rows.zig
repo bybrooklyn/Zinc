@@ -4,7 +4,7 @@
 //! MoE block with the row's own inject weights (activated, as rounds keep them).
 const std = @import("std");
 const hal = @import("../../hardware/hal.zig");
-const Dev = @import("../../text_generation/devstep.zig").Dev;
+const Dev = @import("../../text_generation/one_step/devstep.zig").Dev;
 const Model = @import("../../models/qwen4/model.zig").Model;
 const State = @import("../../models/qwen4/state.zig").State;
 const moe = @import("moe.zig");

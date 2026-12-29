@@ -5,7 +5,7 @@ const testing = std.testing;
 const hal = @import("../hardware/hal.zig");
 const ple = @import("ple.zig");
 const ple_vram = @import("ple_vram.zig");
-const rowq = @import("../../model_files/quantization/rowq.zig");
+const rowq = @import("../../model_files/quantization/formats/rowq.zig");
 const Gpu = @import("../hardware/gpu.zig").Gpu;
 const Config = @import("../models/qwen4/config.zig").Config;
 

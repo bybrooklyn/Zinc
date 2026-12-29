@@ -3,9 +3,9 @@
 const std = @import("std");
 const diag = @import("../../engine/hardware/diag.zig");
 const bpx = @import("../../engine/experts/loading/bpx.zig");
-const xl = @import("../../engine/experts/loading/xlayout.zig");
+const xl = @import("../../engine/experts/loading/file/xlayout.zig");
 const Gpu = @import("../../engine/hardware/gpu.zig").Gpu;
-const rowq = @import("../quantization/rowq.zig");
+const rowq = @import("../quantization/formats/rowq.zig");
 pub const Dtype = @import("safetensors.zig").Dtype;
 
 pub const format = "zir";

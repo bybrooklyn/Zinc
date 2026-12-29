@@ -4,10 +4,10 @@ const testing = std.testing;
 const qwen4 = @import("../../models/qwen4/model.zig");
 const bpx = @import("../loading/bpx.zig");
 const tiny = @import("../../../tests/testdata.zig");
-const widen = @import("../../text_generation/determinism_test.zig").widen;
-const kl = @import("../../../model_files/quantization/kld.zig").kl;
-const xerr = @import("../../../model_files/quantization/xerr.zig");
-const gl = @import("../../../model_files/quantization/gptq_layer.zig");
+const widen = @import("../../text_generation/one_step/determinism_test.zig").widen;
+const kl = @import("../../../model_files/quantization/measuring/kld.zig").kl;
+const xerr = @import("../../../model_files/quantization/measuring/xerr.zig");
+const gl = @import("../../../model_files/quantization/fitting/gptq_layer.zig");
 
 const T = 24;
 
@@ -190,7 +190,7 @@ test "bitplane chunks: the loader refuses the file until the header, then it is 
     try testing.expect(std.mem.allEqual(u8, two[0..hs], 0));
     try testing.expectError(error.BadExpertsFile, bpx.attach(&f.model, two));
     var hb: [gl.header_max]u8 = undefined;
-    @memcpy(two[0..hs], gl.header(.{ .rot_seed = seed }, .{ .bpx = l }, @import("../loading/xfile.zig").fingerprint(&f.model), &hb));
+    @memcpy(two[0..hs], gl.header(.{ .rot_seed = seed }, .{ .bpx = l }, @import("../loading/file/xfile.zig").fingerprint(&f.model), &hb));
     try testing.expectEqualSlices(u8, one, two);
     try bpx.attach(&f.model, two);
 }
@@ -259,7 +259,7 @@ test "per-expert plan: v4 round-trip, mixed GPTQ file with tcq3 experts, hot exp
         if (pe.measured) n_measured += 1;
     }
     try testing.expect(total_count > 0 and n_measured > 0);
-    const pred = try @import("../../../model_files/quantization/xalloc.zig").predictor(a, &t, null, null);
+    const pred = try @import("../../../model_files/quantization/measuring/xalloc.zig").predictor(a, &t, null, null);
     const uni: bpx.Plan = .uniform(.tcq3, .q4);
     const mixed_kl = pred.totalE(&plan, L, E);
     const uni_kl = pred.totalE(&uni, L, E);

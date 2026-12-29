@@ -1,4 +1,4 @@
-//! While /sudo is on, sudo's ticket holds for our terminal and session (app/terminal_chat/sudo.zig). So
+//! While /sudo is on, sudo's ticket holds for our terminal and session (app/terminal_chat/permissions/sudo.zig). So
 //! whatever else we start leaves that session before it runs: the sandbox, git, hooks, the browser.
 //! It leaves through a program that only root can have changed. One found on PATH could be somebody's,
 //! put there by a command of an hour ago, and it would have the ticket for as long as `sudo` takes.

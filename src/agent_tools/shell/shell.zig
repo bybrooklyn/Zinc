@@ -563,9 +563,9 @@ fn loginsIn(a: Allocator, io: std.Io, p: []const u8, out: *std.ArrayList([]const
         left.* -= 1;
         const at = try std.fs.path.join(a, &.{ p, e.name });
         if (e.kind == .directory) {
-            if (@import("../../app/terminal_chat/places.zig").isSecret(at)) return false; // a whole folder of them: not from here
+            if (@import("../../app/terminal_chat/permissions/places.zig").isSecret(at)) return false; // a whole folder of them: not from here
             if (!try loginsIn(a, io, at, out, left, depth + 1)) return false;
-        } else if (e.kind == .file and @import("../../app/terminal_chat/places.zig").isSecret(at)) try out.append(a, at);
+        } else if (e.kind == .file and @import("../../app/terminal_chat/permissions/places.zig").isSecret(at)) try out.append(a, at);
     }
     return true;
 }

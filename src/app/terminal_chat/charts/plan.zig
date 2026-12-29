@@ -1,8 +1,8 @@
 //! What stands in an order in time: "gantt" as bars over the days, "timeline" as a list with its dates,
 //! and "mindmap" as a tree.
 const std = @import("std");
-const text = @import("../text.zig");
-const theme = @import("../theme.zig");
+const text = @import("../screen/text.zig");
+const theme = @import("../screen/theme.zig");
 const canvas = @import("canvas.zig");
 const graph = @import("graph.zig");
 const Canvas = canvas.Canvas;

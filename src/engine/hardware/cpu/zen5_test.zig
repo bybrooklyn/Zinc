@@ -3,9 +3,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const t = std.testing;
-const q4 = @import("../../../model_files/quantization/q4.zig");
-const bp3 = @import("../../../model_files/quantization/bp3.zig");
-const bp2 = @import("../../../model_files/quantization/bp2.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const bp2 = @import("../../../model_files/quantization/formats/bp2.zig");
 const xmat = @import("../../experts/loading/xmat.zig");
 const kern = @import("kern.zig");
 

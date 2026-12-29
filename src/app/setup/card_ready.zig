@@ -4,7 +4,7 @@
 const std = @import("std");
 const hal = @import("../../engine/hardware/hal.zig");
 const config = @import("../../config.zig");
-const users = @import("../commands/vram_users.zig");
+const users = @import("../commands/server/vram_users.zig");
 const gpu = @import("../../engine/hardware/gpu.zig");
 const mix = @import("../../engine/hardware/nvidia/gpu_mix.zig");
 

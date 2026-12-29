@@ -2,9 +2,9 @@
 //! request (what chat.encode reads, and what /save writes and /load reads back).
 const std = @import("std");
 const chat = @import("../../engine/tokenizer/chat.zig");
-const think_level = @import("../../engine/text_generation/think_level.zig");
+const think_level = @import("../../engine/text_generation/thinking/think_level.zig");
 const msgs_zig = @import("../../engine/tokenizer/chat_msgs.zig");
-const js = @import("../../server/api/json_fast.zig");
+const js = @import("../../server/api/formats/json_fast.zig");
 
 pub const Role = enum { user, assistant, tool };
 
@@ -72,7 +72,7 @@ pub const Msg = struct {
     near: ?[]const u8 = null, // both for Zinc's own model alone, whose card is small: a provider's
     hush: bool = false, // model goes on with all that it had when the chat comes back to it
     acted: bool = false, // resumed, and it wrote files or ran commands
-    wire: @import("wire.zig").Len = .{}, // its length in a request
+    wire: @import("who_answers/wire.zig").Len = .{}, // its length in a request
     by: []const u8 = "", // the provider that wrote it ("": Zinc's own model), and what it wants back
     proof: []const u8 = "", // of it word for word: signed or sealed thinking (providers/prep.zig)
     searched: []const u8 = "", // what Anthropic's own search found in it, a JSON list (providers/searches.zig)
@@ -142,13 +142,13 @@ pub const Msg = struct {
     }
 };
 
-/// `said` for a message that is only text (server/api/agent_input.zig).
+/// `said` for a message that is only text (server/api/agent/agent_input.zig).
 pub fn ownWords(text: []const u8) []const u8 {
     return (Msg{ .role = .user, .content = text }).said();
 }
 
 /// The part of a user message that asks for something: the user's words, or another program's
-/// request. Nothing in the rest is opened by itself (server/api/agent_input.zig).
+/// request. Nothing in the rest is opened by itself (server/api/agent/agent_input.zig).
 pub fn asking(text: []const u8) struct { text: []const u8, program: bool } {
     const m: Msg = .{ .role = .user, .content = text };
     return .{ .text = m.request(), .program = m.ofProgram() };
@@ -343,7 +343,7 @@ pub const Convo = struct {
     /// A copy that is UTF-8. A file in another encoding would go to the model as a list of
     /// numbers, which it sees as nothing at all.
     fn clean(c: *Convo, s: []const u8) ![]const u8 {
-        const t = try @import("text.zig").utf8Clean(c.a(), s);
+        const t = try @import("screen/text.zig").utf8Clean(c.a(), s);
         return if (t.ptr == s.ptr) c.a().dupe(u8, s) else t;
     }
 
@@ -702,7 +702,7 @@ fn quoted(j: *std.json.Stringify, s: []const u8, sure: bool) !void {
 
 pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
     const w = j.writer;
-    const sure = !whole and @import("wire.zig").sure(m);
+    const sure = !whole and @import("who_answers/wire.zig").sure(m);
     const said_ = if (whole) m.content else m.sent();
     try j.beginObject();
     try j.objectField("role");

@@ -1,7 +1,7 @@
 //! The socket between one command and the chat while /sudo is on. The command finds this program
 //! first on PATH under the name `sudo`. That has no rights: it hands its words, its folder and its
 //! three files over and waits for an answer (`knock`). The chat reads them (`Door`), decides, and
-//! starts the real sudo itself (app/terminal_chat/sudo.zig).
+//! starts the real sudo itself (app/terminal_chat/permissions/sudo.zig).
 //! Who is heard: a process of the session of that command, which knows its secret, and which is
 //! still the one that called. The door is made for one command and gone with it, so nothing that
 //! ran before or goes on after it has one; inside the sandbox its folder is not there.

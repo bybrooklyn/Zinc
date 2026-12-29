@@ -6,8 +6,8 @@ const testing = std.testing;
 const http = @import("http.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
 const bpe = @import("../../engine/tokenizer/bpe.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 const PrefixCache = @import("../../engine/chats/prefix_cache.zig").Cache;
 
 /// Letters are one token each; the specials are 300 (<|im_end|>) and 301 (<|im_start|>).

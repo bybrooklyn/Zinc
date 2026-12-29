@@ -231,7 +231,7 @@ test "warm: a warm `true` is fast (measured, printed); cold pays the spawn" {
 test "round timings: the loop measures decode, execute, prefill, next-token" {
     const loop = @import("../loop.zig");
     const tool = @import("../tool.zig");
-    const fixture = @import("../../engine/text_generation/grammar_fixture.zig");
+    const fixture = @import("../../engine/text_generation/answer_format/grammar_fixture.zig");
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

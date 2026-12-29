@@ -56,7 +56,7 @@ fn called(buf: []u8, cmd: []const u8) ![]const u8 {
 pub fn badValue(out: *std.Io.Writer, cmd: []const u8, flag: []const u8, value: ?[]const u8) !u8 {
     var nb: [64]u8 = undefined;
     var ub: [256]u8 = undefined;
-    var un = @import("telemetry.zig").Unmirrored.init(out, &ub);
+    var un = @import("checks/telemetry.zig").Unmirrored.init(out, &ub);
     const w = &un.w;
     const name = try called(&nb, cmd);
     if (value) |v| try w.print("{s}: {s} does not take '{s}'; `{s} --help` says what it takes\n", .{ name, flag, v, name }) else try w.print("{s}: {s} needs a value; `{s} --help` says which\n", .{ name, flag, name });
@@ -72,7 +72,7 @@ pub fn badFlag(out: *std.Io.Writer, cmd: []const u8, flag: []const u8, usage: []
     }
     // the flag name is user text: never let it into a telemetry ring
     var ub: [256]u8 = undefined;
-    var un = @import("telemetry.zig").Unmirrored.init(out, &ub);
+    var un = @import("checks/telemetry.zig").Unmirrored.init(out, &ub);
     const w = &un.w;
     var nb: [64]u8 = undefined;
     if (flag.len > 0) try w.print("{s}: unknown flag '{s}'\n", .{ try called(&nb, cmd), flag });

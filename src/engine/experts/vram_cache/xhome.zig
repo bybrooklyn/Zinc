@@ -8,7 +8,7 @@
 //! Placement only: every home holds the same bytes. ZINC_XHOME=1; off until timed on the real model.
 const std = @import("std");
 const Slots = @import("xslots.zig").Slots;
-const Tiers = @import("../loading/xtier.zig").Tiers;
+const Tiers = @import("../loading/small_ram/xtier.zig").Tiers;
 
 const every = 64; // tokens between two looks
 /// A slot's expert stays if it scores this many times its layer's weakest: near the bottom it

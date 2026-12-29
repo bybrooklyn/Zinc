@@ -631,7 +631,7 @@ pub const Cache = struct {
     }
 
     /// evict, among the entries that alone hold some KV page (dropping one frees that page;
-    /// pages a live state shares stay): room for a request (engine/text_generation/kv_share.zig). false: none.
+    /// pages a live state shares stay): room for a request (engine/text_generation/many_chats/kv_share.zig). false: none.
     pub fn evictFreeing(c: *Cache) bool {
         var at: ?usize = null;
         for (c.entries.items, 0..) |e, i| {

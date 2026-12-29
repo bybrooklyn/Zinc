@@ -12,8 +12,8 @@ const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
 const prio = @import("../../hardware/cpu/prio.zig");
 const bpx = @import("bpx.zig");
-const bp3 = @import("../../../model_files/quantization/bp3.zig");
-const q4 = @import("../../../model_files/quantization/q4.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
 const mat = @import("../../hardware/cpu/mat.zig");
 const Mat = mat.Mat;
 const math = @import("../../hardware/cpu/math.zig");
@@ -480,7 +480,7 @@ pub const Slot = struct {
         // experts would make its touches disk reads, and 3 helper threads on fewer physical
         // cores steal from decode. ZINC_PREFETCH=0 still turns it off (including an explicit
         // =1 request being replaced by =0); force, used by tests, wins over the environment.
-        const tier = @import("xtier.zig").current;
+        const tier = @import("small_ram/xtier.zig").current;
         const partial = if (tier) |t| t.budget.load(.acquire) < t.total else false;
         // Resident: a whole-copy tier (budget >= total, all_hot copy), or warm.fully_resident
         // (load.zig: experts_mode ram/locked/cgroup). No tier + not resident = file-mapped.
@@ -532,7 +532,7 @@ pub const Slot = struct {
 
 /// The RAM tier's hot bits, if the tier (a global) holds this model's experts.
 fn tierHot(model: *const Model) ?[]const bool {
-    const t = @import("xtier.zig").current orelse return null;
+    const t = @import("small_ram/xtier.zig").current orelse return null;
     const b = model.layers[0].moe.bp orelse return null;
     if (t.layers.len != model.layers.len or t.hot.len != t.layers.len * b.gu.len or t.layers[0].gu.ptr != b.gu.ptr) return null;
     return t.hot;

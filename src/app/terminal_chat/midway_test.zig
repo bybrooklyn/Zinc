@@ -3,10 +3,10 @@
 const std = @import("std");
 const win = @import("builtin").os.tag == .windows;
 const Chat = @import("repl.zig").Chat;
-const Line = @import("editor.zig").Line;
+const Line = @import("typing/editor.zig").Line;
 const Store = @import("../../server/chat_history/conv_store.zig").Store;
-const saved = @import("saved.zig");
-const rig = @import("coder_test.zig");
+const saved = @import("saved_chats/saved.zig");
+const rig = @import("coding/coder_test.zig");
 const testing = std.testing;
 const io = testing.io;
 

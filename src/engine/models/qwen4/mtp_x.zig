@@ -3,9 +3,9 @@
 //! on the CPU. Held while speculation drafts, given
 //! back after a window of rounds with only Depth's probes (Hold).
 const std = @import("std");
-const sampler = @import("../../text_generation/sampler.zig");
+const sampler = @import("../../text_generation/choosing_words/sampler.zig");
 const bpx = @import("../../experts/loading/bpx.zig");
-const xl = @import("../../experts/loading/xlayout.zig");
+const xl = @import("../../experts/loading/file/xlayout.zig");
 const xcache = @import("../../experts/vram_cache/xcache.zig");
 const placement = @import("../../memory_planner/placement.zig");
 const trunk_cache = @import("../../hardware/trunk_cache.zig");
@@ -13,7 +13,7 @@ const Config = @import("config.zig").Config;
 const Moe = @import("../../experts/choosing/moe.zig").Moe;
 const Pool = @import("../../hardware/cpu/pool.zig").Pool;
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
-const Dev = @import("../../text_generation/devstep.zig").Dev;
+const Dev = @import("../../text_generation/one_step/devstep.zig").Dev;
 
 pub fn layout(c: *const Config) xl.Layout {
     return .{ .layers = 1, .experts = c.num_experts, .hidden = c.hidden_size, .inter = c.moe_inter, .plan = xl.Plan.uniform(.q4, .q4) };

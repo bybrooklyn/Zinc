@@ -7,7 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const hal = @import("../../hardware/hal.zig");
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
-const devstep = @import("../../text_generation/devstep.zig");
+const devstep = @import("../../text_generation/one_step/devstep.zig");
 const gdn_tree = @import("gdn_tree.zig");
 const Ptr = hal.DevPtr;
 
@@ -158,5 +158,5 @@ test "a GDN round on the GPU: branches as run alone, the state untouched, any pr
 
 test {
     _ = @import("gdn_tree.zig");
-    _ = @import("../../../tests/speed/gdn_tree_bench.zig");
+    _ = @import("../../../tests/speed/graphics_card/gdn_tree_bench.zig");
 }

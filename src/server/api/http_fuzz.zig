@@ -5,7 +5,7 @@ const libc = @import("../../operating_systems/pc.zig").c;
 const fuzz = @import("../../tests/broken_input/fuzz.zig");
 const ctl = @import("../../engine/tokenizer/ctl.zig");
 const http = @import("http.zig");
-const responses = @import("responses.zig");
+const responses = @import("formats/responses.zig");
 const bpe = @import("../../engine/tokenizer/bpe.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
 

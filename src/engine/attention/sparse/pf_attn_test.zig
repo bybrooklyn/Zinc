@@ -667,7 +667,7 @@ test "a prompt's hyper-connections in slices: the same bits as whole" {
     const gpa = testing.allocator;
     const mz = @import("../../models/qwen4/model.zig");
     const pd = @import("../../prompt_processing/prefill_dev.zig");
-    const dt = @import("../../text_generation/determinism_test.zig");
+    const dt = @import("../../text_generation/one_step/determinism_test.zig");
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
     defer pd.hc_slice_pin = null;

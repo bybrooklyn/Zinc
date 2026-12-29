@@ -73,7 +73,7 @@ pub const PfSel = struct {
         const need = bytes(c, n_attn, cap, n);
         if (need + reserve > @import("../../memory_planner/placement.zig").avail(gpu)) {
             // the adaptive VRAM planner may give cache VRAM back (as for prefill's expert ring)
-            const p = @import("../../prompt_processing/xpf.zig").planner orelse return null;
+            const p = @import("../../prompt_processing/experts/xpf.zig").planner orelse return null;
             if (p(need, need) < need) return null;
         }
         var f: [2]hal.Func = undefined;

@@ -8,7 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const libc = @import("../../operating_systems/pc.zig").c;
-const wire = @import("../other_ai_providers/wire.zig");
+const wire = @import("../other_ai_providers/connection/wire.zig");
 const there_zig = @import("there.zig");
 const Word = there_zig.Word;
 const win = builtin.os.tag == .windows;

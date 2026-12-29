@@ -1,4 +1,4 @@
-//! The vision tower on the GPU (kernels in engine/hardware/nvidia/vision.cu): f32 residual, f16 activations,
+//! The vision tower on the GPU (kernels in engine/hardware/nvidia/kernels/vision.cu): f32 residual, f16 activations,
 //! tensor-core GEMMs with fused bias/GELU/residual, and flash attention. Several images go
 //! as one batch (attention per image). Weights stream up a layer at a time on a second
 //! stream while the layer before runs, unless a Resident copy holds them all.

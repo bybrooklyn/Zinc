@@ -1,4 +1,4 @@
-//! disk_cache saves off the scheduler's thread (engine/text_generation/scheduler.zig owns one). `offer`
+//! disk_cache saves off the scheduler's thread (engine/text_generation/many_chats/scheduler.zig owns one). `offer`
 //! forks the end-of-prompt state there (KV pages shared, the recurrent state copied) and
 //! one helper thread writes the file. One save at a time, at most one a `gap_ns`: a turn
 //! that comes while one is in flight or too soon is skipped. disk_cache.load takes any

@@ -33,9 +33,9 @@ test "a round's experts are the same bits split over the pool or one a task" {
     const n = 2;
     var b = try moe.Batch.init(a, &cfg, n);
     const x = try a.alloc(f32, n * lay.hidden);
-    const saved = @import("../loading/xtier.zig").current;
-    @import("../loading/xtier.zig").current = null;
-    defer @import("../loading/xtier.zig").current = saved;
+    const saved = @import("../loading/small_ram/xtier.zig").current;
+    @import("../loading/small_ram/xtier.zig").current = null;
+    defer @import("../loading/small_ram/xtier.zig").current = saved;
     const one = try a.alloc(f32, n * lay.hidden);
     const split = try a.alloc(f32, n * lay.hidden);
     for (0..500) |_| {

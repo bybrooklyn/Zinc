@@ -10,10 +10,10 @@ const tiny = engine.testdata;
 const Checkpoint = engine.Checkpoint;
 const Mat = @import("../../engine/hardware/cpu/mat.zig").Mat;
 const safetensors = @import("safetensors.zig");
-const load = @import("../../app/commands/load.zig");
-const gen = @import("../../app/commands/gen.zig");
+const load = @import("../../app/commands/server/load.zig");
+const gen = @import("../../app/commands/chat/gen.zig");
 const ple = @import("../../engine/engram/ple.zig");
-const rowq = @import("../quantization/rowq.zig");
+const rowq = @import("../quantization/formats/rowq.zig");
 const tc = engine.trunk_cache;
 
 const tok_json =
@@ -804,7 +804,7 @@ test "zir load: vision and mtp may be left out at install, required parts may no
     // mtp too; then through the CLI: verify with the flag, load says what is off
     try cwd.deleteFile(io, mtp[0]);
     try testing.expectError(error.StaleStamp, mount.open(io, gpa, o.out_dir));
-    const zcli = @import("../../app/commands/zir.zig");
+    const zcli = @import("../../app/commands/make_models/zir.zig");
     var sink: std.Io.Writer.Allocating = .init(a);
     try testing.expect(try zcli.run(io, gpa, &.{ "verify", "--allow-unsigned", o.out_dir }, &sink.writer) != 0);
     try testing.expect(try zcli.run(io, gpa, &.{ "verify", "--allow-missing-optional", o.out_dir }, &sink.writer) != 0); // unsigned
@@ -889,7 +889,7 @@ fn cappingBudget(len: usize) !u64 {
 
 test "zir load: a tier of file pages holds the budget and gives the checkpoint's logits" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const xtier = @import("../../engine/experts/loading/xtier.zig");
+    const xtier = @import("../../engine/experts/loading/small_ram/xtier.zig");
     const env = struct {
         extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
         extern "c" fn unsetenv(name: [*:0]const u8) c_int;
@@ -1002,9 +1002,9 @@ test "zir load: experts stay demand-faulted under a small --ram budget" {
     // useExperts installed expert tiers (load_tier.setup) over this model: stop
     // their driver thread and clear the global before the model goes, so no
     // later test rebalances over freed layers.
-    @import("../../engine/experts/loading/xtier.zig").stop();
-    if (@import("../../engine/experts/loading/xtier.zig").current) |t| t.destroy(std.heap.page_allocator);
-    @import("../../engine/experts/loading/xtier.zig").current = null;
+    @import("../../engine/experts/loading/small_ram/xtier.zig").stop();
+    if (@import("../../engine/experts/loading/small_ram/xtier.zig").current) |t| t.destroy(std.heap.page_allocator);
+    @import("../../engine/experts/loading/small_ram/xtier.zig").current = null;
     try testing.expectEqualSlices(f32, want, got);
 }
 

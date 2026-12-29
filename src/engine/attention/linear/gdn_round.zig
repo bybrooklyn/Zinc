@@ -12,7 +12,7 @@ const gdn = @import("gdn.zig");
 const Config = @import("../../models/qwen4/config.zig").Config;
 const Pool = @import("../../hardware/cpu/pool.zig").Pool;
 const silu = @import("../../hardware/cpu/math.zig").silu;
-const xl = @import("../../experts/loading/xlayout.zig");
+const xl = @import("../../experts/loading/file/xlayout.zig");
 
 /// The old path (snapshot before, restore after) instead; tests set it.
 pub var snap: ?bool = null;
@@ -199,5 +199,5 @@ pub fn commitChain(r: *Round, m: anytype, st: anytype, n: usize) void {
 
 test {
     _ = @import("gdn_round_test.zig");
-    _ = @import("../../../tests/speed/gdn_round_bench.zig");
+    _ = @import("../../../tests/speed/graphics_card/gdn_round_bench.zig");
 }

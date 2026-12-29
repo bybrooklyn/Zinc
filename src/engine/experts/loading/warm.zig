@@ -111,7 +111,7 @@ pub fn json(a: std.mem.Allocator) ![]u8 {
 
 /// The background copy's end, as a startup row (--verbose: the old line).
 fn say(what: []const u8, secs: f64, ok: bool) void {
-    const ui = @import("../../../app/terminal_chat/ui.zig");
+    const ui = @import("../../../app/terminal_chat/screen/ui.zig");
     if (ui.verbose()) return std.debug.print("zn: experts {s} in {d:.1}s (in the background){s}\n", .{ what, secs, if (ok) "" else "; some stay file-mapped" });
     var buf: [200]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
@@ -190,7 +190,7 @@ var pageout_warned: std.atomic.Value(bool) = .init(false);
 /// Once per run: MADV_PAGEOUT failed, so the file's pages may stay cached.
 fn pageoutFailed() void {
     if (pageout_warned.swap(true, .monotonic)) return;
-    const ui = @import("../../../app/terminal_chat/ui.zig");
+    const ui = @import("../../../app/terminal_chat/screen/ui.zig");
     var buf: [200]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     const st = ui.Style.detect(2);

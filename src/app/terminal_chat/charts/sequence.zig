@@ -1,8 +1,8 @@
 //! A sequence as Mermaid writes it: who takes part side by side, and what goes from one to the other,
 //! row by row. A block (loop, alt, opt) is a line across with its words, not a frame.
 const std = @import("std");
-const text = @import("../text.zig");
-const theme = @import("../theme.zig");
+const text = @import("../screen/text.zig");
+const theme = @import("../screen/theme.zig");
 const canvas = @import("canvas.zig");
 const graph = @import("graph.zig");
 const Canvas = canvas.Canvas;

@@ -11,7 +11,7 @@ const mat = @import("cpu/mat.zig");
 const mz = @import("../models/qwen4/model.zig");
 const trunk8 = @import("cpu/trunk8.zig");
 const state = @import("../models/qwen4/state.zig");
-const dt = @import("../text_generation/determinism_test.zig");
+const dt = @import("../text_generation/one_step/determinism_test.zig");
 
 /// The matrices a package keeps as int8 rows.
 pub fn pack(a: std.mem.Allocator, m: *mz.Model) !void {

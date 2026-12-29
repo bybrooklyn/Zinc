@@ -11,7 +11,7 @@ const prec = @import("../gpu_prec.zig");
 const offload = @import("../../experts/loading/offload.zig");
 const model_zig = @import("../../models/qwen4/model.zig");
 const tiny = @import("../../../tests/testdata.zig");
-const dt = @import("../../text_generation/determinism_test.zig");
+const dt = @import("../../text_generation/one_step/determinism_test.zig");
 
 test "q6q: ZINC_TRUNK_MIX parses classes and groups, the later entry wins, and bad strings fail" {
     const P = prec;

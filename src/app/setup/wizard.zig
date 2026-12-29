@@ -5,7 +5,7 @@ const config = @import("../../config.zig");
 const pool = @import("../../engine/hardware/pool.zig");
 const preflight = @import("preflight.zig");
 const setup = @import("setup.zig");
-const plan = @import("../commands/plan.zig");
+const plan = @import("../commands/server/plan.zig");
 
 /// Probe common nvcc install locations (even when nvcc is not on $PATH).
 pub fn findNvcc(io: std.Io) ?[]const u8 {
@@ -63,7 +63,7 @@ pub const SavedConfig = struct {
     /// serve's VRAM knobs for a shared card, MiB (vram_knobs.zig; null: unset).
     vram_keep_mib: ?u64 = null,
     expert_cache_max_mib: ?u64 = null,
-    /// Opt-in error reports (app/commands/telemetry.zig): off unless explicitly turned on.
+    /// Opt-in error reports (app/commands/checks/telemetry.zig): off unless explicitly turned on.
     telemetry: Telemetry = .off,
     /// `zn setup` asked the telemetry question once and remembers the answer.
     telemetry_asked: bool = false,
@@ -240,7 +240,7 @@ pub fn saveDeviceConfig(io: std.Io, home: []const u8, cfg: SavedConfig) !void {
     try std.Io.Dir.cwd().createDirPath(io, dir_path);
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    @import("../../server/api/settings_api.zig").privateDir(arena.allocator(), io, dir_path);
+    @import("../../server/api/settings/settings_api.zig").privateDir(arena.allocator(), io, dir_path);
 
     var file_buf: [512]u8 = undefined;
     const file_path = try std.fmt.bufPrint(&file_buf, "{s}/config.json", .{dir_path});
@@ -257,7 +257,7 @@ pub fn saveDeviceConfig(io: std.Io, home: []const u8, cfg: SavedConfig) !void {
     if (old.len == old_buf.len) return error.BadConfig;
     const merged = try mergeOld(arena.allocator(), old, content);
     // unique temp name: two saves at once must not share (and tear) a file
-    try @import("../../server/api/settings_api.zig").writeAtomic(arena.allocator(), io, file_path, merged);
+    try @import("../../server/api/settings/settings_api.zig").writeAtomic(arena.allocator(), io, file_path, merged);
 }
 
 /// `new` merged over the saved `old`. error.BadConfig: `old` is not a JSON object;
@@ -400,15 +400,15 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     const data_dir = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ home, config.dataDirName(io, home) });
     defer alloc.free(data_dir);
     const drafts = !cfg.cpu_only and for (gpus) |g| {
-        if (g.vendor == .nvidia_cuda and (cfg.n_ordinals == 0 or std.mem.indexOfScalar(c_int, cfg.gpus(), @intCast(g.ordinal)) != null) and @import("../commands/pull_drafter.zig").pays(g.vram_total, g.nv_gen)) break true;
+        if (g.vendor == .nvidia_cuda and (cfg.n_ordinals == 0 or std.mem.indexOfScalar(c_int, cfg.gpus(), @intCast(g.ordinal)) != null) and @import("../commands/download/pull_drafter.zig").pays(g.vram_total, g.nv_gen)) break true;
     } else false;
     cfg.ctx = try setup.run(io, alloc, ask, home, data_dir, ram_gib, drafts, out);
     keepServeChoices(&cfg, loadDeviceConfig(io, home));
     cfg.tailscale = try tailscaleAsk(ask, out, cfg.tailscale);
     try showPlan(io, alloc, cfg, gpus, data_dir, out);
     try saveDeviceConfig(io, home, cfg);
-    // telemetry: asked once, after the main setup (app/commands/telemetry.zig); --yes never turns it on
-    _ = @import("../commands/telemetry.zig").setupAsk(ask, out, home, io, alloc, cfg.telemetry == .on) catch {};
+    // telemetry: asked once, after the main setup (app/commands/checks/telemetry.zig); --yes never turns it on
+    _ = @import("../commands/checks/telemetry.zig").setupAsk(ask, out, home, io, alloc, cfg.telemetry == .on) catch {};
     // the answer is already in the file; re-read so the saved line below stays true
     cfg = loadDeviceConfig(io, home);
     if (cfg.n_ordinals == 0) {
@@ -416,7 +416,7 @@ pub fn runWizard(io: std.Io, alloc: std.mem.Allocator, list_only: bool, auto: bo
     } else {
         try out.print("zn: saved {t} {any} -> {s}/config.json\n", .{ cfg.mode, cfg.gpus(), data_dir });
     }
-    if (try @import("../commands/running.zig").ensureKey(io, alloc, data_dir)) |p| {
+    if (try @import("../commands/server/running.zig").ensureKey(io, alloc, data_dir)) |p| {
         try out.print("zn: made an API key (needed for MCP edits, restarts, remote clients, and Tailscale devices beyond chat) -> {s}\n", .{p});
         alloc.free(p);
     }
@@ -520,7 +520,7 @@ test {
     // tests of CLI files root.zig does not export
     _ = setup;
     _ = @import("setup_steps.zig");
-    _ = @import("../commands/load.zig");
+    _ = @import("../commands/server/load.zig");
 }
 
 test "configProblem names the path and is null for a good or missing config" {

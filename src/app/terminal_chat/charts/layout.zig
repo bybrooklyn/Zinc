@@ -7,8 +7,8 @@
 //!
 //! Along: from layer to layer (down, or to the right). Side: within a layer.
 const std = @import("std");
-const text = @import("../text.zig");
-const theme = @import("../theme.zig");
+const text = @import("../screen/text.zig");
+const theme = @import("../screen/theme.zig");
 const canvas = @import("canvas.zig");
 const frames = @import("frames.zig");
 const graph = @import("graph.zig");

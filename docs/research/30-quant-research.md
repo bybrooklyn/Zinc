@@ -73,7 +73,7 @@ That is 5 ops, against BP3's 6.
 
 ## 2. Quality on synthetic experts
 
-`zig build bench-xq --release=fast` (`src/tests/speed/bench_xq.zig`), 4 experts at the real shapes, 256 fit
+`zig build bench-xq --release=fast` (`src/tests/speed/programs/bench_xq.zig`), 4 experts at the real shapes, 256 fit
 tokens and 512 held-out tokens.
 
 The generator:
@@ -190,21 +190,21 @@ zig build --release=fast
 # 0. smoke run first: the --formats path has never run on a real-shaped model. If it fails,
 #    stop and report; `zig build bench-xq --release=fast` (synthetic) is the fallback.
 ./zig-out/bin/zn quant --probe 20 --rotate --formats --model ~/.zinc/models/raw \
-  --text src/app/commands/calib.txt --tokens 4096 --samples 2
+  --text src/app/commands/make_models/calib.txt --tokens 4096 --samples 2
 # 1. real weights, held-out output error per expert: RTN -> GPTQ -> GPTQ + LUT -> tcqs7,
 #    rotated as compile does. tcqs7 takes ~7 s a gate_up and ~4 s a down on one thread, so
 #    ~1-2 min of quantizing a layer at 16 samples, plus the walk. Early, middle, late layers:
 for L in 5 20 35; do
   ./zig-out/bin/zn quant --probe $L --rotate --formats --model ~/.zinc/models/raw \
-    --text src/app/commands/calib.txt --tokens 16384 --samples 16 | tee ~/.zinc/probe-formats-$L.txt
+    --text src/app/commands/make_models/calib.txt --tokens 16384 --samples 16 | tee ~/.zinc/probe-formats-$L.txt
 done
 # the trellis scale, if tcqs7 is close: ZINC_TCQ_SF=1.0 / 1.3 (default 1.15) on layer 20
 ZINC_TCQ_SF=1.3 ./zig-out/bin/zn quant --probe 20 --rotate --formats --model ~/.zinc/models/raw \
-  --text src/app/commands/calib.txt --tokens 16384 --samples 16
+  --text src/app/commands/make_models/calib.txt --tokens 16384 --samples 16
 
 # decode bench on the idle machine (no model needed): 8 and 16 threads
-clang -std=c23 -O3 -march=native -pthread dev_tools/xq_bench.c src/engine/hardware/cpu/gemv_bp3_zen5.S \
-  src/engine/hardware/cpu/gemv_bp3_avx512.c src/engine/hardware/cpu/gemv_q4_avx512.c src/model_files/quantization/quant_bp3.c src/model_files/quantization/quant_q4.c \
+clang -std=c23 -O3 -march=native -pthread dev_tools/xq_bench.c src/engine/hardware/cpu/kernels/gemv_bp3_zen5.S \
+  src/engine/hardware/cpu/kernels/gemv_bp3_avx512.c src/engine/hardware/cpu/kernels/gemv_q4_avx512.c src/model_files/quantization/formats/quant_bp3.c src/model_files/quantization/formats/quant_q4.c \
   src/tests/correct_answers/gemv_bp3_oracle.c src/tests/correct_answers/gemv_q4_oracle.c -lm -o /tmp/xqb
 /tmp/xqb 8 1536; /tmp/xqb 16 1536
 # synthetic quality bench (no model): zig build bench-xq --release=fast
@@ -253,7 +253,7 @@ the -15% bar of section 4 on all three layers, and LUT on down clears it too.
 ## 7. tcq3r: the 3-bit trellis along a row (2026-12-24)
 
 `tcq4` (a 4-bit trellis, 64 states, the path along one row of 128 weights) has fast card kernels, so the 3-bit format
-follows it and not `tcq3`. `src/model_files/quantization/quant_tcq3r.h` is the exact format, with pack and unpack; `quant_tcq3r.c` an encoder
+follows it and not `tcq3`. `src/model_files/quantization/formats/quant_tcq3r.h` is the exact format, with pack and unpack; `quant_tcq3r.c` an encoder
 with GPTQ's feedback. Tiles are BP3's size (384 bytes), so a wholly 3-bit expert is 1.23 MB against 1.36 today (BP3 + Q4)
 and 1.62 in `tcq4`.
 

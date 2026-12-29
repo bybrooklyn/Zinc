@@ -2,7 +2,7 @@
 //! stderr in the middle of the live line. In the interactive chat stderr goes to a file
 //! instead; each new line, once, is shown dim above the prompt (`flush`).
 const std = @import("std");
-const theme = @import("theme.zig");
+const theme = @import("screen/theme.zig");
 const libc = @import("../../operating_systems/pc.zig").c;
 const win = @import("builtin").os.tag == .windows;
 

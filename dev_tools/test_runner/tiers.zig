@@ -14,60 +14,60 @@ const unit = [_][]const u8{
 /// Processes: forked servers, signals, sandboxes (bwrap; "in the sandbox": the eval
 /// judges), MCP servers over stdio.
 const e2e = [_][]const u8{
-    "app.commands.serve_stop_test.", "app.commands.serve_conv_test.",           "app.commands.serve_prefix_test.",   "operating_systems.shutdown_test.",
-    "operating_systems.resid_test.", "operating_systems.child.",                "agent_tools.sandbox.sandbox_test.", "app.commands.eval.sandbox.",
-    "app.commands.eval.coding.",     "agent_tools.mcp.mcp_test.test.mcp stdio", "run_code",                          "in the sandbox",
+    "app.commands.server.serve_stop_test.", "app.commands.server.serve_conv_test.",    "app.commands.server.serve_prefix_test.", "operating_systems.shutdown_test.",
+    "operating_systems.resid_test.",        "operating_systems.child.",                "agent_tools.sandbox.sandbox_test.",      "app.commands.eval.sandbox.",
+    "app.commands.eval.coding.",            "agent_tools.mcp.mcp_test.test.mcp stdio", "run_code",                               "in the sandbox",
 };
 
 const gpu = [_][]const u8{
     // every test in these files
-    "engine.text_generation.batch_dev_test.",
-    "engine.text_generation.batch_pp_test.",
+    "engine.text_generation.many_chats.batch_dev_test.",
+    "engine.text_generation.many_chats.batch_pp_test.",
     "engine.experts.choosing.defer_round_test.",
     "engine.experts.choosing.defer_test.",
-    "engine.text_generation.handoff_test.",
+    "engine.text_generation.one_step.handoff_test.",
     "engine.engram.ple_gpu_test.",
     "engine.engram.ple_vram_test.",
     "engine.attention.sparse.pf_attn_test.",
     "engine.prompt_processing.pf_marks_test.test.restart points inside a chunk, GPU",
     "engine.prompt_processing.prefill_vram_test.",
-    "engine.prompt_processing.pf_xcache_test.",
+    "engine.prompt_processing.experts.pf_xcache_test.",
     "engine.prompt_processing.prefill_dev.",
     "engine.prompt_processing.ttft_test.",
-    "engine.speculative_decoding.verify_test.",
+    "engine.speculative_decoding.checking.verify_test.",
     "engine.vision.vision_gpu_test.",
     "engine.experts.vram_cache.xadapt_test.",
     "engine.experts.vram_cache.xrot_test.",
     "engine.experts.vram_cache.xslab_test.",
-    "engine.text_generation.defer_sched_test.",
-    "engine.text_generation.vram_own_test.",
+    "engine.text_generation.many_chats.defer_sched_test.",
+    "engine.text_generation.many_chats.vram_own_test.",
     "engine.experts.vram_cache.vram_share_test.",
     "engine.hardware.gpu_test.",
     "engine.hardware.mlp_fork_test.",
     "engine.attention.sparse.attn_dev_test.",
-    "engine.text_generation.determinism_test.",
-    "engine.text_generation.repeat_test.",
+    "engine.text_generation.one_step.determinism_test.",
+    "engine.text_generation.one_step.repeat_test.",
     "engine.experts.vram_cache.xcache_test.",
     "the VRAM cache runs tcq3r",
     "the VRAM cache runs wide layers",
     "decodes on the GPU's cache",
     "expert kernels by format",
-    "engine.experts.loading.xhost_test.",
-    "engine.prompt_processing.xpf_test.",
-    "engine.prompt_processing.xpf_wide_test.",
+    "engine.experts.loading.file.xhost_test.",
+    "engine.prompt_processing.experts.xpf_test.",
+    "engine.prompt_processing.experts.xpf_wide_test.",
     "engine.hardware.nvidia.q8g_test.",
     "engine.hardware.hal.test.",
     "engine.hardware.amd.hip_test.",
     "engine.hardware.nvidia.skinny_test.",
-    "engine.speculative_decoding.dspine2_test.",
-    "engine.speculative_decoding.round_x_test.",
+    "engine.speculative_decoding.drafters.dspine2_test.",
+    "engine.speculative_decoding.checking.round_x_test.",
     "engine.models.qwen4.chain_test.",
-    "engine.experts.loading.xwrap_test.",
+    "engine.experts.loading.mac.xwrap_test.",
     "engine.experts.choosing.xroute_test.",
     "engine.experts.choosing.xround_test.",
     "engine.split_test.",
     "engine.hardware.apple.trunk_wrap.",
-    "engine.speculative_decoding.needle_test.",
+    "engine.speculative_decoding.copying.needle_test.",
     "engine.attention.sparse.pf_sel_test.",
     "engine.experts.choosing.route_test.",
     "engine.memory_planner.mem_gpu_test.",
@@ -100,10 +100,10 @@ const gpu = [_][]const u8{
     "q6q: a layer run",
     "q6q: an unpack scratch",
     "engine.hardware.vulkan.vulkan.",
-    "app.commands.gpu_opt.test.item 3",
-    "app.commands.gpu_opt.test.gpu auto: a failed weight upload",
-    "app.commands.gpu_opt.test.gpu auto: a default 4-bit trunk",
-    "app.commands.gpu_opt.test.offload group: a failed group upload",
+    "app.commands.checks.gpu_opt.test.item 3",
+    "app.commands.checks.gpu_opt.test.gpu auto: a failed weight upload",
+    "app.commands.checks.gpu_opt.test.gpu auto: a default 4-bit trunk",
+    "app.commands.checks.gpu_opt.test.offload group: a failed group upload",
     "gate --prefill sets st.trunk",
     // the fake-card hold test inits the backend; the tools' pure tests stay unit
     "the hold loop drives a fake card",
@@ -145,13 +145,13 @@ pub fn strayHere(name: []const u8) ?[]const u8 {
 
 test "tiers: a word in a title moves no test unseen" {
     const eql = std.testing.expectEqualStrings;
-    try eql("in the sandbox", stray("app.commands.chat.x.test.x: files in the sandbox", "").?);
+    try eql("in the sandbox", stray("app.commands.chat.chat.x.test.x: files in the sandbox", "").?);
     try eql("device", stray("server.x.test.x: a device is named", "a\nb\n").?);
     for ([_][2][]const u8{
         .{ "server.x.test.x: a device is named", "a\r\nserver.x.test.x: a device is named\r\n" }, // listed
         .{ "engine.hardware.amd.hip_test.test.x on the GPU", "" }, // by its file
         .{ "agent_tools.document_search.rag.test.rag rejects device names", "" }, // a unit test whatever its title says
-        .{ "app.commands.chat.x.test.x: plain", "" },
+        .{ "app.commands.chat.chat.x.test.x: plain", "" },
     }) |c| try std.testing.expect(stray(c[0], c[1]) == null);
     try std.testing.expectEqual(Tier.unit, of("agent_tools.document_search.rag.test.rag rejects device names"));
 }

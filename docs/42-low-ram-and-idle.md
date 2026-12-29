@@ -85,7 +85,7 @@ Worth it only when few selected groups are cold (docs/35). Next: a governor rung
 spills the coldest full, unshared pages of idle conversations, and a fault-back in the
 attention gather.
 
-## 4. Idle release and pause (`engine/memory_planner/idle.zig`, `server/api/idle_api.zig`)
+## 4. Idle release and pause (`engine/memory_planner/idle.zig`, `server/api/settings/idle_api.zig`)
 
 After `ZINC_IDLE_RELEASE_MIN` minutes with no request (default 15, 0: never) the governor,
 holding its gate, sets the tiers' budget to 0 (the file mapped back over the copy), the PLE

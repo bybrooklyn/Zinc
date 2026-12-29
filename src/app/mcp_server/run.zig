@@ -83,7 +83,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
             try shutdown.install();
             return net.serve(io, gpa, ar.allocator(), home, o.net, o.minutes * 60, stdout);
         }
-        if (@import("../terminal_chat/term.zig").isTty(0)) { // a person: nothing they type would be an answer
+        if (@import("../terminal_chat/screen/term.zig").isTty(0)) { // a person: nothing they type would be an answer
             try stdout.writeAll(usage);
             try stdout.flush();
             return 0;

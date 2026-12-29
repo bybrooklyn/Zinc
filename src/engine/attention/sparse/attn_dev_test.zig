@@ -452,7 +452,7 @@ test "long context's mirror grant: taken through the planner past long_from, bac
     try t.init();
     defer t.deinit();
     defer model_zig.devstep.gpu_attn = false;
-    const xpf = @import("../../prompt_processing/xpf.zig");
+    const xpf = @import("../../prompt_processing/experts/xpf.zig");
     const saved = .{ attn_dev.long_from, attn_dev.long_keys, attn_dev.long_on, attn_dev.plan_grant, attn_dev.max_cap, attn_dev.min_room, xpf.planner };
     defer {
         attn_dev.long_from = saved[0];

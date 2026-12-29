@@ -3,10 +3,10 @@
 //! works under `curl ... | bash` too.
 const std = @import("std");
 const libc = @import("../../operating_systems/pc.zig").c;
-const pull = @import("../commands/pull.zig");
+const pull = @import("../commands/download/pull.zig");
 const steps = @import("setup_steps.zig");
-const drafter_file = @import("../commands/pull_drafter.zig");
-const theme = @import("../terminal_chat/theme.zig");
+const drafter_file = @import("../commands/download/pull_drafter.zig");
+const theme = @import("../terminal_chat/screen/theme.zig");
 
 pub var bold: []const u8 = theme.bold;
 pub var dim: []const u8 = theme.dim;
@@ -244,7 +244,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     // checkpoint below, only a typed yes or --yes downloads it (Enter and EOF do not)
     const pkg_dir = try std.fmt.allocPrint(a, "{s}/zir", .{models});
     var have_pkg = @import("../../model_files/packages/mount.zig").isPackage(io, pkg_dir);
-    const official = @import("../commands/zir_pull.zig").official_repo;
+    const official = @import("../commands/download/zir_pull.zig").official_repo;
     var picked_pkg = false; // a download that stopped resumes next time; it never turns into the 112 GB one
     if (!have_pkg and !have_model and official.len > 0 and try ask.yes(out, "Download the ready-made model (signed, 42 GB)?", false)) {
         picked_pkg = true;
@@ -261,8 +261,8 @@ pub fn run(io: std.Io, a: std.mem.Allocator, ask: Ask, home: []const u8, data_di
     }
     if (have_pkg) try out.print("  {s}package         {s} (zinc and zn serve use it)\n", .{ mark(true), pkg_dir });
     if (comptime @import("../../operating_systems/os.zig").darwin) if (have_pkg) {
-        const small = @import("../commands/small_head.zig");
-        const running = @import("../commands/running.zig");
+        const small = @import("../commands/make_models/small_head.zig");
+        const running = @import("../commands/server/running.zig");
         const busy = running.probe(a, running.servePort(io, a, home)) != null;
         try small.offer(io, a, ask, .{ .home = home, .data_dir = data_dir, .pkg = pkg_dir, .free_gib = freeDiskGib(home), .busy = busy, .ram = @import("../../engine/memory_planner/ram_budget.zig").freeRam(), .from = .{} }, small.makeIt, out);
     };

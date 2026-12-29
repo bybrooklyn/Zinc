@@ -10,11 +10,11 @@ const Config = @import("../../engine/models/qwen4/config.zig").Config;
 const ckpt_zig = @import("../../engine/models/qwen4/checkpoint.zig");
 const mat = @import("../../engine/hardware/cpu/mat.zig");
 const gpu = @import("../../engine/hardware/gpu.zig");
-const rowq = @import("../quantization/rowq.zig");
+const rowq = @import("../quantization/formats/rowq.zig");
 const rot = @import("../../engine/experts/loading/rot.zig");
 const hot = @import("hot.zig");
 const ple_hot = @import("../../engine/engram/ple_hot.zig");
-const draft_vocab = @import("../../engine/speculative_decoding/draft_vocab.zig");
+const draft_vocab = @import("../../engine/speculative_decoding/drafters/draft_vocab.zig");
 const mount = @import("mount.zig");
 const bpe = @import("../../engine/tokenizer/bpe.zig");
 

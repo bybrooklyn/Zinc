@@ -2,10 +2,10 @@
 const std = @import("std");
 const http = @import("http.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
-const fixture = @import("../../engine/text_generation/grammar_fixture.zig");
+const fixture = @import("../../engine/text_generation/answer_format/grammar_fixture.zig");
 const testing = std.testing;
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 
 const schema_json =
     \\{"type":"object","properties":{"ok":{"type":"boolean"},"name":{"enum":["a","b",null]},
@@ -140,7 +140,7 @@ fn throughScheduler(on_gpu: bool) !void {
     var model = try engine.Model.init(alloc, &ckpt, engine.testdata.config);
     defer model.deinit();
     const Gpu = @import("../../engine/hardware/gpu.zig").Gpu;
-    const devstep = @import("../../engine/text_generation/devstep.zig");
+    const devstep = @import("../../engine/text_generation/one_step/devstep.zig");
     const gpu: ?*Gpu = if (on_gpu) Gpu.init(alloc, 0) catch return error.SkipZigTest else null;
     defer if (gpu) |g| g.deinit();
     var dev: ?*devstep.Dev = null;

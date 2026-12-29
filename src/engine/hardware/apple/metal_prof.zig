@@ -7,8 +7,8 @@
 const std = @import("std");
 const hal = @import("../hal.zig");
 const os = @import("../../../operating_systems/os.zig");
-const xtier = @import("../../experts/loading/xtier.zig");
-const look = @import("../../experts/loading/xpaged_look.zig");
+const xtier = @import("../../experts/loading/small_ram/xtier.zig");
+const look = @import("../../experts/loading/mac/xpaged_look.zig");
 const Gpu = @import("../gpu.zig").Gpu;
 
 extern "c" fn zinc_mtl_prof_set(on: c_int) void;
@@ -249,7 +249,7 @@ pub fn end(experts: u64, ple: u64, gpu: *Gpu) void {
     cur.faults = @floatFromInt(majors() -| faults0);
     cur.heat = @floatFromInt(zinc_mtl_thermal());
     if (os.macMem()) |m| {
-        cur.held = @as(f64, @floatFromInt(@import("../../experts/loading/xpaged.zig").wired.load(.monotonic) -| @import("../../experts/loading/xpaged.zig").wired_trunk.load(.monotonic))) / (1 << 30);
+        cur.held = @as(f64, @floatFromInt(@import("../../experts/loading/mac/xpaged.zig").wired.load(.monotonic) -| @import("../../experts/loading/mac/xpaged.zig").wired_trunk.load(.monotonic))) / (1 << 30);
         cur.free = @as(f64, @floatFromInt(m.avail)) / (1 << 30);
         cur.pressure = @floatFromInt(m.pressure);
         cur.swapped = @as(f64, @floatFromInt((m.swapins + m.swapouts -| mem0) * m.page_size)) / (1 << 20);
@@ -336,7 +336,7 @@ pub fn report() void {
         all += a.*;
     }
     if (all > 0) std.debug.print("experts used (ZINC_POOL_PROF=1): {d:.1} a token: {d} % in the tier, {d} % read just before, {d} % from the file\n", .{ @as(f64, @floatFromInt(all)) / @as(f64, @floatFromInt(rows.items.len)), u[0] * 100 / all, u[1] * 100 / all, u[2] * 100 / all });
-    std.debug.print("wired beside the experts: {d} MB of the trunk\n", .{@import("../../experts/loading/xpaged.zig").wired_trunk.load(.monotonic) >> 20});
+    std.debug.print("wired beside the experts: {d} MB of the trunk\n", .{@import("../../experts/loading/mac/xpaged.zig").wired_trunk.load(.monotonic) >> 20});
     legsReport();
     if (xtier.current) |t| std.debug.print("tier: {d} MB in it, {d} MB allowed now, {d} in and {d} out so far\n", .{ t.resident.load(.monotonic) >> 20, t.budget.load(.monotonic) >> 20, t.moves, t.drops });
     kernels();

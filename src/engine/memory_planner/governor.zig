@@ -148,7 +148,7 @@ pub const Governor = struct {
         if (g.xl) |*x| x.deinit();
     }
 
-    pub fn hook(g: *Governor) @import("../text_generation/slots.zig").Slots.Hook {
+    pub fn hook(g: *Governor) @import("../text_generation/many_chats/slots.zig").Slots.Hook {
         return .{ .ctx = g, .enter = enterHook, .leave = leaveHook, .spare = spareHook };
     }
 

@@ -17,7 +17,7 @@ pub const Dice = struct {
     }
 };
 
-const HostDepth = @import("host_depth.zig").HostDepth;
+const HostDepth = @import("checking/host_depth.zig").HostDepth;
 pub const Drafter = struct {
     ctx: *anyopaque,
     /// History includes the pending last sample. Return the number of tokens
@@ -578,9 +578,9 @@ pub const Stats = struct {
 
 pub const default_lookup_depth: usize = 8;
 
-pub const Lookup = @import("spec_ngram.zig").Lookup;
-pub const Copy = @import("spec_copy.zig").Copy;
-pub const copy_least = @import("spec_copy.zig").least;
+pub const Lookup = @import("copying/spec_ngram.zig").Lookup;
+pub const Copy = @import("copying/spec_copy.zig").Copy;
+pub const copy_least = @import("copying/spec_copy.zig").least;
 
 /// Greedy MTP drafts, chained: the head reads the main model's streams for the last
 /// consumed position and the pending sample, then its own streams for each further draft.
@@ -767,7 +767,7 @@ pub const MtpDrafter = struct {
     /// Whether accepted tokens wait for the next draft (the window must hold them beside a prompt's).
     fn joins(self: *const MtpDrafter) bool {
         if (self.mtp.dev != null or self.window < 2 * join_most) return false;
-        return self.join orelse (@import("../experts/loading/xtier.zig").filePages() != null);
+        return self.join orelse (@import("../experts/loading/small_ram/xtier.zig").filePages() != null);
     }
 
     /// The first draft after pending `token`, the waiting entries put in by the same pass. (Failed: no
@@ -898,7 +898,7 @@ pub const MtpDrafter = struct {
 const std = @import("std");
 const libc = @import("../../operating_systems/pc.zig").c;
 const Mtp = @import("../models/qwen4/mtp.zig").Mtp;
-const sampler = @import("../text_generation/sampler.zig");
+const sampler = @import("../text_generation/choosing_words/sampler.zig");
 
 /// softmax(lg)[j] for j the argmax: 1 / sum of exp(l - lg[j]).
 pub fn topProb(lg: []const f32, j: usize) f32 {

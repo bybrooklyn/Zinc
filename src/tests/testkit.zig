@@ -131,7 +131,7 @@ pub fn zincTestGlobal(i: usize) ?Global {
     const xroute = @import("../engine/experts/choosing/xroute.zig");
     const ttft = engine.ttft;
     const shutdown = @import("../operating_systems/shutdown.zig");
-    const load = @import("../app/commands/load.zig");
+    const load = @import("../app/commands/server/load.zig");
     const compact_run = @import("../server/chat_history/compact_run.zig");
     var h = std.hash.Wyhash.init(0);
     return switch (i) {
@@ -268,7 +268,7 @@ pub fn zincTestGlobal(i: usize) ?Global {
         28 => blk: {
             // only the test-injected probe: a real measurement is process state the
             // cost model keeps for good (measured once at startup), never a leak
-            const xr = @import("../engine/prompt_processing/xpf.zig");
+            const xr = @import("../engine/prompt_processing/experts/xpf.zig");
             hBool(&h, xr.copy_probe != null);
             break :blk .{ .name = "xpf.copy_probe", .hash = h.final() };
         },

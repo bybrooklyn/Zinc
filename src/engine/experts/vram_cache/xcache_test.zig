@@ -5,8 +5,8 @@ const testing = std.testing;
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const xcache = @import("xcache.zig");
 const bpx = @import("../loading/bpx.zig");
-const bp3 = @import("../../../model_files/quantization/bp3.zig");
-const q4 = @import("../../../model_files/quantization/q4.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
 const silu = @import("../../hardware/cpu/math.zig").siluX;
 
 const H = 2048;

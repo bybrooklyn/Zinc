@@ -202,7 +202,7 @@ const table = blk: {
     var i: usize = 0;
     for (manifest.list) |k| {
         for (if (k.dot) &[_][]const u8{ "", ".dot" } else &[_][]const u8{""}) |sfx| {
-            const b = @embedFile("spv/" ++ k.name ++ sfx ++ ".spv");
+            const b = @embedFile("kernels/spv/" ++ k.name ++ sfx ++ ".spv");
             t[i] = .{ .name = k.name ++ sfx, .spv = b[0..] };
             i += 1;
         }

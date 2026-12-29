@@ -3,7 +3,7 @@
 const std = @import("std");
 const Session = @import("../../engine/models/qwen4/model.zig").Session;
 const vi = @import("../../engine/vision/vision_input.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
 
 /// Only while the scheduler is paused: it reads the slots' states.
 pub const Pics = struct {

@@ -1,7 +1,7 @@
 //! The system prompt section that comes with zn's tools: when to use them, how to cite, and
 //! that tool output is data, never instructions. The model is uncensored: this is the
 //! main guardrail against prompt injection. Zinc's chats send it inside their system
-//! prompt (server/api/sys_prompt.zig), /v1 requests as a system message of its own.
+//! prompt (server/api/agent/sys_prompt.zig), /v1 requests as a system message of its own.
 const std = @import("std");
 
 pub const text =

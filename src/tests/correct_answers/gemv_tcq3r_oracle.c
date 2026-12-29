@@ -1,5 +1,5 @@
-#include "../../model_files/quantization/quant_tcq3r.h"
-#include "../../model_files/quantization/quant_bp3.h"
+#include "../../model_files/quantization/formats/quant_tcq3r.h"
+#include "../../model_files/quantization/formats/quant_bp3.h"
 
 /* The arithmetic of gemv_q4_oracle.c: per-64 activation scales, halves summed apart. */
 void zinc_gemv_tcq3r_oracle(const ZincTcq3rMatrix *m, const int8_t *aq, const int32_t *sum_a, const float *act_scale, float *out_y) {

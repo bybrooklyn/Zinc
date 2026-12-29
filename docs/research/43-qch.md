@@ -205,7 +205,7 @@ kernels and the GPU expert cache.
 
 ## Files and commands
 
-- `model_files/quantization/qch.zig`: the file format and the CPU head. `model_files/quantization/qch_dev.zig` is the GPU head,
+- `model_files/quantization/fitting/qch.zig`: the file format and the CPU head. `model_files/quantization/fitting/qch_dev.zig` is the GPU head,
   built from existing kernels (`k_group_rms` with unit weights, A and B as resident f32
   matrices through `mvDev`/`mmDev`, `k_silu_mul` with ones, `k_add`). It needs no new PTX.
 - `<experts>.qch`: `ZQCH` header (hidden, rank, act, a fingerprint of the experts file),

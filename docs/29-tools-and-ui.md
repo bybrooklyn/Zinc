@@ -100,7 +100,7 @@ own tools. Names the model sees (JSON schema args), executed by zn:
 
   SearXNG's URL may be on the LAN or Tailscale. An answer without hits whose engines were all blocked
   counts as a failure. `url` overrides the endpoint of the others. A key goes only to its own API,
-  and no redirect is followed. It is in the system's keyring (`search.serper`, src/app/other_ai_providers/keys.zig);
+  and no redirect is followed. It is in the system's keyring (`search.serper`, src/app/other_ai_providers/sign_in/keys.zig);
   a `key` in the file goes before it. `/config`, Web search, sets all of that: a pasted key does not
   show, and is tried with one search before it is kept. A file that cannot be read is not written over.
   With another computer's Zinc (over ssh) its own `search.json` holds.
@@ -172,7 +172,7 @@ guard prompt, no URL fetching. Opt-ins:
   `"web_search_preview"`, Anthropic `{"type":"web_search_YYYYMMDD",...}`: web_search and
   fetch_url only, for that request; the entry itself is not sent to the template.
 `/v1/chat/completions` answers with normal tool steps / zinc events. `/v1/messages` and
-`/v1/responses` (src/server/api/agent_api.zig, srv_*.zig) run the loop on their own entries:
+`/v1/responses` (src/server/api/agent/agent_api.zig, srv_*.zig) run the loop on their own entries:
 - Anthropic `web_search_YYYYMMDD` offers web_search, `web_fetch_YYYYMMDD` offers fetch_url
   (shown to the client as `web_fetch`), each alone; Responses `web_search*` offers both (a page
   opened is a `web_search_call` with an `open_page` action). Other server tools (code_execution,
@@ -197,7 +197,7 @@ guard prompt, no URL fetching. Opt-ins:
   that same step are not run or shown. No `event: zinc` on these two APIs.
 `--no-tools` turns the built-ins off everywhere, /zinc included.
 
-## A project in `zn chat` (src/app/terminal_chat/coder.zig, src/agent_tools/files/project.zig, shell.zig)
+## A project in `zn chat` (src/app/terminal_chat/coding/coder.zig, src/agent_tools/files/project.zig, shell.zig)
 
 `zinc` is the same as `zn chat` (src/app/commands/names.zig: one program, the installers link the second
 name), but for the model it begins with: `zn chat` starts Zinc's own, `zinc` goes on with the one
@@ -675,7 +675,7 @@ terminal's process, not in the server.
   the first finishes its step and says where the chat went. No process stays behind.
 - While the server it started loads the model, `zn chat` shows how far that is, and keeps what is typed.
 - The model cannot write an em or en dash in its answers: their tokens are left out while it samples
-  (engine/text_generation/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
+  (engine/text_generation/choosing_words/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
 - Whatever a turn waits for has its words in the live line, and Esc ends the wait: who is asked
   ("Waiting for Anthropic"), a hook of yours, the look at the project for `/undo`, a page, the seconds
   until a busy provider is asked again. When nothing more comes of an answer that had begun it says for
@@ -872,7 +872,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   Zig files. The other languages have only the small examples in outline_test.zig. An outline is 7 to 11%
   of its file (median) and takes about 1 ms.
 
-### In a folder that is no project (src/app/terminal_chat/ground.zig, near.zig, dots.zig)
+### In a folder that is no project (src/app/terminal_chat/permissions/ground.zig, near.zig, dots.zig)
 
 `zinc` works in every folder. In the home folder, one above it, a folder with projects in it, `/`,
 `/etc` or the top of a drive nothing counts as the project's: the home as a project would open
@@ -920,7 +920,7 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   tools changed and the files that a command wrote by name; what else a command did there is named.
 - `zinc mcp-server` still takes no home folder, nor one above it.
 
-### Commands as root (src/app/terminal_chat/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/agent_tools/permissions/sudo_door.zig)
+### Commands as root (src/app/terminal_chat/permissions/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/agent_tools/permissions/sudo_door.zig)
 
 When a command says `sudo`, Zinc shows it and asks "Run this as root?". After a yes sudo asks for the
 password, that one command runs, and it is over. `/sudo` asks once, yes or no, and keeps it on for
@@ -963,7 +963,7 @@ next message only, `/sudo off` ends it. Nothing is written to sudoers, and nothi
   why. pkexec, doas and su are as before. On Windows there is none.
 - Esc sends the program SIGINT and later SIGTERM through sudo, never SIGKILL.
 
-### Undo (src/agent_tools/undo/*.zig, src/app/terminal_chat/takeback.zig)
+### Undo (src/agent_tools/undo/*.zig, src/app/terminal_chat/saved_chats/takeback.zig)
 
 `/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in
 the project's folder, and says what became of each file. Twice goes back two exchanges, also after
@@ -1013,7 +1013,7 @@ the project's folder, and says what became of each file. Twice goes back two exc
   has a copy of; those are named to you, too.
 - What a command does outside the project is not undone. One outside the sandbox is named.
 
-### Skills (src/app/terminal_chat/skills.zig, skill_file.zig)
+### Skills (src/app/terminal_chat/extensions/skills.zig, skill_file.zig)
 
 A skill is a folder with a `SKILL.md`: a header between two `---` lines, then instructions. The
 format is Claude Code's. Zinc reads `name` (else the folder's name), `description` (else the first
@@ -1041,7 +1041,7 @@ line of the text), `argument-hint`, `disable-model-invocation` and `user-invocab
 - A repository's skill is as little trusted as its AGENTS.md: the chat starts marked
   (`zinc_project_instructions`), so MCP calls ask.
 
-### Memory (src/app/terminal_chat/memory.zig, memory_tool.zig, memory_safe.zig, memory_screen.zig)
+### Memory (src/app/terminal_chat/memory/memory.zig, memory_tool.zig, memory_safe.zig, memory_screen.zig)
 
 What Zinc remembers from one chat to the next. The model saves a note by itself when it learns what will still
 matter later (who you are, how you want the work done and why, a decision, where something is), and at once when
@@ -1072,7 +1072,7 @@ all of it off (also in `/config`).
   same project, where it stays after the file is gone.
 - The notes go to whichever model answers, a provider's too, like the rest of the prompt.
 
-### Subagents (src/app/terminal_chat/subagent.zig, sub_model.zig, mates.zig, pages.zig)
+### Subagents (src/app/terminal_chat/subagents/subagent.zig, sub_model.zig, mates.zig, pages.zig)
 
 The model hands a long read or a wide search to a subagent with the `task` tool: a conversation of its own with
 the same tools, which starts with nothing but its task. Only its report comes back.
@@ -1100,7 +1100,7 @@ the same tools, which starts with nothing but its task. Only its report comes ba
   fits only where its old text still stands, and writing the whole file is refused until it is read again. A file
   that two of them changed is named to the chat's model.
 
-### MCP servers (src/app/commands/mcp.zig, src/app/terminal_chat/mcp.zig)
+### MCP servers (src/app/commands/server/mcp.zig, src/app/terminal_chat/extensions/mcp.zig)
 
     zn mcp add files npx -y @modelcontextprotocol/server-filesystem ~/Documents
     zn mcp add deepwiki https://mcp.deepwiki.com/mcp
@@ -1201,7 +1201,7 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - **An open folder is as trusted as whoever has the key**: they can read all in it, and put into a
   build file what runs with all rights once the user builds there in their own terminal.
 
-### Models of other providers (src/cli/providers/, src/app/terminal_chat/who.zig, models.zig, providers.zig, signin.zig, advice.zig)
+### Models of other providers (src/cli/providers/, src/app/terminal_chat/who_answers/who.zig, models.zig, providers.zig, signin.zig, advice.zig)
 
 Zinc's own model on this computer is the default. `/model` picks who answers, `/providers` connects
 others; the choice holds for the next start. A provider's model can answer in the chat, help
@@ -1742,7 +1742,7 @@ file attachment in the UI, so it is documents-first too.
   `agent_tools.permissions.settings.source`). `GET /zinc/system-prompt` → `{default, system, runtime}`: the built-in
   text and what a new chat gets now.
 
-## System prompt (src/server/api/sys_prompt.zig, prompt_srv.zig, warm_prompt.zig)
+## System prompt (src/server/api/agent/sys_prompt.zig, prompt_srv.zig, warm_prompt.zig)
 - A chat's system turns: the stable text (`prompt.text`, else the built-in one; then the tone and
   length lines; with tools on, `agent_tools.permissions.guard`'s rules; the user's `instructions`), then the runtime
   block as a system turn of its own: model, the current date and time as of the conversation's
@@ -1754,7 +1754,7 @@ file attachment in the UI, so it is documents-first too.
   on (the injection guardrail), and the instructions.
 - /v1 clients get none of it (the split below): `prompt.api` no longer reaches /v1.
 
-## Harness vs API turns (src/server/api/turn_mode.zig)
+## Harness vs API turns (src/server/api/agent/turn_mode.zig)
 One decision (`turn_mode.classify` on the raw request): `/zinc/conversations*` is a harness
 turn; `/v1/chat/completions`, `/v1/messages`, `/v1/responses` are API turns. Features gate on it:
 
@@ -1827,9 +1827,9 @@ over the neutral base).
   `GET /zinc/power` (docs/42); `/zinc/setup/*`.
 
 ## Capture: harness fixtures (ZINC_CAPTURE_DIR)
-Set `ZINC_CAPTURE_DIR=DIR` when starting `zn serve` and each chat request is captured as a numbered pair in DIR: `NNNN.request.json` (the request body, authorization header and any `api_key`-style values redacted) and `NNNN.prompt.txt` (the prompt Zinc rendered from it). Best-effort: a failed capture never fails the request. Code: `src/server/api/capture.zig`.
+Set `ZINC_CAPTURE_DIR=DIR` when starting `zn serve` and each chat request is captured as a numbered pair in DIR: `NNNN.request.json` (the request body, authorization header and any `api_key`-style values redacted) and `NNNN.prompt.txt` (the prompt Zinc rendered from it). Best-effort: a failed capture never fails the request. Code: `src/server/api/agent/capture.zig`.
 
-To add a fixture when a harness changes: point the harness at a serve started with `ZINC_CAPTURE_DIR`, reproduce the shape, then copy the pair into `src/server/testdata/harness/` — the request as a `fixtures.json` case (name, route, api, `request` string; needles in `expect_texts`/`expect_order`/`expect_absent`, `expect_effort`/`expect_think_tokens` where the request asks for thinking) and the rendered prompt as `<name>.prompt.txt` (byte-exact golden; no trailing newline beyond what Zinc renders). `src/server/api/harness_test.zig` replays every fixture through the real HTTP path on the tiny model and asserts, per fixture: the golden matches, each `expect_texts` needle occurs exactly once, `expect_order` needles appear in order, `expect_absent` needles never appear, and the thinking effort/budget match. Run it with `zig build test -Dtest-filter="harness fixtures"`; it runs in `test-all`.
+To add a fixture when a harness changes: point the harness at a serve started with `ZINC_CAPTURE_DIR`, reproduce the shape, then copy the pair into `src/server/testdata/harness/` — the request as a `fixtures.json` case (name, route, api, `request` string; needles in `expect_texts`/`expect_order`/`expect_absent`, `expect_effort`/`expect_think_tokens` where the request asks for thinking) and the rendered prompt as `<name>.prompt.txt` (byte-exact golden; no trailing newline beyond what Zinc renders). `src/server/api/agent/harness_test.zig` replays every fixture through the real HTTP path on the tiny model and asserts, per fixture: the golden matches, each `expect_texts` needle occurs exactly once, `expect_order` needles appear in order, `expect_absent` needles never appear, and the thinking effort/budget match. Run it with `zig build test -Dtest-filter="harness fixtures"`; it runs in `test-all`.
 
 ## UI (ui/, hard fork, keep llama.cpp's look)
 Keep: chat with markdown/code rendering, conversation list + search, import/export, thinking selector,

@@ -81,7 +81,7 @@ MTP on for one of them. MODEL_DIR/SPECS as in `zn bench model`:
       --user "$(cat traces/chat_prompt.txt)" --max-tokens 20000
     # long context (perf_long.txt as prompt, 20K out)
     ZINC_TRACE_DUMP=traces/long zn gen --model MODEL \
-      --prompt-file src/tests/speed/perf_long.txt --max-tokens 20000 --think off
+      --prompt-file src/tests/speed/whole_model/perf_long.txt --max-tokens 20000 --think off
     # MTP on (draft rows + H rows; speculative rounds are rolled back on reject)
     ZINC_TRACE_DUMP=traces/code-mtp zn gen --model MODEL --mtp MTP.safetensors \
       --prompt-file dev_tools/gate/code.txt --max-tokens 20000 --spec 4 --think off

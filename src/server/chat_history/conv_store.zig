@@ -11,7 +11,7 @@
 const std = @import("std");
 const private = @import("../../operating_systems/private.zig");
 const libc = @import("../../operating_systems/pc.zig").c;
-const js = @import("../api/json_fast.zig");
+const js = @import("../api/formats/json_fast.zig");
 const Pen = @import("../../operating_systems/pen.zig").Pen;
 const turn_lock = @import("../../operating_systems/turn_lock.zig");
 const Value = std.json.Value;
@@ -336,7 +336,7 @@ pub const Store = struct {
         s.rest();
         std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, ".jsonl")) catch |e| return if (e == error.FileNotFound) error.NotFound else e;
         for ([_][]const u8{ ".sent", ".live", ".left", ".redo" }) |x| std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, x)) catch {}; // what the terminal keeps beside it
-        for (0..32) |n| { // pictures of a line that was not sent (app/terminal_chat/attach.zig)
+        for (0..32) |n| { // pictures of a line that was not sent (app/terminal_chat/typing/attach.zig)
             var b: [24]u8 = undefined;
             std.Io.Dir.cwd().deleteFile(s.io, try s.path(&pb, id, try std.fmt.bufPrint(&b, ".clip-{d}.png", .{n}))) catch {};
         }

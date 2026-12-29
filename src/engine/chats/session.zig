@@ -4,19 +4,19 @@ const debug_env = @import("debug_env");
 const std = @import("std");
 const model_zig = @import("../models/qwen4/model.zig");
 const spec = @import("../speculative_decoding/spec.zig");
-const sampler = @import("../text_generation/sampler.zig");
+const sampler = @import("../text_generation/choosing_words/sampler.zig");
 const Snapshot = @import("snapshot.zig").Snapshot;
 const gdn_round = @import("../attention/linear/gdn_round.zig");
-const host_keep = @import("../speculative_decoding/host_keep.zig");
+const host_keep = @import("../speculative_decoding/checking/host_keep.zig");
 const ttft = @import("../prompt_processing/ttft.zig");
 const disk_cache = @import("disk_cache.zig");
 const disk_saver = @import("disk_saver.zig");
 const prefill = @import("../prompt_processing/prefill.zig");
-const verify_dev = @import("../speculative_decoding/verify_dev.zig");
+const verify_dev = @import("../speculative_decoding/checking/verify_dev.zig");
 const Gpu = @import("../hardware/gpu.zig").Gpu;
-const Constraint = @import("../text_generation/grammar_constraint.zig").Constraint;
+const Constraint = @import("../text_generation/answer_format/grammar_constraint.zig").Constraint;
 const Tokenizer = @import("../tokenizer/bpe.zig").Tokenizer;
-const constrained = @import("../text_generation/constrained.zig");
+const constrained = @import("../text_generation/answer_format/constrained.zig");
 const prefix_cache = @import("prefix_cache.zig");
 const pf_cut = @import("../prompt_processing/pf_cut.zig");
 const pf_marks = @import("../prompt_processing/pf_marks.zig");
@@ -24,11 +24,11 @@ const PrefixCache = prefix_cache.Cache;
 const kv_room = @import("../kv_cache/kv_room.zig");
 const ConvStore = @import("conv_store.zig").Store;
 const spec_sel = @import("../speculative_decoding/spec_sel.zig");
-const round_log = @import("../speculative_decoding/round_log.zig");
-const think_budget = @import("../text_generation/think_budget.zig");
+const round_log = @import("../speculative_decoding/checking/round_log.zig");
+const think_budget = @import("../text_generation/thinking/think_budget.zig");
 const predict_trace = @import("../experts/choosing/predict_trace.zig");
-const repeat_guard = @import("../text_generation/repeat_guard.zig");
-const gen_limit = @import("../text_generation/gen_limit.zig");
+const repeat_guard = @import("../text_generation/choosing_words/repeat_guard.zig");
+const gen_limit = @import("../text_generation/choosing_words/gen_limit.zig");
 
 /// One conversation's worth of model state, plus the generation loop.
 /// An image in a prompt: its pad tokens start at `start`, h x w merged patches, the vision
@@ -134,9 +134,9 @@ pub const Session = struct {
     /// The next prompt's images (set before generate, cleared by it): where each starts in
     /// the prompt, its merged-patch grid, its encoder output and a hash of its bytes.
     images: []const Image = &.{},
-    /// Prompt tokens read so far, told by the queue (engine/text_generation/lane.zig); 0: see `st.pos`.
+    /// Prompt tokens read so far, told by the queue (engine/text_generation/many_chats/lane.zig); 0: see `st.pos`.
     read_at: usize = 0,
-    /// Prompt prefixes' states shared by every slot (engine/text_generation/scheduler.zig).
+    /// Prompt prefixes' states shared by every slot (engine/text_generation/many_chats/scheduler.zig).
     prefixes: ?*PrefixCache = null,
     /// <|im_start|>: chat prompts leave entries there at their system turns' ends.
     turn: ?u32 = null,
@@ -144,7 +144,7 @@ pub const Session = struct {
     /// A cap on thinking tokens (think_budget.zig), set and cleared by the caller.
     think: ?*think_budget.Budget = null,
     /// The same cap on its way through the runner, which keeps it inside the reply; set by think_budget.
-    cap: ?@import("../text_generation/think_cap.zig").Cap = null,
+    cap: ?@import("../text_generation/thinking/think_cap.zig").Cap = null,
     /// Token counts of the reply being generated (sampler penalties), set by streamPlain.
     counts: ?*sampler.Counts = null,
     /// Set by the caller (zn chat, the agent loop, /v1 turns): the repeat guard ends a
@@ -162,7 +162,7 @@ pub const Session = struct {
     /// The chat held was asked so: `going` between its tool calls, `over` once it has its
     /// answer. Then its state is in no one's way and is never filed.
     aside: enum { no, going, over } = .no,
-    /// Repetition guard (engine/text_generation/repeat_guard.zig): a looping reply ends cleanly with
+    /// Repetition guard (engine/text_generation/choosing_words/repeat_guard.zig): a looping reply ends cleanly with
     /// `looping` set. Owned by the session while generating.
     guard: ?*repeat_guard.Guard = null,
     guard_owned: ?repeat_guard.Guard = null,
@@ -251,7 +251,7 @@ pub const Session = struct {
     /// than `have` tokens and reading it beats prefilling the difference.
     /// wiped: a load failed after the state was forgotten (nothing in memory is left).
     fn convRestore(self: *Session, prompt: []const u32, have: usize) enum { no, yes, wiped } {
-        if (@import("../text_generation/exact.zig").on()) return .no;
+        if (@import("../text_generation/many_chats/exact.zig").on()) return .no;
         const cost: prefix_cache.Cost = if (self.prefixes) |pc| pc.cost else .{};
         const spill = if (self.prefixes) |pc| pc.spill else null;
         var cs: *ConvStore = undefined;
@@ -736,7 +736,7 @@ pub const Session = struct {
         self.stream = .{};
     }
 
-    /// A Session whose generateStream runs elsewhere (engine/text_generation/scheduler.zig): it carries a
+    /// A Session whose generateStream runs elsewhere (engine/text_generation/many_chats/scheduler.zig): it carries a
     /// request's settings and results; its state is never made (only st.chunk_hook is set).
     pub fn front(gpa: std.mem.Allocator, model: *const model_zig.Model, runner: Runner, max_context: usize) Session {
         var s: Session = .{ .model = model, .st = undefined, .gpa = gpa, .runner = runner, .max_context = max_context };
@@ -975,8 +975,8 @@ pub const Session = struct {
             self.st.timeDecode(.sample, sample_start);
             if (self.st.decode_profile) |profile| profile.samples += 1;
             var next = if (self.output) |o| o.ids[index] else index;
-            if (debug_env.topIn()) |p| next = @import("../text_generation/likely.zig").next(p) orelse break;
-            if (debug_env.topOut()) |p| @import("../text_generation/likely.zig").note(p, logits, next);
+            if (debug_env.topIn()) |p| next = @import("../text_generation/choosing_words/likely.zig").next(p) orelse break;
+            if (debug_env.topOut()) |p| @import("../text_generation/choosing_words/likely.zig").note(p, logits, next);
             if (next == self.model.cfg.eos_token_id) break;
             if (stop_id) |s| {
                 if (next == s) break;
@@ -1037,7 +1037,7 @@ pub const Session = struct {
 
     /// The drafter of long copied runs, made on use (null: switched off).
     pub fn longCopy(self: *Session) ?*spec.Copy {
-        if (@import("../text_generation/exact.zig").on()) return null; // (its length is picked by time)
+        if (@import("../text_generation/many_chats/exact.zig").on()) return null; // (its length is picked by time)
         if (self.copy == null and debug_env.longLookup()) self.copy = spec.Copy.init(self.gpa);
         const c = if (self.copy) |*x| x else return null;
         if (self.stops.tok) |t| c.tok = t; // (the request's: numbered listings need it)
@@ -1127,7 +1127,7 @@ pub const Session = struct {
         // (a block drafter's taps: the kept branch's rows move first, verifyTree)
         const tree = options.alt != null and self.st.dev != null and self.constraint == null and spec.treeAt(params.temperature);
         self.spec_depth.fixed_draft = options.drafter.taps;
-        @import("../speculative_decoding/metal_drafts.zig").price(&self.st, &self.spec_depth);
+        @import("../speculative_decoding/drafters/metal_drafts.zig").price(&self.st, &self.spec_depth);
         const paths: usize = if (tree) 2 else 1;
         const tokens = try alloc.alloc(u32, cap + 2);
         defer alloc.free(tokens);
@@ -3004,7 +3004,7 @@ test "session ngram proposals match a fresh search across history reuse and repl
             const count = drafter.propose(drafter.ctx, history, out);
             var expected: [4]u32 = undefined;
             const limit = @min(out.len, lookup.depth.suggest());
-            const expected_count = @import("../speculative_decoding/spec_ngram.zig").bruteForce(history, expected[0..limit], .{});
+            const expected_count = @import("../speculative_decoding/copying/spec_ngram.zig").bruteForce(history, expected[0..limit], .{});
             testing.expectEqualSlices(u32, history, lookup.index.tokens.items) catch unreachable;
             testing.expectEqualSlices(u32, expected[0..expected_count], out[0..count]) catch unreachable;
             return count;
@@ -3040,10 +3040,10 @@ test "session ngram proposals match a fresh search across history reuse and repl
 }
 
 test {
-    _ = @import("../text_generation/constrained_test.zig");
-    _ = @import("../text_generation/think_budget.zig");
-    _ = @import("../text_generation/think_budget_test.zig");
-    _ = @import("../text_generation/think_cap.zig");
+    _ = @import("../text_generation/answer_format/constrained_test.zig");
+    _ = @import("../text_generation/thinking/think_budget.zig");
+    _ = @import("../text_generation/thinking/think_budget_test.zig");
+    _ = @import("../text_generation/thinking/think_cap.zig");
 }
 
 test "walkTree: one sample a position, from the target at temperature > 0" {

@@ -1,4 +1,4 @@
-#include "../../model_files/quantization/quant_bp2.h"
+#include "../../model_files/quantization/formats/quant_bp2.h"
 
 void quarry_gemv_bp2_oracle(const QuarryBp2Matrix *mat,
                             const int8_t *aq,

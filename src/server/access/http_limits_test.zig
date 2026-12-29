@@ -7,7 +7,7 @@ const static_ui = @import("../web_page/static_ui.zig");
 const hf = @import("../api/http_fuzz.zig");
 const tools = @import("../../agent_tools/tools.zig");
 const files_test = @import("../../agent_tools/files/files_test.zig");
-const fixture = @import("../../engine/text_generation/grammar_fixture.zig");
+const fixture = @import("../../engine/text_generation/answer_format/grammar_fixture.zig");
 
 fn status(reply: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, reply, "HTTP/1.1 ")) return reply[0..@min(reply.len, 12)];

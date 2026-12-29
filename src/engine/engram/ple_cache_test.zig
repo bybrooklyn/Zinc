@@ -5,7 +5,7 @@ const model_zig = @import("../models/qwen4/model.zig");
 const ple = @import("ple.zig");
 const pf = @import("ple_file.zig");
 const px = @import("ple_extract.zig");
-const rowq = @import("../../model_files/quantization/rowq.zig");
+const rowq = @import("../../model_files/quantization/formats/rowq.zig");
 const tiny = @import("../../tests/testdata.zig");
 
 pub const Fixture = struct {

@@ -10,8 +10,8 @@ const wire = @import("lsp_wire.zig");
 const servers = @import("lsp_servers.zig");
 const others = @import("lsp_others.zig");
 const asks = @import("lsp_ask.zig");
-const js = @import("../../server/api/json_fast.zig");
-const deep = @import("../../server/api/json_deep.zig");
+const js = @import("../../server/api/formats/json_fast.zig");
+const deep = @import("../../server/api/formats/json_deep.zig");
 const c = @import("../../operating_systems/pc.zig").c;
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -959,7 +959,7 @@ fn oneLine(a: Allocator, s: []const u8) ![]const u8 {
         if (out.items.len > 400) break;
     }
     const cut = out.items[0..@min(out.items.len, 400)];
-    return @import("../../app/terminal_chat/plainly.zig").of(a, if (std.unicode.utf8ValidateSlice(cut)) cut else cut[0 .. std.mem.lastIndexOfScalar(u8, cut, ' ') orelse 0]);
+    return @import("../../app/terminal_chat/permissions/plainly.zig").of(a, if (std.unicode.utf8ValidateSlice(cut)) cut else cut[0 .. std.mem.lastIndexOfScalar(u8, cut, ' ') orelse 0]);
 }
 
 fn word(a: Allocator, s: []const u8) ![]const u8 {

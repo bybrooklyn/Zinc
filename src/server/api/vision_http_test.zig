@@ -274,9 +274,9 @@ test "a chat's pictures keep the size they were read at and are not encoded agai
     try ckpt.addSafetensors(engine.testdata.model);
     var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
     defer model.deinit();
-    var slots = try @import("../../engine/text_generation/slots.zig").Slots.init(gpa, &model, .{ .max_context = 4096 }, 2, std.math.maxInt(usize));
+    var slots = try @import("../../engine/text_generation/many_chats/slots.zig").Slots.init(gpa, &model, .{ .max_context = 4096 }, 2, std.math.maxInt(usize));
     defer slots.deinit();
-    const s = try @import("../../engine/text_generation/scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
+    const s = try @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
     defer s.destroy();
     try s.start();
     const vc: engine.vision.VConfig = .{ .depth = 2, .hidden = 16, .heads = 2, .inter = 24, .out = model.cfg.hidden_size, .pos_side = 4 };
@@ -322,7 +322,7 @@ test "a chat's pictures keep the size they were read at and are not encoded agai
 test "a picture made smaller to fit the context is said: in the reply's timings and in /health" {
     const gpa = std.testing.allocator;
     try http.ignoreSigpipe(null);
-    const fallbacks = @import("fallbacks.zig");
+    const fallbacks = @import("status/fallbacks.zig");
     defer fallbacks.planned(.no);
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -333,9 +333,9 @@ test "a picture made smaller to fit the context is said: in the reply's timings 
     try ckpt.addSafetensors(engine.testdata.model);
     var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
     defer model.deinit();
-    var slots = try @import("../../engine/text_generation/slots.zig").Slots.init(gpa, &model, .{ .max_context = 1200 }, 1, std.math.maxInt(usize));
+    var slots = try @import("../../engine/text_generation/many_chats/slots.zig").Slots.init(gpa, &model, .{ .max_context = 1200 }, 1, std.math.maxInt(usize));
     defer slots.deinit();
-    const s = try @import("../../engine/text_generation/scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
+    const s = try @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
     defer s.destroy();
     try s.start();
     const vc: engine.vision.VConfig = .{ .depth = 1, .hidden = 16, .heads = 2, .inter = 24, .out = model.cfg.hidden_size, .pos_side = 4 };
@@ -367,7 +367,7 @@ test "the reading of a picture ends between two layers when nobody waits for it 
     try ckpt.addSafetensors(engine.testdata.model);
     var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
     defer model.deinit();
-    var slots = try @import("../../engine/text_generation/slots.zig").Slots.init(gpa, &model, .{ .max_context = 1200 }, 1, std.math.maxInt(usize));
+    var slots = try @import("../../engine/text_generation/many_chats/slots.zig").Slots.init(gpa, &model, .{ .max_context = 1200 }, 1, std.math.maxInt(usize));
     defer slots.deinit();
     const vc: engine.vision.VConfig = .{ .depth = 4, .hidden = 16, .heads = 2, .inter = 24, .out = model.cfg.hidden_size, .pos_side = 4 };
     const v = try engine.vision_rand.make(arena.allocator(), 4, vc, .f32, false);
@@ -403,10 +403,10 @@ test "with the scheduler an image encode waits for its pause (pool, GPU, image c
     try ckpt.addSafetensors(engine.testdata.model);
     var model = try engine.Model.init(gpa, &ckpt, engine.testdata.config);
     defer model.deinit();
-    const Slots = @import("../../engine/text_generation/slots.zig").Slots;
+    const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
     var slots = try Slots.init(gpa, &model, .{ .max_context = 4096 }, 2, std.math.maxInt(usize));
     defer slots.deinit();
-    const s = try @import("../../engine/text_generation/scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
+    const s = try @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler.create(gpa, std.testing.io, &slots, .{});
     defer s.destroy();
     try s.start();
     const vc: engine.vision.VConfig = .{ .depth = 2, .hidden = 16, .heads = 2, .inter = 24, .out = model.cfg.hidden_size, .pos_side = 4 };

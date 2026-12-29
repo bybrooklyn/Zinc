@@ -2,9 +2,9 @@ const std = @import("std");
 const vmem = @import("../../operating_systems/vmem.zig");
 const qpk = @import("qpk.zig");
 const safetensors = @import("safetensors.zig");
-const bp2 = @import("../quantization/bp2.zig");
-const bp3 = @import("../quantization/bp3.zig");
-const q4 = @import("../quantization/q4.zig");
+const bp2 = @import("../quantization/formats/bp2.zig");
+const bp3 = @import("../quantization/formats/bp3.zig");
+const q4 = @import("../quantization/formats/q4.zig");
 
 extern "c" fn quarry_bp3_quantize_matrix(w: [*]const f32, rows: usize, cols: usize, asym: bool, planes: [*]u8, scales: [*]u16, zeros: ?[*]u16) void;
 extern "c" fn quarry_f32_to_f16(f: f32) u16;

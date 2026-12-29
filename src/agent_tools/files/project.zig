@@ -123,7 +123,7 @@ pub const Project = struct {
 
     /// Whether a real path is the project's folder or in it.
     fn holds(p: *const Project, real: []const u8) bool {
-        if (win) return @import("../../app/terminal_chat/places_win.zig").within(real, p.root); // (models write C:/x, in any case)
+        if (win) return @import("../../app/terminal_chat/permissions/places_win.zig").within(real, p.root); // (models write C:/x, in any case)
         return std.mem.startsWith(u8, real, p.root) and (real.len == p.root.len or std.fs.path.isSep(real[p.root.len]));
     }
 

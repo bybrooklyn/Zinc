@@ -5,10 +5,10 @@ const testing = std.testing;
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const offload = @import("../../experts/loading/offload.zig");
 const model = @import("model.zig");
-const verify_dev = @import("../../speculative_decoding/verify_dev.zig");
+const verify_dev = @import("../../speculative_decoding/checking/verify_dev.zig");
 const Pool = @import("../../hardware/cpu/pool.zig").Pool;
 const gdn_round = @import("../../attention/linear/gdn_round.zig");
-const dt = @import("../../text_generation/determinism_test.zig");
+const dt = @import("../../text_generation/one_step/determinism_test.zig");
 
 /// The first `n` tokens' logits: device steps (chunk 1) or rounds of `chunk`, all kept.
 /// `float`: BF16 experts instead of the quantized ones.

@@ -1,6 +1,6 @@
 //! JSON-RPC 2.0 pieces shared by the MCP transports.
 const std = @import("std");
-const deep = @import("../../server/api/json_deep.zig");
+const deep = @import("../../server/api/formats/json_deep.zig");
 
 pub const KV = struct { name: []const u8, value: []const u8 };
 

@@ -4,7 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const model_zig = @import("../models/qwen4/model.zig");
 const kv_room = @import("kv_room.zig");
-const kld = @import("../../model_files/quantization/kld.zig");
+const kld = @import("../../model_files/quantization/measuring/kld.zig");
 const tiny = @import("../../tests/testdata.zig");
 const pages = @import("pages.zig");
 const Snapshot = @import("../chats/snapshot.zig").Snapshot;
@@ -308,7 +308,7 @@ test "kv room: past the working context prefill's gather staging is not free RAM
     // no device trunk: the CPU prefill stages nothing
     try testing.expectEqual(@as(u64, 0), kv_room.gatherRam(&t.model, &st, 100_000));
     // with one (a stand-in Dev, never run): the staging counts
-    var dev: @import("../text_generation/devstep.zig").Dev = undefined;
+    var dev: @import("../text_generation/one_step/devstep.zig").Dev = undefined;
     st.trunk = &dev;
     try testing.expectEqual(@as(u64, 0), kv_room.gatherRam(&t.model, &st, 32768));
     try testing.expectEqual(@as(u64, 100_000 * 4 * c.num_kv_heads * c.head_dim), kv_room.gatherRam(&t.model, &st, 100_000));

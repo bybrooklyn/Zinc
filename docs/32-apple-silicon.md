@@ -18,7 +18,7 @@ published numbers), **guess**.
 | Piece | Where | State |
 |---|---|---|
 | Kernel tables picked at run time (x86, NEON, +SDOT, +SMMLA, scalar) | `src/engine/hardware/cpu/kern.zig` | x86: tested, same kernels as before. aarch64: bit for bit equal to the scalar oracles under `qemu-aarch64` on cortex-a53 (NEON only), cortex-a76 (+dotprod), neoverse-v1 and max (+i8mm) |
-| NEON / SDOT / SMMLA expert kernels (BP2, BP3, Q4, Q8; gemv, gemm; activation quantization) | `src/engine/hardware/cpu/neon_body.h`, `gemv_neon*.c` | bit-exact on the M4 too (all four tables); speed in §7 |
+| NEON / SDOT / SMMLA expert kernels (BP2, BP3, Q4, Q8; gemv, gemm; activation quantization) | `src/engine/hardware/cpu/kernels/neon_body.h`, `gemv_neon*.c` | bit-exact on the M4 too (all four tables); speed in §7 |
 | `zig build` for aarch64-linux and aarch64-macos (CPU path) | `build.zig`, `src/sys/` | native on the M4: every test passes (§7) |
 | macOS memory signals (hw.memsize, host_statistics64, vm.swapusage, pressure level) | `src/operating_systems/mac/mac_mem.c`, `os.zig` | run on the M4 (doctor, plan, /zinc/stats) |
 | Metal HAL through the Objective-C runtime | `src/engine/hardware/apple/metal_hal.c`, `metal.zig` | runs on the M4 |

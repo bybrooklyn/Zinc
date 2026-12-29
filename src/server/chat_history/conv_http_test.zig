@@ -9,8 +9,8 @@ const cs = @import("conv_store.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
 const tiny = @import("../../app/terminal_chat/chat_test.zig").tinyTokenizer;
 const live = @import("conv_live.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 
 pub const Fixture = struct {
     arena: std.heap.ArenaAllocator,
@@ -150,7 +150,7 @@ fn waitFor(v: *std.atomic.Value(u8), want: u8, ms: u64) !void {
 
 /// After a token: until the reader stops (`seen` 2), or the ticket's tokens are taken and the
 /// reader has had nothing new for 300 ms (the token made no delta). At most 30 s.
-fn settle(seen: *std.atomic.Value(u8), got: *std.atomic.Value(usize), t: *@import("../../engine/text_generation/lane.zig").Ticket) void {
+fn settle(seen: *std.atomic.Value(u8), got: *std.atomic.Value(usize), t: *@import("../../engine/text_generation/many_chats/lane.zig").Ticket) void {
     var last = got.load(.acquire);
     var quiet: u64 = 0;
     for (0..30_000) |_| {
@@ -247,7 +247,7 @@ test "conversations over HTTP: a client that leaves does not stop the turn; reat
     while (seen.load(.acquire) < 2) {
         sched.pause();
         _ = sched.tick();
-        const t: ?*@import("../../engine/text_generation/lane.zig").Ticket = if (sched.active.items.len > 0) sched.active.items[0] else null;
+        const t: ?*@import("../../engine/text_generation/many_chats/lane.zig").Ticket = if (sched.active.items.len > 0) sched.active.items[0] else null;
         const now = if (t) |x| x.produced else made;
         sched.unpause();
         if (t != null) had = true else if (had) break; // ended unstopped: the checks below fail

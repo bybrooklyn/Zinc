@@ -82,12 +82,12 @@ The vision kernels stay as on the RTX 20 series; `ZINC_VISION_REF=1` takes the p
 | Where | Dependency | Effect elsewhere |
 |---|---|---|
 | `src/engine/hardware/nvidia/cuda_hal.c` | CUDA Driver API via dlopen(libcuda.so.1): graphs, pinned/mapped host memory, events | NVIDIA; `vulkan_hal.c` (§4) covers the rest; `hip_hal.c` runs the same kernels on AMD (docs/37); `intel_hal.c` only probes |
-| `src/engine/hardware/nvidia/matvec.cu` + `vision.cu` (84 entry points) | CUDA C, PTX; dp4a; mma/ldmatrix (vision) | every GPU kernel |
+| `src/engine/hardware/nvidia/kernels/matvec.cu` + `vision.cu` (84 entry points) | CUDA C, PTX; dp4a; mma/ldmatrix (vision) | every GPU kernel |
 | ~45 files import `engine/hardware/hal.zig` or `engine/hardware/gpu.zig` | `hal.Backend` is the CUDA struct, `DevPtr` a CUdeviceptr, `Func` a CUfunction; launch geometry assumes warps of 32 | the backend seam exists but is CUDA-shaped |
 | `engine/hardware/gpu.zig` `ptxParams` | parses PTX for graph-record parameter sizes | per-backend |
 | `src/cpu/*_avx512.c`, `act64.h` | AVX-512F/BW/VNNI + GFNI + F16C, selected at **compile time** (`-Dcpu=native`) | without them: the scalar oracles (~10x slower experts) |
 | `src/cpu/gemv_bp{2,3}_zen5.S` | hand-written AVX-512 asm, x86_64 only | already guarded by arch |
-| `engine/experts/loading/xmat.zig`, `bpx.zig`, `model_files/quantization/bp2.zig`, `bp3.zig`, `q4.zig` | comptime `featureSetHas(.avx512*)` picks kernel or oracle | dispatch is comptime, not runtime |
+| `engine/experts/loading/xmat.zig`, `bpx.zig`, `model_files/quantization/formats/bp2.zig`, `bp3.zig`, `q4.zig` | comptime `featureSetHas(.avx512*)` picks kernel or oracle | dispatch is comptime, not runtime |
 | `src/operating_systems/hw_probe.c` | `<cpuid.h>` | does not compile on ARM |
 | `preflight.zig`, `doctor*.zig` | avx512 flags, `/proc/cpuinfo`, CUDA driver version | Linux + x86 wording |
 | `ple*.zig`, `mat.zig`, `offload.zig`, `load.zig`, `trunk_cache.zig`, `warm.zig` | Linux mmap/madvise/mlock/statfs, `/proc/meminfo` | macOS needs a small `sys` layer |

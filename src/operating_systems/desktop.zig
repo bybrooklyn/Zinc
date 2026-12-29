@@ -41,10 +41,10 @@ test "a test touches no clipboard, opens no browser and sends no notice, but for
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    const clip = @import("../app/terminal_chat/clip.zig");
-    const attach = @import("../app/terminal_chat/attach.zig");
-    const notify = @import("../app/terminal_chat/notify.zig");
-    const oauth = @import("../app/other_ai_providers/oauth.zig");
+    const clip = @import("../app/terminal_chat/typing/clip.zig");
+    const attach = @import("../app/terminal_chat/typing/attach.zig");
+    const notify = @import("../app/terminal_chat/screen/notify.zig");
+    const oauth = @import("../app/other_ai_providers/sign_in/oauth.zig");
     // as in a session with a desktop, but for one that is not there, should this ever fail
     const names = [_][*:0]const u8{ "WAYLAND_DISPLAY", "DISPLAY", "SSH_CONNECTION", "SSH_TTY", "TMUX" };
     var was: [names.len]?[:0]const u8 = undefined;

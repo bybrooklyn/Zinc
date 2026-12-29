@@ -175,7 +175,7 @@ pub fn within(a: Allocator, p: *const Project, o: std.json.ObjectMap, stop: ?sea
         error.OutOfMemory => e,
         else => fail(a, "No such file or folder."),
     };
-    const secret = @import("../../app/terminal_chat/places.zig").isSecret;
+    const secret = @import("../../app/terminal_chat/permissions/places.zig").isSecret;
     var hits: std.ArrayList(search.Hit) = .empty;
     for (r.hits) |h| if (!secret(try std.fs.path.join(a, &.{ p.root, h.path }))) try hits.append(a, h);
     r.total -= r.hits.len - hits.items.len;

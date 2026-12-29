@@ -13,12 +13,12 @@ test {
     _ = @import("../../agent_tools/web/web_fuzz.zig");
     _ = @import("../../agent_tools/code_lookup/output_fuzz.zig");
     _ = @import("../../agent_tools/mcp/mcp_fuzz.zig");
-    _ = @import("../../server/api/json_fuzz.zig");
+    _ = @import("../../server/api/formats/json_fuzz.zig");
     _ = @import("../../agent_tools/web/http_head.zig");
     _ = @import("../../model_files/packages/qpk_fuzz.zig");
     _ = @import("../../engine/vision/image_fuzz.zig");
-    _ = @import("../../app/other_ai_providers/reply_fuzz.zig");
-    _ = @import("../../app/terminal_chat/screen_fuzz.zig");
-    _ = @import("../../app/terminal_chat/project_fuzz.zig");
+    _ = @import("../../app/other_ai_providers/formats/reply_fuzz.zig");
+    _ = @import("../../app/terminal_chat/screen/screen_fuzz.zig");
+    _ = @import("../../app/terminal_chat/extensions/project_fuzz.zig");
     _ = @import("../../engine/chats/disk_cache.zig"); // its tests were not reached from root
 }

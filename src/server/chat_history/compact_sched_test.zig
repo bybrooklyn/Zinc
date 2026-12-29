@@ -8,8 +8,8 @@ const cs = @import("conv_store.zig");
 const cr = @import("compact_run.zig");
 const compact = @import("compact.zig");
 const ct = @import("compact_test.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 const Value = std.json.Value;
 
 /// 200 letters: the start of every prompt is longer than three prefix-cache checkpoints (64 tokens).

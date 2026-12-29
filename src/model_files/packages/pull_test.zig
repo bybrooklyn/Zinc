@@ -10,7 +10,7 @@ const sign = @import("sign.zig");
 const stamp = @import("stamp.zig");
 const pull = @import("pull.zig");
 const Server = @import("test_server.zig").Server;
-const load = @import("../../app/commands/load.zig");
+const load = @import("../../app/commands/server/load.zig");
 const Ed = std.crypto.sign.Ed25519;
 
 pub const Env = struct {
@@ -617,7 +617,7 @@ test "zir CLI: keygen, sign, verify against the built-in keys, publish dry run" 
     const io = testing.io;
     const gpa = testing.allocator;
     const a = f.arena.allocator();
-    const zcli = @import("../../app/commands/zir.zig");
+    const zcli = @import("../../app/commands/make_models/zir.zig");
     var sink: std.Io.Writer.Allocating = .init(a);
     const w = &sink.writer;
     const dir = f.opts.out_dir;

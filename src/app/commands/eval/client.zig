@@ -1,6 +1,6 @@
 //! The OpenAI chat API of a running `zn serve`, as the eval uses it.
 const std = @import("std");
-const hc = @import("../hclient.zig");
+const hc = @import("../server/hclient.zig");
 const Value = std.json.Value;
 
 pub const Call = struct { id: []const u8 = "", name: []const u8, arguments: []const u8 };

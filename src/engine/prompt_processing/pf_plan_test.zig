@@ -2,7 +2,7 @@
 const std = @import("std");
 const testing = std.testing;
 const pd = @import("prefill_dev.zig");
-const Cost = @import("xpf_cost.zig").Cost;
+const Cost = @import("experts/xpf_cost.zig").Cost;
 
 /// The real shape as choose() reads it: a 14.5K prompt's first slice, an int8 lm_head to lend.
 fn realShape() @import("../models/qwen4/config.zig").Config {

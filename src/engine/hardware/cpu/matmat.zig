@@ -2,7 +2,7 @@
 //! every t, so a prefill chunk reads each routed expert once instead of once per token.
 const std = @import("std");
 const mat = @import("mat.zig");
-const qmat = @import("../../../model_files/quantization/qmat.zig");
+const qmat = @import("../../../model_files/quantization/formats/qmat.zig");
 const Pool = @import("pool.zig").Pool;
 
 const V = @Vector(16, f32);
@@ -141,7 +141,7 @@ test "batched multiply matches matvec for every encoding" {
         const fmt: qmat.Format = .{ .bits = 3, .levels = 8 };
         const qd = try gpa.alloc(u8, R * fmt.rowBytes(C));
         defer gpa.free(qd);
-        for (0..R) |r| _ = @import("../../../model_files/quantization/quantize.zig").row(fmt, .{}, wf[r * C ..][0..C], qd[r * fmt.rowBytes(C) ..][0..fmt.rowBytes(C)]);
+        for (0..R) |r| _ = @import("../../../model_files/quantization/formats/quantize.zig").row(fmt, .{}, wf[r * C ..][0..C], qd[r * fmt.rowBytes(C) ..][0..fmt.rowBytes(C)]);
         const m: mat.Mat = .{ .enc = .f32, .rows = R, .cols = C, .data = std.mem.sliceAsBytes(wf) };
         const q: qmat.QMat = .{ .fmt = fmt, .rows = R, .cols = C, .data = qd };
         for ([_]W{ .{ .m = m }, .{ .q = q } }) |w| {

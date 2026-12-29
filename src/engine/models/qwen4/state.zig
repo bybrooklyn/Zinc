@@ -9,9 +9,9 @@ const ple = @import("../../engram/ple.zig");
 const mat = @import("../../hardware/cpu/mat.zig");
 const Pool = @import("../../hardware/cpu/pool.zig").Pool;
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
-const qmat = @import("../../../model_files/quantization/qmat.zig");
+const qmat = @import("../../../model_files/quantization/formats/qmat.zig");
 const mm = @import("../../hardware/cpu/matmat.zig");
-const Calib = @import("../../../model_files/quantization/calib.zig").Calib;
+const Calib = @import("../../../model_files/quantization/measuring/calib.zig").Calib;
 
 /// Matrices smaller than this many weights are not worth a dispatch.
 pub var par_threshold: usize = 1 << 20; // (tests lower it)
@@ -120,9 +120,9 @@ pub const State = struct {
     step_prof: struct { ple: u64 = 0, mixer: u64 = 0, hyper: u64 = 0, moe: u64 = 0, wait: u64 = 0, fill: u64 = 0 } = .{},
     /// The GPU trunk, for prefill's GDN recurrence (always set when there is one; `dev` is
     /// what decode uses and the session switches it).
-    trunk: ?*@import("../../text_generation/devstep.zig").Dev = null,
+    trunk: ?*@import("../../text_generation/one_step/devstep.zig").Dev = null,
     /// Decode on the GPU-resident trunk (devstep.zig) when set.
-    dev: ?*@import("../../text_generation/devstep.zig").Dev = null,
+    dev: ?*@import("../../text_generation/one_step/devstep.zig").Dev = null,
     /// A host round in flight: GDN layers run its pass, the state untouched until commit.
     gdn_round: ?*@import("../../attention/linear/gdn_round.zig").Round = null,
     /// Called after each prefill chunk (the server sends keep-alives and notices a client
@@ -168,7 +168,7 @@ pub const State = struct {
     /// Restart points to save inside a prefill's chunks (pf_marks.zig), set around the call.
     pf_want: ?@import("../../prompt_processing/pf_marks.zig").Want = null,
     /// A block drafter's taps (taps.zig): every forward path writes them for its tokens.
-    taps: ?*@import("../../speculative_decoding/taps.zig").Taps = null,
+    taps: ?*@import("../../speculative_decoding/drafters/taps.zig").Taps = null,
     inv_freq: []const f32,
     trace: ?*const Trace = null,
     layer_hook: ?LayerHook = null,
@@ -335,7 +335,7 @@ pub const State = struct {
         self.* = undefined;
     }
 
-    pub fn applyQch(self: *State, q: *const @import("../../../model_files/quantization/qch.zig").Qch, n: usize, x: []f32) void {
+    pub fn applyQch(self: *State, q: *const @import("../../../model_files/quantization/fitting/qch.zig").Qch, n: usize, x: []f32) void {
         const need = q.H + q.r;
         if (need <= 8192) return q.applyRows(n, x);
         if (self.qch_scratch.len < need) {

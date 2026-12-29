@@ -5,7 +5,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Project = @import("../../agent_tools/files/project.zig").Project;
 const search_out = @import("../../agent_tools/code_lookup/search_out.zig");
-const term = @import("../terminal_chat/term.zig");
+const term = @import("../terminal_chat/screen/term.zig");
 const Allocator = std.mem.Allocator;
 
 pub fn run(io: std.Io, gpa: Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
@@ -146,7 +146,7 @@ fn keys(io: std.Io, out: *std.Io.Writer) !u8 {
 /// What Alt+V would take from the clipboard.
 fn clip(a: Allocator, io: std.Io, out: *std.Io.Writer) !u8 {
     const picture = @import("../../agent_tools/files/picture.zig");
-    switch (@import("../terminal_chat/attach.zig").clipboard(a, io)) {
+    switch (@import("../terminal_chat/typing/attach.zig").clipboard(a, io)) {
         .no, .out_of_reach => |why| try out.print("{s}\n", .{why}),
         .text => |t| try out.print("text, {d} bytes: {s}\n", .{ t.len, t[0..@min(t.len, 200)] }),
         .picture => |b| switch (picture.open("", b)) {

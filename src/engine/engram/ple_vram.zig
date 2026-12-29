@@ -4,7 +4,7 @@
 //! come back on deinit.
 const std = @import("std");
 const hal = @import("../hardware/hal.zig");
-const rowq = @import("../../model_files/quantization/rowq.zig");
+const rowq = @import("../../model_files/quantization/formats/rowq.zig");
 const ple = @import("ple.zig");
 const Config = @import("../models/qwen4/config.zig").Config;
 const Pool = @import("../hardware/cpu/pool.zig").Pool;

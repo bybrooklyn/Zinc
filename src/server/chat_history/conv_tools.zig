@@ -3,7 +3,7 @@
 //! in `text`, so later turns resend the calls and results), and untrusted content in the
 //! history marks the next turns tainted.
 const std = @import("std");
-const agent = @import("../api/agent.zig");
+const agent = @import("../api/agent/agent.zig");
 const tools = @import("../../agent_tools/tools.zig");
 const cs = @import("conv_store.zig");
 const ct = @import("conv_turn.zig");
@@ -53,8 +53,8 @@ pub fn run(t: *ct.Turn, attachments: []const []const u8, tainted: bool) !void {
     }
     s.rates();
     t.stats = s;
-    @import("../api/reqlog.zig").round(o.round.decode_ms, o.round.execute_ms, o.round.prefill_ms, o.round.next_token_ms);
-    @import("../api/stats.zig").recordRound(.{ .decode_ms = o.round.decode_ms, .execute_ms = o.round.execute_ms, .prefill_ms = o.round.prefill_ms, .next_token_ms = o.round.next_token_ms });
+    @import("../api/status/reqlog.zig").round(o.round.decode_ms, o.round.execute_ms, o.round.prefill_ms, o.round.next_token_ms);
+    @import("../api/status/stats.zig").recordRound(.{ .decode_ms = o.round.decode_ms, .execute_ms = o.round.execute_ms, .prefill_ms = o.round.prefill_ms, .next_token_ms = o.round.next_token_ms });
 }
 
 /// The loop's events into the turn's stream. /stop or a server stop is the loop's to see

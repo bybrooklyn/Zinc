@@ -3,12 +3,12 @@
 //! to, and ends with its input: when the laptop's Zinc is gone, nothing of it stays.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const running = @import("../commands/running.zig");
-const hc = @import("../commands/hclient.zig");
-const autostart = @import("../commands/autostart.zig");
-const load = @import("../commands/load.zig");
+const running = @import("../commands/server/running.zig");
+const hc = @import("../commands/server/hclient.zig");
+const autostart = @import("../commands/server/autostart.zig");
+const load = @import("../commands/server/load.zig");
 const friendly = @import("../setup/friendly.zig");
-const text = @import("../terminal_chat/text.zig");
+const text = @import("../terminal_chat/screen/text.zig");
 const config = @import("../../config.zig");
 const build_info = @import("build_info");
 
@@ -130,7 +130,7 @@ test "over ssh, there: how the server is, its port, and the end with the end of 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try tmp.dir.realPathFileAlloc(io, ".", a);
-    var f: @import("../other_ai_providers/fake.zig").Fake = .{
+    var f: @import("../other_ai_providers/connection/fake.zig").Fake = .{
         .a = a,
         .answers = &.{
             .{ .path = "/health", .body = "{\"engine\":\"zinc\",\"model\":\"m-1\"}", .stays = true },
@@ -164,7 +164,7 @@ test "over ssh, there: without a model it says so, and a start that fails says w
     defer tmp.cleanup();
     const home = try tmp.dir.realPathFileAlloc(io, ".", a);
     try tmp.dir.createDirPath(io, ".zinc");
-    try tmp.dir.writeFile(io, .{ .sub_path = ".zinc/config.json", .data = try std.fmt.allocPrint(a, "{{\"port\":{d}}}", .{try @import("../commands/serve_stop_test.zig").freePort()}) });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".zinc/config.json", .data = try std.fmt.allocPrint(a, "{{\"port\":{d}}}", .{try @import("../commands/server/serve_stop_test.zig").freePort()}) });
     var in: std.Io.Reader = .fixed("start\n");
     var out: std.Io.Writer.Allocating = .init(a);
     _ = try run(io, testing.allocator, home, &in, &out.writer, .{ .exe_override = "/bin/false", .timeout_s = 10, .poll_ms = 20 });
@@ -186,5 +186,5 @@ test "over ssh, there: a word among what a shell prints, and one of a later Zinc
 test {
     // (from here they are found by their names, also when nothing else of the chat is tested)
     _ = @import("tunnel.zig");
-    _ = @import("../terminal_chat/other_pc.zig");
+    _ = @import("../terminal_chat/who_answers/other_pc.zig");
 }

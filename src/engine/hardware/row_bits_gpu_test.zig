@@ -6,7 +6,7 @@ const hal = @import("hal.zig");
 const Gpu = @import("gpu.zig").Gpu;
 const Mat = @import("cpu/mat.zig").Mat;
 const mz = @import("../models/qwen4/model.zig");
-const dt = @import("../text_generation/determinism_test.zig");
+const dt = @import("../text_generation/one_step/determinism_test.zig");
 const safetensors = @import("../../model_files/packages/safetensors.zig");
 
 fn differ(a: []const f32, b: []const f32) usize {

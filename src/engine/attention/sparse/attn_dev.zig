@@ -715,7 +715,7 @@ pub const AttnDev = struct {
 
     /// A long context's grant: the adaptive planner frees cache VRAM for long_keys first.
     fn takeLong(a: *AttnDev) void {
-        if (@import("../../prompt_processing/xpf.zig").planner) |p| _ = p(long_keys, long_keys);
+        if (@import("../../prompt_processing/experts/xpf.zig").planner) |p| _ = p(long_keys, long_keys);
         a.setLong(long_keys);
         long_takes += 1;
     }

@@ -3,12 +3,12 @@ const std = @import("std");
 const testing = std.testing;
 const pf = @import("prefetch.zig");
 const bpx = @import("bpx.zig");
-const bp3 = @import("../../../model_files/quantization/bp3.zig");
-const q4 = @import("../../../model_files/quantization/q4.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
 const Mat = @import("../../hardware/cpu/mat.zig").Mat;
 const filemap = @import("../../hardware/filemap.zig");
 const safetensors = @import("../../../model_files/packages/safetensors.zig");
-const xtier = @import("xtier.zig");
+const xtier = @import("small_ram/xtier.zig");
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;

@@ -5,7 +5,7 @@ const libc = @import("../../../operating_systems/pc.zig").c;
 const Config = @import("../../models/qwen4/config.zig").Config;
 const mat = @import("../../hardware/cpu/mat.zig");
 const Mat = mat.Mat;
-const QMat = @import("../../../model_files/quantization/qmat.zig").QMat;
+const QMat = @import("../../../model_files/quantization/formats/qmat.zig").QMat;
 const matmat = @import("../../hardware/cpu/matmat.zig");
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const bpx = @import("../loading/bpx.zig");
@@ -575,7 +575,7 @@ fn bpStep(c: *const Config, st: *State, bp: bpx.Layer, sel: []const u32, x: []co
         bpx.experts(st.pool, bp, sel, aq[0..H], sum[0..na], scale[0..na], c.moe_inter, H, np, st.moe_gu[0 .. sel.len * 2 * c.moe_inter], st.moe_y[0 .. sel.len * H]);
         return;
     }
-    @import("../loading/xtier.zig").note(bp, sel); // residency tiers count uses (bpx.experts notes its own)
+    @import("../loading/small_ram/xtier.zig").note(bp, sel); // residency tiers count uses (bpx.experts notes its own)
     var job: Job = .{ .c = c, .st = st, .bp = bp, .sel = sel, .aq = aq[0..H], .sum = sum[0..na], .scale = scale[0..na] };
     if (st.pool) |pl| pl.run(sel.len, &job, Job.work) else for (0..sel.len) |i| Job.work(&job, i);
 }
@@ -699,7 +699,7 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
             sel[ns] = @intCast(e);
             ns += 1;
         }
-        @import("../loading/xtier.zig").note(bp, sel[0..ns]);
+        @import("../loading/small_ram/xtier.zig").note(bp, sel[0..ns]);
     }
     var per: PerToken = .{ .c = c, .bp = bp, .b = b, .n = n, .x = x, .e_lo = e_lo, .e_hi = e_hi };
     per.run(st, PerToken.quant);
@@ -737,7 +737,7 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
         }
     };
     var buf: [1024]u16 = undefined;
-    const order = ids orelse if (b.prefill and e_lo == 0 and e_hi == bp.gu.len) @import("../loading/xtier.zig").inOrder(bp, b.start, &buf) else null;
+    const order = ids orelse if (b.prefill and e_lo == 0 and e_hi == bp.gu.len) @import("../loading/small_ram/xtier.zig").inOrder(bp, b.start, &buf) else null;
     const n_jobs = if (order) |o| o.len else e_hi - e_lo;
     var job: Job = .{ .c = c, .bp = bp, .b = b, .e_lo = e_lo, .ids = order, .pf = b.prefill };
     const whole = ids == null and e_lo == 0 and e_hi == c.num_experts;
@@ -793,7 +793,7 @@ fn bpSplit(c: *const Config, pl: *Pool, bp: bpx.Layer, b: *const Batch, n: usize
             const t0 = m.n_row_tiles * part / j.per;
             const t1 = m.n_row_tiles * (part + 1) / j.per;
             if (t0 == t1) return;
-            if (!j.down and part == 0 and j.pf) @import("../loading/xtier.zig").notePrefill(j.bp, @as(u32, e), j.b.start[e + 1] - j.b.start[e]);
+            if (!j.down and part == 0 and j.pf) @import("../loading/small_ram/xtier.zig").notePrefill(j.bp, @as(u32, e), j.b.start[e + 1] - j.b.start[e]);
             const sub = m.tiles(t0, t1);
             const g = bpx.actGroups(HH);
             const g2 = bpx.actGroups(II);

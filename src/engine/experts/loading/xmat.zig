@@ -3,11 +3,11 @@
 //! each layer can have its own; gemv/gemm dispatch on it. Activations pass through as given
 //! (bpx.quantAct), so changes to them stay in the kernels.
 const std = @import("std");
-const bp2 = @import("../../../model_files/quantization/bp2.zig");
-const bp3 = @import("../../../model_files/quantization/bp3.zig");
-const q4 = @import("../../../model_files/quantization/q4.zig");
-const tcq = @import("../../../model_files/quantization/tcq.zig");
-const qmat = @import("../../../model_files/quantization/qmat.zig");
+const bp2 = @import("../../../model_files/quantization/formats/bp2.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
+const tcq = @import("../../../model_files/quantization/formats/tcq.zig");
+const qmat = @import("../../../model_files/quantization/formats/qmat.zig");
 
 pub const G = 128;
 
@@ -27,9 +27,9 @@ pub const Kind = enum(u8) {
     /// w = s cb (the file's 128-entry codebook, Header.tcq_cb). Not in `all` (uniform grids):
     /// in `measured`, which xerr measures and alloc may pick.
     tcq3 = 0x83,
-    /// 4-bit trellis in Q4's tiles and scales (src/model_files/quantization/quant_tcq4.h). Not in `all` or `measured`; GPU only on CUDA.
+    /// 4-bit trellis in Q4's tiles and scales (src/model_files/quantization/formats/quant_tcq4.h). Not in `all` or `measured`; GPU only on CUDA.
     tcq4 = 0x84,
-    /// 3-bit trellis along a row, BP3's tile size and Q4's scale places (src/model_files/quantization/quant_tcq3r.h): the scale's u16 also holds
+    /// 3-bit trellis along a row, BP3's tile size and Q4's scale places (src/model_files/quantization/formats/quant_tcq3r.h): the scale's u16 also holds
     /// the path's start state. Not in `all` or `measured`; GPU only on CUDA (matvec_mix.cu), alone or beside tcq4 in a layer.
     tcq3r = 0x93,
 
@@ -104,7 +104,7 @@ pub const Q8Matrix = extern struct {
 // activations: int8 with a sum and a scale per 64 values (bpx.quantAct)
 pub extern "c" fn zinc_gemv_q8_oracle(m: *const Q8Matrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
 pub extern "c" fn zinc_gemv_bp2g_oracle(m: *const bp2.Bp2Matrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
-/// src/model_files/quantization/quant_tcq.h
+/// src/model_files/quantization/formats/quant_tcq.h
 pub const TcqMatrix = extern struct {
     rows: usize,
     cols: usize,
@@ -116,7 +116,7 @@ pub const TcqMatrix = extern struct {
 };
 pub extern "c" fn zinc_gemv_tcq3_oracle(m: *const TcqMatrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
 pub extern "c" fn zinc_gemv_tcq3_avx512(m: *const TcqMatrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
-/// src/model_files/quantization/quant_tcq4.h
+/// src/model_files/quantization/formats/quant_tcq4.h
 pub const Tcq4Matrix = extern struct {
     rows: usize,
     cols: usize,
@@ -128,7 +128,7 @@ pub const Tcq4Matrix = extern struct {
 pub extern "c" fn zinc_gemv_tcq4_oracle(m: *const Tcq4Matrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
 pub extern "c" fn zinc_gemv_tcq4_avx512(m: *const Tcq4Matrix, aq: [*]const i8, sum: [*]const i32, scale: [*]const f32, y: [*]f32) void;
 extern "c" fn zinc_tcq4_row_codes(tile: [*]const u8, rr: usize, out: [*]u8) void;
-/// src/model_files/quantization/quant_tcq3r.h
+/// src/model_files/quantization/formats/quant_tcq3r.h
 pub const Tcq3rMatrix = extern struct {
     rows: usize,
     cols: usize,

@@ -6,14 +6,14 @@
 const std = @import("std");
 const libc = @import("../operating_systems/pc.zig").c;
 const bpe = @import("../engine/tokenizer/bpe.zig");
-const tool_call = @import("../server/api/tool_call.zig");
+const tool_call = @import("../server/api/formats/tool_call.zig");
 const tool = @import("tool.zig");
 const hosts = @import("permissions/hosts.zig");
 const url_out = @import("permissions/url_out.zig");
 const approvals = @import("permissions/approvals.zig");
 const settings = @import("permissions/settings.zig");
 const prefetch = @import("web/prefetch.zig");
-const repeat_guard = @import("../engine/text_generation/repeat_guard.zig");
+const repeat_guard = @import("../engine/text_generation/choosing_words/repeat_guard.zig");
 const Value = std.json.Value;
 
 pub const Event = union(enum) {
@@ -567,15 +567,15 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 // failure the model can fix in a harness turn, not a run/client
                 // call: one counted line (tool_call.check) + tool error fed back.
                 const names = try availableNames(a, env, offered_tools);
-                try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/api/tool_fail.zig").message(a, .unparseable, p.name, chk.fault.?.detail, names) });
+                try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/api/formats/tool_fail.zig").message(a, .unparseable, p.name, chk.fault.?.detail, names) });
                 continue;
             }
             if (!is_builtin and env.harness and !listed(offered_tools, p.name) and (cut == null or cut == .limit)) {
                 // on a harness turn a limit-cut unknown call keeps its failure
                 // text (counted once) in the closing ids instead of a NoSuchTool step
-                @import("../server/api/tool_fail.zig").note(.unknown_tool, p.name);
+                @import("../server/api/formats/tool_fail.zig").note(.unknown_tool, p.name);
                 const names = try availableNames(a, env, offered_tools);
-                try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/api/tool_fail.zig").message(a, .unknown_tool, p.name, "", names) });
+                try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/api/formats/tool_fail.zig").message(a, .unknown_tool, p.name, "", names) });
                 continue;
             }
             // (the step limit's/stop's calls all stay here, as steps that did not run)
@@ -594,17 +594,17 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         // A completed call beside a dropped one still runs; the error rides
         // along as a client entry and is fed back with the tool results below.
         if (dropped.len > 0 and builtin.items.len == 0 and client.items.len == 0) {
-            const kind: @import("../server/api/tool_fail.zig").Kind = if (std.mem.eql(u8, dropped, "in_thinking")) .in_thinking else .truncated;
+            const kind: @import("../server/api/formats/tool_fail.zig").Kind = if (std.mem.eql(u8, dropped, "in_thinking")) .in_thinking else .truncated;
             const names = try availableNames(a, env, offered_tools);
-            try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/api/tool_fail.zig").message(a, kind, "", "", names) });
+            try client.append(a, .{ .name = "__tool_error__", .arguments = try @import("../server/api/formats/tool_fail.zig").message(a, kind, "", "", names) });
         }
         // A dropped call beside completed builtins: its error is appended
         // after their results (below) so the model sees every failure.
         var dropped_text: ?[]const u8 = null;
         if (dropped.len > 0 and builtin.items.len > 0) {
-            const kind: @import("../server/api/tool_fail.zig").Kind = if (std.mem.eql(u8, dropped, "in_thinking")) .in_thinking else .truncated;
+            const kind: @import("../server/api/formats/tool_fail.zig").Kind = if (std.mem.eql(u8, dropped, "in_thinking")) .in_thinking else .truncated;
             const names = try availableNames(a, env, offered_tools);
-            dropped_text = try @import("../server/api/tool_fail.zig").message(a, kind, "", "", names);
+            dropped_text = try @import("../server/api/formats/tool_fail.zig").message(a, kind, "", "", names);
         }
         if (client.items.len > 0) { // the client's tools: back to it (built-ins beside them wait)
             // Harness tool errors (__tool_error__) are fed back in this turn's history
@@ -1135,8 +1135,8 @@ fn typeName(spec: Value) []const u8 {
 /// model sees it as a tool result and the turn continues.
 fn schemaStep(o: *Outcome, sink: Sink, name: []const u8, arguments: []const u8, problem: []const u8, available: []const []const u8) !Called {
     const a = o.arena.allocator();
-    @import("../server/api/tool_fail.zig").note(.schema_mismatch, name);
-    const text = try @import("../server/api/tool_fail.zig").message(a, .schema_mismatch, name, problem, available);
+    @import("../server/api/formats/tool_fail.zig").note(.schema_mismatch, name);
+    const text = try @import("../server/api/formats/tool_fail.zig").message(a, .schema_mismatch, name, problem, available);
     var idb: [approvals.id_len]u8 = undefined;
     const id = try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = std.json.parseFromSliceLeaky(Value, a, arguments, .{}) catch .{ .object = .empty };
@@ -1683,7 +1683,7 @@ fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.jso
 pub fn sendRound(a: std.mem.Allocator, sink: Sink, calls: []const tool_call.Parsed, places: []const usize, called: []const Called, beside: bool) !void {
     const One = struct { id: []const u8, name: []const u8, arguments: []const u8, at: usize, text: []const u8 };
     const list = try a.alloc(One, calls.len);
-    for (calls, places, called, list) |c, at, r, *x| x.* = .{ .id = r.step.id, .name = c.name, .arguments = c.arguments, .at = at, .text = try @import("../app/terminal_chat/text.zig").utf8Clean(a, r.text) };
+    for (calls, places, called, list) |c, at, r, *x| x.* = .{ .id = r.step.id, .name = c.name, .arguments = c.arguments, .at = at, .text = try @import("../app/terminal_chat/screen/text.zig").utf8Clean(a, r.text) };
     try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "round", .beside = beside, .calls = list }, .{}) });
 }
 

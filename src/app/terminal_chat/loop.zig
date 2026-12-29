@@ -1,47 +1,47 @@
 //! The input: the line at the bottom, read by its own thread so typing never waits for the
 //! model; a plain line reader for dumb terminals; and the one-shot reply.
 const std = @import("std");
-const term = @import("term.zig");
-const notify = @import("notify.zig");
-const crew_zig = @import("crew.zig");
-const tasks = @import("tasks.zig");
-const Pane = @import("pane.zig").Pane;
-const under_zig = @import("under.zig");
-const start_zig = @import("start.zig");
-const Slide = @import("slide.zig").Slide;
-const title_zig = @import("title.zig");
-const opens = @import("opens.zig");
-const btw_zig = @import("btw.zig");
-const beside = @import("beside.zig");
-const shorten = @import("shorten.zig");
-const ed_zig = @import("editor.zig");
-const keys = @import("keys.zig");
-const theme = @import("theme.zig");
-const Dock = @import("dock.zig").Dock;
-const screen = @import("screen.zig");
-const clip_zig = @import("clip.zig");
-const Row = @import("menu.zig").Row;
+const term = @import("screen/term.zig");
+const notify = @import("screen/notify.zig");
+const crew_zig = @import("subagents/crew.zig");
+const tasks = @import("slash_commands/tasks.zig");
+const Pane = @import("screen/pane.zig").Pane;
+const under_zig = @import("screen/under.zig");
+const start_zig = @import("saved_chats/start.zig");
+const Slide = @import("screen/slide.zig").Slide;
+const title_zig = @import("screen/title.zig");
+const opens = @import("typing/opens.zig");
+const btw_zig = @import("slash_commands/btw.zig");
+const beside = @import("slash_commands/beside.zig");
+const shorten = @import("saved_chats/shorten.zig");
+const ed_zig = @import("typing/editor.zig");
+const keys = @import("typing/keys.zig");
+const theme = @import("screen/theme.zig");
+const Dock = @import("screen/dock.zig").Dock;
+const screen = @import("screen/screen.zig");
+const clip_zig = @import("typing/clip.zig");
+const Row = @import("typing/menu.zig").Row;
 const Chat = @import("repl.zig").Chat;
 const History = ed_zig.History;
 const shutdown = @import("../../operating_systems/shutdown.zig");
-const Menu = @import("menu.zig").Menu;
-const Waiting = @import("waiting.zig").Waiting;
-const panel_zig = @import("panel.zig");
+const Menu = @import("typing/menu.zig").Menu;
+const Waiting = @import("typing/waiting.zig").Waiting;
+const panel_zig = @import("screen/panel.zig");
 const Panel = panel_zig.Panel;
-const cmds = @import("commands.zig");
-const leaving = @import("leaving.zig");
+const cmds = @import("slash_commands/commands.zig");
+const leaving = @import("saved_chats/leaving.zig");
 const jobs_zig = @import("../../agent_tools/shell/jobs.zig");
-const info = @import("remote_info.zig");
-const count = @import("stats.zig").count;
-const text = @import("text.zig");
-const attach = @import("attach.zig");
-const outside = @import("outside.zig");
-const begin = @import("begin.zig");
-const Glide = @import("loading.zig").Glide;
-const progress = @import("progress.zig");
-const hand_zig = @import("hand.zig");
-const far_clip = @import("far_clip.zig");
-const at_mouse = @import("at_mouse.zig");
+const info = @import("who_answers/remote_info.zig");
+const count = @import("screen/stats.zig").count;
+const text = @import("screen/text.zig");
+const attach = @import("typing/attach.zig");
+const outside = @import("typing/outside.zig");
+const begin = @import("who_answers/begin.zig");
+const Glide = @import("screen/loading.zig").Glide;
+const progress = @import("screen/progress.zig");
+const hand_zig = @import("screen/hand.zig");
+const far_clip = @import("typing/far_clip.zig");
+const at_mouse = @import("typing/at_mouse.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -110,9 +110,9 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.sync = b.theme.sync;
     b.dock.keys = b.theme.keys;
     b.dock.th = &b.theme;
-    @import("cells.zig").grey = b.theme.grey; // (0 with NO_COLOR)
-    @import("cells.zig").live = b.theme.warm;
-    @import("cells.zig").hot = b.theme.glow;
+    @import("screen/cells.zig").grey = b.theme.grey; // (0 with NO_COLOR)
+    @import("screen/cells.zig").live = b.theme.warm;
+    @import("screen/cells.zig").hot = b.theme.glow;
     if (c.leave.line.len > 0) { // it was typed when the chat was left
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
@@ -149,7 +149,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.log = &b.dock.w;
     c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
     c.disp.panel = .{ .ctx = &b, .f = Composer.ask };
-    if (c.coder) |k| k.sudo.lend = @import("sudo_panel.zig").lend(&c.disp);
+    if (c.coder) |k| k.sudo.lend = @import("permissions/sudo_panel.zig").lend(&c.disp);
     c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
     if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf, .hold = Composer.hold };
     c.steer = .{ .ctx = &b, .f = Composer.take };
@@ -181,7 +181,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.diag.lead = "  ";
     b.dock.hold(true);
     try c.banner();
-    if (c.convo.msgs.items.len > 0 or c.returns.len > 0) try @import("replay.zig").all(c);
+    if (c.convo.msgs.items.len > 0 or c.returns.len > 0) try @import("saved_chats/replay.zig").all(c);
     try saidBefore(c);
     b.dock.hold(false);
     if (c.asks) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, "/model zinc") } }); // (it asks before it starts anything)
@@ -190,7 +190,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     b.dock.shared = @import("builtin").os.tag != .windows; // (nothing wakes the thread there)
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
     // what is asked of a provider first is which logins are in the project: known before the first message is written
-    if (!@import("builtin").is_test and c.eng == .remote) if (c.eng.remote.far()) |x| if (x.root.len > 0) @import("../other_ai_providers/hold.zig").ahead(c.io, x.root);
+    if (!@import("builtin").is_test and c.eng == .remote) if (c.eng.remote.far()) |x| if (x.root.len > 0) @import("../other_ai_providers/keep_private/hold.zig").ahead(c.io, x.root);
     b.ahead();
     jobs_zig.on_end = term.ring; // a command that ends in the background is told at once
     defer if (c.eng == .remote) c.eng.remote.settle(0, null);
@@ -316,7 +316,7 @@ pub const Composer = struct {
     slides: enum { text, end, panel, menu } = .text, // and of what: the text (to its end), or the mark in a list
     slid_at: i64 = 0,
     kept: ?ed_zig.Line = null, // a draft that is put away (stash)
-    uses: @import("uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
+    uses: @import("typing/uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
     tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
     far: bool = false, // the screen is on another computer
@@ -404,7 +404,7 @@ pub const Composer = struct {
     /// needs the room. A message ends it at once.
     fn room(b: *Composer) void {
         if (b.c.leave.now()) return;
-        _ = @import("trim.zig").run(b.c, @import("trim.zig").idle) catch false; // read again before the next message (ahead)
+        _ = @import("saved_chats/trim.zig").run(b.c, @import("saved_chats/trim.zig").idle) catch false; // read again before the next message (ahead)
         if (!shorten.soon(b.c)) return;
         b.dock.lock();
         b.busy = false;
@@ -427,9 +427,9 @@ pub const Composer = struct {
         defer ar.deinit();
         if (k.jobs) |s| while (s.stray()) |j| {
             j.said = true;
-            try c.note("Job {d} of the chat before is over: {s} ({s})", .{ j.id, j.name, (try @import("coder.zig").ended(ar.allocator(), j))[0] });
+            try c.note("Job {d} of the chat before is over: {s} ({s})", .{ j.id, j.name, (try @import("coding/coder.zig").ended(ar.allocator(), j))[0] });
         };
-        try @import("new_dirs.zig").look(c);
+        try @import("permissions/new_dirs.zig").look(c);
         const t = try k.news(ar.allocator());
         if (t.len == 0) return;
         try c.pasted.note(c.gpa, &.{t}); // a program's words, not the user's
@@ -449,7 +449,7 @@ pub const Composer = struct {
 
     /// What may come after a command by now, for the menu.
     fn offer(b: *Composer) void {
-        const new = @import("offers.zig").Offers.of(b.c);
+        const new = @import("typing/offers.zig").Offers.of(b.c);
         b.dock.lock();
         defer b.dock.unlock();
         b.menu.offer(new);
@@ -1498,9 +1498,9 @@ pub const Composer = struct {
             }
             b.theme = new;
         }
-        @import("cells.zig").grey = new.grey;
-        @import("cells.zig").live = new.warm;
-        @import("cells.zig").hot = new.glow;
+        @import("screen/cells.zig").grey = new.grey;
+        @import("screen/cells.zig").live = new.warm;
+        @import("screen/cells.zig").hot = new.glow;
         b.dock.clear();
     }
 
@@ -1545,7 +1545,7 @@ pub const Composer = struct {
             b.say("Not opened: that address may carry a key");
             return true;
         }
-        if (!b.far and @import("../other_ai_providers/oauth.zig").browse(b.c.io, url)) {
+        if (!b.far and @import("../other_ai_providers/sign_in/oauth.zig").browse(b.c.io, url)) {
             b.say("Your browser opens it");
             return true;
         }
@@ -1567,7 +1567,7 @@ pub const Composer = struct {
         defer ar.deinit();
         const a = ar.allocator();
         const u = (try (b.dock.front() orelse return false).under(a, at)) orelse return false;
-        const where: @import("places.zig").Places = .{ .io = b.c.io, .root = k.project.root, .home = k.home };
+        const where: @import("permissions/places.zig").Places = .{ .io = b.c.io, .root = k.project.root, .home = k.home };
         var copy: std.Io.Writer.Allocating = .init(a);
         const f, const how: opens.How = blk: { // (a slow drive does not hold the box)
             b.dock.unlock();
@@ -1892,7 +1892,7 @@ pub const Composer = struct {
     /// second. The line it is at goes on counting in the same text: a file is written faster than a
     /// quarter of a second for each.
     fn steady(b: *Composer, what: []const u8, now: i64) []const u8 {
-        const h = std.hash.Wyhash.hash(0, @import("live.zig").same(what));
+        const h = std.hash.Wyhash.hash(0, @import("screen/live.zig").same(what));
         if (h != b.next_text) {
             b.next_text = h;
             b.next_at = now;
@@ -1962,7 +1962,7 @@ pub const Composer = struct {
                 v.who = 0;
             }
         }
-        const r = @import("remote.zig").reading();
+        const r = @import("who_answers/remote.zig").reading();
         if (!r.on or !own) b.reads = false;
         if (!b.reads or r.of == 0 or r.at >= r.of) {
             b.reads_at = 0;
@@ -2183,14 +2183,14 @@ const Pace = struct {
 
 test "chat composer: the live line heats up with the step that runs, its figures stay grey" {
     const a = std.testing.allocator;
-    const cells = @import("cells.zig");
+    const cells = @import("screen/cells.zig");
     defer {
         cells.grey = 0;
         cells.live = 0;
         cells.hot = 0;
     }
     var none: std.Io.Writer.Discarding = .init(&.{});
-    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
     var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
     defer c.deinit();
     c.disp.docked = true;
@@ -2229,7 +2229,7 @@ test "chat composer: the live line heats up with the step that runs, its figures
         } else return error.TestUnexpectedResult;
         var plain: [400]u8 = undefined;
         errdefer std.debug.print("{s}\n", .{l});
-        try std.testing.expect(std.mem.indexOf(u8, @import("live.zig").strip(&plain, l), w) != null and std.mem.indexOf(u8, l, "\x1b[0;1;38;2;") != null);
+        try std.testing.expect(std.mem.indexOf(u8, @import("screen/live.zig").strip(&plain, l), w) != null and std.mem.indexOf(u8, l, "\x1b[0;1;38;2;") != null);
         b.shine.at = 5;
     }
     b.draw(&sb);
@@ -2253,7 +2253,7 @@ test "chat composer: the live line heats up with the step that runs, its figures
 test "chat composer: while Qwen4 loads the bar stands in the last row; a message stands as sent and waits, Esc has it back, a command runs" {
     const a = std.testing.allocator;
     var none: std.Io.Writer.Discarding = .init(&.{});
-    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0 };
+    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0 };
     var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
     defer c.deinit();
     c.disp.docked = true;
@@ -2268,7 +2268,7 @@ test "chat composer: while Qwen4 loads the bar stands in the last row; a message
             x.draw(&sb);
             for (0..x.dock.was.n) |i| {
                 var p: [1200]u8 = undefined;
-                if (std.mem.indexOf(u8, @import("live.zig").strip(&p, x.dock.was.get(i)), part) != null) return i;
+                if (std.mem.indexOf(u8, @import("screen/live.zig").strip(&p, x.dock.was.get(i)), part) != null) return i;
             }
             return error.TestNotThere;
         }
@@ -2312,14 +2312,14 @@ test "chat composer: while Qwen4 loads the bar stands in the last row; a message
 
 test "chat composer: another background turns the theme, and what the terminal can do stays" {
     const a = std.testing.allocator;
-    const cells = @import("cells.zig");
+    const cells = @import("screen/cells.zig");
     defer {
         cells.grey = 0;
         cells.live = 0;
         cells.hot = 0;
     }
     var none: std.Io.Writer.Discarding = .init(&.{});
-    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
     var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
     defer c.deinit();
     var hist = History.init(a, 4);
@@ -2630,7 +2630,7 @@ test "chat composer: a paste whose end comes in two parts, or never, does not ho
 test "chat composer: the terminal went from dark to light: it is asked for its background, and only a new one counts" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
-    const cells = @import("cells.zig");
+    const cells = @import("screen/cells.zig");
     const was = .{ cells.grey, cells.live, cells.hot };
     defer cells.grey, cells.live, cells.hot = was;
     var c: Chat = undefined;
@@ -2752,7 +2752,7 @@ test "chat composer: a click on a file's name opens the file, and one beside it 
     defer desktop.stand_in = null;
     var pr: @import("../../agent_tools/files/project.zig").Project = undefined;
     pr.root = try std.fs.path.join(a, &.{ top, "p" });
-    var k: @import("coder.zig").Coder = undefined;
+    var k: @import("coding/coder.zig").Coder = undefined;
     k.project = &pr;
     k.home = "/nonexistent/home";
     var c: Chat = undefined;
@@ -2810,7 +2810,7 @@ test "chat composer: a line finished during the work is taken; a command and the
 test "chat composer: while it works a command that tells something is answered at once, /exit ends the chat, the rest waits" {
     const a = std.testing.allocator;
     var none: std.Io.Writer.Discarding = .init(&.{});
-    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
     var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
     defer c.deinit();
     try c.convo.add(.{ .role = .user, .content = "fix the slug" });
@@ -2851,7 +2851,7 @@ test "chat composer: while it works a command that tells something is answered a
 
 test "chat composer: /btw asks Zinc's server also when that was started after the chat began" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    const rig = @import("coder_test.zig");
+    const rig = @import("coding/coder_test.zig");
     var g: rig.Rig = undefined;
     try g.init(&.{rig.says("A short name.")});
     defer g.deinit();
@@ -2957,7 +2957,7 @@ test "chat composer: ? shows the keys and is no message; Esc twice at rest goes 
     // pressed on and on they stop the work, on the screen at once, and nothing else: no way back, no way out
     b.esc_at = 0;
     b.quit_by = 0;
-    for ([_]@import("keys.zig").Key{ .escape, .interrupt }) |k| {
+    for ([_]@import("typing/keys.zig").Key{ .escape, .interrupt }) |k| {
         b.stop.store(false, .release);
         b.busy = true;
         try b.key(k);
@@ -3007,7 +3007,7 @@ test "chat composer: Up goes on through what was sent, over commands too; one th
 test "chat composer: a pasted picture is a word in the line; Backspace takes it whole, history has its path" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
-    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .vision = true };
+    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0, .vision = true };
     var c: Chat = undefined;
     c.gpa = a;
     c.io = std.testing.io;
@@ -3081,7 +3081,7 @@ test "chat composer: with nothing going on the chat looks after itself every ten
 test "chat composer: Down goes into the list under the line, Up and Esc back, and a letter is for the line" {
     const a = std.testing.allocator;
     var none: std.Io.Writer.Discarding = .init(&.{});
-    var r: @import("remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
+    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
     var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
     defer c.deinit();
     c.disp.docked = true;
@@ -3202,7 +3202,7 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
 /// A box as it is drawn, without a terminal, for what is typed into it.
 pub const Typed = struct { // (for tests)
     c: Chat,
-    r: @import("remote.zig").Remote,
+    r: @import("who_answers/remote.zig").Remote,
     none: std.Io.Writer.Discarding,
     hist: History,
     b: Composer,
@@ -3636,7 +3636,7 @@ test "chat composer: clicks on a job whose text shows already open it anew, and 
     var x: Typed = undefined;
     x.init();
     defer x.deinit();
-    var g: @import("coder_test.zig").Rig = undefined;
+    var g: @import("coding/coder_test.zig").Rig = undefined;
     try g.init(&.{});
     defer g.deinit();
     var s: jobs_zig.Jobs = .{ .gpa = a, .io = x.c.io };
@@ -3664,7 +3664,7 @@ test "chat composer: the row of a right click goes with the job's text it stands
     var x: Typed = undefined;
     x.init();
     defer x.deinit();
-    var g: @import("coder_test.zig").Rig = undefined;
+    var g: @import("coding/coder_test.zig").Rig = undefined;
     try g.init(&.{});
     defer g.deinit();
     var s: jobs_zig.Jobs = .{ .gpa = a, .io = x.c.io };

@@ -16,7 +16,7 @@ const xshares = @import("xshares.zig");
 const xslab = @import("xslab.zig");
 const xsizes = @import("xsizes.zig");
 const NC = xslots.max_classes;
-const xhost = @import("../loading/xhost.zig");
+const xhost = @import("../loading/file/xhost.zig");
 const gpu_mix = @import("../../hardware/nvidia/gpu_mix.zig");
 const mem = @import("../../memory_planner/mem.zig");
 
@@ -604,7 +604,7 @@ pub const XCache = struct {
         }
         if (spans[0].items.len == 0) return;
         x.hreg_again = @import("../loading/warm.zig").pinUnsafe();
-        const got = if (x.hreg_again) null else @import("../loading/xrange.zig").block(x.gpa, spans[0].items, spans[1].items);
+        const got = if (x.hreg_again) null else @import("../loading/file/xrange.zig").block(x.gpa, spans[0].items, spans[1].items);
         const r = got orelse {
             std.debug.print("zn: experts not registered for fills ({s}); fills use the staging copy\n", .{if (x.hreg_again) "the experts are being moved in RAM" else "the experts do not lie in one block"});
             return;
@@ -1088,7 +1088,7 @@ pub const XCache = struct {
     pub fn flushFills(x: *XCache) !void {
         defer if (x.after_step) |h| h.f(h.ctx); // last: after the fills' uploads are queued
         defer x.rebalance();
-        defer if (@import("../loading/xtier.zig").current) |t| @import("xhome.zig").tell(&x.s, t);
+        defer if (@import("../loading/small_ram/xtier.zig").current) |t| @import("xhome.zig").tell(&x.s, t);
         defer x.n_staged = 0;
         x.landDone();
         if (x.s.n_flying > 0) return;

@@ -7,8 +7,8 @@ const std = @import("std");
 const testing = std.testing;
 const cc = @import("../../engine/tokenizer/ctl_cases.zig");
 const sd = @import("../../engine/tokenizer/stream_decoder.zig");
-const stops = @import("../../engine/text_generation/stops.zig");
-const tool_call = @import("tool_call.zig");
+const stops = @import("../../engine/text_generation/choosing_words/stops.zig");
+const tool_call = @import("formats/tool_call.zig");
 
 pub const Collect = struct {
     a: std.mem.Allocator,

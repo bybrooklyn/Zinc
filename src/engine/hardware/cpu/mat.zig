@@ -68,7 +68,7 @@ pub const Mat = struct {
         const raw = self.data[r * stride ..][0..stride];
         var buf: [4096]u8 align(64) = undefined;
         if (self.uncached and stride <= buf.len) {
-            @import("../../../model_files/quantization/rowq.zig").copyUncached(buf[0..stride], raw);
+            @import("../../../model_files/quantization/formats/rowq.zig").copyUncached(buf[0..stride], raw);
             return decode(self.enc, buf[0..stride], out);
         }
         decode(self.enc, raw, out);

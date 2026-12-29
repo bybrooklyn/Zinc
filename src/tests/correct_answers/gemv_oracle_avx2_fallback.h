@@ -1,8 +1,8 @@
 /* AVX2-table symbols on non-AVX2 targets (aarch64): oracle fallbacks, unused there
  * (kern.zig only builds the avx2 table on x86-64 v3), present so the TU links. */
-#include "../../model_files/quantization/quant_bp3.h"
-#include "../../model_files/quantization/quant_q4.h"
-#include "../../model_files/quantization/quant_q8.h"
+#include "../../model_files/quantization/formats/quant_bp3.h"
+#include "../../model_files/quantization/formats/quant_q4.h"
+#include "../../model_files/quantization/formats/quant_q8.h"
 #include <string.h>
 
 void quarry_gemv_bp3_avx2(const QuarryBp3Matrix *m, const int8_t *a, const int32_t *s, const float *c, float *y) { quarry_gemv_bp3_oracle(m, a, s, c, y); }

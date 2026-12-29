@@ -5,7 +5,7 @@ const testing = std.testing;
 const engine = @import("../../engine/models/qwen4/model.zig");
 const testdata = @import("../../tests/testdata.zig");
 const Store = @import("../../engine/chats/conv_store.zig").Store;
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
 
 fn prompt(comptime n: usize, salt: u32) [n]u32 {
     var x: [n]u32 = undefined;
@@ -157,7 +157,7 @@ test "conv slots: a chat pushed out by another with the same system text is on d
     store.min_tokens = 8;
     var sl = try Slots.init(testing.allocator, &model, .{ .conv = &store, .turn = 200 }, 1, std.math.maxInt(usize));
     defer sl.deinit();
-    const chatPrompt = @import("../../engine/text_generation/slots_test.zig").chatPrompt;
+    const chatPrompt = @import("../../engine/text_generation/many_chats/slots_test.zig").chatPrompt;
     const chat = try chatPrompt(a, 1, 60, 2);
     const n = chat.len - 2 - 64;
     testing.allocator.free((try reply(&sl, chat[0..n])).out);

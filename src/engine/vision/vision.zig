@@ -61,7 +61,7 @@ pub const VConfig = struct {
         // quarter-width tables; every matmul width must fit qmat's stack rows
         if (c.patch != 16 or c.merge != 2 or (c.hidden / c.heads) % 4 != 0) return null;
         const wide = [_]usize{ c.hidden, c.inter, c.out, c.hidden * c.merge * c.merge, c.patchDim() };
-        for (wide) |x| if (x > @import("../../model_files/quantization/qmat.zig").max_cols) return null;
+        for (wide) |x| if (x > @import("../../model_files/quantization/formats/qmat.zig").max_cols) return null;
         return c;
     }
 

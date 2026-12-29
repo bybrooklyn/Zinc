@@ -5,7 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const http = @import("http.zig");
 const hf = @import("http_fuzz.zig");
-const agent = @import("agent.zig");
+const agent = @import("agent/agent.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
 const cc = @import("../../engine/tokenizer/ctl_cases.zig");
 const tools = @import("../../agent_tools/tools.zig");
@@ -21,7 +21,7 @@ pub const Script = struct {
     pub fn runner(s: *Script) engine.Session.Runner {
         return .{ .ctx = s, .f = run };
     }
-    fn run(ctx: *anyopaque, _: *engine.Session, _: std.mem.Allocator, _: []const u32, max: usize, stop: ?u32, _: @import("../../engine/text_generation/sampler.zig").SampleParams, cb_ctx: *anyopaque, cb: *const fn (*anyopaque, u32) anyerror!void) anyerror!usize {
+    fn run(ctx: *anyopaque, _: *engine.Session, _: std.mem.Allocator, _: []const u32, max: usize, stop: ?u32, _: @import("../../engine/text_generation/choosing_words/sampler.zig").SampleParams, cb_ctx: *anyopaque, cb: *const fn (*anyopaque, u32) anyerror!void) anyerror!usize {
         const s: *Script = @ptrCast(@alignCast(ctx));
         const ids = if (s.n == 0) s.ids else s.then;
         s.n += 1;

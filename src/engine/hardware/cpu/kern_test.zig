@@ -297,7 +297,7 @@ test "bp2, bp3 and q4 of every table: extreme inputs and partial tiles equal the
 
 test "AVX2 BP3 with per-row zero points equals the oracle" {
     if (@import("builtin").cpu.arch != .x86_64 or !kern.x86.avx2_ok) return;
-    const bp3 = @import("../../../model_files/quantization/bp3.zig");
+    const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
     var prng = std.Random.DefaultPrng.init(34);
     const rnd = prng.random();
     const rows = 21;

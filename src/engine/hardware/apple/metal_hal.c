@@ -171,7 +171,7 @@ bool zinc_mtl_prof_kernel(int i, const char **name, double *s, uint64_t *runs) {
     return true;
 }
 
-/* For engine/speculative_decoding/round_log.zig, since the last question, in seconds: waits until a stream was empty, all and the longest; of
+/* For engine/speculative_decoding/checking/round_log.zig, since the last question, in seconds: waits until a stream was empty, all and the longest; of
  * that one how long after the GPU's end we went on, and how long its last command buffer ran; the longest time between
  * the end of a command buffer and the start of the next on the GPU's clock, and which one came after it; the longest
  * command buffer, and which; how many there were. */

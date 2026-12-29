@@ -10,8 +10,8 @@ const http = @import("../api/http.zig");
 const cs = @import("conv_store.zig");
 const ct = @import("conv_turn.zig");
 const live = @import("conv_live.zig");
-const lane = @import("../../engine/text_generation/lane.zig");
-const prompt_srv = @import("../api/prompt_srv.zig");
+const lane = @import("../../engine/text_generation/many_chats/lane.zig");
+const prompt_srv = @import("../api/agent/prompt_srv.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const files_mod = @import("../../agent_tools/files/files.zig");
 
@@ -180,7 +180,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     s.system = parts.system;
     s.runtime = parts.runtime;
     const rendered0 = try ct.requestBodyFiles(a, conv.msgs.items, s, null, ct.fileStore(cfg), id);
-    const rendered = if (tools_on) try @import("../api/agent.zig").toolBody(a, cfg, rendered0) else rendered0;
+    const rendered = if (tools_on) try @import("../api/agent/agent.zig").toolBody(a, cfg, rendered0) else rendered0;
     var hp = try http.promptIds(a, tok, .openai, rendered, cfg.chat);
     hp.ids = @constCast(try ct.spliceFor(a, tok, hp.ids, conv.msgs.items));
     defer hp.deinit(a);

@@ -2,7 +2,7 @@
 //! the folders that are open, and a client that hangs up.
 const std = @import("std");
 const libc = @import("../../operating_systems/pc.zig").c;
-const fake = @import("../terminal_chat/coder_test.zig");
+const fake = @import("../terminal_chat/coding/coder_test.zig");
 const keyring = @import("../../server/access/keyring.zig");
 const Home = @import("test.zig").Home;
 const props = @import("test.zig").props;

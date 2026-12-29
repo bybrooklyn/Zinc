@@ -11,7 +11,7 @@ const descr = @import("../../models/qwen4/descr.zig");
 const prec = @import("../gpu_prec.zig");
 const offload = @import("../../experts/loading/offload.zig");
 const model_zig = @import("../../models/qwen4/model.zig");
-const devstep = @import("../../text_generation/devstep.zig");
+const devstep = @import("../../text_generation/one_step/devstep.zig");
 const tiny = @import("../../../tests/testdata.zig");
 
 const Pair = struct { m8: Mat, m6: Mat };

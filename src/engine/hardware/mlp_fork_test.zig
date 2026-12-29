@@ -10,7 +10,7 @@ const offload = @import("../experts/loading/offload.zig");
 const model_zig = @import("../models/qwen4/model.zig");
 const xcache = @import("../experts/vram_cache/xcache.zig");
 const bpx = @import("../experts/loading/bpx.zig");
-const dt = @import("../text_generation/determinism_test.zig");
+const dt = @import("../text_generation/one_step/determinism_test.zig");
 
 const ntok = 8;
 

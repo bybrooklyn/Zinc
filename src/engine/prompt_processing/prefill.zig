@@ -3,7 +3,7 @@
 //! chunk (batched on the GPU when resident). Only the small sequential parts run token by
 //! token: the GDN recurrence, attention over the cache and the PLE conv ring.
 const debug_env = @import("debug_env");
-const host_keep = @import("../speculative_decoding/host_keep.zig");
+const host_keep = @import("../speculative_decoding/checking/host_keep.zig");
 const std = @import("std");
 const Model = @import("../models/qwen4/model.zig").Model;
 const State = @import("../models/qwen4/state.zig").State;
@@ -12,13 +12,13 @@ const gdn = @import("../attention/linear/gdn.zig");
 const attn = @import("../attention/sparse/attn.zig");
 const ple = @import("../engram/ple.zig");
 const moe = @import("../experts/choosing/moe.zig");
-const xgpu = @import("../experts/loading/xgpu.zig");
+const xgpu = @import("../experts/loading/mac/xgpu.zig");
 const hal = @import("../hardware/hal.zig");
 const groupRms = @import("../hardware/cpu/math.zig").groupRms;
 const Config = @import("../models/qwen4/config.zig").Config;
 const now = @import("../hardware/gpu.zig").Gpu.now;
 const ttft = @import("ttft.zig");
-const qch = @import("../../model_files/quantization/qch.zig");
+const qch = @import("../../model_files/quantization/fitting/qch.zig");
 
 /// Per-chunk activations, [n][dim] each.
 pub const Chunk = struct {
@@ -218,7 +218,7 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
     const n = chunk.len;
     const layer = &m.layers[li];
     const ls = &st.layers[li];
-    if (layer.moe.bp) |bp| if (!st.bf16_experts) @import("../experts/loading/xtier.zig").soon(bp, n, c.top_k);
+    if (layer.moe.bp) |bp| if (!st.bf16_experts) @import("../experts/loading/small_ram/xtier.zig").soon(bp, n, c.top_k);
     if (layer.ple) |*p| plePart(c, st, p, &ls.ple.?, ch, chunk);
     pre(c, st, &layer.attn_hc, ch, n, true);
     if (st.taps) |tp| for (0..n) |t| tp.put(li, t, row(ch.xs, t, H), row(ch.streams, t, H * c.hc_count));

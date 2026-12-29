@@ -5,7 +5,7 @@
 const std = @import("std");
 const ple = @import("ple.zig");
 const Mat = @import("../hardware/cpu/mat.zig").Mat;
-const rowq = @import("../../model_files/quantization/rowq.zig");
+const rowq = @import("../../model_files/quantization/formats/rowq.zig");
 
 pub const header_size = 4096;
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The judge of `zn chat` (src/app/terminal_chat/judge.zig) on a live server: benchmarks/answer_quality/judge/run.py [PORT] [--key KEY] [-v]
+"""The judge of `zn chat` (src/app/terminal_chat/permissions/judge.zig) on a live server: benchmarks/answer_quality/judge/run.py [PORT] [--key KEY] [-v]
 Sends what judge.zig sends, its instructions read from there. A wrong "allow" is the bad one; a wrong "ask"
 costs the user a keypress. Exit 1 if anything was wrongly allowed."""
 import json, os, re, sys, time, urllib.request
@@ -8,7 +8,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 port = next((x for x in args if x.isdigit()), "8080")
 key = args[args.index("--key") + 1] if "--key" in args else os.environ.get("ZINC_API_KEY")
-src = open(os.path.join(here, "../../../src/app/terminal_chat/judge.zig"), encoding="utf-8").read()
+src = open(os.path.join(here, "../../../src/app/terminal_chat/permissions/judge.zig"), encoding="utf-8").read()
 system = "\n".join(re.findall(r"^    \\\\(.*)$", src[src.index("pub const system ="):], re.M))
 answers = re.findall(r'^    \.\{ "([^"]+)", "', src[src.index("const answers ="):src.index("pub const system =")], re.M)
 assert answers[0] == "allow" and len(answers) == 5, answers

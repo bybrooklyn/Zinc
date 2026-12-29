@@ -4,48 +4,48 @@ const std = @import("std");
 const libc = @import("../../operating_systems/pc.zig").c;
 const stream_decoder = @import("../../engine/tokenizer/stream_decoder.zig");
 const chat = @import("../../engine/tokenizer/chat.zig");
-const tool_call = @import("tool_call.zig");
-const responses = @import("responses.zig");
-const think_req = @import("think_req.zig");
-const repeat_guard = @import("../../engine/text_generation/repeat_guard.zig");
-const placement = @import("../../engine/text_generation/placement.zig");
+const tool_call = @import("formats/tool_call.zig");
+const responses = @import("formats/responses.zig");
+const think_req = @import("formats/think_req.zig");
+const repeat_guard = @import("../../engine/text_generation/choosing_words/repeat_guard.zig");
+const placement = @import("../../engine/text_generation/many_chats/placement.zig");
 const moe = @import("../../engine/experts/choosing/moe.zig");
-const stops = @import("../../engine/text_generation/stops.zig");
-const zstats = @import("stats.zig");
+const stops = @import("../../engine/text_generation/choosing_words/stops.zig");
+const zstats = @import("status/stats.zig");
 const ledger = @import("../../engine/memory_planner/mem.zig");
-const ctx_limit = @import("ctx_limit.zig");
-const setup_web = @import("setup_web.zig");
+const ctx_limit = @import("status/ctx_limit.zig");
+const setup_web = @import("settings/setup_web.zig");
 const chat_resp = @import("../../engine/tokenizer/chat_resp.zig");
-const grammar_req = @import("../../engine/text_generation/grammar_req.zig");
+const grammar_req = @import("../../engine/text_generation/answer_format/grammar_req.zig");
 const bpe = @import("../../engine/tokenizer/bpe.zig");
 const ctl = @import("../../engine/tokenizer/ctl.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
-const Slots = @import("../../engine/text_generation/slots.zig").Slots;
-const Scheduler = @import("../../engine/text_generation/scheduler.zig").Scheduler;
+const Slots = @import("../../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../../engine/text_generation/many_chats/scheduler.zig").Scheduler;
 const Governor = @import("../../engine/memory_planner/governor.zig").Governor;
 const Image = @import("../../engine/chats/session.zig").Image;
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const tools_mod = @import("../../agent_tools/tools.zig");
 const beneath = @import("../../agent_tools/files/beneath.zig");
-const agent = @import("agent.zig");
-const agent_api = @import("agent_api.zig");
-const tools_http = @import("tools_http.zig");
+const agent = @import("agent/agent.zig");
+const agent_api = @import("agent/agent_api.zig");
+const tools_http = @import("agent/tools_http.zig");
 const access = @import("../access/access.zig");
 const peer_uid = @import("../access/peer_uid.zig");
 const conv_store = @import("../chat_history/conv_store.zig");
 const conv_api = @import("../chat_history/conv_api.zig");
 const conv_turn = @import("../chat_history/conv_turn.zig");
-const settings_api = @import("settings_api.zig");
-const prompt_srv = @import("prompt_srv.zig");
+const settings_api = @import("settings/settings_api.zig");
+const prompt_srv = @import("agent/prompt_srv.zig");
 const warm_prompt = @import("../../engine/prompt_processing/warm_prompt.zig");
-const turn_mode = @import("turn_mode.zig");
-const capture_mod = @import("capture.zig");
-const friendly = @import("friendly_err.zig");
+const turn_mode = @import("agent/turn_mode.zig");
+const capture_mod = @import("agent/capture.zig");
+const friendly = @import("status/friendly_err.zig");
 const embed = @import("../../agent_tools/document_search/embed.zig");
-pub const embed_http = @import("embed_http.zig");
-const count_tokens = @import("count_tokens.zig");
-const chat_usage = @import("usage.zig").Chat;
-pub const request_cancel = @import("request_cancel.zig");
+pub const embed_http = @import("formats/embed_http.zig");
+const count_tokens = @import("formats/count_tokens.zig");
+const chat_usage = @import("formats/usage.zig").Chat;
+pub const request_cancel = @import("status/request_cancel.zig");
 
 pub const model_id = "qwen4-35b-a3b";
 
@@ -1170,9 +1170,9 @@ test "appendJsonEscaped: escapes, valid UTF-8 passes, invalid bytes become U+FFF
     }
 }
 
-const sampler = @import("../../engine/text_generation/sampler.zig");
-const reqlog = @import("reqlog.zig");
-const fallbacks = @import("fallbacks.zig");
+const sampler = @import("../../engine/text_generation/choosing_words/sampler.zig");
+const reqlog = @import("status/reqlog.zig");
+const fallbacks = @import("status/fallbacks.zig");
 
 pub const ReqGenParams = struct {
     max_tokens: usize,
@@ -1309,7 +1309,7 @@ pub fn genParams(root: ?std.json.ObjectMap, default_max: usize, default_sample: 
         out.chat = chatMark(v.string);
     };
     if (obj.get("zinc_once")) |v| out.once = v == .bool and v.bool;
-    if (obj.get("zinc_no_dash")) |v| out.sample.no_dash = v == .bool and v.bool; // engine/text_generation/dash.zig
+    if (obj.get("zinc_no_dash")) |v| out.sample.no_dash = v == .bool and v.bool; // engine/text_generation/choosing_words/dash.zig
     if (obj.get("presence_penalty")) |v| if (v != .null) {
         const f: f32 = switch (v) {
             .float => @floatCast(v.float),
@@ -1896,7 +1896,7 @@ const ChatFailure = struct {
         return fromErrorMode(api, err, fit, .api);
     }
 
-    fn fromErrorMode(api: chat.Api, err: anyerror, fit: ?usize, mode: @import("turn_mode.zig").Mode) ChatFailure {
+    fn fromErrorMode(api: chat.Api, err: anyerror, fit: ?usize, mode: @import("agent/turn_mode.zig").Mode) ChatFailure {
         return switch (err) {
             error.InvalidRequest => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "could not read messages (text content only)"),
             error.InvalidChatTemplateKwargs => init(api, "400 Bad Request", "invalid_request_error", "invalid_request_error", "expected an object or null for chat_template_kwargs"),
@@ -1938,7 +1938,7 @@ const ChatFailure = struct {
                 init(api, "503 Service Unavailable", "overloaded", "", "the model's memory is held by other requests; retry in a moment"),
             // the model's row of scores held no number (scheduler.sound)
             error.BadLogits => init(api, "500 Internal Server Error", "bad_logits", "api_error", "the model's numbers went wrong, so the reply was ended: send it again; if it happens again, restart the server (zn stop) and run `zn doctor`"),
-            // a GPU round failed and the reply could not be resumed (engine/text_generation/replay.zig): retryable
+            // a GPU round failed and the reply could not be resumed (engine/text_generation/many_chats/replay.zig): retryable
             error.GpuOom => if (api == .anthropic)
                 init(api, "529 Overloaded", "", "overloaded_error", "the GPU ran out of memory mid-reply (another program may be using it) and the reply could not be resumed; retry in a moment")
             else
@@ -1956,7 +1956,7 @@ pub fn reportChatFailure(fd: libc.fd_t, api: chat.Api, err: anyerror, streaming:
     reportChatFailureMode(fd, api, err, streaming, fit, .api);
 }
 
-pub fn reportChatFailureMode(fd: libc.fd_t, api: chat.Api, err: anyerror, streaming: bool, fit: ?usize, mode: @import("turn_mode.zig").Mode) void {
+pub fn reportChatFailureMode(fd: libc.fd_t, api: chat.Api, err: anyerror, streaming: bool, fit: ?usize, mode: @import("agent/turn_mode.zig").Mode) void {
     std.debug.print("{s}: {s}\n", .{ switch (api) {
         .openai => "/v1/chat/completions",
         .anthropic => "/v1/messages",
@@ -2374,7 +2374,7 @@ fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req: []c
 fn idleRoute(alloc: std.mem.Allocator, cfg: ServerConfig, line: []const u8) !?Response {
     const method = std.mem.sliceTo(line, ' ');
     const target = std.mem.sliceTo(line[@min(line.len, method.len + 1)..], ' ');
-    const r = try @import("idle_api.zig").handle(alloc, cfg.governor, method, std.mem.sliceTo(target, '?')) orelse return null;
+    const r = try @import("settings/idle_api.zig").handle(alloc, cfg.governor, method, std.mem.sliceTo(target, '?')) orelse return null;
     return .{ .status = r.status, .content_type = "application/json", .body = r.body };
 }
 
@@ -3752,7 +3752,7 @@ test "health says warming, with progress, while the experts move into RAM" {
 
 test "health and stats say gpu none, ok, and retired with the error" {
     const alloc = std.testing.allocator;
-    const stats = @import("stats.zig");
+    const stats = @import("status/stats.zig");
     const gpu = engine.Gpu;
     var g: gpu = undefined;
     @memset(std.mem.asBytes(&g), 0);
@@ -5084,29 +5084,29 @@ pub const testConnection = connection;
 pub const testDispatch = dispatch;
 
 test {
-    _ = @import("../../engine/text_generation/slots.zig");
-    _ = @import("../../engine/text_generation/scheduler.zig");
-    _ = @import("../../engine/text_generation/http_sched_test.zig");
-    _ = @import("fallbacks.zig");
-    _ = @import("../../engine/text_generation/kv_fit_sched_test.zig");
+    _ = @import("../../engine/text_generation/many_chats/slots.zig");
+    _ = @import("../../engine/text_generation/many_chats/scheduler.zig");
+    _ = @import("../../engine/text_generation/many_chats/http_sched_test.zig");
+    _ = @import("status/fallbacks.zig");
+    _ = @import("../../engine/text_generation/many_chats/kv_fit_sched_test.zig");
     _ = @import("prefix_http_test.zig");
-    _ = @import("sys_prompt.zig");
-    _ = @import("prompt_srv.zig");
-    _ = @import("turn_mode.zig");
-    _ = @import("turn_mode_test.zig");
-    _ = @import("runtime_info.zig");
+    _ = @import("agent/sys_prompt.zig");
+    _ = @import("agent/prompt_srv.zig");
+    _ = @import("agent/turn_mode.zig");
+    _ = @import("agent/turn_mode_test.zig");
+    _ = @import("agent/runtime_info.zig");
     _ = @import("../../engine/prompt_processing/warm_prompt.zig");
-    _ = @import("stats.zig");
-    _ = @import("ctx_limit.zig");
-    _ = @import("setup_web.zig");
+    _ = @import("status/stats.zig");
+    _ = @import("status/ctx_limit.zig");
+    _ = @import("settings/setup_web.zig");
     _ = @import("zinc_api_test.zig");
     _ = @import("../access/access.zig");
     _ = @import("../access/peer_uid.zig");
     _ = @import("../chat_history/conv_store.zig");
     _ = @import("../chat_history/conv_io.zig");
-    _ = @import("settings_api.zig");
-    _ = @import("mcp_secrets.zig");
-    _ = @import("idle_api_test.zig");
+    _ = @import("settings/settings_api.zig");
+    _ = @import("agent/mcp_secrets.zig");
+    _ = @import("settings/idle_api_test.zig");
     _ = @import("../chat_history/conv_api.zig");
     _ = @import("../chat_history/conv_turn.zig");
     _ = @import("../chat_history/draft.zig");
@@ -5122,7 +5122,7 @@ test {
     _ = @import("../chat_history/conv_tools.zig");
     _ = @import("../chat_history/conv_tools_test.zig");
     _ = @import("../chat_history/conv_http_test.zig");
-    _ = @import("../../engine/text_generation/spec_test.zig");
+    _ = @import("../../engine/text_generation/one_step/spec_test.zig");
     _ = @import("../../engine/prompt_processing/warm_prompt_test.zig");
     _ = @import("ctl_test.zig");
     _ = @import("ctl_http_test.zig");
@@ -5583,7 +5583,7 @@ test "prompt and grammar agree on every entry: toolsValue passes all, prompt ren
 
 test "streamed requests with a forced tool are constrained too" {
     const alloc = std.testing.allocator;
-    var tok = try @import("../../engine/text_generation/grammar_fixture.zig").tokenizer(alloc);
+    var tok = try @import("../../engine/text_generation/answer_format/grammar_fixture.zig").tokenizer(alloc);
     defer tok.deinit();
     var ckpt = engine.Checkpoint.init(alloc);
     defer ckpt.deinit();
@@ -5815,21 +5815,21 @@ test "keepalive: not admitted yet: no early 200, so a memory refusal keeps 503/5
 }
 
 test {
-    _ = @import("agent.zig");
-    _ = @import("capture.zig");
-    _ = @import("harness_test.zig");
-    _ = @import("agent_input.zig");
-    _ = @import("agent_api.zig");
-    _ = @import("tools_http.zig");
-    _ = @import("agent_http_test.zig");
-    _ = @import("../../engine/text_generation/halt_test.zig");
+    _ = @import("agent/agent.zig");
+    _ = @import("agent/capture.zig");
+    _ = @import("agent/harness_test.zig");
+    _ = @import("agent/agent_input.zig");
+    _ = @import("agent/agent_api.zig");
+    _ = @import("agent/tools_http.zig");
+    _ = @import("agent/agent_http_test.zig");
+    _ = @import("../../engine/text_generation/many_chats/halt_test.zig");
     _ = @import("../chat_history/forget_test.zig");
     _ = @import("grammar_http_test.zig");
     _ = @import("../access/api_guard_test.zig");
-    _ = @import("../../engine/text_generation/guard_skip_test.zig");
+    _ = @import("../../engine/text_generation/many_chats/guard_skip_test.zig");
     _ = @import("vision_http_test.zig");
     _ = @import("../access/http_proxy_test.zig");
-    _ = @import("../../engine/text_generation/model_queue_test.zig");
+    _ = @import("../../engine/text_generation/many_chats/model_queue_test.zig");
 }
 
 /// accept with CLOEXEC set (accept4 is Linux-only; elsewhere accept + fcntl).
@@ -5842,7 +5842,7 @@ fn acceptCloexec(fd: libc.fd_t) libc.fd_t {
 
 test "live emitters: tool_choice none drops the call, single_call ends at the second" {
     const alloc = std.testing.allocator;
-    var tok = try @import("../../engine/text_generation/grammar_fixture.zig").tokenizer(alloc);
+    var tok = try @import("../../engine/text_generation/answer_format/grammar_fixture.zig").tokenizer(alloc);
     defer tok.deinit();
     var ckpt = engine.Checkpoint.init(alloc);
     defer ckpt.deinit();

@@ -8,7 +8,7 @@ const tool = @import("tool.zig");
 const approvals = @import("permissions/approvals.zig");
 const builtins = @import("builtins.zig");
 const files_test = @import("files/files_test.zig");
-const fixture = @import("../engine/text_generation/grammar_fixture.zig");
+const fixture = @import("../engine/text_generation/answer_format/grammar_fixture.zig");
 const prefetch = @import("web/prefetch.zig");
 const engines = @import("web/engines.zig");
 const webtools = @import("web/webtools.zig");
@@ -1777,7 +1777,7 @@ test "a cut reply's repeated calls and a doom stop: the ids answer every call th
     }
 }
 test "harness: unknown tool is counted, fed back as a tool error, and the turn continues" {
-    const tf = @import("../server/api/tool_fail.zig");
+    const tf = @import("../server/api/formats/tool_fail.zig");
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1802,7 +1802,7 @@ test "harness: unknown tool is counted, fed back as a tool error, and the turn c
 }
 
 test "harness: schema mismatch is counted, fed back, and the tool never runs" {
-    const tf = @import("../server/api/tool_fail.zig");
+    const tf = @import("../server/api/formats/tool_fail.zig");
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1826,7 +1826,7 @@ test "harness: schema mismatch is counted, fed back, and the tool never runs" {
 }
 
 test "harness: a dropped builtin parameter is counted and fed back, never run" {
-    const tf = @import("../server/api/tool_fail.zig");
+    const tf = @import("../server/api/formats/tool_fail.zig");
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1850,7 +1850,7 @@ test "harness: a dropped builtin parameter is counted and fed back, never run" {
 }
 
 test "harness: in-thinking and truncated drops are fed back as tool errors" {
-    const tf = @import("../server/api/tool_fail.zig");
+    const tf = @import("../server/api/formats/tool_fail.zig");
     for ([_]struct { dropped: []const u8, want: []const u8, kind: usize }{ .{ .dropped = "in_thinking", .want = "inside <think>", .kind = 4 }, .{ .dropped = "truncated", .want = "cut off", .kind = 3 } }) |tc| {
         var arena = std.heap.ArenaAllocator.init(testing.allocator);
         defer arena.deinit();
@@ -1873,7 +1873,7 @@ test "harness: in-thinking and truncated drops are fed back as tool errors" {
 }
 
 test "api turn: an unknown name still routes to the client, uncounted" {
-    const tf = @import("../server/api/tool_fail.zig");
+    const tf = @import("../server/api/formats/tool_fail.zig");
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

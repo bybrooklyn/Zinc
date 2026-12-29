@@ -11,8 +11,8 @@ const pick = @import("spec_pick.zig");
 const Depth = @import("spec.zig").Depth;
 const Model = @import("../models/qwen4/model.zig").Model;
 const State = @import("../models/qwen4/state.zig").State;
-const xtier = @import("../experts/loading/xtier.zig");
-const metal_drafts = @import("metal_drafts.zig");
+const xtier = @import("../experts/loading/small_ram/xtier.zig");
+const metal_drafts = @import("drafters/metal_drafts.zig");
 
 pub const max_rows = 66;
 

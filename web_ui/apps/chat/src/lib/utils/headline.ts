@@ -1,5 +1,5 @@
 // ZInC: live headlines, one clean line on what the model is working on, read off its thinking
-// as it streams (no model pass). The same rules as zn chat's src/engine/text_generation/headline.zig.
+// as it streams (no model pass). The same rules as zn chat's src/engine/text_generation/thinking/headline.zig.
 
 export const HEADLINE_MAX = 64;
 

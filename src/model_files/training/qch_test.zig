@@ -3,11 +3,11 @@
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("../../engine/models/qwen4/model.zig");
-const qrt = @import("../quantization/qch.zig");
+const qrt = @import("../quantization/fitting/qch.zig");
 const bpx = @import("../../engine/experts/loading/bpx.zig");
 const rot = @import("../../engine/experts/loading/rot.zig");
-const gl = @import("../quantization/gptq_layer.zig");
-const Wide = @import("../../engine/text_generation/determinism_test.zig").Wide;
+const gl = @import("../quantization/fitting/gptq_layer.zig");
+const Wide = @import("../../engine/text_generation/one_step/determinism_test.zig").Wide;
 const fit = @import("qch_fit.zig");
 const Net = @import("qch.zig").Net;
 const data = @import("data.zig");
@@ -171,7 +171,7 @@ test "qch: zero B is exact, runtime equals trainer, a short fit lowers validatio
     std.debug.print("qch tiny: held-out KL {d:.4} -> {d:.4} (rank 8, {d} train positions)\n", .{ base.kl, after.kl, tr.n });
     try testing.expect(after.kl < base.kl * 1.02); // a random model: little to learn (docs/43)
 
-    // the runtime (model_files/quantization/qch.zig) on the file's bytes gives the trainer's x'
+    // the runtime (model_files/quantization/fitting/qch.zig) on the file's bytes gives the trainer's x'
     const bytes = try qrt.encode(a, H, 8, true, 0, net.a(), net.b());
     const al = try a.alignedAlloc(u8, .@"4", bytes.len);
     @memcpy(al, bytes);

@@ -12,7 +12,7 @@ const Value = std.json.Value;
 pub const Kind = enum { searxng, brave, tavily, serper, serpex };
 pub const Backend = struct { backend: Kind, url: []const u8 = "", key: []const u8 = "" };
 
-/// Where the keys are that search.json does not have: the system's keyring (app/other_ai_providers/keys.zig).
+/// Where the keys are that search.json does not have: the system's keyring (app/other_ai_providers/sign_in/keys.zig).
 pub const Keys = struct {
     ctx: *const anyopaque,
     f: *const fn (ctx: *const anyopaque, a: std.mem.Allocator, id: []const u8) ?[]const u8,
@@ -186,7 +186,7 @@ pub fn ask(a: std.mem.Allocator, io: std.Io, b: *const Backend, key: []const u8,
                 .year => 366,
             })}) else "";
             const most = 500 - since.len; // it refuses a longer one
-            const q = @import("../../app/terminal_chat/text.zig").completePrefix(query[0..@min(query.len, most)]);
+            const q = @import("../../app/terminal_chat/screen/text.zig").completePrefix(query[0..@min(query.len, most)]);
             so.post = try std.json.Stringify.valueAlloc(a, .{ .q = try std.mem.concat(a, u8, &.{ q, since }) }, .{});
             h[0] = .{ .name = bearer, .value = try std.fmt.allocPrint(a, "Bearer {s}", .{key}) };
             const g = try parseSerpex(a, (try ok(b.backend, try web.get(a, io, at, so))).body);

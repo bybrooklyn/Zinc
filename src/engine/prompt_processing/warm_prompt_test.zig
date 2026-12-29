@@ -4,8 +4,8 @@
 //! warmed it.
 const std = @import("std");
 const Fixture = @import("../../server/chat_history/conv_http_test.zig").Fixture;
-const Slots = @import("../text_generation/slots.zig").Slots;
-const Scheduler = @import("../text_generation/scheduler.zig").Scheduler;
+const Slots = @import("../text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../text_generation/many_chats/scheduler.zig").Scheduler;
 const warm_prompt = @import("warm_prompt.zig");
 const ConvStore = @import("../chats/conv_store.zig").Store;
 

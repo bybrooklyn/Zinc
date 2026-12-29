@@ -3,12 +3,12 @@ const std = @import("std");
 const testing = std.testing;
 const rot = @import("rot.zig");
 const bpx = @import("bpx.zig");
-const bp3 = @import("../../../model_files/quantization/bp3.zig");
-const q4 = @import("../../../model_files/quantization/q4.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
 const Mat = @import("../../hardware/cpu/mat.zig").Mat;
 const mz = @import("../../models/qwen4/model.zig");
-const kld = @import("../../../model_files/quantization/kld.zig");
-const gl = @import("../../../model_files/quantization/gptq_layer.zig");
+const kld = @import("../../../model_files/quantization/measuring/kld.zig");
+const gl = @import("../../../model_files/quantization/fitting/gptq_layer.zig");
 const safetensors = @import("../../../model_files/packages/safetensors.zig");
 
 /// Gaussian rows with a few columns 12x larger (the outliers rotation is for).

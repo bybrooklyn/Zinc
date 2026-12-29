@@ -1,27 +1,27 @@
 //! One call from another program, from its folder to the report: the chat's own agent
-//! (app/terminal_chat/coder.zig) with nobody there to ask, as `zinc -p` runs it. What `zinc` would ask
+//! (app/terminal_chat/coding/coder.zig) with nobody there to ask, as `zinc -p` runs it. What `zinc` would ask
 //! the user about is refused, and nothing in a call can change that: `approve` is never set. The
 //! request is marked as another program's (convo.from_program), so the judge finds no yes in it,
 //! and the chat counts as one with foreign text from its first word on.
 const std = @import("std");
 const config = @import("../../config.zig");
-const chat = @import("../commands/chat.zig");
+const chat = @import("../commands/chat/chat.zig");
 const convo = @import("../terminal_chat/convo.zig");
-const coder = @import("../terminal_chat/coder.zig");
-const saved = @import("../terminal_chat/saved.zig");
-const leaving = @import("../terminal_chat/leaving.zig");
-const places = @import("../terminal_chat/places.zig");
-const text = @import("../terminal_chat/text.zig");
+const coder = @import("../terminal_chat/coding/coder.zig");
+const saved = @import("../terminal_chat/saved_chats/saved.zig");
+const leaving = @import("../terminal_chat/saved_chats/leaving.zig");
+const places = @import("../terminal_chat/permissions/places.zig");
+const text = @import("../terminal_chat/screen/text.zig");
 const Sink = @import("../terminal_chat/turn.zig").Sink;
-const Remote = @import("../terminal_chat/remote.zig").Remote;
+const Remote = @import("../terminal_chat/who_answers/remote.zig").Remote;
 const Store = @import("../../server/chat_history/conv_store.zig").Store;
 const cs = @import("../../server/chat_history/conv_store.zig");
-const running = @import("../commands/running.zig");
+const running = @import("../commands/server/running.zig");
 const report = @import("report.zig");
 const Place = @import("queue.zig").Place;
 const Held = @import("../../agent_tools/files/held.zig").Held;
 const open = @import("open.zig");
-const instructions = @import("../terminal_chat/instructions.zig");
+const instructions = @import("../terminal_chat/extensions/instructions.zig");
 const Ask = @import("tools.zig").Ask;
 const Report = report.Report;
 const Allocator = std.mem.Allocator;
@@ -170,10 +170,10 @@ const Work = struct {
         const t = running.target(io, a, w.env.home);
         if (running.probe(a, t.port) != null) return t;
         w.turn.tell("Starting Zinc's server and loading the model");
-        const dir = @import("../commands/load.zig").defaultModelDir(io, a, w.env.home) catch return w.no("Zinc has no model on this computer yet. The user can run: zn setup", .{});
+        const dir = @import("../commands/server/load.zig").defaultModelDir(io, a, w.env.home) catch return w.no("Zinc has no model on this computer yet. The user can run: zn setup", .{});
         var tick: Tick = .init(w);
         var err: std.Io.Writer.Allocating = .init(a);
-        if (!try @import("../commands/autostart.zig").ensureServer(io, a, w.env.home, t, dir, &tick.w, &err.writer, .{})) return w.no("Zinc's server did not start.\n{s}", .{try text.utf8Clean(a, err.written())});
+        if (!try @import("../commands/server/autostart.zig").ensureServer(io, a, w.env.home, t, dir, &tick.w, &err.writer, .{})) return w.no("Zinc's server did not start.\n{s}", .{try text.utf8Clean(a, err.written())});
         return t;
     }
 
@@ -219,7 +219,7 @@ const Work = struct {
             if (k.cache) |p| k.cache = try std.fmt.allocPrint(a, "{s}-net", .{p}); // none of what the user's own builds left
             // the user's own plugins only say no here: their tools are not told to who asks
             if (k.plugins.tools.len > 0) {
-                const p: @TypeOf(k.plugins) = @import("../terminal_chat/plugins.zig").find(a, io, "", w.root, k.allow_file, &coder.taken) catch .{};
+                const p: @TypeOf(k.plugins) = @import("../terminal_chat/extensions/plugins.zig").find(a, io, "", w.root, k.allow_file, &coder.taken) catch .{};
                 k.plugins.tools = p.tools;
             }
         }
@@ -235,7 +235,7 @@ const Work = struct {
         if (r.who) |w_| w_.pen = null;
         if (w.env.net != null) c.skills = .{};
         try x.tellRules(&c, &k);
-        var hooks = @import("../terminal_chat/hooks.zig").find(a, io, w.env.home, w.root, k.allow_file, try std.fmt.allocPrint(a, "{s}/{s}/cache", .{ w.env.home, config.dataDirName(io, w.env.home) })) catch null;
+        var hooks = @import("../terminal_chat/extensions/hooks.zig").find(a, io, w.env.home, w.root, k.allow_file, try std.fmt.allocPrint(a, "{s}/{s}/cache", .{ w.env.home, config.dataDirName(io, w.env.home) })) catch null;
         if (hooks) |*h| k.hooks = h; // the user's own, around each tool
         c.to = w.sink();
         c.notify = false;

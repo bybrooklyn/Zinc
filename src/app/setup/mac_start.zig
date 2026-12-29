@@ -62,7 +62,7 @@ test "no room: looked at again for three seconds, and only then refused" {
 fn side(a: std.mem.Allocator, io: std.Io, args: []const []const u8, m: os.MacMem, out: *std.Io.Writer) !void {
     const env = if (std.c.getenv("ZINC_GPU")) |v| std.mem.span(v) else "";
     if (std.c.getenv("ZINC_METAL") != null and env.len == 0) return;
-    const saved = @import("../commands/running.zig").configStr(io, a, @import("../../config.zig").homeDir(), "mac_gpu") orelse "";
+    const saved = @import("../commands/server/running.zig").configStr(io, a, @import("../../config.zig").homeDir(), "mac_gpu") orelse "";
     var b: [128]u8 = undefined;
     const mac: mac_pick.Mac = .{ .chip = os.sysctlStr("machdep.cpu.brand_string", &b) orelse "", .total = m.total, .free = m.avail, .wired = m.wired, .pressure = m.pressure };
     const p = mac_pick.pick(mac, asked(args, env, saved));
@@ -112,7 +112,7 @@ fn decide(cmd: []const u8, args: []const []const u8, total: u64, avail: u64, ask
 /// "Firefox 3.1 GB, Slack 1.2 GB": what could be closed, each with all of its processes.
 pub fn biggest(a: std.mem.Allocator, io: std.Io) ![]const u8 {
     var w: std.Io.Writer.Allocating = .init(a);
-    for (@import("../../tests/speed/perf_env.zig").topApps(a, io, 3), 0..) |p, i| try w.writer.print("{s}{s} {d:.1} GB", .{ if (i > 0) ", " else "", p.name, @as(f64, @floatFromInt(p.rss_mib)) / 1024 });
+    for (@import("../../tests/speed/whole_model/perf_env.zig").topApps(a, io, 3), 0..) |p, i| try w.writer.print("{s}{s} {d:.1} GB", .{ if (i > 0) ", " else "", p.name, @as(f64, @floatFromInt(p.rss_mib)) / 1024 });
     return w.written();
 }
 

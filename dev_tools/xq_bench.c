@@ -1,7 +1,7 @@
 // Expert gemv decode bench: real BP3 (zen5 asm, C) and Q4 kernels against candidate formats
 // (BP3 + LUT levels, BP3 + zero points, trellis TCQ8 / TCQ7), 1 and N threads, hot and cold.
 // Checks the TCQ kernels against a scalar reference first. Args: threads (8), cold pool MB (1536).
-// clang -std=c23 -O3 -march=native -pthread dev_tools/xq_bench.c src/engine/hardware/cpu/gemv_bp3_zen5.S
+// clang -std=c23 -O3 -march=native -pthread dev_tools/xq_bench.c src/engine/hardware/cpu/kernels/gemv_bp3_zen5.S
 //   src/engine/hardware/cpu/gemv_{bp3,q4}_avx512.c src/model_files/quantization/quant_{bp3,q4}.c src/tests/correct_answers/gemv_{bp3,q4}_oracle.c -lm
 #define _GNU_SOURCE
 #include <immintrin.h>
@@ -14,9 +14,9 @@
 #include <math.h>
 #include <time.h>
 
-#include "../src/engine/hardware/cpu/act64.h"
-#include "../src/model_files/quantization/quant_bp3.h"
-#include "../src/model_files/quantization/quant_q4.h"
+#include "../src/engine/hardware/cpu/kernels/act64.h"
+#include "../src/model_files/quantization/formats/quant_bp3.h"
+#include "../src/model_files/quantization/formats/quant_q4.h"
 
 void quarry_gemv_bp3_zen5_asm(const QuarryBp3Matrix *, const int8_t *, const int32_t *, const float *, float *);
 void quarry_gemv_bp3_avx512(const QuarryBp3Matrix *, const int8_t *, const int32_t *, const float *, float *);

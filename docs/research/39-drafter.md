@@ -57,7 +57,7 @@ draft    = argmax over the subset
 - *Head.* Default `mode=target`: the drafter outputs a `hidden`-sized vector
   through `Wo` and scores it with the target's own `lm_head` rows for a draft
   vocabulary subset (the same trick as the MTP draft vocabulary,
-  `src/engine/speculative_decoding/draft_vocab.zig`: 32K of 248K ids, an eighth of the head's reads).
+  `src/engine/speculative_decoding/drafters/draft_vocab.zig`: 32K of 248K ids, an eighth of the head's reads).
   `mode=own` carries its own `[subset][d]` head instead. Verification always
   runs the full target, so the subset/head choice cannot change output — only
   acceptance.
@@ -113,8 +113,8 @@ which is also the coverage ceiling the trainer prints).
 
 **Format.** ZDR1: magic, JSON header `{w,h,d,layers,vocab,eps,mode,subset_n}`,
 f32 norms, then qmat 4-bit packed weights (group 64, f16 scales — the exact
-`src/model_files/quantization/qmat.zig`/`quantize.zig` packing, bit-checked in §5), then the
-subset ids. The Zig loader (`src/engine/speculative_decoding/drafter.zig: parse/loadFile`) validates
+`src/model_files/quantization/formats/qmat.zig`/`quantize.zig` packing, bit-checked in §5), then the
+subset ids. The Zig loader (`src/engine/speculative_decoding/drafters/drafter.zig: parse/loadFile`) validates
 every shape against the target and refuses unsorted subsets, truncation, and
 target mismatch.
 
@@ -141,7 +141,7 @@ headroom to widen. Packed bytes = params/2 + one f16 scale per 64 weights
 
 For contrast (measured shapes, docs in-tree): the MTP head is a full decoder
 layer with 256 routed experts; `zn pull --mtp` fetches 1.72 GB of its tensors
-(`src/app/commands/pull_mtp.zig`). The drafter reads **no experts at all** — on an 8 GB
+(`src/app/commands/download/pull_mtp.zig`). The drafter reads **no experts at all** — on an 8 GB
 card the drafting cost collapses to reading ~15–50 MB of dense weights from RAM
 (or holding them in VRAM), while verify still pays the trunk.
 
@@ -171,11 +171,11 @@ Commands run (all through `zbuild`, `-Dtest-filter` while iterating):
 - `zbuild zig build test -Dtest-filter=drafter` → **78 passed, 0 skipped,
   0 failed** (`test-test-unit.tsv`), including:
   - *scalar reference*: one `step` matches a from-scratch loop over the
-    dequantized packed weights to 1e-4 (`engine.speculative_decoding.drafter.test.…scalar reference…`);
+    dequantized packed weights to 1e-4 (`engine.speculative_decoding.drafters.drafter.test.…scalar reference…`);
   - *lossless*: a `Session` with the toy drafter (random weights, `d=32, L=2`,
     subset 64) generates byte-identical greedy output to plain decoding over
     24 tokens with `spec_stats.drafted ≥ 24`
-    (`engine.speculative_decoding.drafter.test.…keeps plain greedy output (lossless)`);
+    (`engine.speculative_decoding.drafters.drafter.test.…keeps plain greedy output (lossless)`);
   - *ZDR1 round-trip*: `writePacked`→`parse` reproduces drafts exactly;
     bad magic / truncation / target mismatch / unsorted subset refused.
 - `zbuild zig build test -Dtest-filter=draft-dump` → **69 passed, 0 failed**,
@@ -188,9 +188,9 @@ Commands run (all through `zbuild`, `-Dtest-filter` while iterating):
   *not* an acceptance claim). The Python 4-bit packing was checked by decoding
   packed rows under the qmat layout (max abs err 0.048 at σ=0.1 weights).
 
-Files: `src/engine/speculative_decoding/drafter.zig` (inference + ZDR1 + tests),
-`src/app/commands/draft_dump.zig` (`zn draft-dump`), `src/app/commands/gen.zig` (`--drafter`
-wiring), `dev_tools/drafter/train.py`. Registration: `engine.speculative_decoding.drafter` in
+Files: `src/engine/speculative_decoding/drafters/drafter.zig` (inference + ZDR1 + tests),
+`src/app/commands/make_models/draft_dump.zig` (`zn draft-dump`), `src/app/commands/chat/gen.zig` (`--drafter`
+wiring), `dev_tools/drafter/train.py`. Registration: `engine.speculative_decoding.drafters.drafter` in
 `model.zig` (plus its test-root import), `draft_dump_cmd` in `root.zig`/`main.zig`.
 
 **Not verified / not done:** real-model acceptance, speed, or memory (no

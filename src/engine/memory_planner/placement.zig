@@ -130,7 +130,7 @@ pub const Want = struct {
         var o = w;
         if (o.keep == null) o.keep = envMiB("ZINC_VRAM_KEEP_MB");
         if (o.xcache_max == null) o.xcache_max = envMiB("ZINC_XCACHE_MAX_MB") orelse shared_max;
-        if (env("ZINC_GPU_WEIGHTS")) |v| o.trunk = if (std.mem.eql(u8, v, "bf16")) .bf16 else if (std.mem.eql(u8, v, "q8")) .q8 else .auto else if (@import("../text_generation/exact.zig").on()) o.trunk = .q8;
+        if (env("ZINC_GPU_WEIGHTS")) |v| o.trunk = if (std.mem.eql(u8, v, "bf16")) .bf16 else if (std.mem.eql(u8, v, "q8")) .q8 else .auto else if (@import("../text_generation/many_chats/exact.zig").on()) o.trunk = .q8;
         if (env("ZINC_XCACHE_MB")) |v| o.xcache_mb = std.fmt.parseInt(u64, v, 10) catch o.xcache_mb;
         if (env("ZINC_XRES_LAYERS")) |v| o.xres_layers = std.fmt.parseInt(usize, v, 10) catch o.xres_layers;
         if (env("ZINC_EXPERTS_RAM")) |v| o.experts_ram = !std.mem.eql(u8, v, "0");
@@ -409,7 +409,7 @@ fn ram(p: *Plan, z: Sizes, r: u64, w: Want) void {
     p.experts_ram = w.experts_ram orelse (z.experts_file > 0 and z.experts_file + copy_margin <= r + ram_slack);
     const one = @min(w.ctx, working) * z.conv_tok + z.conv_fixed;
     p.experts_bytes = z.experts_file;
-    if (!p.experts_ram and w.experts_ram == null) p.experts_tier = @import("../experts/loading/xtier_plan.zig").tierBytes(z.experts_file, r, one);
+    if (!p.experts_ram and w.experts_ram == null) p.experts_tier = @import("../experts/loading/small_ram/xtier_plan.zig").tierBytes(z.experts_file, r, one);
     const left = r -| ram_margin -| (if (p.experts_ram) z.experts_file else p.experts_tier);
     // half the spare RAM, at least one working conversation, at most n of --ctx
     const most = (@as(u64, w.ctx) *| z.conv_tok +| z.conv_fixed) *| @max(1, w.sessions); // saturates (huge ctx)
@@ -438,7 +438,7 @@ pub fn format(p: Plan, out: *std.Io.Writer) !void {
     }
     if (p.ram) |r| {
         try out.print(" RAM {d:.1} GiB free: experts {s}", .{ gib(r), if (p.experts_ram) "in RAM" else "file-mapped" });
-        if (p.experts_tier > 0) try @import("../experts/loading/xtier_plan.zig").formatTier(p.experts_tier, p.experts_bytes, out);
+        if (p.experts_tier > 0) try @import("../experts/loading/small_ram/xtier_plan.zig").formatTier(p.experts_tier, p.experts_bytes, out);
         try out.print(", sessions {d:.2} GiB", .{gib(p.session_bytes)});
         if (p.ple_bytes > 0) try out.print(", PLE cache {d:.2} GiB", .{gib(p.ple_bytes)});
     }

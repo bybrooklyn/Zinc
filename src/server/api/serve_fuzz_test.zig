@@ -12,7 +12,7 @@ const hf = @import("http_fuzz.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
 const bpe = @import("../../engine/tokenizer/bpe.zig");
 
-const sched_tok = @import("../../engine/text_generation/http_sched_test.zig").tokenizer;
+const sched_tok = @import("../../engine/text_generation/many_chats/http_sched_test.zig").tokenizer;
 
 fn statusOf(reply: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, reply, "HTTP/1.1 ") or reply.len < 12) return "?";

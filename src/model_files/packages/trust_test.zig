@@ -150,7 +150,7 @@ test "zir keys: writes a list the root signed" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const zcli = @import("../../app/commands/zir.zig");
+    const zcli = @import("../../app/commands/make_models/zir.zig");
     var sink: std.Io.Writer.Allocating = .init(a);
     const root = made(1);
     const key = made(2).public_key.toBytes();

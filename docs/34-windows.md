@@ -24,7 +24,7 @@ commands yet (below), and `/undo` has what the file tools changed.
 | text of narrow calls | UTF-8 | UTF-8 too, by the manifest (`src/operating_systems/windows/zn.manifest`): else the folder of a user with an `ü` in the name is not found |
 | data dir | `~/.zinc` | `%LOCALAPPDATA%\zinc` (`getenv("HOME")` returns `%LOCALAPPDATA%`); the user's own folder, with their projects and `.claude`, is `config.userHome` |
 | OneDrive | | its files can show as reparse points, which are taken for links; `win_proc.plainFiles` has Windows show them as files |
-| clipboard | wl-copy, xclip, OSC 52 | Windows' own calls (`app/terminal_chat/win_clip.zig`); Alt+V takes a picture, for Windows Terminal keeps Ctrl+V |
+| clipboard | wl-copy, xclip, OSC 52 | Windows' own calls (`app/terminal_chat/typing/win_clip.zig`); Alt+V takes a picture, for Windows Terminal keeps Ctrl+V |
 | full speed | | the server says that it is no background program while it works on a reply (`qos.zig`); on battery Windows decides |
 | GPU driver | libcuda.so.1, libnvidia-ml.so.1 | nvcuda.dll, nvml.dll (`operating_systems/dl.h`, `win_c.dlopen`) |
 | file access under a dir | openat2 RESOLVE_BENEATH | component by component without following reparse points (`beneath_win.zig`) |
@@ -57,7 +57,7 @@ The hand-written Zen 5 asm is SysV-only and left out; the C AVX-512 kernels take
 | The end of all it started | A job object with kill-on-close, 1,024 processes, half of the free RAM | |
 | Windows, clipboard | The job's UI limits | A program can still open a window of its own |
 | Shell | PowerShell (7 where it is installed for all users, else 5.1). A model writes bash better, but Git Bash crashes in this sandbox at its start (mxc issue 1061) | Hooks and scripts that need `sh` do not run |
-| /undo | Not for commands: the listing is for Linux and macOS. So zinc asks before each command, but for those that plainly read in the project (`app/terminal_chat/ps_rules.zig`, by a list, only when nothing in the text is for PowerShell to work out first). For the dangerous ones the question says why: they delete, format, change the registry or a service, run hidden text | A command that is not on a list is asked about without a reason of its own |
+| /undo | Not for commands: the listing is for Linux and macOS. So zinc asks before each command, but for those that plainly read in the project (`app/terminal_chat/permissions/ps_rules.zig`, by a list, only when nothing in the text is for PowerShell to work out first). For the dangerous ones the question says why: they delete, format, change the registry or a service, run hidden text | A command that is not on a list is asked about without a reason of its own |
 
 Known to fail in it by Microsoft's issue tracker, and not tried by us: `cargo` starting `rustc` (issue
 2015), deleting and renaming in a writable folder on some builds (1676).

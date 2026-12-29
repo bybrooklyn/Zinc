@@ -6,9 +6,9 @@ const os = @import("../../../operating_systems/os.zig");
 const Kind = xmat.Kind;
 const XMat = xmat.XMat;
 const G = xmat.G;
-const bp2m = @import("../../../model_files/quantization/bp2.zig");
-const bp3m = @import("../../../model_files/quantization/bp3.zig");
-const q4m = @import("../../../model_files/quantization/q4.zig");
+const bp2m = @import("../../../model_files/quantization/formats/bp2.zig");
+const bp3m = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4m = @import("../../../model_files/quantization/formats/q4.zig");
 
 fn randMat(a: std.mem.Allocator, rnd: std.Random, k: Kind, rows: usize, cols: usize, codes: []u8) !XMat {
     const nrt = (rows + 7) / 8;
@@ -80,8 +80,8 @@ test "gemv of every format equals a scalar dot of its codes; gemm equals gemv ex
             var orc: [rows]f32 = undefined;
             switch (k) {
                 .bp2 => xmat.zinc_gemv_bp2g_oracle(&m.asBp2(), ap[t], sp[t], cp[t], &orc),
-                .bp3 => @import("../../../model_files/quantization/bp3.zig").quarry_gemv_bp3_oracle(&m.asBp3(), ap[t], sp[t], cp[t], &orc),
-                .q4 => @import("../../../model_files/quantization/q4.zig").zinc_gemv_q4_oracle(&m.asQ4(), ap[t], sp[t], cp[t], &orc),
+                .bp3 => @import("../../../model_files/quantization/formats/bp3.zig").quarry_gemv_bp3_oracle(&m.asBp3(), ap[t], sp[t], cp[t], &orc),
+                .q4 => @import("../../../model_files/quantization/formats/q4.zig").zinc_gemv_q4_oracle(&m.asQ4(), ap[t], sp[t], cp[t], &orc),
                 .q8 => xmat.zinc_gemv_q8_oracle(&m.asQ8(), ap[t], sp[t], cp[t], &orc),
                 .q6, .q8s, .tcq3, .tcq4, .tcq3r => @panic("not in Kind.all: its own test below"),
             }
@@ -124,7 +124,7 @@ test "tcq3: gemv equals a scalar dot of the weights its codebook gives, the stat
     const a = arena.allocator();
     var prng = std.Random.DefaultPrng.init(73);
     const rnd = prng.random();
-    const tcq = @import("../../../model_files/quantization/tcq.zig");
+    const tcq = @import("../../../model_files/quantization/formats/tcq.zig");
     const rows = 40;
     const cols = 256;
     const data = try a.alignedAlloc(u8, .@"64", rows / 8 * cols / G * 384);
@@ -612,7 +612,7 @@ test "oracle: tcq3 equals an independent dot of its codebook weights; half scale
     const a = arena.allocator();
     var prng = std.Random.DefaultPrng.init(78);
     const rnd = prng.random();
-    const tcq = @import("../../../model_files/quantization/tcq.zig");
+    const tcq = @import("../../../model_files/quantization/formats/tcq.zig");
     const rows, const cols = .{ 17, 256 };
     const ng = cols / G;
     const nrt = (rows + 7) / 8;

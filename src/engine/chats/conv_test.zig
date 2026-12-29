@@ -438,7 +438,7 @@ test "conv: a state saved under one trunk precision is refused under another" {
     const prec = model_zig.gpu_prec;
     const was = prec.trunk_q4;
     defer prec.trunk_q4 = was;
-    const conv_setup = @import("../../app/commands/conv_setup.zig");
+    const conv_setup = @import("../../app/commands/server/conv_setup.zig");
     prec.trunk_q4 = false;
     const v8 = try conv_setup.variant(&t.ckpt, &t.model, &.{});
     prec.trunk_q4 = true;

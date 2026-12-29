@@ -1,8 +1,8 @@
 //! A picture of characters: lines that join where they meet, and words, each cell with its look. What is
 //! put outside of it is left out, so no picture can write past its edge.
 const std = @import("std");
-const text = @import("../text.zig");
-const theme = @import("../theme.zig");
+const text = @import("../screen/text.zig");
+const theme = @import("../screen/theme.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Look = enum { none, line, words, strong, quiet, mark };

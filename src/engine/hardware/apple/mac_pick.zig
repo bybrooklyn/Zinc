@@ -2,7 +2,7 @@
 //! that macOS then cannot give to other programs, or the processor. Only where that was measured, and only when so much
 //! memory is free that the user's programs keep `stays_free`; docs/32, section 8.
 const std = @import("std");
-const xroom = @import("../../experts/loading/xroom.zig");
+const xroom = @import("../../experts/loading/mac/xroom.zig");
 
 /// What less was free at worst while the GPU wrote (M4, 16 GB, five prompts: 12.3 GB before, 4.8 at least).
 pub const takes: u64 = 7_500_000_000;

@@ -4,7 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const loop = @import("loop.zig");
 const tool = @import("tool.zig");
-const fixture = @import("../engine/text_generation/grammar_fixture.zig");
+const fixture = @import("../engine/text_generation/answer_format/grammar_fixture.zig");
 
 const call_rf = "<tool_call>\n<function=read_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>";
 
@@ -109,7 +109,7 @@ test "no tool now: a call of the server's own tools goes to the client and does 
         Ran.n = 0;
         const root = (try std.json.parseFromSliceLeaky(std.json.Value, a, x[0], .{})).object;
         var full: Full = .{ .tok = &tok, .err = error.ContextTooLong };
-        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &full, .step = Full.step }, .reg = try @import("../server/api/agent.zig").runs(a, root, &reg), .tenv = &tenv, .harness = true }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .tools = offered }, .{ .ctx = &full, .f = nothing });
+        var o = try loop.run(testing.allocator, .{ .tok = &tok, .gen = .{ .ctx = &full, .step = Full.step }, .reg = try @import("../server/api/agent/agent.zig").runs(a, root, &reg), .tenv = &tenv, .harness = true }, .{ .prompt = try tok.encode(a, "hi"), .thinking = false, .tools = offered }, .{ .ctx = &full, .f = nothing });
         defer o.deinit();
         try testing.expectEqual(x[1], Ran.n);
         if (x[1] == 0) try testing.expectEqualStrings("read_file", o.client_calls[0].name);

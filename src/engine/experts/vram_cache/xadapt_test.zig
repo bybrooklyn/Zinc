@@ -9,7 +9,7 @@ const offload = @import("../loading/offload.zig");
 const xcache = @import("xcache.zig");
 const xadapt = @import("xadapt.zig");
 const placement = @import("../../memory_planner/placement.zig");
-const Wide = @import("../../text_generation/determinism_test.zig").Wide;
+const Wide = @import("../../text_generation/one_step/determinism_test.zig").Wide;
 
 /// Tests' policy: the budget is a code, layers << 16 | slots.
 fn codes(_: placement.Sizes, b: u64, _: placement.Want) placement.Split {

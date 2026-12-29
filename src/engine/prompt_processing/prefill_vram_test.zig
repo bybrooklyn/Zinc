@@ -414,7 +414,7 @@ fn ringGrant(min: u64, want: u64) u64 {
 
 test "prefill VRAM, card the ledger fills: streamed experts get their ring beside every K/V slot" {
     const gpa = testing.allocator;
-    const xpf = @import("xpf.zig");
+    const xpf = @import("experts/xpf.zig");
     const bpx = @import("../experts/loading/bpx.zig");
     const rt = @import("../experts/loading/rot_test.zig");
     const gpu = Gpu.init(gpa, 0) catch return error.SkipZigTest;
@@ -468,7 +468,7 @@ test "prefill VRAM, card the ledger fills: streamed experts get their ring besid
     const l0 = xpf.XPf.launches;
     const c0 = PfAttn.calls;
     const got = (try model.prefill(&g, toks, true, null)).?;
-    const kld = @import("../../model_files/quantization/kld.zig");
+    const kld = @import("../../model_files/quantization/measuring/kld.zig");
     std.debug.print("card: ring {d} asks, {d} KiB, {d} refused; KL {e:.2} vs the real card's run, {e:.2} vs the CPU\n", .{ Card.asks, Card.asked >> 10, Card.k.refused, kld.kl(real, got), kld.kl(want, got) });
     try testing.expectEqual(@as(usize, 0), Card.k.refused);
     try testing.expectEqual(@as(usize, 1), Card.asks); // the K/V ask left the ring its room

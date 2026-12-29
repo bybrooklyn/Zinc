@@ -12,15 +12,15 @@ const hal = @import("../hardware/hal.zig");
 const Model = @import("../models/qwen4/model.zig").Model;
 const State = @import("../models/qwen4/state.zig").State;
 const Hyper = @import("../models/qwen4/hyper.zig").Hyper;
-const devstep = @import("../text_generation/devstep.zig");
+const devstep = @import("../text_generation/one_step/devstep.zig");
 const Dev = devstep.Dev;
 const prefill = @import("prefill.zig");
 const hyper = @import("../models/qwen4/hyper.zig");
 const attn = @import("../attention/sparse/attn.zig");
 const moe = @import("../experts/choosing/moe.zig");
-const xpf = @import("xpf.zig");
-const exact = @import("../text_generation/exact.zig");
-const xc = @import("xpf_cost.zig");
+const xpf = @import("experts/xpf.zig");
+const exact = @import("../text_generation/many_chats/exact.zig");
+const xc = @import("experts/xpf_cost.zig");
 const PfAttn = @import("../attention/sparse/pf_attn.zig").PfAttn;
 const PfSel = @import("../attention/sparse/pf_sel.zig").PfSel;
 const ttft = @import("ttft.zig");
@@ -376,7 +376,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     // decode's attention mirror is rebuilt from the host after every prefill (push marks it
     // stale): a long prompt takes its VRAM meanwhile (~300 MB at 11K tokens)
     if (tokens.len >= 1024) if (d.ad) |a| if (!keepsMirror(a, st, tokens.len)) a.dropMirror();
-    if (tokens.len >= 512) @import("../speculative_decoding/verify_dev.zig").dropLong(d);
+    if (tokens.len >= 512) @import("../speculative_decoding/checking/verify_dev.zig").dropLong(d);
     if (tokens.len >= keep_mirror_below) _ = @import("../attention/sparse/attn_dev.zig").dropIdle();
     // (from the start: the prompt's first buffers would take the mirror already)
     @import("../attention/sparse/attn_dev.zig").lent = keptMirror(d, st, tokens.len) != null;
@@ -486,7 +486,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     d.pf_kept = if (raised and st.pf_ahead > 0 and per > per_in) st else null;
     errdefer if (raised) giveBack(d);
     defer if (d.pf_kept != null) gpu.dropSlots() else if (raised) giveBack(d);
-    var xrx: @import("pf_xcache.zig").Scratch = .{}; // short chunks' cached experts (B4)
+    var xrx: @import("experts/pf_xcache.zig").Scratch = .{}; // short chunks' cached experts (B4)
     defer xrx.deinit(d, arena.allocator());
     const row = prefill.row;
     const q_dim = c.num_heads * c.head_dim;
@@ -579,7 +579,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
     }
     defer if (xp) |x| x.release(); // its VRAM back to decode
     laps.mark("ring");
-    var xw: @import("pf_warm.zig").Warm = .{}; // CPU-path experts read ahead at route
+    var xw: @import("experts/pf_warm.zig").Warm = .{}; // CPU-path experts read ahead at route
     defer xw.stop();
     var done: usize = 0;
     laps.mark("warm");
@@ -730,13 +730,13 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                 }
             } else if (on_gpu and want_stream and xp.?.ring != 0 and xp.?.has(li)) {
                 try routedOnGpu(c, st, mo, xp.?, &ch, b, li, n);
-            } else if (n <= 255 and @import("pf_xcache.zig").usable(d, c, st, mo, li) and xrx.ok(d, arena.allocator(), H, @min(255, tokens.len, per))) {
+            } else if (n <= 255 and @import("experts/pf_xcache.zig").usable(d, c, st, mo, li) and xrx.ok(d, arena.allocator(), H, @min(255, tokens.len, per))) {
                 // short chunk: the VRAM cache's hits beside the CPU's misses (B4), same bits
                 try gpu.get(ch.xs[0 .. n * H], b.x);
                 try gpu.get(ch.mb.logits[0 .. n * E], b.logits);
-                if (!st.bf16_experts) if (mo.bp) |bp| if (st.pool) |pl| @import("pf_xcache.zig").warm(&xw, pl.io, d.xc.?, li, bp, ch.mb.logits[0 .. n * E], n, c.top_k); // not what VRAM serves
+                if (!st.bf16_experts) if (mo.bp) |bp| if (st.pool) |pl| @import("experts/pf_xcache.zig").warm(&xw, pl.io, d.xc.?, li, bp, ch.mb.logits[0 .. n * E], n, c.top_k); // not what VRAM serves
                 const tm = @import("../hardware/gpu.zig").Gpu.now();
-                _ = try @import("pf_xcache.zig").run(d, c, st, mo, li, n, &ch, b, &xrx.rx.?);
+                _ = try @import("experts/pf_xcache.zig").run(d, c, st, mo, li, n, &ch, b, &xrx.rx.?);
                 st.prof.moe += @import("../hardware/gpu.zig").Gpu.now() - tm;
                 pp.mark(.xcpu);
             } else {

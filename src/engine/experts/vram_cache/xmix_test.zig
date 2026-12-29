@@ -7,9 +7,9 @@ const testkit = @import("../../../tests/testkit.zig");
 const hal = @import("../../hardware/hal.zig");
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const bpx = @import("../loading/bpx.zig");
-const xl = @import("../loading/xlayout.zig");
+const xl = @import("../loading/file/xlayout.zig");
 const xcache = @import("xcache.zig");
-const det = @import("../../text_generation/determinism_test.zig");
+const det = @import("../../text_generation/one_step/determinism_test.zig");
 const placement = @import("../../memory_planner/placement.zig");
 const Kind = bpx.Kind;
 const mh = xcache.max_hits;
@@ -492,7 +492,7 @@ pub fn kindsFile(w: *det.Wide, rotation: ?u64, seed: u64, gu: []const Kind, dn: 
     }
     const bytes = try a.alignedAlloc(u8, .fromByteUnits(4096), l.fileBytes());
     @memset(bytes, 0);
-    const h = xl.Header.make(@import("../loading/xfile.zig").fingerprint(&w.model), l, rotation);
+    const h = xl.Header.make(@import("../loading/file/xfile.zig").fingerprint(&w.model), l, rotation);
     @memcpy(bytes[0..@sizeOf(xl.Header)], std.mem.asBytes(&h));
     xl.Header.writeKindTable(l, bytes[@sizeOf(xl.Header)..][0 .. n * 2]);
     var prng = std.Random.DefaultPrng.init(seed);

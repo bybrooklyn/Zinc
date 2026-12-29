@@ -14,7 +14,7 @@ fn gib(b: u64) f64 {
 
 /// The draft head that a Mac writes faster with (small_head.zig), if it is not where Zinc looks.
 pub fn head(r: anytype, io: std.Io, a: std.mem.Allocator, home: []const u8, model_dir: []const u8) !void {
-    const small = @import("../commands/small_head.zig");
+    const small = @import("../commands/make_models/small_head.zig");
     const l = try small.lack(io, a, home, model_dir) orelse return;
     try r.line(.warn, "draft head", "{s}", .{small.lackLine(l)});
 }

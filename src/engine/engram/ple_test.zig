@@ -3,9 +3,9 @@ const std = @import("std");
 const testing = std.testing;
 const model_zig = @import("../models/qwen4/model.zig");
 const ple = @import("ple.zig");
-const rowq = @import("../../model_files/quantization/rowq.zig");
+const rowq = @import("../../model_files/quantization/formats/rowq.zig");
 const Mat = @import("../hardware/cpu/mat.zig").Mat;
-const kld = @import("../../model_files/quantization/kld.zig");
+const kld = @import("../../model_files/quantization/measuring/kld.zig");
 const tiny = @import("../../tests/testdata.zig");
 const Warm = @import("ple_warm.zig").Warm;
 

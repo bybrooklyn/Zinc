@@ -1,7 +1,7 @@
 //! How the lines of a graph go from one layer to the next (layout.zig): which of them share a track, and
 //! in what order the tracks lie, so that few cross and none runs into another.
 const std = @import("std");
-const text = @import("../text.zig");
+const text = @import("../screen/text.zig");
 const Item = @import("layout.zig").Item;
 const Part = @import("layout.zig").Part;
 const Allocator = std.mem.Allocator;

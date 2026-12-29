@@ -7,9 +7,9 @@ const hal = @import("../hardware/hal.zig");
 const engine = @import("../models/qwen4/model.zig");
 const Gpu = engine.Gpu;
 const devstep = engine.devstep;
-const BatchDev = @import("../text_generation/batch_dev.zig").BatchDev;
+const BatchDev = @import("../text_generation/many_chats/batch_dev.zig").BatchDev;
 const xcache = @import("../experts/vram_cache/xcache.zig");
-const argmax = @import("../text_generation/sampler.zig").argmax;
+const argmax = @import("../text_generation/choosing_words/sampler.zig").argmax;
 const tiny = engine.testdata;
 
 const accounts = std.enums.values(mem.Vram);
@@ -173,7 +173,7 @@ test "VRAM ledger: NVML's figure for zn covers its accounts and the kernels (the
     const gpu = Gpu.init(gpa, 0) catch return @import("../../tests/testkit.zig").noGpu("no GPU", .{});
     defer gpu.deinit();
     if (hal.vulkan() or hal.metal) return @import("../../tests/testkit.zig").skip("NVML counts CUDA's contexts", .{});
-    const nvml = @import("../../server/api/nvml.zig");
+    const nvml = @import("../../server/api/status/nvml.zig");
     const pv0 = nvml.procVram() orelse return @import("../../tests/testkit.zig").skip("NVML lists no figure for this process", .{});
     const p = try hal.Backend.allocFor(.scratch, 64 << 20);
     defer hal.Backend.free(p);

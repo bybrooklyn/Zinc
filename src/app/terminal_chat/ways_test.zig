@@ -1,9 +1,9 @@
 //! What only some terminals do: its own bar, the hand, its clipboard. A chat in a pty whose other end
 //! answers like Ghostty 1.4, and one whose other end does not know any of it.
 const std = @import("std");
-const rig = @import("coder_test.zig");
+const rig = @import("coding/coder_test.zig");
 const T = @import("../../operating_systems/shutdown_test.zig");
-const nowMs = @import("term.zig").nowMs;
+const nowMs = @import("screen/term.zig").nowMs;
 const t = std.testing;
 const c = std.c;
 const win = @import("builtin").os.tag == .windows;

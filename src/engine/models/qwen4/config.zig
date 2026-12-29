@@ -1,6 +1,6 @@
 const std = @import("std");
 const diag = @import("../../hardware/diag.zig");
-const xl = @import("../../experts/loading/xlayout.zig");
+const xl = @import("../../experts/loading/file/xlayout.zig");
 
 pub const Error = error{
     InvalidConfig,

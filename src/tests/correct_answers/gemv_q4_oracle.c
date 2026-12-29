@@ -1,5 +1,5 @@
-#include "../../model_files/quantization/quant_q4.h"
-#include "../../model_files/quantization/quant_bp3.h"
+#include "../../model_files/quantization/formats/quant_q4.h"
+#include "../../model_files/quantization/formats/quant_bp3.h"
 
 /* The arithmetic of gemv_bp3_oracle.c: per-64 activation scales, halves summed apart. */
 void zinc_gemv_q4_oracle(const ZincQ4Matrix *mat,

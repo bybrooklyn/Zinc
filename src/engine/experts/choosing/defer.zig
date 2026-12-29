@@ -9,7 +9,7 @@
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
 const hal = @import("../../hardware/hal.zig");
-const devstep = @import("../../text_generation/devstep.zig");
+const devstep = @import("../../text_generation/one_step/devstep.zig");
 const Dev = devstep.Dev;
 const Model = @import("../../models/qwen4/model.zig").Model;
 const State = @import("../../models/qwen4/state.zig").State;
@@ -282,7 +282,7 @@ test "pick edges: too few, too many, minw is strict, ties keep their order" {
 }
 
 test "layerOn gates split (last, resident, bf16 experts), split counts, abort drops the landing" {
-    const dt = @import("../../text_generation/determinism_test.zig");
+    const dt = @import("../../text_generation/one_step/determinism_test.zig");
     var w: dt.Wide = undefined;
     try w.init();
     defer w.deinit();

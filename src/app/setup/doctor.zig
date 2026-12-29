@@ -1,7 +1,7 @@
 //! `zn doctor [--model DIR] [--experts FILE] [--deep]`: checks the machine and the files,
 //! says how to fix each problem, exits 2 when something blocks running.
 const std = @import("std");
-const theme = @import("../terminal_chat/theme.zig");
+const theme = @import("../terminal_chat/screen/theme.zig");
 const libc = @import("../../operating_systems/pc.zig").c;
 const builtin = @import("builtin");
 const chk = @import("doctor_check.zig");
@@ -10,8 +10,8 @@ const preflight = @import("preflight.zig");
 const config = @import("../../config.zig");
 const wizard = @import("wizard.zig");
 const setup = @import("setup.zig");
-const pull = @import("../commands/pull.zig");
-const load = @import("../commands/load.zig");
+const pull = @import("../commands/download/pull.zig");
+const load = @import("../commands/server/load.zig");
 const mount = @import("../../model_files/packages/mount.zig");
 const zir = @import("../../model_files/packages/zir.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
@@ -99,7 +99,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, args: []con
         }
     }
     var r: Report = .{ .out = out, .color = libc.isatty(1) != 0, .all = all };
-    const others: @import("../other_ai_providers/store.zig").Store = .load(a, io, try std.fmt.allocPrint(a, "{s}/providers.json", .{data}));
+    const others: @import("../other_ai_providers/models/store.zig").Store = .load(a, io, try std.fmt.allocPrint(a, "{s}/providers.json", .{data}));
     if (others.d.pick(others.d.main)) |x| r.instead = x.model.label();
     var pf: preflight.Result = .{};
     // the drivers answer in children (doctor_gpu.zig): a stuck one cannot hang the report
@@ -291,7 +291,7 @@ fn gpu(io: std.Io, a: std.mem.Allocator, r: *Report, pf: *preflight.Result, cu: 
     // who else holds VRAM (the owner's startup: Discord's GPU process had ~1.1 GiB and
     // the expert cache planned 0 slots): name them, with a tip
     {
-        const vu = @import("../commands/vram_users.zig");
+        const vu = @import("../commands/server/vram_users.zig");
         const users = vu.topUsers(io, a, 3);
         for (users) |u| {
             const nm = if (u.name.len > 0) u.name else "?";
@@ -353,12 +353,12 @@ fn storage(io: std.Io, a: std.mem.Allocator, r: *Report, data: []const u8, raw: 
     };
     const fs = chk.fsName(st.magic);
     const none = size(io, try std.fmt.allocPrint(a, "{s}/config.json", .{raw})) == null;
-    const official = @import("../commands/zir_pull.zig").official_repo;
+    const official = @import("../commands/download/zir_pull.zig").official_repo;
     const pkg_here = mount.isPackage(io, raw);
     // what `zn pull` would fetch here: default (q8g32 PLE, 42 GB). Lite is opt-in
     // only (owner D3, pending a real-model KL measurement): never picked automatically,
     // so a small box gets default or nothing, never lite by itself.
-    const offer = @import("../commands/zir_pull.zig").published_variants[0].bytes;
+    const offer = @import("../commands/download/zir_pull.zig").published_variants[0].bytes;
     const pkg_need: u64 = offer + (1 << 30); // as model_files/packages/pull.zig: the package and 1 GiB to spare
     const need: u64 = if (pkg_here or !none) 0 else if (official.len > 0) pkg_need else if (mac) 30 * GiB else 125 * GiB;
     try r.line(if (st.free < need) .block else .ok, "disk", "{s}: {s}, {d:.0} GiB free{s}", .{ data, fs, gib(st.free), if (st.free < need) (if (pkg_here) "" else if (official.len > 0) " (the package needs 42 GB; --variant lite 31 GB)" else if (mac) " (a ZIR package needs ~25-30 GiB)" else " (the checkpoint and experts need ~120 GiB; or `zn pull` for a ZIR package, lite only with --variant lite)") else "" });
@@ -510,10 +510,10 @@ fn portLevel(who: []const u8, ours: bool) chk.Level {
 
 fn portCheck(io: std.Io, a: std.mem.Allocator, r: *Report, vram: u64) !void {
     const home = @import("../../config.zig").homeDir();
-    const port = @import("../commands/running.zig").servePort(io, a, home);
+    const port = @import("../commands/server/running.zig").servePort(io, a, home);
     const fr = @import("friendly.zig");
     if (fr.portOwner(a, port)) |who| {
-        const health = @import("../commands/running.zig").probe(a, port);
+        const health = @import("../commands/server/running.zig").probe(a, port);
         const ours = health != null;
         const lv = portLevel(who, ours);
         try r.line(lv, "port", "{d} is in use by {s}{s}", .{ port, who, if (ours) " (zn serve)" else " (another program, not zn serve)" });
@@ -542,7 +542,7 @@ fn savedConfig(io: std.Io, a: std.mem.Allocator, r: *Report, home: []const u8, d
 /// A shared card's VRAM knobs as serve would take them without flags: serve.env (zn
 /// service's environment), else this shell's ZINC_*, else config.json.
 fn vramKnobs(r: *Report, c: wizard.SavedConfig, env_file: []const u8) !void {
-    const vk = @import("../commands/vram_knobs.zig");
+    const vk = @import("../commands/server/vram_knobs.zig");
     const k = vk.resolve(vk.fromEnvFile(env_file), c);
     if (!k.any()) return;
     var buf: [192]u8 = undefined;

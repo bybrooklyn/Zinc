@@ -7,7 +7,7 @@ const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const xcache = @import("../vram_cache/xcache.zig");
 const xroute = @import("xroute.zig");
 const offload = @import("../loading/offload.zig");
-const det = @import("../../text_generation/determinism_test.zig");
+const det = @import("../../text_generation/one_step/determinism_test.zig");
 
 /// The GPU, where it has the routing kernels (CUDA's and HIP's, not Vulkan's).
 fn routingGpu() !*Gpu {
@@ -286,7 +286,7 @@ test "with the attention core on the GPU too, GPU routing still decodes as the C
     const gpu = try routingGpu();
     defer gpu.deinit();
     if (hal.vulkan()) return @import("../../../tests/testkit.zig").skip("xroute's kernels are CUDA only", .{});
-    const devstep = @import("../../text_generation/devstep.zig");
+    const devstep = @import("../../text_generation/one_step/devstep.zig");
     devstep.gpu_attn = true;
     defer devstep.gpu_attn = false;
     var w: det.Wide = undefined;
@@ -349,7 +349,7 @@ test "GPU loop with rotated experts, and with the attention core on the GPU, dec
         _ = try offload.upload(gpu, &w.model, .{ .reserve = 0 });
         _ = try loopSame(&w, gpu, null, 3, 64);
     }
-    const devstep = @import("../../text_generation/devstep.zig");
+    const devstep = @import("../../text_generation/one_step/devstep.zig");
     devstep.gpu_attn = true;
     defer devstep.gpu_attn = false;
     var w: det.Wide = undefined;

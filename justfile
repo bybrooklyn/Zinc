@@ -80,11 +80,11 @@ fmt:
 fmt-check:
     zig fmt --check src build.zig dev_tools/uipack.zig dev_tools/test_runner
 
-# rebuild src/engine/hardware/nvidia/matvec.ptx (nvcc, sm_75), matvec_sm80.ptx (nvcc, Ampere+) and matvec_sm61.ptx (clang++, Pascal) from matvec.cu
+# rebuild src/engine/hardware/nvidia/kernels/matvec.ptx (nvcc, sm_75), matvec_sm80.ptx (nvcc, Ampere+) and matvec_sm61.ptx (clang++, Pascal) from matvec.cu
 ptx:
     CUDA_PATH="{{cuda}}" NVCC="${NVCC:-{{cuda}}/bin/nvcc}" zig build ptx
 
-# rebuild src/engine/hardware/vulkan/spv/*.spv (the Vulkan kernels) from src/engine/hardware/vulkan/*.comp with glslc
+# rebuild src/engine/hardware/vulkan/kernels/spv/*.spv (the Vulkan kernels) from src/engine/hardware/vulkan/kernels/*.comp with glslc
 spirv:
     zig build spirv
 

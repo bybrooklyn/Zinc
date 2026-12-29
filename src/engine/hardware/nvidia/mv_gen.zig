@@ -1,4 +1,4 @@
-//! The matvec kernel instances for the model descriptors. src/engine/hardware/nvidia/mv_spec_instances.inc is
+//! The matvec kernel instances for the model descriptors. src/engine/hardware/nvidia/kernels/mv_spec_instances.inc is
 //! this file's output (`zig build gen-mvspec`), included by mv_spec.cuh. T comes from
 //! mv_spec.choices: q8q8, q8g and q6q8 share the 16-byte load rule, bf16 loads 8 bytes.
 const std = @import("std");

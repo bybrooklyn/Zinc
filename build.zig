@@ -55,41 +55,41 @@ pub fn build(b: *std.Build) void {
     lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_tcq_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_tcq4_oracle.c"), .flags = oracle_flags });
     lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_tcq3r_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/quant_bp2.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/quant_bp3.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/quant_q4.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/quant_tcq3r.c"), .flags = native_flags }); // AVX-512, else empty
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_bp2_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_bp3_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_q4_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemm_bpx_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_q8_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_tcq_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_tcq4_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_tcq3r.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_tcq4_avx2.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_split_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_bp2.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_bp3.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_q4.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_tcq3r.c"), .flags = native_flags }); // AVX-512, else empty
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_bp2_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_bp3_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_q4_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemm_bpx_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_q8_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq4_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq3r.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq4_avx2.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_split_avx512.c"), .flags = native_flags });
     // AVX2 expert kernels (x86-64 v3): only functions that still run without AVX-512
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemv_avx2.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/gemm_avx2.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_avx2.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemm_avx2.c"), .flags = native_flags });
     // aarch64 kernels (empty elsewhere); kern.zig picks one at run time
     for ([_][]const u8{ "gemv_neon.c", "gemv_neon_dot.c", "gemv_neon_i8mm.c", "trunk_neon.c" }) |f|
-        lib.addCSourceFile(.{ .file = b.path(b.fmt("src/engine/hardware/cpu/{s}", .{f})), .flags = native_flags });
+        lib.addCSourceFile(.{ .file = b.path(b.fmt("src/engine/hardware/cpu/kernels/{s}", .{f})), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/operating_systems/mac/mac_mem.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/nvidia/cuda_hal.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/amd/hip_hal.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/intel_hal.c"), .flags = native_flags });
     lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/apple/metal_hal.c"), .flags = native_flags }); // empty off Apple
-    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/vulkan/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/vulkan/driver/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
     if (metal_sim) addMetalSim(b, lib);
     // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror
     lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = &.{ "-std=c99", "-O2" } });
     if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) { // SysV asm
-        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/gemv_bp2_zen5.S"));
-        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/gemv_bp3_zen5.S"));
-        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/gemv_q4_zen5.S"));
-        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/gemm_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemv_bp2_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemv_bp3_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemv_q4_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemm_zen5.S"));
     }
     const uipack_tests = addUi(b, lib);
     if (b.graph.host.result.os.tag != .windows) uipack_tests.dependOn(&b.addRunArtifact(b.addTest(.{ // the runner's own part
@@ -426,79 +426,79 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const mvspec_run = b.addRunArtifact(mvspec);
-    b.step("gen-mvspec", "Generate src/engine/hardware/nvidia/mv_spec_instances.inc from the model descriptors").dependOn(&mvspec_run.step);
+    b.step("gen-mvspec", "Generate src/engine/hardware/nvidia/kernels/mv_spec_instances.inc from the model descriptors").dependOn(&mvspec_run.step);
     const mvspec_check = b.addRunArtifact(mvspec);
     mvspec_check.addArg("--check");
-    b.step("check-mvspec", "Fail if src/engine/hardware/nvidia/mv_spec_instances.inc is stale").dependOn(&mvspec_check.step);
+    b.step("check-mvspec", "Fail if src/engine/hardware/nvidia/kernels/mv_spec_instances.inc is stale").dependOn(&mvspec_check.step);
 
     // The PTX is committed so building needs no CUDA toolkit; this regenerates it.
     const nvcc = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
-    nvcc.addFileArg(b.path("src/engine/hardware/nvidia/matvec.cu"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/mv_spec.cuh"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/mv_spec_instances.inc"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/mm_skinny.cuh"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/gdn_tree.cuh"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/dspine2.cuh"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/vision.cu"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/xexact.cuh"));
-    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/tcq4.cuh"));
-    nvcc.addArgs(&.{ "-o", "src/engine/hardware/nvidia/matvec.ptx" });
+    nvcc.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec.cu"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec_instances.inc"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mm_skinny.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/gdn_tree.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/dspine2.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/vision.cu"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/xexact.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+    nvcc.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec.ptx" });
     // compute_80 (Ampere+): int8 mma m16n8k32, cp.async; loaded beside matvec.ptx on cc >= 8.0
     const nvcc80 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
-    nvcc80.addFileArg(b.path("src/engine/hardware/nvidia/matvec_sm80.cu"));
-    nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/tcq4.cuh"));
-    nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/sm80.cuh"));
-    nvcc80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/matvec_sm80.ptx" });
+    nvcc80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_sm80.cu"));
+    nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+    nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/kernels/sm80.cuh"));
+    nvcc80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_sm80.ptx" });
     // compute_120 (Blackwell+): 256-bit streaming loads/stores, wider dynamic-smem TC/GDN/expert tiles; loaded on cc >= 12.0
     const nvcc120 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_120", "-O3" });
-    nvcc120.addFileArg(b.path("src/engine/hardware/nvidia/matvec_sm120.cu"));
-    nvcc120.addArgs(&.{ "-o", "src/engine/hardware/nvidia/matvec_sm120.ptx" });
+    nvcc120.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_sm120.cu"));
+    nvcc120.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_sm120.ptx" });
     // compute_61 (Pascal) and PTX ISA 6.4 for old drivers: CUDA 13 nvcc dropped sm_61, clang has it
     const env = b.graph.environ_map;
     const clang = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
     clang.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
-    clang.addFileArg(b.path("src/engine/hardware/nvidia/matvec.cu"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/mv_spec.cuh"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/mv_spec_instances.inc"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/mm_skinny.cuh"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/gdn_tree.cuh"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/vision.cu"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/dspine2.cuh"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/xexact.cuh"));
-    clang.addFileInput(b.path("src/engine/hardware/nvidia/tcq4.cuh"));
-    clang.addArgs(&.{ "-o", "src/engine/hardware/nvidia/matvec_sm61.ptx" });
+    clang.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec.cu"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec_instances.inc"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mm_skinny.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/gdn_tree.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/vision.cu"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/dspine2.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/xexact.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+    clang.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_sm61.ptx" });
     // layers with tcq3r experts: a module of its own for sm_75 (nvcc) and sm_61 (clang)
     const nvcc_mix = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
     const clang_mix = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
     clang_mix.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
     for ([_]*std.Build.Step.Run{ nvcc_mix, clang_mix }, [_][]const u8{ "matvec_mix", "matvec_mix_sm61" }) |c, out| {
-        c.addFileArg(b.path("src/engine/hardware/nvidia/matvec_mix.cu"));
-        c.addFileInput(b.path("src/engine/hardware/nvidia/tcq3r.cuh"));
-        c.addFileInput(b.path("src/engine/hardware/nvidia/tcq4.cuh"));
-        c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/nvidia/{s}.ptx", .{out}) });
+        c.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_mix.cu"));
+        c.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq3r.cuh"));
+        c.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+        c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/nvidia/kernels/{s}.ptx", .{out}) });
     }
     const nvcc_mix80 = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
-    nvcc_mix80.addFileArg(b.path("src/engine/hardware/nvidia/matvec_mix80.cu"));
-    for ([_][]const u8{ "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_mix80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/{s}", .{f})));
-    nvcc_mix80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/matvec_mix80.ptx" });
+    nvcc_mix80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_mix80.cu"));
+    for ([_][]const u8{ "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_mix80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
+    nvcc_mix80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_mix80.ptx" });
     // wide layers (experts of several sizes): another module of the same two builds
     const nvcc_wide = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
     const clang_wide = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
     clang_wide.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
     for ([_]*std.Build.Step.Run{ nvcc_wide, clang_wide }, [_][]const u8{ "matvec_wide", "matvec_wide_sm61" }) |c, out| {
-        c.addFileArg(b.path("src/engine/hardware/nvidia/matvec_wide.cu"));
-        for ([_][]const u8{ "matvec_mix.cu", "xexact.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| c.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/{s}", .{f})));
-        c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/nvidia/{s}.ptx", .{out}) });
+        c.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_wide.cu"));
+        for ([_][]const u8{ "matvec_mix.cu", "xexact.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| c.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
+        c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/nvidia/kernels/{s}.ptx", .{out}) });
     }
     const nvcc_wide80 = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
-    nvcc_wide80.addFileArg(b.path("src/engine/hardware/nvidia/matvec_wide80.cu"));
-    for ([_][]const u8{ "matvec_mix80.cu", "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_wide80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/{s}", .{f})));
-    nvcc_wide80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/matvec_wide80.ptx" });
-    const ptx = b.step("ptx", "Rebuild src/engine/hardware/nvidia/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx, matvec_wide.ptx, matvec_wide80.ptx (nvcc; NVCC=path), matvec_sm61.ptx, matvec_mix_sm61.ptx and matvec_wide_sm61.ptx (clang++; CLANG, CUDA_PATH)");
+    nvcc_wide80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_wide80.cu"));
+    for ([_][]const u8{ "matvec_mix80.cu", "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_wide80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
+    nvcc_wide80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_wide80.ptx" });
+    const ptx = b.step("ptx", "Rebuild src/engine/hardware/nvidia/kernels/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx, matvec_wide.ptx, matvec_wide80.ptx (nvcc; NVCC=path), matvec_sm61.ptx, matvec_mix_sm61.ptx and matvec_wide_sm61.ptx (clang++; CLANG, CUDA_PATH)");
     // then pin each file's `.version` (engine/hardware/nvidia/ptx_pin.zig) and check it with ptxas for every arch it loads on
     const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_wide.step, &clang_wide.step, &nvcc_wide80.step };
     for (@import("src/engine/hardware/nvidia/ptx_pin.zig").pins, gen_steps) |pn, gen| {
-        const run = b.addSystemCommand(&.{ "sh", "dev_tools/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/{s}", .{pn.file}), pn.isa });
+        const run = b.addSystemCommand(&.{ "sh", "dev_tools/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);
         if (env.get("NVCC")) |n| if (std.fs.path.dirname(n)) |d| run.setEnvironmentVariable("PTXAS", b.fmt("{s}/ptxas", .{d}));
         run.step.dependOn(gen);
@@ -506,17 +506,17 @@ pub fn build(b: *std.Build) void {
     }
 
     // The SPIR-V is committed too; this rebuilds it with glslc (shaderc; GLSLC=path).
-    const spirv = b.step("spirv", "Rebuild src/engine/hardware/vulkan/spv/*.spv from src/engine/hardware/vulkan/*.comp (glslc)");
+    const spirv = b.step("spirv", "Rebuild src/engine/hardware/vulkan/kernels/spv/*.spv from src/engine/hardware/vulkan/kernels/*.comp (glslc)");
     for (@import("src/engine/hardware/vulkan/kernels.zig").list) |k| {
         for ([_]bool{ false, true }) |dot| {
             if (dot and !k.dot) continue;
-            const c = b.addSystemCommand(&.{ env.get("GLSLC") orelse "glslc", "-fshader-stage=compute", "--target-env=vulkan1.2", "-O", "-Isrc/engine/hardware/vulkan" });
+            const c = b.addSystemCommand(&.{ env.get("GLSLC") orelse "glslc", "-fshader-stage=compute", "--target-env=vulkan1.2", "-O", "-Isrc/engine/hardware/vulkan/kernels" });
             c.addArg(b.fmt("-DK_{s}", .{k.name}));
             if (dot) c.addArg("-DDOT=1");
             c.addArgs(k.defs);
-            c.addFileArg(b.path(b.fmt("src/engine/hardware/vulkan/{s}.comp", .{k.src})));
-            for ([_][]const u8{ "common", "exact", "topk", "skinny", "quant", "packed", "f16codes", "trellis" }) |h| c.addFileInput(b.path(b.fmt("src/engine/hardware/vulkan/{s}.glsl", .{h})));
-            c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/vulkan/spv/{s}{s}.spv", .{ k.name, if (dot) ".dot" else "" }) });
+            c.addFileArg(b.path(b.fmt("src/engine/hardware/vulkan/kernels/{s}.comp", .{k.src})));
+            for ([_][]const u8{ "common", "exact", "topk", "skinny", "quant", "packed", "f16codes", "trellis" }) |h| c.addFileInput(b.path(b.fmt("src/engine/hardware/vulkan/kernels/{s}.glsl", .{h})));
+            c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/vulkan/kernels/spv/{s}{s}.spv", .{ k.name, if (dot) ".dot" else "" }) });
             spirv.dependOn(&c.step);
         }
     }

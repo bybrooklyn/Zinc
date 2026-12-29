@@ -12,7 +12,7 @@ const ple = @import("ple.zig");
 const pf = @import("ple_file.zig");
 const hot_zig = @import("ple_hot.zig");
 const Mat = @import("../hardware/cpu/mat.zig").Mat;
-const rowq = @import("../../model_files/quantization/rowq.zig");
+const rowq = @import("../../model_files/quantization/formats/rowq.zig");
 
 const chunk_bytes = 16 << 20;
 const n_threads = 8;

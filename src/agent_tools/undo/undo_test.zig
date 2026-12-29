@@ -865,7 +865,7 @@ test "undo: git starts no program outside the sandbox that the repository names;
     try b.run("rm a");
     try testing.expect(b.p.undo.steps.items[0].changes[0].was.file.oid != null); // git is asked for it
     _ = try b.undo(0);
-    if (@import("../../app/terminal_chat/files.zig").gitFiles(io, testing.allocator, b.p.root)) |l| testing.allocator.free(l) else return error.TestUnexpectedResult;
+    if (@import("../../app/terminal_chat/typing/files.zig").gitFiles(io, testing.allocator, b.p.root)) |l| testing.allocator.free(l) else return error.TestUnexpectedResult;
     for ([_][]const u8{ "watch", "smudge" }) |x| if (b.tmp.dir.access(io, x, .{})) |_| {
         std.debug.print("started outside: {s}\n", .{x});
         return error.TestUnexpectedResult;

@@ -6,7 +6,7 @@ const Model = model_zig.Model;
 const State = model_zig.State;
 const Snapshot = @import("../../chats/snapshot.zig").Snapshot;
 const attn = @import("../../attention/sparse/attn.zig");
-const kld = @import("../../../model_files/quantization/kld.zig");
+const kld = @import("../../../model_files/quantization/measuring/kld.zig");
 const tiny = @import("../../../tests/testdata.zig");
 
 fn argmax(x: []const f32) usize {

@@ -8,8 +8,8 @@ const std = @import("std");
 const libc = @import("../../operating_systems/pc.zig").c;
 const http = @import("../api/http.zig");
 const cs = @import("conv_store.zig");
-const sampler = @import("../../engine/text_generation/sampler.zig");
-const settings_api = @import("../api/settings_api.zig");
+const sampler = @import("../../engine/text_generation/choosing_words/sampler.zig");
+const settings_api = @import("../api/settings/settings_api.zig");
 const sd = @import("../../engine/tokenizer/stream_decoder.zig");
 const bpe = @import("../../engine/tokenizer/bpe.zig");
 const engine = @import("../../engine/models/qwen4/model.zig");
@@ -19,11 +19,11 @@ const conv_ids = @import("conv_ids.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const conv_tools = @import("conv_tools.zig");
 const tools_mod = @import("../../agent_tools/tools.zig");
-const agent = @import("../api/agent.zig");
-const sys_prompt = @import("../api/sys_prompt.zig");
-const prompt_srv = @import("../api/prompt_srv.zig");
-const think_req = @import("../api/think_req.zig");
-const repeat_guard = @import("../../engine/text_generation/repeat_guard.zig");
+const agent = @import("../api/agent/agent.zig");
+const sys_prompt = @import("../api/agent/sys_prompt.zig");
+const prompt_srv = @import("../api/agent/prompt_srv.zig");
+const think_req = @import("../api/formats/think_req.zig");
+const repeat_guard = @import("../../engine/text_generation/choosing_words/repeat_guard.zig");
 const files_mod = @import("../../agent_tools/files/files.zig");
 const compact = @import("compact.zig");
 const cr = @import("compact_run.zig");
@@ -229,12 +229,12 @@ pub fn generate(t: *Turn) !void {
         .truncated = lm.truncated and !g.stopped,
     };
     t.stats.rates();
-    @import("../api/reqlog.zig").timings(t.stats.prompt_n, t.stats.cache_n, t.stats.prompt_ms, t.stats.predicted_n, t.stats.predicted_ms);
+    @import("../api/status/reqlog.zig").timings(t.stats.prompt_n, t.stats.cache_n, t.stats.prompt_ms, t.stats.predicted_n, t.stats.predicted_ms);
     zstats.record(t.stats.prompt_n, t.stats.cache_n, t.stats.prompt_ms, t.stats.predicted_n, t.stats.predicted_ms, null); // TTFT not tracked for conversation turns yet
     http.noteRate(usage);
 }
 
-const zstats = @import("../api/stats.zig");
+const zstats = @import("../api/status/stats.zig");
 
 const Gen = struct {
     t: *Turn,
@@ -561,8 +561,8 @@ pub fn fail(fd: libc.fd_t, headers_sent: bool, e: anyerror) void {
     failMode(fd, headers_sent, e, .harness);
 }
 
-pub fn failMode(fd: libc.fd_t, headers_sent: bool, e: anyerror, mode: @import("../api/turn_mode.zig").Mode) void {
-    const fe = @import("../api/friendly_err.zig");
+pub fn failMode(fd: libc.fd_t, headers_sent: bool, e: anyerror, mode: @import("../api/agent/turn_mode.zig").Mode) void {
+    const fe = @import("../api/status/friendly_err.zig");
     const shown: []const u8 = switch (e) {
         error.OutOfMemory => fe.oom,
         error.ContextTooLargeForMemory => blk: {

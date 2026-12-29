@@ -1,8 +1,8 @@
 //! A "```mermaid" block of an answer as a picture in characters, or as a tidy list where a picture does
 //! not fit or would not be sure. Null: it is shown as the code that it is.
 const std = @import("std");
-const text = @import("../text.zig");
-const theme = @import("../theme.zig");
+const text = @import("../screen/text.zig");
+const theme = @import("../screen/theme.zig");
 const canvas = @import("canvas.zig");
 const graph = @import("graph.zig");
 const layout = @import("layout.zig");

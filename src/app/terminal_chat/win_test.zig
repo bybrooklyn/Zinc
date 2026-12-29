@@ -2,9 +2,9 @@
 //! folder, PowerShell. (The rest of the chat is tested by the same files on every system.)
 const std = @import("std");
 const win = @import("builtin").os.tag == .windows;
-const Rig = @import("coder_test.zig").Rig;
+const Rig = @import("coding/coder_test.zig").Rig;
 const Project = @import("../../agent_tools/files/project.zig").Project;
-const near = @import("near.zig");
+const near = @import("permissions/near.zig");
 const testing = std.testing;
 const io = testing.io;
 

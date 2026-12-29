@@ -5,13 +5,13 @@ const std = @import("std");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const Mat = @import("../../engine/hardware/cpu/mat.zig").Mat;
 const Pool = @import("../../engine/hardware/cpu/pool.zig").Pool;
-const kld = @import("../quantization/kld.zig");
+const kld = @import("../quantization/measuring/kld.zig");
 const gemm = @import("gemm.zig");
 const nn = @import("nn.zig");
 const loss = @import("loss.zig");
 const Net = @import("qch.zig").Net;
-const dv = @import("../../engine/speculative_decoding/draft_vocab.zig");
-const topkmod = @import("../../tests/speed/kld_topk.zig");
+const dv = @import("../../engine/speculative_decoding/drafters/draft_vocab.zig");
+const topkmod = @import("../../tests/speed/quality/kld_topk.zig");
 
 /// Positions: the quantized model's lm_head input and the teacher's top-k log-probabilities
 /// (full: its logits, for evalFull; next: the text's next tokens, for perplexity).

@@ -109,8 +109,8 @@ pub fn run(io: std.Io, a: std.mem.Allocator, args: []const []const u8, out: *std
         return 1;
     };
     if (bench) {
-        try @import("../../../tests/speed/metal_bench.zig").run(io, a, mod, out);
-        try @import("../../../tests/speed/metal_bench_attn.zig").run(a, mod, out);
+        try @import("../../../tests/speed/graphics_card/metal_bench.zig").run(io, a, mod, out);
+        try @import("../../../tests/speed/graphics_card/metal_bench_attn.zig").run(a, mod, out);
         try @import("metal_check_step.zig").bench(io, a, out);
         return 0;
     }
@@ -412,6 +412,6 @@ test "metal-check: an unknown flag names the flag, shows usage, exits nonzero" {
 }
 
 test {
-    _ = @import("../../../tests/speed/metal_model.zig");
+    _ = @import("../../../tests/speed/graphics_card/metal_model.zig");
     _ = @import("metal_check_route.zig");
 }

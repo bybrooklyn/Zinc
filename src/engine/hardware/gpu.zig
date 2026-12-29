@@ -15,29 +15,29 @@ const ktune = @import("nvidia/ktune.zig");
 const pin = @import("nvidia/ptx_pin.zig");
 
 /// The kernels: PTX, or MSL on Apple GPUs (the same names and parameters).
-const ptx: [:0]const u8 = if (hal.metal) @import("apple/metal.zig").source else @embedFile("nvidia/matvec.ptx");
+const ptx: [:0]const u8 = if (hal.metal) @import("apple/metal.zig").source else @embedFile("nvidia/kernels/matvec.ptx");
 /// The same kernels for compute 6.x and older drivers (PTX ISA 6.4), without tensor cores.
-const ptx61: [:0]const u8 = @embedFile("nvidia/matvec_sm61.ptx");
+const ptx61: [:0]const u8 = @embedFile("nvidia/kernels/matvec_sm61.ptx");
 /// Compute 8.0+ kernels (int8 mma m16n8k32), loaded beside ptx on such cards.
-const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("nvidia/matvec_sm80.ptx");
+const ptx80: [:0]const u8 = if (hal.metal) "" else @embedFile("nvidia/kernels/matvec_sm80.ptx");
 /// Compute 12.0+ kernels (Blackwell 256-bit streaming, wider dynamic-smem TC/GDN/expert tiles).
-const ptx120: [:0]const u8 = if (hal.metal) "" else @embedFile("nvidia/matvec_sm120.ptx");
+const ptx120: [:0]const u8 = if (hal.metal) "" else @embedFile("nvidia/kernels/matvec_sm120.ptx");
 /// ZINC_HIP=1: the same kernels as CUDA-dialect source for hipRTC (docs/37), no PTX.
-const hip_src: [:0]const u8 = @embedFile("nvidia/matvec.cu");
+const hip_src: [:0]const u8 = @embedFile("nvidia/kernels/matvec.cu");
 const hip_headers = [_]hal.Header{
     .{ .name = "zinc_hip_compat.h", .text = @embedFile("amd/compat.h") },
-    .{ .name = "mv_spec.cuh", .text = @embedFile("nvidia/mv_spec.cuh") },
-    .{ .name = "mv_spec_instances.inc", .text = @embedFile("nvidia/mv_spec_instances.inc") },
-    .{ .name = "mm_skinny.cuh", .text = @embedFile("nvidia/mm_skinny.cuh") },
-    .{ .name = "gdn_tree.cuh", .text = @embedFile("nvidia/gdn_tree.cuh") },
-    .{ .name = "xexact.cuh", .text = @embedFile("nvidia/xexact.cuh") },
+    .{ .name = "mv_spec.cuh", .text = @embedFile("nvidia/kernels/mv_spec.cuh") },
+    .{ .name = "mv_spec_instances.inc", .text = @embedFile("nvidia/kernels/mv_spec_instances.inc") },
+    .{ .name = "mm_skinny.cuh", .text = @embedFile("nvidia/kernels/mm_skinny.cuh") },
+    .{ .name = "gdn_tree.cuh", .text = @embedFile("nvidia/kernels/gdn_tree.cuh") },
+    .{ .name = "xexact.cuh", .text = @embedFile("nvidia/kernels/xexact.cuh") },
     .{ .name = "tcq4.cuh", .text = tcq4_hip },
     .{ .name = "dspine2.cuh", .text = "// DSpine2 drafts on CUDA only (dspine2.zig)\n" },
 };
 /// tcq4.cuh for AMD: prmt.b32 is NVIDIA's, so its byte picks are written out (a selector's bit 3: the byte's sign).
 const tcq4_hip = blk: {
     @setEvalBranchQuota(1_000_000);
-    const text = @embedFile("nvidia/tcq4.cuh");
+    const text = @embedFile("nvidia/kernels/tcq4.cuh");
     const nv = "    asm(\"prmt.b32 %0, %1, %2, %3;\" : \"=r\"(r) : \"r\"(a), \"r\"(b), \"r\"(sel));\n";
     const at = std.mem.indexOf(u8, text, nv) orelse @compileError("tcq4.cuh: its prmt has changed, and so must AMD's");
     break :blk text[0..at] ++
@@ -123,7 +123,7 @@ fn printVram() void {
 
 /// Weights copied to VRAM, and one-token matvecs over them.
 const prof = @import("gpu_prof.zig");
-const handoff = @import("../text_generation/handoff.zig");
+const handoff = @import("../text_generation/one_step/handoff.zig");
 
 /// Byte sizes of a PTX entry's parameters (what the driver copies for a launch).
 const Params = struct { n: u8 = 0, size: [Gpu.max_params]u8 = @splat(0) };
@@ -3237,7 +3237,7 @@ pub fn q4gRowBytes(cols: usize, gs: usize) usize {
 /// quantRowQ6G for 4-bit weights: codes -8..7, a signed f16 scale per group searched for least
 /// squared error (q4_quant.zig), q4gRowBytes layout.
 pub fn quantRowQ4G(w: []const f32, out: []u8, gs: usize) void {
-    @import("../../model_files/quantization/q4_quant.zig").quantRow(w, out, gs, q4gRowBytes(w.len, gs));
+    @import("../../model_files/quantization/formats/q4_quant.zig").quantRow(w, out, gs, q4gRowBytes(w.len, gs));
 }
 
 /// Q6G row layout.
@@ -3253,7 +3253,7 @@ pub fn q6gRowBytes(cols: usize, gs: usize) usize {
 /// q6gRowBytes layout, codes -32..31 and a signed f16 scale per group searched for least squared
 /// error (q4_quant.zig; never worse than max |w| / 31 rounding). Needs gs % 8 == 0.
 pub fn quantRowQ6G(w: []const f32, out: []u8, gs: usize) void {
-    @import("../../model_files/quantization/q4_quant.zig").quantRow6(w, out, gs, q6gRowBytes(w.len, gs));
+    @import("../../model_files/quantization/formats/q4_quant.zig").quantRow6(w, out, gs, q6gRowBytes(w.len, gs));
 }
 
 /// Code i of a q6g row (see q6gRowBytes).

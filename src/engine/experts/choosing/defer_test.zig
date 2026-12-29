@@ -6,7 +6,7 @@ const testing = std.testing;
 const Gpu = @import("../../hardware/gpu.zig").Gpu;
 const offload = @import("../loading/offload.zig");
 const Pool = @import("../../hardware/cpu/pool.zig").Pool;
-const dt = @import("../../text_generation/determinism_test.zig");
+const dt = @import("../../text_generation/one_step/determinism_test.zig");
 
 fn same(a: []const f32, b: []const f32) bool {
     return std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
