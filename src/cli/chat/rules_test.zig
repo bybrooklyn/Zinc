@@ -201,6 +201,19 @@ test "rules: outside the sandbox" {
     try testing.expectEqual(@as(usize, 0), bad);
 }
 
+test "rules: git's lists that write a file, a program behind arch, and a path that only begins with /dev" {
+    var g: Rig = undefined;
+    try g.init();
+    defer g.deinit();
+    const a = g.ar.allocator();
+    const hook = try std.fmt.allocPrint(a, "echo x > /dev/../{s}/p/.git/hooks/post-checkout", .{g.at.home});
+    const bad = try g.all(true, judge, &.{ "git reflog show --output=run.sh", "git stash list --output=run.sh", "git stash show -p --outp=run.sh", "arch -arm64 make" }) +
+        try g.all(true, ask, &.{ "arch -x86_64 git push -f", "arch -arm64 rm -rf src", hook }) +
+        try g.all(false, ask, &.{"arch -arm64 rm -rf src"}) +
+        try g.all(true, run, &.{ "git reflog", "git stash list", "git stash show -p", "arch", "echo x > /dev/null" });
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
 test "rules: inside the sandbox only what cannot be brought back asks" {
     var g: Rig = undefined;
     try g.init();

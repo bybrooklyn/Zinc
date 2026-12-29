@@ -96,6 +96,8 @@ pub fn given(c: *Ctx, path: []const u8) !?Verdict {
     };
 }
 
+const bundle = "0123456789cxtzjJvfkpCdnqolrm"; // tar's and unzip's letters that start nothing and stay where they are
+
 /// The programs that only make, copy, move or change the files they name. Null: the usual rules.
 pub fn writer(c: *Ctx, w: []const Word, n: []const u8) !?Verdict {
     if (!c.at.auto or !c.outside) return null;
@@ -106,8 +108,16 @@ pub fn writer(c: *Ctx, w: []const Word, n: []const u8) !?Verdict {
         for (w[1..]) |x| if (x.text.len > 1 and x.text[0] == '-') {
             if (x.text[1] == '-') {
                 if (!in("--strip-components --exclude --directory --verbose --decompress --keep --force --quiet --stdout", std.mem.sliceTo(x.text, '='))) return null;
-            } else if (std.mem.indexOfNone(u8, x.text[1..], "0123456789cxtzjJvfkpCdnqolrm") != null) return null;
+            } else if (std.mem.indexOfNone(u8, x.text[1..], bundle) != null) return null;
         };
+        if (eql(u8, n, "tar")) {
+            // its first word is one of options without a dash, too
+            if (w.len > 1 and w[1].text.len > 0 and w[1].text[0] != '-' and std.mem.indexOfNone(u8, w[1].text, bundle) != null) return null;
+            for (w[1..]) |x| {
+                if (std.mem.indexOfScalar(u8, x.text, ':') != null) return null; // host:x.tar is on another computer
+                if (std.mem.startsWith(u8, x.text, "--directory=") and try c.place(x.text["--directory=".len..]) != .inside) return null;
+            }
+        }
         for (w[1..]) |x| if (x.text.len > 0 and x.text[0] != '-' and (try c.place(x.text) != .inside or try look(c, x.text) == .starts)) return null;
         return if (try reach(c)) .run else null;
     }
@@ -118,7 +128,9 @@ pub fn writer(c: *Ctx, w: []const Word, n: []const u8) !?Verdict {
         const t = w[i].text;
         if (t.len == 0) return null;
         if (t[0] != '-') try l.append(c.a, t) else {
-            if (rules.short(t, "tTS") or std.mem.startsWith(u8, t, "--target") or std.mem.startsWith(u8, t, "--suffix") or std.mem.startsWith(u8, t, "--reference")) return null;
+            if (rules.short(t, "tTS")) return null;
+            // (a long one can be cut short, name another place, or start a program: --strip-program)
+            if (std.mem.startsWith(u8, t, "--") and !in("-- --parents --verbose --recursive --force --no-clobber --archive --preserve --no-preserve --no-dereference --dereference --symbolic --relative --update --mode --owner --group --append --size --no-create --directory --no-target-directory --compare --strip --ignore-fail-on-non-empty --reflink --sparse --link --symbolic-link --backup --strip-trailing-slashes --changes --quiet --silent", std.mem.sliceTo(t, '='))) return null;
             if (rules.short(t, "mog") and in("mkdir install", n)) i += 1; // its value
             if (eql(u8, n, "truncate") and eql(u8, t, "-s")) i += 1;
         }
@@ -225,8 +237,10 @@ pub fn looks(c: *Ctx, w: []const Word, n: []const u8) ?Verdict {
     const ok = if (eql(u8, n, "fuser"))
         !rules.anyFlag(w, "-kKi", "--kill")
     else if (in("pgrep pidof lsof ss netstat lsusb lspci sensors uptime dmesg who w last lscpu lsblk sw_vers system_profiler vm_stat arp", n))
-        !(eql(u8, n, "dmesg") and rules.anyFlag(w, "-cCDEn", "--clear")) and !(eql(u8, n, "ss") and rules.anyFlag(w, "-K", "--kill"))
+        !(eql(u8, n, "dmesg") and rules.anyFlag(w, "-cCDEn", "--clear")) and !(eql(u8, n, "ss") and (rules.anyFlag(w, "-KD", "--kill") or rules.anyFlag(w, "-K", "--diag"))) // (-D writes a file)
     else if (eql(u8, n, "ps")) blk: { // `ps e` has every program's variables
+        // (`-axe` is `axe` to it, as no user is called x; and on a Mac it is -E)
+        for (w[1..]) |x| if (x.text.len > 1 and x.text[0] == '-' and x.text[1] != '-' and x.text[1] != 'o' and (std.mem.indexOfScalar(u8, x.text, 'E') != null or (std.mem.indexOfScalar(u8, x.text, 'e') != null and std.mem.indexOfScalar(u8, x.text, 'x') != null))) break :blk false;
         for (w[1..], 0..) |x, i| if (x.text.len > 0 and x.text[0] != '-' and !in("-o -p -C -u -U -g -G -t --pid --ppid --user --format --sort -N", w[i].text) and std.mem.indexOfScalar(u8, x.text, 'e') != null and std.mem.indexOfNone(u8, x.text, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == null) break :blk false;
         break :blk true;
     } else if (eql(u8, n, "nvidia-smi")) blk: {
@@ -245,11 +259,18 @@ pub fn looks(c: *Ctx, w: []const Word, n: []const u8) ?Verdict {
     else if (eql(u8, n, "dpkg"))
         in("-l -L -S -s --list --listfiles --search --status --version --print-architecture", a1)
     else if (in("apt apt-cache", n))
-        in("list show search policy depends rdepends madison --version", a1)
+        in("list show search policy depends rdepends madison --version", a1) and
+            only(w[2..], "--installed --upgradable --upgradeable --manual-installed -a --all-versions --no-all-versions -n --names-only -f --full -i --important --recurse -q --quiet") // (-o names a program)
     else if (in("dnf yum zypper", n))
-        in("list info search repolist provides --version", a1)
+        in("list info search repolist provides --version", a1) and
+            only(w[2..], "--installed --available --updates --upgrades --extras --obsoletes --recent --all --showduplicates --enabled --disabled -q --quiet -v --verbose -C --cacheonly") // (--setopt names plugins)
     else if (eql(u8, n, "rpm"))
-        std.mem.startsWith(u8, a1, "-q")
+        std.mem.startsWith(u8, a1, "-q") and for (w[1..]) |x| { // (--pipe, --define and -E start programs)
+            if (std.mem.indexOf(u8, x.text, "%(") != null) break false;
+            if (x.text.len < 2 or x.text[0] != '-') continue;
+            if (x.text[1] != '-' and std.mem.indexOfNone(u8, x.text[1..], "qailfpdcsvRL") == null) continue;
+            if (!in("--all --info --list --file --package --requires --provides --changelog --last --scripts --docfiles --configfiles --state --whatprovides --whatrequires --recommends --conflicts --obsoletes --queryformat --qf", std.mem.sliceTo(x.text, '='))) break false;
+        } else true
     else if (in("flatpak snap", n))
         in("list info search --version version", a1)
     else if (eql(u8, n, "launchctl"))
@@ -287,6 +308,12 @@ pub fn looks(c: *Ctx, w: []const Word, n: []const u8) ?Verdict {
     if (!ok) return null;
     needs(c, .user); // (from inside it sees only itself)
     return .run;
+}
+
+/// No other options than `flags` among them.
+fn only(w: []const Word, flags: []const u8) bool {
+    for (w) |x| if (x.text.len > 0 and x.text[0] == '-' and !in(flags, x.text)) return false;
+    return true;
 }
 
 /// The first word that is neither an option nor an option's value is one of `verbs` (null: there is none),

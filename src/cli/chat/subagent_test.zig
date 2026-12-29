@@ -358,3 +358,52 @@ test "subagent: while one waits for the user's answer the others work" {
 fn all(a: std.mem.Allocator, g: *rig.Rig) ![]const u8 {
     return std.mem.join(a, "\n", g.s.seen.items);
 }
+
+test "subagent: in a chat in the home folder no login of a project below goes out, from the chat or from a subagent" {
+    if (!linux) return error.SkipZigTest;
+    const near = @import("near.zig");
+    const Ground = @import("ground.zig").Ground;
+    const C = struct {
+        extern "c" fn setenv(n: [*:0]const u8, v: [*:0]const u8, o: c_int) c_int;
+    };
+    const ways = .{
+        .{ "run_command", "{\\\"command\\\":\\\"cd utils && cat x.txt\\\"}" },
+        .{ "run_command", "{\\\"command\\\":\\\"cat utils/x.txt\\\"}" },
+        .{ "read_file", "{\\\"path\\\":\\\"~/utils/x.txt\\\"}" },
+    };
+    inline for (ways) |way| for ([_]bool{ false, true }) |sub| {
+        const get = comptime calls(&.{way});
+        const direct = [_]Answer{ .{ .body = get }, .{ .body = comptime says("ok") } };
+        const by = [_]Answer{ .{ .body = comptime calls(&.{task("look", "Read it.", "")}) }, .{ .body = get }, .{ .body = comptime says("done") }, .{ .body = comptime says("ok") } };
+        var s: Two = undefined;
+        try s.init(&.{}, if (sub) &by else &direct);
+        defer s.deinit();
+        try s.connect();
+        const a = s.g.ar.allocator();
+        try s.g.tmp.dir.createDirPath(io, "utils/.git");
+        try s.g.tmp.dir.writeFile(io, .{ .sub_path = "utils/.env", .data = "API_KEY=correct-horse-9\n" });
+        try s.g.tmp.dir.writeFile(io, .{ .sub_path = "utils/x.txt", .data = "debug: token is correct-horse-9 today\n" });
+        const home = s.g.k.project.root;
+        const was = try a.dupeSentinel(u8, @import("../../config.zig").homeDir(), 0);
+        _ = C.setenv("HOME", try a.dupeSentinel(u8, home, 0), 1);
+        defer _ = C.setenv("HOME", was, 1);
+        const stand = try near.look(a, io, home, home);
+        try t.expect(stand.ground);
+        var gr: Ground = .init(t.allocator, home, stand);
+        defer gr.deinit();
+        s.g.k.home = home;
+        s.g.k.mode = .auto;
+        s.g.k.cache = try std.fmt.allocPrint(a, "{s}-cache", .{home});
+        defer std.Io.Dir.cwd().deleteTree(io, s.g.k.cache.?) catch {};
+        s.g.k.ground = &gr;
+        defer s.g.k.ground = null;
+        try s.w.use(&s.g.r, "at-x/big");
+        try s.g.c.changed();
+        @constCast(s.w.now.load(.acquire).?).away = true;
+        try s.g.c.send("look at utils");
+        const f = s.f.seen.items;
+        errdefer std.debug.print("{s} {s}, subagent: {}\n", .{ way[0], way[1], sub });
+        try has(f[if (sub) 2 else 1].body, "debug: token is"); // (it was read)
+        for (f) |x| try hasnt(x.body, "correct-horse-9");
+    };
+}

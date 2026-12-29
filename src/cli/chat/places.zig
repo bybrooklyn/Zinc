@@ -193,10 +193,25 @@ fn born(path: [:0]const u8) ?i96 {
     var st: linux.Statx = undefined;
     const rc = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .BTIME = true }, &st);
     return switch (linux.errno(rc)) {
-        .SUCCESS => if (st.mask.BTIME) @as(i96, st.btime.sec) * std.time.ns_per_s + st.btime.nsec else null,
+        .SUCCESS => bornIn(&st),
         .NOENT, .NOTDIR => 0,
         else => null,
     };
+}
+
+/// A disk image can have 1970 for all that came with it. That is no time, and must not read as "there is none".
+fn bornIn(st: *const linux.Statx) ?i96 {
+    return if (st.mask.BTIME and st.btime.sec > 0) @as(i96, st.btime.sec) * std.time.ns_per_s + st.btime.nsec else null;
+}
+
+test "places: a file from a disk image that has no real times is old, not absent" {
+    var st: linux.Statx = std.mem.zeroes(linux.Statx);
+    try std.testing.expectEqual(null, bornIn(&st));
+    st.mask.BTIME = true;
+    try std.testing.expectEqual(null, bornIn(&st));
+    st.btime.sec = 5;
+    st.btime.nsec = 7;
+    try std.testing.expectEqual(5 * std.time.ns_per_s + 7, bornIn(&st));
 }
 
 /// macOS has more names for each file: /System/Volumes/Data/Users is /Users, and /.vol goes by

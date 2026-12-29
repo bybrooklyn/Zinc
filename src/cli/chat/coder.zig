@@ -862,6 +862,7 @@ pub const Coder = struct {
         // what it names of the user's elsewhere it can read in there
         const shown: []const []const u8 = if (outside or c.fenced) &.{} else if (bare_) try c.ground.?.shows(c, a, cmd) else try rules.elsewhere(a, &c.where(false), cmd);
         for (shown) |x| c.private = c.private or places.within(x, c.home);
+        if (c.ground) |g| try g.names_(c, a, cmd);
         var stays: std.ArrayList(Stay) = .empty;
         // (in Manual the user has just said yes to the command itself)
         const dotted: ?dots_zig.Watch = if (writes_dots) try .begin(&c.ground.?.house(c).undo, a, try std.mem.concat(a, []const u8, &.{ dots.writes.items, dots.wants.items, dots.others.items })) else null;
