@@ -140,7 +140,7 @@ pub const Who = struct {
         const from = w.s.d.provider(p.provider).?;
         const a = w.ar.allocator();
         const c = try a.create(Conn);
-        c.* = .{ .io = w.io, .wire = &w.wire, .entry = from.entry(), .model = p.model, .by = try a.dupe(u8, name), .root = w.root, .allowed = from.passes, .ratio = .of(p.model.id) };
+        c.* = .{ .io = w.io, .wire = &w.wire, .entry = from.entry(), .model = p.model, .by = try a.dupe(u8, name), .root = w.root, .log = try std.fmt.allocPrint(a, "{s}/pauses.log", .{w.data}), .allowed = from.passes, .ratio = .of(p.model.id) };
         switch (from.key) {
             .none => {},
             .stored => {

@@ -22,6 +22,7 @@ const Level = @import("../../tok/think_level.zig").Level;
 const Allocator = std.mem.Allocator;
 const own_search = @import("own_search.zig");
 const pause = @import("pause.zig");
+const pauses_zig = @import("pauses.zig");
 
 /// The logins a chat knows (Convo.know), and how many it knew when the model came into it, and one (0: that is not known).
 pub const Held = struct { all: []const []const u8, start: usize };
@@ -113,6 +114,7 @@ pub const Conn = struct {
     key: []const u8 = "",
     keyer: ?Keyer = null,
     root: []const u8 = "", // the project, for the logins in it
+    log: []const u8 = "", // where it is written down who wanted a pause, and why (pauses.zig)
     away: ?bool = null, // (tests have every provider on this computer)
     allowed: bool = false, // the user knows that the server passes this model on (store.Provider.passes)
     looked: std.atomic.Value(u8) = .init(0), // 1: Ollama says it runs here, 2: elsewhere
@@ -367,7 +369,10 @@ pub const Conn = struct {
             if (f.kind.passes() and !f.final and n.* < most and s <= longest_wait and (!begun or sink.again != null)) {
                 n.* += 1;
                 if (begun) try sink.again.?(sink.ctx, turn.broke);
-                try c.wait(a, sink, switch (f.kind) {
+                if (f.kind == .often or f.kind == .busy) c.pauses(a, &f, key, &hold, s);
+                // (who is behind the provider is named where they said it: OpenRouter only passes that on)
+                const from = if ((f.kind == .often or f.kind == .busy) and f.from.len > 0 and f.from.len < 40 and !std.ascii.eqlIgnoreCase(f.from, c.speaker())) f.from else "";
+                try c.waitFor(a, sink, if (from.len > 0) try std.fmt.allocPrint(a, "{f} (through {s})", .{ @import("../chat/text.zig").safe(from), c.speaker() }) else c.speaker(), switch (f.kind) {
                     .often => "wants a pause",
                     .busy => "is busy",
                     .line => switch (way) {
@@ -453,16 +458,27 @@ pub const Conn = struct {
 
     /// Seconds, counted down in the live line, until the user breaks in.
     fn wait(c: *const Conn, a: Allocator, sink: turn.Sink, why: []const u8, s: u64) !void {
+        return c.waitFor(a, sink, c.speaker(), why, s);
+    }
+
+    fn waitFor(c: *const Conn, a: Allocator, sink: turn.Sink, who: []const u8, why: []const u8, s: u64) !void {
         const end = wire.ms(c.io) + @as(i64, @intCast(s)) * pause_ms;
         var said: i64 = 0;
         while (wire.ms(c.io) < end) {
             if (sink.stop(sink.ctx)) return error.Interrupted;
             const left = if (said == 0) @as(i64, @intCast(s)) else @divTrunc(end - wire.ms(c.io) + pause_ms - 1, pause_ms);
-            if (left != said) if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}{s} Trying again in {d} s", .{ c.speaker(), why, if (std.mem.endsWith(u8, why, "?")) "" else ".", left }));
+            if (left != said) if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "{s} {s}{s} Trying again in {d} s", .{ who, why, if (std.mem.endsWith(u8, why, "?")) "" else ".", left }));
             said = left;
             std.Io.sleep(c.io, .fromMilliseconds(@min(50, @max(1, end - wire.ms(c.io)))), .awake) catch return error.Interrupted;
         }
         if (sink.waits) |f| f(sink.ctx, c.speaker());
+    }
+
+    /// One line in the user's own log. Nothing of the chat is in it, and no login.
+    fn pauses(c: *const Conn, a: Allocator, f: *const Fault, key: []const u8, hold: *const Hold, s: u64) void {
+        if (c.log.len == 0) return;
+        const say = if (key.len > 0) std.mem.replaceOwned(u8, a, f.say, key, "(the key)") catch return else f.say;
+        pauses_zig.add(a, c.io, c.log, .{ .by = c.by, .from = f.from, .status = f.status, .word = f.word, .say = hold.clean(a, say) catch return, .seconds = s, .asked = f.wait_s != null });
     }
 
     /// What the user reads of it, and what they can do.

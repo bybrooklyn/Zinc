@@ -85,6 +85,24 @@ test "busy, asked to wait, then an answer; the wait is told" {
     try t.expectEqual(@as(usize, 5), s.f.seen.items.len);
 }
 
+test "a pause: who wants it is named, also behind the provider, and the reason is written down without the key" {
+    var s: Set = undefined;
+    try s.init(&.{
+        .{ .status = "429 Too Many Requests", .extra = "Retry-After: 3\r\n", .body = "{\"error\":{\"code\":429,\"message\":\"Provider returned error\",\"metadata\":{\"provider_name\":\"Mistral\",\"raw\":\"tokens per minute, sk-the-key-1\"}}}" },
+        .{ .body = hello },
+    });
+    defer s.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const a = s.ar.allocator();
+    s.c.log = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "pauses.log" });
+    var r = try s.reply();
+    defer r.deinit(t.allocator);
+    try t.expect(std.mem.startsWith(u8, s.screen.said.items, "Mistral (through Xprov) wants a pause. Trying again in 3 s\n"));
+    const l = try tmp.dir.readFileAlloc(io, "pauses.log", a, .limited(9999));
+    try t.expect(std.mem.indexOf(u8, l, "status 429  waits 3 s (they asked for it)  from \"Mistral\"") != null and std.mem.endsWith(u8, l, "tokens per minute, (the key)\n"));
+}
+
 test "errors in plain words, without the key, and nothing is asked twice in vain" {
     const E = struct { []const u8, []const u8, []const u8 };
     for ([_]E{
