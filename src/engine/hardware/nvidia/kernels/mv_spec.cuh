@@ -626,6 +626,11 @@ template <unsigned C, unsigned T, unsigned RW, class O, bool ONE = false> __devi
 // (src/engine/hardware/nvidia/kernels/mv_spec_instances.inc); a test checks the PTX has each.
 #include "mv_spec_instances.inc"
 
+// DSpine2's mlp.down_proj (2048 x 6144): 6144 is no trunk width, so it has this form alone (gpu.zig skinnySpec).
+extern "C" __global__ void __launch_bounds__(256) mms_q8q8_6144_32(const unsigned char *w, const signed char *xq, const float *xs, MMS_OUT) {
+    mvsQ8Q8<6144, 32, skinnyRW<6144 / 16 / 32, 32, 1>()>(w, xq, xs, MMS_GROUP, rows, n);
+}
+
 // k_q6_unpack: q6g rows to the int8 rows uploadQ8 makes (the codes, the f16 scales, zero padding),
 // one block a row; the int8 GEMMs then read a q6 weight through a scratch copy
 extern "C" __global__ void __launch_bounds__(256) k_q6_unpack(const unsigned char *src, unsigned char *dst, unsigned rows, unsigned cols) {

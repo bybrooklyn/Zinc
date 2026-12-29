@@ -6,6 +6,7 @@ pub const Gpu = @import("../../../hardware/gpu.zig").Gpu;
 const hal = @import("../../../hardware/hal.zig");
 pub const Taps = @import("../taps.zig").Taps;
 const designs = @import("../dspine2_design.zig");
+const mv_spec = @import("../../../hardware/nvidia/mv_spec.zig");
 const dspine2 = @import("../dspine2.zig");
 const Ptr = dspine2.Ptr;
 const H = dspine2.H;
@@ -38,6 +39,7 @@ pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embe
     const d = try gpa.create(DSpine2);
     d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
     errdefer d.deinit();
+    d.q4 = std.mem.eql(u8, std.mem.span(std.c.getenv("ZINC_DS2_4BIT") orelse "0"), "1");
     d.taps.tail = 3;
     d.taps.stay = true;
     inline for (kernel_names) |n| @field(d.kn, n[0]) = try gpu.func(n[1]);
@@ -45,23 +47,26 @@ pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embe
     const was = gpu.weights;
     gpu.weights = .mtp; // the ledger's account for drafters, as the plan counts it
     defer gpu.weights = was;
+    d.ring = try hal.Backend.allocHostRing(dice_out * 4);
+    d.got = @as([*]f32, @ptrCast(@alignCast(d.ring.host_ptr.?)))[0..dice_out];
+    gpu.hand.map(d.ring);
     d.lm = gpu.find(lm_head).?;
     d.lm_rb = @intCast(Gpu.q8gRowBytes(H, 6));
     try d.weights(embed);
     inline for (.{
-        .{ "taps", 6 * H },   .{ "bnd", 6 * H },    .{ "ea", H },                .{ "tmp", 5 * H },
-        .{ "cat", 3 * H },    .{ "md", H },         .{ "lat", 6 * 512 },         .{ "c5", 5 * H },
-        .{ "cx", 5 * H },     .{ "h", B * H },      .{ "hn", B * H },            .{ "hc", B * H },
-        .{ "hq", B * H },     .{ "dyn", B * 512 },  .{ "qi", B * 8192 },         .{ "q", B * 4096 },
-        .{ "ki", B * 512 },   .{ "k", B * 512 },    .{ "v", B * 512 },           .{ "ao", B * 4096 },
-        .{ "st", B * 32 },    .{ "o", B * H },      .{ "g", B * 6144 },          .{ "u", B * 6144 },
-        .{ "gq", B * H },     .{ "gk", B * 10304 }, .{ "go", B * 4096 },         .{ "steer", B * H },
-        .{ "r", B * H },      .{ "lc", S * core },  .{ "cl", S * 1024 },         .{ "ids", S * 512 },
-        .{ "ld", S * 512 },   .{ "ix", S * 8704 },  .{ "pr", S * 8704 },         .{ "cnt", 8 },
-        .{ "ep", B * H },     .{ "en", B * 2560 },  .{ "hs", B * 1536 },         .{ "sp", B * 512 },
-        .{ "um", B * 512 },   .{ "si", B * 1024 },  .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
-        .{ "tin", 2560 },     .{ "ks", B * H },     .{ "vs", B * H },            .{ "sc", cand },
-        .{ "out", dice_out }, .{ "at", at_dice },   .{ "lst", layers * list },   .{ "n_lst", layers },
+        .{ "taps", 6 * H },   .{ "bnd", 6 * H },             .{ "ea", H },                .{ "tmp", 5 * H },
+        .{ "cat", 3 * H },    .{ "md", H },                  .{ "lat", 6 * 512 },         .{ "c5", 5 * H },
+        .{ "cx", 5 * H },     .{ "h", B * H },               .{ "hn", B * H },            .{ "hc", B * H },
+        .{ "hq", B * H },     .{ "dyn", B * 512 },           .{ "qi", B * 8192 },         .{ "q", B * 4096 },
+        .{ "ki", B * 512 },   .{ "k", B * 512 },             .{ "v", B * 512 },           .{ "ao", B * 4096 },
+        .{ "st", B * 32 },    .{ "o", B * H },               .{ "g", B * 6144 },          .{ "u", B * 6144 },
+        .{ "gq", B * H },     .{ "gk", B * (2048 + 10304) }, .{ "go", B * 4096 },         .{ "steer", B * H },
+        .{ "r", B * H },      .{ "lc", S * core },           .{ "cl", S * 1024 },         .{ "ids", S * 512 },
+        .{ "ld", S * 512 },   .{ "ix", S * 8704 },           .{ "pr", S * 8704 },         .{ "cnt", 8 },
+        .{ "ep", B * H },     .{ "en", B * 2560 },           .{ "hs", B * 1536 },         .{ "sp", B * 512 },
+        .{ "um", B * 512 },   .{ "si", B * 1024 },           .{ "lg", B * lm_head.rows }, .{ "ci", B * cand },
+        .{ "tin", 2560 },     .{ "ks", B * H },              .{ "vs", B * H },            .{ "sc", cand },
+        .{ "out", dice_out }, .{ "at", at_dice },            .{ "lst", layers * list },   .{ "n_lst", layers },
         .{ "wk", list * 256 },   .{ "wv", list * 256 }, // K and V unpacked to bf16, a layer at a time
         .{ "zero", H },          .{ "pa", 33 * B * 4096 },
         .{ "pst", 33 * B * 32 },
@@ -138,9 +143,16 @@ pub fn rawOf(d: *DSpine2, n: []const u8) !Ptr {
     return d.raw((d.ckpt.get(n) orelse return error.MissingTensor).data);
 }
 
-pub fn up(d: *DSpine2, m: Mat) !Mat {
+/// ZINC_DS2_4BIT=1: the layers' and the corrector's matrices of the widths the 4-bit kernels are built
+/// for (2048, 4096) as q4g64; all others stay int8. Other drafts than int8 gives (the target checks each).
+pub fn four(d: *const DSpine2, n: []const u8, cols: usize) bool {
+    return d.q4 and (std.mem.startsWith(u8, n, "layers.") or std.mem.startsWith(u8, n, "tail_corrector.")) and
+        mv_spec.choices(.q4q8, cols).len != 0;
+}
+
+pub fn up(d: *DSpine2, m: Mat, q4: bool) !Mat {
     try d.mats.ensureUnusedCapacity(d.gpa, 1);
-    try d.gpu.uploadQ8(m);
+    if (q4) try d.gpu.uploadQ4(m) else try d.gpu.uploadQ8(m);
     d.mats.appendAssumeCapacity(m);
     return m;
 }
@@ -150,7 +162,7 @@ pub fn group(d: *DSpine2, ns: []const []const u8) ![]const Mat {
     const ms = try d.arena.allocator().alloc(Mat, ns.len);
     for (ms, ns) |*m, n| m.* = try d.matOf(n);
     try d.mats.ensureUnusedCapacity(d.gpa, ns.len);
-    try d.gpu.uploadQ8Many(ms);
+    if (d.four(ns[0], ms[0].cols)) try d.gpu.uploadQ4Many(ms) else try d.gpu.uploadQ8Many(ms);
     d.mats.appendSliceAssumeCapacity(ms);
     return ms;
 }
@@ -161,7 +173,8 @@ pub fn matOf(d: *DSpine2, n: []const u8) !Mat {
 }
 
 pub fn mat(d: *DSpine2, n: []const u8) !Mat {
-    return d.up(try d.matOf(n));
+    const m = try d.matOf(n);
+    return d.up(m, d.four(n, m.cols));
 }
 
 /// The matrices' rows one after another; scale: each row's factor (one: all rows').
@@ -182,7 +195,7 @@ pub fn join(d: *DSpine2, ns: []const []const u8, scale: []const f32) !Mat {
             w += 1;
         }
     }
-    return d.up(.{ .enc = .f32, .rows = rows, .cols = cols, .data = std.mem.sliceAsBytes(x) });
+    return d.up(.{ .enc = .f32, .rows = rows, .cols = cols, .data = std.mem.sliceAsBytes(x) }, d.four(ns[0], cols));
 }
 
 pub fn weights(d: *DSpine2, embed: Mat) !void {
@@ -241,7 +254,7 @@ pub fn weights(d: *DSpine2, embed: Mat) !void {
         d.lm_head.row(id, cr[i * H ..][0..H]);
         @memcpy(ce[i * H * 2 ..][0 .. H * 2], tb[id * H * 2 ..][0 .. H * 2]);
     }
-    e.core = try d.up(.{ .enc = .f32, .rows = core, .cols = H, .data = std.mem.sliceAsBytes(cr) });
+    e.core = try d.up(.{ .enc = .f32, .rows = core, .cols = H, .data = std.mem.sliceAsBytes(cr) }, false);
     d.core_emb = try d.raw(ce);
     if (first) {
         const ct = (d.ckpt.get("bridge.cluster_token_ids") orelse return error.MissingTensor).data;
@@ -292,6 +305,7 @@ pub fn weights(d: *DSpine2, embed: Mat) !void {
             .wy = wy,
             .q = ms[0],
             .kvzab = ms[1..],
+            .all = ms,
             .bnd = ms[0..if (wy) 2 else 1],
             .conv = if (wy) try d.raw(try std.mem.concat(a, u8, &.{ cq, (d.ckpt.get(N(&nb[5], i, "gdn_reader.conv_kv_weight")) orelse return error.MissingTensor).data })) else try d.raw(cq),
             .norm = try d.vec(N(&nb[5], i, "gdn_reader.norm.weight"), 0),

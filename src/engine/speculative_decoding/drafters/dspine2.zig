@@ -22,6 +22,7 @@ pub const AttnDev = @import("../../attention/sparse/attn_dev.zig").AttnDev;
 const State = @import("../../models/qwen4/state.zig").State;
 const KvCodec = @import("../../models/qwen4/state.zig").KvCodec;
 const spec = @import("../spec.zig");
+const mv_spec = @import("../../hardware/nvidia/mv_spec.zig");
 const sampler = @import("../../text_generation/choosing_words/sampler.zig");
 const designs = @import("dspine2_design.zig");
 const loading = @import("dspine2/loading.zig");
@@ -87,6 +88,7 @@ const Reader = struct {
     alog: Ptr = 0,
     norm: Ptr,
     out: Mat, // (second design: times the gate, which is a constant a row)
+    all: []const Mat, // q and kvzab: one upload, q first
     gate: ?Gate = null,
 };
 
@@ -113,6 +115,7 @@ const Kernels = struct {
     rms_q: hal.Func,
     conv: hal.Func,
     mul: hal.Func,
+    mul_q: hal.Func,
     silu: hal.Func,
     axpy: hal.Func,
     ctx: hal.Func,
@@ -131,6 +134,7 @@ const Kernels = struct {
     softmax: hal.Func,
     embmix: hal.Func,
     spine: hal.Func,
+    mv5: hal.Func,
     writeback: hal.Func,
     topk: hal.Func,
     tail_in: hal.Func,
@@ -141,7 +145,7 @@ const Kernels = struct {
     tail_e: hal.Func,
     dice: hal.Func,
 };
-pub const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn_part", "ds2_attn_part" }, .{ "attn_fin", "ds2_attn_fin" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "dice", "ds2_dice" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
+pub const kernel_names = .{ .{ "rms_q", "k_group_rms_q" }, .{ "rms", "k_group_rms" }, .{ "conv", "k_df_conv" }, .{ "mul", "k_silu_mul" }, .{ "mul_q", "k_silu_mul_q" }, .{ "silu", "ds2_silu" }, .{ "axpy", "ds2_axpy" }, .{ "ctx", "ds2_ctx" }, .{ "slots", "ds2_slots" }, .{ "qk", "ds2_qk" }, .{ "kv", "ds2_kv" }, .{ "keep", "ds2_keep" }, .{ "pick", "ds2_pick" }, .{ "attn_part", "ds2_attn_part" }, .{ "attn_fin", "ds2_attn_fin" }, .{ "gdn", "ds2_gdn" }, .{ "lat", "ds2_lat" }, .{ "gate", "ds2_gate" }, .{ "top2", "ds2_top2" }, .{ "gather", "ds2_gather" }, .{ "softmax", "ds2_softmax" }, .{ "embmix", "ds2_embmix" }, .{ "spine", "ds2_spine" }, .{ "mv5", "ds2_mv5" }, .{ "writeback", "ds2_writeback" }, .{ "topk", "ds2_topk" }, .{ "tail_in", "ds2_tail_in" }, .{ "tail_attn", "ds2_tail_attn" }, .{ "argmax", "ds2_argmax" }, .{ "dice", "ds2_dice" }, .{ "top16", "ds2_top16" }, .{ "hear", "ds2_hear" }, .{ "tail_e", "ds2_tail_e" } };
 
 /// What a pass reads of the target (all in VRAM but the token).
 pub const early = 3; // tokens before a look at their probabilities
@@ -197,6 +201,7 @@ pub const DSpine2 = struct {
     lm: Ptr = 0, // the target's lm_head rows (int8, a scale per 64)
     lm_rb: u32 = 0,
     lm_head: Mat,
+    q4: bool = false, // (ZINC_DS2_4BIT=1)
     l: [layers]Layer = undefined,
     hop: [hops]Hop = undefined,
     e: struct { aux_norm: Ptr, aux_down: Mat, aux_up: Mat, m_e: Ptr, m_h: Ptr, eh: Mat, s_e: Ptr, s_h: Ptr, s_down: Mat, s_up: Ptr, slot: Ptr, ctx: Mat, ctx_norm: Ptr, probs: Ptr, core: Mat, toks: Ptr = 0, novel: Ptr = 0, norm: Ptr } = undefined,
@@ -208,7 +213,8 @@ pub const DSpine2 = struct {
     conf: [B]f32 = undefined,
     n_conf: usize = 0,
     dice: spec.Dice = .{},
-    got: [dice_out]f32 = undefined, // a drawing pass's download
+    got: []f32 = &.{}, // the pass's download: page-locked and mapped, so a kernel writes it (handoff.zig)
+    ring: hal.HostRing = .{}, // got's memory (the base's)
     q_ids: [B][cand]u32 = undefined, // each draw's q (dice.drawn points here)
     q_w: [B][cand]f32 = undefined,
     min_p: f32 = 0.35, // the chance that all the `early` tokens hold, to go on
@@ -239,6 +245,10 @@ pub const DSpine2 = struct {
         for (d.owned.items) |p| d.gpu.freeDev(p);
         d.owned.deinit(d.gpa);
         if (d.table.host_ptr != null) hal.Backend.freeHostRing(&d.table);
+        if (d.ring.host_ptr != null) {
+            d.gpu.hand.unmap(d.ring);
+            hal.Backend.freeHostRing(&d.ring);
+        }
         d.seen.deinit(d.gpa);
         d.ckpt.deinit();
         d.arena.deinit();
@@ -270,6 +280,7 @@ pub const DSpine2 = struct {
     pub const vecOf = loading.vecOf;
     pub const raw = loading.raw;
     pub const rawOf = loading.rawOf;
+    pub const four = loading.four;
     pub const up = loading.up;
     pub const group = loading.group;
     pub const matOf = loading.matOf;
@@ -287,10 +298,12 @@ pub const DSpine2 = struct {
     pub const silu = steps.silu;
     pub const axpy = steps.axpy;
     pub const mul = steps.mul;
+    pub const mulRows = steps.mulRows;
     pub const conv = steps.conv;
 
     // A draft: from the last word to the next few (dspine2/drafting.zig)
     pub const draft = drafting.draft;
+    pub const contexts = drafting.contexts;
     pub const layer = drafting.layer;
     pub const bridge = drafting.bridge;
     pub const writeback = drafting.writeback;

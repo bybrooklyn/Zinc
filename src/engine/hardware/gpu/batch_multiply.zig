@@ -576,7 +576,9 @@ pub fn skinnySpec(self: *Gpu, w: Hit, enc: Mat.Enc, rows_n: usize, cols_n: usize
     const q8q8 = w.q8 and !w.fact and self.act8 and cols_n % 64 == 0;
     const sf: ?spec.Fmt = if (q8q8) (if (w.q4) .q4q8 else if (w.q6) .q6q8 else .q8q8) else if (w.q8) (if (w.gl == 5) .q8g else null) else if (enc == .bf16) .bf16 else null;
     const fmt = sf orelse return false;
-    const k = (try self.specMulti(fmt, key, cols_n)) orelse return false;
+    // (6144: DSpine2's down projection, built at T = 32 alone, mmw_q8q8's split)
+    const wide = fmt == .q8q8 and cols_n == 6144 and key >= 1024 and !self.spec.off and !hal.vulkan();
+    const k: spec.Pick = if (wide) .{ .f = try self.wideKernel(), .t = 32 } else (try self.specMulti(fmt, key, cols_n)) orelse return false;
     if (prof.on) prof.shape(rows_n, cols_n);
     const sh = spec.shapeMulti(fmt, rows_n, cols_n, k.t);
     if (q8q8) {
@@ -590,6 +592,11 @@ pub fn skinnySpec(self: *Gpu, w: Hit, enc: Mat.Enc, rows_n: usize, cols_n: usize
         try self.launch(k.f, sh.grid, sh.block, 0, &p);
     }
     return true;
+}
+
+pub fn wideKernel(self: *Gpu) !hal.Func {
+    if (self.k_w6144 == null) self.k_w6144 = try self.func("mms_q8q8_6144_32");
+    return self.k_w6144;
 }
 
 /// skinnySpec's generic twin (mmw_ / mmb_), for shapes without an mms_ kernel.
