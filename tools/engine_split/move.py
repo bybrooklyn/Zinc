@@ -98,7 +98,7 @@ def main():
     lit = re.compile(r'(@import|@embedFile|@cInclude)\("([^"\n]+)"\)|(#include\s+)"([^"\n]+)"')
     path = re.compile(r"(?<![\w.-])(src/)?((?:[a-z0-9_]+/)*[A-Za-z0-9_.-]+\.(?:zig|cuh|cu|ptx|comp|glsl|spv|metal|cpp|c|h|S|inc|json|txt|html|py|manifest))\b")
     mods = {dotted(a): dotted(b) for a, b in m.items() if a.endswith(".zig") and b.endswith(".zig")}
-    mod = re.compile(r"\b(?:" + "|".join(sorted({x.split(".")[0] for x in mods if "." in x})) + r")(?:\.[a-z0-9_]+)+")
+    mod = re.compile(r"(?<![\w.])(?:" + "|".join(sorted({x.split(".")[0] for x in mods if "." in x})) + r")(?:\.[a-z0-9_]+)+")
 
     def target(ref, at, now):
         """What `ref`, written in a file that lay at `at`, names: its new path"""
