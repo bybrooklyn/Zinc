@@ -39,6 +39,7 @@ pub fn layerWithQuant(a: *AttnDev, li: usize, proj: Ptr, out: Ptr, quant: bool) 
     const iq = proj + 4 * (2 * a.m.nh * a.m.hd + 2 * a.m.kvd());
     try a.select(x.g, iq);
     try a.keepSel(li, a.sel, a.row, 1);
+    if (x.nk != 0 and a.pos >= a.m.kb * a.m.gsz) return @import("near.zig").attend(a, x, proj, out, quant);
     try a.attendWithQuant(x.k, x.v, proj, out, quant);
 }
 

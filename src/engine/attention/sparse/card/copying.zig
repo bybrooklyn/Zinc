@@ -6,6 +6,7 @@ pub const AttnState = @import("../attn.zig").AttnState;
 pub const Rows = @import("../../../kv_cache/pages.zig").Rows;
 const fit = @import("../attn_fit.zig");
 const attn_dev = @import("../attn_dev.zig");
+const near = @import("near.zig");
 const B = attn_dev.B;
 const Ptr = attn_dev.Ptr;
 const Layer = attn_dev.Layer;
@@ -59,15 +60,19 @@ pub fn build(a: *AttnDev, st: *const State, more: usize) !void {
     const grow = a.needLong(n + more);
     const shrink = n + more <= attn_dev.long_from and a.long_held > 0; // a long grant back
     if (shrink) a.setLong(0);
-    if (n + more > a.cap or nv4 != a.nv4 or is_i8 != a.i8 or shrink or grow) {
+    const far = n + more > attn_dev.far_from and hal.api == .cuda and !hal.hip and !hal.metal and a.own_cap == null and !a.far_off and near.fits(m, (if (is_i8) m.shapeI8(false) else m.shape(nv4, false)).kvRow());
+    if (n + more > a.cap or nv4 != a.nv4 or is_i8 != a.i8 or shrink or grow or far != a.far) {
         a.dropMirror();
         sound = false; // new buffers: every row goes up
         if (grow) a.takeLong();
         a.nv4 = nv4;
         a.i8 = is_i8;
+        a.far = far;
         var want: usize = 0;
         for (a.layers) |l| want += @intFromBool(l != null);
-        const sh0 = if (is_i8) m.shapeI8(a.f8_cfg) else m.shape(nv4, a.f8_cfg);
+        var sh0 = if (is_i8) m.shapeI8(a.f8_cfg) else m.shape(nv4, a.f8_cfg);
+        sh0.far = far;
+        if (far) sh0.extra = near.layerBytes(m, sh0.kvRow());
         const rm = @max(attn_dev.min_room, if (n > attn_dev.long_from) n / 16 else n / 4); // (a longer prompt drops the mirror anyway)
         // The plan's share, in bytes: a smaller codec holds more tokens in it. Past it every layer still
         // goes on the card where the expert cache can make room: one layer on the CPU costs a token
@@ -103,14 +108,26 @@ pub fn build(a: *AttnDev, st: *const State, more: usize) !void {
                 x.keys = true;
                 continue;
             }
-            x.k = try B.allocFor(.mirror, p.cap * sh.kvRow());
-            x.v = try B.allocFor(.mirror, p.cap * sh.kvRow());
+            if (far) {
+                for ([_]*hal.HostRing{ &x.rk, &x.rv }, [_]*Ptr{ &x.k, &x.v }) |h, to| {
+                    h.* = B.allocHostRing(p.cap * sh.kvRow()) catch |e| {
+                        a.far_off = true; // (the caller drops this mirror; the next build is in VRAM)
+                        return e;
+                    };
+                    to.* = h.dev_ptr;
+                }
+                try near.make(a, x);
+            } else {
+                x.k = try B.allocFor(.mirror, p.cap * sh.kvRow());
+                x.v = try B.allocFor(.mirror, p.cap * sh.kvRow());
+            }
             x.tail = try B.allocFor(.mirror, m.D * 4);
             x.on = true;
         };
         @import("../../../hardware/gpu.zig").noteVram(.mirror);
     }
     try a.gpu.segEnd();
+    try near.forget(a);
     a.sent = 0;
     for (st.layers, a.layers) |*ls, *l| if (l.*) |*x| {
         const as = &ls.attn.?;
@@ -160,8 +177,14 @@ pub fn prefix(a: *const AttnDev, li: usize, as: *const AttnState, n: usize) Pref
 pub fn upLayer(a: *AttnDev, as: *AttnState, x: Layer, lo: usize) !void {
     const s = a.gpu.stream;
     const kv = a.kvRows(as);
-    try upRows(x.k, kv[0], lo, s);
-    try upRows(x.v, kv[1], lo, s);
+    if (a.far) {
+        if (lo < kv[0].len) try B.syncStream(s); // (a kernel on its way may still read these rows)
+        inRows(x.rk, kv[0], lo);
+        inRows(x.rv, kv[1], lo);
+    } else {
+        try upRows(x.k, kv[0], lo, s);
+        try upRows(x.v, kv[1], lo, s);
+    }
     if (a.f8) try a.upKeys8(x.g, &as.groups, lo / a.m.gsz) else try upRows(x.g, &as.groups, lo / a.m.gsz, s);
     try B.upload(x.tail, std.mem.sliceAsBytes(as.tail), s);
 }
@@ -173,6 +196,18 @@ pub fn upRows(d: Ptr, r: *const Rows, lo: usize, s: hal.Stream) !void {
         const end = @min(r.len, (t / r.pageRows() + 1) * r.pageRows());
         const p = r.pages.items[t >> r.shift] + (t & (r.pageRows() - 1)) * r.row_bytes;
         try B.upload(d + t * r.row_bytes, p[0 .. (end - t) * r.row_bytes], s);
+        t = end;
+    }
+}
+
+/// upRows into pinned RAM.
+fn inRows(h: hal.HostRing, r: *const Rows, lo: usize) void {
+    const d: [*]u8 = @ptrCast(h.host_ptr.?);
+    var t = lo;
+    while (t < r.len) {
+        const end = @min(r.len, (t / r.pageRows() + 1) * r.pageRows());
+        const p = r.pages.items[t >> r.shift] + (t & (r.pageRows() - 1)) * r.row_bytes;
+        @memcpy(d[t * r.row_bytes ..][0 .. (end - t) * r.row_bytes], p[0 .. (end - t) * r.row_bytes]);
         t = end;
     }
 }
@@ -227,6 +262,7 @@ pub fn sync(a: *AttnDev, st: *const State) !void {
     const m = a.m;
     const from = @min(a.pos, st.pos);
     try a.gpu.segEnd();
+    if (st.pos < a.pos) try near.forget(a);
     for (st.layers, a.layers) |*ls, *l| if (l.*) |*x| if (x.on) {
         const as = &ls.attn.?;
         if (a.kvRows(as)[0].len != st.pos or as.groups.len != st.pos / m.gsz) return error.KvMismatch;

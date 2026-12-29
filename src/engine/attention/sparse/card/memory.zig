@@ -89,7 +89,7 @@ pub fn free(a: *AttnDev) void {
         if (x.tail0 != 0) B.free(x.tail0);
     };
     a.gpa.free(a.layers);
-    for ([_]Ptr{ a.meta, a.sel, a.q, a.iqd, a.part, a.stage, a.kst, a.cs, a.kept_sel }) |p| if (p != 0) B.free(p);
+    for ([_]Ptr{ a.meta, a.sel, a.q, a.iqd, a.part, a.stage, a.kst, a.cs, a.kept_sel, a.near_at }) |p| if (p != 0) B.free(p);
     a.gpa.free(a.host_meta);
     a.freeRound();
     if (a.ring.host_ptr != null) B.freeHostRing(&a.ring) else a.gpa.free(a.host_stage);
@@ -106,7 +106,11 @@ pub fn hostMoved(a: *AttnDev) void {
 
 pub fn dropMirror(a: *AttnDev) void {
     for (a.layers) |*l| if (l.*) |*x| {
-        for ([_]*Ptr{ &x.k, &x.v, &x.g, &x.tail }) |p| {
+        for ([_]*hal.HostRing{ &x.rk, &x.rv }, [_]*Ptr{ &x.k, &x.v }) |h, p| if (h.host_ptr != null) {
+            B.freeHostRing(h);
+            p.* = 0;
+        };
+        for ([_]*Ptr{ &x.k, &x.v, &x.g, &x.tail, &x.nk, &x.nv, &x.book }) |p| {
             if (p.* != 0) B.free(p.*);
             p.* = 0;
         }
@@ -188,9 +192,11 @@ pub fn bytes(a: *const AttnDev) usize {
         on += @intFromBool(x.on);
         ko += @intFromBool(x.keys);
     };
-    const sh = if (a.i8) a.m.shapeI8(a.f8) else a.m.shape(a.nv4, a.f8);
+    var sh = if (a.i8) a.m.shapeI8(a.f8) else a.m.shape(a.nv4, a.f8);
+    sh.far = a.far;
+    if (a.far) sh.extra = @import("near.zig").layerBytes(a.m, sh.kvRow());
     if (on + ko == 0) return 0;
-    return fit.keysBytes(sh, on + ko, a.cap) + on * 2 * a.cap * sh.kvRow();
+    return fit.keysBytes(sh, on + ko, a.cap) + on * 2 * a.cap * sh.vramRow();
 }
 
 /// Whether n tokens want the long grant the mirror has not taken (and the plan lacks).

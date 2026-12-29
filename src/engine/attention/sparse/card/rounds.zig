@@ -85,6 +85,7 @@ pub fn roundBytes(a: *const AttnDev, n: usize) u64 {
 pub fn beginRound(a: *AttnDev, st: *State, segs: []const usize) !void {
     var n: usize = 0;
     for (segs) |l| n += l;
+    if (n > 48) try @import("near.zig").forget(a); // (its groups could be kept and then written again)
     const mw = a.metaWords();
     try a.roundBufs(n);
     const r2 = a.m.rot / 2;
@@ -148,7 +149,7 @@ pub fn layerRows(a: *AttnDev, li: usize, n: usize, proj: Ptr, out: Ptr) !void {
     const qd = m.nh * m.hd;
     const kvd = m.kvd();
     const pw = 2 * qd + 2 * kvd + (m.ih + 1) * m.D;
-    if (a.i8 or a.twoLevel() or n > a.bcap or !a.rows_on or a.cap / m.gsz > a.rscores_n) { // no room: the per-row loop
+    if (a.i8 or a.far or a.twoLevel() or n > a.bcap or !a.rows_on or a.cap / m.gsz > a.rscores_n) { // no room: the per-row loop
         return a.layerRange(li, 0, n, proj, out);
     }
     try a.loadRows();
@@ -238,7 +239,7 @@ pub fn layerRange(a: *AttnDev, li: usize, t0: usize, n: usize, proj0: Ptr, out0:
     const rep = if (m.nkv != 0 and m.nh % m.nkv == 0) m.nh / m.nkv else 0;
     const qh: usize = if (a.nv4 or a.i8) 4 else 2;
     const ng = @max(1, a.cap / m.gsz);
-    const can_batch = n >= 2 and !a.twoLevel() and a.batch_k[0] != null and a.r_q != 0 and a.r_sel != 0 and a.r_part != 0 and a.r_scores != 0 and n * ng <= a.r_scores_cap and rep >= qh and rep % qh == 0 and m.hd <= 256 and m.hd % 32 == 0;
+    const can_batch = n >= 2 and !a.far and !a.twoLevel() and a.batch_k[0] != null and a.r_q != 0 and a.r_sel != 0 and a.r_part != 0 and a.r_scores != 0 and n * ng <= a.r_scores_cap and rep >= qh and rep % qh == 0 and m.hd <= 256 and m.hd % 32 == 0;
     if (!can_batch) {
         for (0..n) |i| try a.layerAt(li, t0 + i, proj0 + i * pw * 4, out0 + i * q_dim * 4);
         return;

@@ -13,10 +13,19 @@ pub const Shape = struct {
     nv4: bool = false,
     i8: bool = false,
     f8: bool = false,
+    /// K and V lie in pinned RAM the card reads: no VRAM for them.
+    far: bool = false,
+    /// VRAM a layer beside that (the groups kept near).
+    extra: usize = 0,
 
     /// Bytes of a token's K (or V) row, every KV head.
     pub fn kvRow(s: Shape) usize {
         return if (s.i8) s.nkv * int8kv.rowBytes(s.hd) else if (s.nv4) s.nkv * nvfp4.rowBytes(s.hd) else s.nkv * s.hd * 2;
+    }
+
+    /// The VRAM of that row.
+    pub fn vramRow(s: Shape) usize {
+        return if (s.far) 0 else s.kvRow();
     }
 
     /// Bytes of a group's index key.
@@ -27,13 +36,13 @@ pub const Shape = struct {
     /// VRAM of a mirror of cap tokens over `layers` layers (scores shared).
     pub fn bytes(s: Shape, layers: usize, cap: usize) usize {
         const ng = cap / s.gsz;
-        return layers * (2 * cap * s.kvRow() + ng * s.keyRow() + s.D * 4) + ng * 4;
+        return layers * (2 * cap * s.vramRow() + ng * s.keyRow() + s.D * 4 + s.extra) + ng * 4;
     }
 
     /// The most tokens `layers` layers fit in budget bytes.
     pub fn maxTokens(s: Shape, layers: usize, budget: usize) usize {
-        const per = @as(f64, @floatFromInt(layers * 2 * s.kvRow())) + @as(f64, @floatFromInt(layers * s.keyRow() + 4)) / @as(f64, @floatFromInt(s.gsz));
-        const fixed = layers * s.D * 4;
+        const per = @as(f64, @floatFromInt(layers * 2 * s.vramRow())) + @as(f64, @floatFromInt(layers * s.keyRow() + 4)) / @as(f64, @floatFromInt(s.gsz));
+        const fixed = layers * (s.D * 4 + s.extra);
         if (budget <= fixed) return 0;
         return @intFromFloat(@as(f64, @floatFromInt(budget - fixed)) / per);
     }
@@ -45,7 +54,7 @@ pub const Plan = struct { cap: usize, layers: usize, keys: usize = 0, f8: bool =
 
 /// VRAM of `layers` layers' keys alone at cap tokens (scores shared).
 pub fn keysBytes(s: Shape, layers: usize, cap: usize) usize {
-    return layers * ((cap / s.gsz) * s.keyRow() + s.D * 4) + cap / s.gsz * 4;
+    return layers * ((cap / s.gsz) * s.keyRow() + s.D * 4 + s.extra) + cap / s.gsz * 4;
 }
 
 /// plan, or when not every layer fits whole, index keys for as many layers as fit (the
@@ -62,7 +71,7 @@ pub fn planKeys(s: Shape, layers: usize, n: usize, more: usize, room: usize, min
         var kl = layers;
         while (kl > 0 and keysBytes(s, kl, cap) > budget) kl -= 1;
         if (kl == 0) continue;
-        const full = @min(kl, (budget - keysBytes(s, kl, cap)) / (2 * cap * s.kvRow()));
+        const full = if (s.far) kl else @min(kl, (budget - keysBytes(s, kl, cap)) / (2 * cap * s.kvRow()));
         const q: Plan = .{ .cap = cap, .layers = full, .keys = kl - full, .f8 = s.f8 };
         const ms = cost(q, layers, n);
         if (ms < best_ms) {

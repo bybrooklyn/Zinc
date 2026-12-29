@@ -598,6 +598,41 @@ extern "C" __global__ void __launch_bounds__(128) k_attn_attend(const float *q, 
     ad_attend<false>(q, K, V, sel, meta, part, nh, nkv, hd, gsz, kb, chunk, scale, 0);
 }
 
+// K and V in pinned RAM (attn_dev.zig: far): a layer keeps C of its groups in VRAM (group g in slot g % C). One block turns
+// the picks into places there: at[i] = its slot, or C + i for one that finds its slot taken by another pick or is young
+// enough to be rewritten (a refused guess); from[i] = the group to fetch, ~0 for one that is there. book: tags[C],
+// stamps[C], the launch count. The open group goes to place C + kb, and meta2 says so to the attend kernels.
+extern "C" __global__ void __launch_bounds__(512) k_attn_near(const unsigned *sel, const unsigned *meta, unsigned *book,
+    unsigned *at, unsigned *from, unsigned *meta2, unsigned C, unsigned gsz, unsigned kb, unsigned young) {
+    unsigned i = threadIdx.x, n_tok = meta[0], ng = n_tok / gsz, id = book[2 * C] + 1;
+    unsigned g = i < kb ? sel[i] : 0, s = g % C;
+    bool may = i < kb && g + young < ng, hit = may && book[s] == g;
+    if (hit) book[C + s] = id;
+    __syncthreads();
+    if (i < kb) {
+        bool mine = may && !hit && atomicExch(&book[C + s], id) != id;
+        if (mine) book[s] = g;
+        at[i] = hit || mine ? s : C + i;
+        from[i] = hit ? ~0u : g;
+    }
+    __syncthreads();
+    if (i == 0) {
+        book[2 * C] = id;
+        from[kb] = n_tok % gsz ? ng : ~0u;
+        meta2[0] = (C + kb) * gsz + n_tok % gsz;
+    }
+}
+
+// The groups `from` names, K and V (a block each), from RAM to their places. words: 16-byte words a group (at most 256).
+extern "C" __global__ void __launch_bounds__(256) k_attn_fetch(const uint4 *K, const uint4 *V, uint4 *nK, uint4 *nV,
+    const unsigned *at, const unsigned *from, unsigned C, unsigned kb, unsigned words) {
+    unsigned p = blockIdx.x >> 1, g = from[p], w = threadIdx.x;
+    if (g == ~0u || w >= words) return;
+    size_t to = (size_t)(p == kb ? C + kb : at[p]) * words + w;
+    if (blockIdx.x & 1) nV[to] = V[(size_t)g * words + w];
+    else nK[to] = K[(size_t)g * words + w];
+}
+
 // Register-only GQA FlashDecoding: block of 4 warps (128 threads) computes QH query heads
 // sharing one KV head (grid.x = nh / QH, grid.y = splits). Zero SMEM/barriers in the token
 // loop; K and V are loaded and dequantized once per QH heads (QH=2 for BF16, QH=4 for NVFP4/I8).

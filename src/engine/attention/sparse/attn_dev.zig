@@ -143,7 +143,19 @@ pub fn vramShort(cfg: *const Config, layers: usize, nv4: bool, tokens: usize, fr
 /// A layer's mirror (K, V rows; group keys; the open group's sum) and its norms; on when
 /// mirrored (else its core runs on the CPU).
 /// keys: only its index keys mirrored (kg of them current), its core on the CPU (pick).
-pub const Layer = struct { k: Ptr = 0, v: Ptr = 0, g: Ptr = 0, tail: Ptr = 0, norms: Ptr = 0, tail0: Ptr = 0, on: bool = false, keys: bool = false, kg: usize = 0 };
+pub const Layer = struct { k: Ptr = 0, v: Ptr = 0, g: Ptr = 0, tail: Ptr = 0, norms: Ptr = 0, tail0: Ptr = 0, on: bool = false, keys: bool = false, kg: usize = 0, rk: hal.HostRing = .{}, rv: hal.HostRing = .{}, nk: Ptr = 0, nv: Ptr = 0, book: Ptr = 0 };
+
+/// From this many tokens on a mirror's K and V lie in pinned RAM and the kernels read the 512 groups they picked
+/// over PCIe, once: near_groups of a layer's stay in VRAM (card/near.zig), as the index keys do. ZINC_KV_RAM=N; maxInt:
+/// never. CUDA only.
+pub var far_from: usize = std.math.maxInt(usize);
+
+/// Groups a layer keeps in VRAM of a K and V in RAM.
+pub const near_groups = 4096;
+
+pub fn farFromEnv() void {
+    if (libc.getenv("ZINC_KV_RAM")) |v| far_from = std.fmt.parseInt(usize, std.mem.span(v), 10) catch far_from;
+}
 
 /// Tokens of room past the context when the mirror is (re)built (tests shrink it).
 pub var min_room: usize = 1024;
@@ -249,6 +261,7 @@ pub const AttnDev = struct {
     combine_q: hal.Func,
     nv4: bool = false, // the mirror's K/V are NVFP4 (the host's codec at build)
     i8: bool = false, // the mirror's K/V are int8
+    far: bool = false, // they lie in pinned RAM (far_from)
     f8: bool = false, // its index keys are FP8
     f8_cfg: bool = false, // asked for (else FP8 only when f32 keys do not fit)
     iqd: Ptr = 0, // a keys-only layer's index queries (pick)
@@ -268,6 +281,9 @@ pub const AttnDev = struct {
     keep_f: hal.Func = null,
     row: usize = 0, // the row layerAt runs
     kst: Ptr = 0, // a page of f32 keys on the way to FP8
+    near_f: [2]hal.Func = @splat(null), // k_attn_near, k_attn_fetch
+    near_at: Ptr = 0, // the picks' places [kb], what to fetch [kb + 1], the attend's meta [4]
+    far_off: bool = false, // no RAM for that: not asked again
     stale: bool = true,
     off: bool = false, // building failed (out of VRAM): the CPU core until the next push
     st: ?*const State = null,

@@ -153,7 +153,10 @@ pub fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !*Dev {
         devstep.gpu_attn = !std.mem.eql(u8, std.mem.span(v), "0");
     } else if (!@import("builtin").is_test) devstep.gpu_attn = true;
     // ZINC_KV_VRAM_ONLY=1: refuse or stop instead of the CPU attention core
-    if (!@import("builtin").is_test) attn_dev.vramOnlyFromEnv();
+    if (!@import("builtin").is_test) {
+        attn_dev.vramOnlyFromEnv();
+        attn_dev.farFromEnv();
+    }
     if (attn_dev.vram_only and !devstep.gpu_attn) std.debug.print("zn: ZINC_KV_VRAM_ONLY is set but ZINC_GPU_ATTN=0 keeps attention on the CPU: every request will be refused\n", .{});
     // the PLE core on the GPU (ZINC_PLE_GPU=1)
     if (libc.getenv("ZINC_PLE_GPU")) |v| devstep.ple_gpu = !std.mem.eql(u8, std.mem.span(v), "0");
