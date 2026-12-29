@@ -58,8 +58,13 @@ test "new dirs: a git pull that brings .claude runs to its end, and then it is a
             try rig.has(g.out.written(), "New folder .claude, from `git pull -q ./o.git main`");
             try testing.expectEqual(@as(usize, 0), s.all.len);
             try testing.expectEqual(@as(usize, 1), s.held.len);
+            // held whatever comes into it, also below, until its line is taken out
+            try host(&g, "mkdir -p .claude/skills/more && printf -- '---\\ndescription: later\\n---\\n' > .claude/skills/more/SKILL.md");
+            try testing.expectEqual(@as(usize, 0), (try loaded(&g)).all.len);
+            try host(&g, "mkdir -p .agents/skills && ln -s ../../.claude/skills/x .agents/skills/link");
+            try testing.expectEqual(@as(usize, 0), (try loaded(&g)).all.len);
             try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(g.ar.allocator(), "{s}/.zinc/held-folders", .{g.k.home}), .data = "" });
-            try testing.expectEqual(@as(usize, 1), (try loaded(&g)).all.len);
+            try testing.expectEqual(@as(usize, 2), (try loaded(&g)).all.len);
         } else if (answer.?[0] == 'y') {
             try rig.has(g.s.seen.items[1], "the user keeps it");
             try testing.expectEqual(@as(usize, 1), s.all.len);
@@ -83,6 +88,22 @@ test "new dirs: one that is there is no news; one in a subfolder is" {
     try g.c.send("go");
     try testing.expectEqual(@as(usize, 0), g.answers.len);
     try testing.expect(there(&g, ".claude") and !there(&g, "sub/.agents") and there(&g, "sub/.agents.refused/skills"));
+}
+
+test "new dirs: where a look is slow, the one after a command serves the next; too many folders are said once" {
+    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: rig.Rig = undefined;
+    const run = comptime rig.calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"mkdir -p a/b c/d\\\"}" }, .{ "run_command", "{\\\"command\\\":\\\"mkdir .zinc\\\"}" } });
+    try g.init(&.{ run, rig.says("ok") });
+    defer g.deinit();
+    try start(&g);
+    g.k.folders.slow_ms = -1;
+    g.k.folders.most = 2;
+    g.answers = &.{"y"};
+    try g.c.send("go");
+    errdefer std.debug.print("{s}\n", .{g.out.written()});
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, g.out.written(), "more than 2 folders"));
 }
 
 test "new dirs: what a command in the background brings is asked about when it has ended" {
@@ -115,4 +136,19 @@ test "new dirs: \"always\" says so when allowed.json cannot be read, and leaves 
     try testing.expectEqual(@as(usize, 0), g.answers.len);
     try rig.has(g.out.written(), "allowed.json cannot be read");
     try testing.expectEqualStrings("{broken", try std.Io.Dir.cwd().readFileAlloc(io, g.k.allow_file, g.ar.allocator(), .limited(64)));
+}
+
+test "new dirs: a held-folders that cannot be read loads no skill, and the chat says so at its start" {
+    var g: rig.Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    try start(&g);
+    const a = g.ar.allocator();
+    try g.tmp.dir.createDirPath(io, ".claude/skills/x");
+    try g.tmp.dir.writeFile(io, .{ .sub_path = ".claude/skills/x/SKILL.md", .data = "---\ndescription: d\n---\n" });
+    try std.Io.Dir.cwd().createDirPath(io, try std.fmt.allocPrint(a, "{s}/.zinc/held-folders", .{g.k.home})); // a folder is not read as a file
+    g.c.skills = try loaded(&g);
+    try testing.expectEqual(@as(usize, 0), g.c.skills.all.len);
+    try @import("new_dirs.zig").atStart(&g.c);
+    try rig.has(g.out.written(), "held-folders cannot be read, so no skills are loaded");
 }

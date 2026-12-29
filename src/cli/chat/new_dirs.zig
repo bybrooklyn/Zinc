@@ -15,6 +15,10 @@ pub const New = struct {
     said: std.ArrayList([]const u8) = .empty, // for the user, at the end of the exchange
     behind: [160]u8 = undefined, // the last command that went on in the background
     behind_n: usize = 0, // (0: none runs that was not looked after)
+    most: usize = 20_000, // folders that a look goes through
+    cut: bool = false, // one had more, and that was said
+    slow_ms: i64 = 30, // past this the look after a command stands for the one before the next
+    slow: u64 = 0, // where the last one took longer: a hash of the root
 
     pub fn deinit(n: *New, gpa: Allocator) void {
         var it = n.seen.keyIterator();
@@ -45,7 +49,8 @@ pub const New = struct {
 /// Before a command: what is there now is no news. (Not while one runs in the background.)
 pub fn before(c: *Coder, a: Allocator, sink: Sink) ![]const u8 {
     if (c.folders.behind_n > 0) return turn(c, a, sink);
-    for (try scan(a, c.project.io, c.project.root)) |d| try c.folders.know(c.project.gpa, d);
+    if (c.folders.slow == std.hash.Wyhash.hash(0, c.project.root)) return "";
+    for (try scan(c, a)) |d| try c.folders.know(c.project.gpa, d);
     return "";
 }
 
@@ -84,10 +89,16 @@ pub fn look(chat: *@import("repl.zig").Chat) !void {
     c.folders.said.clearRetainingCapacity();
 }
 
+/// held_dirs.zig's folders, said at the start of a chat.
+pub fn atStart(c: *@import("repl.zig").Chat) !void {
+    if (c.skills.unread) try c.fail("~/.zinc/held-folders cannot be read, so no skills are loaded. Make it a file you can read, or delete it, which frees every folder held in it.", .{});
+    for (c.skills.held) |d| try c.note("{s} came from a command and nobody was asked: its skills are not loaded. To load them, take its line out of ~/.zinc/held-folders.", .{d});
+}
+
 /// The chat ends, and its commands have: what came since the last look is held, unasked.
 pub fn leave(c: *Coder, a: Allocator) !void {
     if (c.folders.behind_n == 0 or c.home.len == 0) return;
-    for (try scan(a, c.project.io, c.project.root)) |d| {
+    for (try scan(c, a)) |d| {
         if (!c.folders.seen.contains(d)) try held.add(a, c.project.io, c.home, d);
     }
 }
@@ -95,7 +106,11 @@ pub fn leave(c: *Coder, a: Allocator) !void {
 fn review(c: *Coder, a: Allocator, cmd: []const u8, sink: Sink) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     const io = c.project.io;
-    for (try scan(a, io, c.project.root)) |d| {
+    const t0 = std.Io.Clock.awake.now(io).nanoseconds;
+    const found = try scan(c, a);
+    const took = @divTrunc(std.Io.Clock.awake.now(io).nanoseconds - t0, std.time.ns_per_ms);
+    c.folders.slow = if (took > c.folders.slow_ms) std.hash.Wyhash.hash(0, c.project.root) else 0;
+    for (found) |d| {
         if (c.folders.seen.contains(d)) continue;
         const rel = d[c.project.root.len + 1 ..];
         if (sink.approve == null) {
@@ -139,11 +154,13 @@ fn aside(a: Allocator, io: std.Io, dir: []const u8) !?[]const u8 {
 }
 
 /// The agents' folders (and links of their names) in `root` and below, but in folders a build makes.
-fn scan(a: Allocator, io: std.Io, root: []const u8) ![]const []const u8 {
+fn scan(c: *Coder, a: Allocator) ![]const []const u8 {
+    const io = c.project.io;
+    const root = c.project.root;
     var out: std.ArrayList([]const u8) = .empty;
     var todo: std.ArrayList([]const u8) = .empty;
     try todo.append(a, root);
-    var left: usize = 20_000; // folders
+    var left = c.folders.most;
     while (todo.pop()) |at| {
         var d = cwd().openDir(io, at, .{ .iterate = true, .follow_symlinks = false }) catch continue;
         defer d.close(io);
@@ -157,10 +174,15 @@ fn scan(a: Allocator, io: std.Io, root: []const u8) ![]const []const u8 {
                 try out.append(a, try std.fs.path.join(a, &.{ at, e.name }));
                 continue;
             }
-            const skip = e.kind != .directory or left == 0 or std.mem.eql(u8, e.name, ".git") or for (build_dirs) |x| {
+            const skip = e.kind != .directory or std.mem.eql(u8, e.name, ".git") or for (build_dirs) |x| {
                 if (std.mem.eql(u8, x, e.name)) break true;
             } else false;
             if (skip) continue;
+            if (left == 0) {
+                if (!c.folders.cut) try c.folders.tell(c.project.gpa, "This project has more than {d} folders: a new .claude, .zinc or .agents beyond them goes unnoticed.", .{c.folders.most});
+                c.folders.cut = true;
+                continue;
+            }
             left -= 1;
             try todo.append(a, try std.fs.path.join(a, &.{ at, e.name }));
         }

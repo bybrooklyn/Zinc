@@ -881,7 +881,7 @@ pub const Ctx = struct {
             if (x.unwell.len > 0) try c.note("{s} {s} answers here until then; /model starts it again.", .{ x.unwell, if (x.who) |w| w.label() else "Another model" });
             if (@import("../server/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../server/settings_api.zig").damaged_text});
             if (x.who) |w| if (w.s.damaged) try c.fail("{s}", .{@import("providers/store.zig").Store.damaged_text});
-            try saidHeld(c);
+            try @import("chat/new_dirs.zig").atStart(c);
             const allowed = @import("chat/allowed.zig");
             if (c.coder) |k| if (allowed.damaged(x.arena, x.io, k.allow_file)) try c.fail("{s}", .{allowed.damaged_text});
             if (try x.applyFlagSettings(c)) |code| break :blk code;
@@ -905,7 +905,7 @@ pub const Ctx = struct {
         if (x.one_shot) {
             if (try x.applyFlagSettings(c)) |code| return code;
             try x.loadInstructions(c);
-            try saidHeld(c);
+            try @import("chat/new_dirs.zig").atStart(c);
             if (x.o.image) |path| {
                 if (!try c.attach(path)) return @backingInt(config.ExitCode.usage);
             }
@@ -919,11 +919,6 @@ pub const Ctx = struct {
         return 0;
     }
 };
-
-/// held_dirs.zig's folders, at the start of a chat.
-fn saidHeld(c: *repl.Chat) !void {
-    for (c.skills.held) |d| try c.note("{s} came from a command and nobody was asked: its skills are not loaded. To load them, take its line out of ~/.zinc/held-folders.", .{d});
-}
 
 /// What a chat without tools says of itself at its start.
 fn noTools(local: bool, flag: bool) []const u8 {

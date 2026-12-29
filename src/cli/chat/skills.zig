@@ -43,6 +43,8 @@ pub const Skills = struct {
     rules: []const u8 = "",
     /// The project's folders that are not loaded from until the user says so (held_dirs.zig).
     held: []const []const u8 = &.{},
+    /// ~/.zinc/held-folders is there and cannot be read: nothing at all was loaded.
+    unread: bool = false,
 
     /// Text of the repository's is in the prompt or can get there (instructions.fromProject).
     pub fn fromProject(s: *const Skills) bool {
@@ -145,6 +147,7 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
     var own: [places.len]?[]const u8 = undefined;
     for (places, &own) |p, *o| o.* = instructions.realDir(a, io, try std.fs.path.join(a, &.{ home, p }));
     var kept: std.ArrayList([]const u8) = .empty;
+    const held_ = held.list(a, io, home) catch return .{ .unread = true };
     var n = up.len;
     while (n > 0) : (n -= 1) for (places) |p| {
         const at = try std.fs.path.join(a, &.{ up[n - 1], p });
@@ -154,11 +157,17 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
         } else false;
         if (mine) continue; // started in HOME, or HOME is a repository
         const by_name = std.fs.path.dirname(at).?; // held by the name it has, or by where it lies
-        if (try held.holds(a, io, home, by_name)) {
+        if (held.holds(held_, by_name)) {
             try kept.append(a, by_name);
-        } else if (try held.holds(a, io, home, std.fs.path.dirname(real).?)) {
+        } else if (held.holds(held_, real)) {
             try kept.append(a, std.fs.path.dirname(real).?);
         } else try scan(a, io, at, up[0], &list);
+    };
+    var i: usize = 0; // one skill that is a link into a held folder
+    while (i < list.items.len) if (held.holds(held_, list.items[i].dir)) {
+        _ = list.orderedRemove(i);
+    } else {
+        i += 1;
     };
     for (places, own) |p, o| if (o != null) try scan(a, io, try std.fs.path.join(a, &.{ home, p }), null, &list);
     std.mem.sort(Skill, list.items, {}, struct {
