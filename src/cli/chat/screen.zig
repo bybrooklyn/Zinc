@@ -17,8 +17,8 @@ pub const leave = "\x1b[?1002l\x1b[?1006l\x1b[r\x1b[?7h\x1b[?1049l";
 pub const keys_on = "\x1b[>5u";
 pub const keys_off = "\x1b[<u";
 
-/// Text, changes, bars and lines across end here together, however wide the window is.
-pub const cap = 150;
+/// Text, changes, bars and lines across go as far as the window does. (No window is wider than this.)
+pub const cap = 500;
 
 /// The column before which text ends in a window of `width`: two are free at the right, as at the left.
 pub fn edge(width: usize) usize {
@@ -83,7 +83,7 @@ pub const Screen = struct {
     mark: ?[2]Spot = null, // from where the button went down to where it is
     /// Over the text of a window that is scrolled up: in its first row the message of the user's that this
     /// is the answer to, in its last one the way back (dock.zig; "": it stands elsewhere).
-    foot: [160]u8 = undefined,
+    foot: [500]u8 = undefined, // (with the empty columns before it)
     foot_n: usize = 0,
     over: [2]bool = .{ false, false }, // whether they stood there in the last picture
     more: bool = false, // text came since it was scrolled up
@@ -997,6 +997,10 @@ pub fn seq(s: []const u8) usize {
         return s.len;
     }
     return 2;
+}
+
+test "screen: the text goes to the right edge of a wide window, two columns stay free" {
+    for ([_]usize{ 80, 170, 300 }) |w| try std.testing.expectEqual(w - 2, edge(w));
 }
 
 test "screen: what is written, scrolled and resized shows as it would in the terminal" {

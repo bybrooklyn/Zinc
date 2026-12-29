@@ -192,8 +192,6 @@ pub const Dock = struct {
     footed: bool = false,
     menu_rows: usize = 0, // so many it had since it opened,
     menu_wide: usize = 0, // and so many columns the names
-    under_rows: usize = 0, // the most that the list of those at work had
-    was_listed: bool = false,
     parks: bool = false, // the cursor's place changed in this picture
     moved: bool = false, // by the user's own hand (the wheel, a mark)
     anew: bool = false, // nothing on the screen is counted on: all of it at once
@@ -658,6 +656,7 @@ pub const Dock = struct {
         // stands alone
         const up = d.below() > 0;
         var soft: usize = 0; // rows that the user opened: the text comes back when they go
+        var loose: usize = 0; // those of the subagents: it comes back with each that goes
         // (in the terminal's own history a line still being written has no blank one under it yet)
         if ((up or (d.scr == null and !d.fresh)) and v.aside.len + v.sent.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
         if (!up and v.sent.len > 0) d.lines(v.sent);
@@ -723,7 +722,7 @@ pub const Dock = struct {
             d.hit.place = r.n;
             d.place(v);
             r.end();
-            const free_ = d.fill(low, soft);
+            const free_ = d.fill(low, soft, 0);
             d.put_rows(free_ + top, 0, false);
             return d.jumps(if (place_ > 0) free_ + place_ else 0);
         }
@@ -764,19 +763,15 @@ pub const Dock = struct {
             d.hit.under = r.n;
             d.lines(v.under);
             d.hit.under_n = r.n - d.hit.under;
-            // (rows of it go, and the line does not move for each of them; what the user looked up goes at once)
-            if (!v.listed) d.under_rows = if (d.was_listed) d.hit.under_n else @max(d.under_rows, d.hit.under_n);
-            const own = d.hit.under_n -| d.under_rows;
-            for (d.hit.under_n..@max(d.under_rows, d.hit.under_n)) |_| r.end();
+            // (it is as high as what it has: a row that goes leaves no hole, and the text takes its place)
             r.end();
-            soft += if (d.under_rows == 0) r.n - d.hit.under else own;
-        } else d.under_rows = 0;
-        d.was_listed = v.listed;
+            loose = r.n - d.hit.under;
+        }
         d.hit.place = r.n; // always the last row
         d.place(v);
         r.end();
 
-        const free_ = if (v.start) 0 else d.fill(low, soft + seen - 1);
+        const free_ = if (v.start) 0 else d.fill(low, soft + seen - 1, loose);
         d.put_rows(free_ + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
         d.jumps(if (place_ > 0) free_ + place_ else 0);
     }
@@ -805,7 +800,7 @@ pub const Dock = struct {
         d.hit.panel = 1;
         d.foot(if (d.below() > 0) v.jump else "");
         const c = v.panel_cur orelse .{ 0, 0 };
-        d.put_rows(d.fill(0, if (v.own) r.n -| 4 else 0) + 1 + c[0], c[1], v.panel_cur != null);
+        d.put_rows(d.fill(0, if (v.own) r.n -| 4 else 0, 0) + 1 + c[0], c[1], v.panel_cur != null);
         d.jumps(0);
     }
 
@@ -855,13 +850,13 @@ pub const Dock = struct {
 
     /// The text begins at the top of the window, and what went up stays there. The rows it does not
     /// need stand empty over the line, from row `at` on. How many those are. `soft` rows down here are
-    /// there for as long as the user wants them, and give their place back.
-    fn fill(d: *Dock, at: usize, soft: usize) usize {
+    /// there for as long as the user wants them, and give their place back; `loose` ones do so one by one.
+    fn fill(d: *Dock, at: usize, soft: usize, loose: usize) usize {
         const r = &d.new;
         const x = d.front() orelse return 0;
         const room = d.rows -| r.n;
         x.floor = 0;
-        if (x.top == null) x.base = x.topmost(room + soft);
+        if (x.top == null) x.base = x.topmost(room + soft + loose);
         if ((d.still_till > 0 or (d.kept and soft > 0)) and x.top == null) x.floor = @intCast(@max(x.at, 0));
         d.kept = soft > 0; // (a list that gets shorter while one types in it leaves the text where it is)
         const n = @min(room -| (x.total() - x.topmost(room)), r.ends.len - r.n);
@@ -1428,10 +1423,11 @@ test "chat dock: text goes up for what comes, and never down when something ends
     d.scroll(-@as(isize, @intCast(n)));
     try std.testing.expect(d.below() == 2);
     try eq(before[0] - 2 - @as(isize, @intCast(n)), T.stands(&d, .{})[0]);
-    // subagents: a row that goes does not move the line; what the user looked up goes with its rows
+    // subagents: the list is as high as what it has, and a row that goes leaves no hole
     d.scr.?.top = null;
     const four = T.stands(&d, .{ .now = "Reading", .under = "  a\n  b\n  c\n  d\n" });
-    try eq(four, T.stands(&d, .{ .now = "Reading", .under = "  b\n" }));
+    try eq(four[1] + 3, T.stands(&d, .{ .now = "Reading", .under = "  b\n" })[1]);
+    try eq(@as(usize, 0), d.was.free);
     try eq(@as(?usize, null), d.inUnder(d.hit.under + 1));
     try eq(four[1] - 2, T.stands(&d, .{ .now = "Reading", .listed = true, .under = "  a\n  b\n  c\n  d\n  e\n  f\n" })[1]);
     try eq(four[1] + 3, T.stands(&d, .{ .now = "Reading", .under = "  b\n" })[1]);
