@@ -103,7 +103,7 @@ It needs `zn`, not the model. It writes one text file, takes your name and folde
 
 ```sh
 bash dev_tools/other_computers/amd-check.sh                                              # Linux
-powershell -ExecutionPolicy Bypass -File tools\amd-check.ps1         # Windows
+powershell -ExecutionPolicy Bypass -File dev_tools\other_computers\amd-check.ps1         # Windows
 ```
 
 Read `zinc-amd-check.txt`, then put it into an issue.
