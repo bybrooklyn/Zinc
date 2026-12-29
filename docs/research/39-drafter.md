@@ -76,7 +76,7 @@ MTP head's prior is also final-streams-only).
 ## 2. Training objective and data
 
 **Data.** Generations of the target itself: prompts the coordinator chooses
-(a mix resembling real use — chat, code, prose; `evals/` has prompt corpora),
+(a mix resembling real use — chat, code, prose; `benchmarks/answer_quality/` has prompt corpora),
 run greedily (or at the serving temperature, §6) by `zn draft-dump`, dumping
 per position `(streams_t, token_t, greedy_next_t)`. On-policy data matters:
 the drafter drafts what the target actually writes, so it trains on the
@@ -203,7 +203,7 @@ Exact commands, in order. Nothing here was run against the real model in this
 job (rule: no real-model runs by agents).
 
 1. **Prompts.** Build a prompt mix approximating real use (chat/code/prose;
-   aim 2–5k prompts averaging ~200 tokens of reply). `evals/` corpora are a
+   aim 2–5k prompts averaging ~200 tokens of reply). `benchmarks/answer_quality/` corpora are a
    starting point. One prompt per line goes to `--prompt-file`.
 2. **Dump (GPU hours: generation-bound).**
    `zn draft-dump --model <DIR> --prompt-file prompts.txt --out dump.zdd --max-new 512`

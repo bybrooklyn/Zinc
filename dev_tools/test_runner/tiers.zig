@@ -49,6 +49,7 @@ const gpu = [_][]const u8{
     "engine.hardware.gpu_fork_test.",
     "engine.hardware.gpu_host_rows_test.",
     "engine.hardware.gpu_linear_attention_test.",
+    "engine.hardware.gpu_linear_attention_joined_test.",
     "engine.hardware.gpu_memory_test.",
     "engine.hardware.gpu_prompt_multiply_test.",
     "engine.hardware.gpu_routing_test.",

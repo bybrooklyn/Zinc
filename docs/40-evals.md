@@ -217,7 +217,7 @@ depends on the text:
 - The calibration side: `zn compile` refuses a calibration text that shares a 13-gram
   with `~/.zinc/evals/kl/*.txt`, and `zn calib-gen` skips seeds that quote them.
 
-Eval texts must stay under `evals/` (or `dev_tools/gate/`). `make.py` reads `docs/*.md` and
+Eval texts must stay under `benchmarks/answer_quality/` (or `dev_tools/gate/`). `make.py` reads `docs/*.md` and
 `src/**`, so anything checked in there ends up in the calibration text the next time it
 is regenerated. It now holds out `src/eval/*.zig` (prompt templates, RULER's recipes)
 and this doc. The current `calib.txt` predates both, and neither has been regenerated.

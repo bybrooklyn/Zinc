@@ -39,7 +39,7 @@ pub fn parse(a: std.mem.Allocator, body: []const u8) !Manifest {
 }
 
 /// What `zn eval fetch` downloads. The manifest may come from the current directory
-/// (`evals/`): its files stay under DIR/data, its URLs are https (curl gets them as
+/// (`benchmarks/answer_quality/`): its files stay under DIR/data, its URLs are https (curl gets them as
 /// arguments) and its hashes are hashes.
 pub fn safe(d: Dataset) bool {
     if (!safeFile(d.file) or !std.mem.startsWith(u8, d.url, "https://")) return false;
