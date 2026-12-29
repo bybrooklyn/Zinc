@@ -520,6 +520,7 @@ test "kv share: all paused and free RAM shrinks reach: oldest runs on, all finis
     // admit both and produce one token each, then stop the world
     var both_out = false;
     for (0..20_000) |_| {
+        s.owed = 0; // both prompts first: by the clock a fast computer ends one reply before the other's prompt is read
         _ = s.tick();
         var out: usize = 0;
         for (s.active.items) |t| if (t.produced > 0) {

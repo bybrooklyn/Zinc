@@ -217,6 +217,8 @@ fn checkLeaks(s: *Snap, test_name: []const u8) void {
 }
 
 pub fn main(init: std.process.Init.Minimal) void {
+    // Zig reads the environment at the first print; behind a test's setenv the list it kept is a freed one (a hang)
+    std.debug.print("", .{});
     tier = std.meta.stringToEnum(tiers.Tier, debug_env.testTier() orelse "") orelse .all;
     require_gpu = debug_env.requireGpu();
     if (debug_env.testReport()) |p|
