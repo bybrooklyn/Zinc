@@ -47,6 +47,7 @@ pub const Model = struct {
     made: u32 = 0, // the day it came out, 20261224; 0: not known
     rank: u32 = 0, // 1: the one that is used most, where the provider says so
     most: usize = 0, // the longest context it can have, where its server may give it less (Ollama)
+    speaks: ?@import("table.zig").Format = null, // where its provider says so for each model (table.Entry.mixed)
     host: []const u8 = "", // who runs it, when the server only passes it on: "ollama.com" (ollama.zig)
 
     pub fn label(m: *const Model) []const u8 {

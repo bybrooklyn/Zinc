@@ -304,7 +304,7 @@ pub const Conn = struct {
                 .url = try std.mem.concat(a, u8, &.{ c.entry.url, switch (c.entry.format) {
                     inline else => |f| Form(f).path,
                 } }),
-                .headers = try headers(a, &c.entry, key),
+                .headers = try inChat(a, try headers(a, &c.entry, key), &c.entry, o.chat),
                 .fill = .{ .ctx = &sent, .f = Sent.fill },
                 .stop = stop,
                 .beat_ms = if (c.entry.beats) beat_ms else 0,
@@ -589,6 +589,12 @@ pub fn headers(a: Allocator, e: *const table.Entry, key: []const u8) ![]const st
     return out.items;
 }
 
+/// `h`, and for OpenCode the conversation's id.
+fn inChat(a: Allocator, h: []const std.http.Header, e: *const table.Entry, chat: []const u8) ![]const std.http.Header {
+    if (chat.len == 0 or !table.opencode(e.url)) return h;
+    return std.mem.concat(a, std.http.Header, &.{ h, &.{.{ .name = "x-opencode-session", .value = chat }} });
+}
+
 fn Form(comptime f: table.Format) type {
     return switch (f) {
         .chat => @import("as_chat.zig"),
@@ -669,4 +675,13 @@ test {
     _ = @import("oauth.zig");
     _ = @import("openrouter.zig");
     _ = @import("chatgpt.zig");
+}
+
+test "a conversation's id goes to OpenCode and to nobody else" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const h = try inChat(a, &.{}, table.find("opencode-go").?, "chat-1");
+    try std.testing.expect(h.len == 1 and std.mem.eql(u8, h[0].name, "x-opencode-session") and std.mem.eql(u8, h[0].value, "chat-1"));
+    try std.testing.expectEqual(0, (try inChat(a, &.{}, table.find("openai").?, "chat-1")).len);
 }

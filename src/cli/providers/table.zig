@@ -27,6 +27,7 @@ pub const Entry = struct {
     holds: u16 = 0, // minutes its cache keeps a chat after the last use, by its own documents (0: they do not say)
     longer: bool = false, // that is the least: it may keep it longer
     plan: bool = false, // a plan, not credit: no prices, and OpenAI's rules for it
+    mixed: bool = false, // each of its models says which format it wants (model.Model.speaks)
 
     pub fn devId(e: *const Entry) []const u8 {
         return if (e.dev.len > 0) e.dev else e.id;
@@ -38,6 +39,31 @@ pub const all: []const Entry = @import("list.zon");
 pub fn find(id: []const u8) ?*const Entry {
     for (all) |*e| if (std.mem.eql(u8, e.id, id)) return e;
     return null;
+}
+
+/// The entry as a model of a `mixed` provider is spoken to: Messages has an address of its own.
+pub fn speaking(a: std.mem.Allocator, e: Entry, f: ?Format) !Entry {
+    var out = e;
+    if (!e.mixed) return out;
+    out.format = f orelse return out;
+    if (out.format == .messages) out.url = try std.mem.replaceOwned(u8, a, e.url, "/openai/", "/anthropic/");
+    return out;
+}
+
+/// OpenCode asks other programs for their own name and one id for each conversation.
+pub fn opencode(url: []const u8) bool {
+    return std.mem.startsWith(u8, url, "https://opencode.ai/");
+}
+
+test "a model of a mixed provider is spoken to in its own format" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const go = find("opencode-go").?.*;
+    const m = try speaking(ar.allocator(), go, .messages);
+    try std.testing.expectEqualStrings("https://opencode.ai/inference/go/anthropic/v1", m.url);
+    try std.testing.expectEqualStrings(go.url, (try speaking(ar.allocator(), go, .responses)).url);
+    try std.testing.expectEqual(Format.chat, (try speaking(ar.allocator(), find("opencode").?.*, .messages)).format);
+    try std.testing.expect(opencode(go.url) and !opencode("https://opencode.ai.example/v1") and !opencode(find("openai").?.url));
 }
 
 /// The host in an address, for people and for errors.

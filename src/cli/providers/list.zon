@@ -26,6 +26,7 @@
     .{ .id = "nvidia", .name = "NVIDIA", .url = "https://integrate.api.nvidia.com/v1", .keys = "https://build.nvidia.com/settings/api-keys", .env = "NVIDIA_API_KEY" },
     .{ .id = "vercel", .name = "Vercel AI Gateway", .url = "https://ai-gateway.vercel.sh/v1", .keys = "https://vercel.com/ai-gateway", .env = "AI_GATEWAY_API_KEY" },
     .{ .id = "opencode", .name = "OpenCode", .url = "https://opencode.ai/inference/openai/v1", .keys = "https://opencode.ai/console", .env = "OPENCODE_API_KEY" },
+    .{ .id = "opencode-go", .name = "OpenCode Go", .note = "Your Go plan", .url = "https://opencode.ai/inference/go/openai/v1", .keys = "https://opencode.ai/console", .env = "OPENCODE_API_KEY", .check = "https://opencode.ai/inference/go/v1/usage", .mixed = true },
     .{ .id = "ollama-cloud", .name = "Ollama Cloud", .url = "https://ollama.com/v1", .keys = "https://ollama.com/settings/keys", .env = "OLLAMA_API_KEY" },
     .{ .id = "alibaba", .name = "Alibaba (Qwen)", .url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", .keys = "https://modelstudio.console.alibabacloud.com", .env = "DASHSCOPE_API_KEY" },
     .{ .id = "minimax", .name = "MiniMax", .url = "https://api.minimax.io/anthropic/v1", .format = .messages, .keys = "https://platform.minimax.io", .env = "MINIMAX_API_KEY" },

@@ -95,10 +95,11 @@ pub const Wire = struct {
     /// Over the connection `c`, which is this request's now. `heard`: an answer had begun.
     fn once(w: *Wire, a: std.mem.Allocator, uri: std.Uri, place: *const Place, c: *Connection, q: Ask, heard: *bool, to: anytype) !void {
         const io = w.http.io;
+        const opencode = @import("table.zig").opencode(q.url);
         var req = w.http.request(q.method, uri, .{
             .connection = c,
             .redirect_behavior = .unhandled,
-            .headers = .{ .accept_encoding = if (q.zip) .{ .override = "gzip" } else .omit, .content_type = if (q.body.len > 0 or q.fill != null) .{ .override = q.kind } else .omit, .user_agent = .{ .override = "zinc" } },
+            .headers = .{ .accept_encoding = if (q.zip) .{ .override = "gzip" } else .omit, .content_type = if (q.body.len > 0 or q.fill != null) .{ .override = q.kind } else .omit, .user_agent = .{ .override = if (opencode) "zinc/" ++ @import("build_info").version else "zinc" } },
             .extra_headers = q.headers,
         }) catch |e| {
             pool_zig.drop(&w.http, c);

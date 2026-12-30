@@ -38,6 +38,8 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
     const known = if (facts) |f| got.obj(f, id) else null;
     if (!talks(id, o, known)) return null;
     var m: Model = .{ .id = id, .name = got.str(o, "display_name") };
+    const api = got.str(o, "recommended_api"); // OpenCode
+    if (api.len > 0) m.speaks = if (eql(u8, api, "chat-completions")) .chat else if (eql(u8, api, "messages")) .messages else if (eql(u8, api, "responses")) .responses else return null;
     if (m.name.len == 0 and !eql(u8, got.str(o, "name"), id)) m.name = got.str(o, "name");
     if (std.mem.indexOf(u8, m.name, ": ")) |i| m.name = m.name[i + 2 ..]; // "Maker: Model"
     m.ctx = size(o, &.{ "context_length", "context_window", "max_context_length", "loaded_context_length", "max_model_len", "max_input_tokens" });
@@ -346,7 +348,7 @@ pub fn askWithin(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []cons
 /// Whether the provider takes the key; it is asked where that can be seen (table.Entry.check).
 pub fn check(a: Allocator, w: *wire.Wire, e: *const table.Entry, key: []const u8, stop: ?wire.Stop) !void {
     if (eql(u8, e.check, "/models")) return; // `ask` finds out
-    const r = try w.fetch(a, .{ .method = .GET, .url = try std.mem.concat(a, u8, &.{ e.url, e.check }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = 20_000, .connect_ms = 10_000, .stop = stop });
+    const r = try w.fetch(a, .{ .method = .GET, .url = if (std.mem.startsWith(u8, e.check, "https://")) e.check else try std.mem.concat(a, u8, &.{ e.url, e.check }), .headers = try @import("conn.zig").headers(a, e, key), .quiet_ms = 20_000, .connect_ms = 10_000, .stop = stop });
     if (r.status == 401 or r.status == 403) return error.Refused;
 }
 
