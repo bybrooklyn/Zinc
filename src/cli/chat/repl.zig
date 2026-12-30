@@ -1098,6 +1098,7 @@ pub const Chat = struct {
             if (!shut and i + 1 == calls.len and k.time.closing(c.io)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[", try k.time.late(a, c.io), "]" });
             if (r.picture) |p| try pics.append(a, p);
             if (c.leave.unanswered.swap(false, .acq_rel)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[Nobody could answer: the user's terminal was gone. That is not a no: ask again if it still matters.]" });
+            try c.convo.lent(a, c.io, x);
             try c.convo.add(try c.resultOf(a, x.id, r));
             if (r.stop or sk.stop(sk.ctx)) go = false;
             r0.web = r0.web or k.web; // kept with the chat (saved.zig)

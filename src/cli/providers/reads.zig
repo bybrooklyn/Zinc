@@ -13,7 +13,7 @@ const starts = std.mem.startsWith;
 
 /// One of them; null: none.
 pub fn inCommand(a: Allocator, cmd: []const u8) Allocator.Error!?[]const u8 {
-    return script(a, cmd, 0);
+    return script(a, try @import("lent.zig").without(a, cmd, null), 0);
 }
 
 /// These run nothing out of a file or a text, and take no names from their input.
@@ -271,7 +271,7 @@ test "reads: a file with logins is seen through quotes, shells and programs" {
         "git commit -m \"$(cat .env)\"",
         "gh pr create --body-file .env",
         "cat {.env,x}",
-        "ssh -i~/.ssh/id_rsa box",
+        "ssh -i~/.ssh/id_rsa box", // (only "-i KEY" is known, lent.zig)
         "cargo run api_token",
     }) |x| if (try inCommand(ar.allocator(), x) == null) {
         std.debug.print("not seen: {s}\n", .{x});

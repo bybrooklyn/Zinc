@@ -124,10 +124,16 @@ fn notSent(a: Allocator, file: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "[Held back: {s} can hold logins, and those are not sent to a provider. The user sees them. Go on without, or ask the user for what you need to know about it.]", .{file});
 }
 
+/// Told that its output was held back, a model took the command itself for blocked, and looked for
+/// another way for nine minutes (2026-12-29).
+fn notShown(a: Allocator, file: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "[The command ran, and the user sees what it printed. You do not: it names {s}, which can hold logins, and those are not sent to a provider. To use a key without reading it, write ssh -i ~/KEY, or curl -H \"Name: $(cat ~/FILE)\" without -v: what these print is shown to you.]", .{file});
+}
+
 fn result(a: Allocator, x: convo_zig.Call, t: *const Msg, how: How) ![]const u8 {
     var s = t.sentTo(true);
     if (how.hold != null) {
-        if (try hold_zig.named(a, x.name, x.args)) |f| return notSent(a, f);
+        if (try hold_zig.named(a, x.name, x.args)) |f| return if (std.mem.eql(u8, x.name, "run_command")) notShown(a, f) else notSent(a, f);
         if (std.mem.eql(u8, x.name, "search")) s = try hold_zig.search(a, s);
     }
     s = try clean(a, how.hold, s);

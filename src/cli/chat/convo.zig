@@ -261,6 +261,14 @@ pub const Convo = struct {
         c.knows = true;
     }
 
+    /// What the call `x` gave to curl out of a file is a login from now on (providers/lent.zig).
+    pub fn lent(c: *Convo, tmp: std.mem.Allocator, io: std.Io, x: Call) !void {
+        const was = c.knows;
+        const v = try @import("../providers/lent.zig").values(tmp, io, @import("../../config.zig").homeDir(), x.name, x.args);
+        if (v.len > 0) try c.know(v);
+        c.knows = was; // (the project's own are not looked through by this)
+    }
+
     pub fn first(c: *const Convo, by: []const u8) ?*const First {
         for (c.firsts.items) |*f| if (std.mem.eql(u8, f.by, by)) return f;
         return null;

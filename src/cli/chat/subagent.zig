@@ -374,6 +374,7 @@ fn one(t: *Team, j: *Job, m: *Mate, r: *@import("remote.zig").Remote) !Got {
                 defer q.asked(); // (it was shown, and nobody was there to ask)
                 break :ran try k.call(arena.allocator(), y, s);
             };
+            try cv.lent(arena.allocator(), c.io, y);
             try cv.add(try c.resultOf(arena.allocator(), y.id, ans));
             if (ans.stop) return .{ .ok = false, .text = "it was stuck on the same call." };
         }
