@@ -138,6 +138,15 @@ pub const tasks = [_]struct { name: []const u8, desc: []const u8, text: []const 
     .{ .name = "/commit", .desc = "commit the changes, with a message in the project's style", .text =
     \\Commit the changes in this project. Look at git status, git diff and the last ten messages of git log. Leave out what does not belong in a commit (build output, secrets, scratch files) and name it. When the changes serve more than one purpose, make a commit for each. Write the messages in the style of the log. Do not push.
     },
+    .{ .name = "/setup", .desc = "have Zinc set itself up: status line, hooks, skills, MCP servers", .text =
+    \\Set Zinc up the way the user asks, after this guide. When nothing is asked below, say in a few lines what can be set up and stop. Read a file before you change it and keep what else is in it. Change only what was asked, then say what changed and whether it counts now or at the next start. Never ask for, read or write an API key or a password: for a provider, the user types /providers.
+    \\- Status line: "chat": {"status": "model,speed,context,cost,folder,branch,ram,vram"} in ~/.zinc/settings.json, the parts that show, in order. It follows at once. /config does the same.
+    \\- Skill (the user runs it as /NAME, or you load it when it fits): .claude/skills/NAME/SKILL.md in the project, or in ~ for every project. It starts with ---, then name: and description: lines, then ---, then the instructions. Counts at the next start.
+    \\- Hook (a command that runs by itself): ~/.claude/settings.json, as in Claude Code: {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "..."}]}]}}. Events: SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, PreCompact, Stop. It gets JSON on stdin; exit 2 blocks. Only type "command". Counts at the next start.
+    \\- MCP server (more tools): the shell commands zn mcp list, zn mcp add NAME COMMAND [ARGS], zn mcp add NAME https://..., zn mcp remove NAME. A new one needs Zinc's server started again.
+    \\- What every chat should know about a project: AGENTS.md in it (/init writes one).
+    \\- Provider or model: the user types /providers or /model. Other settings: /config.
+    },
     .{ .name = "/init", .desc = "write an AGENTS.md: how this project is built, tested and laid out", .text =
     \\Write AGENTS.md for this project, for the agents that will work in it: what it is, how to build, run and test it, where things are, and the rules its code follows that one would not guess. Run each command before you write it down. Facts only, under 60 lines. When there is an AGENTS.md or CLAUDE.md already, improve that one.
     },
