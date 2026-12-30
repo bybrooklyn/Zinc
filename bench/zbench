@@ -176,6 +176,9 @@ for n, h in (('unpack', 'write the hidden part of a task to a folder'), ('pack',
     q.add_argument('task')
     q.add_argument('folder')
 sub.add_parser('stamp', help='put the line with the canary into every file of the tasks that has none')
+if sys.argv[1:2] == ['general']:  # its own arguments, core/generalq.py
+    from core import generalq
+    sys.exit(generalq.main(sys.argv[2:]))
 a = p.parse_args()
 def cmd_open(a):
     need = {'run': ('url', 'out'), 'table': ('out',), 'judge': ('out', 'judge'), 'unpack': ('folder',), 'pack': ('folder',)}
