@@ -78,7 +78,7 @@ test "other pc: connected in one step, it answers in the chat, and what is this 
     s.asked.clearRetainingCapacity();
     s.press = &.{ "\r", "3" };
     try t.expect(try c.line("/providers"));
-    try has(s.asked.items, "› Your other PC   connected, pc\n");
+    try has(s.asked.items, "› Your other PC     connected, pc\n");
     try has(s.asked.items, "pc is removed. Nobody answers now: /model picks one.");
     try t.expect(libc.kill(pid, @fromBackingInt(0)) != 0 and s.w.tunnel == null and s.w.s.d.ssh.len == 0 and s.g.r.port == 0);
 }
