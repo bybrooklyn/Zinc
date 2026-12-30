@@ -50,7 +50,8 @@ pub const Aid = struct {
     lead: []const u8 = "", // stands before the command in its bash
 
     pub fn line(o: *const Options, a: Allocator) ![]const u8 {
-        return if (o.aid) |x| std.mem.concat(a, u8, &.{ x.lead, run_line }) else run_line;
+        const l = if (o.leave) stays_line else run_line;
+        return if (o.aid) |x| std.mem.concat(a, u8, &.{ x.lead, l }) else l;
     }
 
     pub fn put(x: *const Aid, a: Allocator, env: *std.process.Environ.Map) !void {
@@ -187,12 +188,17 @@ test "shell: what a running command prints can be watched, and one in the backgr
 pub const End = enum { exited, timeout, stopped };
 pub const Out = struct { text: []const u8, code: i32, end: End, ms: u64, connected: bool = false };
 
+/// What bash is asked to run; `$1` is the command.
+const ran = "set -o pipefail; exec 2>&1; eval \"$1\"; c=$?; [ $c = 141 ] && c=0; ";
+
 /// A pipe fails when any part does (`test | tail` would hide a failed test); a writer cut
 /// off by `head` (141, SIGPIPE) is no failure. A job left in the background is named, or the
 /// model waits for it in the next command.
-pub const run_line = "set -o pipefail; exec 2>&1; eval \"$1\"; c=$?; [ $c = 141 ] && c=0; " ++
+pub const run_line = ran ++
     "[ -n \"$(jobs -pr)\" ] && printf '\\n%s\\n' '" ++ left_behind ++ "'; exit $c";
 pub const left_behind = "[A background process was still running and has been ended with this command: start and use it in one command.]";
+/// The same where it stays (`Options.leave`).
+pub const stays_line = ran ++ "[ -n \"$(jobs -pr)\" ] && printf '\\n%s\\n' '[A background process is still running, and it stays running.]'; exit $c";
 
 pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     if (o.command.len > 100 << 10) return error.TooLarge; // one argument holds 128 KiB

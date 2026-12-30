@@ -1174,7 +1174,7 @@ test "coder: -p's stream-json has the tool steps; --max-turns ends the exchange"
 test "coder: --whole-machine: a command runs as the user, in any folder, unasked; what it leaves running lives on; its own /tmp goes, never the system's" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var g: Rig = undefined;
-    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"pwd; echo one > a; nohup sleep 3 > s.log 2>&1 & echo $! > pid; exit 3\\\"}" }}), says("done") });
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"pwd; echo one > a; nohup sleep 3 > s.log 2>&1 & echo $! > pid; (exit 3)\\\"}" }}), says("done") });
     defer g.deinit();
     const a = g.ar.allocator();
     g.k.whole = true;
@@ -1183,6 +1183,8 @@ test "coder: --whole-machine: a command runs as the user, in any folder, unasked
     try g.c.send("go");
     try has(g.s.seen.items[1], g.k.project.root);
     try has(g.s.seen.items[1], "[exit 3]");
+    try has(g.s.seen.items[1], "it stays running");
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[1], "has been ended") == null);
     try testing.expectEqualStrings("one\n", try g.file("a"));
     const pid = try std.fmt.parseInt(i32, std.mem.trim(u8, try g.file("pid"), "\n"), 10);
     try testing.expectEqual(@as(c_int, 0), std.c.kill(pid, @fromBackingInt(0))); // still there
