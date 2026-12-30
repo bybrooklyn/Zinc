@@ -305,6 +305,20 @@ test "audit2: -p uses a running server as a harness turn, else starts one; the p
     try std.testing.expectEqual(Route.headless_local, route(o, false, true)); // --local wins over the server
 }
 
+/// Token savings being compared (Zinc-Bench), off unless the variable is set.
+fn onTrial() void {
+    const kb = struct {
+        fn of(name: [*:0]const u8) ?usize {
+            const v = libc.getenv(name) orelse return null;
+            const n = std.fmt.parseInt(usize, std.mem.span(v), 10) catch return null;
+            return std.math.clamp(n, 1, 48) << 10;
+        }
+    };
+    if (libc.getenv("ZINC_TRY_REPEATS") != null) @import("chat/convo.zig").Convo.skip_repeats = true;
+    if (kb.of("ZINC_TRY_SEARCH_KB")) |n| @import("../tools/search_out.zig").most = n;
+    if (kb.of("ZINC_TRY_READ_KB")) |n| @import("../tools/project.zig").read_bytes = n;
+}
+
 pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !u8 {
     // a chat of another folder was picked at the start: on to it, once all of this one is put away
     defer if (@import("chat/start.zig").then) |*t| {
@@ -321,6 +335,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const home = @import("../config.zig").homeDir();
+    onTrial();
     var o = parseArgs(io, home, args) orelse {
         const cli_io = @import("cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);

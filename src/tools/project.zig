@@ -21,6 +21,7 @@ const win = @import("builtin").os.tag == .windows;
 const max_file = 16 << 20;
 pub const max_lines = 2000;
 pub const max_bytes = 48 << 10;
+pub var read_bytes: usize = max_bytes; // of one read (ZINC_TRY_READ_KB)
 const diff_ctx = 3;
 
 pub const Project = struct {
@@ -309,11 +310,11 @@ pub const Project = struct {
         while (it.next()) |l| : (n += 1) {
             if (n < first) continue;
             if (n > total or n - first >= @min(limit, max_lines)) break;
-            if (out.items.len + l.len + 1 > max_bytes and last >= first) break;
-            try out.appendSlice(a, l[0..@min(l.len, max_bytes)]);
+            if (out.items.len + l.len + 1 > read_bytes and last >= first) break;
+            try out.appendSlice(a, l[0..@min(l.len, read_bytes)]);
             try out.append(a, '\n');
             last = n;
-            if (l.len > max_bytes) cut = l.len;
+            if (l.len > read_bytes) cut = l.len;
         }
         if (first <= seen.to + 1) {
             const to = if (cut > 0) last - 1 else last;
@@ -325,7 +326,7 @@ pub const Project = struct {
         const whole = first == 1 and last == total;
         const head = if (whole) try std.fmt.allocPrint(a, "{s}, {d} line{s}:\n", .{ rel, total, if (total == 1) "" else "s" }) else try std.fmt.allocPrint(a, "{s}, lines {d}-{d} of {d}:\n", .{ rel, first, last, total });
         const more = if (last < total) try std.fmt.allocPrint(a, "[more: read_file {s}:{d}-]", .{ if (p.name.len > 0) p.name else rel, last + 1 }) else "";
-        const tail = if (cut > 0) try std.fmt.allocPrint(a, "[line {d} is cut: {d} of its {d} KB are shown]{s}{s}", .{ last, max_bytes >> 10, cut >> 10, if (more.len > 0) "\n" else "", more }) else more;
+        const tail = if (cut > 0) try std.fmt.allocPrint(a, "[line {d} is cut: {d} of its {d} KB are shown]{s}{s}", .{ last, read_bytes >> 10, cut >> 10, if (more.len > 0) "\n" else "", more }) else more;
         return .{ .text = try std.mem.concat(a, u8, &.{ head, out.items, tail }), .summary = std.mem.trimEnd(u8, head, ":\n") };
     }
 

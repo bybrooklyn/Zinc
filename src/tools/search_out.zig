@@ -91,7 +91,7 @@ fn around(a: Allocator, p: *const Project, r: search.Report, n: usize) ![]const 
     }
     return b.items;
 }
-const most = 24 << 10;
+pub var most: usize = 24 << 10; // (ZINC_TRY_SEARCH_KB)
 pub const max_around = 30;
 
 /// What the model reads.

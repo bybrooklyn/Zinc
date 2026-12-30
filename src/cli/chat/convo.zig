@@ -337,7 +337,7 @@ pub const Convo = struct {
     pub fn add(c: *Convo, m: Msg) !void {
         var copy = m;
         copy.wire = .{};
-        copy.content = c.known(m) orelse try c.clean(m.content);
+        copy.content = if (c.known(m)) |x| (if (skip_repeats and c.shows(x)) again else x) else try c.clean(m.content);
         copy.reasoning = try c.clean(m.reasoning);
         const images_ = try c.a().alloc(Image, m.images.len);
         for (m.images, images_) |x, *y| y.* = .{ .b64 = try c.a().dupe(u8, x.b64), .mime = try c.a().dupe(u8, x.mime) };
@@ -368,6 +368,16 @@ pub const Convo = struct {
         if (m.role != .tool or m.content.len < 1024) return null;
         for (c.msgs.items) |x| if (x.role == .tool and x.content.len == m.content.len and std.mem.eql(u8, x.content, m.content)) return x.content;
         return null;
+    }
+
+    /// (On trial, ZINC_TRY_REPEATS=1: a result the model still has is not sent twice.)
+    pub var skip_repeats: bool = false;
+    pub const again = "Exactly the same as the result of an earlier call above, which still holds. Ask for a smaller part if you need to see it here.";
+
+    /// Whether a message with `text` is still sent whole.
+    fn shows(c: *const Convo, text: []const u8) bool {
+        for (c.msgs.items) |x| if (x.role == .tool and x.content.ptr == text.ptr and x.brief == null) return true;
+        return false;
     }
 
     /// Base64 bytes of pictures in one request: the server takes 16 MiB in all.
@@ -625,6 +635,19 @@ test "a file read again is kept once" {
     const m = c.msgs.items;
     try std.testing.expect(m[0].content.ptr == m[2].content.ptr and m[0].content.ptr != m[1].content.ptr and m[3].content.ptr != m[4].content.ptr);
     try std.testing.expectEqualStrings(&other, m[1].content);
+}
+
+test "on trial: a result still shown is not sent twice, a trimmed one is" {
+    Convo.skip_repeats = true;
+    defer Convo.skip_repeats = false;
+    var c = Convo.init(std.testing.allocator);
+    defer c.deinit();
+    const text: [2000]u8 = @splat('x');
+    for (0..2) |_| try c.add(.{ .role = .tool, .content = &text, .call_id = "1" });
+    try std.testing.expectEqualStrings(Convo.again, c.msgs.items[1].content);
+    c.msgs.items[0].brief = "trimmed";
+    try c.add(.{ .role = .tool, .content = &text, .call_id = "1" });
+    try std.testing.expectEqualStrings(&text, c.msgs.items[2].content);
 }
 
 test "a loaded image's mime and payload cannot break out of the JSON string" {
