@@ -10,6 +10,7 @@ const ollama = @import("ollama.zig");
 const wire = @import("wire.zig");
 const prep = @import("prep.zig");
 const Hold = @import("hold.zig").Hold;
+const hold_off = &@import("hold.zig").off;
 const got_zig = @import("got.zig");
 const Got = got_zig.Got;
 const fault_zig = @import("fault.zig");
@@ -231,7 +232,7 @@ pub const Conn = struct {
 
     /// The logins in the project's files, which are not to leave this computer.
     pub fn logins(c: *const Conn, a: Allocator, stop: ?wire.Stop) error{ Interrupted, OutOfMemory }!Hold {
-        return if (c.far() and c.root.len > 0) @import("hold.zig").inProject(a, c.io, c.root, stop) else .{};
+        return if (c.far() and c.root.len > 0 and !hold_off.*) @import("hold.zig").inProject(a, c.io, c.root, stop) else .{};
     }
 
     /// The user writes: the next request finds its way made (ahead.zig).
@@ -262,7 +263,7 @@ pub const Conn = struct {
         try c.passes(a, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         try c.fits(a, convo, o.tools.len, sink, .{ .ctx = sink.ctx, .f = sink.stop }, said);
         const stop: wire.Stop = .{ .ctx = sink.ctx, .f = sink.stop };
-        const hold: Hold = if (!c.far()) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a, stop) catch |e| return if (e == error.Interrupted) stopped(gpa) else e;
+        const hold: Hold = if (!c.far() or hold_off.*) .{} else if (o.held) |h| try .these(a, h.all) else c.logins(a, stop) catch |e| return if (e == error.Interrupted) stopped(gpa) else e;
         var way: wire.Way = .silent;
         var stale = false;
         var fresh_key = false;
@@ -274,7 +275,7 @@ pub const Conn = struct {
         var part: ?pause.Part = null; // of the reply, before the provider made a pause in it
         var halts = false; // it did not go on after one
         while (true) {
-            var t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far()) &hold else null, .held = o.held, .eyes = c.model.eyes });
+            var t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far() and !hold_off.*) &hold else null, .held = o.held, .eyes = c.model.eyes });
             if (part) |*x| t.items = try x.behind(a, t.items);
             const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .whole = o.whole, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .hour = o.hour, .chat = o.chat, .search = o.search };
             const key = if (c.keyer) |k| k.f(k.ctx, a, stale, stop) catch |e| return switch (e) {

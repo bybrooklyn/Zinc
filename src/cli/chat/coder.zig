@@ -58,22 +58,24 @@ const Allocator = std.mem.Allocator;
 /// `run`: where the sandbox works (shell.zig); `user`: somebody is there to ask (ask.zig);
 /// `skill`: there are skills to load; `far`: a provider's model reads them; `symbol`: the user has a
 /// language server for this project (servers.zig).
-pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false, symbol: bool = false, screen: bool = false }) []const u8 {
+pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false, symbol: bool = false, screen: bool = false, whole: bool = false }) []const u8 {
     const all = comptime blk: {
-        @setEvalBranchQuota(40_000);
-        var out: [64][]const u8 = undefined;
+        @setEvalBranchQuota(80_000);
+        var out: [128][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
-            const w: @TypeOf(with) = @bitCast(@as(u6, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ (if (w.screen and !win) run_screen_json else run_json) ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            const w: @TypeOf(with) = @bitCast(@as(u7, i));
+            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("subagent.zig").json_far else @import("subagent.zig").json) ++ (if (w.run) "," ++ (if (w.whole) whole_json else if (w.screen and !win) run_screen_json else run_json) ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
         }
         break :blk out;
     };
-    return all[@as(u6, @bitCast(with))];
+    return all[@as(u7, @bitCast(with))];
 }
 
 const mac = @import("builtin").os.tag == .macos;
 const win = @import("builtin").os.tag == .windows;
 const broken_in: Result = .{ .ok = false, .text = "Not run: the user broke in.", .summary = "Not run" };
+/// Said at the start of every chat and run that has it.
+pub const whole_text = "--whole-machine: commands run as you on all of this computer, nobody is asked, and /undo does not bring back what they change.";
 pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
@@ -85,6 +87,11 @@ const skill_json =
 
 const run_json = if (win) win_json else
     \\{"type":"function","function":{"name":"run_command","description":"Run a bash command in the project's folder: build, test, git, installs, downloads, anything search cannot do. You get all it prints: put no tail, head or grep behind a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. The web works, and a folder elsewhere can be read when the command names it. Processes left behind end with the command.","parameters":{"type":"object","properties":{"command":{"type":"string"},"outside":{"type":"boolean","description":"true: run it as the user, with their logins, their home and this computer's services: git push, gh, changing another folder, a local database, a program with a window"},"background":{"type":"boolean","description":"true: do not wait for it (a long build, a server). You are told when it ends"}},"required":["command"]}}}
+;
+
+/// --whole-machine
+const whole_json =
+    \\{"type":"function","function":{"name":"run_command","description":"Run a bash command on this machine, as the user you are here: build, test, install, change settings, start services, in any folder. It begins in the folder of the task each time. You get all it prints: put no tail, head or grep behind a test or a build. Over 32 KB you get the start and the end, and where all of it is saved. After two minutes it goes on in the background, and you go on too. A server that has to run on after you finish is started with: nohup CMD > /tmp/x.log 2>&1 &","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds to wait for it, 120 if not given"},"background":{"type":"boolean","description":"true: do not wait for it (a long build). You are told when it ends, and it ends with you"}},"required":["command"]}}}
 ;
 
 const win_json =
@@ -128,6 +135,7 @@ pub const Coder = struct {
     planning: bool = false, // plan mode: it looks, and changes nothing
     wish: pr_wish.Wish = .{}, // the user asked for a pull request
     always: bool = false, // "always" for a change to a file: no more of those questions in this chat
+    whole: bool = false, // --whole-machine: every command runs as the user, anywhere, and nobody is asked
     own_dirs: []const []const u8 = &.{}, // Zinc's own folders for scratch files (`tmp`, `cache`), links followed
     allow_file: []const u8 = "", // where "always" for a command is kept (allowed.zig); "": nowhere
     home: []const u8 = "", // the user's, links followed
@@ -182,7 +190,7 @@ pub const Coder = struct {
         c.folders.deinit(c.project.gpa);
         _ = c.behind.settle(null);
         c.behind.deinit(c.project.gpa);
-        if (c.tmp) |t| std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {};
+        if (c.tmp) |t| if (std.mem.indexOf(u8, t, "/run-tmp/") != null or @import("builtin").is_test or mac or win) std.Io.Dir.cwd().deleteTree(c.project.io, t) catch {}; // (never a folder that is not our own)
         c.checks.deinit(c.project.gpa);
         c.servers.deinit(c.project.gpa);
         c.outlines.deinit(c.project.gpa);
@@ -483,7 +491,7 @@ pub const Coder = struct {
         const o = v.object;
         if (std.mem.eql(u8, x.name, "run_command")) {
             if (try c.plugins.refuses(a, tool.str(o, "command") orelse "")) |why| return .{ .ok = false, .text = why, .summary = "Not run", .preview = why };
-            return c.shell(a, o, sink);
+            return if (c.whole and !c.planning) c.anywhere(a, o, sink) else c.shell(a, o, sink);
         }
         if (std.mem.eql(u8, x.name, "background")) return c.background(a, o, sink);
         if (std.mem.eql(u8, x.name, ask_zig.name)) {
@@ -1046,6 +1054,44 @@ pub const Coder = struct {
         };
     }
 
+    /// A command under --whole-machine: as the user, in any folder, and with no way back by /undo.
+    fn anywhere(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
+        const cache = c.cache orelse return bad(a, "run_command", "there are no commands on this system");
+        const cmd = std.mem.trim(u8, tool.str(o, "command") orelse "", " \t\r\n");
+        if (cmd.len == 0) return bad(a, "run_command", "command is missing");
+        const first = try plainly.of(a, std.mem.sliceTo(cmd, '\n'));
+        if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Run ", first }));
+        const asked = tool.yes(o, "background");
+        const limit_s = c.limit(count(o, "timeout", c.waits_s));
+        const peek = sink.peek orelse &c.peek;
+        const opts: shell_zig.Options = .{ .root = c.project.root, .command = cmd, .outside = true, .leave = true, .cache = cache, .tmp = c.tmp, .net = .open, .timeout_s = limit_s, .stop = sink.stop, .stop_ctx = sink.ctx, .peek = peek, .peek_n = peek.begin() };
+        apart.wait(sink, true);
+        defer apart.wait(sink, false);
+        const r = if (c.jobs) |s| blk: {
+            const j = s.start(first, opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+            if (!(s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true)) return c.goesOn(a, j, asked);
+            defer j.drop();
+            var r = j.got catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+            r.text = try a.dupe(u8, r.text);
+            break :blk r;
+        } else shell_zig.run(a, c.project.io, opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+        const good = r.end == .exited and (r.code == 0 or try exit_line.noHit(a, cmd, r.code));
+        const end = switch (r.end) {
+            .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
+            .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
+            .stopped => "stopped by the user",
+        };
+        if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
+        try c.project.printed(r.text);
+        c.web = true; // (nobody looked at where it goes)
+        return .{
+            .ok = good,
+            .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, good and r.code != 0) else end }),
+            .summary = try std.mem.concat(a, u8, &.{ "Ran ", first }),
+            .preview = try ending(a, try went(a, r.text, end, good), r.text, 4),
+        };
+    }
+
     /// What `screen` and `keys` ask for; null: an ordinary command.
     fn screenOf(_: *const Coder, a: Allocator, o: std.json.ObjectMap) !?screen_zig.Run {
         if (!settings.screen()) return null;
@@ -1475,6 +1521,12 @@ fn several(a: Allocator, v_: ?std.json.Value) !?[]const std.json.Value {
 }
 
 /// This chat's /tmp: `dir`/<pid>. What a crashed chat left there goes.
+/// Whether this is a container: the marks that Docker, Podman and systemd leave in one.
+pub fn contained(io: std.Io) bool {
+    for ([_][]const u8{ "/.dockerenv", "/run/.containerenv" }) |f| if (std.Io.Dir.cwd().access(io, f, .{})) |_| return true else |_| {};
+    return libc.getenv("container") != null;
+}
+
 pub fn ownTmp(a: Allocator, io: std.Io, dir: []const u8) ![]const u8 {
     const me = libc.getpid();
     if (std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true })) |d| {

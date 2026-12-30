@@ -265,7 +265,7 @@ pub const Chat = struct {
         const k = c.coder.?;
         k.own = c.eng.remote.far() == null;
         if (k.symbol == null) k.symbol = @import("servers.zig").offered(k, std.heap.page_allocator) catch false;
-        var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.?, .screen = @import("../../tools/settings.zig").screen() });
+        var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.?, .screen = @import("../../tools/settings.zig").screen(), .whole = k.whole });
         c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
         if (c.memory.offered) zincs = @import("memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
         // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
@@ -530,6 +530,7 @@ pub const Chat = struct {
             if (said.len > 0) try c.note("{s}", .{said});
         }
         if (c.coder) |k| if (k.no_run.len > 0) try c.note("{s}.", .{k.no_run});
+        if (c.coder) |k| if (k.whole) try c.fail("{s}", .{coder_zig.whole_text});
         try mcp_zig.offer(c);
         try c.offerHooks();
         if (c.coder) |k| for (k.plugins.faults) |f| try c.fail("{s}", .{f});

@@ -12,7 +12,7 @@ const Allocator = std.mem.Allocator;
 /// Null: `path` is not in there, or there is no such folder here.
 pub fn change(c: *Coder, a: Allocator, name: []const u8, path: []const u8, o: std.json.ObjectMap) !?tool.Result {
     const p = std.mem.trim(u8, path, " \t\r\n");
-    const dir = c.tmp orelse return null;
+    const dir = if (c.whole) "/tmp" else c.tmp orelse return null; // (its commands have the system's)
     if (p.len < 6 or !places.within(p, "/tmp") or places.within(c.project.root, "/tmp")) return null;
     const write = std.mem.eql(u8, name, "write_file");
     if (!write and !std.mem.eql(u8, name, "edit_file")) return null;

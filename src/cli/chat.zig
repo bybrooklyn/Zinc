@@ -52,6 +52,8 @@ pub const usage_text =
     \\  --output-format text|json|stream-json   the answer, one JSON object, or an event a line
     \\  --allowed-tools a,b                     only these tools, without a question; commands stay in the project
     \\  --no-tools   --cwd DIR                  without any; in another folder
+    \\  --whole-machine                         commands run as you, anywhere on this computer, without a question
+    \\                                          and without /undo: for a container or a machine to throw away
     \\  --timeout SEC   --max-turns N           an end after so long, or so many steps
     \\  The exit code is 0 when it answered. What nobody could allow is named at the end.
     \\
@@ -93,6 +95,7 @@ pub const Opts = struct {
     seed: ?[]const u8 = null,
     max: ?[]const u8 = null,
     show_thinking: bool = false,
+    whole_machine: bool = false, // commands run as the user, anywhere, without a question
     no_color: bool = false,
     ascii_only: bool = false,
     /// --local or an engine flag: load the model in this process
@@ -132,7 +135,7 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
     while (i < args.len) : (i += 1) {
         const a = args[i];
         fault = .{ .flag = a, .v = if (i + 1 < args.len) args[i + 1] else null };
-        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" } };
+        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" }, .{ "--whole-machine", "whole_machine" } };
         var hit = false;
         inline for (flags) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = true;
@@ -312,7 +315,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var o = parseArgs(io, home, args) orelse {
         const cli_io = @import("cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
-        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--use", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
+        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--whole-machine", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--use", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
         if (std.mem.startsWith(u8, fault.flag, "-")) return cli_io.badFlag(stderr, "chat", fault.flag, "`zinc --help` lists them\n");
         try stderr.print("zinc: put a first message in quotes: zinc \"{s} ...\"\n", .{fault.flag});
         try stderr.flush();
@@ -737,13 +740,13 @@ pub const Ctx = struct {
         if (!headless_zig.useSavedTools(x.io, x.home) and !(x.o.via_dash_p and x.o.allowed_tools != null)) return false;
         k.* = .{ .project = Project.onHeap(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
         k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, config.userHome(x.home), x.arena) catch config.userHome(x.home);
-        const stand = if (x.grounds) try @import("chat/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("chat/near.zig").Stand{ .ground = false };
+        const stand = if (x.grounds and !x.o.whole_machine) try @import("chat/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("chat/near.zig").Stand{ .ground = false };
         if (stand.ground) {
             k.ground = try x.arena.create(@import("chat/ground.zig").Ground);
             k.ground.?.* = .init(x.gpa, k.project.root, stand);
         }
-        if (stand.ground or coder_zig.isProject(k.project.root, config.userHome(x.home))) {
-            if (!stand.ground) @import("../tools/on_path.zig").guard(k.project.root);
+        if (stand.ground or x.o.whole_machine or coder_zig.isProject(k.project.root, config.userHome(x.home))) {
+            if (!stand.ground and !x.o.whole_machine) @import("../tools/on_path.zig").guard(k.project.root);
             if (!stand.ground) k.held = @import("../tools/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
             const undo = &k.project.undo;
             undo.base = try std.fmt.allocPrint(x.arena, "{s}/{s}/undo", .{ x.home, config.dataDirName(x.io, x.home) });
@@ -751,7 +754,11 @@ pub const Ctx = struct {
             @import("../tools/undo.zig").sweep(x.gpa, x.io, undo.base, Store.defaultDir(x.arena, x.io, x.home) catch "", std.Io.Clock.real.now(x.io).nanoseconds) catch {};
             k.allow_file = try std.fmt.allocPrint(x.arena, "{s}/{s}/allowed.json", .{ x.home, config.dataDirName(x.io, x.home) });
             // commands only in the sandbox; their HOME (build caches) is kept beside zn's own data
-            const why = @import("../tools/shell.zig").check(x.gpa, x.io);
+            k.whole = x.o.whole_machine and @import("builtin").os.tag != .windows;
+            if (k.whole) k.mode = .auto;
+            // in a container none of the user's own logins stand, and a file that a task is about can look like one
+            if (k.whole and coder_zig.contained(x.io)) @import("providers/hold.zig").off = true;
+            const why = if (k.whole) null else @import("../tools/shell.zig").check(x.gpa, x.io);
             if (why) |w| k.no_run = if (@import("builtin").os.tag != .linux) w else try std.fmt.allocPrint(x.arena, "Commands are off: they cannot be kept to the project here ({s}). `zn doctor` says what to do", .{w});
             if (why == null) {
                 const dir = try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) });
@@ -778,7 +785,7 @@ pub const Ctx = struct {
         const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(x.io).nanoseconds, std.time.ns_per_s));
         var tm = std.mem.zeroes(pc.Tm);
         const known = pc.localtime_r(&now, &tm) != null;
-        var w: prompt.With = .{ .run = k.runs(), .why = if (k.cache != null) "This run was started with --allowed-tools, and run_command is not among them" else k.no_run, .place = if (k.ground) |g| try g.about(x.arena, k.home, k.runs()) else null, .user = k.user, .far = true, .day = if (known) .{ .weekday = @intCast(tm.wday), .day = @intCast(tm.mday), .month = @intCast(tm.mon), .year = @intCast(tm.year + 1900) } else null };
+        var w: prompt.With = .{ .whole = k.whole and k.runs(), .run = k.runs(), .why = if (k.cache != null) "This run was started with --allowed-tools, and run_command is not among them" else k.no_run, .place = if (k.ground) |g| try g.about(x.arena, k.home, k.runs()) else null, .user = k.user, .far = true, .day = if (known) .{ .weekday = @intCast(tm.wday), .day = @intCast(tm.mday), .month = @intCast(tm.mon), .year = @intCast(tm.year + 1900) } else null };
         c.coder_far = try prompt.system(x.arena, w);
         w.far = false;
         c.coder_here = try prompt.place(x.arena, w);
@@ -1173,6 +1180,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
         return 1;
     };
     if (r.far()) |f| try x.stderr.print("zinc: {s} from {s} answers\n", .{ f.model.label(), f.entry.name });
+    if (k.whole) try x.stderr.print("zinc: {s}\n", .{coder_zig.whole_text});
     if (k.mode == .manual) try x.stderr.writeAll("zinc: Manual mode, and nobody is here to ask: it only reads. --allowed-tools a,b allows tools.\n");
     var c = x.chat(.{ .remote = &r });
     defer c.deinit();

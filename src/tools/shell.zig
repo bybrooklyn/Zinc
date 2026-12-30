@@ -67,6 +67,7 @@ pub const Options = struct {
     path: ?[]const u8 = null, // PATH for one outside, when it is not the user's as it is (chat/own_path.zig)
     outside: bool = false, // no sandbox: as the user, with network and logins (coder.zig asks each time)
     look: bool = false, // the project is read-only too (plan mode)
+    leave: bool = false, // `outside` alone: what a command left running stays (--whole-machine)
     tmp: ?[]const u8 = null, // /tmp inside, kept between runs; null: a new one for each
     ro: []const []const u8 = &.{}, // folders it may read besides (loaded skills)
     fixed: []const []const u8 = &.{}, // of the project, and yet only to read: what runs outside the sandbox later (hooks)
@@ -375,7 +376,7 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
     });
     const pid = child.id.?;
     var out: Kept = .{};
-    const end = pump(a, io, &child, &out, t0, o, .{ .group = pid }) catch |e| {
+    const end = pump(a, io, &child, &out, t0, o, .{ .group = if (o.leave) 0 else pid }) catch |e| {
         _ = libc.kill(-pid, .KILL);
         child.kill(io);
         return e;

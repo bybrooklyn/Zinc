@@ -1171,6 +1171,29 @@ test "coder: -p's stream-json has the tool steps; --max-turns ends the exchange"
     try has(out.written(), "a, 1 line");
 }
 
+test "coder: --whole-machine: a command runs as the user, in any folder, unasked; what it leaves running lives on; its own /tmp goes, never the system's" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"pwd; echo one > a; nohup sleep 3 > s.log 2>&1 & echo $! > pid; exit 3\\\"}" }}), says("done") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.whole = true;
+    g.k.mode = .manual; // (would ask)
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    try g.c.send("go");
+    try has(g.s.seen.items[1], g.k.project.root);
+    try has(g.s.seen.items[1], "[exit 3]");
+    try testing.expectEqualStrings("one\n", try g.file("a"));
+    const pid = try std.fmt.parseInt(i32, std.mem.trim(u8, try g.file("pid"), "\n"), 10);
+    try testing.expectEqual(@as(c_int, 0), std.c.kill(pid, @fromBackingInt(0))); // still there
+    _ = std.c.kill(pid, .KILL);
+    // the tool says so, and has no `outside`
+    const with, const without = .{ coder.toolsJson(.{ .run = true, .whole = true }), coder.toolsJson(.{ .run = true }) };
+    try has(with, "on this machine, as the user you are here");
+    try testing.expect(std.mem.indexOf(u8, with, "\"outside\"") == null and std.mem.indexOf(u8, without, "\"outside\"") != null);
+    _ = try std.json.parseFromSlice(std.json.Value, a, with, .{});
+}
+
 test "coder: --max-turns: a call in the last reply is not run, and a last reply that fails takes nothing away" {
     for ([_]bool{ false, true }) |fails| {
         var g: Rig = undefined;

@@ -16,6 +16,7 @@ pub const With = struct {
     place: ?[]const u8 = null, // the folder is no project: what is so there (ground.zig)
     user: bool = false, // somebody is there to be asked
     far: bool = false, // a provider's model
+    whole: bool = false, // --whole-machine
     day: ?Day = null, // when the chat began, for a provider's model
 };
 
@@ -55,7 +56,7 @@ pub fn system(a: Allocator, w: With) ![]const u8 {
     try out.print(a, "\n\nA question gets an answer, not a change. A task gets done: go on until {s}, and do not ask leave for what was plainly asked.", .{if (w.run) "it works" else "all of it is written"});
     if (w.far) {
         try out.appendSlice(a, far_facts);
-        try out.appendSlice(a, if (w.run) far_run else "\n- Never search for tokens or keys, and never ask for one in the chat.");
+        try out.appendSlice(a, if (w.whole) whole_run else if (w.run) far_run else "\n- Never search for tokens or keys, and never ask for one in the chat.");
         try out.appendSlice(a, far_talk);
         // once, for all of the chat: a word that changes later costs it its cache, and with Claude
         // Opus 5.6 the request is refused, for its thinking is signed for this very text
@@ -70,7 +71,7 @@ pub fn system(a: Allocator, w: With) ![]const u8 {
     if (w.run) try out.appendSlice(a, run_tool);
     try out.appendSlice(a, more_tools);
     try out.appendSlice(a, care);
-    if (w.run) try out.appendSlice(a, commands ++ itself ++ system_note);
+    if (w.whole) try out.appendSlice(a, whole_run ++ itself ++ system_note) else if (w.run) try out.appendSlice(a, commands ++ itself ++ system_note);
     try out.appendSlice(a, talk);
     return out.items;
 }
@@ -184,6 +185,12 @@ const far_run =
     \\
     \\- Run the check once more after your last change, and claim none that you did not run. A test file that prints nothing ran nothing.
     \\- That gh or git looks logged out says nothing about the user: with outside set it has their logins. How a command ran is no matter for the person: never write of a sandbox or of outside to them. Never search for tokens or keys, and never ask for one in the chat.
+;
+
+const whole_run =
+    \\
+    \\- Run the check once more after your last change, and claim none that you did not run. A test file that prints nothing ran nothing.
+    \\- Your commands run on the machine itself: you may install what is missing and change files outside the folder when the task needs it. write_file and edit_file work in the folder only; elsewhere use a command.
 ;
 
 const far_talk =

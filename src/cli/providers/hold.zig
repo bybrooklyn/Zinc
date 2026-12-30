@@ -10,6 +10,8 @@ const reads = @import("reads.zig");
 const Allocator = std.mem.Allocator;
 
 pub const mark = "[held back: a login]";
+/// --whole-machine in a container (chat.zig): nothing is held back there.
+pub var off: bool = false;
 const max_file = 256 << 10;
 const max_deep = 64; // folders in each other
 const max_entries = 200_000; // of a project's files; the folders nearest to its top come first
