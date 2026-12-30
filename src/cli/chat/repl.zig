@@ -523,7 +523,7 @@ pub const Chat = struct {
     }
 
     pub fn banner(c: *Chat) !void {
-        try c.head();
+        if (!try @import("logo.zig").open(c)) try c.head();
         if (c.eng == .remote) {
             const said = if (c.own_start != .no) "" else try @import("who.zig").banner(c.gpa, c.eng.remote);
             defer c.gpa.free(said);

@@ -11,6 +11,7 @@ const wrap = @import("wrap.zig");
 const theme = @import("theme.zig");
 const term = @import("term.zig");
 const Row = @import("menu.zig").Row;
+const logo = @import("logo.zig");
 const screen = @import("screen.zig");
 const Pen = @import("cells.zig").Pen;
 const Style = @import("cells.zig").Style;
@@ -211,6 +212,7 @@ pub const Dock = struct {
     cut: usize = 0, // the rows that did not fit
     hit: Hit = .{},
     th: *const theme.Theme = &.{},
+    wipe_at: i64 = 0, // when the big name began to fill in
     /// where the line's rows begin, for the text and width they were found for
     starts: std.ArrayList(usize) = .empty,
     of: std.ArrayList(u8) = .empty,
@@ -404,13 +406,19 @@ pub const Dock = struct {
     }
 
     fn flows(d: *const Dock) bool {
-        return if (d.over) |s| s.scr.lit != null else if (d.scr) |*x| x.lit != null else false;
+        return if (d.over) |s| s.scr.lit != null else if (d.scr) |*x| x.lit != null or x.wipe != screen.Screen.filled else false;
     }
 
     /// The letters of the model's words that are due.
     fn flow(d: *Dock) void {
         const x = d.front() orelse return;
-        if (x.lit == null or d.held) return;
+        if (d.held) return;
+        if (x.wipe != screen.Screen.filled) {
+            if (d.wipe_at == 0) d.wipe_at = term.nowMs();
+            x.wipe = logo.shown(term.nowMs() - d.wipe_at);
+            d.stale = true;
+        }
+        if (x.lit == null) return;
         x.light(d.stream.due(term.nowMs(), x.dark()));
         d.stale = true;
     }

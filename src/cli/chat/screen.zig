@@ -88,6 +88,7 @@ pub const Screen = struct {
     over: [2]bool = .{ false, false }, // whether they stood there in the last picture
     more: bool = false, // text came since it was scrolled up
     lay: ?Lay = null,
+    wipe: usize = filled, // the big name (logo.zig): so many columns of it show
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
     at: isize = 0, // the row that stands in its first one
@@ -100,6 +101,7 @@ pub const Screen = struct {
     pub const block = "\x1b]z";
     /// Behind text that came just now from the model: it need not show all at once.
     pub const flowing = block ++ "f\x07";
+    pub const filled = std.math.maxInt(usize);
 
     pub fn deinit(s: *Screen) void {
         for ([_]*std.ArrayList(u8){ &s.b, &s.style, &s.tmp }) |l| l.deinit(s.gpa);
@@ -181,6 +183,10 @@ pub const Screen = struct {
             return;
         }
         if (std.mem.eql(u8, t, "f")) return;
+        if (std.mem.eql(u8, t, "w")) {
+            s.wipe = 0;
+            return;
+        }
         if (std.mem.startsWith(u8, t, "u;")) {
             s.anew = .{ .id = std.fmt.parseInt(u32, t[2..], 10) catch 0, .at = s.b.items.len };
             return;
@@ -839,7 +845,9 @@ pub const Screen = struct {
         col = lead;
         const own = if (r.from == r.line) f.own else 0;
         var on = false;
+        const end = if (s.wipe != filled and std.mem.indexOf(u8, b[r.from..r.to], "█") != null) s.wipe else filled;
         while (k < to) {
+            if (b[k] != 0x1b and col >= end) break;
             const want = col >= m[0] and col < m[1] and col >= own;
             const j = k + if (b[k] == 0x1b) seq(b[k..to]) else text.next(b, k) - k;
             if (b[k] == 0x1b) {
