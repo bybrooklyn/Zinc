@@ -215,6 +215,7 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             o.ctx_given = true;
         } else if (std.mem.eql(u8, a, "--kv-nvfp4-after")) engine.kv_room.nvfp4_after = engine.kv_room.parseAfter(v) orelse return null else if (std.mem.eql(u8, a, "--kv")) engine.kv_room.start_codec = engine.kv_room.codecOf(v) orelse return null else if (std.mem.eql(u8, a, "--spec")) o.spec = std.fmt.parseInt(usize, v, 10) catch return null else return null;
     }
+    if (o.via_dash_p and o.first != null) return null; // two messages: one is likely a mistyped ID
     return o;
 }
 
@@ -1540,6 +1541,7 @@ test "chat parseArgs: -p, --resume and engine flags set the expected Opts" {
     // what follows is no ID when it is another flag, or a message
     o = parseArgs(io, home, &.{ "--resume", "-p", "go on" }).?;
     try std.testing.expect(o.resume_id.?.len == 0 and o.via_dash_p);
+    try std.testing.expect(parseArgs(io, home, &.{ "--resume", "not an id", "-p", "go on" }) == null);
     o = parseArgs(io, home, &.{ "--resume", "go on" }).?;
     try std.testing.expectEqualStrings("", o.resume_id.?);
     try std.testing.expectEqualStrings("go on", o.first.?);
