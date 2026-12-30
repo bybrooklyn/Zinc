@@ -74,16 +74,32 @@ pub fn find(w: *Who, a: Allocator, want: []const u8, stop: wire.Stop) !?Found {
             lists.all(w, stop) catch return null;
         }
         const gs = try lists.groups(w, a, "");
-        for ([_]bool{ true, false }) |whole| for (gs) |*g| {
+        for ([_]enum { full, name, words }{ .full, .name, .words }) |by| for (gs) |*g| {
             if (w.s.d.provider(g.id) == null) continue; // (only found on this computer, not connected)
             for (try list.latest(a, g.models)) |i| {
                 const m = &g.models[i];
-                const fits = if (whole) std.ascii.eqlIgnoreCase(m.id, want) or std.ascii.eqlIgnoreCase(m.label(), want) or std.ascii.eqlIgnoreCase(try std.fmt.allocPrint(a, "{s}/{s}", .{ g.id, m.id }), want) else all(try std.fmt.allocPrint(a, "{s} {s} {s}", .{ m.id, m.label(), g.id }), want);
+                const fits = switch (by) {
+                    .full => std.ascii.eqlIgnoreCase(try std.fmt.allocPrint(a, "{s}/{s}", .{ g.id, m.id }), want), // (OpenRouter's "anthropic/claude-x" is not Anthropic's)
+                    .name => std.ascii.eqlIgnoreCase(m.id, want) or std.ascii.eqlIgnoreCase(m.label(), want),
+                    .words => all(try std.fmt.allocPrint(a, "{s} {s} {s}", .{ m.id, m.label(), g.id }), want),
+                };
                 if (fits) return .{ .provider = g.id, .model = m.* };
             }
         };
     }
     return null;
+}
+
+/// The model "provider/model" can answer: it was chosen before, or its provider has it. (One that
+/// was only named, for one run or a subagent, is not kept in providers.json.)
+pub fn learn(w: *Who, a: Allocator, name: []const u8, stop: wire.Stop) !bool {
+    if (w.s.d.pick(name) != null) return true;
+    const x = for (w.s.d.providers) |*p| {
+        if (name.len > p.id.len and name[p.id.len] == '/' and std.mem.startsWith(u8, name, p.id)) break try find(w, a, name, stop) orelse return false;
+    } else return false;
+    if (!std.mem.eql(u8, try std.fmt.allocPrint(a, "{s}/{s}", .{ x.provider, x.model.id }), name)) return false; // (only one like it)
+    try w.s.know(x.provider, x.model);
+    return true;
 }
 
 /// Zinc's own model, by any of its names.

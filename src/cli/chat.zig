@@ -381,20 +381,26 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     }
     // a chat that goes on has a model of its own
     var main: ?[]const u8 = if (o.local or o.named or (own_first and (have_model or server_up))) null else who.s.d.main;
-    if (!o.local and !o.named and (o.go_on or o.resume_id != null)) {
+    if (!o.local and !o.named and o.use == null and (o.go_on or o.resume_id != null)) {
         const data = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
         var st: Store = .{ .io = io, .dir = try Store.defaultDir(arena, io, home) };
         if (try @import("chat/own_model.zig").asked(arena, io, &st, try std.fmt.allocPrint(arena, "{s}/last.json", .{data}), o.resume_id, o.cwd orelse ".")) |by| {
-            if (by.len == 0) main = null else if (who.s.d.pick(by) != null) main = by;
+            if (by.len == 0) main = null else if (@import("chat/sub_model.zig").learn(&who, arena, by, asked_stop) catch false) main = by else if (one_shot) {
+                // (nobody is here to see that another one goes on with it, at another price)
+                try stderr.print("zinc: {s} answered in this chat, and cannot be reached now. --use NAME goes on with another model.\n", .{by});
+                try stderr.flush();
+                return @backingInt(config.ExitCode.usage);
+            }
         }
     }
     if (o.use) |want| {
-        const no = if (o.local or o.named) "--use is for a chat on the server or with a provider's model, not with --local, --model, --experts or --mtp" else if (o.go_on or o.resume_id != null) "a chat that goes on keeps its model: leave out --use, or -c and --resume" else try useThis(arena, &who, want, &main);
+        const no = if (o.local or o.named) "--use is for a chat on the server or with a provider's model, not with --local, --model, --experts or --mtp" else try useThis(arena, &who, want, &main);
         if (no) |s| {
             try stderr.print("zinc: {s}\n", .{s});
             try stderr.flush();
             return @backingInt(config.ExitCode.usage);
         }
+        who.fixed = o.go_on or o.resume_id != null;
     }
     if (!o.local and !o.named and other_pc.on(&who)) {
         // Zinc's own model is on another computer: that way is opened when it is the one that answers
@@ -1703,6 +1709,13 @@ test "a chat begins with what /config has set, and a settings file that cannot b
     }
 }
 
+/// A signal ends the wait for a provider's list.
+const asked_stop: @import("providers/wire.zig").Stop = .{ .ctx = @constCast(@as(*const anyopaque, "")), .f = struct {
+    fn f(_: *anyopaque) bool {
+        return @import("../sys/shutdown.zig").requested();
+    }
+}.f };
+
 /// --use: `main` becomes the model called `want`, for this run alone. What is wrong with it, or null.
 fn useThis(a: std.mem.Allocator, w: *Who, want: []const u8, main: *?[]const u8) !?[]const u8 {
     const sub_model = @import("chat/sub_model.zig");
@@ -1714,12 +1727,7 @@ fn useThis(a: std.mem.Allocator, w: *Who, want: []const u8, main: *?[]const u8) 
         main.* = want;
         return null;
     }
-    const Stop = struct {
-        fn f(_: *anyopaque) bool {
-            return @import("../sys/shutdown.zig").requested();
-        }
-    };
-    if (try sub_model.find(w, a, want, .{ .ctx = w, .f = Stop.f })) |x| {
+    if (try sub_model.find(w, a, want, asked_stop)) |x| {
         try w.s.know(x.provider, x.model); // (not saved: the user did not choose it)
         main.* = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.provider, x.model.id });
         return null;
@@ -1759,6 +1767,10 @@ test "--use: a model for this run alone; Zinc's own by name; what is not there i
     const no = (try useThis(a, w, "nobody-9", &main)).?;
     try std.testing.expect(std.mem.indexOf(u8, no, "\"nobody-9\". Connected: at-x, at-y.") != null);
     try std.testing.expectEqualStrings(was, try std.Io.Dir.cwd().readFileAlloc(std.testing.io, w.s.file, a, .unlimited));
+    // a chat that goes on with a model that was only named once: its provider is asked; another like it is none
+    const learn = @import("chat/sub_model.zig").learn;
+    try std.testing.expect(try learn(w, a, "at-x/big", asked_stop));
+    for ([_][]const u8{ "at-y/Small-2", "at-y/team/none", "gone/big", "at-x" }) |n| try std.testing.expect(!try learn(w, a, n, asked_stop));
 }
 
 /// projectHeadless in a folder of its own, for the tests of -p.

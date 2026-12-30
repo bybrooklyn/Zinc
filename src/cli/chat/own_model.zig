@@ -27,6 +27,10 @@ pub fn keep(c: *Chat, a: Allocator, id: []const u8) ![]const u8 {
     if (c.eng != .remote or c.by == .agent) return "";
     const r = c.eng.remote;
     const w = r.who orelse return "";
+    if (w.fixed) { // --use: this time another one goes on with it
+        w.fixed = false;
+        return "";
+    }
     const by = try sent.whose(a, c.io, (c.store orelse return "").dir, id) orelse return "";
     const now = w.now.load(.acquire);
     if (std.mem.eql(u8, by, if (now) |x| x.by else "")) return "";
@@ -34,6 +38,8 @@ pub fn keep(c: *Chat, a: Allocator, id: []const u8) ![]const u8 {
         if (!w.zinc and !try w.look(r)) return if (w.steps_in) "" else std.fmt.allocPrint(a, "Zinc's own model answered in this chat, and is not running. {s} goes on with it.", .{w.label()});
         w.answers(r, null);
     } else {
+        const s = c.sink();
+        _ = @import("sub_model.zig").learn(w, a, by, .{ .ctx = s.ctx, .f = s.stop }) catch false;
         const x = w.conn(by) catch null orelse {
             const name = by[if (std.mem.indexOfScalar(u8, by, '/')) |i| i + 1 else 0..];
             const who = if (now != null or w.zinc) w.label() else return std.fmt.allocPrint(a, "{s} answered in this chat, and is not connected any more. /model picks another.", .{name});
@@ -82,6 +88,11 @@ test "own model: a chat goes on with the one that answered in it, not with the l
     c.disp.docked = false;
     try c.send("still you?");
     try t.expectEqual(@as(usize, 2), s.g.s.seen.items.len);
+    // --use: the one that answers now goes on with a chat of another's, once
+    s.w.fixed = true;
+    try resumeFrom(c, first);
+    try t.expect(s.w.now.load(.acquire) == null and !s.w.fixed);
+    try t.expectEqualStrings("", c.returns);
 
     // before a chat begins: the same is known from its file
     const root = s.g.k.project.root;

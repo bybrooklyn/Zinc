@@ -41,6 +41,7 @@ pub const Who = struct {
     mu: std.Io.Mutex = .init,
     now: std.atomic.Value(?*const Conn) = .init(null), // null: Zinc's own server
     zinc: bool = false, // there is one
+    fixed: bool = false, // --use: the chat that goes on now does not bring its own model
     installed: bool = false, // its model is on this computer: it can be started (chat.zig)
     local: bool = false, // the same, whatever computer has it now (other_pc.zig)
     tunnel: ?*@import("../over_ssh/tunnel.zig").Tunnel = null, // the way to the one that has it

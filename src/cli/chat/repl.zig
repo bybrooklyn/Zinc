@@ -229,6 +229,7 @@ pub const Chat = struct {
     steps: usize = 0,
     /// -p --max-turns: replies an exchange may take (0: no limit).
     max_replies: usize = 0,
+    ending: bool = false, // the reply after the last of them: its calls are not run
     /// what /undo and /redo go back to besides the files
     back: takeback.Back = .{},
 
@@ -908,6 +909,7 @@ pub const Chat = struct {
             if (try trim.run(c, trim.full(c))) try c.note("Old output left out to stay fast: about {d}K tokens now.", .{(c.eng.last().context + c.fresh) / 1024});
             if (try trim.fit(c)) try c.note("That was more than fits into this chat, so its middle was left out.", .{});
             if (n == c.max_replies) {
+                try c.lastTurn();
                 c.cut = true;
                 try c.save();
                 end = .stopped;
@@ -931,6 +933,22 @@ pub const Chat = struct {
         const t = c.told orelse return;
         const l = c.convo.last();
         t.f(t.ctx, s, if (l != null and l.?.role == .assistant) l.?.content else "");
+    }
+
+    /// The steps of -p are used up: one more reply without tools, so that what it found is not lost.
+    fn lastTurn(c: *Chat) !void {
+        const s = c.sink();
+        if (c.coder == null or s.stop(s.ctx)) return;
+        try c.convo.add(.{ .role = .user, .aside = true, .content = "[This run has reached its step limit: no tool runs any more. Answer now: what you found, what you did, and what is still open or not checked.]" });
+        c.ending = true;
+        defer c.ending = false;
+        c.step_level = .off;
+        c.owed = true; // (it is not asked once more)
+        if (c.eng == .remote) c.eng.remote.no_calls = true;
+        _ = c.reply(false) catch |e| {
+            if (e != error.ReplyFailed) return e;
+            _ = c.convo.pop();
+        };
     }
 
     /// The last part of a run with a time limit: an answer, no tool and no more thinking.
@@ -1177,6 +1195,7 @@ pub const Chat = struct {
             const s = w.trouble();
             if (s.len > 0) try c.note("{s}, so it did not search. /config, Web search, puts that right.", .{s});
         };
+        const calls: []const convo_zig.Call = if (c.ending) &.{} else r.calls;
         c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
         c.fresh = 0;
         if (c.eng == .remote) c.beyond = r.stats.prompt -| c.guess();
@@ -1185,7 +1204,7 @@ pub const Chat = struct {
         defer c.diag.flush(c.gpa, c.log, c.log_color);
         const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
         c.owed = false;
-        if (!more and r.calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
+        if (!more and calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
             c.broke = true;
             try c.fail("{s} sent an empty answer.{s}", .{ if (c.info.model.len > 0) c.info.model else "The model", if (c.to == null) " /retry asks again." else "" });
             return error.ReplyFailed;
@@ -1198,9 +1217,9 @@ pub const Chat = struct {
             defer c.gpa.free(rs);
             _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
             try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
+        } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, calls) else null });
         c.kept(&r);
-        if (r.calls.len > 0) {
+        if (calls.len > 0) {
             if (c.still) |s| s.take(c); // (the calls can take long)
             if (try c.runCalls(&r)) return true;
             try c.save();

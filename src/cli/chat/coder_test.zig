@@ -1160,10 +1160,31 @@ test "coder: -p's stream-json has the tool steps; --max-turns ends the exchange"
     g.c.max_replies = 2;
     g.k.mode = .auto;
     try g.c.send("go");
-    try testing.expectEqual(@as(usize, 2), g.s.seen.items.len);
-    try testing.expect(g.c.cut);
+    // and one more without tools: what it found so far
+    try testing.expectEqual(@as(usize, 3), g.s.seen.items.len);
+    try testing.expect(std.mem.indexOf(u8, g.s.seen.items[1], "\"tool_choice\":\"none\"") == null);
+    try has(g.s.seen.items[2], "\"tool_choice\":\"none\"");
+    try has(g.s.seen.items[2], "reached its step limit");
+    try testing.expectEqualStrings("no", g.c.convo.last().?.content);
+    try testing.expect(g.c.cut and !g.c.ending and !g.r.no_calls);
     try has(out.written(), "{\"type\":\"tool_result\",\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"");
     try has(out.written(), "a, 1 line");
+}
+
+test "coder: --max-turns: a call in the last reply is not run, and a last reply that fails takes nothing away" {
+    for ([_]bool{ false, true }) |fails| {
+        var g: Rig = undefined;
+        const w = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a\\\",\\\"content\\\":\\\"x\\\"}" }});
+        const more = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"b\\\",\\\"content\\\":\\\"x\\\"}" }});
+        try g.init(if (fails) &.{ w, says("") } else &.{ w, more });
+        defer g.deinit();
+        g.c.max_replies = 1;
+        g.k.mode = .auto;
+        try g.c.send("go");
+        try testing.expectEqualStrings("x", try g.file("a"));
+        try testing.expectError(error.FileNotFound, g.file("b"));
+        try testing.expect(g.c.cut and g.c.convo.last().?.role == .tool);
+    }
 }
 
 test "coder: the question shows every line of a command, also one that looks like a diff" {
