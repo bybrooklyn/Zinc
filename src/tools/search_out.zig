@@ -157,8 +157,8 @@ pub fn call(a: Allocator, p: *const Project, o: std.json.ObjectMap, stop: ?searc
     if (pat.len == 0 and glob.len == 0) return fail(a, "Give a pattern, or a glob to list files.");
     const r = search.run(a, p.io, p.dir, p.root, .{ .pattern = pat, .path = tool.str(o, "path") orelse "", .glob = glob, .stop = stop }) catch |e| return switch (e) {
         error.OutOfMemory => e,
-        error.FileNotFound => fail(a, "No such file or folder."),
-        error.BadPath, error.AccessDenied => fail(a, "That path is outside the project, or not allowed."),
+        error.FileNotFound => missing(a, p, tool.str(o, "path") orelse "", stop),
+        error.BadPath, error.AccessDenied => fail(a, try std.fmt.allocPrint(a, "That path is outside the project, or not allowed. The project is {s}.", .{p.root})),
         else => fail(a, @errorName(e)),
     };
     const n: usize = @intCast(std.math.clamp(tool.int(o, "around") orelse 0, 0, max_around));
@@ -190,6 +190,46 @@ pub fn within(a: Allocator, p: *const Project, o: std.json.ObjectMap, stop: ?sea
     return .{ .text = if (body != null) try std.fmt.allocPrint(a, "In {s}:\n{s}", .{ name, said }) else said, .summary = try std.fmt.allocPrint(a, "{s} in {s}", .{ try summary(a, r), name }) };
 }
 
+/// A path that is not there: what is, in the nearest folder above it, so the next try is not a guess.
+fn missing(a: Allocator, p: *const Project, path: []const u8, stop: ?search.Stop) !Result {
+    var at = std.fs.path.dirname(path) orelse "";
+    const found = while (true) {
+        if (search.run(a, p.io, p.dir, p.root, .{ .pattern = "", .path = at, .glob = "**", .stop = stop })) |r| break r else |e| if (e == error.OutOfMemory) return e;
+        if (at.len == 0) return fail(a, "No such file or folder.");
+        at = std.fs.path.dirname(at) orelse "";
+    };
+    var names: std.ArrayList([]const u8) = .empty;
+    for (found.names) |n| {
+        const rest = std.mem.trimStart(u8, if (at.len > 0 and std.mem.startsWith(u8, n, at)) n[at.len..] else n, "/");
+        const first = rest[0..if (std.mem.indexOfScalar(u8, rest, '/')) |i| i + 1 else rest.len];
+        for (names.items) |x| {
+            if (std.mem.eql(u8, x, first)) break;
+        } else if (names.items.len < 30) try names.append(a, first);
+    }
+    if (names.items.len == 0) return fail(a, "No such file or folder.");
+    return fail(a, try std.fmt.allocPrint(a, "No such file or folder. In {s} there is: {s}", .{ if (at.len > 0) at else "the project", try std.mem.join(a, ", ", names.items) }));
+}
+
 fn fail(a: Allocator, s: []const u8) !Result {
     return .{ .ok = false, .text = try a.dupe(u8, s), .summary = try a.dupe(u8, s) };
+}
+
+test "search: a path that is not there says what is" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "src/deep");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/main.py", .data = "x" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/deep/a.py", .data = "x" });
+    var p = try Project.open(a, t.io, try tmp.dir.realPathFileAlloc(t.io, ".", a));
+    defer p.deinit();
+    var o: std.json.ObjectMap = .empty;
+    try o.put(a, "pattern", .{ .string = "x" });
+    try o.put(a, "path", .{ .string = "src/lib/util.py" });
+    const r = try call(a, &p, o, null);
+    try t.expect(!r.ok);
+    try t.expect(std.mem.indexOf(u8, r.text, "In src there is:") != null and std.mem.indexOf(u8, r.text, "main.py") != null and std.mem.indexOf(u8, r.text, "deep/") != null);
 }
