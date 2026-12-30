@@ -20,6 +20,8 @@ const store = @import("../providers/store.zig");
 const list = @import("../providers/models.zig");
 const Model = @import("../providers/model.zig").Model;
 const keys = @import("../providers/keys.zig");
+const oauth = @import("../providers/oauth.zig");
+const term = @import("term.zig");
 
 /// "/providers": the list; "/providers groq", "/providers box:8000", "/providers me@pc" (over ssh):
 /// connect that one. Then its models.
@@ -205,11 +207,24 @@ pub fn typed(c: *Chat, a: Allocator, show: anytype, ask: []const u8, note: []con
     return try a.dupe(u8, p.words(0));
 }
 
-/// A key that is pasted; what was wrong with the last one stands over the line.
-pub fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, page: []const u8, wrong: *[]const u8) !?[]const u8 {
+/// A key that is pasted; what was wrong with the last one stands over the line. `url`: the key
+/// page of a provider in the built-in list, which Enter on the empty line opens; "": none.
+pub fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, page: []const u8, url: []const u8, wrong: *[]const u8) !?[]const u8 {
+    var note = page;
     while (true) {
-        const s = try typed(c, a, show, ask, if (wrong.len > 0) wrong.* else page, "the key; it does not show", true) orelse return null;
-        if (keys.tidy(s)) |k| return k;
+        const q = [_]panel.Question{.{ .text = ask, .note = if (wrong.len > 0) wrong.* else note, .choices = &.{}, .other = "the key; it does not show", .secret = true, .blank = url.len > 0 }};
+        var p: panel.Panel = .init(c.gpa, "", &q);
+        p.own = true;
+        defer p.deinit();
+        show.f(show.ctx, &p);
+        if (p.state != .done) return null;
+        if (p.words(0).len == 0) {
+            if (url.len == 0) return null;
+            wrong.* = "";
+            note = if (!term.far() and oauth.browse(c.io, url)) "Opened the key page in your browser. Copy the key and paste it here." else try std.fmt.allocPrint(a, "No browser could be opened from here. The key is made at {s}", .{url});
+            continue;
+        }
+        if (keys.tidy(try a.dupe(u8, p.words(0)))) |k| return k;
         wrong.* = "That is not a key. Copy all of it, and nothing else.";
     }
 }
@@ -263,6 +278,7 @@ pub fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry, q
     cs[n] = .{ .label = "Paste a key", .note = e.keys };
     ways[n] = .paste;
     n += 1;
+    const url = if (table.find(e.id)) |x| x.keys else ""; // (the built-in list's alone)
     var wrong: []const u8 = "";
     var at_env = if (quick) std.mem.indexOfScalar(Way, ways[0..n], .env) else null;
     while (true) {
@@ -270,7 +286,7 @@ pub fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry, q
         const key = switch (ways[i]) {
             .env => env.?,
             .browser => try signin.openRouter(c, w, a, show) orelse return null,
-            .paste => try askKey(c, a, show, try std.fmt.allocPrint(a, "Paste your {s} key", .{e.name}), try std.fmt.allocPrint(a, "It is made here: {s}", .{e.keys}), &wrong) orelse if (n == 1) return null else {
+            .paste => try askKey(c, a, show, try std.fmt.allocPrint(a, "Paste your {s} key", .{e.name}), try std.fmt.allocPrint(a, "{s}: {s}", .{ if (url.len > 0) "Enter on the empty line opens the key page" else "It is made here", if (url.len > 0) url else e.keys }), url, &wrong) orelse if (n == 1) return null else {
                 wrong = "";
                 continue;
             },
@@ -331,7 +347,7 @@ fn own(c: *Chat, w: *Who, a: Allocator, show: anytype, url: []const u8) !?[]cons
     const l = while (true) break models.ask(c, w, &e, key) catch |x| switch (x) {
         error.Refused => {
             if (key.len > 0) wrong = "It does not take that key.";
-            key = try askKey(c, a, show, try std.fmt.allocPrint(a, "{s} wants a key", .{e.name}), "", &wrong) orelse return null;
+            key = try askKey(c, a, show, try std.fmt.allocPrint(a, "{s} wants a key", .{e.name}), "", "", &wrong) orelse return null;
             continue;
         },
         error.NoList, error.BadList => {

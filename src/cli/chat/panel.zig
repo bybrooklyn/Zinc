@@ -26,6 +26,7 @@ pub const Question = struct {
     other: []const u8 = "Something else", // the answer to type; "": none
     at: usize = 0, // the choice the mark starts on
     secret: bool = false, // what is typed does not show
+    blank: bool = false, // Enter on the empty line answers too, with no words
 };
 
 pub const max_questions = 4;
@@ -187,7 +188,7 @@ pub const Panel = struct {
         const bit = @as(u32, 1) << @intCast(c);
         p.cur[i] = c;
         const own = q.other.len > 0 and c + 1 == count(q);
-        if (own and std.mem.trim(u8, p.typed[i].items, " ").len == 0) { // nothing typed yet
+        if (own and !q.blank and std.mem.trim(u8, p.typed[i].items, " ").len == 0) { // nothing typed yet
             if (q.many) p.next();
             return;
         }

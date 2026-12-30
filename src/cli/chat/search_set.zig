@@ -151,7 +151,7 @@ fn key(c: *Chat, w: *Who, a: Allocator, show: anytype, l: []const Backend, k: Ki
     const where = if (page.len > 0) try std.fmt.allocPrint(a, "It is made here: {s}. Zinc tries it with one search.", .{page}) else "Zinc tries it with one search.";
     var wrong: []const u8 = "";
     while (true) {
-        const s = try providers.askKey(c, a, show, try std.fmt.allocPrint(a, "Paste your {s} key", .{name}), where, &wrong) orelse return;
+        const s = try providers.askKey(c, a, show, try std.fmt.allocPrint(a, "Paste your {s} key", .{name}), where, "", &wrong) orelse return;
         const url = for (l) |b| {
             if (b.backend == k) break b.url;
         } else "";

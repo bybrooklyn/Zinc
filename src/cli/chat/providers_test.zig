@@ -284,3 +284,40 @@ test "providers: a key that is in the environment stands first, is taken at one 
     try has(s.f.seen.items[0].head, "Bearer gsk-SECRET-55");
     try t.expect(std.mem.indexOf(u8, s.g.out.written(), "SECRET") == null);
 }
+
+test "providers: Enter on the empty key line opens the key page of the list, then the paste is taken" {
+    if (@import("builtin").os.tag != .linux or @import("term.zig").far() or std.c.getenv("GROQ_API_KEY") != null) return error.SkipZigTest;
+    const desktop = @import("../../sys/desktop.zig");
+    var s: Two = undefined;
+    try s.init(&.{}, &.{.{ .path = "/v1/models", .kind = "application/json", .body = two_models }});
+    defer s.deinit();
+    const a = s.g.ar.allocator();
+    // a browser that only writes down what it was given
+    const script = try std.fs.path.join(a, &.{ s.w.data, "browser" });
+    const seen = try std.mem.concat(a, u8, &.{ script, ".seen" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = script, .data = "#!/bin/sh\necho \"$@\" > \"$0.seen.new\" && mv \"$0.seen.new\" \"$0.seen\"\n", .flags = .{ .permissions = .executable_file } });
+    desktop.stand_in = script;
+    defer desktop.stand_in = null;
+    const had = std.c.getenv("WAYLAND_DISPLAY") != null;
+    if (!had) _ = setenv("WAYLAND_DISPLAY", "zinc-test-no-such-display", 1);
+    defer if (!had) {
+        _ = unsetenv("WAYLAND_DISPLAY");
+    };
+    var e = table.find("groq").?.*;
+    e.url = s.f.url("/v1");
+    e.keys = "https://elsewhere.invalid/"; // (only the built-in list's page is opened)
+    s.press = &.{ "\r", "\x1b[200~gsk-SECRET-66\x1b[201~\r" };
+    try t.expect(try providers.connect(&s.g.c, &s.w, a, s.g.c.disp.panel.?, e, false) != null);
+    try has(s.asked.items, "Enter on the empty line opens the key page: https://console.groq.com/keys");
+    try has(s.asked.items, "Opened the key page in your browser.");
+    var got: []const u8 = "";
+    for (0..300) |_| {
+        got = std.Io.Dir.cwd().readFileAlloc(io, seen, a, .limited(4096)) catch {
+            @import("../providers/fake.zig").nap(10);
+            continue;
+        };
+        break;
+    }
+    try t.expectEqualStrings("xdg-open https://console.groq.com/keys\n", got);
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "SECRET") == null);
+}
