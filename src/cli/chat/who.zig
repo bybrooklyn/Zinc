@@ -55,6 +55,8 @@ pub const Who = struct {
     all: Tally = .{},
     nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
     base: []const u8 = "", // the terminal's own tools, before anything is added
+    run_helper: ?[]const u8 = null, // --helper: whom this run may ask, without a question; not saved
+    helper_left: usize = std.math.maxInt(usize), // --helper-calls
     web: web_here.Web,
     trouble_buf: [80]u8 = undefined,
     trouble_n: std.atomic.Value(usize) = .init(0),
@@ -245,6 +247,7 @@ pub const Who = struct {
     /// not on this computer.
     pub fn helps(w: *const Who) ?*const store.Pick {
         const d = &w.s.d;
+        if (w.run_helper) |n| return d.pick(n);
         if (d.pick(d.helper)) |p| return p;
         for (d.used) |*p| if (d.provider(p.provider)) |x| {
             const e = x.entry();
@@ -362,7 +365,7 @@ pub const Who = struct {
     pub fn tools(w: *Who, a: Allocator, far: bool) ![]const u8 {
         if (w.base.len < 2) return w.base;
         const h = w.helper();
-        const asks = h != null and w.s.d.advice != .no;
+        const asks = h != null and (w.s.d.advice != .no or w.run_helper != null);
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(a, w.base[0 .. w.base.len - 1]);
         if (far) try out.print(a, ",{s}", .{try web_here.json(a)});
@@ -379,6 +382,7 @@ pub const Who = struct {
 
     /// Whether other models may be asked: the user says so once, and /model changes it.
     pub fn may(w: *Who, a: Allocator, who_: []const u8, sink: turn.Sink) !bool {
+        if (w.run_helper != null) return true;
         if (w.s.d.advice != .unasked) return w.s.d.advice == .yes;
         const f = sink.questions orelse return false; // nobody is here: it stays unasked
         const Q = @import("panel.zig").Question;

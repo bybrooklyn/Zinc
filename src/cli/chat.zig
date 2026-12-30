@@ -43,6 +43,7 @@ pub const usage_text =
     \\  zinc --resume [ID]        go on with the latest chat anywhere, or with ID
     \\  zinc -p "TEXT"            do one task and print the answer (-p -: the task comes from the input)
     \\  zinc --use NAME           this once with that model: PROVIDER/MODEL, a word of its name, or zinc for its own
+    \\  zinc --helper NAME        a stronger model it may ask when stuck; --helper-calls N (3)
     \\
     \\  In the chat, /help has the commands and keys, and /model connects other models (Claude, ChatGPT,
     \\  OpenRouter, Ollama, any compatible server). Zinc's own model answers when none was chosen; its
@@ -106,6 +107,8 @@ pub const Opts = struct {
     resume_id: ?[]const u8 = null,
     go_on: bool = false, // -c: this folder's last conversation
     use: ?[]const u8 = null, // --use NAME: who answers this time; what the user chose stays
+    helper: ?[]const u8 = null, // --helper NAME: a stronger one to ask when stuck
+    helper_calls: usize = 3,
     /// Headless (harness-only): --output-format text|json|stream-json.
     out_format: headless_zig.Format = .text,
     /// --max-turns N (0: the loop default, 8 steps)
@@ -182,6 +185,10 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             o.max_turns = std.fmt.parseInt(usize, v, 10) catch return null;
             continue;
         }
+        if (std.mem.eql(u8, a, "--helper-calls")) {
+            o.helper_calls = std.fmt.parseInt(usize, v, 10) catch return null;
+            continue;
+        }
         if (std.mem.eql(u8, a, "--allowed-tools")) {
             o.allowed_tools = v;
             continue;
@@ -200,6 +207,7 @@ fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             .{ "--image", "image" },           .{ "--system", "system" },   .{ "--think", "think" },       .{ "--temp", "temp" },
             .{ "--top-p", "top_p" },           .{ "--top-k", "top_k" },     .{ "--presence", "presence" }, .{ "--frequency", "frequency" },
             .{ "--repetition", "repetition" }, .{ "--seed", "seed" },       .{ "--max-tokens", "max" },    .{ "--use", "use" },
+            .{ "--helper", "helper" },
         };
         inline for (strs) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = v;
@@ -316,7 +324,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var o = parseArgs(io, home, args) orelse {
         const cli_io = @import("cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
-        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--whole-machine", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--use", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
+        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--whole-machine", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--use", "--helper", "--helper-calls", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, fault.flag, k)) return cli_io.badValue(stderr, "chat", k, fault.v);
         if (std.mem.startsWith(u8, fault.flag, "-")) return cli_io.badFlag(stderr, "chat", fault.flag, "`zinc --help` lists them\n");
         try stderr.print("zinc: put a first message in quotes: zinc \"{s} ...\"\n", .{fault.flag});
         try stderr.flush();
@@ -405,6 +413,16 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
             return @backingInt(config.ExitCode.usage);
         }
         who.fixed = o.go_on or o.resume_id != null;
+    }
+    if (o.helper) |want| {
+        var by: ?[]const u8 = null;
+        if (try useThis(arena, &who, want, &by) != null or by == null) {
+            try stderr.print("zinc: --helper: no connected model is called \"{s}\". /model lists them.\n", .{want});
+            try stderr.flush();
+            return @backingInt(config.ExitCode.usage);
+        }
+        who.run_helper = by;
+        who.helper_left = o.helper_calls;
     }
     if (!o.local and !o.named and other_pc.on(&who)) {
         // Zinc's own model is on another computer: that way is opened when it is the one that answers
@@ -1172,7 +1190,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
             try x.stderr.writeAll(", and mcp__SERVER__NAME\n");
             return @backingInt(config.ExitCode.usage);
         }
-        k.only = l;
+        k.only = if (x.o.helper == null) l else try std.mem.concat(x.arena, []const u8, &.{ l, &.{"advice"} });
         k.mode = .auto; // who names a tool there allows it
     }
     if (x.o.no_tools) k.only = &.{};
@@ -1759,6 +1777,9 @@ test "--use: a model for this run alone; Zinc's own by name; what is not there i
     const o = parseArgs(std.testing.io, "/nonexistent", &.{ "-p", "x", "--use", "at-x/big" }).?;
     try std.testing.expectEqualStrings("at-x/big", o.use.?);
     try std.testing.expect(!o.local and !o.named);
+    const h = parseArgs(std.testing.io, "/nonexistent", &.{ "-p", "x", "--helper", "at-x/big", "--helper-calls", "2" }).?;
+    try std.testing.expectEqualStrings("at-x/big", h.helper.?);
+    try std.testing.expectEqual(@as(usize, 2), h.helper_calls);
     var x: @import("chat/who_test.zig").Two = undefined;
     try x.init(&.{}, &.{});
     defer x.deinit();

@@ -38,6 +38,8 @@ pub fn run(w: *Who, k: *Coder, a: Allocator, o: std.json.ObjectMap, sink: turn.S
     const problem = std.mem.trim(u8, tool.str(o, "problem") orelse "", " \r\n\t");
     if (problem.len == 0) return no("problem is missing: say in a few sentences what is wrong.");
     if (!try w.may(a, c.model.label(), sink)) return no(who_zig.not_allowed ++ "Go on alone, or tell the user what is in the way.");
+    if (w.helper_left == 0) return no("No more advice in this run. Go on alone, or say what is in the way.");
+    w.helper_left -= 1;
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(a, problem);
     var held: std.ArrayList(u8) = .empty;
