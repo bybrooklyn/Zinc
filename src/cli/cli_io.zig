@@ -10,6 +10,7 @@ pub const help_text =
     \\usage: zn COMMAND [options]      (zn COMMAND --help: what it takes)
     \\
     \\  zinc                the coding agent in this folder; also: zn chat
+    \\  zinc replay [ID]    a chat step by step: where its tokens went
     \\
     \\the server
     \\  serve               start it: the web page and the OpenAI and Anthropic APIs

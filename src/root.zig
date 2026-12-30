@@ -103,6 +103,7 @@ pub const vram_users = @import("cli/vram_users.zig");
 pub const metal_check = @import("cli/metal_check.zig");
 pub const service = @import("cli/service.zig");
 pub const mcp_cmd = @import("cli/mcp.zig");
+pub const replay_cmd = @import("cli/replay_cmd.zig");
 pub const mcp_server = @import("cli/mcp_server/run.zig");
 pub const sandbox_check = @import("cli/sandbox_check.zig");
 pub const win_spawn = @import("sys/win_spawn.zig");
@@ -239,6 +240,7 @@ test {
     _ = @import("cli/small_head.zig");
     _ = @import("cli/small_pull.zig");
     _ = @import("cli/chat/replay.zig");
+    _ = @import("cli/replay_cmd.zig");
     _ = @import("cli/chat/screen.zig");
     _ = @import("cli/chat/cells.zig");
     _ = @import("cli/chat/events.zig"); // no chat uses it yet
