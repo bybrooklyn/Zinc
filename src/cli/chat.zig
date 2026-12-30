@@ -1454,6 +1454,7 @@ test {
     _ = @import("chat/logo.zig");
     _ = @import("chat/status.zig");
     _ = @import("chat/own_status.zig");
+    _ = @import("chat/arg_names.zig");
     _ = @import("chat/highlight.zig");
     _ = @import("chat/render.zig");
     _ = @import("chat/wrap.zig");

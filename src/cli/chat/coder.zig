@@ -327,7 +327,9 @@ pub const Coder = struct {
 
     /// Run one call and show it. `stop`: the model is stuck, so the exchange ends.
     pub fn call(c: *Coder, a: Allocator, x: Call, sink: Sink) !Answer {
-        return if (c.ground) |g| g.call(c, a, x, sink) else c.callHere(a, x, sink);
+        var y = x;
+        y.args = try @import("arg_names.zig").right(a, x.name, x.args);
+        return if (c.ground) |g| g.call(c, a, y, sink) else c.callHere(a, y, sink);
     }
 
     pub fn callHere(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
@@ -425,6 +427,7 @@ pub const Coder = struct {
     /// `before` for a call that the server runs. It comes while a reply streams, outside the
     /// subagents' lock: `waited` is then another call's, and is left alone.
     pub fn beforeTheirs(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+        x.args = try @import("arg_names.zig").right(a, x.name, x.args);
         return c.vet(a, x, sink, false);
     }
 
