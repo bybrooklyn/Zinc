@@ -113,6 +113,15 @@ fn ask(w: *Who, e: table.Entry, key: Key, found: bool) !void {
     if (x.th == null) x.run();
 }
 
+/// Whether the server of `id` that nobody connected was looked for and has models.
+pub fn answers(w: *const Who, id: []const u8) bool {
+    for (w.asked.items) |x| if (x.found and x.taken and std.mem.eql(u8, x.e.id, id)) {
+        const l = x.got catch return false;
+        return l.len > 0;
+    };
+    return false;
+}
+
 /// Take in what has come. True: something has, or somebody is late now.
 pub fn settle(w: *Who) !bool {
     var news = false;

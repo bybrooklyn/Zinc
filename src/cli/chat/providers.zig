@@ -35,7 +35,7 @@ pub fn run(c: *Chat, arg: []const u8) !void {
     defer c.notes_to = null;
     const id = id: {
         if (arg.len == 0) break :id null;
-        for (table.all) |*e| if (std.ascii.eqlIgnoreCase(arg, e.id) or std.ascii.eqlIgnoreCase(arg, e.name)) break :id try connect(c, w, a, show, e.*);
+        for (table.all) |*e| if (std.ascii.eqlIgnoreCase(arg, e.id) or std.ascii.eqlIgnoreCase(arg, e.name)) break :id try connect(c, w, a, show, e.*, false);
         if (std.mem.indexOfScalar(u8, arg, '@') != null and std.mem.indexOfScalar(u8, arg, '/') == null) break :id try other_pc.connect(c, w, a, show, arg);
         if (std.mem.indexOfAny(u8, arg, ":/") != null) if (try table.address(a, arg)) |u| break :id try own(c, w, a, show, u);
         try c.note("Zinc does not know {s}. Any address works, too.", .{arg});
@@ -70,7 +70,7 @@ fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8) !?[]const
         .{ .label = "Remove it", .note = if (p.key == .stored or p.key == .sign_in) "Its key goes, too." else "" },
         .{ .label = "Back" },
     }, .other = "" }) orelse return null;
-    if (i == 0) return connect(c, w, a, show, e);
+    if (i == 0) return connect(c, w, a, show, e, false);
     if (i == 1) try remove(c, w, a, id, e.name);
     return null;
 }
@@ -102,7 +102,12 @@ const Live = struct {
 
     fn look(ctx: *anyopaque, b: *board.Board) anyerror!void {
         const l: *Live = @ptrCast(@alignCast(ctx));
-        if (try lists.settle(l.w)) try l.fill(b, b.cur);
+        if (!try lists.settle(l.w)) return;
+        const was = if (b.moved and b.cur < l.of.items.len) l.of.items[b.cur].id else ""; // (the marked one stays marked)
+        try l.fill(b, b.cur);
+        for (l.of.items, 0..) |e, i| if (std.mem.eql(u8, e.id, was)) {
+            b.cur = i;
+        };
     }
 
     fn fill(l: *Live, b: *board.Board, cur: usize) !void {
@@ -124,9 +129,20 @@ const Live = struct {
         }
         const pc = l.w.s.d.ssh.len > 0;
         if (pc) try l.put(table.find(other_pc.id).?.*, try std.fmt.allocPrint(l.a, "connected, {s}", .{other_pc.which(l.w)}));
-        for (table.all) |*e| if (l.w.s.d.provider(e.id) == null and !(pc and e.sign_in == .ssh)) try l.put(e.*, e.note);
+        // what this computer has already stands first
+        for ([_]bool{ true, false }) |first| for (table.all) |*e| if (l.w.s.d.provider(e.id) == null and !(pc and e.sign_in == .ssh)) {
+            const got = try l.had(e);
+            if ((got.len > 0) == first) try l.put(e.*, if (first) got else e.note);
+        };
         b.hint = try std.fmt.allocPrint(l.a, "type a name, {d} in all", .{l.rows.items.len});
         try b.renew(l.rows.items, cur);
+    }
+
+    /// "key found in GROQ_API_KEY", "running on this computer"; "": neither. Nothing is sent for it.
+    fn had(l: *Live, e: *const table.Entry) ![]const u8 {
+        if ((e.sign_in == .key or e.sign_in == .openrouter) and l.w.found_keys and who_zig.envKey(e) != null) return std.fmt.allocPrint(l.a, "key found in {s}", .{e.env});
+        const near = std.mem.eql(u8, e.id, "ollama") or std.mem.eql(u8, e.id, "lmstudio");
+        return if (near and lists.answers(l.w, e.id)) "running on this computer" else "";
     }
 
     fn put(l: *Live, e: table.Entry, note: []const u8) !void {
@@ -162,7 +178,7 @@ pub fn screen(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]con
         say.clearRetainingCapacity();
         cur = got orelse return null;
         const e = l.of.items[cur];
-        if (try if (w.s.d.provider(e.id) != null) one(c, w, a, show, e.id) else connect(c, w, a, show, e)) |id| return try w.ar.allocator().dupe(u8, id);
+        if (try if (w.s.d.provider(e.id) != null) one(c, w, a, show, e.id) else connect(c, w, a, show, e, true)) |id| return try w.ar.allocator().dupe(u8, id);
     }
 }
 
@@ -199,7 +215,8 @@ pub fn askKey(c: *Chat, a: Allocator, show: anytype, ask: []const u8, page: []co
 }
 
 /// Connect `e`; its id when it is. Null: the user left, or it was said what went wrong.
-fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !?[]const u8 {
+/// `quick`: a key that is in the environment is taken without asking (its row said so).
+pub fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry, quick: bool) !?[]const u8 {
     switch (e.sign_in) {
         .ssh => return other_pc.connect(c, w, a, show, ""),
         .address => {
@@ -247,8 +264,9 @@ fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !?[]c
     ways[n] = .paste;
     n += 1;
     var wrong: []const u8 = "";
+    var at_env = if (quick) std.mem.indexOfScalar(Way, ways[0..n], .env) else null;
     while (true) {
-        const i = if (n == 1) 0 else try pick(c, show, .{ .text = try std.fmt.allocPrint(a, "How should Zinc connect to {s}?", .{e.name}), .note = wrong, .choices = cs[0..n], .other = "" }) orelse return null;
+        const i = if (at_env) |x| x else if (n == 1) 0 else try pick(c, show, .{ .text = try std.fmt.allocPrint(a, "How should Zinc connect to {s}?", .{e.name}), .note = wrong, .choices = cs[0..n], .other = "" }) orelse return null;
         const key = switch (ways[i]) {
             .env => env.?,
             .browser => try signin.openRouter(c, w, a, show) orelse return null,
@@ -257,6 +275,7 @@ fn connect(c: *Chat, w: *Who, a: Allocator, show: anytype, e: table.Entry) !?[]c
                 continue;
             },
         };
+        at_env = null; // (one try; what is wrong with it is asked about)
         // it is tried at once
         const l = l: {
             list.check(a, &w.wire, &e, key, signin.stopOf(c)) catch |x| if (x == error.Refused) break :l error.Refused;

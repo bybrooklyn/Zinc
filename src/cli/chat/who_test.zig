@@ -38,6 +38,7 @@ pub const Two = struct {
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ s.w.data, "config.json" }), .data = "{\"port\":1}" });
         s.w.catalogue = "http://127.0.0.1:1/";
         s.w.near = false;
+        s.w.found_keys = false; // (whoever runs the tests may have keys)
         s.w.root = s.g.k.project.root;
         s.g.r.n_ctx = 65536;
         s.w.found(&s.g.r, "Qwen4");

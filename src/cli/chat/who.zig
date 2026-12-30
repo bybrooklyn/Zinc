@@ -48,6 +48,7 @@ pub const Who = struct {
     why: []const u8 = "", // what is wrong with that way; or why Zinc's own model did not start here (chat.zig)
     small: bool = false, // this computer has little memory for it
     near: bool = true, // look for other model servers on this computer (tests do not)
+    found_keys: bool = true, // mark providers whose key is in the environment (tests do not)
     begin: ?[]const u8 = null, // the model a chat starts with, when it is not Zinc's (chat.zig)
     steps_in: bool = false, // it was not chosen: Zinc's own is not on this computer
     home: struct { n_ctx: usize = 0, card_ctx: usize = 0, vision: bool = false, slots: usize = 0, name: []const u8 = "" } = .{},

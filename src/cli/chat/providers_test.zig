@@ -257,3 +257,30 @@ test "providers: the browser brings OpenRouter's key without a paste" {
     try t.expectEqualStrings("sk-or-v1-made", key.?);
     try has(s.f.seen.items[0].body, "\"code\":\"c-9\"");
 }
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, over: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+const providers = @import("providers.zig");
+const table = @import("../providers/table.zig");
+
+test "providers: a key that is in the environment stands first, is taken at one Enter, and shows nowhere" {
+    if (win or std.c.getenv("GROQ_API_KEY") != null) return error.SkipZigTest;
+    var s: Two = undefined;
+    try s.init(&.{}, &.{.{ .path = "/v1/models", .kind = "application/json", .body = two_models }});
+    defer s.deinit();
+    _ = setenv("GROQ_API_KEY", "gsk-SECRET-55", 1);
+    defer _ = unsetenv("GROQ_API_KEY");
+    s.w.found_keys = true;
+    s.press = &.{"\x1b"};
+    try t.expect(try s.g.c.line("/providers"));
+    const at = std.mem.indexOf(u8, s.asked.items, "key found in GROQ_API_KEY").?;
+    try t.expect(at < std.mem.indexOf(u8, s.asked.items, "Nearly every maker").?);
+    try t.expectEqual(@as(usize, 0), s.f.seen.items.len); // (nothing was sent for that)
+    s.asked.clearRetainingCapacity();
+    var e = table.find("groq").?.*;
+    e.url = s.f.url("/v1");
+    try t.expect(try providers.connect(&s.g.c, &s.w, s.g.ar.allocator(), s.g.c.disp.panel.?, e, true) != null);
+    try t.expectEqualStrings("", s.asked.items); // (no question)
+    try has(s.f.seen.items[0].head, "Bearer gsk-SECRET-55");
+    try t.expect(std.mem.indexOf(u8, s.g.out.written(), "SECRET") == null);
+}
