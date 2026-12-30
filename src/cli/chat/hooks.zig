@@ -125,7 +125,7 @@ pub const Hooks = struct {
 
 /// The files of the project that a command names, and those beside them (a script loads its
 /// neighbours). What it reaches in other ways is not seen.
-fn filesOf(a: Allocator, io: std.Io, root: []const u8, command: []const u8) ![]const []const u8 {
+pub fn filesOf(a: Allocator, io: std.Io, root: []const u8, command: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     const s = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, command, "${CLAUDE_PROJECT_DIR}", root), "$CLAUDE_PROJECT_DIR", root);
     var it = std.mem.tokenizeAny(u8, s, " \t\r\n\"';|&()<>=`");
@@ -161,7 +161,7 @@ fn add(a: Allocator, l: *std.ArrayList([]const u8), p: []const u8) !void {
 }
 
 /// SHA-256 over their names and contents; a file that is gone or cannot be read counts as that.
-fn sumOf(io: std.Io, files: []const []const u8) [32]u8 {
+pub fn sumOf(io: std.Io, files: []const []const u8) [32]u8 {
     var h: std.crypto.hash.sha2.Sha256 = .init(.{});
     for (files) |p| {
         h.update(p);

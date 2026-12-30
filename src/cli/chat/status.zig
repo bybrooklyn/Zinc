@@ -1,7 +1,7 @@
 //! The status line under the input: each part is a named module, and which show and in what order is
 //! `chat.status` in settings.json. The model writes it when asked (with the question that any change
-//! there takes), and /config does too. A part that cannot be read is left out. None runs a command
-//! of anybody's choosing.
+//! there takes), and /config does too. A part that cannot be read is left out. A part of the user's
+//! own is a command (own_status.zig): it runs only once they have allowed it in /config.
 const std = @import("std");
 const builtin = @import("builtin");
 const settings = @import("../../server/settings_api.zig");
@@ -9,6 +9,8 @@ const panel = @import("panel.zig");
 const term = @import("term.zig");
 const Chat = @import("repl.zig").Chat;
 const convo = @import("convo.zig");
+const own = @import("own_status.zig");
+const text = @import("text.zig");
 
 pub const Part = enum {
     model,
@@ -19,8 +21,12 @@ pub const Part = enum {
     branch,
     ram,
     vram,
+    own1,
+    own2,
+    own3,
+    own4,
 
-    fn label(p: Part) []const u8 {
+    pub fn label(p: Part) []const u8 {
         return switch (p) {
             .model => "Model",
             .speed => "Speed",
@@ -30,17 +36,23 @@ pub const Part = enum {
             .branch => "Git branch",
             .ram => "Free RAM",
             .vram => "Free VRAM",
+            .own1, .own2, .own3, .own4 => "",
         };
     }
 };
 const count = std.enums.values(Part).len;
+const usual = std.enums.values(Part)[0 .. count - own.most];
 
-/// The parts that `s` names ("model,ram"), in its order; other words and repeats are left out.
-pub fn parse(s: []const u8, out: *[count]Part) []Part {
+/// The parts that `s` names ("model,ram,stash"), in its order; other words and repeats are left out.
+pub fn parse(s: []const u8, mine: []const own.Def, out: *[count]Part) []Part {
     var n: usize = 0;
     var it = std.mem.tokenizeAny(u8, s, ", ");
     while (it.next()) |w| {
-        const p = std.meta.stringToEnum(Part, w) orelse continue;
+        const p: Part = own.named(mine, w) orelse b: {
+            const u = std.meta.stringToEnum(Part, w) orelse continue;
+            if (@intFromEnum(u) >= usual.len) continue;
+            break :b u;
+        };
         if (std.mem.indexOfScalar(Part, out[0..n], p) != null) continue;
         out[n] = p;
         n += 1;
@@ -52,10 +64,11 @@ const every = 2000; // ms between looks at the file, the branch and the RAM
 
 /// What the line reads from the computer, kept for a moment.
 pub const Line = struct {
-    set: [count]Part = std.enums.values(Part)[0..count].*,
-    n: usize = count,
+    set: [count]Part = std.enums.values(Part).*,
+    n: usize = usual.len,
     at: i64 = 0,
-    mtime: i96 = 0,
+    mtime: [2]i96 = .{ 0, 0 }, // settings.json, status.json
+    mine: own.Parts = .{},
     bb: [80]u8 = undefined,
     bn: usize = 0,
     ram: u64 = 0, // bytes; 0: unknown
@@ -68,11 +81,12 @@ pub const Line = struct {
         return l.bb[0..l.bn];
     }
 
-    /// `data`: ~/.zinc ("": the usual parts). `root`: the project ("": none).
-    pub fn look(l: *Line, gpa: std.mem.Allocator, io: std.Io, data: []const u8, root: []const u8, now: i64) void {
+    /// `data`: ~/.zinc ("": the usual parts). `root`: the project ("": none). `allow`: allowed.json.
+    pub fn look(l: *Line, gpa: std.mem.Allocator, io: std.Io, data: []const u8, root: []const u8, allow: []const u8, now: i64) void {
         if (l.at != 0 and now - l.at < every) return;
         l.at = now;
         if (data.len > 0) l.read(gpa, io, data);
+        l.mine.run(gpa, io, root, allow, l.parts(), now);
         l.bn = if (root.len > 0) @import("files.zig").branch(io, root, &l.bb).len else 0;
         if (builtin.is_test) return; // (what is free here differs from run to run)
         l.ram = @import("../friendly.zig").freeRam(io) orelse 0;
@@ -82,13 +96,17 @@ pub const Line = struct {
     fn read(l: *Line, gpa: std.mem.Allocator, io: std.Io, data: []const u8) void {
         var b: [std.fs.max_path_bytes]u8 = undefined;
         const file = std.fmt.bufPrint(&b, "{s}/settings.json", .{data}) catch return;
-        const m = if (std.Io.Dir.cwd().statFile(io, file, .{})) |s| s.mtime.nanoseconds else |_| 0;
-        if (m == l.mtime) return;
+        var b2: [std.fs.max_path_bytes]u8 = undefined;
+        const theirs = std.fmt.bufPrint(&b2, "{s}/status.json", .{data}) catch return;
+        var m: [2]i96 = .{ 0, 0 };
+        for ([_][]const u8{ file, theirs }, 0..) |f, i| m[i] = if (std.Io.Dir.cwd().statFile(io, f, .{})) |s| s.mtime.nanoseconds else |_| 0;
+        if (std.mem.eql(i96, &m, &l.mtime)) return;
         l.mtime = m;
         var ar: std.heap.ArenaAllocator = .init(gpa);
         defer ar.deinit();
+        l.mine.read(ar.allocator(), io, theirs);
         const s = settings.load(ar.allocator(), io, std.fs.path.dirname(data) orelse return);
-        l.n = parse(s.chat.status, &l.set).len;
+        l.n = parse(s.chat.status, l.mine.defs(), &l.set).len;
     }
 };
 
@@ -162,34 +180,48 @@ pub fn free(b: []u8, name: []const u8, bytes: u64) []const u8 {
 /// is added to the system text for it.)
 pub fn hint(msg: []const u8) []const u8 {
     const said = std.ascii.findIgnoreCase(msg, "status line") != null or std.ascii.findIgnoreCase(msg, "statusline") != null or std.ascii.findIgnoreCase(msg, "status bar") != null;
-    return if (said) convo.status_mark ++ " under the input is set by \"chat\": {\"status\": \"model,speed,context,cost,folder,branch,ram,vram\"} in ~/.zinc/settings.json: the parts that show, in order. Change that key only and keep the rest of the file; the line follows at once. The mode always shows. There are no other parts.]" else "";
+    return if (said) convo.status_mark ++ " under the input is set by \"chat\": {\"status\": \"model,speed,context,cost,folder,branch,ram,vram\"} in ~/.zinc/settings.json: the parts that show, in order. Change that key only and keep the rest of the file; the line follows at once. The mode always shows. A part of the user's own is a command whose first output line shows: add \"name\": \"command\" to ~/.zinc/status.json and the name to the parts (at most 4). It runs only after the user allows it in /config, Status line; you cannot allow it.]" else "";
 }
 
 /// /config: Enter on a part takes it off the line, or puts it at the end of it.
 pub fn config(c: *Chat, a: std.mem.Allocator, show: anytype, now: []const u8) !void {
     const prefs = @import("prefs.zig");
+    const data = if (c.eng == .remote) if (c.eng.remote.who) |w| w.data else "" else "";
+    var mine: own.Parts = .{};
+    if (data.len > 0) mine.read(a, c.io, try std.fs.path.join(a, &.{ data, "status.json" }));
+    const root = if (c.coder) |k| k.project.root else "";
+    const allow = if (c.coder) |k| k.allow_file else "";
     var set: [count]Part = undefined;
-    var n = parse(now, &set).len;
+    var n = parse(now, mine.defs(), &set).len;
     var at: usize = 0;
     while (true) {
         var rows: [count + 1]panel.Choice = undefined;
         var of: [count]Part = undefined;
         for (set[0..n], 0..) |p, i| {
             of[i] = p;
-            rows[i] = .{ .label = try std.fmt.allocPrint(a, "{s: <16}shown, place {d}", .{ p.label(), i + 1 }) };
+            rows[i] = .{ .label = try std.fmt.allocPrint(a, "{s: <16}shown, place {d}{s}", .{ mine.label(p), i + 1, mine.wants(a, c.io, p, root, allow) }) };
         }
         var k = n;
-        for (std.enums.values(Part)) |p| if (std.mem.indexOfScalar(Part, set[0..n], p) == null) {
+        for (std.enums.values(Part)) |p| if (mine.label(p).len > 0) if (std.mem.indexOfScalar(Part, set[0..n], p) == null) {
             of[k] = p;
-            rows[k] = .{ .label = try std.fmt.allocPrint(a, "{s: <16}hidden", .{p.label()}) };
+            rows[k] = .{ .label = try std.fmt.allocPrint(a, "{s: <16}hidden{s}", .{ mine.label(p), mine.wants(a, c.io, p, root, allow) }) };
             k += 1;
         };
-        rows[count] = .{ .label = "The usual line" };
-        const i = try prefs.pick(c, show, .{ .text = "Status line", .note = "Enter hides a part, or puts a hidden one at the end.", .choices = &rows, .other = "", .at = at }) orelse return;
+        rows[k] = .{ .label = "The usual line" };
+        const i = try prefs.pick(c, show, .{ .text = "Status line", .note = "Enter hides a part, or puts a hidden one at the end.", .choices = rows[0 .. k + 1], .other = "", .at = at }) orelse return;
         at = i;
-        if (i == count) {
-            set = std.enums.values(Part)[0..count].*;
-            n = count;
+        const picked: ?Part = if (i == k) null else if (i < n) set[i] else of[i];
+        // A command that was not allowed: the question first, with all of it in sight.
+        if (picked) |p| if (mine.wants(a, c.io, p, root, allow).len > 0) {
+            const d = mine.of(p).?;
+            const q = [_]panel.Choice{ .{ .label = "Allow it: it runs now and then, outside the sandbox, in this project" }, .{ .label = "No" } };
+            if (try prefs.pick(c, show, .{ .text = try std.fmt.allocPrint(a, "Run this for the status line?  {f}", .{text.safe(d.command)}), .note = "It is asked again if the command or a script it names changes.", .choices = &q, .other = "", .at = 1 }) != 0) continue;
+            try own.permit(a, c.io, d, root, allow);
+            if (i < n) continue;
+        };
+        if (i == k) {
+            set = std.enums.values(Part).*;
+            n = usual.len;
         } else if (i < n) {
             std.mem.copyForwards(Part, set[i .. n - 1], set[i + 1 .. n]);
             n -= 1;
@@ -198,7 +230,7 @@ pub fn config(c: *Chat, a: std.mem.Allocator, show: anytype, now: []const u8) !v
             n += 1;
         }
         var names: std.ArrayList(u8) = .empty;
-        for (set[0..n]) |p| try names.print(a, "{s}{t}", .{ if (names.items.len > 0) "," else "", p });
+        for (set[0..n]) |p| try names.print(a, "{s}{s}", .{ if (names.items.len > 0) "," else "", mine.word(p) });
         try prefs.save(a, c, try std.fmt.allocPrint(a, "{{\"chat\":{{\"status\":\"{s}\"}}}}", .{names.items}));
     }
 }
@@ -206,7 +238,7 @@ pub fn config(c: *Chat, a: std.mem.Allocator, show: anytype, now: []const u8) !v
 test "status: the parts it is told, in that order, and the file is followed" {
     const t = std.testing;
     var b: [count]Part = undefined;
-    try t.expectEqualSlices(Part, &.{ .ram, .model }, parse("ram, model,ram nonsense", &b));
+    try t.expectEqualSlices(Part, &.{ .ram, .model }, parse("ram, model,ram nonsense own1", &.{}, &b));
     var ar: std.heap.ArenaAllocator = .init(t.allocator);
     defer ar.deinit();
     const a = ar.allocator();
@@ -215,10 +247,10 @@ test "status: the parts it is told, in that order, and the file is followed" {
     try tmp.dir.createDirPath(t.io, ".zinc");
     const data = try std.fs.path.join(a, &.{ try tmp.dir.realPathFileAlloc(t.io, ".", a), ".zinc" });
     var l: Line = .{};
-    l.look(a, t.io, data, "", 1);
-    try t.expectEqual(count, l.parts().len); // no file: all of them
+    l.look(a, t.io, data, "", "", 1);
+    try t.expectEqual(usual.len, l.parts().len); // no file: all of them
     try tmp.dir.writeFile(t.io, .{ .sub_path = ".zinc/settings.json", .data = "{\"chat\":{\"status\":\"branch,context\"}}" });
-    l.look(a, t.io, data, "", 1 + every);
+    l.look(a, t.io, data, "", "", 1 + every);
     try t.expectEqualSlices(Part, &.{ .branch, .context }, l.parts());
     var s: [32]u8 = undefined;
     try t.expectEqualStrings("RAM 22 GB free", free(&s, "RAM", 22 << 30));

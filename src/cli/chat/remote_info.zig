@@ -67,7 +67,8 @@ pub const Bar = struct {
         const d = &c.disp;
         const who = if (c.eng == .remote) c.eng.remote.who else null;
         const root = if (c.coder) |k| k.project.root else "";
-        b.line.look(c.gpa, c.io, if (who) |x| x.data else "", root, @import("term.zig").nowMs());
+        b.line.look(c.gpa, c.io, if (who) |x| x.data else "", root, if (c.coder) |k| k.allow_file else "", @import("term.zig").nowMs());
+        b.line.mine.take();
         var w: std.Io.Writer = .fixed(&b.rb);
         b.wn = 0;
         for (b.line.parts()) |p| {
@@ -98,6 +99,7 @@ pub const Bar = struct {
                 .branch => if (b.line.branch().len > 0) part.print("branch {f}", .{text.safe(b.line.branch())}) catch {},
                 .ram => if (b.line.ram > 0) part.writeAll(status.free(&u_ram, "RAM", b.line.ram)) catch {},
                 .vram => if (status.vram.free() > 0) part.writeAll(status.free(&u_ram, "VRAM", status.vram.free() << 20)) catch {},
+                .own1, .own2, .own3, .own4 => b.line.mine.write(&part, p),
             }
             const s = part.buffered();
             if (s.len == 0) continue;
