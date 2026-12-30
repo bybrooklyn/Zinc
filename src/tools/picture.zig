@@ -68,20 +68,27 @@ pub const too_big = std.fmt.comptimePrint("is too large: at most {d} MB", .{max_
 /// A whole request may hold 16 MiB, and a chat sends its pictures again each time.
 pub const max_send = 2 << 20;
 
+/// A provider refuses a chat of more than 20 pictures if one of them has a longer side.
+pub const max_side = 3000;
+
 pub const Sent = struct { mime: []const u8, b64: []const u8 };
 
-/// The file as it is, or a smaller PNG of it.
+/// The file as it is, or a smaller PNG of it: within max_side and max_send.
 pub fn send(a: Allocator, p: Picture) !Sent {
     var s: Sent = .{ .mime = p.kind.mime(), .b64 = "" };
     var bytes = p.bytes;
-    if (bytes.len > max_send) {
+    const side = @max(p.w, p.h);
+    if (side > max_side or bytes.len > max_send) {
         const rgb = try image.decode(p.bytes);
         defer rgb.deinit();
         const all: f64 = @floatFromInt(rgb.w * rgb.h);
-        var area = @min(all, 2 << 20);
-        while (bytes.len > max_send) : (area *= 0.85 * @as(f64, max_send) / @as(f64, @floatFromInt(@max(bytes.len, max_send)))) {
+        const fit = @min(1, @as(f64, max_side) / @as(f64, @floatFromInt(side)));
+        var area = all * fit * fit;
+        if (bytes.len > max_send) area = @min(area, 2 << 20);
+        while (true) : (area *= 0.85 * @as(f64, max_send) / @as(f64, @floatFromInt(bytes.len))) {
             const k = @sqrt(area / all);
             bytes = try scaled(a, rgb, at(rgb.w, k), at(rgb.h, k));
+            if (bytes.len <= max_send) break;
         }
         s.mime = Kind.png.mime();
     }
@@ -220,4 +227,19 @@ test "picture: a small file is sent as it is, a big one as a smaller PNG" {
     try std.testing.expect(less.len <= max_send and less.len > max_send / 3);
     const seen = open("b.png", less).ok;
     try std.testing.expectApproxEqAbs(@as(f64, 1.6), @as(f64, @floatFromInt(seen.w)) / @as(f64, @floatFromInt(seen.h)), 0.01);
+}
+
+test "picture: a side over max_side is made max_side, however small the file" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const dec = std.base64.standard.Decoder;
+    const wide = open("w.png", try sample(a, 3001, 30)).ok;
+    try std.testing.expect(wide.bytes.len <= max_send);
+    const s = try send(a, wide);
+    try std.testing.expectEqualStrings("image/png", s.mime);
+    const back = try a.alloc(u8, try dec.calcSizeForSlice(s.b64));
+    try dec.decode(back, s.b64);
+    const seen = open("w.png", back).ok;
+    try std.testing.expectEqual([2]usize{ 3000, 30 }, [2]usize{ seen.w, seen.h });
 }
