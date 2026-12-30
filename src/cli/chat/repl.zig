@@ -572,7 +572,7 @@ pub const Chat = struct {
         const planning = if (c.coder) |k| k.planning else false;
         const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
         const skill = if (c.names_skills) try skills_zig.named(c, a, try c.pasted.without(a, msg[0..own_])) else ""; // (not what a pasted text names)
-        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
+        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
         c.told_plan = planning;
         if (c.coder) |k| k.wish.heard(try c.pasted.without(a, c.convo.last().?.said()));
         if (c.to != null or try c.disp.pictures(got.pics)) return;

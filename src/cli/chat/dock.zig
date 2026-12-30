@@ -1010,7 +1010,7 @@ pub const Dock = struct {
         var need: usize = 0;
         for ([_][]const u8{ v.mode, v.root, say }) |s| need += if (s.len > 0) text.sep.len + text.width(s) else 0;
         need -|= text.sep.len;
-        var fb: [400]u8 = undefined;
+        var fb: [700]u8 = undefined;
         const word = if (v.mode.len > 0) " mode" else "";
         // Zinc's own model on its way stands where its name will; or behind the one that answers meanwhile
         var gb: std.ArrayList(u8) = .empty;
@@ -1258,30 +1258,21 @@ pub const Dock = struct {
     }
 };
 
-/// As many of the parts of `s` as fit in `width`: the speed goes first, then those from the left on,
-/// so that how full the chat is and what it cost stay the longest.
+/// As many of the parts of `s` as fit in `width`: they go from the end.
 fn fitting(b: []u8, s: []const u8, width: usize) []const u8 {
     if (s.len > b.len) return "";
     var r = b[0..s.len];
     @memcpy(r, s);
-    if (text.width(r) <= width) return r;
-    if (std.mem.indexOf(u8, r, " tok/s")) |i| {
-        const from = if (std.mem.lastIndexOf(u8, r[0..i], text.sep)) |k| k + text.sep.len else 0;
-        var to = @min(r.len, i + " tok/s".len + text.sep.len);
-        while (to < r.len and r[to] == ' ') to += 1; // (the places a short number leaves, remote_info.zig)
-        std.mem.copyForwards(u8, r[from..], r[to..]);
-        r = r[0 .. r.len - (to - from)];
-        if (std.mem.endsWith(u8, r, text.sep)) r = r[0 .. r.len - text.sep.len];
-    }
-    while (text.width(r) > width) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else r[0..0];
-    return r;
+    while (text.width(r) > width) r = if (std.mem.lastIndexOf(u8, r, text.sep)) |i| r[0..i] else r[0..0];
+    return std.mem.trimEnd(u8, r, " ");
 }
 
-test "in a narrower window the speed goes first, with the places it left" {
-    var b: [64]u8 = undefined;
-    const all = "Qwen4   84 tok/s    17K of 1M";
+test "in a narrower window parts go from the end of the status line" {
+    var b: [96]u8 = undefined;
+    const all = "Qwen4   17K of 1M   branch main   RAM 22 GB free";
     try std.testing.expectEqualStrings(all, fitting(&b, all, all.len));
-    try std.testing.expectEqualStrings("Qwen4   17K of 1M", fitting(&b, all, all.len - 1));
+    try std.testing.expectEqualStrings("Qwen4   17K of 1M   branch main", fitting(&b, all, all.len - 1));
+    try std.testing.expectEqualStrings("Qwen4", fitting(&b, all, 10));
 }
 
 /// `s` without the spaces that stand past `width`.
@@ -1510,19 +1501,19 @@ test "chat dock: text and what goes on change in one picture, which the terminal
     try std.testing.expect(std.mem.indexOf(u8, d.o.items, "model") != null and std.mem.indexOf(u8, d.o.items, "command") != null and d.due() == null);
 }
 
-test "chat dock: one row says the mode and who answers; what does not fit goes, the speed first, and the mode never" {
+test "chat dock: one row says the mode and who answers; what does not fit goes from the end, and the mode never" {
     const a = std.testing.allocator;
     const all = "Claude Sonnet 5.6   88 tok/s   17K of 1M   $0.42";
     for ([_]struct { usize, View_, []const u8 }{
         .{ 148, .{ .mode = "auto", .right = all }, "  auto mode   " ++ all },
         .{ 66, .{ .mode = "auto", .right = all }, "  auto mode   " ++ all },
         .{ 62, .{ .mode = "auto", .right = all }, "  auto   " ++ all },
-        .{ 58, .{ .mode = "auto", .right = all }, "  auto   Claude Sonnet 5.6   17K of 1M   $0.42" },
-        .{ 40, .{ .mode = "auto", .right = all }, "  auto   17K of 1M   $0.42" },
-        .{ 16, .{ .mode = "auto", .right = all }, "  auto   $0.42" },
+        .{ 58, .{ .mode = "auto", .right = all }, "  auto   Claude Sonnet 5.6   88 tok/s   17K of 1M" },
+        .{ 40, .{ .mode = "auto", .right = all }, "  auto   Claude Sonnet 5.6   88 tok/s" },
+        .{ 16, .{ .mode = "auto", .right = all }, "  auto" },
         .{ 148, .{ .mode = "plan", .loose = true, .right = "Qwen4", .left = "Copied" }, "  plan mode   Qwen4   Copied" },
         .{ 148, .{ .mode = "auto", .root = "sudo", .right = "Qwen4" }, "  auto mode   sudo   Qwen4" },
-        .{ 40, .{ .mode = "auto", .right = all, .left = "ctrl+c again quits" }, "  auto   $0.42   ctrl+c again quits" },
+        .{ 40, .{ .mode = "auto", .right = all, .left = "ctrl+c again quits" }, "  auto   ctrl+c again quits" },
         .{ 30, .{ .mode = "auto", .right = all, .left = "enter opens it   esc goes back" }, "  auto   enter opens it…" },
         .{ 148, .{ .right = "Qwen4" }, "  Qwen4" },
     }) |x| for ([_]bool{ true, false }) |color| {

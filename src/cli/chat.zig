@@ -1452,6 +1452,7 @@ test {
     _ = @import("chat/loop.zig");
     _ = @import("chat/theme.zig");
     _ = @import("chat/logo.zig");
+    _ = @import("chat/status.zig");
     _ = @import("chat/highlight.zig");
     _ = @import("chat/render.zig");
     _ = @import("chat/wrap.zig");

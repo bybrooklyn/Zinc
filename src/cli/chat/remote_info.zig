@@ -4,6 +4,7 @@ const Remote = @import("remote.zig").Remote;
 const Chat = @import("repl.zig").Chat;
 const running = @import("../running.zig");
 const text = @import("text.zig");
+const status = @import("status.zig");
 const count = @import("stats.zig").count;
 
 /// "~/code/app": a path under HOME said shorter.
@@ -49,7 +50,8 @@ pub const Bar = struct {
     since: i64 = 0, // the step that runs
     qb: [1200]u8 = undefined,
     qn: usize = 0,
-    rb: [400]u8 = undefined,
+    rb: [700]u8 = undefined,
+    line: status.Line = .{},
     rn: usize = 0,
     wn: usize = 0, // so much of it is who answers
 
@@ -63,22 +65,44 @@ pub const Bar = struct {
         b.qn = n.tail.len;
         b.since = n.since;
         const d = &c.disp;
-        var u: [16]u8 = undefined;
-        var l: [16]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&b.rb);
         const who = if (c.eng == .remote) c.eng.remote.who else null;
-        // who answers and how fast the last reply came, then what fills up; in a narrow window the first ones go
-        var nb: [160]u8 = undefined;
-        const name = @import("wrap.zig").truncate(&nb, if (who) |x| x.label() else c.info.model, 40);
-        if (name.len > 0) w.print("{s}" ++ text.sep, .{name}) catch {};
-        b.wn = name.len;
-        if (d.rate > 0) speed(&w, d.rate);
-        if (d.ctx_limit > 0 and d.ctx_used > 0) w.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {} else if (d.ctx_used > 0) w.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {};
-        if (who) |x| {
-            var m: [96]u8 = undefined;
-            const gone = x.forgotten(&m, d.ctx_used, cols);
-            const bill = if (gone.len > 0) gone else x.bill(&m);
-            if (bill.len > 0) w.print("{s}{s}", .{ if (w.end > 0 and !std.mem.endsWith(u8, w.buffered(), text.sep)) text.sep else "", bill }) catch {};
+        const root = if (c.coder) |k| k.project.root else "";
+        b.line.look(c.gpa, c.io, if (who) |x| x.data else "", root, @import("term.zig").nowMs());
+        var w: std.Io.Writer = .fixed(&b.rb);
+        b.wn = 0;
+        for (b.line.parts()) |p| {
+            var pb: [600]u8 = undefined;
+            var part: std.Io.Writer = .fixed(&pb);
+            var u: [16]u8 = undefined;
+            var l: [16]u8 = undefined;
+            var l_name: [160]u8 = undefined;
+            var u_ram: [32]u8 = undefined;
+            switch (p) {
+                .model => part.writeAll(@import("wrap.zig").truncate(&l_name, if (who) |x| x.label() else c.info.model, 40)) catch {},
+                .speed => if (d.rate > 0) speed(&part, d.rate),
+                .context => if (d.ctx_limit > 0 and d.ctx_used > 0) {
+                    part.print("{s} of {s}", .{ count(&u, d.ctx_used), @import("stats.zig").size(&l, d.ctx_limit) }) catch {};
+                } else if (d.ctx_used > 0) part.print("{s} tokens", .{count(&u, d.ctx_used)}) catch {},
+                .cost => if (who) |x| {
+                    var m: [96]u8 = undefined;
+                    const gone = x.forgotten(&m, d.ctx_used, cols);
+                    part.writeAll(if (gone.len > 0) gone else x.bill(&m)) catch {};
+                },
+                .folder => if (root.len > 0) {
+                    var sb: [600]u8 = undefined;
+                    var cut: [200]u8 = undefined;
+                    const at = short(&sb, root);
+                    const shown = if (text.width(at) <= 30) at else std.fmt.bufPrint(&cut, "…/{s}", .{std.fs.path.basename(at)}) catch at;
+                    part.print("{f}", .{text.safe(shown)}) catch {};
+                },
+                .branch => if (b.line.branch().len > 0) part.print("branch {f}", .{text.safe(b.line.branch())}) catch {},
+                .ram => if (b.line.ram > 0) part.writeAll(status.free(&u_ram, "RAM", b.line.ram)) catch {},
+                .vram => if (status.vram.free() > 0) part.writeAll(status.free(&u_ram, "VRAM", status.vram.free() << 20)) catch {},
+            }
+            const s = part.buffered();
+            if (s.len == 0) continue;
+            if (w.end == 0 and p == .model) b.wn = s.len;
+            w.print("{s}{s}", .{ if (w.end > 0 and !std.mem.endsWith(u8, w.buffered(), text.sep)) text.sep else "", s }) catch {};
         }
         b.rn = std.mem.trimEnd(u8, w.buffered(), " ").len;
     }

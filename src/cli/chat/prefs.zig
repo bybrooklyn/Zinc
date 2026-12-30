@@ -164,7 +164,7 @@ pub fn run(c: *Chat) !void {
         const got = ask(c, a, r, "GET", "") catch return c.fail("{s}", .{gone});
         const s = parse(a, got.body);
         const there = try opens.installed(a, c.io);
-        var list: [prefs.len + 5]panel.Choice = undefined;
+        var list: [prefs.len + 6]panel.Choice = undefined;
         for (prefs, list[0..prefs.len]) |p, *x| x.* = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ p.name, if (p.get == thinking) try here(a, c, p, s) else if (p.get == editor and opens.Choice.of(s.chat.editor) == .auto) try std.fmt.allocPrint(a, "Automatic: {s}", .{try opens.automatic(a, there)}) else label(p, p.get(s)) }) };
         const rules: []const allowed.Rule = if (c.coder) |k| allowed.list(a, c.io, k.allow_file, k.project.root) catch &.{} else &.{};
         const project = c.coder != null;
@@ -179,6 +179,9 @@ pub fn run(c: *Chat) !void {
             rows[last - prefs.len] = row;
             last += 1;
         };
+        const line = last;
+        list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ "Status line", "which parts, in what order" }) };
+        last += 1;
         const mine = last;
         if (project) {
             list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{s}", .{ "This project", try brings.short(a, c) }) };
@@ -187,7 +190,11 @@ pub fn run(c: *Chat) !void {
         list[last] = .{ .label = try std.fmt.allocPrint(a, "{s: <23}{d} command{s}", .{ "Always allowed here", rules.len, if (rules.len == 1) "" else "s" }) };
         const i = try pick(c, show, .{ .text = "Settings", .choices = list[0 .. last + @intFromBool(rules.len > 0)], .other = "", .at = at }) orelse return;
         at = i;
-        if (i >= prefs.len and i < mine) {
+        if (i == line) {
+            try @import("status.zig").config(c, a, show, s.chat.status);
+            continue;
+        }
+        if (i >= prefs.len and i < line) {
             switch (rows[i - prefs.len]) {
                 .stuck => try helpers.stuck(c, w.?, show),
                 .search => try search_set.run(c, w.?, show),
