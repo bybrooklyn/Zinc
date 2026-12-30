@@ -578,6 +578,14 @@ pub fn stopped(gpa: Allocator) !turn.Reply {
     return .{ .text = try gpa.dupe(u8, ""), .reasoning = try gpa.dupe(u8, ""), .stats = .{ .interrupted = true } };
 }
 
+/// Who asks, for OpenRouter's list of apps (openrouter.ai/docs/app-attribution). The program's name
+/// and page, nothing of the user's. The page is what an app is known by there: do not change it.
+const app = [_]std.http.Header{
+    .{ .name = "HTTP-Referer", .value = "https://github.com/bybrooklyn/Zinc" },
+    .{ .name = "X-OpenRouter-Title", .value = "Zinc" },
+    .{ .name = "X-OpenRouter-Categories", .value = "cli-agent" },
+};
+
 pub fn headers(a: Allocator, e: *const table.Entry, key: []const u8) ![]const std.http.Header {
     var out: std.ArrayList(std.http.Header) = .empty;
     if (e.format == .messages) {
@@ -586,6 +594,7 @@ pub fn headers(a: Allocator, e: *const table.Entry, key: []const u8) ![]const st
         if (key.len > 0) try out.append(a, .{ .name = "x-api-key", .value = key });
     } else if (key.len > 0) try out.append(a, .{ .name = "Authorization", .value = try std.mem.concat(a, u8, &.{ "Bearer ", key }) });
     try out.append(a, .{ .name = "Accept", .value = "text/event-stream, application/json" });
+    if (std.mem.startsWith(u8, e.url, "https://openrouter.ai/")) try out.appendSlice(a, &app);
     return out.items;
 }
 
@@ -684,4 +693,18 @@ test "a conversation's id goes to OpenCode and to nobody else" {
     const h = try inChat(a, &.{}, table.find("opencode-go").?, "chat-1");
     try std.testing.expect(h.len == 1 and std.mem.eql(u8, h[0].name, "x-opencode-session") and std.mem.eql(u8, h[0].value, "chat-1"));
     try std.testing.expectEqual(0, (try inChat(a, &.{}, table.find("openai").?, "chat-1")).len);
+}
+
+test "openrouter is told the app's name, nobody else is" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const has = struct {
+        fn referer(h: []const std.http.Header) bool {
+            for (h) |x| if (std.mem.eql(u8, x.name, "HTTP-Referer")) return true;
+            return false;
+        }
+    };
+    try t.expect(has.referer(try headers(ar.allocator(), table.find("openrouter").?, "k")));
+    try t.expect(!has.referer(try headers(ar.allocator(), table.find("openai").?, "k")));
 }
