@@ -17,6 +17,7 @@ pub const One = struct {
     does: [160]u8 = undefined,
     does_n: usize = 0,
     tokens: usize = 0, // of the reply that runs
+    past: usize = 0, // of its replies that are done
     from: i64 = 0,
     ms: i64 = 0, // once it ended
     is: enum { waits, works, done, failed } = .waits,
@@ -182,6 +183,15 @@ pub const Crew = struct {
         x.tokens = n orelse x.tokens + 1;
     }
 
+    /// A reply of its own ended with `n` tokens: they are its own, and the chat counts them elsewhere.
+    pub fn replied(c: *Crew, x_: ?*One, n: usize) void {
+        const x = x_ orelse return;
+        c.lock();
+        defer c.busy.unlock();
+        x.past += @max(n, x.tokens);
+        x.tokens = 0;
+    }
+
     pub fn asks(c: *Crew, x_: ?*One, yes: bool) void {
         const x = x_ orelse return;
         c.lock();
@@ -270,6 +280,7 @@ pub const Crew = struct {
                 .ms = if (x.is == .done or x.is == .failed) x.ms else null,
                 .from = x.from,
                 .dollars = x.dollars,
+                .tokens = x.past + x.tokens,
                 .is = switch (x.is) {
                     .waits, .works => if (x.asks) .asks else .works,
                     .done => .done,
@@ -304,6 +315,9 @@ test "crew: those at work first, and those of before stay" {
     c.doing(x, "reads a.ts");
     c.wrote(x, null); // (it thinks about it)
     try std.testing.expectEqual(@as(usize, 1), c.tokens());
+    c.replied(x, 1200); // (its row keeps them, the running count has them no more)
+    try std.testing.expectEqual(@as(usize, 0), c.tokens());
+    try std.testing.expectEqual(@as(usize, 1200), x.?.past);
     c.begin(y);
     c.end(y, false);
     try std.testing.expectEqualStrings("1 of 2 subagents at work", c.now(&b));

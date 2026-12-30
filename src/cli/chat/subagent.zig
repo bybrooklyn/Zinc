@@ -329,7 +329,7 @@ fn one(t: *Team, j: *Job, m: *Mate, r: *@import("remote.zig").Remote) !Got {
         };
         defer rep.deinit(c.gpa);
         m.think -|= rep.reasoning.len / 4;
-        crew.wrote(j.row, 0);
+        crew.replied(j.row, rep.stats.tokens);
         if (j.pane()) |p| p.disp.counted(rep.stats.tokens);
         q.lock();
         defer q.unlock();
