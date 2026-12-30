@@ -1195,6 +1195,7 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     if (c.hooks.offered.len > 0) try x.stderr.writeAll("zinc: this project has hooks of its own that nobody allowed, so they do not run; /hooks add in the chat lets them\n");
     try x.startHooks(&c);
     defer x.endHooks(&c, "other");
+    const before = if (x.who) |w| w.spent() else 0; // (a chat that goes on has cost something)
     var failed = false;
     c.sendSkill(msg) catch |e| if (e == error.ReplyFailed) {
         failed = true;
@@ -1206,8 +1207,10 @@ fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up: bo
     const s = r.last;
     if (r.far()) |f| {
         hl.model = f.by;
-        hl.cost = if (f.model.price != null) x.who.?.spent() else null;
+        hl.cost = if (f.model.price != null) x.who.?.spent() - before else null;
     }
+    if (x.who) |w| hl.total = w.all.sum();
+    hl.chat = c.conv_id;
     if (x.o.out_format == .text) try printAnswer(x.stdout, text) else try hl.finish(try text_mod.utf8Clean(x.arena, text), try text_mod.utf8Clean(x.arena, last.reasoning), .{ .prompt = s.prompt, .reused = s.reused, .tokens = s.tokens, .prefill_ns = s.prefill_ns, .decode_ns = s.decode_ns, .truncated = s.truncated }, oc);
     for (hl.refused.items, hl.whys.items) |what, why| try x.stderr.print("zinc: not done: {f}. {f}\n", .{ text_mod.safe(what), text_mod.safe(why) });
     if (oc == .timeout) try x.stderr.writeAll("zinc: stopped at --timeout\n");

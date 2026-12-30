@@ -51,6 +51,7 @@ pub const Who = struct {
     begin: ?[]const u8 = null, // the model a chat starts with, when it is not Zinc's (chat.zig)
     steps_in: bool = false, // it was not chosen: Zinc's own is not on this computer
     home: struct { n_ctx: usize = 0, card_ctx: usize = 0, vision: bool = false, slots: usize = 0, name: []const u8 = "" } = .{},
+    all: Tally = .{},
     nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
     base: []const u8 = "", // the terminal's own tools, before anything is added
     web: web_here.Web,
@@ -282,6 +283,21 @@ pub const Who = struct {
     }
 
     // ---- money ----
+
+    /// The tokens of every reply of this program, its subagents' too: -p says them at its end.
+    pub const Tally = struct {
+        n: [5]std.atomic.Value(u64) = @splat(.init(0)),
+
+        pub fn add(t: *Tally, s: @import("turn.zig").Stats) void {
+            for (&t.n, [_]u64{ s.prompt, s.reused, s.written, s.tokens, 1 }) |*x, v| _ = x.fetchAdd(v, .monotonic);
+        }
+
+        pub fn sum(t: *const Tally) @import("headless.zig").Total {
+            var v: [5]u64 = undefined;
+            for (&t.n, &v) |*x, *y| y.* = x.load(.monotonic);
+            return .{ .prompt_tokens = v[0], .cached_tokens = v[1], .cache_write_tokens = v[2], .completion_tokens = v[3], .replies = v[4] };
+        }
+    };
 
     /// `by`: "anthropic/claude-x".
     pub fn paid(w: *Who, by: []const u8, chat: []const u8, dollars: f64) void {

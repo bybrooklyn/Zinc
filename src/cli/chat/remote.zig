@@ -291,6 +291,7 @@ pub const Remote = struct {
         r.n_ctx = c.room();
         r.moved = false;
         if (r.as == null) if (r.who) |w| if (got.stats.reached()) w.cached.filled(c, Who.wall(w.io) - @as(i64, @intCast((got.stats.prefill_ns + got.stats.decode_ns) / std.time.ns_per_ms)), got.stats.hour or r.hour);
+        if (r.who) |w| w.all.add(got.stats);
         if (r.who) |w| w.paid(c.by, r.kept_buf[0..r.kept_n], got.stats.cost + said.cost);
         r.paid += got.stats.cost + said.cost;
         return got;
@@ -541,6 +542,7 @@ pub const Remote = struct {
             none.deinit(r.gpa);
         }
         r.last = s.stats;
+        if (r.who) |w| w.all.add(s.stats);
         r.moved = false;
         r.last.limit = r.n_ctx;
         r.last.max = r.answer();

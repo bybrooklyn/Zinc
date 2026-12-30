@@ -70,6 +70,9 @@ pub const Usage = struct {
     truncated: bool = false,
 };
 
+/// The same of all replies of the run together: `prompt_tokens` holds the cached ones and those written to the cache.
+pub const Total = struct { prompt_tokens: u64 = 0, cached_tokens: u64 = 0, cache_write_tokens: u64 = 0, completion_tokens: u64 = 0, replies: u64 = 0 };
+
 /// Rendering a headless reply. `text` is the plain one-shot display (chat.zig's
 /// Display); here only the JSON shapes live, plus the stream-json event sink.
 pub const Headless = struct {
@@ -86,6 +89,8 @@ pub const Headless = struct {
     /// Who answered, "provider/model" ("zinc": its own), and what all of it cost in dollars; null: nobody knows.
     model: []const u8 = "zinc",
     cost: ?f64 = 0,
+    total: ?Total = null,
+    chat: ?[]const u8 = null, // its id, for --resume
 
     /// stream-json: like text, but each delta and tool step is one JSON line.
     pub fn sink(h: *Headless) loop.Sink {
@@ -158,6 +163,8 @@ pub const Headless = struct {
         usage: ?Usage = null,
         outcome: ?[]const u8 = null,
         model: ?[]const u8 = null,
+        total: ?Total = null,
+        conversation_id: ?[]const u8 = null,
         cost: ?f64 = null, // (left out where nobody knows it)
         refused: ?[]const []const u8 = null,
     };
@@ -201,13 +208,15 @@ pub const Headless = struct {
     pub fn finish(h: *Headless, text: []const u8, reasoning: []const u8, u: Usage, outcome: Outcome) !void {
         switch (h.fmt) {
             .text => {},
-            .stream_json => try h.line(.{ .type = "final", .text = text, .model = h.model, .cost = h.cost, .usage = u, .outcome = @tagName(outcome), .refused = h.refused.items }),
+            .stream_json => try h.line(.{ .type = "final", .text = text, .model = h.model, .cost = h.cost, .total = h.total, .conversation_id = h.chat, .usage = u, .outcome = @tagName(outcome), .refused = h.refused.items }),
             .json => {
                 const doc = .{
                     .answer = text,
                     .reasoning = reasoning,
                     .model = h.model,
                     .cost = h.cost,
+                    .total = h.total,
+                    .conversation_id = h.chat,
                     .usage = .{ .prompt_tokens = u.prompt, .cached_tokens = u.reused, .completion_tokens = u.tokens, .total_tokens = u.prompt + u.tokens },
                     .truncated = u.truncated,
                     .outcome = @tagName(outcome),
