@@ -12,13 +12,13 @@ const Part = @import("status.zig").Part;
 
 pub const most = 4;
 const often = 10_000; // ms between two runs of a command
-const first: usize = @intFromEnum(Part.own1);
+const first: usize = @backingInt(Part.own1);
 
 pub const Def = struct { name: []const u8, command: []const u8 };
 
 /// The part that `w` names.
 pub fn named(mine: []const Def, w: []const u8) ?Part {
-    for (mine, 0..) |d, i| if (std.mem.eql(u8, d.name, w)) return @enumFromInt(first + i);
+    for (mine, 0..) |d, i| if (std.mem.eql(u8, d.name, w)) return @fromBackingInt(@intCast(first + i));
     return null;
 }
 
@@ -70,7 +70,7 @@ pub const Parts = struct {
     }
 
     pub fn of(p: *const Parts, part: Part) ?Def {
-        const i = std.math.sub(usize, @intFromEnum(part), first) catch return null;
+        const i = std.math.sub(usize, @backingInt(part), first) catch return null;
         return if (i < p.n) p.d[i] else null;
     }
 
@@ -116,7 +116,7 @@ pub const Parts = struct {
         var ar: std.heap.ArenaAllocator = .init(gpa);
         defer ar.deinit();
         for (p.defs(), 0..) |d, i| {
-            if (std.mem.indexOfScalar(Part, shown, @enumFromInt(first + i)) == null) continue;
+            if (std.mem.indexOfScalar(Part, shown, @fromBackingInt(@intCast(first + i))) == null) continue;
             p.ok[i] = may(ar.allocator(), io, d, root, allow);
             const s = &slots[i];
             if (!p.ok[i] or (p.at[i] != 0 and now - p.at[i] < often) or s.state.load(.acquire) != .idle) continue;
@@ -165,7 +165,7 @@ pub const Parts = struct {
 
     pub fn write(p: *const Parts, w: *std.Io.Writer, part: Part) void {
         const d = p.of(part) orelse return;
-        const i = @intFromEnum(part) - first;
+        const i = @backingInt(part) - first;
         if (!p.ok[i]) return w.print("{s}: allow in /config", .{d.name}) catch {};
         if (p.len[i] > 0) w.print("{f}", .{text.safe(p.out[i][0..p.len[i]])}) catch {};
     }

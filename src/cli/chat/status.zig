@@ -50,7 +50,7 @@ pub fn parse(s: []const u8, mine: []const own.Def, out: *[count]Part) []Part {
     while (it.next()) |w| {
         const p: Part = own.named(mine, w) orelse b: {
             const u = std.meta.stringToEnum(Part, w) orelse continue;
-            if (@intFromEnum(u) >= usual.len) continue;
+            if (@backingInt(u) >= usual.len) continue;
             break :b u;
         };
         if (std.mem.indexOfScalar(Part, out[0..n], p) != null) continue;
