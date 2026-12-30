@@ -2052,6 +2052,7 @@ pub const Composer = struct {
             .who = sb.wn,
             .menu = if (b.ed.searching) &.{} else b.menu.rows(),
             .ghost = b.ghost(),
+            .skills = b.menu.skills,
         };
         if (b.c.coder) |k| v.says(k.modeShown());
         var wb: [Waiting.shown]Row = undefined;
@@ -2158,7 +2159,7 @@ pub const Composer = struct {
         var uw: std.Io.Writer.Allocating = .init(ar.allocator());
         const all = b.listed(ar.allocator(), b.under.on != null and b.under.all) catch &.{};
         b.under.follow(all);
-        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color, now) catch {};
+        if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, if (b.dock.color) b.theme.blue.seq() else null, now) catch {};
         v.under = uw.written();
         v.listed = b.under.on != null;
         if (v.listed and v.left.len == 0) v.left = if (b.dock.scr != null) "enter looks inside" ++ text.sep ++ "esc goes back" else "esc goes back"; // (the terminal's own history has no place for it)
@@ -3479,11 +3480,11 @@ test "chat composer: the list has the subagents at work; Down from the last one,
     try x.keys_("\x1b[B");
     try std.testing.expect(x.b.under.on != null and !x.shows("Audit the site"));
     try x.keys_("\x1b[B");
-    try std.testing.expect(x.shows(theme.pick ++ " Audit the site") and x.shows("Audit the codecs"));
+    try std.testing.expect(x.shows(theme.pick ++ " └ " ++ theme.dot ++ " Audit the site") and x.shows("Audit the codecs"));
     x.b.under.on = null;
     try std.testing.expect(!x.shows("Audit the site") and !x.b.under.all);
     try x.keys_("/subagents\r");
-    try std.testing.expect(x.line().len == 0 and !x.b.waiting.any() and x.shows(theme.pick ++ " Audit the codecs") and x.shows("Audit the site"));
+    try std.testing.expect(x.line().len == 0 and !x.b.waiting.any() and x.shows(theme.pick ++ " ├ " ++ theme.dot ++ " Audit the codecs") and x.shows("Audit the site"));
 }
 
 test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {

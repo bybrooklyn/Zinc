@@ -165,6 +165,7 @@ pub const Theme = struct {
     rule: Tone = .{ .b = [_]u8{ 0x1b, '[', '2', 'm' } ++ @as([36]u8, @splat(0)), .n = 4 }, // lines across
     line: Tone = .of("\x1b[2;34m"), // the two around the line you type in: quiet (dim with NO_COLOR),
     blue: Tone = .of("\x1b[94m"), // and the words there: its mark, the mode and who answers
+    named: Tone = .of("\x1b[94m"), // a command or a file in what you type
     // code: keywords, strings, numbers, true and null, and the name a definition gives.
     // As they are here on a terminal that did not say its background, and with NO_COLOR.
     code_kw: Tone = .of(kw),
@@ -204,6 +205,7 @@ pub const Theme = struct {
         if (t.bg != null) t.inkCode(if (t.warm != 0) .{ "\x1b[1;34m", "\x1b[33m", "\x1b[33m" } else .{ "\x1b[1;94m", "\x1b[93m", "\x1b[33m" });
         t.glow = 0;
         t.line, t.blue = if (t.warm != 0) .{ .of("\x1b[94m"), .of("\x1b[34m") } else .{ .of("\x1b[34m"), .of("\x1b[94m") };
+        t.named = t.blue;
     }
 
     /// Keywords, strings, and numbers with the words like them.
@@ -249,6 +251,7 @@ pub fn from(bg: Rgb, full: bool) Theme {
     // the blue around the line: paler on a grey ground, or it cannot be read there; the lines half of it
     const blue: Rgb = if (light) .{ 0x2f, 0x5f, 0xb0 } else towards(.{ 0x61, 0x85, 0xcc }, @splat(255), @as(u32, @max(bg[0], bg[1], bg[2])) / 3);
     t.blue = if (full) ink(blue) else .of(if (light) "\x1b[38;5;25m" else "\x1b[38;5;68m");
+    t.named = if (full) ink(if (light) .{ 0x24, 0x4a, 0xa0 } else towards(.{ 0x9d, 0xbc, 0xf5 }, @splat(255), @as(u32, @max(bg[0], bg[1], bg[2])) / 3)) else .of(if (light) "\x1b[38;5;25m" else "\x1b[38;5;111m");
     t.line = if (full) ink(towards(bg, blue, 48)) else .of(if (light) "\x1b[38;5;110m" else "\x1b[38;5;60m");
     t.inkCode(if (full) if (light)
         .{ "\x1b[1;38;2;36;74;160m", "\x1b[38;2;122;90;0m", "\x1b[38;2;160;68;0m" }

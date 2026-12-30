@@ -266,7 +266,7 @@ pub const Crew = struct {
             for (c.all.items[i..end_]) |x| if (old != (x.owed or (c.live and b == c.batch and x.is != .done))) try out.append(a, .{
                 .key = .{ .id = x.id },
                 .name = try a.dupe(u8, x.title[0..x.title_n]),
-                .what = if (x.is != .failed) "" else if (x.why_n == 0) "failed" else try std.mem.concat(a, u8, &.{ "failed: ", text.completePrefix(x.why[0..x.why_n]) }),
+                .what = if (x.is == .works) try a.dupe(u8, text.completePrefix(x.does[0..x.does_n])) else if (x.is != .failed) "" else if (x.why_n == 0) "failed" else try std.mem.concat(a, u8, &.{ "failed: ", text.completePrefix(x.why[0..x.why_n]) }),
                 .ms = if (x.is == .done or x.is == .failed) x.ms else null,
                 .from = x.from,
                 .dollars = x.dollars,
@@ -312,7 +312,7 @@ test "crew: those at work first, and those of before stay" {
     try std.testing.expectEqual(@as(usize, 0), l.items.len);
     try c.list(a, &l, false);
     try std.testing.expectEqualStrings("Audit site", l.items[0].name);
-    try std.testing.expect(l.items[0].what.len == 0 and l.items[0].from > 0 and l.items[0].is == .works);
+    try std.testing.expect(std.mem.eql(u8, l.items[0].what, "reads a.ts") and l.items[0].from > 0 and l.items[0].is == .works);
     c.asks(x, true);
     try c.list(a, &l, false);
     try std.testing.expect(l.items[2].is == .asks);

@@ -15,6 +15,7 @@ const screen = @import("screen.zig");
 const Pen = @import("cells.zig").Pen;
 const Style = @import("cells.zig").Style;
 
+const typed_zig = @import("typed.zig");
 const begin_name = @import("begin.zig").name;
 
 const View_ = struct {
@@ -23,6 +24,7 @@ const View_ = struct {
     /// shown dim while the line is empty; and behind its end, what Tab would add (menu.zig)
     empty: []const u8 = "",
     ghost: []const u8 = "",
+    skills: []const @import("commands.zig").Named = &.{}, // their names are commands too (typed.zig)
     /// over the line: the latest thinking (rows, a '\n' after each), what goes on and,
     /// dim beside it, how long already and the keys for it
     thought: []const u8 = "",
@@ -743,7 +745,7 @@ pub const Dock = struct {
                 d.put(&r.b, "  {s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner -| 2), off });
             } else {
                 const from = r.b.items.len;
-                d.put(&r.b, "{f}", .{text.safe(clip(d.row(v.line, i), inner))}); // (what is typed is clean; a line can come from a file too)
+                d.typed(all[i], clip(d.row(v.line, i), inner), v); // (what is typed is clean; a line can come from a file too)
                 std.mem.replaceScalar(u8, r.b.items[from..], '\t', ' ');
                 if (v.ghost.len > 0 and i + 1 == all.len and text.width(d.row(v.line, i)) + text.width(v.ghost) <= inner) d.put(&r.b, "{s}{f}{s}", .{ dim, text.safe(v.ghost), off });
             }
@@ -1118,6 +1120,25 @@ pub const Dock = struct {
         d.of.clearRetainingCapacity();
         d.of.appendSlice(d.gpa, s) catch {};
         d.of_width = width;
+    }
+
+    /// A row of what is typed, which begins at `from` in it.
+    fn typed(d: *Dock, from: usize, s: []const u8, v: View) void {
+        if (!d.color or v.line.len > 16 << 10) return d.put(&d.new.b, "{f}", .{text.safe(s)});
+        const end = from + s.len;
+        var at: usize = 0;
+        while (at < end) {
+            const x = typed_zig.next(v.line, at, v.skills);
+            defer at = x.end;
+            if (x.end <= from) continue;
+            const part = v.line[@max(at, from)..@min(x.end, end)];
+            const tone = switch (x.kind) {
+                .text => "",
+                .command, .file => d.th.named.seq(),
+                .code => d.th.code_word.seq(),
+            };
+            d.put(&d.new.b, "{s}{s}{f}{s}", .{ tone, if (x.kind == .command) theme.bold else "", text.safe(part), if (tone.len > 0) theme.reset else "" });
+        }
     }
 
     fn row(d: *const Dock, s: []const u8, i: usize) []const u8 {
@@ -1535,6 +1556,28 @@ test "chat dock: the mark, the mode and who answers are blue, the cursor stands 
     try std.testing.expectEqualStrings(theme.live ++ theme.bold ++ "#" ++ theme.reset ++ " make", d.was.get(d.was.n - 3));
     d.show(.{ .line = "make", .cur = 4, .mode = "auto", .under = "  one\n", .listed = true });
     try std.testing.expect(std.mem.startsWith(u8, d.was.get(d.was.n - 5), theme.dim ++ theme.pick)); // the mark is in the list
+}
+
+test "chat dock: what is typed has a command and files in blue and code in sand, over the end of a row too; plain without colour" {
+    const a = std.testing.allocator;
+    const th = theme.from(.{ 0, 0, 0 }, true);
+    const live = @import("live.zig");
+    for ([_]bool{ true, false }) |color| {
+        var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 23, .rows = 20, .color = color, .scr = .{ .gpa = a, .width = 23 } };
+        defer d.free();
+        d.th = &th;
+        const line = "/help @a/b.zig `zig build test` ok";
+        d.show(.{ .line = line, .cur = line.len, .mode = "auto" });
+        var all: std.ArrayList(u8) = .empty;
+        defer all.deinit(a);
+        for (d.was.n - 4..d.was.n - 2) |i| try all.appendSlice(a, d.was.get(i));
+        const named = "\x1b[38;2;157;188;245m";
+        for ([_][]const u8{ named ++ theme.bold ++ "/help" ++ theme.reset, named ++ "@a/b.zig" ++ theme.reset, "\x1b[38;2;214;188;150mbuild test" }) |w|
+            try std.testing.expectEqual(color, std.mem.indexOf(u8, all.items, w) != null);
+        var b: [200]u8 = undefined;
+        errdefer std.debug.print("{s}\n", .{live.strip(&b, all.items)});
+        try std.testing.expect(std.mem.indexOf(u8, live.strip(&b, all.items), "build test` ok") != null);
+    }
 }
 
 test "chat dock: at the start the text and what is known of other chats stand right over the line, and move nothing in it" {
