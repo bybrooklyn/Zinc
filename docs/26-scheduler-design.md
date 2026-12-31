@@ -610,8 +610,7 @@ Verifying on the owner's box (no model run done yet):
 - `zn serve`, then `watch -n1 'curl -s localhost:8080/zinc/stats | jq .engine.vram_plan'`.
 - Close Discord or a browser: ~30 s later `budget_mb` rises, `cache_mb` or `resident_layers`
   grow, `grows` counts.
-- Start a game (or any app that holds 1-2 GB of VRAM for seconds; `zn bench vram` holds its
-  1 GB only ~20 ms, too short for the 250 ms poll): `shrinks` rises within a poll,
+- Start a game (or any app that holds 1-2 GB of VRAM for seconds): `shrinks` rises within a poll,
   `last_shrink_ms` should be tens of ms, `last_freed_mb` at least the deficit.
   `nvidia-smi` shows zn's share fall.
 - `ZINC_VRAM_ADAPT=0` for the old fixed plan, to compare tok/s.
