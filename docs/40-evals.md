@@ -8,14 +8,14 @@ items) and `zn gate` (docs/04). None of the figures below come from the real mod
 
 ## Data
 
-`evals/manifest.json` names every dataset: URL, pinned commit or release, licence, size,
+`benchmarks/answer_quality/manifest.json` names every dataset: URL, pinned commit or release, licence, size,
 sha256. It also lists the item ids each suite uses. The data itself is not checked in:
 some licences are unclear. `zn eval fetch` (`just eval-fetch`) downloads 198 MB into
 `~/.zinc/evals/data` with curl and checks every sha256; a file whose hash differs is not
 kept. It then splits LiveCodeBench into one file a problem and writes the KL texts
 (`~/.zinc/evals/kl/DOMAIN.txt`, 150-200 KB each). In all, 318 MB on disk.
 
-Items were picked by `evals/gen/select.py`: the ids sorted, then shuffled with
+Items were picked by `benchmarks/answer_quality/gen/select.py`: the ids sorted, then shuffled with
 `random.Random("20261207/SUITE")`, then cut to the suite's count. A quick run takes a
 prefix of that order, so it is a random subset of the full run too.
 
@@ -27,7 +27,7 @@ prefix of that order, so it is a random subset of the full run too.
 | bfcl_simple | gorilla@6ea5797, BFCL v4 simple_python | 200 of 400 | 10 | AST match of the tool call |
 | bfcl_multiple | same, multiple | all 200 | 10 | AST match |
 | bfcl_parallel | same, parallel | all 200 | 10 | AST match, calls in any order |
-| agent | our own, `evals/gen/agent_set.py` | all 397 | 40 | the right tool, its arguments or the file as wanted, the answer |
+| agent | our own, `benchmarks/answer_quality/gen/agent_set.py` | all 397 | 40 | the right tool, its arguments or the file as wanted, the answer |
 | ruler_4k .. ruler_64k | generated from the manifest seed | 30 / 15 / 10 / 6 a task at 4K / 16K / 32K / 64K | 2 a task at 4K and 16K | every expected string in the reply |
 
 What each one measures, and how it is scored:
@@ -58,7 +58,7 @@ What each one measures, and how it is scored:
   compared lowercased without ` ,./-_*^`, an int accepted for a float parameter. Nested
   types are strict: `[1, 3]` is not a list of floats, exactly as in BFCL. Parallel
   calls match in any order; multiple means one call to the right function.
-- **agent** (`evals/agent`, `src/eval/agent.zig`): the calls a coding agent makes: change a
+- **agent** (`benchmarks/answer_quality/agent`, `src/app/commands/eval/agent.zig`): the calls a coding agent makes: change a
   file it has read, write one, read, search, run a command, wait for a job, or need no tool at
   all. How often each comes and what goes wrong follows Zinc's own runs of its test tasks; the
   projects, names and texts are invented by the generator. A change is applied to the file as
@@ -73,7 +73,7 @@ What each one measures, and how it is scored:
   skipped, and the run is then invalid, not passed. Full runs need `zn serve --ctx 65536`
   or more; quick runs need 16384.
 
-The sandbox is the one `run_code` uses (`src/tools/sandbox.zig`): bwrap with no network,
+The sandbox is the one `run_code` uses (`src/agent_tools/sandbox/sandbox.zig`): bwrap with no network,
 read-only `/usr`, seccomp, 2 GB address space per process, and a 3 GB systemd scope when
 there is a user manager. HumanEval+ gets 120 s of CPU and 180 s of wall clock a task.
 LiveCodeBench gets 60 s plus 7 s a test (6 s a test, as upstream, plus start-up), at most
@@ -202,14 +202,14 @@ docs/04 is in the calibration text's held-out list but shares no 13-gram with it
 
 ## Held out from calibration
 
-The GPTQ calibration text is `src/cli/calib.txt`, built from our docs and source
-(`tools/calib/make.py`), plus `zn calib-gen` chat. The check is a word 13-gram
-overlap (`src/eval/ngram.zig`, the GPT-3 decontamination test), and where it runs
+The GPTQ calibration text is `src/app/commands/make_models/calib.txt`, built from our docs and source
+(`dev_tools/calib/make.py`), plus `zn calib-gen` chat. The check is a word 13-gram
+overlap (`src/app/commands/eval/ngram.zig`, the GPT-3 decontamination test), and where it runs
 depends on the text:
 
-- Texts in the repo (docs/04, `tools/gate/*.txt`, `evals/**/*.jsonl`) are checked by a
+- Texts in the repo (docs/04, `dev_tools/gate/*.txt`, `benchmarks/answer_quality/**/*.jsonl`) are checked by a
   unit test against the embedded calibration text, so `zig build test` fails on an
-  overlap. Known: `tools/gate/code.txt` shares 3 of its 1,050 13-grams, a `zn kld` print
+  overlap. Known: `dev_tools/gate/code.txt` shares 3 of its 1,050 13-grams, a `zn kld` print
   format it quotes that other source repeats. The test allows those 3.
 - Downloaded texts can only be checked at run time. `zn eval fetch` reports the overlap
   of each KL text, and `zn kld --save-topk` refuses a text with any. At fetch time all
@@ -217,7 +217,7 @@ depends on the text:
 - The calibration side: `zn compile` refuses a calibration text that shares a 13-gram
   with `~/.zinc/evals/kl/*.txt`, and `zn calib-gen` skips seeds that quote them.
 
-Eval texts must stay under `evals/` (or `tools/gate/`). `make.py` reads `docs/*.md` and
+Eval texts must stay under `benchmarks/answer_quality/` (or `dev_tools/gate/`). `make.py` reads `docs/*.md` and
 `src/**`, so anything checked in there ends up in the calibration text the next time it
 is regenerated. It now holds out `src/eval/*.zig` (prompt templates, RULER's recipes)
 and this doc. The current `calib.txt` predates both, and neither has been regenerated.

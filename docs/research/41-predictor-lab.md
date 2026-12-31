@@ -3,11 +3,11 @@
 Try every expert predictor on real routing traces before it touches decode, for
 both target boxes: 30 GB (warm CPU cache/VRAM a layer ahead) and 16 GB (hide
 SSD reads a layer or more ahead). Today's predictor is `ZINC_ROUTE_PREDICT` in
-`src/engine/prefetch.zig`: layer L+1's router on layer L's MoE input. Measured
+`src/engine/experts/loading/prefetch.zig`: layer L+1's router on layer L's MoE input. Measured
 on the real model: top-8 recall 57.4%, top-16 72.4% (per layer 12–80%; L0 11.7%,
 L1 14.9%, L14 22%, L6 31%) vs last-token 39.8%; as prefetch +4–10% decode.
 
-## Recording (`ZINC_TRACE_DUMP=DIR`, `src/engine/predict_trace.zig`)
+## Recording (`ZINC_TRACE_DUMP=DIR`, `src/engine/experts/choosing/predict_trace.zig`)
 
 One `trace-<n>.zpt` per generation (`Session.generateStream`), forced onto the
 host-routed path (like `ZINC_ROUTE_TRACE`): a trace records **host** routing,
@@ -38,10 +38,10 @@ exclusive with `ZINC_ROUTE_TRACE`.
 Size: ~40 layers × 2048 × 2 B ≈ 164 KB/token plus `H` rows; a 20K-token domain
 is ~3–5 GB. Keep domains separate and score incrementally.
 
-## Lab (`tools/predict/`, Python + numpy)
+## Lab (`dev_tools/predict/`, Python + numpy)
 
-    python3 tools/predict/make_synth.py synth.zpt
-    python3 tools/predict/score.py synth.zpt --json results.json
+    python3 dev_tools/predict/make_synth.py synth.zpt
+    python3 dev_tools/predict/score.py synth.zpt --json results.json
 
 Budgets 8/12/16/24. Recall = hits / actual top-k count, per layer and averaged,
 train = first 70% of tokens, held-out = last 30% (blend weight tuned on the
@@ -57,11 +57,11 @@ no wall time is claimed until a winner is wired into `prefetch.zig`.
 
 ## Synthetic trace from the tiny model
 
-`tools/predict/make_synth.py` writes a deterministic 240-token trace
+`dev_tools/predict/make_synth.py` writes a deterministic 240-token trace
 (L=3, E=16, K=3, H=12) whose next-layer routing is a permuted, mixed view of
 the current layer's — router-next has signal but is imperfect, and a learned
 map can beat it. `test_predict.py` loads it and runs the full lab; wire it
-into CI as `python3 tools/predict/test_predict.py` (needs numpy).
+into CI as `python3 dev_tools/predict/test_predict.py` (needs numpy).
 Recording on the tiny model itself: `zn gen` on the testdata model with
 `ZINC_TRACE_DUMP` set (host path, `ZINC_ROUTE_TRACE` unset).
 
@@ -70,22 +70,22 @@ Recording on the tiny model itself: `zn gen` on the testdata model with
 ~20K generated tokens a domain, greedy (temperature 0), one domain per run,
 MTP on for one of them. MODEL_DIR/SPECS as in `zn bench model`:
 
-    # code (tools/gate/code.txt as the prompt, completion-only decode)
+    # code (dev_tools/gate/code.txt as the prompt, completion-only decode)
     ZINC_TRACE_DUMP=traces/code ZINC_PREFETCH=0 zn gen --model MODEL \
-      --prompt-file tools/gate/code.txt --max-tokens 20000 --spec 0 --think off
+      --prompt-file dev_tools/gate/code.txt --max-tokens 20000 --spec 0 --think off
     # prose
     ZINC_TRACE_DUMP=traces/prose zn gen --model MODEL \
-      --prompt-file tools/gate/prose.txt --max-tokens 20000 --spec 0 --think off
+      --prompt-file dev_tools/gate/prose.txt --max-tokens 20000 --spec 0 --think off
     # chat transcript (--user wraps the chat template)
     ZINC_TRACE_DUMP=traces/chat zn gen --model MODEL \
       --user "$(cat traces/chat_prompt.txt)" --max-tokens 20000
     # long context (perf_long.txt as prompt, 20K out)
     ZINC_TRACE_DUMP=traces/long zn gen --model MODEL \
-      --prompt-file src/cli/perf_long.txt --max-tokens 20000 --think off
+      --prompt-file src/tests/speed/whole_model/perf_long.txt --max-tokens 20000 --think off
     # MTP on (draft rows + H rows; speculative rounds are rolled back on reject)
     ZINC_TRACE_DUMP=traces/code-mtp zn gen --model MODEL --mtp MTP.safetensors \
-      --prompt-file tools/gate/code.txt --max-tokens 20000 --spec 4 --think off
+      --prompt-file dev_tools/gate/code.txt --max-tokens 20000 --spec 4 --think off
 
-Then `python3 tools/predict/score.py traces/*.zpt --json results.json`.
+Then `python3 dev_tools/predict/score.py traces/*.zpt --json results.json`.
 Phase 2 (after traces exist): train/score, wire the winner(s) into
 `prefetch.zig` (and the 16 GB SSD tier) behind a flag, measure decode.

@@ -3,7 +3,7 @@ const libc = @import("zinc").libc;
 const zinc = @import("zinc");
 
 /// The stack for signals is part of each thread's own data and so written for every thread: 256 KB
-/// as it comes. sys/guard.zig's handlers print a line, on 64 KB in the main thread too.
+/// as it comes. operating_systems/guard.zig's handlers print a line, on 64 KB in the main thread too.
 pub const std_options: std.Options = .{ .signal_stack_size = if (@import("builtin").mode == .debug) 1 << 18 else 1 << 16 };
 
 /// The terminal goes back to normal even on a panic.
@@ -16,7 +16,7 @@ fn onPanic(msg: []const u8, addr: ?usize) noreturn {
 }
 
 pub fn main(init: std.process.Init) !u8 {
-    // a job stopped by Ctrl+C at a safe point (sys/shutdown.zig)
+    // a job stopped by Ctrl+C at a safe point (operating_systems/shutdown.zig)
     return run(init) catch |e| {
         if (e == error.Interrupted) return zinc.shutdown.forced_code;
         // fatal error exit: leave an opt-in report (never blocks, never when off)
@@ -32,23 +32,23 @@ pub fn main(init: std.process.Init) !u8 {
 
 fn run(init: std.process.Init) !u8 {
     {
-        // as the `sudo` of a command (tools/sudo_door.zig), and as what lets a program leave our session
+        // as the `sudo` of a command (agent_tools/permissions/sudo_door.zig), and as what lets a program leave our session
         const args = try init.minimal.args.toSlice(init.arena.allocator());
         if (args.len > 0 and zinc.sudo_door.wanted(args[0])) return zinc.sudo_door.knock(args);
         if (args.len > 2 and std.mem.eql(u8, args[1], zinc.apart.name)) return zinc.apart.run(args[2..]);
     }
     // Before any AVX2/AVX-512 code can run: name a missing CPU feature
-    // instead of dying with a bare SIGILL (sys/guard.zig). First thing.
+    // instead of dying with a bare SIGILL (operating_systems/guard.zig). First thing.
     if (zinc.guard.checkCpu() != 0) return zinc.guard.cpu_exit;
     zinc.crumb.install();
     zinc.guard.install();
-    zinc.child.dieWithParent(); // started by another zn (sys/child.zig)
+    zinc.child.dieWithParent(); // started by another zn (operating_systems/child.zig)
     zinc.sys_pc.initConsole();
     defer zinc.sys_pc.leaveConsole();
     const arena = init.arena.allocator();
     const args = try zinc.names.asZn(arena, try init.minimal.args.toSlice(arena));
     const io = zinc.win_spawn.guard(init.io);
-    // zn doctor's GPU probe (cli/doctor_gpu.zig): a child that only asks one driver
+    // zn doctor's GPU probe (app/setup/doctor_gpu.zig): a child that only asks one driver
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-probe")) return zinc.doctor_gpu.child(args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], zinc.card_ready.verb)) return zinc.card_ready.child(init.gpa, io);
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-trial")) return zinc.gpu_trial.child(init.gpa, args[2]);
@@ -137,7 +137,7 @@ fn run(init: std.process.Init) !u8 {
         var auto = false;
         for (args[2..]) |a| {
             if (std.mem.eql(u8, a, "--list")) list_only = true else if (std.mem.eql(u8, a, "--yes")) auto = true;
-            // setup in the browser: a server in setup mode (src/cli/setup_web.zig)
+            // setup in the browser: a server in setup mode (src/app/setup/setup_web.zig)
             if (std.mem.eql(u8, a, "--web")) return zinc.setup_web_cmd.run(io, init.gpa, arena, args[2..], stdout);
         }
         zinc.wizard.runWizard(io, arena, list_only, auto, stdout) catch |e| {
@@ -324,6 +324,7 @@ fn run(init: std.process.Init) !u8 {
 
     if (std.mem.eql(u8, cmd, "vision-check")) return zinc.vision_check.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "perf")) return zinc.perf.run(io, init.gpa, rest, stdout);
+    if (std.mem.eql(u8, cmd, "test")) return zinc.test_cmd.run(io, init.gpa, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "eval")) return zinc.eval_cmd.run(io, init.gpa, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "bench")) {
         // zn bench --share: one Markdown block on stdout, progress on stderr.
@@ -335,63 +336,20 @@ fn run(init: std.process.Init) !u8 {
             return zinc.gpu_bench.run(arena, stdout);
         }
         if (args.len > 2 and std.mem.eql(u8, args[2], "step")) return zinc.step_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "round")) {
-            if (try zinc.cli_io.badBenchNoArgs("round", args[3..], stdout)) |c| return c;
-            return zinc.round_bench.run(io, init.gpa, stdout);
-        }
         if (args.len > 2 and std.mem.eql(u8, args[2], "rows")) {
             if (try zinc.cli_io.badBenchNoArgs("rows", args[3..], stdout)) |c| return c;
             return zinc.rows_bench.run(init.gpa, stdout);
         }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "prompt")) {
-            if (try zinc.cli_io.badBenchNoArgs("prompt", args[3..], stdout)) |c| return c;
-            return zinc.prompt_bench.run(io, init.gpa, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "mix")) {
-            if (try zinc.cli_io.badBenchNoArgs("mix", args[3..], stdout)) |c| return c;
-            return zinc.mix_bench.run(stdout);
-        }
         if (args.len > 2 and std.mem.eql(u8, args[2], "prefill")) {
             if (try zinc.cli_io.badBenchNoArgs("prefill", args[3..], stdout)) |c| return c;
             return zinc.pf_bench.run(io, arena, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "long")) {
-            if (try zinc.cli_io.badBenchNoArgs("long", args[3..], stdout)) |c| return c;
-            return zinc.long_bench.run(io, arena, stdout);
         }
         if (args.len > 2 and std.mem.eql(u8, args[2], "experts")) {
             const o = zinc.cli_io.parseBenchExperts(args[3..]) orelse return zinc.cli_io.badBenchExperts(args[3..], stdout);
             if (o.prefill_gpu) return zinc.xpf_bench.run(io, arena, o.threads, stdout);
             return zinc.expert_bench.run(io, arena, o.threads, stdout);
         }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "defer")) return zinc.defer_bench.run(io, arena, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "l3")) return zinc.l3_bench.run(io, arena, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "prefetch")) return zinc.prefetch_bench.main(io, arena, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "pick")) return zinc.pick_bench.main(arena, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "recycle")) return zinc.recycle_bench.run(io, arena, args[3..], stdout);
         if (args.len > 2 and std.mem.eql(u8, args[2], "xcache")) return zinc.xcache_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "xtier")) return zinc.xtier_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "xtier-kl")) {
-            if (try zinc.cli_io.badBenchNoArgs("xtier-kl", args[3..], stdout)) |c| return c;
-            return zinc.xtier_kl.run(init.gpa, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "dma")) return zinc.dma_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "xhot")) return zinc.xhot_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "coldread")) return zinc.coldread_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "rss")) return zinc.rss_check.runBenchRss(io, init.gpa, rest[1..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "mtp")) {
-            if (try zinc.cli_io.badBenchNoArgs("mtp", args[3..], stdout)) |c| return c;
-            return zinc.mtp_bench.run(io, init.gpa, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "vram")) {
-            if (try zinc.cli_io.badBenchNoArgs("vram", args[3..], stdout)) |c| return c;
-            return zinc.vram_bench.run(init.gpa, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "sme")) {
-            if (try zinc.cli_io.badBenchNoArgs("sme", args[3..], stdout)) |c| return c;
-            if (@import("builtin").cpu.arch == .aarch64) try zinc.trunk_sme_bench.run(io, init.gpa, stdout) else try stdout.writeAll("bench sme: aarch64 only\n");
-            return 0;
-        }
         if (try zinc.cli_io.badBenchNoArgs("", args[2..], stdout)) |c| return c;
         if (@import("builtin").cpu.arch == .aarch64 or zinc.debug_env.isa() != null) try zinc.kern_bench.run(arena, stdout) else { // the x86 kernels' benches
             try zinc.bp2.runBench(arena, stdout);

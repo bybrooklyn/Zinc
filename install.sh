@@ -236,7 +236,7 @@ build_ui() {
     PATH="$BUN_DIR:$PATH"
   fi
   step "Building the chat UI with bun"
-  "$1/scripts/get-ui.sh" "$1/build/ui" || echo "the chat UI did not build: zn will serve its small built-in page"
+  "$1/dev_tools/web_page/get-ui.sh" "$1/build/ui" || echo "the chat UI did not build: zn will serve its small built-in page"
 }
 
 build_source() {
@@ -306,7 +306,7 @@ path_tip() {
 }
 
 # What works on a Mac with $1 GB of memory. `zn setup` is not run by itself: its model is a 42 GB download,
-# and it needs 16 GB of memory (src/engine/placement_mac.zig).
+# and it needs 16 GB of memory (src/engine/memory_planner/placement_mac.zig).
 mac_model() {
   echo "Zinc works on this Mac with a provider's model: run  zinc  and pick one with /providers."
   if [ "$1" -lt 16 ]; then

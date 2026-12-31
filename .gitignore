@@ -1,5 +1,5 @@
-# Calibration corpora fetched on demand (tools/calib/mix_fetch.py; the 40K seed in calib/mix stays)
-calib/mix-fetch/
+# Calibration corpora fetched on demand (dev_tools/calib/mix_fetch.py; the 40K seed in calibration_texts/mix stays)
+calibration_texts/mix-fetch/
 *.gptq-stream/
 .zig-cache/
 zig-out*/
@@ -22,14 +22,14 @@ build/
 *~
 compile_commands.json
 
-# Python env for tools/golden
+# Python env for dev_tools/golden
 .venv/
 __pycache__/
 zig-pkg/
 
 # Model weights and expert files (the tiny test model is tracked)
 *.safetensors
-!src/testdata/**/*.safetensors
+!src/tests/testdata/**/*.safetensors
 *.gguf
 *.q4zb
 *.e3

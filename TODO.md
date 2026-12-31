@@ -3,7 +3,6 @@
 What to work on next. An item leaves this list when it is in `dev`, or when its result is in `docs/reports/` or `docs/research/`.
 
 ## Speed
-- [ ] **The 18 December bundle.** Five small fixes to the gaps between GPU jobs (token start, expert placement, copies of expert results, the expert kernel, round overhead). Measured then: +3.6 to 5.4% in `zn serve`, same text. Never merged. Check which of them `dev` still lacks, and measure those again.
 - [ ] **Depth sweep.** Rounds of 3, 8 and 9 words first: time, bytes read and jobs started for each part. Wider rounds need two changes: the n-gram history has room for 9 words a round (`Verify.maxTokens`, keep that guard), and from 14 words on a round runs without CUDA graphs and without GPU routing (`graph_len`), so its time would not compare. The sweep decides whether long copies of code are worth guessing.
 - [ ] **Drafter confidence on the GPU** (branch `tmp/drafter`): 0.2 ms less a guess, but the full benchmark could not tell the difference. Measure again.
 - [ ] **GDN kernel over four blocks** (branch `tmp/gdn`): 14.4 to 12.2 us alone. Measure again in full rounds.

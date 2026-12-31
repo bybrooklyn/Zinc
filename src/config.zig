@@ -19,7 +19,7 @@ pub fn dataDirName(io: std.Io, home: []const u8) []const u8 {
 /// $HOME, else our password entry's directory; never a shared /tmp (another user could
 /// pre-populate a config there). Neither: a path that does not exist, so nothing is read or written.
 pub fn homeDir() []const u8 {
-    const libc = @import("sys/pc.zig").c;
+    const libc = @import("operating_systems/pc.zig").c;
     if (libc.getenv("HOME")) |h| if (h[0] != 0) return std.mem.span(h);
     if (@import("builtin").os.tag != .windows) {
         if (libc.getpwuid(libc.getuid())) |pw| if (pw.dir) |d| if (d[0] != 0) return std.mem.span(d);
@@ -31,7 +31,7 @@ pub fn homeDir() []const u8 {
 /// one that Zinc's data goes to, is another (%LOCALAPPDATA%).
 pub fn userHome(home: []const u8) []const u8 {
     if (@import("builtin").os.tag != .windows) return home;
-    const libc = @import("sys/pc.zig").c;
+    const libc = @import("operating_systems/pc.zig").c;
     if (!std.mem.eql(u8, home, homeDir())) return home; // (a test's)
     const h = std.mem.span(libc.getenv("USERPROFILE") orelse return home);
     return if (h.len > 0) h else home;
@@ -39,7 +39,7 @@ pub fn userHome(home: []const u8) []const u8 {
 
 /// A switch variable: set, not empty and not "0" (`ZINC_SERIAL=0` is off).
 pub fn envOn(name: [*:0]const u8) bool {
-    return onValue(if (@import("sys/pc.zig").c.getenv(name)) |v| std.mem.span(v) else null);
+    return onValue(if (@import("operating_systems/pc.zig").c.getenv(name)) |v| std.mem.span(v) else null);
 }
 
 pub fn onValue(v: ?[]const u8) bool {
@@ -50,7 +50,7 @@ pub fn onValue(v: ?[]const u8) bool {
 /// One line to stderr when HOME is not set: which home is used instead, or that there is none;
 /// and an older /tmp/.zinc of this user (what earlier zn versions used) is named, not silently skipped.
 pub fn homeNotice(io: std.Io, out: *std.Io.Writer) void {
-    const libc = @import("sys/pc.zig").c;
+    const libc = @import("operating_systems/pc.zig").c;
     if (@import("builtin").os.tag == .windows) return;
     if (libc.getenv("HOME")) |h| if (h[0] != 0) return;
     const home = homeDir();
@@ -136,6 +136,6 @@ pub const Config = struct {
 test "config: the user's own folder, and on Windows not the one with Zinc's data" {
     try std.testing.expectEqualStrings("/somewhere/else", userHome("/somewhere/else"));
     if (@import("builtin").os.tag != .windows) return std.testing.expectEqualStrings(homeDir(), userHome(homeDir()));
-    const h = @import("sys/pc.zig").c.getenv("USERPROFILE") orelse return error.SkipZigTest;
+    const h = @import("operating_systems/pc.zig").c.getenv("USERPROFILE") orelse return error.SkipZigTest;
     try std.testing.expectEqualStrings(std.mem.span(h), userHome(homeDir()));
 }

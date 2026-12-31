@@ -1,0 +1,453 @@
+//! The memory governor (docs/26 §5.1): a low-rate thread that reads PSI, MemAvailable, swap
+//! traffic, cgroup events and free VRAM, keeps a pressure level, and walks the action
+//! ladder. It changes memory only between requests: it holds the gate that serve's
+//! requests take (Slots.hook), and never blocks on it.
+const std = @import("std");
+const libc = @import("../../operating_systems/pc.zig").c;
+const ladder = @import("ladder.zig");
+const sample = @import("sample.zig");
+const prio = @import("../hardware/cpu/prio.zig");
+const XLock = @import("xlock.zig").XLock;
+const RowCache = @import("../engram/ple_cache.zig").RowCache;
+const ways = @import("../engram/ple_cache.zig").ways;
+const shutdown = @import("../../operating_systems/shutdown.zig");
+
+pub const Level = ladder.Level;
+
+/// Rungs, first given first. The prefix cache (batching branch) and the VRAM expert cache
+/// have none yet: docs/26 §2 and §5.2.
+pub const Rung = enum { ple_half, ple_min, tier, slots };
+
+pub const Options = struct {
+    caches: []const *RowCache = &.{},
+    /// Session slots: set their budget (between requests); `budget` is the full one.
+    slots_ctx: ?*anyopaque = null,
+    set_budget: ?*const fn (*anyopaque, usize) void = null,
+    budget: usize = 0,
+    /// The experts' RAM tier: set its budget (between requests); `tier_budget` is the full one.
+    tier_ctx: ?*anyopaque = null,
+    set_tier: ?*const fn (*anyopaque, u64) void = null,
+    tier_budget: u64 = 0,
+    /// The experts when mlocked or floored (load.zig "locked", "cgroup"): unlocked (the
+    /// floor lowered) when idle under pressure.
+    experts: ?[]const u8 = null,
+    floor_cg: ?@import("../../operating_systems/linux/cgroup.zig").Cg = null,
+    floor: u64 = 0,
+    /// The experts are a copy in RAM (load.zig "ram"): MemAvailable does not count them.
+    copied: bool = false,
+    vram_free: ?*const fn () ?u64 = null,
+    vram_keep: u64 = 512 << 20, // free below this is critical; the cache shrinks below it in one poll
+    root: []const u8 = "", // fake /proc (tests)
+    psi_trigger: bool = true,
+    period_ms: u32 = 2000,
+    /// Adaptive VRAM (engine/experts/vram_cache/xadapt.zig), polled every vram_ms between the RAM ticks.
+    vram_adapt: ?VramHook = null,
+    /// Trunk upload left on the CPU at start: retried on the VRAM tick, gate held.
+    trunk_retry: ?*const fn () bool = null,
+    vram_ms: u32 = 250,
+    /// Releases memory after idle_release_ms with no request, and on pause (idle.zig).
+    idle: ?*Idle = null,
+    idle_release_ms: u64 = 15 * 60_000,
+    /// How long `pause` waits for running requests to end before reporting busy
+    /// (100 s: under the CLI's 120 s socket timeout, so the user hears busy, not a timeout).
+    pause_deadline_ms: u64 = 100_000,
+};
+
+/// `pause`: paused; busy (a request still ran at the deadline, nothing released);
+/// failed (no idle unit here, or the experts are still being copied into RAM).
+pub const PauseResult = enum { paused, busy, failed };
+const Idle = @import("idle.zig").Idle;
+
+/// decide: read free VRAM, set a budget; apply: work toward it while no request runs
+/// (bounded; true if more is left); json: its state for /health.
+pub const VramHook = struct {
+    ctx: *anyopaque,
+    decide: *const fn (*anyopaque, now_ms: u64) void,
+    apply: *const fn (*anyopaque) bool,
+    json: *const fn (*anyopaque, std.mem.Allocator) anyerror![]u8,
+};
+
+const Snap = struct {
+    r: sample.Reading = .{},
+    x: sample.Rates = .{},
+    raw: u2 = 0,
+    vram: ?u64 = null,
+    triggers: u64 = 0,
+};
+
+pub const Governor = struct {
+    /// The shrink watermark (engine/memory_planner/vram.zig Config.headroom): vram_keep's default.
+    pub const headroom_bytes: u64 = 512 << 20;
+    io: std.Io,
+    o: Options,
+    cfg: ladder.Config = .{},
+    lad: ladder.Ladder,
+    rungs: [4]Rung = undefined,
+    reader: sample.Reader,
+    prev: ?sample.Reading = null,
+    psi_fd: ?libc.fd_t = null,
+    xl: ?XLock = null,
+    gate: std.atomic.Value(u32) = .init(0), // requests in flight, or gov_held: the governor
+    /// The experts' lock is off for want of RAM (ladder.lockShort); `unpinned`: the driver's too.
+    short: std.atomic.Value(bool) = .init(false),
+    unpinned: bool = false,
+    level: std.atomic.Value(u8) = .init(0),
+    idle_since: std.atomic.Value(u64) = .init(0),
+    shrinks: u64 = 0,
+    grows: u64 = 0,
+    mu: std.atomic.Mutex = .unlocked,
+    snap: Snap = .{},
+    stop: std.atomic.Value(bool) = .init(false),
+    thread: ?std.Thread = null,
+
+    pub fn init(io: std.Io, o: Options) Governor {
+        var g: Governor = .{ .io = io, .o = o, .lad = .{ .rungs = 0 }, .reader = sample.Reader.init(io, o.root) };
+        var n: u8 = 0;
+        if (o.caches.len > 0) {
+            g.rungs[n] = .ple_half;
+            g.rungs[n + 1] = .ple_min;
+            n += 2;
+        }
+        if (o.set_tier != null and o.tier_budget > 0) {
+            g.rungs[n] = .tier;
+            n += 1;
+        }
+        if (o.set_budget != null) {
+            g.rungs[n] = .slots;
+            n += 1;
+        }
+        g.lad.rungs = n;
+        // --ram: the budget plan owns the RAM numbers; the ladder only acts on real pressure
+        if (@import("ram_budget.zig").current != null) {
+            g.cfg.target = @import("ram_budget.zig").ladder_target;
+            g.cfg.green = @import("ram_budget.zig").ladder_target;
+            g.cfg.lock_line = @import("ram_budget.zig").ladder_target;
+            // on a Mac the experts' file pages take what is free down to their own reserve
+            if (@import("../../operating_systems/os.zig").darwin) g.cfg.green = 256 << 20;
+        }
+        if (o.experts) |e| g.xl = .{ .bytes = e, .cg = o.floor_cg, .floor = o.floor };
+        g.idle_since.store(nowMs(), .monotonic);
+        if (o.psi_trigger and o.root.len == 0) g.psi_fd = armTrigger();
+        return g;
+    }
+
+    pub fn start(g: *Governor) void {
+        g.thread = std.Thread.spawn(.{}, loop, .{g}) catch null;
+    }
+
+    /// Stop the thread and wait for it (a stop wakes its sleep).
+    pub fn halt(g: *Governor) void {
+        g.stop.store(true, .release);
+        _ = shutdown.wake(); // the poll in wait() must not sleep out its period
+        if (g.thread) |t| t.join();
+        g.thread = null;
+    }
+
+    pub fn deinit(g: *Governor) void {
+        g.halt();
+        if (g.psi_fd) |fd| _ = libc.close(fd);
+        if (g.xl) |*x| x.deinit();
+    }
+
+    pub fn hook(g: *Governor) @import("../text_generation/many_chats/slots.zig").Slots.Hook {
+        return .{ .ctx = g, .enter = enterHook, .leave = leaveHook, .spare = spareHook };
+    }
+
+    fn spareHook(p: *anyopaque) bool {
+        return spare(@ptrCast(@alignCast(p)));
+    }
+
+    /// Whether speculative work (a draft prefill) may start: pressure level ok, the
+    /// server awake (a draft never wakes a paused or released one) and no governor action.
+    pub fn spare(g: *Governor) bool {
+        if (g.level.load(.monotonic) != @backingInt(Level.ok)) return false;
+        if (g.o.idle) |i| if (i.state.load(.acquire) != .active) return false;
+        return g.gate.load(.monotonic) != gov_held;
+    }
+
+    fn enterHook(p: *anyopaque) void {
+        enter(@ptrCast(@alignCast(p)));
+    }
+    fn leaveHook(p: *anyopaque) void {
+        leave(@ptrCast(@alignCast(p)));
+    }
+
+    const gov_held = std.math.maxInt(u32);
+
+    /// A request starts (others may be running: the scheduler): wait out a governor
+    /// action, then lock the experts again if needed.
+    pub fn enter(g: *Governor) void {
+        while (true) {
+            const n = g.gate.load(.monotonic);
+            if (n != gov_held and g.gate.cmpxchgWeak(n, n + 1, .acquire, .monotonic) == null) break;
+            if (n == gov_held) std.Io.sleep(g.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        if (g.o.idle) |i| i.wake();
+        if (!g.short.load(.monotonic)) if (g.xl) |*x| {
+            _ = x.relock(g.level.load(.monotonic) == @backingInt(Level.ok));
+        };
+    }
+
+    /// Free RAM and VRAM now (`zn pause`): wait up to `deadline_ms` for running
+    /// requests, retrying the gate every 5 ms; then `busy` without pausing.
+    pub fn pause(g: *Governor, deadline_ms: u64) PauseResult {
+        const i = g.o.idle orelse return .failed;
+        const t0 = nowMs();
+        while (!g.tryGate()) {
+            if (nowMs() -| t0 >= deadline_ms) return .busy;
+            std.Io.sleep(g.io, .fromMilliseconds(5), .awake) catch {};
+        }
+        defer g.gate.store(0, .release);
+        i.release(.paused);
+        return if (i.state.load(.acquire) == .paused) .paused else .failed;
+    }
+
+    /// Undo pause or idle (`zn resume`); a request does it too.
+    pub fn @"resume"(g: *Governor) bool {
+        const i = g.o.idle orelse return false;
+        i.wake();
+        g.idle_since.store(nowMs(), .monotonic);
+        return true;
+    }
+
+    pub fn leave(g: *Governor) void {
+        g.idle_since.store(nowMs(), .monotonic);
+        var n = g.gate.load(.monotonic); // an unpaired leave must not wrap to gov_held
+        while (n != 0 and n != gov_held) n = g.gate.cmpxchgWeak(n, n - 1, .release, .monotonic) orelse break;
+    }
+
+    /// No request running: hold the gate (stored back to 0 after).
+    fn tryGate(g: *Governor) bool {
+        return g.gate.cmpxchgStrong(0, gov_held, .acquire, .monotonic) == null;
+    }
+
+    fn loop(g: *Governor) void {
+        _ = prio.set(.helper); // not SCHED_IDLE: it must run when the desktop is busy
+        var last: u64 = 0;
+        while (!g.stop.load(.acquire)) {
+            const fired = g.wait();
+            if (g.stop.load(.acquire) or shutdown.requested()) break;
+            const now = nowMs();
+            if (g.o.trunk_retry) |r| _ = g.trunkTick(r);
+            if (g.o.vram_adapt) |h| g.vramTick(h, now);
+            if (!fired and now -| last < g.o.period_ms) continue;
+            last = now;
+            g.tick(fired, now);
+        }
+    }
+
+    /// The VRAM budget's poll; between requests the governor applies it (gate held).
+    pub fn vramTick(g: *Governor, h: VramHook, now: u64) void {
+        h.decide(h.ctx, now);
+        if (!g.tryGate()) return; // a request runs: its steps apply it
+        defer g.gate.store(0, .release);
+        _ = h.apply(h.ctx);
+    }
+
+    /// The trunk retry: only with the gate held (no request running); a request
+    /// blocks on the gate rather than stepping onto matrices mid-upload.
+    pub fn trunkTick(g: *Governor, r: *const fn () bool) bool {
+        if (g.o.idle) |i| if (i.state.load(.acquire) == .paused) return false; // pause freed that VRAM on purpose
+        if (!g.tryGate()) return false;
+        defer g.gate.store(0, .release);
+        return r();
+    }
+
+    /// Sleep a period, or less if the PSI trigger fires; whether it fired.
+    fn wait(g: *Governor) bool {
+        if (@import("builtin").os.tag == .windows) return @import("../../operating_systems/windows/win_mem.zig").waitLow(if (g.o.vram_adapt != null or g.o.trunk_retry != null) @min(g.o.period_ms, g.o.vram_ms) else g.o.period_ms);
+        // -1 fds are skipped; a Ctrl+C wakes it through the self-pipe. Slice the
+        // sleep (20 ms) so halt()/stop is seen promptly even before install() wrote
+        // the pipe... (the pipe byte also wakes us, but only if fd() >= 0).
+        var pfd = [_]libc.pollfd{
+            .{ .fd = g.psi_fd orelse -1, .events = libc.POLL.PRI, .revents = 0 },
+            .{ .fd = shutdown.fd(), .events = libc.POLL.IN, .revents = 0 },
+        };
+        const ms = if (g.o.vram_adapt != null or g.o.trunk_retry != null) @min(g.o.period_ms, g.o.vram_ms) else g.o.period_ms;
+        var left: i32 = @intCast(ms);
+        while (left > 0) {
+            const slice = @min(left, 20);
+            const n = libc.poll(&pfd, 2, slice);
+            if (n > 0) return pfd[0].revents & libc.POLL.PRI != 0;
+            if (g.stop.load(.acquire) or shutdown.requested()) return false;
+            left -= slice;
+        }
+        return false;
+    }
+
+    /// One poll: read, classify, act. `now` in ms.
+    pub fn tick(g: *Governor, trigger: bool, now: u64) void {
+        const r = g.reader.take(now) orelse return;
+        const x = if (g.prev) |p| sample.rates(p, r) else sample.Rates{};
+        g.prev = r;
+        const unlocked = if (g.xl) |*l| !l.locked.load(.acquire) else false;
+        // unlocked or floored experts count as available, but a request needs them,
+        // and the warm start's experts copy will take its share. Nothing else comes off: what macOS
+        // counts as available has none of the pages the GPU has wired, so taking our own off again
+        // left "0 MB free" beside 5 GB and every cache was given up within minutes
+        const experts: u64 = if ((unlocked and !g.short.load(.monotonic)) or (g.xl != null and g.o.floor_cg != null)) g.xl.?.bytes.len else 0; // (let go for want of RAM: not taken off, or every cache stays gone)
+        const warm = @import("../experts/loading/warm.zig").pendingBytes();
+        const mac = @import("../../operating_systems/os.zig").darwin;
+        const held = experts + warm + @import("../../operating_systems/os.zig").macClean();
+        const s: ladder.Sample = .{ .now_ms = now, .avail = r.mem.avail -| held, .some10 = r.p.some10, .full10 = r.p.full10, .trigger = trigger, .swapin = x.swapin, .swapout = if (mac) x.swapout else 0, .squeeze = if (mac) x.squeeze else 0, .cg_high = x.cg_high, .cg_max = x.cg_max, .exact = g.xl != null or g.o.copied, .regrow = g.regrow() };
+        const a = g.lad.step(g.cfg, s);
+        g.level.store(@backingInt(g.lad.level), .monotonic);
+        if (g.xl) |*l| g.lockFor(l, r.mem.avail -| (warm + r.mem.doubtful()));
+        // released (idle, paused): the caches are at 0 and wake restores them as they were
+        const released = if (g.o.idle) |i| i.state.load(.acquire) != .active else false;
+        if (a != .none and !released and g.tryGate()) {
+            const rung = g.rungs[if (a == .shrink) g.lad.rung else g.lad.rung - 1];
+            g.apply(a);
+            g.lad.applied(a, now);
+            g.gate.store(0, .release);
+            if (!@import("builtin").is_test) std.debug.print("zn: RAM {s}: {s} ({s}; {d} MB available less {d} MB of experts and {d} MB still to be copied; swap in {d:.0} out {d:.0}, compressed {d:.0} pages/s)\n", .{ if (a == .shrink) "given back" else "taken again", @tagName(rung), ladder.cause(g.cfg, s), r.mem.avail >> 20, experts >> 20, warm >> 20, x.swapin, x.swapout, x.squeeze });
+        }
+        if (g.xl) |*l| if (l.locked.load(.acquire) and ladder.unlockIdle(g.cfg, g.lad.level, now -| g.idle_since.load(.monotonic)) and g.tryGate()) {
+            g.unpin(); // or the kernel cannot take a page of them
+            _ = l.unlock();
+            g.gate.store(0, .release);
+        };
+        if (g.o.idle) |i| if (g.o.idle_release_ms > 0 and i.state.load(.acquire) == .active and now -| g.idle_since.load(.monotonic) >= g.o.idle_release_ms and g.tryGate()) {
+            i.release(.idle);
+            g.gate.store(0, .release);
+        };
+        const vram = if (g.o.vram_free) |f| f() else null;
+        while (!g.mu.tryLock()) std.atomic.spinLoopHint();
+        defer g.mu.unlock();
+        g.snap = .{ .r = r, .x = x, .raw = ladder.raw(g.cfg, s), .vram = vram, .triggers = g.snap.triggers + @intFromBool(trigger) };
+    }
+
+    /// The experts' lock against the free RAM, every tick, requests running or not (munlock moves
+    /// nothing). What the card's driver holds page-locked goes too, at the first quiet moment.
+    fn lockFor(g: *Governor, l: *XLock, avail: u64) void {
+        const was = g.short.load(.monotonic);
+        // (under a floor the experts are in MemAvailable even while held)
+        const free = if (!was and g.o.floor_cg != null) avail -| l.bytes.len else avail;
+        const now = ladder.lockShort(was, free, l.bytes.len, g.cfg.lock_line);
+        g.short.store(now, .monotonic);
+        if (!now) {
+            g.unpinned = false;
+            return;
+        }
+        if (!was and l.locked.load(.acquire) and !@import("builtin").is_test) std.debug.print("zn: RAM short ({d} MB available): the experts are no longer locked\n", .{avail >> 20});
+        if (!g.unpinned and g.tryGate()) {
+            g.unpin();
+            g.unpinned = true;
+            g.gate.store(0, .release);
+        }
+        _ = l.unlock();
+    }
+
+    /// Bytes undoing the current top rung would take.
+    fn regrow(g: *const Governor) u64 {
+        if (g.lad.rung == 0) return 0;
+        var total: u64 = 0;
+        for (g.o.caches) |c| total += c.data.len;
+        return switch (g.rungs[g.lad.rung - 1]) {
+            .ple_half => total / 2,
+            .ple_min => total * 3 / ways,
+            // the hottest half comes back; on a Mac as pages of the file, which stay available (and its
+            // own tick takes only what is free)
+            .tier => if (@import("../../operating_systems/os.zig").darwin) 0 else g.o.tier_budget / 2,
+            .slots => 0, // slots refill as conversations come
+        };
+    }
+
+    /// The GPU driver's page-lock of the experts goes (the gate is held): what it holds stays in RAM.
+    fn unpin(g: *Governor) void {
+        if (g.o.idle) |i| if (i.unpin) |h| h.f(h.ctx);
+    }
+
+    fn apply(g: *Governor, a: ladder.Action) void {
+        const up = a == .shrink;
+        const rung = g.rungs[if (up) g.lad.rung else g.lad.rung - 1];
+        if (up) g.shrinks += 1 else g.grows += 1;
+        switch (rung) {
+            .ple_half => for (g.o.caches) |c| c.setWays(if (up) ways / 2 else ways),
+            .ple_min => for (g.o.caches) |c| c.setWays(if (up) 1 else ways / 2),
+            .tier => {
+                g.unpin(); // or the dropped half stays in RAM and is copied a second time later
+                if (up) {
+                    if (g.o.idle) |i| i.settle();
+                    g.o.set_tier.?(g.o.tier_ctx.?, g.o.tier_budget / 2);
+                } else if (g.o.idle) |i| i.grow(g.o.set_tier.?, g.o.tier_ctx.?, g.o.tier_budget) else g.o.set_tier.?(g.o.tier_ctx.?, g.o.tier_budget);
+            },
+            .slots => g.o.set_budget.?(g.o.slots_ctx.?, if (up) 0 else g.o.budget),
+        }
+    }
+
+    /// Free VRAM's level against `vram_keep` (here the 512 MiB headroom): below it the
+    /// cache is already shrinking, so critical is transient, not permanent at the level.
+    fn vramLevel(g: *const Governor, free: u64) Level {
+        return vramLevelAt(g.o.vram_keep, free);
+    }
+
+    /// The level string for /health at a given free figure (0 keep: always ok).
+    pub fn vramLevelAt(keep: u64, free: u64) Level {
+        if (keep == 0) return .ok;
+        return if (free < keep) .critical else if (free < keep +| keep) .tight else .ok;
+    }
+
+    /// The state as a JSON object, for /health and the stats endpoint.
+    pub fn json(g: *Governor, alloc: std.mem.Allocator) ![]u8 {
+        while (!g.mu.tryLock()) std.atomic.spinLoopHint();
+        const s = g.snap;
+        g.mu.unlock();
+        const xs = if (g.xl) |*l| (if (l.locked.load(.acquire)) "locked" else "unlocked") else "n/a";
+        const ple_ways = if (g.o.caches.len > 0) g.o.caches[0].live.load(.monotonic) else 0;
+        var vbuf: [96]u8 = undefined;
+        const vram = if (s.vram) |v| try std.fmt.bufPrint(&vbuf, "{d},\"vram_level\":\"{s}\"", .{ v, @tagName(g.vramLevel(v)) }) else "null";
+        const va = if (g.o.vram_adapt) |h| try h.json(h.ctx, alloc) else try alloc.dupe(u8, "null");
+        defer alloc.free(va);
+        var ib: [512]u8 = undefined;
+        var iw: std.Io.Writer = .fixed(&ib);
+        if (g.o.idle) |i| i.json(&iw) catch {} else iw.writeAll("null") catch {};
+        return std.fmt.allocPrint(alloc, "{{\"idle\":{s},\"level\":\"{s}\",\"raw\":{d},\"rung\":{d},\"rungs\":{d},\"shrinks\":{d},\"grows\":{d},\"mem_available\":{d},\"mem_total\":{d},\"swap_free\":{d},\"psi_some10\":{d:.2},\"psi_full10\":{d:.2},\"psi_trigger\":{},\"psi_events\":{d},\"swapin_per_s\":{d:.0},\"swapout_per_s\":{d:.0},\"majflt_per_s\":{d:.0},\"cgroup_high\":{d},\"cgroup_max\":{d},\"ple_ways\":{d},\"experts\":\"{s}\",\"idle_s\":{d},\"vram_free\":{s},\"vram_adapt\":{s}}}", .{
+            iw.buffered(),                                     @tagName(g.lad.level), s.raw,             g.lad.rung,   g.lad.rungs,  g.shrinks,        g.grows,
+            s.r.mem.avail,                                     s.r.mem.total,         s.r.mem.swap_free, s.r.p.some10, s.r.p.full10, g.psi_fd != null, s.triggers,
+            s.x.swapin,                                        s.x.swapout,           s.x.majflt,        s.r.ev.high,  s.r.ev.max,   ple_ways,         xs,
+            (nowMs() -| g.idle_since.load(.monotonic)) / 1000, vram,                  va,
+        });
+    }
+};
+
+/// A PSI trigger: 500 ms stalled in a 2 s window (a 1 s window needs privilege). Null if refused.
+fn armTrigger() ?libc.fd_t {
+    if (@import("builtin").os.tag == .windows) return null; // wait() uses a memory resource notification
+    const fd = libc.open("/proc/pressure/memory", .{ .ACCMODE = .RDWR, .NONBLOCK = true, .CLOEXEC = true }); // CLOEXEC: not into tool sandboxes
+    if (fd < 0) return null;
+    const t = "some 500000 2000000";
+    if (libc.write(fd, t, t.len + 1) < 0) {
+        _ = libc.close(fd);
+        return null;
+    }
+    return fd;
+}
+
+pub fn nowMs() u64 {
+    var ts: libc.timespec = undefined;
+    _ = libc.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * 1000 + @as(u64, @intCast(ts.nsec)) / 1_000_000;
+}
+
+test {
+    _ = @import("governor_test.zig");
+    _ = @import("vram.zig");
+}
+
+test "vram_level is not permanently critical at the 512 MiB headroom" {
+    const MiB: u64 = 1 << 20;
+    try std.testing.expectEqual(Level.critical, Governor.vramLevelAt(Governor.headroom_bytes, 300 * MiB));
+    try std.testing.expectEqual(Level.tight, Governor.vramLevelAt(Governor.headroom_bytes, 512 * MiB));
+    try std.testing.expectEqual(Level.tight, Governor.vramLevelAt(Governor.headroom_bytes, 700 * MiB));
+    try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(Governor.headroom_bytes, 1024 * MiB));
+    try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(Governor.headroom_bytes, 2048 * MiB));
+    try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(0, 0));
+}
+
+test "vram_level with a keep past half of u64 does not wrap to critical" {
+    const max = std.math.maxInt(u64);
+    try std.testing.expectEqual(Level.ok, Governor.vramLevelAt(max / 2 + 1, max));
+    try std.testing.expectEqual(Level.tight, Governor.vramLevelAt(max / 2 + 1, max / 2 + 1));
+    try std.testing.expectEqual(Level.critical, Governor.vramLevelAt(max / 2 + 1, max / 2));
+}
