@@ -79,6 +79,29 @@ test "made-up driver: bytes go up and come back" {
     try t.expectEqualSlices(u8, &x, &y);
 }
 
+test "made-up driver: more small buffers than it promises allocations, each with its own bytes" {
+    try begin(&.{seen.rx6950()}, .none, 0);
+    defer V.fake(null, .none, 0);
+    try t.expect(V.init(0));
+    const m0 = V.memInfo().?;
+    const ps = try t.allocator.alloc(hal.DevPtr, 5000);
+    defer t.allocator.free(ps);
+    for (ps, 0..) |*p, i| p.* = try nz(V.alloc(1 + i * 37 % 200_000)); // (1 to 4 pieces)
+    for (ps, 0..) |p, i| try V.upload(p, std.mem.asBytes(&@as(u8, @truncate(i * 7))), null);
+    for (0..ps.len / 2) |i| { // holes are used again
+        V.free(ps[2 * i]);
+        ps[2 * i] = try nz(V.alloc(100_000));
+        try V.upload(ps[2 * i], &.{@as(u8, @truncate(i))}, null);
+    }
+    for (ps, 0..) |p, i| {
+        var x: [1]u8 = undefined;
+        try V.download(&x, p, null);
+        try t.expectEqual(@as(u8, @truncate(if (i % 2 == 0) i / 2 else i * 7)), x[0]);
+    }
+    for (ps) |p| V.free(p);
+    try t.expectEqual(m0.free, V.memInfo().?.free);
+}
+
 /// The device goes after some uploads: that call fails, every later one at once, and giving back a
 /// hundred buffers takes no time (it was the full wait for each).
 fn goes(fault: V.Fault) !void {

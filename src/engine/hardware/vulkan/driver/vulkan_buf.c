@@ -1,8 +1,15 @@
 /* Part of vulkan_hal.c (included there): buffers, streams and events. */
 /* ---- buffers: sorted by device address; a pointer resolves to the buffer holding it ---- */
-typedef struct { uint64_t addr, size; VkBuffer buf; VkDeviceMemory mem; void *map; } Buf;
+/* Drivers promise only maxMemoryAllocationCount allocations (often 4096), so small buffers share
+ * them: a block is 64 pieces of 64 KB, one bit each in `taken`. */
+enum { PIECE = 64 << 10, BLOCK_SIZE = 64 * PIECE, SHARED_MAX = 8 * PIECE };
+typedef struct Block { VkDeviceMemory mem; void *map; uint64_t taken; uint32_t type; struct Block *next; } Block;
+static Block *blocks;
+/* in: the block it lies in, `pieces` its bits there; NULL: mem is its own, of `own` bytes */
+typedef struct { uint64_t addr, size; VkBuffer buf; VkDeviceMemory mem; void *map; Block *in; uint64_t pieces, own; } Buf;
 static Buf *bufs;
 static size_t nbufs, capbufs;
+static size_t nallocs;      /* allocations of the driver these take, and their bytes */
 static uint64_t used_bytes;
 /* The device is gone: the driver said so, or it did not answer in time. Nothing on it finishes any
  * more, so every wait after that ends at once (each buffer's release would wait the full time). */
@@ -37,6 +44,57 @@ static Buf *find_by_map(const void *p, size_t n) {
 /* where a buffer lives: VRAM, RAM the GPU reads, or VRAM the CPU can address too */
 enum { AT_DEV = 0, AT_HOST = 1, AT_BAR = 2 };
 
+/* memory of the driver, mapped too for the CPU's (map not NULL) */
+static VkResult get_mem(uint64_t n, uint32_t type, VkDeviceMemory *mem, void **map) {
+    VkMemoryAllocateFlagsInfo fl = { ST_MEMORY_ALLOCATE_FLAGS_INFO, NULL, ALLOC_DEVICE_ADDRESS, 0 };
+    VkMemoryAllocateInfo ai = { ST_MEMORY_ALLOCATE_INFO, &fl, n, type };
+    VkResult r = vkAllocateMemory(dev, &ai, NULL, mem);
+    if (r == DEVICE_LOST) lose("the driver reset it");
+    if (r != 0) return r;
+    if (map && (r = vkMapMemory(dev, *mem, 0, n, 0, map)) != 0) return vkFreeMemory(dev, *mem, NULL), r;
+    nallocs++, used_bytes += n;
+    return 0;
+}
+
+static void give_mem(VkDeviceMemory mem, uint64_t n) {
+    vkFreeMemory(dev, mem, NULL);
+    nallocs--, used_bytes -= n;
+}
+
+/* n bytes for o in a block of this memory type, a new block when none has room */
+static VkResult get_pieces(uint64_t n, uint32_t type, bool host, Buf *o, uint64_t *off) {
+    int k = (int)((n + PIECE - 1) / PIECE);
+    uint64_t want = (1ull << k) - 1;
+    for (Block *b = blocks; b; b = b->next)
+        for (int i = 0; b->type == type && !b->map == !host && i <= 64 - k; i++)
+            if (!(b->taken & want << i)) {
+                b->taken |= want << i;
+                o->in = b, o->pieces = want << i, o->mem = b->mem, *off = (uint64_t)i * PIECE;
+                return 0;
+            }
+    Block *b = calloc(1, sizeof *b);
+    if (!b) return -1;
+    VkResult r = get_mem(BLOCK_SIZE, type, &b->mem, host ? &b->map : NULL);
+    if (r != 0) return free(b), r;
+    b->type = type, b->taken = want, b->next = blocks, blocks = b;
+    o->in = b, o->pieces = want, o->mem = b->mem, *off = 0;
+    return 0;
+}
+
+static void drop_buf(Buf *b) {
+    vkDestroyBuffer(dev, b->buf, NULL);
+    if (!b->in) {
+        give_mem(b->mem, b->own);
+        return;
+    }
+    if (b->in->taken &= ~b->pieces) return;
+    Block **at = &blocks;
+    while (*at != b->in) at = &(*at)->next;
+    *at = b->in->next;
+    give_mem(b->in->mem, BLOCK_SIZE);
+    free(b->in);
+}
+
 static bool make_buf(uint64_t bytes, int at, Buf *o) {
     bool host = at != AT_DEV;
     memset(o, 0, sizeof *o);
@@ -60,39 +118,30 @@ static bool make_buf(uint64_t bytes, int at, Buf *o) {
         read_memory(pd, has_budget, &f);
         nt = buffer_types(&f, &memp.memoryProperties, rq.memoryTypeBits, rq.size, ts);
     }
-    VkMemoryAllocateFlagsInfo fl = { ST_MEMORY_ALLOCATE_FLAGS_INFO, NULL, ALLOC_DEVICE_ADDRESS, 0 };
-    int r = -2; /* (out of device memory) */
-    for (int i = 0; i < nt && r != 0 && !lost; i++) {
-        VkMemoryAllocateInfo ai = { ST_MEMORY_ALLOCATE_INFO, &fl, rq.size, ts[i] };
-        r = vkAllocateMemory(dev, &ai, NULL, &o->mem);
-        if (r == DEVICE_LOST) lose("the driver reset it");
-    }
+    VkResult r = -2; /* (out of device memory) */
+    uint64_t off = 0;
+    /* nearly full, there may be no room for a block but still for the buffer alone */
+    for (int shared = rq.size <= SHARED_MAX && rq.alignment <= PIECE; shared >= 0 && r != 0; shared--)
+        for (int i = 0; i < nt && r != 0 && !lost; i++)
+            r = shared ? get_pieces(rq.size, ts[i], host, o, &off) : get_mem(rq.size, ts[i], &o->mem, host ? &o->map : NULL);
     if (r != 0) {
         vkDestroyBuffer(dev, o->buf, NULL);
-        uint32_t lim = props.properties.limits.maxMemoryAllocationCount; /* one allocation a buffer; some drivers allow more */
-        if (nbufs >= lim) fprintf(stderr, "zn: Vulkan: allocation failed with %zu buffers; the driver promises only %u\n", nbufs, lim);
+        uint32_t lim = props.properties.limits.maxMemoryAllocationCount; /* some drivers allow more */
+        if (nallocs >= lim) fprintf(stderr, "zn: Vulkan: allocation failed with %zu allocations; the driver promises only %u\n", nallocs, lim);
         return false;
     }
-    if (vkBindBufferMemory(dev, o->buf, o->mem, 0) != 0 || (host && vkMapMemory(dev, o->mem, 0, rq.size, 0, &o->map) != 0)) {
-        vkDestroyBuffer(dev, o->buf, NULL);
-        vkFreeMemory(dev, o->mem, NULL);
-        return false;
-    }
+    if (o->in) o->map = host ? (char *)o->in->map + off : NULL;
+    else o->own = rq.size;
+    if (vkBindBufferMemory(dev, o->buf, o->mem, off) != 0) return drop_buf(o), false;
     VkBufferDeviceAddressInfo ad = { ST_BUFFER_DEVICE_ADDRESS_INFO, NULL, o->buf };
     o->addr = vkGetBufferDeviceAddress(dev, &ad);
     o->size = bytes;
     return true;
 }
 
-static void drop_buf(Buf *b) {
-    vkDestroyBuffer(dev, b->buf, NULL);
-    vkFreeMemory(dev, b->mem, NULL);
-}
-
 /* b's buffer and memory freed, its entry removed */
 static void remove_buf(Buf *b) {
     drop_buf(b);
-    used_bytes -= b->size;
     memmove(b, b + 1, (nbufs - (size_t)(b - bufs) - 1) * sizeof *b);
     nbufs--;
 }
@@ -107,7 +156,6 @@ static bool add_buf(Buf b) {
     size_t i = nbufs++;
     while (i > 0 && bufs[i - 1].addr > b.addr) bufs[i] = bufs[i - 1], i--;
     bufs[i] = b;
-    used_bytes += b.size;
     return true;
 }
 
