@@ -61,6 +61,18 @@ pub fn attnBench() bool {
     return read("ZINC_ATTN_BENCH", bool, present);
 }
 
+pub fn benchProf() bool {
+    return read("ZINC_BENCH_PROF", bool, present);
+}
+
+pub fn benchCtx() ?[:0]const u8 {
+    return read("ZINC_BENCH_CTX", ?[:0]const u8, ownedString);
+}
+
+pub fn benchSteps() ?usize {
+    return read("ZINC_BENCH_STEPS", ?usize, optionalInt(usize));
+}
+
 pub fn benchBatch() bool {
     return read("ZINC_BENCH_BATCH", bool, present);
 }
