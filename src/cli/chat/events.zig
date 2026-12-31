@@ -136,6 +136,10 @@ pub const Tee = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
+    pub fn deinit(t: *Tee) void {
+        t.clearShown();
+    }
+
     fn clearShown(t: *Tee) void {
         t.log.gpa.free(t.last_what);
         t.log.gpa.free(t.last_diff);

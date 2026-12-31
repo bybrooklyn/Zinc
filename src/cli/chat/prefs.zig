@@ -12,6 +12,7 @@ const helpers = @import("helpers.zig");
 const search_set = @import("search_set.zig");
 const servers = @import("servers.zig");
 const Chat = @import("repl.zig").Chat;
+const RemoteMode = @import("repl.zig").RemoteMode;
 const eql = std.mem.eql;
 
 const Value = struct { is: []const u8, label: []const u8, note: []const u8 = "" };
@@ -60,6 +61,11 @@ const prefs = [_]Pref{
         .{ .is = "ask", .label = "Ask first", .note = "When another model could answer, too." },
         .{ .is = "always", .label = "Start it", .note = "It loads behind the chat, and goes on when you leave." },
     } },
+    .{ .name = "Reachable from phone", .text = "Make new sessions reachable from your phone or another computer?", .get = remoteMode, .put = "{\"chat\":{\"remote\":\"$\"}}", .values = &.{
+        .{ .is = "ask", .label = "Ask first", .note = "Once, at the first interactive chat." },
+        .{ .is = "on", .label = "On", .note = "Every new interactive chat, until you leave. /remote off stops one chat." },
+        .{ .is = "off", .label = "Off", .note = "Until you change it here. /remote on still works in a chat." },
+    } },
 } ++ if (@import("builtin").os.tag == .macos) [_]Pref{stay} else [_]Pref{};
 
 const stay: Pref = .{ .name = "Stays awake", .text = "Keep this Mac awake while Zinc works?", .get = awake, .put = "{\"chat\":{\"awake\":$}}", .values = &.{
@@ -77,6 +83,9 @@ fn remembers(s: settings.Settings) []const u8 {
 }
 fn ownStart(s: settings.Settings) []const u8 {
     return s.chat.own;
+}
+fn remoteMode(s: settings.Settings) []const u8 {
+    return s.chat.remote;
 }
 fn mode(s: settings.Settings) []const u8 {
     return s.tools.mode;
@@ -146,6 +155,7 @@ pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
     c.opens_in = .of(s.chat.editor);
     c.own_screen = !eql(u8, s.chat.screen, "terminal");
     c.own_always = eql(u8, s.chat.own, "always");
+    c.remote_want = RemoteMode.of(s.chat.remote);
     c.aside_note = s.chat.note;
     c.memory.on = s.chat.memory;
 }

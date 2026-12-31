@@ -188,7 +188,7 @@ test "/config: who helps Qwen when it gets stuck" {
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
     const row = comptime blk: { // the first behind the settings themselves
         var keys: []const u8 = "";
-        for (0..9 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
+        for (0..10 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
         break :blk keys ++ "\r";
     };
     s.press = &.{ row, "3", "haiku 5\r" };

@@ -33,6 +33,7 @@ pub const Cmd = union(enum) {
     instructions,
     memory,
     config,
+    remote: []const u8, // empty: on (or show the addresses while on); on, off, reset
     copy,
     plan: []const u8, // empty: on or off; else on, and this is what to plan
     compact: []const u8, // what to keep above all
@@ -76,6 +77,7 @@ pub const list = [_]Named{
     .{ .name = "/copy", .desc = "copy the last answer, or a code block of it" },
     .{ .name = "/sudo", .desc = "let Zinc run commands as root in this chat", .arg = .optional },
     .{ .name = "/config", .desc = "settings, and what this project brings" },
+    .{ .name = "/remote", .desc = "follow this chat from your phone or another computer", .arg = .optional },
     .{ .name = "/skills", .desc = "the skills Zinc can load, or you run as /name" },
     .{ .name = "/memory", .desc = "what Zinc remembers for later chats" },
     .{ .name = jobs, .desc = "what runs in the background", .arg = .optional },
@@ -189,6 +191,11 @@ pub fn values(name: []const u8) []const Value {
         .{ .name = "once", .note = "for the next message only" },
         .{ .name = "off", .note = "end it now" },
     };
+    if (std.mem.eql(u8, name, "/remote")) return &.{
+        .{ .name = "on", .note = "show this chat on your phone or another computer" },
+        .{ .name = "off", .note = "stop it" },
+        .{ .name = "reset", .note = "a new sign-in secret, shown again" },
+    };
     return &.{};
 }
 
@@ -280,6 +287,7 @@ pub const help_more =
     \\    /context                 what fills the chat, and how much room is left
     \\    /copy                    copy the last answer, or a code block of it
     \\    /sudo  /sudo off         let Zinc run commands as root in this chat; end it
+    \\    /remote on|off|reset     follow this chat from your phone or another computer
     \\    /superverify             check the work of this chat, until typed again
     \\    /image <file>            attach a picture (also Ctrl+V, @file.png, or its path pasted)
     \\    /save  /load <file>      the chat to a file and back
@@ -453,6 +461,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "context")) return .context;
     if (eq(name, "superverify")) return .{ .superverify = arg };
     if (eq(name, "config") or eq(name, "settings") or eq(name, "permissions")) return .config;
+    if (eq(name, "remote")) return .{ .remote = arg };
     if (eq(name, "skills")) return .skills;
     if (eq(name, "mcp")) return .{ .mcp = arg };
     if (eq(name, "hooks")) return .{ .hooks = arg };

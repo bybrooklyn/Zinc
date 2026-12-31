@@ -68,6 +68,7 @@ pub fn own(home: []const u8, path: []const u8) Own {
     } else return .no;
     const x = it.next() orelse return .rights; // all of it
     if (it.next() == null) { // a file right there
+        if (std.ascii.eqlIgnoreCase(x, "remote-auth.json") or std.ascii.eqlIgnoreCase(x, "provider-keys.json")) return .shut; // keys: no question opens them
         if (std.ascii.endsWithIgnoreCase(x, ".md")) return .words;
         if (std.ascii.startsWithIgnoreCase(x, "settings") or std.ascii.startsWithIgnoreCase(x, "mcp")) return .rights;
         for ([_][]const u8{ "allowed.json", "config.json", "config.toml", "providers.json", "keybindings.json", "hooks", "plugins" }) |n| if (std.ascii.eqlIgnoreCase(x, n)) return .rights;
@@ -262,12 +263,13 @@ test "dots: which files a yes covers" {
 test "dots: what lies in the folders of Zinc and Claude Code themselves" {
     const T = struct { []const u8, Own };
     for ([_]T{
-        .{ "/h/.claude/skills/x/SKILL.md", .words },  .{ "/h/.zinc/commands/a.md", .words },          .{ "/h/.claude/CLAUDE.md", .words },
-        .{ "/h/.zinc/allowed.json", .rights },        .{ "/h/.claude/settings.json", .rights },       .{ "/h/.claude/settings.local.json", .rights },
-        .{ "/h/.claude/hooks/a.sh", .rights },        .{ "/h/.zinc/plugins/p/plugin.toml", .rights }, .{ "/h/.zinc/providers.json", .rights },
-        .{ "/h/.claude/line.sh", .rights },           .{ "/h/.zinc/provider-keys.json", .shut },      .{ "/h/.claude/.credentials.json", .shut },
-        .{ "/h/.zinc/conversations/a.jsonl", .shut }, .{ "/h/.claude/projects/x/y.jsonl", .shut },    .{ "/h/.zinc", .rights },
-        .{ "/h/.CLAUDE/settings.json", .rights },     .{ "/h/.zshrc", .no },                          .{ "/h/notes/.claude/settings.json", .no },
+        .{ "/h/.claude/skills/x/SKILL.md", .words }, .{ "/h/.zinc/commands/a.md", .words },          .{ "/h/.claude/CLAUDE.md", .words },
+        .{ "/h/.zinc/allowed.json", .rights },       .{ "/h/.claude/settings.json", .rights },       .{ "/h/.claude/settings.local.json", .rights },
+        .{ "/h/.claude/hooks/a.sh", .rights },       .{ "/h/.zinc/plugins/p/plugin.toml", .rights }, .{ "/h/.zinc/providers.json", .rights },
+        .{ "/h/.claude/line.sh", .rights },          .{ "/h/.zinc/provider-keys.json", .shut },      .{ "/h/.zinc/remote-auth.json", .shut },
+        .{ "/h/.claude/.credentials.json", .shut },  .{ "/h/.zinc/conversations/a.jsonl", .shut },   .{ "/h/.claude/projects/x/y.jsonl", .shut },
+        .{ "/h/.zinc", .rights },                    .{ "/h/.CLAUDE/settings.json", .rights },       .{ "/h/.zshrc", .no },
+        .{ "/h/notes/.claude/settings.json", .no },
     }) |t| {
         errdefer std.debug.print("{s}\n", .{t[0]});
         try std.testing.expectEqual(t[1], own("/h", t[0]));

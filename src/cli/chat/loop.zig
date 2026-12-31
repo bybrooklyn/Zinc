@@ -42,6 +42,8 @@ const progress = @import("progress.zig");
 const hand_zig = @import("hand.zig");
 const far_clip = @import("far_clip.zig");
 const at_mouse = @import("at_mouse.zig");
+const remote_ctl = @import("remote_ctl.zig");
+const remote_srv = @import("remote_srv.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     c.sendSkill(msg) catch |e| {
@@ -82,6 +84,12 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer still.ar.deinit();
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu, .flat = if (c.coder) |k| k.ground != null else false }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
+    var ctl: remote_ctl.Ctl = .{ .chat = remote_srv.forComposer(&b) }; // /remote's, for this box's life
+    c.ctl = &ctl;
+    defer {
+        ctl.stopAll(c); // leaving the chat stops it, whatever the setting
+        c.ctl = null;
+    }
     b.far = term.far();
     b.tty = &raw;
     if (std.fs.path.dirname(hist_path)) |d| if (std.fs.path.join(c.gpa, &.{ d, "commands.json" })) |p| {
@@ -200,6 +208,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         term.ring(); // (its thread waits for a key)
     }
     if (c.own_start == .ask) try begin.first(c, .ask);
+    ctl.atStart(c); // chat.remote: on, off, or asked once here (never in -p, a pipe, or a test)
     work: while (blk: {
         b.offer();
         break :blk b.next();

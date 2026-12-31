@@ -39,6 +39,7 @@ const think_level = @import("../../tok/think_level.zig");
 const picture = @import("../../tools/picture.zig");
 const setting = @import("setting.zig");
 const self_zig = @import("self.zig");
+const remote_ctl = @import("remote_ctl.zig");
 const Attached = @import("attach.zig").Attached;
 
 pub const Info = struct {
@@ -91,6 +92,17 @@ pub const Backend = union(enum) {
         return switch (b) {
             inline else => |e| .{ .params = &e.params, .seed = &e.seed, .max = &e.max_tokens },
         };
+    }
+};
+
+/// chat.remote: whether a new interactive chat is reachable from another screen.
+pub const RemoteMode = enum {
+    ask,
+    on,
+    off,
+
+    pub fn of(s: []const u8) RemoteMode {
+        return if (std.mem.eql(u8, s, "on")) .on else if (std.mem.eql(u8, s, "off")) .off else .ask;
     }
 };
 
@@ -210,6 +222,10 @@ pub const Chat = struct {
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends, and the user's lines and notes
+    /// /remote's box-side control (remote_ctl.zig); null: no interactive input box here.
+    ctl: ?*remote_ctl.Ctl = null,
+    remote_want: RemoteMode = .ask, // chat.remote, until /config or the first-start question settles it
+    home: []const u8 = "", // the data home (chat.zig sets it): settings and remote-auth.json live under it
     /// Hears where a turn begins, and how it ends, with its answer (loop.zig: the window's title, a
     /// word on the desktop). Null: there is no box.
     told: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, Title.State, []const u8) void } = null,
@@ -1552,6 +1568,7 @@ pub const Chat = struct {
             .superverify => |arg| try @import("audit_run.zig").command(c, arg),
             .copy => try c.copy(),
             .config => try @import("prefs.zig").run(c),
+            .remote => |arg| try remote_ctl.Ctl.run(c, arg),
             .history => |arg| try saved.history(c, arg),
             .instructions => {
                 if (c.instructions.labels.len == 0) {
