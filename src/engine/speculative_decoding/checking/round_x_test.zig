@@ -58,7 +58,7 @@ test "a round's rows route the same batched or a row a launch" {
     const n = toks.len;
     _ = try offload.upload(gpu, m, .{ .reserve = 0 });
     defer devstep.cpu_route = false;
-    defer xcache.route_rows_on = null;
+    defer xcache.route_rows_on = true;
     const y = try gpa.alloc(f32, 2 * n * V);
     defer gpa.free(y);
     const tab = try gpa.alloc(f32, 2 * n * (1 + k));

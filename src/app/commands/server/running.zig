@@ -49,8 +49,7 @@ pub fn configSecs(io: std.Io, a: std.mem.Allocator, home: []const u8, key: []con
 }
 
 /// Whether something on by default is turned off: the variable `name` is 0, else config.json's `key` false or 0.
-pub fn isOff(io: std.Io, a: std.mem.Allocator, home: []const u8, name: [*:0]const u8, key: []const u8) bool {
-    if (libc.getenv(name)) |v| return !config.onValue(std.mem.span(v));
+pub fn isOff(io: std.Io, a: std.mem.Allocator, home: []const u8, key: []const u8) bool {
     const data = std.fmt.allocPrint(a, "{s}/{s}", .{ home, config.dataDirName(io, home) }) catch return false;
     return offIn(a, readFile(io, a, data, "config.json"), key);
 }

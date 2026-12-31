@@ -353,7 +353,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         .params = serve.sampleDefaults(arena, load.modelFile(io, arena, model_dir, &ckpt, &.{"generation_config.json"})),
         .ascii_only = o.ascii_only,
     };
-    if (libc.getenv("ZINC_CHAT_MARKS")) |v| eng.keep = std.fmt.parseInt(usize, std.mem.span(v), 10) catch 3;
     defer eng.deinit();
     var c = ctx.chat(.{ .local = &eng });
     defer c.deinit();

@@ -35,12 +35,12 @@ pub fn prefillMarked(self: *Session, prompt: []const u32, start: usize, part: us
 }
 
 /// Whether cadence points are saved without cutting the prompt: each must end an index
-/// group, and the state be in the codec entries are kept in (share). ZINC_PF_MARKS=0: no.
+/// group, and the state be in the codec entries are kept in (share).
 pub fn savesInside(self: *const Session) bool {
     const pc = self.prefixes orelse return false;
     const g = self.model.cfg.idx_group;
     if (pc.every == 0 or pc.every % g != 0 or pc.wide_every % g != 0 or self.st.kv_codec != self.kv_base) return false;
-    return if (std.c.getenv("ZINC_PF_MARKS")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+    return true;
 }
 
 /// The next mark past `from` a prefill has to stop at (0: none): `fixed`'s, and of the

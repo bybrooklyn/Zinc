@@ -46,13 +46,12 @@ pub const Defer = struct {
     owner: [2]?usize = .{ null, null }, // the layer whose inject weights each slot holds
     wrong: u64 = 0, // sums landed with another layer's weights, or not in the next layer
 
-    /// ZINC_DEFER=k, ZINC_DEFER_MINW=x, ZINC_DEFER_THREADS=n (default 2; 0: the pool's idle
-    /// workers, though the next Pool.run then waits for them); null when off.
+    /// ZINC_DEFER=k, ZINC_DEFER_MINW=x, with two threads of its own; null when off.
     pub fn fromEnv(gpa: std.mem.Allocator) !?*Defer {
         const k = envInt("ZINC_DEFER") orelse 0;
         const mw: f32 = if (libc.getenv("ZINC_DEFER_MINW")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
         if (k == 0 and mw <= 0) return null;
-        return try create(gpa, k, mw, envInt("ZINC_DEFER_THREADS") orelse 2);
+        return try create(gpa, k, mw, 2);
     }
 
     pub fn create(gpa: std.mem.Allocator, k: usize, minw: f32, threads: usize) !*Defer {

@@ -18,7 +18,6 @@ engine.hardware.nvidia.mv_spec_test.test.specialized matvecs match the generic o
 engine.prompt_processing.pf_side.test.Metal: a prompt read by the processor, then written on the GPU: the state goes over whole
 engine.prompt_processing.experts.pf_warm_test.test.GPU trunk prefill with file-mapped experts: the helpers run, the logits are bit for bit the same
 engine.prompt_processing.prefill_test.test.prefill matches step-by-step, across chunk sizes, with and without threads
-model_files.quantization.formats.q4_quant_test.test.q4q: ZINC_TRUNK_Q4_KEEP keeps a class at int8 in the plan and the upload
 model_files.quantization.formats.q4_quant_test.test.q4q: weights with -8 codes and negative scales equal the CPU reference bit for bit
 engine.hardware.nvidia.q6_mix_test.test.q6q: a layer run over q4, q6 and int8 matrices of one width gives each one's own result
 engine.hardware.nvidia.q6_mix_test.test.q6q: a mixed trunk gives each class its bits in the plan and the upload

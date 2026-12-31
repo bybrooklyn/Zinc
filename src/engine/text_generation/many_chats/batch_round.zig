@@ -84,7 +84,7 @@ pub fn run(b: *BatchDev, m: *const Model, items: []const Item, logits: []f32, st
     for (m.layers, 0..) |*layer, li| { // n-gram rows: read ahead (ple.round_ahead)
         if (layer.ple) |*p| ple.prefetchBatch(c, p, li, items);
     }
-    for (items, ss) |it, s| if (it.st.taps) |tp| try tp.ensureRound(gpu, s.len, c.hc_count); // (it may allocate too)
+    for (items, ss) |it, s| if (it.st.taps) |tp| try tp.ensureRound(gpu, s.len); // (it may allocate too)
     const pp = batch_pp.split(b, m, items); // before any launch (it may allocate)
     gpu.stepBeginAt(if (pp != null) batch_pp.bank + n else bank + n);
     const graphs = gpu.graphs_on;
@@ -169,7 +169,7 @@ pub fn view(bf: *const prefill_dev.Bufs, c: anytype, r0: usize) prefill_dev.Bufs
 fn capture(d: *Dev, c: anytype, p: Part, li: usize) !void {
     for (p.items, p.ss) |it, s| if (it.st.taps) |tp| {
         const v = view(&d.pf, c, s.o);
-        try tp.capture(d.gpu, d.k.mix, li, s.len, c.hc_count, v.normed, v.gate, v.streams);
+        try tp.capture(d.gpu, d.k.mix, li, s.len, c.hc_count, v.normed, v.gate);
     };
 }
 

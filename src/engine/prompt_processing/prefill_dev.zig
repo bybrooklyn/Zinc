@@ -344,7 +344,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
         var mk = pf_marks.Chunk.begin(st.allocator, st, p0, n, p0 + tokens.len - done);
         defer mk.deinit();
         try embedToGpu(d, st, m.embed, chunk, p0, ch.streams, b.x, b.streams, H, c.hc_count);
-        if (st.taps) |tp| try tp.ensureDev(gpu, n, c.hc_count);
+        if (st.taps) |tp| try tp.ensureDev(gpu, n);
         pp.mark(.embed);
         const gpu_prep = pfa != null and pfs != null and attn.batched(n) and !st.kv_f32 and pfa.?.canGpuPrep() and pfs.?.canGpuPrep(c.rotary_dim);
         if (gpu_prep) {
@@ -373,7 +373,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
             }
             try preAdd(d, b, c, &layer.attn_hc, d.attn_norm[li], n, true, pending_inj);
             pending_inj = null;
-            if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, n, c.hc_count, b.normed, b.gate, b.streams);
+            if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, n, c.hc_count, b.normed, b.gate);
             pp.mark(.hyper);
             switch (layer.kind) {
                 .linear_attention => {
@@ -513,7 +513,7 @@ pub fn run(m: *const Model, st: *State, d: *Dev, tokens: []const u32, per_in: us
                 try gpu.get(own[0..H4], b.streams + (n - 1) * H4 * 4);
                 st.streams = own;
                 hyper.pre(c, st, &m.mixer, st.x[0..H], null);
-                tp.put(m.layers.len, n - 1, st.x[0..H], own);
+                tp.put(m.layers.len, n - 1, st.x[0..H]);
             }
         }
         if (sink) |s| {

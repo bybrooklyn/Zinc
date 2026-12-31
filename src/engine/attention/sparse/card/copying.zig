@@ -12,7 +12,6 @@ const Layer = attn_dev.Layer;
 const keepFree = attn_dev.keepFree;
 const AttnDev = attn_dev.AttnDev;
 const Prefix = AttnDev.Prefix;
-pub const keysOff = AttnDev.keysOff;
 
 pub fn setLong(a: *AttnDev, v: usize) void {
     _ = AttnDev.long_total.fetchAdd(v, .monotonic);
@@ -87,7 +86,7 @@ pub fn build(a: *AttnDev, st: *const State, more: usize) !void {
         } else if (attn_dev.grant) |g| g(@min(bud, whole), keep);
         if (attn_dev.budget == null) bud = @min(bud, vram.past(keep));
         fit.threads = if (st.pool) |pl| pl.threads.len + 1 else 1;
-        const p = if (attn_dev.keys_mode and a.keys_ok and !keysOff() and !attn_dev.vram_only) fit.planKeys(sh0, want, n, more, rm, attn_dev.min_room, bud) else fit.plan(sh0, want, n, more, rm, attn_dev.min_room, bud);
+        const p = if (attn_dev.keys_mode and a.keys_ok and !attn_dev.vram_only) fit.planKeys(sh0, want, n, more, rm, attn_dev.min_room, bud) else fit.plan(sh0, want, n, more, rm, attn_dev.min_room, bud);
         if (p.layers + p.keys == 0) return error.MirrorDoesNotFit;
         if (attn_dev.vram_only and p.layers < want) return error.MirrorDoesNotFit; // whole or not at all
         a.f8 = a.f8_cfg or p.f8;

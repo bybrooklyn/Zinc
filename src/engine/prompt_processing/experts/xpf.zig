@@ -142,7 +142,7 @@ pub const Opts = struct {
     piece: usize = 32, // experts a piece, ZINC_XPF_PIECE
     cpu: ?f32 = null, // share of experts left to the CPU, ZINC_XPF_CPU; null: by chunk (autoEg)
     pin: bool = true, // page-lock the experts' RAM; ZINC_XPF_PIN=0 copies through a pinned ring
-    mb: ?u64 = null, // VRAM budget, ZINC_XPF_MB
+    mb: ?u64 = null, // VRAM budget (serve plans it)
     hot: ?[:0]const u8 = null, // route profile (xhot.zig), ZINC_XPF_HOT
     adapt: bool = true, // the CPU also takes what the prompt's last chunk used least; ZINC_XPF_ADAPT=0
     order: xcost.Order = .auto, // coldest to the CPU (hot), highest ids (id), by layer (auto); ZINC_XPF_ORDER
@@ -162,7 +162,6 @@ pub const Opts = struct {
             o.cpu = std.math.clamp(std.fmt.parseFloat(f32, v) catch 0, 0, 1);
         } else if (@import("../../text_generation/many_chats/exact.zig").on()) o.cpu = 0;
         if (env("ZINC_XPF_PIN")) |v| o.pin = !std.mem.eql(u8, v, "0");
-        if (env("ZINC_XPF_MB")) |v| o.mb = std.fmt.parseInt(u64, v, 10) catch null;
         if (std.c.getenv("ZINC_XPF_HOT")) |v| o.hot = std.mem.span(v);
         if (env("ZINC_XPF_ADAPT")) |v| o.adapt = !std.mem.eql(u8, v, "0");
         if (env("ZINC_XPF_ORDER")) |v| o.order = std.meta.stringToEnum(xcost.Order, v) orelse .auto;

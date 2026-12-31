@@ -535,7 +535,7 @@ has been measured on the real model yet.
 | Governor thread | `src/engine/memory_planner/governor.zig` | `zn serve` starts it (`ZINC_GOV=0`: off). nice +10, not SCHED_IDLE: it must run when the desktop is busy. Polls a PSI trigger (`some 500000 2000000`) with a 2 s timeout, else sleeps 2 s. Free VRAM via `cuMemGetInfo` (the HAL binds the context per thread); a VRAM level against `headroom` + 300 MiB, reported only |
 | Rungs | same | 1: PLE row cache 8 -> 4 ways; 2: 4 -> 1 way; then, with the experts copied into RAM, half of that copy (the coldest go, nothing is read again; it comes back in the background); last: idle slots dropped (`Slots.setBudget(0)` keeps the latest; long prompts are already in `disk_cache`). Undone in reverse order |
 | Gate | `Slots.hook` | a request takes it in `pick` and gives it back in `finish`. The governor acts only after a CAS takes it, and skips the tick if it can't; it never blocks a request for longer than one action |
-| Idle unlock | `src/engine/memory_planner/xlock.zig` | in locked mode only: `munlock` after `ZINC_GOV_IDLE_MIN` (10) idle minutes when the level is not ok; the next request runs `mlock2` ONFAULT before it starts, plus a SCHED_IDLE `MADV_WILLNEED` thread when the level is ok (docs/21: read-ahead hurts under pressure). While unlocked, the experts' bytes are subtracted from MemAvailable so the ladder does not regrow caches into RAM the relock needs. The "ram" copy mode is never touched |
+| Idle unlock | `src/engine/memory_planner/xlock.zig` | in locked mode only: `munlock` after 10 idle minutes when the level is not ok; the next request runs `mlock2` ONFAULT before it starts, plus a SCHED_IDLE `MADV_WILLNEED` thread when the level is ok (docs/21: read-ahead hurts under pressure). While unlocked, the experts' bytes are subtracted from MemAvailable so the ladder does not regrow caches into RAM the relock needs. The "ram" copy mode is never touched |
 | Reporting | `/health` `"memory"`, `Governor.json` | level, raw level, rung, shrinks and grows, RAM and swap figures, PSI, rates, cgroup counts, PLE ways, experts locked/unlocked, idle seconds, free VRAM and its level. `Governor.json` is the hook for `/zinc/stats` |
 | Thread roles | `src/engine/hardware/cpu/prio.zig` | `prio.set(.helper)` (nice +10, never lowers) at the top of the PLE read-ahead, prefill warmer, L3 prefetch and xpf staging threads; `.background` (SCHED_IDLE) for WILLNEED. Step thread and pool workers unchanged. PLE read-ahead runs at +10, against §5.3's "normal": it is one line in `ple_ahead.zig` to flip if the model session shows decode waiting on it |
 | Pinning | `src/engine/hardware/cpu/topo.zig`, `pool.zig` | On by default (`ZINC_PIN=0` turns it off) pins pool worker i to physical core i's siblings (from `thread_siblings_list`); `ZINC_PIN=cpu` pins it to the first sibling only. `zn bench experts` has a pinned 8-thread row |
@@ -562,7 +562,7 @@ Verifying on the real model (owner's go):
 - Start a memory hog (for example `stress-ng --vm 1 --vm-bytes 12G`). The level should go
   tight or critical, `rung` should climb, `ple_ways` should drop to 4 and then 1, and the
   slots should drop. Stop it: after ~30-90 s the rung should come back to 0.
-- `ZINC_GOV_IDLE_MIN=1` and a hog with zn idle: `experts` should go `unlocked` (VmLck in
+- A hog with zn idle for 10 minutes: `experts` should go `unlocked` (VmLck in
   `/proc/$(pgrep -f 'zn serve')/status` falls by ~13 GiB). The next request should relock it.
   Time the first token after the relock.
 - For tok/s, p99 TPOT and swap-in under desktop load, compare governor on and off (§8).
@@ -672,7 +672,7 @@ every layer as Strata counts them, warm (skip 1024; cold skip 0 is ~1.4 points l
   slots; Zinc has had per-layer slots since D24. Reallocating slots between layers (live
   shares, a ranked quota from the counts, or one pool scored by decayed heat) moves at most
   ~1 point even on the wide trace. Strata's batched swaps reach the same hits with 3-6x the
-  fills. Quotas from the counts are on (every 128 tokens); `ZINC_XCACHE_STRATA` stays opt-in.
+  fills. Quotas from the counts are on (every 128 tokens); Strata's rules were a switch until 31 December 2026.
 - More fills help only with cheap fills: f16 is +2-3 points with raw copies (built since:
   below; `--conv-us 250` replays the old conversion).
 - The lever is slots. At 4.4 GB free the plan reserves the attention mirror for 40K tokens

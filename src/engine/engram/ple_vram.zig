@@ -112,9 +112,8 @@ pub const Embed = struct {
     }
 };
 
-/// Null: no room, or rows too wide to copy out; m is as it was. ZINC_EMBED_VRAM=0: never.
+/// Null: no room, or rows too wide to copy out; m is as it was.
 pub fn moveEmbed(pool: ?*Pool, m: *@import("../models/qwen4/model.zig").Model, free_vram: u64) !?Embed {
-    if (std.c.getenv("ZINC_EMBED_VRAM")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return null;
     const was = m.embed;
     const n = was.rows * was.rowBytes();
     if (was.uncached or was.data.ptr == m.lm_head.data.ptr or was.rowBytes() > 4096 or n > block_max or free_vram < n + spare) return null;

@@ -89,7 +89,7 @@ pub fn stepFused(d: *Dev, model: *const Model, st: *State, token: u32, want_logi
         try gpu.put(d.streams, st.streams);
     }
     if (d.xc) |x| x.beginToken();
-    if (st.taps) |tp| try tp.ensureDev(gpu, 1, c.hc_count);
+    if (st.taps) |tp| try tp.ensureDev(gpu, 1);
     st.ropeAt(st.pos3(st.pos), st.cos, st.sin);
     const pos = st.pos;
     const ga = if (devstep.gpu_attn) d.attnFor(model, st, 1) else null;
@@ -124,7 +124,7 @@ pub fn stepFused(d: *Dev, model: *const Model, st: *State, token: u32, want_logi
             metal_prof.ngrams();
         }
         try d.pre(c, &layer.attn_hc, d.attn_norm[li], true, normed);
-        if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, 1, c.hc_count, d.normed, d.gate, d.streams);
+        if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, 1, c.hc_count, d.normed, d.gate);
         switch (layer.kind) {
             .linear_attention => try d.gdnLayer(c, &layer.gdn.?, d.gdn[li].?),
             .indexed_attention => {
@@ -308,7 +308,7 @@ pub fn stepFused(d: *Dev, model: *const Model, st: *State, token: u32, want_logi
     }
     if (xr) |r| try xroute.drain(d, c, st, r);
     try d.pre(c, &model.mixer, d.mixer_norm, false, normed);
-    if (st.taps) |tp| try tp.capture(gpu, d.k.mix, model.layers.len, 1, c.hc_count, d.normed, d.gate, d.streams);
+    if (st.taps) |tp| try tp.capture(gpu, d.k.mix, model.layers.len, 1, c.hc_count, d.normed, d.gate);
     st.pos += 1;
     // the new KV rows come down just before the step's last copy
     if (!want_logits) {

@@ -27,15 +27,14 @@ fn steps(model: *const engine.Model, st: *engine.State, n: usize, salt: usize) !
     return .{ Gpu.now() - t0, st.step_prof.moe - m0 };
 }
 
-/// ms a token at k = 0..4 deferred experts (ZINC_DEFER_THREADS, default 2), each against
+/// ms a token at k = 0..4 deferred experts (two threads of their own), each against
 /// k = 0 in the same round.
 pub fn deferSweep(gpa: std.mem.Allocator, model: *const engine.Model, st: *engine.State, dev: *engine.devstep.Dev, reps: usize, out: *std.Io.Writer) !void {
     const keep = dev.dfr;
     defer dev.dfr = keep;
     var fs: [5]?*Defer = @splat(null);
     defer for (fs) |f| if (f) |x| x.deinit(dev);
-    const th: usize = if (libc.getenv("ZINC_DEFER_THREADS")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch 2 else 2;
-    for (fs[1..], 1..) |*f, k| f.* = try Defer.create(gpa, k, 0, th);
+    for (fs[1..], 1..) |*f, k| f.* = try Defer.create(gpa, k, 0, 2);
     var t: [5][rounds]f64 = undefined;
     var e: [5][rounds]f64 = undefined;
     var g: [5][rounds]f64 = undefined;

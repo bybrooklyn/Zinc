@@ -35,7 +35,6 @@ pub const draft_vocab = @import("../../speculative_decoding/drafters/draft_vocab
 pub const mtp_file = @import("mtp_file.zig");
 pub const mtp_x = @import("mtp_x.zig");
 pub const ple_vram = @import("../../engram/ple_vram.zig");
-pub const lowrank_head = @import("../../speculative_decoding/drafters/lowrank_head.zig");
 pub const vision = @import("../../vision/vision.zig");
 pub const vision_lazy = @import("../../vision/vision_lazy.zig");
 pub const image = @import("../../vision/image.zig");
@@ -447,7 +446,7 @@ pub const Model = struct {
             hyper.pre(c, st, &layer.attn_hc, st.x[0..H], st.inj);
             if (st.taps) |tp| {
                 try tp.ensure(1);
-                tp.put(li, 0, st.x[0..H], st.streams);
+                tp.put(li, 0, st.x[0..H]);
             }
             t = now();
             sp.hyper += t - u;
@@ -487,7 +486,7 @@ pub const Model = struct {
         }
 
         hyper.pre(c, st, &self.mixer, st.x[0..H], null);
-        if (st.taps) |tp| tp.put(self.layers.len, 0, st.x[0..H], st.streams);
+        if (st.taps) |tp| tp.put(self.layers.len, 0, st.x[0..H]);
         st.pos += 1;
         if (!want_logits) return null;
         return self.headLogits(st, output);

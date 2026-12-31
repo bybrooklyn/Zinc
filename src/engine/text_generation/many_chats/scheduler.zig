@@ -44,7 +44,6 @@ pub const Options = struct {
     prefix_budget: usize = 256 << 20,
     /// Prefill leaves a prefix-cache entry every this many tokens (null: the cache's 1024; 0: off).
     prefix_every: ?usize = null,
-    prefix_wide: ?usize = null, // Cache.wide_from (ZINC_PREFIX_WIDE)
     /// The MTP head: each slot drafts with a copy of its own (settings.speculative's depth).
     mtp: ?*engine.Mtp = null,
     /// Or DSpine2 (settings.speculative is its options): a view a slot.
@@ -165,7 +164,6 @@ pub const Scheduler = struct {
             }
         }.f };
         if (opts.prefix_every) |ev| s.cache.every = ev;
-        if (opts.prefix_wide) |w| s.cache.wide_from = w;
         s.busy_at = now(io);
         return s;
     }

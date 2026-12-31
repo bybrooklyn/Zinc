@@ -5,7 +5,6 @@ const Mtp = @import("mtp.zig").Mtp;
 const draft_vocab = @import("../../speculative_decoding/drafters/draft_vocab.zig");
 const mtp_x = @import("mtp_x.zig");
 const ple_vram = @import("../../engram/ple_vram.zig");
-const lowrank_head = @import("../../speculative_decoding/drafters/lowrank_head.zig");
 const vision = @import("../../vision/vision.zig");
 const vision_lazy = @import("../../vision/vision_lazy.zig");
 const image = @import("../../vision/image.zig");
@@ -155,7 +154,6 @@ test {
     _ = draft_vocab;
     _ = mtp_x;
     _ = ple_vram;
-    _ = lowrank_head;
     _ = vision;
     _ = vision_lazy;
     _ = image;
