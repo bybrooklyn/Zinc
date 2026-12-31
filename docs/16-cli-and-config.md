@@ -193,12 +193,12 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_GPU_SIZES` | Print each class's VRAM bytes as int8, fine int8 and bf16. |
 | `ZINC_GPU_ACT8` | `0`: float activations into the int8 matvecs (default int8, per 64). |
 | `ZINC_TRUNK_Q6` | Packed 6-bit trunk (q6g64: 6-bit codes, f16 scale per 64). `1` turns it on (CUDA and Vulkan); by default the trunk goes up as int8, or as the `ZINC_GPU_WEIGHTS` tier says. Off by default for its KL: 0.0521 against 0.0393 with int8, same experts (2026-12-18, [handoff](reports/handoff/2026-12-18-quant468/README.md)). |
-| `ZINC_TRUNK_Q4` | `1`: 4-bit trunk (q4g64) instead of the int8 default (KL 0.1180 against 0.0393 for int8, 18 GiB experts, assistant tokens). Hyper-connections, GDN gates and `mixer.up` stay int8 unless `ZINC_TRUNK_Q4_HYP=1` packs them as q6. |
+| `ZINC_TRUNK_Q4` | `1`: 4-bit trunk (q4g64) instead of the int8 default (KL 0.1180 against 0.0393 for int8, 18 GiB experts, assistant tokens). Hyper-connections, GDN gates and `mixer.up` stay int8. |
 | `ZINC_NO_DEVSTEP` | Decode with host copies per matvec instead of the GPU-resident trunk. |
 | `ZINC_NO_DEVPREFILL` | Prefill on the host path. |
 | `ZINC_NO_GRAPHS` | No CUDA graphs. |
 | `ZINC_XCACHE_MB` | VRAM expert cache size; `0` off. Default: the plan's (what is left after the trunk, the attention mirror and the MTP head, 700 MB kept; none under 8 experts a layer). |
-| `ZINC_XCACHE_POLICY` | `lfu` (default: use counts halved every 64 tokens, the token's best 3 misses filled after it, up to 32 more into empty slots) or `lru2` (the old cache: LRU, second-miss admission, 2 fills a token). `ZINC_XCACHE_FILLS`, `ZINC_XCACHE_HALF`, `ZINC_XCACHE_WEIGHTED=1` (count router weight) tune `lfu`. `ZINC_XCACHE_REBAL=N`: per-layer quotas follow the counts every N tokens (default 128, `0` off; `ZINC_XCACHE_FLOOR`, default 2 a layer). `ZINC_XCACHE_STRATA=N`: Strata's batched swaps (every 2 tokens, gain 1.5, count 2, x0.92, N fills a round), opt-in: the replay finds them within ~1 point of the default (docs/26 §12). |
+| `ZINC_XCACHE_FILLS`, `ZINC_XCACHE_FLOOR`, `ZINC_XCACHE_STRATA` | The expert cache keeps what is used most (counts halve every 64 tokens); the token's best 3 misses (`ZINC_XCACHE_FILLS`) are filled after it, up to 32 more into empty slots. Per-layer quotas follow the counts every 128 tokens, with at least 2 slots a layer (`ZINC_XCACHE_FLOOR`). `ZINC_XCACHE_STRATA=N`: Strata's batched swaps (every 2 tokens, gain 1.5, count 2, x0.92, N fills a round), opt-in: the replay finds them within ~1 point of the default (docs/26 §12). |
 | `ZINC_XRES_LAYERS` | Layers whose 256 experts all sit in VRAM (the file's tiles: ~332 MiB a layer at BP3/Q4, 396 at Q4), run there with no CPU experts. Default: the plan's (only past 96 cache slots a layer; a layer if there is no room for 8). |
 | `ZINC_VRAM_ADAPT` | `0`: serve sizes the expert cache and resident layers once at startup. Default on: they follow free VRAM (docs/26 §11); `ZINC_XCACHE_MB` / `ZINC_XRES_LAYERS` pin their part. |
 | `ZINC_NO_VMM` | The cache's slots in one plain allocation (no CUDA virtual memory): it cannot resize. |
@@ -231,7 +231,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_VK_SPV` | Vulkan only. A directory: `<name>.spv` in it takes the place of the built-in kernel, to try one without a rebuild. |
 | `ZINC_TTFT_PROF` | `1`: break a prompt's time to first token into tokenize, prefix lookup, setup, chunks, finish, head, snapshot and push (host wall time), and inside the chunks: GPU waits, experts, attention, attention prep, GDN, PLE, hyper-connections and the rest. Backend-neutral (CUDA, Vulkan, Metal, CPU prefill). |
 | `ZINC_PIN` | Default on: pool worker i on physical core i (both SMT siblings), core 0 left to the step thread. `0`: off; `cpu`: the first sibling only. |
-| `ZINC_SERIAL_SHARED`, `ZINC_OLD_GDN_HEAD` | A/B switches: shared expert after the routed ones; two-pass GDN head kernel. |
+| `ZINC_SERIAL_SHARED` | A/B switch: shared expert after the routed ones. |
 | `ZINC_ROUTE_HIST` | `kld` only: routing histogram. |
 | `ZINC_KV_FAST` | With `ZINC_KV=bf16`: a chat past this many tokens goes on in NVFP4 (`card`: where the card is full). Off. |
 | `ZINC_QCH` | `0`: ignore a correction head `<experts>.qch` beside the experts file (docs/43). Tests ignore it. |

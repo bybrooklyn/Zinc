@@ -1,9 +1,7 @@
 //! The expert cache's bookkeeping, without the GPU (xcache.zig runs it, `zn bench xcache`
 //! replays traces through it). Each layer owns slots [base[l], base[l+1]).
-//! lfu (default): every use bumps the expert's count (by its router weight if `weighted`),
-//! halved every `half` tokens; a token's
-//! misses are candidates, and after the token the `fills` that gain most over their layer's
-//! weakest slot are admitted. lru2 (ZINC_XCACHE_POLICY=lru2, the old one): least recently
+//! lfu (default): every use bumps the expert's count, halved every `half` tokens; a token's misses are candidates, and after the token the `fills` that gain most over their layer's
+//! weakest slot are admitted. lru2 (the old one, for tests and replays): least recently
 //! used, admitted on the second miss, first come in layer order. Strata's batched swaps are
 //! lfu with every 2, margin 1.5, min_count 2, half 16.6 (x0.92 a round) and many fills.
 const std = @import("std");
@@ -21,7 +19,6 @@ pub const Opts = struct {
     fills: usize = 3, // admissions a token (3 staged behind the lm_head)
     empty_fills: usize = 0, // extra admissions a token into empty slots (fast cold-cache warmup)
     half: f32 = 64, // lfu: tokens for a count to halve
-    weighted: bool = false, // lfu: a use counts its router weight (lookupW), not 1
     res_layers: usize = 0, // xcache: the first layers are resident (no slots)
     every: u32 = 1, // lfu: admit every this many tokens, the round's misses together
     margin: f32 = 0, // lfu: a candidate must beat its layer's weakest slot by more
@@ -133,15 +130,10 @@ pub const Slots = struct {
 
     /// The slot of (layer, expert) if cached; counts the use.
     pub fn lookup(s: *Slots, li: usize, e: usize) ?u32 {
-        return s.lookupW(li, e, 1);
-    }
-
-    /// lookup, the use counted as w.
-    pub fn lookupW(s: *Slots, li: usize, e: usize, w: f32) ?u32 {
         s.lookups += 1;
         const i = li * s.experts + e;
         if (s.o.policy == .lfu) {
-            s.cnt[i] = s.score(i) + (if (s.o.weighted) w else 1);
+            s.cnt[i] = s.score(i) + 1;
             s.at[i] = s.token;
         }
         const sl = s.slot_of[i];

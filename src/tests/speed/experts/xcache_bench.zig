@@ -170,8 +170,6 @@ fn budget(gpa: std.mem.Allocator, t: *const rt.Trace, mb: u64, skip: usize, quic
     try rows.append(a, .{ .name = "uniform lfu f3 h1e6 (pin)", .quota = uni, .cfg = .{ .quota = uni, .o = .{ .fills = 3, .half = 1e6 } } });
     try rows.append(a, .{ .name = "uniform lru1 f3", .quota = uni, .cfg = .{ .quota = uni, .mode = .lru1, .o = .{ .fills = 3 } } });
     try rows.append(a, .{ .name = "uniform 2q f3", .quota = uni, .cfg = .{ .quota = uni, .mode = .twoq, .o = .{ .fills = 3 } } });
-    const lw: xslots.Opts = .{ .half = 128, .weighted = true };
-    try rows.append(a, .{ .name = "uniform lfu-w f3 h128", .quota = uni, .cfg = .{ .quota = uni, .o = lw } });
     try rows.append(a, .{ .name = "ranked quota lfu f3 h64", .quota = glob, .cfg = .{ .quota = glob } });
     // per-layer shares from the live counts (xshares), and Strata's batched swaps
     for ([_]u32{ 16, 64, 256 }) |rb| try rows.append(a, .{ .name = try std.fmt.allocPrint(a, "uniform lfu f3 h64 rebal{d}", .{rb}), .quota = uni, .cfg = .{ .quota = uni, .o = .{ .rebal = rb } } });

@@ -106,7 +106,8 @@ pub var trunk_q4 = false;
 /// set from free VRAM, is left out: a key that moved with other programs' VRAM would drop states.)
 pub fn tag() u64 {
     var h = std.hash.Wyhash.init(0x7a1c);
-    h.update(&.{ @intFromBool(trunk_q4), @intFromBool(trunk_q6), @intFromBool(trunkQ4HypOn()), fineGl(), quant_version });
+    // (the 0 was a switch that is gone: without it the chats saved before would not be found)
+    h.update(&.{ @intFromBool(trunk_q4), @intFromBool(trunk_q6), 0, fineGl(), quant_version });
     h.update(std.mem.asBytes(&mixTag()));
     for ([_][*:0]const u8{ "ZINC_GPU_WEIGHTS", "ZINC_GPU_EXACT", "ZINC_GPU_FINE", "ZINC_GPU_ACT8", "ZINC_TRUNK_Q4_KEEP" }) |n| {
         h.update(std.mem.span(libc.getenv(n) orelse "\x00unset"));
@@ -157,8 +158,8 @@ fn sensitive(model: *const Model, m: Mat, c: Class) bool {
 
 /// The one rule: bits per weight (4, 6 or 8 = int8) `m` is stored with in a packed trunk, by
 /// class. The plan, the upload, the sizes and the kernel dispatch all follow it (packFor).
-/// Without a mix: ZINC_TRUNK_Q4 packs all 4-bit but the sensitive ones (int8, or 6 with
-/// ZINC_TRUNK_Q4_HYP=1) and the ZINC_TRUNK_Q4_KEEP classes (int8); ZINC_TRUNK_Q6 packs all 6-bit.
+/// Without a mix: ZINC_TRUNK_Q4 packs all 4-bit but the sensitive ones (int8)
+/// and the ZINC_TRUNK_Q4_KEEP classes (int8); ZINC_TRUNK_Q6 packs all 6-bit.
 pub fn packBits(model: *const Model, m: Mat) u8 {
     if (!Gpu.q8Ok(m)) return 8;
     const c = classOf(model, m) orelse return 8;
@@ -168,7 +169,7 @@ pub fn packBits(model: *const Model, m: Mat) u8 {
         b = t[@backingInt(c)];
         if (b == 4 and sensitive(model, m, c)) b = 8;
     } else if (trunk_q4) {
-        b = if (inList(env("ZINC_TRUNK_Q4_KEEP", ""), c)) 8 else if (sensitive(model, m, c)) (if (trunkQ4HypOn()) @as(u8, 6) else 8) else 4;
+        b = if (inList(env("ZINC_TRUNK_Q4_KEEP", ""), c)) 8 else if (sensitive(model, m, c)) 8 else 4;
     } else if (trunk_q6) b = 6;
     return b;
 }
@@ -201,12 +202,6 @@ pub fn q4Role(model: *const Model, m: Mat) bool {
 
 /// Tests: the tiny model has no descriptor and no model widths; q6Role skips those two checks.
 pub var q6_test_any = false;
-
-/// Whether ZINC_TRUNK_Q4=1 also packs hyper/gdn_ab/mixer.up as q6 (opt-in via ZINC_TRUNK_Q4_HYP=1;
-/// default off keeps hyper/GDN gates at q8 to preserve 32K multi-hop recall).
-pub fn trunkQ4HypOn() bool {
-    return if (libc.getenv("ZINC_TRUNK_Q4_HYP")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
-}
 
 /// Matrices excluded from 6-bit trunk: routers (bf16) and those outside the plan's classes.
 pub fn q6Excluded(model: *const Model, m: Mat) bool {

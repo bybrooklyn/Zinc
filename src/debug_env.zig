@@ -488,10 +488,6 @@ pub fn noFuse() bool {
     return read("ZINC_NO_FUSE", bool, present);
 }
 
-pub fn oldGdnHead() bool {
-    return read("ZINC_OLD_GDN_HEAD", bool, present);
-}
-
 pub fn roundRows() bool {
     return read("ZINC_ROUND_ROWS", bool, present);
 }

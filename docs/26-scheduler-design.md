@@ -672,7 +672,7 @@ every layer as Strata counts them, warm (skip 1024; cold skip 0 is ~1.4 points l
   slots; Zinc has had per-layer slots since D24. Reallocating slots between layers (live
   shares, a ranked quota from the counts, or one pool scored by decayed heat) moves at most
   ~1 point even on the wide trace. Strata's batched swaps reach the same hits with 3-6x the
-  fills. All stay opt-in (`ZINC_XCACHE_REBAL`, `ZINC_XCACHE_STRATA`); a real trace decides.
+  fills. Quotas from the counts are on (every 128 tokens); `ZINC_XCACHE_STRATA` stays opt-in.
 - More fills help only with cheap fills: f16 is +2-3 points with raw copies (built since:
   below; `--conv-us 250` replays the old conversion).
 - The lever is slots. At 4.4 GB free the plan reserves the attention mirror for 40K tokens

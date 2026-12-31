@@ -151,20 +151,6 @@ pub fn tick(s: *Scheduler) void {
     s.steps += 1;
 }
 
-/// Whether device rounds snapshot each stream first, for recoverRound (ZINC_ROUND_SNAP=1).
-/// A snapshot lands the stream's whole recurrent state from VRAM and copies it every round
-/// (Qwen4-35B-A3B: 30 GDN layers, ~60 MiB, ~120 MiB moved a token). On Strix Halo that
-/// cost a quarter to a third of decode (serve, MTP 3, 2026-12-12: greedy code 86 -> 108
-/// tok/s, sampled prose 57 -> 75, 32K sampled prose 52 -> 71), so it is off by default:
-/// a failed round then rebuilds each stream from its history (replay.zig).
-fn roundSnaps() bool {
-    const S = struct {
-        var v: ?bool = null;
-    };
-    if (S.v == null) S.v = if (std.c.getenv("ZINC_ROUND_SNAP")) |e| std.mem.eql(u8, std.mem.span(e), "1") else false;
-    return S.v.?;
-}
-
 /// Tests: after `skip` more rounds, the next `n` rounds fail with `err` once they ran
 /// (their states half advanced, as a pass that died late).
 pub var test_fault: struct { skip: u32 = 0, n: u32 = 0, err: anyerror = error.GpuOom, keep: bool = false, plain: bool = false } = .{};
@@ -227,7 +213,7 @@ fn runnable(s: *Scheduler, t: *Ticket) bool {
     return false;
 }
 
-/// A round failed mid-pass. With roundSnaps and a snapshot of this round, rewind each stream
+/// A round failed mid-pass. With a snapshot of this round (a host round with drafts), rewind each stream
 /// there and redo the round on the host (the device is retired then: drafts are dropped,
 /// pending token only). Otherwise the state is inconsistent: it is forgotten and rebuilt
 /// from the history, the request going on where it was (replay.zig; the same after an OOM,
@@ -509,8 +495,6 @@ fn onDevice(s: *Scheduler, b: *batch_dev.BatchDev, ts: []*Ticket) void {
         const fed = streamFed(group[0..k]);
         var o: usize = 0;
         for (group[0..k], items[0..k]) |t, *it| {
-            // a round-start snapshot (ZINC_ROUND_SNAP=1 only): the host retry rewinds here if the GPU fails mid-pass
-            if (roundSnaps()) saveHost(s, t.rd.?, &s.sessionOf(t.slot).st) catch undraft(s, t.rd.?);
             it.tokens = t.rd.?.toks[0..t.rd.?.len]; // (undraft may have cut it)
             t.rd.?.o = o;
             t.rd.?.batched = true;
@@ -566,7 +550,6 @@ fn onDevice(s: *Scheduler, b: *batch_dev.BatchDev, ts: []*Ticket) void {
         t.rd.?.batched = false;
         t.rd.?.dev = true;
         t.rd.?.t0 = Gpu.now();
-        if (roundSnaps()) saveHost(s, t.rd.?, &s.sessionOf(t.slot).st) catch undraft(s, t.rd.?);
         const ran = solo(s, b, t);
         if (ran) |_| {
             if (injected()) |e| {

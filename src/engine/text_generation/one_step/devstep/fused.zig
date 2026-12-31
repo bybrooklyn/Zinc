@@ -266,8 +266,8 @@ pub fn stepFused(d: *Dev, model: *const Model, st: *State, token: u32, want_logi
             var codes: [xcache.max_hits]u32 = undefined;
             var nh: u32 = 0;
             var nc: u32 = 0;
-            for (sel, wts, 0..) |e, w, j| {
-                if (xc.lookupW(li, e, w)) |slot| {
+            for (sel, 0..) |e, j| {
+                if (xc.lookup(li, e)) |slot| {
                     hs[nh] = slot;
                     codes[j] = nh;
                     nh += 1;

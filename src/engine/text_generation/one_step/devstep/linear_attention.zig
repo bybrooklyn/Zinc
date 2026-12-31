@@ -273,7 +273,7 @@ pub fn gdnCore(d: *Dev, c: anytype, gd: GdnDev) !void {
     const vd = nv * dv;
     const cd = 2 * key_dim + vd;
     var raw = d.raw;
-    if (dk == 128 and dv == 128 and c.conv_kernel <= 8 and nk <= 64 and !devstep.old_head and !devstep.no_fuse) {
+    if (dk == 128 and dv == 128 and c.conv_kernel <= 8 and nk <= 64 and !devstep.no_fuse) {
         const sl = try d.gpu.slotFor(d.o, vd);
         var p = [_]Ptr{ gd.s, d.raw, gd.conv, gd.hist, d.cnt, gd.a_exp, gd.dt_bias, gd.norm, d.o, if (sl) |x| x.xq else 0, if (sl) |x| x.xs else 0 };
         var u = [_]u32{ @intCast(cd), @intCast(key_dim), @intCast(c.conv_kernel), @intCast(nv / nk) };
@@ -301,7 +301,7 @@ pub fn gdnCore(d: *Dev, c: anytype, gd: GdnDev) !void {
     var qs: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(dk)));
     var one: f32 = 1.0;
     const nb: u32 = @intCast(@min(1024, std.mem.alignForward(usize, dk, 32)));
-    const fused = dk == 128 and dv == 128 and !devstep.old_head; // norms inside the head kernel
+    const fused = dk == 128 and dv == 128; // norms inside the head kernel
     if (!fused) {
         var pq = [_]?*anyopaque{ &qp, &dku, &qs };
         try d.gpu.launch(d.k.l2, .{ @intCast(nk), 1, 1 }, .{ nb, 1, 1 }, 0, &pq);

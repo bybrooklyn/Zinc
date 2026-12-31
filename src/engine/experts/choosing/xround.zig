@@ -160,7 +160,7 @@ pub const XRound = struct {
             mb.sel[i] = e;
             mb.wts[i] = 0;
             if (v >> 16 & 1 == 0) continue; // weight 0
-            const sl = xc.lookupW(li, e, wt) orelse none;
+            const sl = xc.lookup(li, e) orelse none;
             if (sl != m[li * x.experts + e] or (sl != none) != (v >> 17 & 1 != 0)) return error.XRoundMismatch;
             if (sl != none) {
                 hits += 1;

@@ -69,9 +69,6 @@ fn attachCache(x: *xpf.XPf, d: *Dev, m: *const Model) void {
 }
 
 fn cacheSrc(d: *Dev, m: *const Model, x: *const xpf.XPf) ?xpf.CacheSrc {
-    // ZINC_XPF_REUSE=0: every expert from RAM (A/B)
-    const on = if (libc.getenv("ZINC_XPF_REUSE")) |v| std.mem.span(v)[0] != '0' else true;
-    if (!on) return null;
     const xcch = d.xc orelse return null;
     const c = &m.cfg;
     if (xcch.hidden != x.H or xcch.inter != x.I or xcch.experts != x.E) return null;

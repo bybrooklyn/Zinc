@@ -146,7 +146,6 @@ pub fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !*Dev {
     // CPU it would only take a handoff slot from batch_pp's rings (handoff.zig has 6).
     for (d.pinned[0..2]) |r| gpu.hand.map(r);
     // one graph per run of launches between copies (ZINC_NO_GRAPHS=1: plain launches)
-    devstep.old_head = debug_env.oldGdnHead();
     devstep.serial_shared = debug_env.serialShared();
     // on by default (ZINC_GPU_ATTN=0: the CPU core); tests set gpu_attn themselves
     if (libc.getenv("ZINC_GPU_ATTN")) |v| {

@@ -63,10 +63,6 @@ pub fn rowsBatched() bool {
     return route_rows_on orelse debug_env.routeRows();
 }
 
-/// ZINC_XCACHE_POLICY (lfu, lru2), ZINC_XCACHE_FILLS (a token), ZINC_XCACHE_HALF (tokens),
-/// ZINC_XCACHE_WEIGHTED=1 (lfu counts router weight, not uses), ZINC_XCACHE_STRATA=N (Strata's
-/// batched swaps, N fills a round), ZINC_XCACHE_REBAL=N (per-layer quotas every N tokens).
-/// lru2 is the old cache exactly: 2 fills a token unless ZINC_XCACHE_FILLS says otherwise.
 /// A chain of launches to run beside a multi-row experts call (Vulkan overlap): step i goes
 /// in right after its launch i, without a barrier, so it may run alongside it. Step i may
 /// read only what steps < i wrote, and nothing the routed launch i touches. The caller
@@ -91,28 +87,18 @@ pub const Side = struct {
 };
 pub var side: ?*Side = null; // set around one multi-row experts call by its caller
 
+/// ZINC_XCACHE_FILLS (a token), ZINC_XCACHE_STRATA=N (Strata's batched swaps, N fills a round).
 pub fn envOpts() xslots.Opts {
     // STRATA is the base preset: the settings below still apply on top of it
     const strata = libc.getenv("ZINC_XCACHE_STRATA");
     var o: xslots.Opts = if (strata) |v| xslots.Opts.strata(@min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 16)) else .{}; // (rowbuf: fills x a slot, pinned)
-    if (libc.getenv("ZINC_XCACHE_POLICY")) |v| o.policy = std.meta.stringToEnum(xslots.Policy, std.mem.span(v)) orelse o.policy;
-    if (strata == null) {
-        if (o.policy == .lru2) o.fills = 2 else o.empty_fills = 32;
-    }
+    if (strata == null) o.empty_fills = 32;
     if (libc.getenv("ZINC_XCACHE_FILLS")) |v| {
         o.fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.fills);
         o.empty_fills = o.fills;
     }
     if (libc.getenv("ZINC_XCACHE_EMPTY_FILLS")) |v| o.empty_fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.empty_fills);
-    if (libc.getenv("ZINC_XCACHE_HALF")) |v| { // inf ok (no decay); 0/-1/NaN would NaN the counts
-        const h = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
-        if (h > 0) o.half = h;
-    }
-    if (libc.getenv("ZINC_XCACHE_WEIGHTED")) |v| o.weighted = v[0] != '0';
-    if (libc.getenv("ZINC_XCACHE_REBAL")) |v|
-        o.rebal = std.fmt.parseInt(u32, std.mem.span(v), 10) catch 0
-    else
-        o.rebal = 128;
+    o.rebal = 128;
     if (libc.getenv("ZINC_XCACHE_FLOOR")) |v| xshares.floor = std.fmt.parseInt(usize, std.mem.span(v), 10) catch xshares.floor;
     if (libc.getenv("ZINC_XCACHE_REBAL_MARGIN")) |v| {
         const m = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
@@ -373,11 +359,6 @@ pub const XCache = struct {
     /// The slot of (layer, expert) if cached (and count the use).
     pub fn lookup(x: *XCache, li: usize, e: usize) ?u32 {
         return if (x.s.lookup(li, e)) |sl| x.slotId(li, e, sl) else null;
-    }
-
-    /// lookup, the use counted as the router's weight w.
-    pub fn lookupW(x: *XCache, li: usize, e: usize, w: f32) ?u32 {
-        return if (x.s.lookupW(li, e, w)) |sl| x.slotId(li, e, sl) else null;
     }
 
     /// The slot of (layer, expert) if it has landed, counting nothing (Slots.peek,
