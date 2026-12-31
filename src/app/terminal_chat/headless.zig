@@ -338,7 +338,13 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
         try x.stderr.writeAll("zinc: an empty message\n");
         return @backingInt(config.ExitCode.usage);
     }
-    try c.addUser(msg, false);
+    const root: []const u8 = if (c.coder) |k| k.project.root else x.o.cwd orelse ".";
+    const recon = @import("slash_commands/recon.zig").expand(a, io, root, msg) catch |e| {
+        try x.stderr.print("zinc: /recon: git could not be read ({s})\n", .{@errorName(e)});
+        try x.stderr.flush();
+        return 1;
+    };
+    try c.addUser(recon orelse msg, false);
 
     var agent: agent_turn.Agent = .{
         .gpa = gpa,

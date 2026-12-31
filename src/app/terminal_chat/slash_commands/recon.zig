@@ -5,6 +5,12 @@ const Chat = @import("../repl.zig").Chat;
 /// Newest first; what is beyond is counted, not listed.
 const most = 60;
 
+/// `zinc -p "/recon ..."`: what the model is to get for that task, the list included. Null: another task.
+pub fn expand(a: std.mem.Allocator, io: std.Io, root: []const u8, msg: []const u8) !?[]const u8 {
+    if (!std.mem.eql(u8, msg, "/recon") and !std.mem.startsWith(u8, msg, "/recon ") and !std.mem.startsWith(u8, msg, "/recon\n")) return null;
+    return try message(a, try inventory(a, io, root), std.mem.trim(u8, msg["/recon".len..], " \n"));
+}
+
 pub fn run(c: *Chat, arg: []const u8) !void {
     const coder = c.coder orelse return c.fail("/recon needs a project: start zinc in its folder", .{});
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
@@ -120,6 +126,7 @@ test "/recon: the list says what is new and what would conflict" {
     ;
     const made = try std.process.run(a, t.io, .{ .argv = &.{ "sh", "-c", script }, .cwd = .{ .path = root } });
     try t.expect(made.term == .exited and made.term.exited == 0);
+    try t.expect((try expand(a, t.io, root, "/recondo")) == null);
     const list = try inventory(a, t.io, root);
     try t.expect(std.mem.indexOf(u8, list, "- side ") != null);
     try t.expect(std.mem.indexOf(u8, list, "new 1  conflicts 1") != null);
