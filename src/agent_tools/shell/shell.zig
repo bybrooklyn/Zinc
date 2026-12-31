@@ -518,7 +518,7 @@ fn args(a: Allocator, io: std.Io, bwrap: []const u8, filter: i32, o: Options, bo
         try v.appendSlice(a, &.{ "--setenv", "TERM", "xterm-256color", "--unsetenv", "NO_COLOR", "--", "/usr/bin/setsid", "-c", "-w" });
     } else try v.append(a, "--");
     // one pipe for both streams keeps their lines in order
-    try v.appendSlice(a, &.{ "--", "/usr/bin/bash", "-c" });
+    try v.appendSlice(a, &.{ "/usr/bin/bash", "-c" });
     try v.appendSlice(a, if (open) |b| try b.checked(a, run_line, o.command) else &.{ run_line, "bash", o.command });
     return v.items;
 }
