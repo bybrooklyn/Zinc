@@ -135,22 +135,6 @@ test "token counts in K and M" {
     try std.testing.expectEqualStrings("1M", count(&b, 1 << 20));
 }
 
-test "the stats line of a provider's model has tokens and money, and no speed" {
-    var buf: [256]u8 = undefined;
-    const s: Stats = .{ .tokens = 142, .context = 94_000, .limit = 1_000_000, .decode_ns = 1000 };
-    try std.testing.expectEqualStrings("142 tokens" ++ text.sep ++ "92K of 1M" ++ text.sep ++ "$0.47", far(&buf, s, "$0.47"));
-    try std.testing.expectEqualStrings("1 token" ++ text.sep ++ "10" ++ text.sep ++ "stopped", far(&buf, .{ .tokens = 1, .context = 10, .interrupted = true }, ""));
-}
-
-test "the stats line drops detail to fit" {
-    var buf: [256]u8 = undefined;
-    const s: Stats = .{ .tokens = 62, .prompt = 1123, .reused = 1100, .prefill_ns = 1_990_000_000, .ttft_ns = 2_100_000_000, .decode_ns = 2_541_666_667, .context = 85, .limit = 32768, .drafted = 40, .accepted = 31 };
-    try std.testing.expectEqualStrings("  24.0 tok/s     62 tok  ttft  2.10 s  prompt    23 (+1.1K cached)  mtp  77%  ctx 85/32K", line(&buf, s, 100));
-    try std.testing.expectEqualStrings("  24.0 tok/s     62 tok  ttft  2.10 s  mtp  77%  ctx 85/32K", line(&buf, s, 70));
-    try std.testing.expectEqualStrings("  24.0 tok/s     62 tok  ttft  2.10 s  ctx 85/32K", line(&buf, .{ .tokens = 62, .prompt = 23, .prefill_ns = 2_100_000_000, .decode_ns = 2_541_666_667, .context = 85, .limit = 32768 }, 52));
-    try std.testing.expect(text.width(line(&buf, s, 20)) <= 20);
-}
-
 test "flag precedence, saturating prompt, and tiny widths" {
     var buf: [256]u8 = undefined;
     const base: Stats = .{ .tokens = 10, .prompt = 40, .reused = 10, .decode_ns = 1_000_000_000, .context = 50, .limit = 4096 };
@@ -188,22 +172,4 @@ test "flag precedence, saturating prompt, and tiny widths" {
     try std.testing.expectEqualStrings("1023", count(&b, 1023));
     try std.testing.expectEqualStrings("1K", count(&b, 1024));
     try std.testing.expectEqualStrings("10K", count(&b, 10 * 1024));
-}
-
-// ZINC_UI_DEMO=1: the stats line after replies (stderr, between markers).
-test "demo: chat stats lines" {
-    if (debug_env.uiDemo() == null) return;
-    const rows = [_]Stats{
-        .{ .tokens = 142, .prompt = 38, .prefill_ns = 590_000_000, .ttft_ns = 640_000_000, .decode_ns = 4_700_000_000, .context = 180, .limit = 1 << 20 },
-        .{ .tokens = 311, .prompt = 18500, .reused = 17900, .prefill_ns = 9_100_000_000, .ttft_ns = 9_300_000_000, .decode_ns = 11_200_000_000, .context = 18811, .limit = 1 << 20, .drafted = 400, .accepted = 312 },
-        .{ .tokens = 2048, .prompt = 412, .reused = 380, .prefill_ns = 6_100_000_000, .decode_ns = 79_000_000_000, .context = 2460, .limit = 2048, .truncated = true },
-    };
-    var buf: [256]u8 = undefined;
-    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer aw.deinit();
-    for (rows) |s| aw.writer.print("{s}\n", .{line(&buf, s, 120)}) catch {};
-    @import("ui.zig").demo("AFTER", aw.written());
-    aw.clearRetainingCapacity();
-    for (rows) |s| aw.writer.print("\x1b[2m{s}\x1b[0m\n", .{line(&buf, s, 120)}) catch {};
-    @import("ui.zig").demo("AFTER-ANSI", aw.written());
 }

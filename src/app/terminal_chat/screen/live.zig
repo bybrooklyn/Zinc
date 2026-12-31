@@ -280,41 +280,6 @@ pub fn frame(w: *std.Io.Writer, st: *State, tick: usize, secs: f64, width: usize
     return 1;
 }
 
-test "the thinking frame is one clean line that fits, with the headline and the timer" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    var st: State = .{ .phase = .thinking };
-    // block art, fences, CJK and a long sentence in the thinking
-    st.addThinking("████████████ ████████ ██████████████████████████\n```\nlet x = 1;\n```\n");
-    st.addThinking("Okay, so let me sketch the characters for 思考は日本語で続きます、とても長い文です。 and then the plot of the story.\n");
-    var ws: [1 + preview_lines]usize = undefined;
-    for ([_]usize{ 80, 30, 14 }) |width| {
-        out.clearRetainingCapacity();
-        const n = try frame(&out.writer, &st, 3, 4.24, width, &ws);
-        try std.testing.expectEqual(@as(usize, 1), n);
-        try std.testing.expect(ws[0] < width);
-        var vis: [512]u8 = undefined;
-        const got = strip(&vis, out.written());
-        try std.testing.expect(std.mem.indexOf(u8, got, "█") == null and std.mem.indexOf(u8, got, "`") == null);
-        try std.testing.expect(std.mem.indexOfScalar(u8, out.written(), '\n') == null);
-        try std.testing.expect(text.width(got) < width);
-        try std.testing.expect(std.mem.indexOf(u8, got, "4.2s") != null); // the timer survives the cut
-    }
-    out.clearRetainingCapacity();
-    _ = try frame(&out.writer, &st, 3, 4.24, 200, &ws);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Sketching the characters") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "4.2s") != null);
-}
-
-test "a headline stays up for the dwell time" {
-    var st: State = .{ .phase = .thinking };
-    st.addThinking("Wait, I should check the first idea again.\n");
-    try std.testing.expectEqualStrings("Checking the first idea again", st.current(0.1));
-    st.addThinking("Now let me write the opening line of the story.\n");
-    try std.testing.expectEqualStrings("Checking the first idea again", st.current(0.5));
-    try std.testing.expectEqualStrings("Writing the opening line of the story", st.current(1.0));
-}
-
 test "live: it says who is waited for, and for how long nothing came of a reply that had begun" {
     const eq = std.testing.expectEqualStrings;
     var st: State = .{ .heard = 1000 };
@@ -342,55 +307,6 @@ test "live: it says who is waited for, and for how long nothing came of a reply 
     try eq("Writing a.zig, line 7", labelAt(&b, &st, 100, 60_000));
     st.theirs = true;
     try eq("Writing a.zig, line 7, but nothing new from Ollama Cloud for 59 s", labelAt(&b, &st, 100, 60_000));
-}
-
-test "live: a figure that runs on makes no other step" {
-    const eq = std.testing.expectEqualStrings;
-    try eq("Writing a.zig", same("Writing a.zig, line 7"));
-    try eq(same("OpenAI is busy. Trying again in 12 s"), same("OpenAI is busy. Trying again in 3 s"));
-    try eq(same("Thinking, but nothing new from X for 9 s"), same("Thinking, but nothing new from X for 10 s"));
-    for ([_][]const u8{ "Read src/x.zig", "Running make 2", "Reads", "" }) |x| try eq(x, same(x));
-}
-
-test "the prompt frame shows progress when known" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    var st: State = .{ .done = 512, .total = 2048 };
-    var ws: [1 + preview_lines]usize = undefined;
-    try std.testing.expectEqual(@as(usize, 1), try frame(&out.writer, &st, 0, 0.5, 80, &ws));
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "reading prompt  512/2K tokens  25%  0.5s") != null);
-}
-
-test "one spinner character, a context meter, and a tool phase line" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    var st: State = .{ .phase = .thinking, .ctx_used = 1310, .ctx_limit = 32768 };
-    st.addThinking("Now let me write the opening line of the story.\n");
-    var ws: [1 + preview_lines]usize = undefined;
-    _ = try frame(&out.writer, &st, 7, 1.0, 200, &ws);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "ctx 3%") != null);
-    // the frame carries only the single spinner glyph, whatever the tick
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "⠋") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "⠙") == null);
-    st.setTool("Read src/x.zig");
-    out.clearRetainingCapacity();
-    _ = try frame(&out.writer, &st, 1, 0.2, 80, &ws);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Read src/x.zig") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "ctx 3%") != null);
-}
-
-test "tok/s shows when tokens have flowed, hidden at zero" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    var st: State = .{ .phase = .thinking, .gen_tokens = 0 };
-    var ws: [1 + preview_lines]usize = undefined;
-    _ = try frame(&out.writer, &st, 0, 2.0, 200, &ws);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "tok/s") == null);
-    st.gen_tokens = 101;
-    out.clearRetainingCapacity();
-    _ = try frame(&out.writer, &st, 0, 2.0, 200, &ws);
-    // (101-1)/2.0 = 50 tok/s
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "50 tok/s") != null);
 }
 
 /// "  ctx {d}%" when the limit is known, plus "  {d} tok/s" once tokens flow

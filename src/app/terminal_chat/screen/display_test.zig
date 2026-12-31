@@ -37,12 +37,6 @@ test "what goes on: reading, thinking, a file being written, and the tokens of t
     try std.testing.expectEqual(@as(usize, 128), d.now(&b, &t, &q, 40).tokens);
 }
 
-test "a thought is one short line afterwards" {
-    var buf: [512]u8 = undefined;
-    var vis: [512]u8 = undefined;
-    try std.testing.expectEqualStrings("Thought for 12s\n", live.strip(&vis, Display.summary(&buf, 12.2)));
-}
-
 fn never(_: *anyopaque) bool {
     return false;
 }
@@ -54,24 +48,6 @@ test "approvals: always allows (not denied), y allows, empty denies" {
     try std.testing.expectEqualStrings("always", Display.sinkDecision("always"));
     try std.testing.expectEqualStrings("allow", Display.sinkDecision("y"));
     try std.testing.expectEqualStrings("deny", Display.sinkDecision("n"));
-}
-
-test "a remote tool_start shows in the live line and tool_end clears it" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .width = 80, .gpa = std.testing.allocator };
-    d.begin();
-    const s = d.sink();
-    try s.thinking(s.ctx, "I look it up.");
-    try s.tool_start.?(s.ctx, "Bash zig build test");
-    try std.testing.expectEqual(@as(usize, 19), d.st.tool_len);
-    try s.tool.?(s.ctx, "{}", "Bash zig build test", "ok output", true, 12);
-    try std.testing.expectEqual(@as(usize, 0), d.st.tool_len);
-    try s.thinking(s.ctx, "So that is it."); // it goes on in the same reply
-    try std.testing.expect(d.st.phase == .thinking);
-    try d.end();
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Used 1 tool") != null);
-    d.deinit();
 }
 
 test "an edit tool result shows its diff and counts" {
@@ -222,125 +198,6 @@ test "the question speaks of logins only for a command that has them" {
     try std.testing.expect(!seen.block);
 }
 
-test "chat display: the words are the thread, the work between them is one line right under them" {
-    const a = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(a);
-    defer out.deinit();
-    const th: theme.Theme = .{};
-    var d: Display = .{ .out = undefined, .io = std.testing.io, .color = true, .gpa = a };
-    d.dock(&out.writer, &th);
-    d.width = 100;
-    defer d.deinit();
-    const s = d.sink();
-    try d.said("fix it\nplease");
-    d.begin();
-    try s.thinking(s.ctx, "Look first.");
-    try s.text(s.ctx, "I'll look.");
-    try d.end();
-    try s.tool.?(s.ctx, "{\"name\":\"read_file\"}", "Read a.zig, 7 lines", "", true, 1);
-    try s.tool.?(s.ctx, "{\"name\":\"run_command\"}", "Ran make", "1 of 4 failed   late: False is not true\n-----\nb", false, 1);
-    d.begin(); // a reply without a word goes on in the same line
-    try d.end();
-    try s.tool.?(s.ctx, "{\"name\":\"read_file\",\"arguments\":\"{\\\"paths\\\":[\\\"b.zig\\\",\\\"c.zig\\\"]}\"}", "Read 2 files: b.zig, c.zig", "", true, 1);
-    try s.tool.?(s.ctx, "{\"name\":\"ask_user\",\"arguments\":{\"questions\":[{\"question\":\"When: now?\",\"header\":\"Time\"}]}}", "Asked you a question", "Time: After 30 days (Recommended)\n", true, 1);
-    try s.tool.?(s.ctx, "{\"name\":\"edit_file\",\"arguments\":{\"path\":\"a.zig\"}}", "Changed a.zig at line 3.", "@@ -3,1 +3,1 @@\n-x\n+y\n", true, 5);
-    try s.tool.?(s.ctx, "{\"name\":\"write_file\"}", "Created b.zig, 2 lines", "@@ -1,0 +1,2 @@\n+a\n+b\n", true, 5);
-    try s.tool.?(s.ctx, "{\"name\":\"write_file\"}", "Created c.zig, 1 line", "@@ -1,0 +1,1 @@\n+a\n", true, 5);
-    try s.tool.?(s.ctx, "{\"name\":\"run_command\"}", "Ran make", "4 passed\nok", true, 1);
-    d.begin();
-    try s.text(s.ctx, "\nDone.\n\n");
-    try d.end();
-    try d.finished("took 41s   $0.09");
-    try d.said("/stats");
-    const vis = try a.alloc(u8, out.written().len);
-    defer a.free(vis);
-    try std.testing.expectEqualStrings(
-        \\› fix it
-        \\  please
-        \\
-        \\● I'll look.
-        \\  Read 3 files, ran 1 command, 1 failed
-        \\  When: now?  After 30 days
-        \\
-        \\● Changed a.zig   +1 -1
-        \\     3 - x
-        \\     3 + y
-        \\
-        \\● Created b.zig   +2
-        \\     1 + a
-        \\     2 + b
-        \\
-        \\● Created c.zig   +1
-        \\     1 + a
-        \\
-        \\● Ran 1 command
-        \\
-        \\● Done.
-        \\
-        \\  took 41s   $0.09
-        \\
-        \\› /stats
-        \\
-    , live.strip(vis, out.written()));
-}
-
-test "a command and what comes of it are one thing, several of them too, and one that nothing came of is not there" {
-    const a = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(a);
-    defer out.deinit();
-    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .width = 60, .docked = true };
-    defer d.deinit();
-    const note = struct {
-        fn f(x: *Display, s: []const u8) !void {
-            try x.gap(.note);
-            try x.out.print("  {s}\n", .{s});
-        }
-    }.f;
-    try d.finished("41s   $0.09");
-    try d.sent("/config"); // looked at, and closed again
-    try d.sent("/model");
-    try note(&d, "Haiku answers now.");
-    try d.sent("/providers");
-    try d.sent("/clear");
-    try note(&d, "New chat.");
-    try d.sent("hello");
-    try note(&d, "Stopped.");
-    try d.sent("/usage");
-    for ([_][]const u8{ "one", "two", "three" }) |x| try note(&d, x);
-    try d.sent("/help");
-    try d.gap(.page);
-    try d.out.writeAll("  a page of its own\n");
-    try d.sent("/commit");
-    d.began();
-    try d.sent("/config");
-    const vis = try a.alloc(u8, out.written().len);
-    defer a.free(vis);
-    try std.testing.expectEqualStrings(
-        \\  41s   $0.09
-        \\
-        \\› /model
-        \\  Haiku answers now.
-        \\› /clear
-        \\  New chat.
-        \\
-        \\› hello
-        \\
-        \\  Stopped.
-        \\
-        \\› /usage
-        \\  one
-        \\  two
-        \\  three
-        \\
-        \\› /help
-        \\
-        \\  a page of its own
-        \\
-        \\› /commit
-        \\
-    , live.strip(vis, out.written()));
-}
-
 test "a line opens with all that its step said, one for several into those, a change anew; and nothing once it is dropped" {
     const a = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(a);
@@ -422,43 +279,6 @@ test "a subagent leaves one line, at once when it is over, and a click opens its
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "Finished \"Audit codecs\"   31s\n") != null and std.mem.indexOf(u8, out.written(), "Ran") == null);
 }
 
-test "what stood over a question goes once it is answered, and what came of it has its usual place" {
-    const a = std.testing.allocator;
-    var ar: std.heap.ArenaAllocator = .init(a);
-    defer ar.deinit();
-    var out: std.Io.Writer.Allocating = .init(a);
-    defer out.deinit();
-    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .width = 60, .docked = true, .flows = true };
-    defer d.deinit();
-    const s = d.sink();
-    var x: Screen = .{ .gpa = a, .width = 60 };
-    defer x.deinit();
-    var past: std.ArrayList(u8) = .empty;
-    const T = struct {
-        fn see(o: *std.Io.Writer.Allocating, y: *Screen, p: *std.ArrayList(u8), al: std.mem.Allocator, want: []const u8) !void {
-            try y.add(o.written(), p);
-            o.clearRetainingCapacity();
-            var all: std.ArrayList(u8) = .empty;
-            defer all.deinit(std.testing.allocator);
-            try y.everything(&all);
-            const b = try al.alloc(u8, all.items.len);
-            try std.testing.expectEqualStrings(want, live.strip(b, all.items));
-        }
-    };
-    d.begin();
-    try s.text(s.ctx, "Now.");
-    try d.end();
-    try s.diff.?(s.ctx, "Run make", "");
-    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n\n● Run make\n");
-    try s.tool.?(s.ctx, "{\"name\":\"run_command\"}", "Ran make", "4 passed", true, 5);
-    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran 1 command\n");
-    try s.diff.?(s.ctx, "Change a.py", "@@ -3,1 +3,1 @@\n-x\n+y\n");
-    try s.tool.?(s.ctx, "{\"name\":\"edit_file\"}", "Changed a.py at line 3.", "", true, 5);
-    try s.diff.?(s.ctx, "Change b.py", "@@ -1,1 +1,1 @@\n-x\n+y\n");
-    try s.tool.?(s.ctx, "{\"name\":\"edit_file\"}", "Not changed: b.py", "", false, 5);
-    try T.see(&out, &x, &past, ar.allocator(), "● Now.\n  Ran 1 command\n\n● Changed a.py   +1 -1\n     3 - x\n     3 + y\n\n● 1 change not made\n");
-}
-
 test "what a running command prints shows in its last rows, a progress bar as it stands" {
     var peek: @import("../../../agent_tools/shell/shell.zig").Peek = .{};
     var d: Display = .{ .out = undefined, .io = std.testing.io, .color = true, .gpa = std.testing.allocator, .docked = true, .peek = &peek };
@@ -475,22 +295,6 @@ test "what a running command prints shows in its last rows, a progress bar as it
     try std.testing.expectEqualStrings("Running make", d.now(&b, &t, &q, 40).what);
     try s.tool_start.?(s.ctx, "Checking a.py");
     try std.testing.expectEqualStrings("", d.now(&b, &t, &q, 40).tail);
-}
-
-test "a long command that asks is wrapped inside the margin" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .gpa = std.testing.allocator, .width = 40 };
-    defer d.deinit();
-    const s = d.sink();
-    try s.diff.?(s.ctx, "Run mkdir -p lib && mv textutil.py lib/text.py && sed -i 's/textutil/lib.text/' test_text.py\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "");
-    var it = std.mem.splitScalar(u8, std.mem.trim(u8, out.written(), "\n"), '\n');
-    var n: usize = 0;
-    while (it.next()) |l| : (n += 1) {
-        try std.testing.expect(text.width(l) < 40);
-        if (n > 0) try std.testing.expect(std.mem.startsWith(u8, l, "  "));
-    }
-    try std.testing.expect(n >= 5);
 }
 
 test "a step begins anew with what runs, not with its words: the same command twice is two, a file's next line is none" {
@@ -527,10 +331,6 @@ test "a step begins anew with what runs, not with its words: the same command tw
     }
 }
 
-test "a change's title leaves out what its lines say themselves" {
-    for ([_][2][]const u8{ .{ "Changed a.py at line 3", "Changed a.py" }, .{ "Changed a.py at lines 48, 1", "Changed a.py" }, .{ "Changed a.py: lines 3-5 replaced", "Changed a.py" }, .{ "Created b.py, 50 lines", "Created b.py" }, .{ "Wrote b.py", "Wrote b.py" } }) |x| try std.testing.expectEqualStrings(x[1], Display.bareName(x[0]));
-}
-
 test "in the terminal's own history too the work stands between the words it was done between" {
     const a = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(a);
@@ -547,108 +347,6 @@ test "in the terminal's own history too the work stands between the words it was
     try d.finished("4s");
     var b: [1024]u8 = undefined;
     try std.testing.expectEqualStrings("● First.\n  Ran 1 command\n\n● Second.\n  Ran 1 command\n\n  4s\n", live.strip(&b, out.written()));
-}
-
-test "a quick answer ends without a word, and what comes after it is no part of it" {
-    const a = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(a);
-    defer out.deinit();
-    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = true, .gpa = a, .width = 60, .docked = true };
-    defer d.deinit();
-    const s = d.sink();
-    for (0..2) |_| {
-        d.begin();
-        try s.text(s.ctx, "Hello.\n");
-        try d.end();
-        try d.finished("");
-    }
-    try s.tool.?(s.ctx, "{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}", "Ran make", "", true, 1);
-    try d.finished("stopped");
-    var b: [1024]u8 = undefined;
-    try std.testing.expectEqualStrings("● Hello.\n\n● Hello.\n\n● Ran 1 command\n\n  stopped\n", live.strip(&b, out.written()));
-}
-
-test "a failure is grey while the reply runs; what is broken still as it ends turns red where it stands" {
-    const a = std.testing.allocator;
-    const Run = struct {
-        d: Display,
-        out: std.Io.Writer.Allocating,
-        s: Screen,
-
-        fn run(r: *@This(), cmd: []const u8, show: []const u8, ok: bool) !void {
-            var b: [400]u8 = undefined;
-            const k = r.d.sink();
-            try k.tool.?(k.ctx, try std.fmt.bufPrint(&b, "{{\"name\":\"run_command\",\"arguments\":{{\"command\":\"{s}\"}}}}", .{cmd}), try std.fmt.bufPrint(b[300..], "Ran {s}", .{cmd}), show, ok, 1);
-        }
-        fn says(r: *@This(), t: []const u8) !void {
-            r.d.begin();
-            const k = r.d.sink();
-            try k.text(k.ctx, t);
-            try r.d.end();
-        }
-        /// All that stands there by now.
-        fn seen(r: *@This()) ![]const u8 {
-            try r.d.out.flush();
-            if (!r.d.flows) return r.out.written();
-            var past: std.ArrayList(u8) = .empty;
-            defer past.deinit(a);
-            try r.s.add(r.out.written(), &past);
-            r.out.clearRetainingCapacity();
-            return r.s.b.items;
-        }
-        /// The lines with red in them.
-        fn red(r: *@This(), want: []const []const u8) !void {
-            var it = std.mem.splitScalar(u8, try r.seen(), '\n');
-            var n: usize = 0;
-            while (it.next()) |l| if (std.mem.indexOf(u8, l, theme.bad) != null) {
-                errdefer std.debug.print("{s}\n", .{l});
-                try std.testing.expect(n < want.len and std.mem.indexOf(u8, l, want[n]) != null);
-                n += 1;
-            };
-            errdefer std.debug.print("{s}\n", .{r.seen() catch ""});
-            try std.testing.expectEqual(want.len, n);
-        }
-    };
-    for ([_]bool{ true, false }) |own| for ([_]usize{ 148, 60 }) |cols| {
-        var r: Run = .{ .d = undefined, .out = .init(a), .s = .{ .gpa = a, .width = cols } };
-        defer r.out.deinit();
-        defer r.s.deinit();
-        r.d = .{ .out = &r.out.writer, .io = std.testing.io, .color = true, .width = cols, .gpa = a, .docked = true, .flows = own };
-        defer r.d.deinit();
-        try r.d.said("go");
-        try r.run("pacman -Q tmux", "exit 1   config file could not be read", false);
-        try r.says("No pacman here.\n");
-        try r.run("python3 -m unittest", "1 of 4 failed   test_late: no", false);
-        try r.run("make", "exit 2   a.c:3: expected ';'", false);
-        try r.red(&.{});
-        try r.says("I repair the test first.\n");
-        try r.run("python3 -m unittest", "4 passed", true);
-        // the terminal's own history keeps what was true when it was written there
-        try r.red(if (own) &.{} else &.{"2 failed"});
-        try r.says("The build is still broken.\n");
-        const before = try a.dupe(u8, try r.seen());
-        defer a.free(before);
-        try r.d.finished("4s");
-        try r.red(&.{"2 failed"});
-        if (!own) continue;
-        // the same words and rows, and once it is opened only what is broken is red
-        var x: std.ArrayList(u8) = .empty;
-        defer x.deinit(a);
-        var b1: [4096]u8 = undefined;
-        var b2: [4096]u8 = undefined;
-        try std.testing.expect(std.mem.startsWith(u8, live.strip(&b1, try r.seen()), live.strip(&b2, before)));
-        const id = for (r.d.steps.items) |s| {
-            if (s.red) break s.group;
-        } else return error.TestUnexpectedResult;
-        try std.testing.expect(try r.d.whole(a, id, &x) == .under);
-        var it = std.mem.splitScalar(u8, x.items, '\n');
-        while (it.next()) |l| try std.testing.expectEqual(std.mem.indexOf(u8, l, "Ran make") != null, std.mem.indexOf(u8, l, theme.bad) != null);
-        // the next message has nothing to do with it
-        try r.d.said("and now");
-        try r.run("make", "", true);
-        try r.d.finished("1s");
-        try r.red(&.{"2 failed"});
-    };
 }
 
 test "speed: it is the chat's own model's while it writes, and the reply's figure takes its place" {

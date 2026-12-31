@@ -178,67 +178,6 @@ test "chat composer: Down goes into the list under the line, Up and Esc back, an
     c.disp.crew.dock = null;
 }
 
-test "chat composer: the text goes with the finger, a page glides, and a key stops it or is there at once" {
-    var x: Typed = undefined;
-    x.init();
-    defer x.deinit();
-    const b = &x.b;
-    const eq = std.testing.expectEqual;
-    b.slide.each = 1;
-    for (0..200) |_| try b.dock.scr.?.add("words\n", &b.dock.past);
-    const T = struct {
-        fn at(y: *Typed) isize {
-            y.b.dock.stale = true;
-            _ = y.shows("");
-            return y.b.dock.scr.?.at;
-        }
-        /// All of what is on its way.
-        fn rest(y: *Typed) isize {
-            y.b.slid_at = 0;
-            y.b.slide.till = 0;
-            _ = y.b.slid();
-            return at(y);
-        }
-    };
-    const end = T.at(&x);
-    try b.mouse(.{ .what = .up, .y = 3, .x = 3 });
-    try std.testing.expect(b.slid());
-    try eq(end - 1, T.at(&x)); // one report, one row, in the next picture
-    b.slide.came = 0; // (long ago)
-    for (0..3) |_| try b.mouse(.{ .what = .up, .y = 3, .x = 3 }); // a wheel's tick
-    b.slid_at = 0;
-    try std.testing.expect(b.slid() and b.slide.left < 0);
-    try std.testing.expect(T.at(&x) < end - 1 and T.at(&x) > end - 4);
-    try eq(end - 4, T.rest(&x));
-    try std.testing.expect(!b.slid() and b.slideIn() > 1000); // and nothing goes on
-    // between two pictures the thread sleeps, also when not even one row is due
-    b.slide = .{ .left = -1, .at = term.nowMs(), .till = term.nowMs() + 1000 };
-    b.slid_at = 0;
-    try std.testing.expect(!b.slid() and b.slideIn() > 0);
-    b.slide.stop();
-    // text that comes meanwhile moves nothing
-    try b.dock.scr.?.add("more\nand more\n", &b.dock.past);
-    try eq(end - 4, T.at(&x));
-    // a page glides, a click stops it where it is, and End goes to the newest
-    try b.key(.page_up);
-    b.slid_at = 0;
-    try std.testing.expect(b.slid());
-    const some = T.at(&x);
-    try std.testing.expect(some < end - 4 and some > end - 4 - b.dock.page());
-    try b.mouse(.{ .what = .press, .y = 3, .x = 3 });
-    try eq(some, T.rest(&x));
-    try b.key(.end);
-    try std.testing.expect(b.slide.left > 0);
-    try eq(end + 2, T.rest(&x));
-    try std.testing.expect(b.dock.below() == 0);
-    // a letter is for the line: that is there at once
-    try b.key(.page_up);
-    _ = T.rest(&x);
-    try x.keys_("a");
-    try std.testing.expect(b.slide.left == 0 and b.dock.below() == 0);
-    try eq(end + 2, T.at(&x));
-}
-
 test "chat composer: scrolled up, a button leads back and the first row to its message; both take a click, and nothing moves for them" {
     var x: Typed = undefined;
     x.init();

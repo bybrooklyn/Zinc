@@ -465,6 +465,31 @@ test "fused multi-row GDN: more blocks than the GPU holds at once still read the
         try testing.expectEqualSlices(u32, @as([]const u32, @ptrCast(s_ref)), @as([]const u32, @ptrCast(s_got)));
         try testing.expectEqualSlices(u32, @as([]const u32, @ptrCast(h_ref)), @as([]const u32, @ptrCast(h_got)));
     }
+    // a round's commit of two layers in one launch: the same states and histories, no outputs
+    const both = try gpu.allocF32(2 * (state_len + hist_len));
+    defer gpu.freeDev(both);
+    const cnt2 = try up(gpu, &@as([2 * nk]f32, @splat(0)));
+    defer gpu.freeDev(cnt2);
+    var tab: [2][8]hal.DevPtr = undefined;
+    for (&tab, 0..) |*g, l| {
+        const s = both + l * (state_len + hist_len) * 4;
+        try gpu.put(s, s0);
+        try gpu.put(s + state_len * 4, h0);
+        g.* = .{ s, draw, dconv, s + state_len * 4, da, db, daexp, ddtb };
+    }
+    var dtab = try up(gpu, @ptrCast(&tab));
+    defer gpu.freeDev(dtab);
+    var cntp = cnt2;
+    var Ku: u32 = K;
+    var nn: u32 = n;
+    var params = [_]?*anyopaque{ &dtab, &cntp, &Ku, &rep, &nn };
+    try gpu.launch(try gpu.func("k_gdn_keep_layers"), .{ nv, 2, 1 }, .{ 512, 1, 1 }, 44 * 1024, &params);
+    for (tab) |g| {
+        try gpu.get(s_got, g[0]);
+        try gpu.get(h_got, g[3]);
+        try testing.expectEqualSlices(u32, @as([]const u32, @ptrCast(s_ref)), @as([]const u32, @ptrCast(s_got)));
+        try testing.expectEqualSlices(u32, @as([]const u32, @ptrCast(h_ref)), @as([]const u32, @ptrCast(h_got)));
+    }
     try testing.expect(!gpu.failed);
 }
 

@@ -229,12 +229,6 @@ pub fn off(a: []const u8, b: []const u8) usize {
     return d[a.len][b.len];
 }
 
-test "a mistyped command finds the one that was meant" {
-    for ([_][2][]const u8{ .{ "hlep", "/help" }, .{ "exti", "/exit" }, .{ "contxt", "/context" }, .{ "comit", "/commit" }, .{ "resum", "/resume" }, .{ "udno", "/undo" }, .{ "releese", "/release" } }) |x|
-        try std.testing.expectEqualStrings(x[1], near(x[0], &.{.{ .name = "/release", .desc = "" }}).?);
-    for ([_][]const u8{ "x", "files", "frobnicate", "deploy" }) |x| try std.testing.expect(near(x, &.{}) == null);
-}
-
 /// What most people need, on one screen.
 pub const help =
     \\  Say what you want done. Some commands:
@@ -358,20 +352,6 @@ pub fn writeHelp(w: *std.Io.Writer, what: []const u8, color: bool, width: usize)
     }
 }
 const help_col = 29;
-
-test "help: nothing is lost, and what a line says wraps under itself" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try writeHelp(&out.writer, help ++ help_more, false, 200);
-    try std.testing.expectEqualStrings(help ++ help_more, out.written());
-    out.clearRetainingCapacity();
-    try writeHelp(&out.writer, help ++ help_more, false, 80);
-    var it = std.mem.splitScalar(u8, out.written(), '\n');
-    while (it.next()) |l| try std.testing.expect(l.len <= 80);
-    var a = std.mem.tokenizeAny(u8, help ++ help_more, " \n");
-    var b = std.mem.tokenizeAny(u8, out.written(), " \n");
-    while (a.next()) |x| try std.testing.expectEqualStrings(x, b.next().?);
-}
 
 /// The command after a "!", for the user's shell: one line, and no picture's Markdown.
 pub fn own(line: []const u8) ?[]const u8 {

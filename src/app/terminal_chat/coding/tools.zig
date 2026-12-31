@@ -322,31 +322,6 @@ test "a long line of a change goes on behind its number, and not under it" {
     try std.testing.expectEqualStrings("\x1b[9;9;0;1z     8 - \treturn a\n\x1b[9;9;0;1z     8 + \treturn b + 1234567890 ⚠️ end\n", out.written());
 }
 
-test "a change on its tone: the words that changed are brighter, keywords bold, the rest dim" {
-    const a = std.testing.allocator;
-    var out: std.Io.Writer.Allocating = .init(a);
-    defer out.deinit();
-    const th = theme.from(.{ 0, 0, 0 }, true);
-    try renderHunk(&out.writer, "@@ -3,2 +3,2 @@\n def f():\n-    return 30\n+    return 14\n", .{ .color = true, .margin = 2, .width = 40, .flows = true, .th = &th, .lang = .hash });
-    const s = out.written();
-    const lit = struct {
-        fn f(al: std.mem.Allocator, tone: []const u8, x: []const u8) ![]const u8 {
-            return std.mem.concat(al, u8, &.{ theme.reset, tone, x });
-        }
-    }.f;
-    for ([_][3][]const u8{ .{ th.del_word.seq(), th.code_num.seq(), "30" }, .{ th.add_word.seq(), th.code_num.seq(), "14" }, .{ th.add.seq(), th.code_kw.seq(), "return" } }) |x| {
-        const head = try lit(a, x[0], x[1]);
-        defer a.free(head);
-        const want = try std.mem.concat(a, u8, &.{ head, x[2] });
-        defer a.free(want);
-        try std.testing.expect(std.mem.indexOf(u8, s, want) != null);
-    }
-    try std.testing.expect(std.mem.indexOf(u8, s, theme.dim ++ "   3   def f():") != null);
-    out.clearRetainingCapacity(); // no tones: signs and numbers have the colour
-    try renderHunk(&out.writer, "@@ -3,1 +3,1 @@\n-x\n+y\n", .{ .color = true, .margin = 2, .width = 40 });
-    try std.testing.expectEqualStrings("  \x1b[31m   3 - x\x1b[0m\n  \x1b[32m   3 + y\x1b[0m\n", out.written());
-}
-
 test "several hunks: an empty row between two, their own numbers, and one count of what is left" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();

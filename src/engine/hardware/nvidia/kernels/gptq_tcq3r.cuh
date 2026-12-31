@@ -230,7 +230,8 @@ extern "C" __global__ void __launch_bounds__(T3N) gq_trellis3r(const float *__re
     if (tid == 0) scales[(size_t)r * ng] = h;
     if (tid < T3K) {
         // the level: its group follows from the path bits; those before column 0 are in the scale's u16
-        const float T = t3_scale(h & 0x7FE0);
+        const unsigned short hs = h & 0x7FE0;
+        const float T = __half2float(*(const __half *)&hs); // as the file holds it: 0 for a zero row
         const unsigned s0 = h >> 15 | (h & 31u) << 1; // bit j = P[j - 6]
         unsigned p = 0; // bit j = P[tid - 1 - j]
         for (int j = 0; j < 6; j++) {

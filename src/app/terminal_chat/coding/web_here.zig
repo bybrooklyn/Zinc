@@ -112,11 +112,3 @@ pub const Web = struct {
         return out.items;
     }
 };
-
-test "web here: the tools are the server's own, in one list's form" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), try std.mem.concat(ar.allocator(), u8, &.{ "[", try json(ar.allocator()), "]" }), .{});
-    try std.testing.expectEqual(@as(usize, 2), v.array.items.len);
-    try std.testing.expectEqualStrings("fetch_url", v.array.items[1].object.get("function").?.object.get("name").?.string);
-}

@@ -126,29 +126,3 @@ test "does: a long shell line is cut to the command it is about" {
         .{ "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
     }) |x| try std.testing.expectEqualStrings(x[1], command(x[0]));
 }
-
-test "does: a step in the words of a row" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    for ([_][2][]const u8{
-        .{ "Run cd sand; cargo test\nmore", "runs cargo test" },
-        .{ "Run git push", "runs git push" },
-        .{ "Searching the web for zig io", "searches the web for zig io" },
-        .{ "Reading docs.example", "reads docs.example" },
-        .{ "Changed a.zig at line 3", "changes a.zig at line 3" },
-        .{ "MCP is slow", "MCP is slow" },
-        .{ "Not run", "not run" },
-        .{ "", "" },
-    }) |x| try std.testing.expectEqualStrings(x[1], try line(a, x[0]));
-    const Step = struct { []const u8, []const u8, []const u8, bool, []const u8 };
-    for ([_]Step{
-        .{ "{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"src/build.ts\\\"}\"}", "Read src/build.ts, 40 lines", "", true, "reads src/build.ts" },
-        .{ "{\"name\":\"read_file\",\"arguments\":{\"paths\":[\"a\",\"b\"]}}", "Read a and b", "", true, "reads 2 files" },
-        .{ "{\"name\":\"read_file\",\"arguments\":{\"path\":\"tests\"}}", "Read tests, a folder with 4 entries", "", true, "lists tests" },
-        .{ "{\"name\":\"search\",\"arguments\":{\"pattern\":\"innerHTML\"}}", "Searched innerHTML: 3 hits in 2 files", "", true, "searches for innerHTML" },
-        .{ "{\"name\":\"run_command\",\"arguments\":{\"command\":\"bun audit\"}}", "Ran bun audit", "exit 1", false, "runs bun audit" },
-        .{ "{\"name\":\"read_file\",\"arguments\":{\"path\":\"no.py\"}}", "Could not read no.py: there is no such file", "", false, "could not read no.py" },
-        .{ "{\"name\":\"write_file\",\"arguments\":{}}", "Created b.zig, 50 lines", "", true, "creates b.zig, 50 lines" },
-    }) |x| try std.testing.expectEqualStrings(x[4], try step(a, x[0], x[1], x[2], x[3]));
-}

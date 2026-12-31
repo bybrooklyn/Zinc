@@ -317,8 +317,19 @@ pub fn prefetchRound(c: *const Config, p: *const Ple, ps: *const PleState, token
     a.postRows(rows[0..@min(n, rows.len)]);
 }
 
+/// Whether the rows prefetchRound posted are all in p's cache.
+pub fn aheadReady(p: *const Ple) bool {
+    const a = p.ahead orelse return true;
+    return a.p != p or a.ready();
+}
+
+/// prefetchRound for every n-gram layer: `tokens` come next in st's chat, or likely do.
+pub fn prefetchNext(m: *const @import("../models/qwen4/model.zig").Model, st: *const State, tokens: []const u32, segs: []const usize) void {
+    for (m.layers, st.layers) |*layer, *ls| if (layer.ple) |*p| prefetchRound(&m.cfg, p, &ls.ple.?, tokens, segs);
+}
+
 /// prefetchRound for a round of several conversations (batch_round.Item): one post for all
-/// of them, as a post replaces the last.
+/// of them.
 pub fn prefetchBatch(c: *const Config, p: *const Ple, li: usize, items: anytype) void {
     if (!round_ahead) return;
     const a = p.ahead orelse return;

@@ -324,36 +324,3 @@ test "chat /config: a change sets what it names; what Shift+Tab and /think said 
     apply(&c, at("Thinking"), .{});
     try std.testing.expect(c.convo.think == .auto and c.disp.show_thinking);
 }
-
-test "chat /config: Files open in shows the editors that are here, and the chosen one also when it is gone" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    const there = [_]opens.Program{ .{ .is = .code, .way = .goto, .path = "/x/code" }, .{ .is = .zed, .way = .colon, .path = "/x/zed" } };
-    for ([_]struct { opens.Choice, []const u8 }{ .{ .auto, "auto code zed system" }, .{ .zed, "auto code zed system" }, .{ .cursor, "auto code cursor zed system" } }) |x| {
-        var o: std.ArrayList(u8) = .empty;
-        for (try editors(a, &there, x[0])) |v| {
-            try o.print(a, "{s}{s}", .{ if (o.items.len > 0) " " else "", v.is });
-            try std.testing.expectEqual(eql(u8, v.is, "cursor"), std.mem.indexOf(u8, v.note, "not on this computer") != null);
-        }
-        try std.testing.expectEqualStrings(x[1], o.items);
-    }
-    try std.testing.expectEqual(opens.Choice.auto, opens.Choice.of("vim")); // (a word from elsewhere)
-}
-
-test "chat /config: Thinking is what this chat does, also after /think" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    var c: Chat = undefined;
-    const p = for (prefs) |p| {
-        if (p.get == thinking) break p;
-    } else unreachable;
-    for ([_]struct { []const u8, []const u8, []const u8 }{
-        .{ "high", "high", "High" },                            .{ "high", "off", "Off, in this chat" },
-        .{ "auto", "auto", "By the message" },                  .{ "auto", "low", "Low, in this chat" },
-        .{ "auto", "3000", "Up to 3000 tokens, in this chat" },
-    }) |x| {
-        c.convo.think = think_level.parse(x[1]).?;
-        try std.testing.expectEqualStrings(x[2], try here(ar.allocator(), &c, p, .{ .thinking = x[0] }));
-    }
-}

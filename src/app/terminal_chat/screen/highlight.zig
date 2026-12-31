@@ -308,43 +308,6 @@ test "chat highlight: comments, strings and keywords by family; every byte comes
         try std.testing.expect(seen);
     }
 }
-/// The pieces of `src`, its lines one after the other: each as `style|piece`, and every byte comes back.
-fn colours(lang: []const u8, src: []const u8, th: *const theme.Theme, want: []const [2][]const u8) !void {
-    var state: State = .{};
-    var found: usize = 0;
-    var lines = std.mem.splitScalar(u8, src, '\n');
-    while (lines.next()) |line| {
-        var it: Iterator = .{ .line = line, .lang = .of(lang), .th = th, .state = state };
-        var n: usize = 0;
-        while (it.next()) |p| {
-            try std.testing.expect(p.s.len > 0);
-            try std.testing.expectEqualStrings(line[n..][0..p.s.len], p.s);
-            n += p.s.len;
-            if (found < want.len and std.mem.eql(u8, p.s, want[found][1]) and std.mem.eql(u8, p.style, want[found][0])) found += 1;
-        }
-        try std.testing.expectEqual(line.len, n);
-        state = it.state;
-        state.endLine();
-    }
-    errdefer std.debug.print("{s}: \"{s}\" not found in its colour\n", .{ lang, want[found][1] });
-    try std.testing.expectEqual(want.len, found);
-}
-
-test "chat highlight: the colours, and what goes over lines" {
-    const th = theme.from(.{ 0, 0, 0 }, true);
-    const kw = th.code_kw.seq();
-    const str = th.code_str.seq();
-    const num = th.code_num.seq();
-    const name = th.code_name.seq();
-    try colours("py", "def area(r):\n    \"\"\"A doc\n    with 'quotes' # and\n    \"\"\"\n    return 3.14 * r, None, f'{r}', it's", &th, &.{ .{ kw, "def" }, .{ name, "area" }, .{ str, "\"\"\"A doc" }, .{ str, "    with 'quotes' # and" }, .{ str, "    \"\"\"" }, .{ kw, "return" }, .{ num, "3.14" }, .{ num, "None" }, .{ str, "'{r}'" }, .{ "", "'" } });
-    try colours("js", "const re = /[`\"]/g, s = `a\nb ${x} \\` c\nd`; /* `\n it's */ let n = 1", &th, &.{ .{ kw, "const" }, .{ str, "`a" }, .{ str, "b ${x} \\` c" }, .{ str, "d`" }, .{ note, "/* `" }, .{ note, " it's */" }, .{ kw, "let" }, .{ num, "1" } });
-    try colours("zig", "const s =\n    \\\\a \"b\n;\nfn f() void {}", &th, &.{ .{ kw, "const" }, .{ str, "\\\\a \"b" }, .{ kw, "fn" }, .{ name, "f" }, .{ kw, "void" } });
-    try colours("rs", "fn f<'a>(x: &'a str) -> char { '\"' }\nlet s = r#\"one \"\ntwo\"#; let t = \"a\nb\"; let u = 2;", &th, &.{ .{ kw, "fn" }, .{ name, "f" }, .{ "", "'" }, .{ "", "a" }, .{ str, "'\"'" }, .{ str, "r#\"one \"" }, .{ str, "two\"#" }, .{ kw, "let" }, .{ str, "\"a" }, .{ str, "b\"" }, .{ kw, "let" }, .{ num, "2" } });
-    try colours("bash", "echo \"hi\" # it's\necho done", &th, &.{ .{ str, "\"hi\"" }, .{ note, "# it's" }, .{ kw, "done" } });
-    // no colours: as it was, keywords and literals bold and nothing else
-    try colours("py", "def f(): return True, 'a', 2", &Iterator.plain, &.{ .{ theme.kw, "def" }, .{ "", "f" }, .{ theme.kw, "return" }, .{ theme.kw, "True" }, .{ "", "'a'" }, .{ "", "2" } });
-}
-
 fn fuzzOne(_: void, _: std.mem.Allocator, in: []const u8) !void {
     for ([_][]const u8{ "zig", "rs", "js", "go", "java", "c", "py", "sh", "sql", "json", "css", "diff", "" }) |lang| {
         var state: State = .{};

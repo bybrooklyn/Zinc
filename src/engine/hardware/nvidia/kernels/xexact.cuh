@@ -688,52 +688,41 @@ extern "C" __global__ void k_xe_g_route(const float *l, unsigned E, unsigned k, 
 
 // ---- Multi-row batched verify / serving experts (Issue #3): 1 weight load per distinct expert ----
 
-// Group (row r, hit i) pairs across n <= 16 rows by physical slot/expert id.
+// Group (row r, hit i) pairs across n <= 16 rows by physical slot/expert id, a thread a pair; a
+// slot's pairs past 16 start another group.
 // grp[0] = ng; grp[1 + g*18] = slot, [1] = cnt (1..16), [2+p] = (r << 4) | i.
 #ifndef XE_ROWS_ONLY
-extern "C" __global__ void __launch_bounds__(32) k_xe_group_rows(const unsigned *table, unsigned n, unsigned tstride, unsigned *grp) {
-    __shared__ unsigned s_sl[128];
-    __shared__ unsigned s_cnt[128];
-    __shared__ unsigned s_pair[128][16];
-    unsigned lane = threadIdx.x;
-    unsigned ng = 0;
-    for (unsigned r = 0; r < n; r++) {
-        const unsigned *row = table + (size_t)r * tstride;
-        unsigned c = row[0];
-        for (unsigned i = 0; i < c; i++) {
-            unsigned sl = row[1 + i];
-            unsigned found = ng;
-            for (unsigned base = 0; base < ng; base += 32) {
-                unsigned g = base + lane;
-                unsigned m = __ballot_sync(0xffffffffu, g < ng && s_sl[g] == sl && s_cnt[g] < 16);
-                if (m) {
-                    found = base + __ffs(m) - 1;
-                    break;
-                }
-            }
-            if (found == ng) {
-                if (lane == 0) {
-                    s_sl[ng] = sl;
-                    s_cnt[ng] = 1;
-                    s_pair[ng][0] = (r << 4) | i;
-                }
-                ng++;
-            } else if (lane == 0) {
-                unsigned p = s_cnt[found];
-                s_pair[found][p] = (r << 4) | i;
-                s_cnt[found] = p + 1;
-            }
-            __syncwarp();
+extern "C" __global__ void __launch_bounds__(128) k_xe_group_rows(const unsigned *table, unsigned n, unsigned tstride, unsigned *grp) {
+    __shared__ unsigned s_sl[128], s_g[128], s_pre[4];
+    unsigned t = threadIdx.x, lane = t & 31, w = t >> 5, r = t >> 3, i = t & 7;
+    const unsigned *row = table + (size_t)r * tstride;
+    bool on = r < n && i < row[0];
+    unsigned sl = on ? row[1 + i] : 0u;
+    s_sl[t] = on ? sl : ~0u;
+    __syncthreads();
+    unsigned before = 0, all = 0, first = t; // the slot's pairs in front of this one, all of them, its group's first
+    for (unsigned q = 0; q < 8 * n; q++)
+        if (s_sl[q] == sl) {
+            if (q <= t && all % 16 == 0) first = q;
+            if (q < t) before++;
+            all++;
         }
+    bool head = on && before % 16 == 0;
+    unsigned heads = __ballot_sync(0xffffffffu, head);
+    if (lane == 0) s_pre[w] = __popc(heads);
+    __syncthreads();
+    unsigned g = __popc(heads & ((1u << lane) - 1u)), ng = 0;
+    for (unsigned k = 0; k < 4; k++) {
+        if (k < w) g += s_pre[k];
+        ng += s_pre[k];
     }
-    if (lane == 0) grp[0] = ng;
-    for (unsigned g = 0; g < ng; g++) {
-        unsigned cnt = s_cnt[g];
-        unsigned *dst = grp + 1 + g * 18;
-        if (lane == 0) dst[0] = s_sl[g];
-        if (lane == 1) dst[1] = cnt;
-        if (lane < cnt) dst[2 + lane] = s_pair[g][lane];
-    }
+    s_g[t] = g;
+    __syncthreads();
+    if (t == 0) grp[0] = ng;
+    if (!on) return;
+    unsigned *dst = grp + 1 + s_g[first] * 18;
+    if (head) dst[0] = sl, dst[1] = all - before < 16 ? all - before : 16;
+    dst[2 + before % 16] = (r << 4) | i;
 }
 #endif
 

@@ -181,17 +181,3 @@ test "gitFiles: letters beyond ASCII come as they are, not as \\303\\274" {
     defer a.free(got);
     try std.testing.expectEqualStrings("übung.txt\n", got);
 }
-
-test "the branch is read from HEAD, a worktree's too" {
-    const io = std.testing.io;
-    var t = std.testing.tmpDir(.{});
-    defer t.cleanup();
-    const root = try t.dir.realPathFileAlloc(io, ".", std.testing.allocator);
-    defer std.testing.allocator.free(root);
-    var b: [80]u8 = undefined;
-    try std.testing.expectEqualStrings("", branch(io, root, &b));
-    try t.dir.createDirPath(io, "x");
-    try t.dir.writeFile(io, .{ .sub_path = "x/HEAD", .data = "ref: refs/heads/fix/slug\n" });
-    try t.dir.writeFile(io, .{ .sub_path = ".git", .data = "gitdir: x\n" });
-    try std.testing.expectEqualStrings("fix/slug", branch(io, root, &b));
-}

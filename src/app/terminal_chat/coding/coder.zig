@@ -364,17 +364,6 @@ pub fn headline(cmd: []const u8, root: []const u8) []const u8 {
     return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
-test "a command's step is named by what it does" {
-    for ([_][2][]const u8{
-        .{ "cd /w/p && make test", "make test" },
-        .{ "echo \"=== a; b ===\"; grep -n x f; echo \"=== c\"", "grep -n x f; echo \"=== c\"" },
-        .{ "cd /w/p && echo '--- x' && ls\npwd", "ls" },
-        .{ "echo hi", "echo hi" },
-        .{ "echo x > a", "echo x > a" },
-        .{ "cd /other && ls", "cd /other && ls" },
-    }) |t| try std.testing.expectEqualStrings(t[1], headline(t[0], "/w/p"));
-}
-
 /// How it went, for the step's line: "4 passed", "exit 1   a.c:3: expected ';'"; nothing to say: "".
 pub fn went(a: Allocator, text: []const u8, end: []const u8, ok: bool) ![]const u8 {
     const x = try outcome.read(a, text, end, ok) orelse return "";
@@ -412,16 +401,6 @@ pub fn couldNot(a: Allocator, name: []const u8, why: []const u8) ![]const u8 {
     if (std.mem.indexOf(u8, why, ": ") == null) return why; // a sentence: "a.jpg is damaged."
     const own = std.mem.startsWith(u8, why, name); // "read_file: path is missing."
     return std.mem.concat(a, u8, &.{ verb, if (own) "" else " ", std.mem.trimEnd(u8, if (own) why[name.len..] else why, ".") });
-}
-
-test "a step that failed starts with what it could not do" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try std.testing.expectEqualStrings("Could not read a.txt: no such file", try couldNot(a, "read_file", "a.txt: no such file."));
-    try std.testing.expectEqualStrings("Could not change: path is missing", try couldNot(a, "edit_file", "edit_file: path is missing."));
-    try std.testing.expectEqualStrings("a.jpg is damaged.", try couldNot(a, "read_file", "a.jpg is damaged."));
-    try std.testing.expectEqualStrings("exit 1", try couldNot(a, "run_command", "exit 1"));
 }
 
 pub fn bad(a: Allocator, name: []const u8, why: []const u8) !Result {

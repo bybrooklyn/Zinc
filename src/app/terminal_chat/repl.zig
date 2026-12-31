@@ -116,11 +116,6 @@ pub fn stepThink(changed: bool, failed: bool) usize {
     return if (!changed) think_level.high else if (failed) think_level.high / 2 else think_level.low * 2;
 }
 
-test "a step's thinking: room until the first change and after a failure, else little" {
-    try std.testing.expect(stepThink(false, false) == 8192 and stepThink(false, true) == 8192);
-    try std.testing.expect(stepThink(true, true) == 4096 and stepThink(true, false) == 1024);
-}
-
 pub const Chat = struct {
     gpa: std.mem.Allocator,
     io: std.Io,

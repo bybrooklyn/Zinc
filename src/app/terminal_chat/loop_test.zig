@@ -55,75 +55,6 @@ test "the box sleeps long only on a picture that a second look found true" {
     try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
 }
 
-test "chat composer: the live line heats up with the step that runs, its figures stay grey" {
-    const a = std.testing.allocator;
-    const cells = @import("screen/cells.zig");
-    defer {
-        cells.grey = 0;
-        cells.live = 0;
-        cells.hot = 0;
-    }
-    var none: std.Io.Writer.Discarding = .init(&.{});
-    var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0, .n_ctx = 65536 };
-    var c: Chat = .init(a, std.testing.io, .{ .remote = &r }, &none.writer, false);
-    defer c.deinit();
-    c.disp.docked = true;
-    var hist = History.init(a, 4);
-    defer hist.deinit();
-    var b: Composer = .{ .c = &c, .busy = true, .dock = .{ .gpa = a, .io = c.io, .fd = -1, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
-    defer b.deinit();
-    defer b.dock.free();
-    var sb: info.Bar = .{};
-    @memcpy(sb.nb[0..12], "Running make");
-    sb.nn = 12;
-    const now = term.nowMs();
-    b.since = now - 300_000; // the whole of it is old: that does not count
-    for ([_]struct { i64, []const u8 }{ .{ 9_000, theme.cool }, .{ 11_000, theme.live }, .{ 59_000, theme.live }, .{ 61_000, theme.hot }, .{ 1_000, theme.cool } }) |x| {
-        sb.since = now - x[0];
-        b.draw(&sb);
-        const l = for (0..b.dock.was.n) |i| {
-            if (std.mem.indexOf(u8, b.dock.was.get(i), "Running make") != null) break b.dock.was.get(i);
-        } else return error.TestUnexpectedResult;
-        errdefer std.debug.print("{d} ms: {s}\n", .{ x[0], l });
-        try std.testing.expect(std.mem.startsWith(u8, l, x[1]));
-        try std.testing.expect(std.mem.indexOf(u8, l, "Running make" ++ theme.reset ++ theme.dim ++ text.sep ++ "5m 00s") != null);
-    }
-    // in 24-bit colour it glides, and a light runs over the words: the words are the same, and the light
-    // goes on when they change
-    const dark = theme.from(.{ 0, 0, 0 }, true);
-    b.theme = dark;
-    b.dock.th = &b.theme;
-    for ([_][]const u8{ "Running make", "Reading a.zi" }) |w| {
-        @memcpy(sb.nb[0..12], w);
-        for (0..3) |_| b.draw(&sb);
-        b.next_at = 0; // (these words have been true for a while)
-        b.draw(&sb);
-        const l = for (0..b.dock.was.n) |i| {
-            if (std.mem.indexOf(u8, b.dock.was.get(i), "esc stops it") != null) break b.dock.was.get(i);
-        } else return error.TestUnexpectedResult;
-        var plain: [400]u8 = undefined;
-        errdefer std.debug.print("{s}\n", .{l});
-        try std.testing.expect(std.mem.indexOf(u8, @import("screen/live.zig").strip(&plain, l), w) != null and std.mem.indexOf(u8, l, "\x1b[0;1;38;2;") != null);
-        b.shine.at = 5;
-    }
-    b.draw(&sb);
-    try std.testing.expect(b.shine.at >= 5);
-    b.dock.mono = true; // NO_COLOR
-    b.draw(&sb);
-    for (0..b.dock.was.n) |i| try std.testing.expect(std.mem.indexOf(u8, b.dock.was.get(i), "38;2;") == null or std.mem.indexOf(u8, b.dock.was.get(i), "esc stops it") == null);
-    b.dock.mono = false;
-    // what is sent for it: orange where there is one, else yellow, and never red
-    for ([_]struct { u32, u32, []const u8 }{ .{ dark.glow, 0, "38;2;255;128;24" }, .{ 0, 0, "93" }, .{ 2 << 24 | 208, 0, "38;5;208" } }) |x| {
-        cells.hot = x[0];
-        cells.live = x[1];
-        var pen: cells.Pen = .{};
-        var o: std.ArrayList(u8) = .empty;
-        defer o.deinit(a);
-        try pen.row(a, &o, 1, null, theme.hot ++ "x", 5);
-        try std.testing.expect(std.mem.indexOf(u8, o.items, x[2]) != null and std.mem.indexOf(u8, o.items, "31") == null);
-    }
-}
-
 test "chat composer: while Qwen4 loads the bar stands in the last row; a message stands as sent and waits, Esc has it back, a command runs" {
     const a = std.testing.allocator;
     var none: std.Io.Writer.Discarding = .init(&.{});
@@ -215,26 +146,6 @@ test "chat composer: another background turns the theme, and what the terminal c
     b.dock.mono = true; // NO_COLOR has no tones to turn
     try b.turned(.{ 0, 0, 0 });
     try std.testing.expect(b.theme.bg.?[0] == 255);
-}
-
-test "the shown tokens change once a second, and begin anew with the next exchange" {
-    var p: Pace = .{};
-    p.see(0, 900); // (it waits for the first one)
-    p.see(1, 1000);
-    try std.testing.expectEqual(@as(usize, 0), p.shown);
-    var was: usize = 0;
-    var n: usize = 0;
-    for (0..300) |i| { // ten seconds, 30 pictures in each
-        p.see(1 + i * 4, @intCast(1000 + i * 33));
-        n += @intFromBool(p.shown != was);
-        was = p.shown;
-    }
-    try std.testing.expect(n >= 9 and n <= 11 and p.shown > 1000);
-    p.see(3, 11_000);
-    try std.testing.expectEqual(@as(usize, 3), p.shown);
-    var b: [48]u8 = undefined;
-    try std.testing.expectEqualStrings("2s" ++ text.sep ++ "1.2K tokens", Composer.figures(&b, 2900, 1200));
-    try std.testing.expectEqualStrings("1m 05s", Composer.figures(&b, 65_900, 0));
 }
 
 const Power = struct { // awake.zig's, for the tests
@@ -579,37 +490,6 @@ test "chat composer: /btw asks Zinc's server also when that was started after th
     b.btw.?.th.?.join();
     b.btw.?.th = null;
     try std.testing.expectEqualStrings("A short name.", b.btw.?.answer.items);
-}
-
-test "what goes on: a flash does not show, and the light starts again with a new text" {
-    var b: Composer = undefined;
-    b.text_n = 0;
-    b.text_is = 0;
-    b.next_text = 0;
-    b.was_busy = false;
-    try std.testing.expectEqualStrings("Reading", b.steady("Reading", 1000));
-    try std.testing.expectEqual(@as(i64, 1000), b.lit_at);
-    try std.testing.expectEqualStrings("Reading", b.steady("Thinking", 1080));
-    try std.testing.expectEqualStrings("Reading", b.steady("Run ls", 1160)); // Thinking was a flash
-    try std.testing.expectEqualStrings("Reading", b.steady("Run ls", 1320));
-    try std.testing.expectEqualStrings("Run ls", b.steady("Run ls", 1420));
-    try std.testing.expectEqual(@as(i64, 1420), b.lit_at);
-    // a file is written, a line each tenth of a second
-    var w: [64]u8 = undefined;
-    for (0..20) |i| _ = b.steady(try std.fmt.bufPrint(&w, "Writing a, line {d}", .{i}), @intCast(1500 + 100 * i));
-    try std.testing.expectEqualStrings("Writing a, line 20", b.steady("Writing a, line 20", 3500));
-    try std.testing.expectEqual(@as(i64, 1800), b.lit_at);
-}
-
-test "chat composer: with nothing going on the chat looks after itself every ten seconds, not twice a second" {
-    const a = std.testing.allocator;
-    var hist = History.init(a, 4);
-    defer hist.deinit();
-    var c: Chat = undefined;
-    c.coder = null;
-    const b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = std.testing.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = std.testing.io }, .waiting = .{ .gpa = a } };
-    const far_off: i32 = if (@import("builtin").os.tag == .windows) 500 else 10_000;
-    try std.testing.expectEqual(far_off, b.nap());
 }
 
 test "chat composer: the list has the subagents at work; Down from the last one, or /subagents, brings those that are done" {

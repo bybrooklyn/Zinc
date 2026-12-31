@@ -58,3 +58,4 @@ typedef uint2 zu2;
 #include "matvec/dflash.cuh"
 #include "dspine2.cuh"
 #include "matvec/round_routing.cuh"
+#include "matvec/gdn_keep.cuh"
