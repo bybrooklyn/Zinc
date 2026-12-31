@@ -9,7 +9,8 @@ const std = @import("std");
 const hal = @import("../../hardware/hal.zig");
 const Model = @import("../../models/qwen4/model.zig").Model;
 const State = @import("../../models/qwen4/state.zig").State;
-const Dev = @import("../../text_generation/one_step/devstep.zig").Dev;
+const devstep = @import("../../text_generation/one_step/devstep.zig");
+const Dev = devstep.Dev;
 const prefill = @import("../../prompt_processing/prefill.zig");
 const round_dev = @import("round_dev.zig");
 const round_x = @import("round_x.zig");
@@ -69,6 +70,8 @@ pub const Verify = struct {
     slen: usize = 0, // floats of a GDN layer's state and conv history
     hlen: usize = 0,
     ple_dev: bool = false, // this round's PLE rows are in the device rings (pleLand)
+    keep_tab: Ptr = 0, // keepLayers' table of the GDN layers, then its counters
+    keep_sent: [][8]Ptr = &.{}, // what the table holds
     scratch: bool = false, // the pass needs scratch state (gdn_tree.scratchFloats)
     long: bool = false, // the set of runLong: logits by head, GdnSave.x
     head_lo: usize = 0, // the row logits starts at
@@ -310,6 +313,45 @@ pub const Verify = struct {
         const cd = 2 * c.num_k_heads * c.k_head_dim + vd;
         const r = v.seg_off[si];
         try d.gdnKeep(c, li, &ls.gdn.?, n, off(x.raw, r * cd), off(x.z, r * vd), off(x.a, r * nv), off(x.b, r * nv), off(o, r * vd), off(qkv, r * cd));
+    }
+
+    /// The first n rows of path 0 into every GDN layer's state, in one launch with gdnKeep's bits (CUDA; the
+    /// model's shape); false: layer by layer.
+    fn keepLayers(v: *Verify, d: *Dev, c: anytype, n: usize) !bool {
+        if (hal.metal or v.tree == null or v.long or !devstep.gdnRowsShape(c)) return false;
+        var tab: [64][8]Ptr = undefined;
+        var L: usize = 0;
+        for (v.gdn, d.gdn) |g, gd| if (g) |x| {
+            if (L == tab.len) return false;
+            tab[L] = .{ gd.?.s, x.raw, gd.?.conv, gd.?.hist, x.a, x.b, gd.?.a_exp, gd.?.dt_bias };
+            L += 1;
+        };
+        if (L == 0) return false;
+        const floats = L * @sizeOf([8]Ptr) / 4;
+        if (v.keep_tab == 0) {
+            if (d.k_keep_layers == null) d.k_keep_layers = try d.gpu.func("k_gdn_keep_layers");
+            const a = v.arena.allocator();
+            const zero = try a.alloc(f32, L * c.num_k_heads);
+            @memset(zero, 0);
+            const sent = try a.alloc([8]Ptr, L);
+            @memset(sent, @splat(0));
+            const p = try v.alloc(d, floats + zero.len);
+            try d.gpu.put(off(p, floats), zero);
+            v.keep_sent = sent;
+            v.keep_tab = p;
+        }
+        if (!std.mem.eql(u8, std.mem.sliceAsBytes(v.keep_sent), std.mem.sliceAsBytes(tab[0..L]))) { // (another chat's states)
+            @memcpy(v.keep_sent, tab[0..L]);
+            try d.gpu.put(v.keep_tab, @ptrCast(v.keep_sent));
+        }
+        var t = v.keep_tab;
+        var cnt = off(v.keep_tab, floats);
+        var K: u32 = @intCast(c.conv_kernel);
+        var rep: u32 = @intCast(c.num_v_heads / c.num_k_heads);
+        var nn: u32 = @intCast(n);
+        var p = [_]?*anyopaque{ &t, &cnt, &K, &rep, &nn };
+        try d.gpu.launch(d.k_keep_layers.?, .{ @intCast(c.num_v_heads), @intCast(L), 1 }, .{ devstep.gdn_rows_threads, 1, 1 }, 0, &p);
+        return true;
     }
 
     fn gdnRows(v: *Verify, d: *Dev, c: anytype, ls: anytype, li: usize, si: usize, n: usize, o: Ptr, qkv: Ptr) !void {
@@ -591,8 +633,9 @@ pub fn keep(m: *const Model, st: *State, d: *Dev, si: usize, tokens: []const u32
     errdefer d.gpu.segAbort();
     d.gdn_on_dev = true;
     defer d.gdn_on_dev = false;
+    const kept = si == 0 and try v.keepLayers(d, c, n);
     for (st.layers, v.gdn, v.attn, v.ple, 0..) |*ls, g, at, p, li| {
-        if (g != null and rerun) {
+        if (g != null and rerun and !kept) {
             if (v.tree == null) {
                 try v.restartGdn(d, ls, li);
                 if (st.decode_profile) |profile| profile.device_restore_bytes += (ls.gdn.?.s.len + ls.gdn.?.hist.len) * @sizeOf(f32);

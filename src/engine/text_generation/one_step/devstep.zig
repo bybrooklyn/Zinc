@@ -129,6 +129,7 @@ pub const Dev = struct {
     kn: ?[3]hal.Func = null, // chunk GDN kernels, looked up once
     k128: ?hal.Func = null,
     krows: ?hal.Func = null, // k_gdn_conv_head_rowsn, likewise
+    k_keep_layers: ?hal.Func = null, // k_gdn_keep_layers, likewise
     kc: ?[3]hal.Func = null, // chunkwise GDN: prep, state, out
     kc_st_120: bool = false, // k_gdn_state_tc120 (64 cols/block, dynamic smem)
     scr: Ptr = 0, // its scratch (W, U, L), grown on demand
