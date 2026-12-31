@@ -506,6 +506,7 @@ test "nothing found: no instructions" {
     defer tmp.cleanup();
     var buf: [1024]u8 = undefined;
     const root = try a.dupe(u8, buf[0..try tmp.dir.realPath(io, &buf)]);
+    try tmp.dir.createDirPath(io, ".git"); // a project of its own: this repository has a CLAUDE.md
     const got = try load(a, io, try std.fmt.allocPrint(a, "{s}/nohome", .{root}), root);
     try std.testing.expectEqual(@as(usize, 0), got.labels.len);
     try std.testing.expectEqualStrings("", got.text);

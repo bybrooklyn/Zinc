@@ -238,6 +238,7 @@ test {
     _ = @import("cli/chat/last.zig");
     _ = @import("cli/chat/qr.zig");
     _ = @import("cli/chat/remote_auth.zig");
+    _ = @import("cli/chat/remote_srv.zig");
     _ = @import("cli/draft_default.zig");
     _ = @import("cli/small_head.zig");
     _ = @import("cli/small_pull.zig");

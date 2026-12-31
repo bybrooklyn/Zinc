@@ -2,7 +2,7 @@
 const std = @import("std");
 
 /// They hold colours as data: the terminal's own (cells.zig), and a picture's name in its cells.
-const free = [_][]const u8{ "cli/chat/theme.zig", "cli/chat/cells.zig" };
+const free = [_][]const u8{ "cli/chat/theme.zig", "cli/chat/cells.zig", "cli/chat/qr.zig" }; // (a QR code is black on white in any theme)
 
 test "theme: no colour is written by its number outside of theme.zig" {
     const a = std.testing.allocator;
