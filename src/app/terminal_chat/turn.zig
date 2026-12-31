@@ -174,7 +174,7 @@ pub const Engine = struct {
     max_tokens: usize = 0,
     seed: ?u64 = null,
     ascii_only: bool = false,
-    /// saved states kept (ZINC_CHAT_MARKS, default 3)
+    /// saved states kept (default 3)
     keep: usize = 3,
     marks: std.ArrayList(Mark) = .empty,
     encoded: std.AutoHashMapUnmanaged(u64, Enc) = .empty,

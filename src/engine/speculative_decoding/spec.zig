@@ -1,6 +1,5 @@
 //! Speculative decoding: drafts from a drafter, verification in batched rounds, rollback of
 //! rejected tokens, and the adaptive draft depth.
-const debug_env = @import("debug_env");
 /// Own dice: a drafter that draws its guesses (DSpine2, for a request that samples). The
 /// caller sets `ask` before propose (null: the likeliest token, as ever); propose leaves in
 /// `drawn` what it drew at each position. The verifier checks position i against drawn i
@@ -83,11 +82,6 @@ pub fn priorDefault() bool {
 pub fn adaptDefault() bool {
     const v = libc.getenv("ZINC_SPEC_FIXED") orelse return true;
     return std.mem.eql(u8, std.mem.span(v), "0") or v[0] == 0; // 0 or empty: not set
-}
-
-/// Two-branch rounds at this temperature (ZINC_TREE_GREEDY=1: only greedy ones, as before).
-pub fn treeAt(temperature: f32) bool {
-    return temperature <= 0 or !debug_env.treeGreedy();
 }
 
 /// Online draft depth (Options.adapt): each draft position's acceptance (given the ones
@@ -453,13 +447,6 @@ pub const MtpDrafter = struct {
     min_p: f32 = 0,
     conf: [32]f32 = undefined, // the last proposal's top probabilities
     n_conf: usize = 0,
-    /// The first draft's runner-up as a second branch (sibling(); ZINC_SPEC_SIBLING=n): sib_len
-    /// tokens, the head drafting on from it; sib_at: the history length they are for.
-    sib_len: usize = 0,
-    sib: [8]u32 = undefined,
-    sib_n: usize = 0,
-    sib_at: usize = 0,
-    sib_hidden: []f32 = &.{}, // the head's streams after the first draft's entry
     /// A prompt's entries wait here for the first draft (flush), only the newest `window`:
     /// the head reads them on the CPU at ~0.4 ms each (12 s of a 29K prompt's 26).
     late_h: std.ArrayList(f32) = .empty,
@@ -478,14 +465,13 @@ pub const MtpDrafter = struct {
 
     pub fn init(alloc: std.mem.Allocator, mtp: *Mtp) !MtpDrafter {
         const w = mtp.state.streams.len;
-        const hidden = try alloc.alloc(f32, 3 * w);
+        const hidden = try alloc.alloc(f32, 2 * w);
         const min_p: f32 = if (std.c.getenv("ZINC_SPEC_MIN_P")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
-        const window = if (std.c.getenv("ZINC_MTP_WINDOW")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch default_window else default_window;
-        return .{ .mtp = mtp, .alloc = alloc, .hidden = hidden[0..w], .mark_hidden = hidden[w..][0..w], .sib_hidden = hidden[2 * w ..], .min_p = min_p, .window = window };
+        return .{ .mtp = mtp, .alloc = alloc, .hidden = hidden[0..w], .mark_hidden = hidden[w..], .min_p = min_p, .window = default_window };
     }
 
     pub fn deinit(self: *MtpDrafter, alloc: std.mem.Allocator) void {
-        alloc.free(self.hidden.ptr[0 .. 3 * self.hidden.len]);
+        alloc.free(self.hidden.ptr[0 .. 2 * self.hidden.len]);
         self.seen.deinit(self.alloc);
         self.late_h.deinit(self.alloc);
         self.late_t.deinit(self.alloc);
@@ -507,8 +493,7 @@ pub const MtpDrafter = struct {
     fn next(self: *MtpDrafter, hidden: ?[]const f32, token: u32, pos: usize, i: usize) !u32 {
         const m = self.mtp;
         const want_conf = i < self.conf.len;
-        // (a sibling branch reads the first draft's whole row)
-        if (want_conf and self.sib_len == 0 and m.topOn() and (hidden != null or m.chainOn())) {
+        if (want_conf and m.topOn() and (hidden != null or m.chainOn())) {
             const r = try m.draftTop(hidden, token, pos);
             self.conf[i] = r.conf;
             self.n_conf = i + 1;
@@ -575,19 +560,12 @@ pub const MtpDrafter = struct {
         const pos = m.state.pos + if (joined) self.late_t.items.len else 0;
         var path: f32 = 1;
         self.n_conf = 0;
-        self.sib_n = 0;
         var n: usize = 0;
         while (n < out.len) : (n += 1) {
             const chained = n > 0 and m.chainOn();
             const h: ?[]const f32 = if (n == 0) self.hidden else if (chained) null else m.hidden() catch break;
             const tok = (if (n == 0 and joined) self.joinedDraft(history[history.len - 1]) else self.next(h, if (n == 0) history[history.len - 1] else out[n - 1], pos + n, n)) catch break;
             self.fed = true;
-            if (n == 0 and self.sib_len > 0) if (self.runnerUp(tok)) |t| {
-                self.sib[0] = t;
-                self.sib_n = 1;
-                self.sib_at = history.len;
-                if (m.hidden()) |hh| @memcpy(self.sib_hidden, hh) else |_| self.sib_n = 0;
-            };
             if (self.min_p > 0 and n < self.n_conf) {
                 path *= self.conf[n];
                 if (path < self.min_p) break;
@@ -596,13 +574,6 @@ pub const MtpDrafter = struct {
         }
         if (!self.fed) return 0;
         m.truncate(pos + 1) catch @panic("mtp truncate: invalid position"); // keep only the teacher-forced entry
-        if (self.sib_n > 0 and self.sib_len > 1) { // the sibling's own chain, then cut back
-            while (self.sib_n < @min(self.sib_len, self.sib.len)) : (self.sib_n += 1) {
-                const h = if (self.sib_n == 1) self.sib_hidden else (m.hidden() catch break);
-                self.sib[self.sib_n] = m.draftNext(h, self.sib[self.sib_n - 1], pos + self.sib_n) catch break;
-            }
-            m.truncate(pos + 1) catch @panic("mtp truncate: invalid position");
-        }
         self.drafted = true;
         return n;
     }
@@ -639,34 +610,6 @@ pub const MtpDrafter = struct {
             self.n_conf = i + 1;
         }
         return if (self.mtp.vocab) |v| v[j] else @intCast(j);
-    }
-
-    /// The best draft but `best` of the last draft's logits (as a token id).
-    fn runnerUp(self: *MtpDrafter, best: u32) ?u32 {
-        const m = self.mtp;
-        const lg = m.state.logits[0..m.logitRows()];
-        var j: ?usize = null;
-        for (lg, 0..) |v, i| {
-            const t: u32 = if (m.vocab) |vv| vv[i] else @intCast(i);
-            if (t == best or !std.math.isFinite(v)) continue;
-            if (j == null or v > lg[j.?]) j = i;
-        }
-        const i = j orelse return null;
-        return if (m.vocab) |vv| vv[i] else @intCast(i);
-    }
-
-    /// The second branch: the last proposal's runner-up chain (a two-branch round's).
-    pub fn sibling(self: *MtpDrafter) Drafter {
-        return .{ .ctx = self, .propose = sibPropose };
-    }
-
-    fn sibPropose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
-        const self: *MtpDrafter = @ptrCast(@alignCast(ctx));
-        if (self.sib_n == 0 or history.len != self.sib_at) return 0;
-        const n = @min(self.sib_n, out.len);
-        @memcpy(out[0..n], self.sib[0..n]);
-        self.sib_n = 0;
-        return n;
     }
 
     fn accept(ctx: *anyopaque, tokens: []const u32, streams: []const f32) void {

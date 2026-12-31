@@ -382,7 +382,7 @@ fn propose(s: *Scheduler, t: *Ticket, chats: usize) !void {
     // a second branch: alone, on the device trunk (Session's two-branch rounds); a grammar
     // advances while walking, so one path only. Only a slotted stream's branch the
     // device round can run (an unattached stream runs on the host this tick).
-    if (alone and s.bd != null and devSlotted(s, &ss.st) and t.constraint == null and spec.treeAt(t.params.temperature)) if (o.alt) |a| {
+    if (alone and s.bd != null and devSlotted(s, &ss.st) and t.constraint == null) if (o.alt) |a| {
         const got = @min(a.propose(a.ctx, ss.history.items, r.alt[0..out.len]), out.len);
         while (r.alt_n < got and r.alt[r.alt_n] < V) r.alt_n += 1;
         const alt = r.alt[0..r.alt_n];

@@ -17,43 +17,6 @@ const expectSameState = verify_test.expectSameState;
 const near = verify_test.near;
 const expectMirror = verify_test.expectMirror;
 
-test "the MTP head's runner-up as a second branch: two-branch rounds, plain decoding's tokens" {
-    const saved = saveEvict();
-    defer restoreEvict(saved);
-    _ = pc.setenv("ZINC_SPEC_EVICT", "0", 1);
-    const gpa = testing.allocator;
-    var rig: Rig = undefined;
-    try rig.init(gpa);
-    defer rig.deinit();
-    const dev = try devstep.Dev.init(gpa, rig.gpu, &rig.model);
-    defer dev.deinit();
-    defer devstep.gpu_attn = false;
-    devstep.gpu_attn = true;
-    var mtp: session_zig.TinyMtp = undefined;
-    try mtp.init(gpa, &rig.model);
-    defer mtp.deinit(gpa);
-    mtp.head.useGpu(rig.gpu);
-    const prompt = [_]u32{ 11, 22, 33, 44, 55 };
-    var plain = try rig.session(gpa, dev);
-    defer plain.deinit();
-    const cont = try plain.generate(gpa, &prompt, 24, null, .{});
-    defer gpa.free(cont);
-    for ([_]usize{ 1, 3 }) |len| for ([_]bool{ false, true }) |adapt| {
-        mtp.drafter.sib_len = len;
-        var s = try rig.session(gpa, dev);
-        defer s.deinit();
-        s.speculative = .{ .drafter = mtp.drafter.drafter(), .max_draft = 3, .alt = mtp.drafter.sibling(), .adapt = adapt };
-        const got = try s.generate(gpa, &prompt, 24, null, .{});
-        defer gpa.free(got);
-        try testing.expectEqualSlices(u32, cont, got);
-        if (!adapt) {
-            if (dev.ad == null or dev.ad_failed) return error.SkipZigTest; // no mirror: chains only
-            try testing.expect(s.spec_stats.tree_rounds > 0);
-        }
-    };
-    mtp.drafter.sib_len = 0;
-}
-
 test "the MTP head on its own device step: after truncations, a straight-fed head's drafts" {
     const gpa = testing.allocator;
     var rig: Rig = undefined;

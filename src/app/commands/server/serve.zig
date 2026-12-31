@@ -109,7 +109,7 @@ pub fn sampleDefaults(alloc: std.mem.Allocator, json: ?[]const u8) sampler.Sampl
 /// --vram-keep / --expert-cache-max: VRAM left free for other programs, and the most the
 /// experts hold in VRAM, for a card shared with another server (vram_knobs.zig, docs/26 §11.1).
 /// The API key may come from ZINC_API_KEY instead (kept out of the process list).
-/// --gen-timeout / --gen-idle (else ZINC_GEN_TIMEOUT / ZINC_GEN_IDLE, else config.json
+/// --gen-timeout / --gen-idle (else config.json
 /// "gen_timeout" / "gen_idle"; default 3600 / 300, 0 off): a reply ends (finish length)
 /// past that long in all, or that long with no progress (engine/text_generation/choosing_words/gen_limit.zig).
 /// --host IP: the bind address (config "host", default 127.0.0.1); config "tailscale": also
@@ -138,18 +138,13 @@ fn fitLine(out: *std.Io.Writer, ctx: usize, fit: usize, given: bool) !void {
     if (ctx > fit) try out.print("zn serve: --ctx {d} is past the {d} tokens the RAM budget holds: longer conversations are refused for memory, and replies are cut there\n", .{ ctx, fit });
 }
 
-/// The time caps on each reply: the flags, else the environment, else config.json.
+/// The time caps on each reply: the flags, else config.json.
 fn genLimit(io: std.Io, arena: std.mem.Allocator, home: []const u8, max_s: ?u64, idle_s: ?u64) engine.gen_limit.Limit {
     const gl = engine.gen_limit;
     const run_ = @import("running.zig");
-    const env = struct {
-        fn get(n: [*:0]const u8) ?[]const u8 {
-            return if (libc.getenv(n)) |v| std.mem.span(v) else null;
-        }
-    }.get;
     return .secs(
-        gl.pick(max_s, env("ZINC_GEN_TIMEOUT"), run_.configSecs(io, arena, home, "gen_timeout"), gl.default_timeout_s),
-        gl.pick(idle_s, env("ZINC_GEN_IDLE"), run_.configSecs(io, arena, home, "gen_idle"), gl.default_idle_s),
+        gl.pick(max_s, run_.configSecs(io, arena, home, "gen_timeout"), gl.default_timeout_s),
+        gl.pick(idle_s, run_.configSecs(io, arena, home, "gen_idle"), gl.default_idle_s),
     );
 }
 
@@ -573,9 +568,6 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     if (settings.conv) |cv| cv.turn = settings.turn;
     const prefix_every: ?usize = if (std.c.getenv("ZINC_PREFIX_EVERY")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch null else null;
     if (prefix_every) |n| prefixes.every = n;
-    // ZINC_PREFIX_WIDE=N: marks every 4096 past N tokens (default 8192; 0: every ZINC_PREFIX_EVERY throughout)
-    const prefix_wide: ?usize = if (std.c.getenv("ZINC_PREFIX_WIDE")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch null else null;
-    if (prefix_wide) |n| prefixes.wide_from = n;
     if (serial) settings.prefixes = &prefixes;
     var sessions = try slots.Slots.init(gpa, &model, settings, n_sessions, budget);
     defer sessions.deinit();
@@ -590,7 +582,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // continuous batching (drafts too: each slot its own MTP head, rounds batched);
     // ZINC_SERIAL=1 serves one request at a time instead
     const sched: ?*Scheduler = if (!serial)
-        try Scheduler.create(gpa, io, &sessions, .{ .chunk_most = 2048, .prefix_budget = prefix_budget, .prefix_every = prefix_every, .prefix_wide = prefix_wide, .mtp = if (mtp.head) |*h| h else null, .dspine2 = dflash.ds, .conv_idle_ns = conv_idle_min * 60 * std.time.ns_per_s, .mem_wait_ms = @as(u64, queue_timeout_s) * 1000 })
+        try Scheduler.create(gpa, io, &sessions, .{ .chunk_most = 2048, .prefix_budget = prefix_budget, .prefix_every = prefix_every, .mtp = if (mtp.head) |*h| h else null, .dspine2 = dflash.ds, .conv_idle_ns = conv_idle_min * 60 * std.time.ns_per_s, .mem_wait_ms = @as(u64, queue_timeout_s) * 1000 })
     else
         null;
     defer if (sched) |s| s.destroy();
@@ -721,7 +713,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     // while serve takes requests (the scheduler runs it when idle); ZINC_WARM=0: off
     if (sched != null) @import("../../../engine/prompt_processing/warm_prompt.zig").kick(scfg) else @import("../../../engine/prompt_processing/warm_prompt.zig").now(scfg);
     loading.done();
-    @import("../../setup/gpu_back.zig").start(io, engine.offload.needed(&model) / 2 + (1 << 30), gpu != null, @import("running.zig").isOff(io, arena, home, "ZINC_GPU_RESTART", "gpu_restart"), if (scfg.restart == null) null else restartWhole);
+    @import("../../setup/gpu_back.zig").start(io, engine.offload.needed(&model) / 2 + (1 << 30), gpu != null, @import("running.zig").isOff(io, arena, home, "gpu_restart"), if (scfg.restart == null) null else restartWhole);
     @import("../../../engine/chats/prefix_cache.zig").base_at_once = @import("../../../engine/prompt_processing/warm_prompt.zig").slow();
     const clean = try http.serve(gpa, scfg, out);
     // stopped (operating_systems/shutdown.zig): streams ended at their next token, the queue got 503s;

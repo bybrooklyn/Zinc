@@ -109,10 +109,11 @@ pub fn tag() u64 {
     // (the 0 was a switch that is gone: without it the chats saved before would not be found)
     h.update(&.{ @intFromBool(trunk_q4), @intFromBool(trunk_q6), 0, fineGl(), quant_version });
     h.update(std.mem.asBytes(&mixTag()));
-    for ([_][*:0]const u8{ "ZINC_GPU_WEIGHTS", "ZINC_GPU_EXACT", "ZINC_GPU_FINE", "ZINC_GPU_ACT8", "ZINC_TRUNK_Q4_KEEP" }) |n| {
+    for ([_][*:0]const u8{ "ZINC_GPU_WEIGHTS", "ZINC_GPU_EXACT", "ZINC_GPU_FINE", "ZINC_GPU_ACT8" }) |n| {
         h.update(std.mem.span(libc.getenv(n) orelse "\x00unset"));
         h.update("\x00");
     }
+    h.update("\x00unset\x00"); // a fifth switch that is gone, for the same reason
     return h.final();
 }
 
@@ -158,8 +159,8 @@ fn sensitive(model: *const Model, m: Mat, c: Class) bool {
 
 /// The one rule: bits per weight (4, 6 or 8 = int8) `m` is stored with in a packed trunk, by
 /// class. The plan, the upload, the sizes and the kernel dispatch all follow it (packFor).
-/// Without a mix: ZINC_TRUNK_Q4 packs all 4-bit but the sensitive ones (int8)
-/// and the ZINC_TRUNK_Q4_KEEP classes (int8); ZINC_TRUNK_Q6 packs all 6-bit.
+/// Without a mix: ZINC_TRUNK_Q4 packs all 4-bit but the sensitive ones (int8);
+/// ZINC_TRUNK_Q6 packs all 6-bit.
 pub fn packBits(model: *const Model, m: Mat) u8 {
     if (!Gpu.q8Ok(m)) return 8;
     const c = classOf(model, m) orelse return 8;
@@ -169,7 +170,7 @@ pub fn packBits(model: *const Model, m: Mat) u8 {
         b = t[@backingInt(c)];
         if (b == 4 and sensitive(model, m, c)) b = 8;
     } else if (trunk_q4) {
-        b = if (inList(env("ZINC_TRUNK_Q4_KEEP", ""), c)) 8 else if (sensitive(model, m, c)) 8 else 4;
+        b = if (sensitive(model, m, c)) 8 else 4;
     } else if (trunk_q6) b = 6;
     return b;
 }
@@ -209,12 +210,10 @@ pub fn q6Excluded(model: *const Model, m: Mat) bool {
     return c == .router;
 }
 
-/// Matrices excluded from 4-bit trunk: precision-sensitive hyper-connections, gdn_ab, and routers,
-/// and without a mix the classes named in ZINC_TRUNK_Q4_KEEP (inList names; default none).
+/// Matrices excluded from 4-bit trunk: precision-sensitive hyper-connections, gdn_ab, and routers.
 pub fn q4Excluded(model: *const Model, m: Mat) bool {
     if (q6Excluded(model, m)) return true;
     const c = classOf(model, m) orelse return true;
-    if (mix == null and inList(env("ZINC_TRUNK_Q4_KEEP", ""), c)) return true; // sweeps: these classes stay int8 (a mix says it itself)
     return sensitive(model, m, c);
 }
 

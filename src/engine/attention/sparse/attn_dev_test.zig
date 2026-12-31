@@ -246,7 +246,7 @@ test "GPU attention without room: index keys alone, some layers on the CPU, or a
     var cnt = layerCount(t.dev.ad.?);
     try testing.expect(cnt[0] + cnt[1] == 2 and cnt[1] >= 1 and attn_dev.picks > p0);
     try testing.expect(worstRel(want, got) < 1e-4);
-    // without them (ZINC_IDX_KEYS=0): one whole layer, the other on the CPU
+    // without them: one whole layer, the other on the CPU
     attn_dev.keys_mode = false;
     defer attn_dev.keys_mode = true;
     t.dev.ad.?.dropMirror();

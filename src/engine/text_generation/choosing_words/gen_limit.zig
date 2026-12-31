@@ -86,10 +86,8 @@ pub const Limit = struct {
 };
 
 /// Seconds from the flag, else the environment's value, else config.json's, else `default`.
-pub fn pick(flag: ?u64, env: ?[]const u8, saved: ?u64, default: u64) u64 {
-    if (flag) |f| return f;
-    if (env) |e| if (std.fmt.parseInt(u64, std.mem.trim(u8, e, " "), 10)) |v| return v else |_| {};
-    return saved orelse default;
+pub fn pick(flag: ?u64, saved: ?u64, default: u64) u64 {
+    return flag orelse saved orelse default;
 }
 
 var fake: u64 = 0;
@@ -139,10 +137,7 @@ test "the log line names the cap and its flag" {
 }
 
 test "pick: flag, then environment, then config, then the default" {
-    try std.testing.expectEqual(@as(u64, 5), pick(5, "7", 9, 1));
-    try std.testing.expectEqual(@as(u64, 7), pick(null, "7", 9, 1));
-    try std.testing.expectEqual(@as(u64, 0), pick(null, "0", 9, 1)); // 0: off
-    try std.testing.expectEqual(@as(u64, 9), pick(null, "x", 9, 1)); // a bad value is ignored
-    try std.testing.expectEqual(@as(u64, 9), pick(null, null, 9, 1));
-    try std.testing.expectEqual(@as(u64, 1), pick(null, null, null, 1));
+    try std.testing.expectEqual(@as(u64, 5), pick(5, 9, 1));
+    try std.testing.expectEqual(@as(u64, 9), pick(null, 9, 1));
+    try std.testing.expectEqual(@as(u64, 1), pick(null, null, 1));
 }

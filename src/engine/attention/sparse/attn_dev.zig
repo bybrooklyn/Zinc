@@ -194,7 +194,7 @@ pub var idx_fp8 = false;
 pub fn idxFp8AtInit() bool {
     return if (libc.getenv("ZINC_IDX_FP8")) |v| v[0] != '0' else idx_fp8;
 }
-/// Keys-only layers when whole ones do not fit (ZINC_IDX_KEYS=0 at use: off, those on the CPU).
+/// Keys-only layers when whole ones do not fit (false, in tests: those on the CPU).
 pub var keys_mode = true;
 /// The lazy long grant (needLong): ON when the plan sets it (ZINC_LONG_KEYS=1; a plan with
 /// --long-reserve already reserved the keys). Off by default until measured on the real model.
@@ -369,7 +369,6 @@ pub const AttnDev = struct {
 
     // Attention for one written token (card/steps.zig)
     pub const begin = steps.begin;
-    pub const keysOff = steps.keysOff;
     pub const setMeta = steps.setMeta;
     pub const layer = steps.layer;
     pub const layerWithQuant = steps.layerWithQuant;

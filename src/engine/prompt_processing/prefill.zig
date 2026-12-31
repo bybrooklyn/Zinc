@@ -174,7 +174,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per: usize, logits:
         if (st.taps) |tp| if (tp.slot(m.layers.len) != null) { // the final mix, of the last token alone
             st.streams = row(ch.streams, n - 1, H4);
             hyper.pre(c, st, &m.mixer, st.x[0..H], null);
-            tp.put(m.layers.len, n - 1, st.x[0..H], st.streams);
+            tp.put(m.layers.len, n - 1, st.x[0..H]);
         };
         if (sink) |s| s.put(chunk, ch.streams[0 .. n * H4]);
         st.streams = row(ch.streams, n - 1, H4);
@@ -221,7 +221,7 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
     if (layer.moe.bp) |bp| if (!st.bf16_experts) @import("../experts/loading/small_ram/xtier.zig").soon(bp, n, c.top_k);
     if (layer.ple) |*p| plePart(c, st, p, &ls.ple.?, ch, chunk);
     pre(c, st, &layer.attn_hc, ch, n, true);
-    if (st.taps) |tp| for (0..n) |t| tp.put(li, t, row(ch.xs, t, H), row(ch.streams, t, H * c.hc_count));
+    if (st.taps) |tp| for (0..n) |t| tp.put(li, t, row(ch.xs, t, H));
     switch (layer.kind) {
         .linear_attention => gdnPart(c, st, li, &layer.gdn.?, &ls.gdn.?, ch, n),
         .indexed_attention => try attnPart(c, st, &layer.attn.?, &ls.attn.?, li, ch, n, p0),

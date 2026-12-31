@@ -4,7 +4,6 @@
 //! xslots.zig picks what they hold. A slot holds an expert as the file stores it (8x128 tiles
 //! and f16 scales, BP2/BP3/Q4: bpx.cacheable), so a fill is a copy; the kernels (xexact.cuh)
 //! decode the tiles and give the CPU's bits.
-const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
 const hal = @import("../../hardware/hal.zig");
@@ -56,11 +55,11 @@ pub var fail_copy: ?usize = null;
 pub var one_size = false;
 /// Make a cache with no slots rather than none (serve, when xadapt may grow it).
 pub var keep_empty = false;
-/// ZINC_ROUTE_ROWS=0: a round routes a row a launch, as before (A/B); tests set it.
-pub var route_rows_on: ?bool = null;
+/// Tests set it false: a round routes a row a launch, as where the kernels are missing.
+pub var route_rows_on = true;
 
 pub fn rowsBatched() bool {
-    return route_rows_on orelse debug_env.routeRows();
+    return route_rows_on;
 }
 
 /// A chain of launches to run beside a multi-row experts call (Vulkan overlap): step i goes
@@ -87,12 +86,9 @@ pub const Side = struct {
 };
 pub var side: ?*Side = null; // set around one multi-row experts call by its caller
 
-/// ZINC_XCACHE_FILLS (a token), ZINC_XCACHE_STRATA=N (Strata's batched swaps, N fills a round).
+/// ZINC_XCACHE_FILLS (a token).
 pub fn envOpts() xslots.Opts {
-    // STRATA is the base preset: the settings below still apply on top of it
-    const strata = libc.getenv("ZINC_XCACHE_STRATA");
-    var o: xslots.Opts = if (strata) |v| xslots.Opts.strata(@min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 16)) else .{}; // (rowbuf: fills x a slot, pinned)
-    if (strata == null) o.empty_fills = 32;
+    var o: xslots.Opts = .{ .empty_fills = 32 };
     if (libc.getenv("ZINC_XCACHE_FILLS")) |v| {
         o.fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.fills);
         o.empty_fills = o.fills;
@@ -498,18 +494,4 @@ test "no cache when a token can pick more experts than the hit lists hold" {
     // returns before touching the GPU
     const gpu: *Gpu = undefined;
     try std.testing.expect(try XCache.init(std.testing.allocator, gpu, 2, 64, 128, 128, 1 << 30, max_hits + 1, .{}) == null);
-}
-
-test "ZINC_XCACHE_STRATA is a preset: the other settings still apply on top" {
-    const setenv = @import("../../../operating_systems/pc.zig").setenv;
-    const ue = struct {
-        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-    };
-    defer _ = ue.unsetenv("ZINC_XCACHE_STRATA");
-    defer _ = ue.unsetenv("ZINC_XCACHE_FILLS");
-    _ = setenv("ZINC_XCACHE_STRATA", "16", 1);
-    _ = setenv("ZINC_XCACHE_FILLS", "5", 1);
-    const o = envOpts();
-    try std.testing.expectEqual(@as(usize, 5), o.fills);
-    try std.testing.expectEqual(xslots.Opts.strata(16).every, o.every);
 }

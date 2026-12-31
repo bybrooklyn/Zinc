@@ -156,7 +156,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     for (m.layers, st.layers) |*layer, *ls| { // n-gram rows: read ahead (ple.round_ahead)
         if (layer.ple) |*p| @import("../../engram/ple.zig").prefetchRound(c, p, &ls.ple.?, tokens, segs);
     }
-    if (st.taps) |tp| try tp.ensureRound(gpu, n, c.hc_count);
+    if (st.taps) |tp| try tp.ensureRound(gpu, n);
     if (ga) |a| try a.beginRound(st, segs);
     const q_dim = c.num_heads * c.head_dim;
     const kv_dim = c.num_kv_heads * c.head_dim;
@@ -186,7 +186,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
         }
         try prefill_dev.preAdd(d, b, c, &layer.attn_hc, d.attn_norm[li], n, true, pending);
         pending = null;
-        if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, n, c.hc_count, b.normed, b.gate, b.streams);
+        if (st.taps) |tp| try tp.capture(gpu, d.k.mix, li, n, c.hc_count, b.normed, b.gate);
         switch (layer.kind) {
             .linear_attention => {
                 // the projections land in the round's saves (a cut back reruns from them)
@@ -270,7 +270,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
     }
     // every position's logits, the new KV rows and the streams: one wait
     try prefill_dev.preAdd(d, b, c, &m.mixer, d.mixer_norm, n, false, pending);
-    if (st.taps) |tp| try tp.capture(gpu, d.k.mix, m.layers.len, n, c.hc_count, b.normed, b.gate, b.streams);
+    if (st.taps) |tp| try tp.capture(gpu, d.k.mix, m.layers.len, n, c.hc_count, b.normed, b.gate);
     if (d.qd) |q| if (qch.enabled()) try q.apply(gpu, b.x, n);
     if (v.long) { // the rows' logits as the walk asks for them (verify_dev.head)
         if (ga) |a| try a.sendRound(n);

@@ -2,8 +2,7 @@
 //! replays traces through it). Each layer owns slots [base[l], base[l+1]).
 //! lfu (default): every use bumps the expert's count, halved every `half` tokens; a token's misses are candidates, and after the token the `fills` that gain most over their layer's
 //! weakest slot are admitted. lru2 (the old one, for tests and replays): least recently
-//! used, admitted on the second miss, first come in layer order. Strata's batched swaps are
-//! lfu with every 2, margin 1.5, min_count 2, half 16.6 (x0.92 a round) and many fills.
+//! used, admitted on the second miss, first come in layer order.
 const std = @import("std");
 
 pub const Policy = enum { lru2, lfu };
@@ -20,16 +19,9 @@ pub const Opts = struct {
     empty_fills: usize = 0, // extra admissions a token into empty slots (fast cold-cache warmup)
     half: f32 = 64, // lfu: tokens for a count to halve
     res_layers: usize = 0, // xcache: the first layers are resident (no slots)
-    every: u32 = 1, // lfu: admit every this many tokens, the round's misses together
     margin: f32 = 0, // lfu: a candidate must beat its layer's weakest slot by more
-    min_count: f32 = 0, // lfu: ... and count at least this
     rebal: u32 = 0, // tokens between per-layer quota rebalances (shares); 0: fixed quotas
     bits: [2]u8 = .{ 4, 4 }, // xcache: the widest gate_up and down formats (a slot's size)
-
-    /// Strata's adaptation (docs/research/strata-comparison.md section 1).
-    pub fn strata(fills: usize) Opts {
-        return .{ .fills = fills, .every = 2, .margin = 1.5, .min_count = 2, .half = 16.6 };
-    }
 };
 
 pub const Slots = struct {
@@ -163,7 +155,7 @@ pub const Slots = struct {
     pub fn beginToken(s: *Slots) void {
         s.fills_left = s.o.fills;
         s.drop(); // left by a failed step
-        if (s.token % @max(1, s.o.every) == 0) s.n_cand = 0;
+        s.n_cand = 0;
         s.token +%= 1;
     }
 
@@ -230,7 +222,7 @@ pub const Slots = struct {
     /// When empty_fills > fills, empty slots (vsc < 0) may admit up to empty_fills per token
     /// while evictions (vsc >= 0) stay capped at fills.
     pub fn endToken(s: *Slots) void {
-        if (s.o.policy != .lfu or s.n_cand == 0 or s.token % @max(1, s.o.every) != 0) return;
+        if (s.o.policy != .lfu or s.n_cand == 0) return;
         @memset(s.vok, false);
         const cap_empty = @min(max_fills, @max(s.o.fills, s.o.empty_fills));
         var empty_left: usize = cap_empty -| s.n_pending;
@@ -240,7 +232,6 @@ pub const Slots = struct {
             var gain: f32 = s.o.margin;
             for (s.cand[0..s.n_cand], 0..) |i, ci| {
                 if (s.slot_of[i] != -1) continue; // cached, or picked already
-                if (s.o.min_count > 0 and s.score(i) < s.o.min_count) continue;
                 const w = max_classes * (i / s.experts) + @as(usize, s.classOf(i));
                 if (!s.vok[w]) {
                     s.vic[w], s.vsc[w] = s.weakest(w / max_classes, @intCast(w % max_classes));

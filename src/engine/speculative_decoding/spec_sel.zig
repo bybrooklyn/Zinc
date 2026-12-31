@@ -152,11 +152,11 @@ pub const Sel = struct {
     }
 
     /// The drive is asked now for what the round's tokens routed to last time and is not in memory:
-    /// a layer names its experts only when it is reached. ZINC_DRAFT_AHEAD=0: off.
+    /// a layer names its experts only when it is reached.
     fn ahead(s: *Sel) void {
         s.n_early = 0;
         const t = xtier.filePages() orelse return;
-        if (s.log.tier == null or !aheadOn()) return;
+        if (s.log.tier == null) return;
         for (0..s.log.L) |li| for (s.toks[0..s.n], 0..) |tok, r| {
             const g = s.table.get(sr.keyOf(if (r == 0) s.prev else s.toks[r - 1], tok, s.pair)) orelse continue;
             for (g[li * s.log.k ..][0..s.log.k]) |e| {
@@ -229,11 +229,6 @@ fn lead(a: []const u32, b: []const u32) usize {
     var i: usize = 0;
     while (i < a.len and i < b.len and a[i] == b[i]) i += 1;
     return i;
-}
-
-fn aheadOn() bool {
-    const v = std.c.getenv("ZINC_DRAFT_AHEAD") orelse return true;
-    return v[0] != '0';
 }
 
 fn env(name: [*:0]const u8, want: []const u8) bool {

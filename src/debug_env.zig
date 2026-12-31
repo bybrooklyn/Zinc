@@ -362,11 +362,6 @@ fn zeroDisables(value: ?[:0]const u8) ?bool {
     return !std.mem.eql(u8, value orelse return null, "0");
 }
 
-fn firstByteNotZero(value: ?[:0]const u8) bool {
-    const v = value orelse return true;
-    return v[0] != '0';
-}
-
 pub fn pfAttn() bool {
     return read("ZINC_PF_ATTN", bool, notZero);
 }
@@ -416,10 +411,6 @@ pub fn routePredict() ?[:0]const u8 {
     return read("ZINC_ROUTE_PREDICT", ?[:0]const u8, ownedString);
 }
 
-pub fn routeRows() bool {
-    return read("ZINC_ROUTE_ROWS", bool, firstByteNotZero);
-}
-
 pub fn attnHeads() bool {
     return read("ZINC_ATTN_HEADS", bool, present);
 }
@@ -448,14 +439,6 @@ pub fn mtpHost() bool {
     return read("ZINC_MTP_HOST", bool, present);
 }
 
-pub fn mtpLowrankCheck() bool {
-    return read("ZINC_MTP_LOWRANK_CHECK", bool, present);
-}
-
-pub fn noForcedBatch() bool {
-    return read("ZINC_NO_FORCED_BATCH", bool, present);
-}
-
 pub fn noFuse() bool {
     return read("ZINC_NO_FUSE", bool, present);
 }
@@ -468,10 +451,6 @@ pub fn serialShared() bool {
     return read("ZINC_SERIAL_SHARED", bool, present);
 }
 
-pub fn treeGreedy() bool {
-    return read("ZINC_TREE_GREEDY", bool, present);
-}
-
 pub fn mtpChain() bool {
     return read("ZINC_MTP_CHAIN", bool, notZero);
 }
@@ -480,10 +459,6 @@ pub fn mtpChain() bool {
 pub fn subagents() ?usize {
     const v = std.c.getenv("ZINC_SUBAGENTS") orelse return null;
     return std.fmt.parseInt(usize, std.mem.span(v), 10) catch null;
-}
-
-pub fn longLookup() bool {
-    return read("ZINC_LONG_LOOKUP", bool, notZero);
 }
 
 pub fn pfAhead() bool {

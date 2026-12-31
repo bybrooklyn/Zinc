@@ -63,8 +63,8 @@ const most_mapping = 128;
 pub var map_first: bool = true;
 /// Without a step for so long, the experts are not wired any more.
 pub var idle_ns: u64 = 5 * std.time.ns_per_s;
-/// The CPU and the GPU share one power budget: what waits here sleeps, and few threads read. ZINC_XGPU_CALM=0,
-/// to measure: it spins, and all threads read.
+/// The CPU and the GPU share one power budget: what waits here sleeps, and few threads read.
+/// Tests turn it off: then it spins, and all threads read.
 pub var calm: bool = true;
 pub var calm_asked: bool = true;
 /// How often memory is looked at, and how long it has to be enough before the experts are wired again.
@@ -856,7 +856,6 @@ fn made(d: *Dev, model: *const Model) bool {
         d.xs = null;
     };
     if (d.xs == null) {
-        if (std.c.getenv("ZINC_XGPU_CALM")) |v| calm_asked = v[0] != '0';
         var why: []const u8 = "no kernel for them";
         d.xs = XGpu.init(d.gpa, d.gpu, model, t) catch |e| no: {
             why = @errorName(e);

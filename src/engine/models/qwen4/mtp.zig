@@ -13,7 +13,6 @@ const trunk_cache = @import("../../hardware/trunk_cache.zig");
 const mtp_x = @import("mtp_x.zig");
 const mtp_file = @import("mtp_file.zig");
 const trunk8 = @import("../../hardware/cpu/trunk8.zig");
-const lowrank = @import("../../speculative_decoding/drafters/lowrank_head.zig");
 const predict_trace = @import("../../experts/choosing/predict_trace.zig");
 const mem = @import("../../memory_planner/mem.zig");
 
@@ -54,16 +53,7 @@ pub const Mtp = struct {
     x_failed: bool = false, // its experts failed to load after their room was given: not again
     /// Why drafts run on the host (null: its own device step); said by `where`.
     host_why: ?[]const u8 = "no GPU",
-    /// Host drafts' head (ZINC_MTP_LOWRANK): the low-rank head's candidates, k a shard, scored
-    /// exactly; lr_check also runs the exact head and counts agreement. head_ns: the head's
-    /// time over host_drafts drafts (exact or low-rank).
-    lr: ?lowrank.LowRank = null,
-    lr_k: usize = 8,
-    lr_shards: usize = 16,
-    lr_check: bool = false,
-    lr_full: []f32 = &.{},
-    lr_seen: u64 = 0,
-    lr_agree: u64 = 0,
+    /// The host head's time over host_drafts drafts.
     head_ns: u64 = 0,
     host_drafts: u64 = 0,
     /// ZINC_MTP_CHAIN: drafts chain in VRAM (setChain): each draft's final streams stay in
@@ -124,8 +114,6 @@ pub const Mtp = struct {
         self.owned.deinit(self.state.allocator);
         if (self.bp_bytes) |b| self.state.allocator.free(b);
         if (self.hold) |h| self.state.allocator.destroy(h);
-        if (self.lr) |*l| l.deinit(self.state.allocator);
-        self.state.allocator.free(self.lr_full);
         self.freeTails();
         self.state.deinit();
         self.decoder.deinit();
@@ -601,7 +589,7 @@ pub const Mtp = struct {
     pub const TopDraft = struct { id: u32, conf: f32 };
     pub fn topOn(self: *const Mtp) bool {
         const hal = @import("../../hardware/hal.zig");
-        return debug_env.mtpTop() and hal.vulkan() and self.dev != null and self.lr == null and !self.state.ptrace and self.dev.?.host_xl.len > @import("../../speculative_decoding/checking/round_dev.zig").argmax_split;
+        return debug_env.mtpTop() and hal.vulkan() and self.dev != null and !self.state.ptrace and self.dev.?.host_xl.len > @import("../../speculative_decoding/checking/round_dev.zig").argmax_split;
     }
     pub fn draftTop(self: *Mtp, state_hidden: ?[]const f32, token: u32, pos: usize) !TopDraft {
         const d = self.dev.?;
@@ -612,14 +600,7 @@ pub const Mtp = struct {
         return .{ .id = if (self.vocab) |v| v[i] else i, .conf = d.step_conf };
     }
 
-    /// The low-rank head of rank r over the head's lm_head rows (after setVocab).
-    pub fn useLowRank(self: *Mtp, r: usize, iters: usize) !void {
-        if (self.lr != null) return;
-        self.lr = try lowrank.LowRank.build(self.state.allocator, self.state.pool, self.decoder.lm_head, r, iters, 0x10a);
-    }
-
-    /// A host draft's logits from st.x: the exact head's, or the low-rank candidates' (the
-    /// rest -inf).
+    /// A host draft's logits from st.x.
     fn hostHead(self: *Mtp) ![]const f32 {
         const st = &self.state;
         const lm = self.decoder.lm_head;
@@ -632,19 +613,8 @@ pub const Mtp = struct {
             self.head_ns += engine.Gpu.now() - t0;
             return lg;
         }
-        const l = &(self.lr orelse {
-            st.matvec(lm, x, lg);
-            self.head_ns += engine.Gpu.now() - t0;
-            return lg;
-        });
-        const id = l.argmax(st.pool, lm, x, self.lr_k, self.lr_shards, lg);
+        st.matvec(lm, x, lg);
         self.head_ns += engine.Gpu.now() - t0;
-        if (self.lr_check) {
-            if (self.lr_full.len == 0) self.lr_full = try st.allocator.alloc(f32, lm.rows);
-            st.matvec(lm, x, self.lr_full);
-            self.lr_seen += 1;
-            self.lr_agree += @intFromBool(sampler.argmax(self.lr_full) == id);
-        }
         return lg;
     }
 

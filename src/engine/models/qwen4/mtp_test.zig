@@ -191,33 +191,6 @@ test "a draft vocabulary drafts the argmax over its ids, and full drafts are unc
     }
 }
 
-test "host drafts through the low-rank head: the exact head's drafts, agreement counted" {
-    const gpa = testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    var base_ckpt = engine.Checkpoint.init(gpa);
-    defer base_ckpt.deinit();
-    try base_ckpt.addSafetensors(engine.testdata.model);
-    var model = try engine.Model.init(gpa, &base_ckpt, engine.testdata.config);
-    defer model.deinit();
-    var ckpt = engine.Checkpoint.init(gpa);
-    defer ckpt.deinit();
-    try ckpt.addSafetensors(try tinyMtpFile(arena.allocator(), model.cfg));
-    var heads: [2]Mtp = undefined;
-    for (&heads) |*h| h.* = try Mtp.init(gpa, &model, &ckpt);
-    defer for (&heads) |*h| h.deinit();
-    try heads[1].useLowRank(32, 2);
-    heads[1].lr_check = true;
-    var st = try engine.State.init(gpa, &model);
-    defer st.deinit();
-    const toks = [_]u32{ 231, 101, 88, 175, 303, 257, 283, 173 };
-    for (toks, 0..) |t, pos| {
-        _ = try model.step(&st, t, false);
-        try testing.expectEqual(try heads[0].draftNext(st.streams, t, pos), try heads[1].draftNext(st.streams, t, pos));
-    }
-    try testing.expect(heads[1].lr_seen == toks.len and heads[1].lr_agree == toks.len and heads[1].host_drafts == toks.len);
-}
-
 test "compact q8 rows score as the full matrix's rows" {
     const gpa = testing.allocator;
     const V = 300;

@@ -1,4 +1,3 @@
-const debug_env = @import("debug_env");
 const metal_drafts = @import("../../../engine/speculative_decoding/drafters/metal_drafts.zig");
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
@@ -177,12 +176,6 @@ pub fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out
             return 4;
         };
         try mtp.head.?.where(out);
-        // ZINC_SPEC_SIBLING=n: the first draft's runner-up and n - 1 head drafts after it as
-        // the second branch (cost-aware: spec_pick prices its experts); off by default
-        if (std.c.getenv("ZINC_SPEC_SIBLING")) |v| {
-            mtp.drafter.?.sib_len = std.math.clamp(std.fmt.parseInt(usize, std.mem.span(v), 10) catch 1, 1, 8);
-            session.speculative.?.alt = mtp.drafter.?.sibling();
-        }
     }
     var dflash: DFlash = .{};
     defer dflash.deinit();
@@ -482,8 +475,7 @@ pub const Mtp = struct {
         defer gpa.free(side);
         self.vocab = if (pkg or small) try mount.draftVocab(gpa, &self.ckpt.?, V) else null;
         if (self.vocab == null) self.vocab = try vocabFor(io, gpa, side, V, tok);
-        const low = libc.getenv("ZINC_MTP_LOWRANK") != null; // (it factors a copy of the rows)
-        if (self.vocab) |v| if (gpu != null or low or !self.head.?.setVocabInPlace(v)) try self.head.?.setVocab(v);
+        if (self.vocab) |v| if (gpu != null or !self.head.?.setVocabInPlace(v)) try self.head.?.setVocab(v);
         // 4-bit routed experts in RAM, and as bitplane rows for VRAM while drafting
         // (mtp_x.zig; ZINC_MTP_BF16=1: the mapped BF16 ones)
         // (made once: later starts read them from ~/.zinc/cache/gpu)
@@ -498,7 +490,6 @@ pub const Mtp = struct {
             if (gpu != null and engine.Mtp.xPlanned()) self.head.?.bitplaneExperts(cache) catch {};
         }
         if (gpu) |g| self.head.?.useGpu(g) else if (small) @import("../make_models/small_head.zig").keep(&self.head.?, &self.ckpt.?);
-        if (self.head.?.dev == null) try lowRank(&self.head.?);
         self.drafter = try engine.spec.MtpDrafter.init(gpa, &self.head.?);
         // ZINC_SPEC_MIN_ACCEPT=0.5: plain steps while fewer drafts are accepted (default off)
         const min: f32 = if (libc.getenv("ZINC_SPEC_MIN_ACCEPT")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else 0;
@@ -515,8 +506,7 @@ pub const Mtp = struct {
         try h.where(out);
         if (h.host_drafts > 0) {
             try out.print("  host head: {d:.3} ms a draft ({d} drafts), ", .{ ms(h.head_ns) / @as(f64, @floatFromInt(h.host_drafts)), h.host_drafts });
-            if (h.lr) |l| try out.print("low-rank rank {d}, {d} x {d} candidates", .{ l.r, h.lr_k, h.lr_shards }) else try out.print("exact over {d} rows", .{h.logitRows()});
-            if (h.lr_seen > 0) try out.print("; top-1 = the exact head's {d}/{d} ({d:.2}%)", .{ h.lr_agree, h.lr_seen, 100 * @as(f64, @floatFromInt(h.lr_agree)) / @as(f64, @floatFromInt(h.lr_seen)) });
+            try out.print("exact over {d} rows", .{h.logitRows()});
             try out.writeAll("\n");
         }
         if (h.dev == null) return;
@@ -634,23 +624,6 @@ pub const DFlash = struct {
         if (self.df) |df| df.deinit();
     }
 };
-/// ZINC_MTP_LOWRANK=r[,k[,shards]] (default k 8, shards 16): host drafts take the low-rank
-/// candidate head (lowrank_head.zig); ZINC_MTP_LOWRANK_CHECK=1 counts its agreement with the
-/// exact head. Off by default.
-fn lowRank(h: *engine.Mtp) !void {
-    const v = std.mem.span(std.c.getenv("ZINC_MTP_LOWRANK") orelse return);
-    var it = std.mem.splitScalar(u8, v, ',');
-    var n: [3]usize = .{ 0, h.lr_k, h.lr_shards };
-    for (&n) |*x| x.* = std.fmt.parseInt(usize, it.next() orelse break, 10) catch return error.InvalidLowRank;
-    if (n[0] == 0) return;
-    h.lr_k = @max(1, @min(n[1], engine.lowrank_head.max_k)); // (k = 0 indexes vals[n - 1])
-    h.lr_shards = @max(1, @min(n[2], engine.lowrank_head.max_shards));
-    h.lr_check = debug_env.mtpLowrankCheck();
-    const t0 = engine.Gpu.now();
-    try h.useLowRank(n[0], 2);
-    std.debug.print("zn: MTP low-rank head: rank {d}, {d} x {d} candidates, built in {d:.1}s\n", .{ n[0], h.lr_k, h.lr_shards, @as(f64, @floatFromInt(engine.Gpu.now() - t0)) / 1e9 });
-}
-
 /// The head's draft vocabulary (null: all of it, when the vocabulary fits in default_n): its side file, else
 /// made from the built-in calibration text's counts and the added tokens, and saved there.
 pub fn vocabFor(io: std.Io, gpa: std.mem.Allocator, head: []const u8, V: usize, tok: ?*const bpe.Tokenizer) !?[]u32 {

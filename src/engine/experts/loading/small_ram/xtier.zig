@@ -42,7 +42,7 @@ pub const Tiers = struct {
     map_capped: bool = false,
     /// WILLNEED on route, per expert: only where every file piece the expert lives in
     /// allows it (willneed.zig's probe per piece; compressed, it reads synchronously).
-    /// `willneed` is the master switch (ZINC_XTIER_WILLNEED=0, tests forcing it on);
+    /// `willneed` is the master switch (load_tier and tests turn it on);
     /// `willneed_shards` holds the verdict per expert (null: probed lazily into
     /// `wn_cache` on first route). Written before threads start, read unlocked after.
     willneed: bool = false,
@@ -53,7 +53,7 @@ pub const Tiers = struct {
     advise_hook: ?*const fn ([]const u8) void = null,
     /// A full tier swaps a resident expert out only for one it scores under this share of
     /// (hysteresis: a fluid conversation must not thrash the boundary; `beats`). 0: a lead
-    /// of one use is enough. Set from ZINC_XTIER_HYST or by load_tier (docs/38).
+    /// of one use is enough. Set by load_tier (docs/38).
     hyst: f32 = 0,
     /// Routed uses over which a score halves: a clock of uses, not of time, so an idle
     /// server keeps its history (half_per_expert uses an expert).

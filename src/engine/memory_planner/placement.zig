@@ -116,7 +116,7 @@ pub const Want = struct {
     experts_ram: ?bool = null, // ZINC_EXPERTS_RAM
     ple: u64 = 0, // what the PLE cache would hold (0: none)
     need: ?usize = null, // the context this run can reach (gen): the mirror past it goes to experts
-    long_reserve: bool = false, // --long-reserve / ZINC_LONG_RESERVE=1: keys and gather at startup
+    long_reserve: bool = false, // --long-reserve: keys and gather at startup
     kv: enum { bf16, nvfp4, int8 } = .bf16, // the KV codec the mirror is sized for (--kv)
     mirror_ctx: ?usize = null, // ZINC_MIRROR_CTX: tokens the plan reserves for the mirror (it grows past them)
     borrow: bool = false, // the cache may hold the mirror's unbuilt room (xadapt.borrow)
@@ -135,7 +135,6 @@ pub const Want = struct {
         if (env("ZINC_XRES_LAYERS")) |v| o.xres_layers = std.fmt.parseInt(usize, v, 10) catch o.xres_layers;
         if (env("ZINC_EXPERTS_RAM")) |v| o.experts_ram = !std.mem.eql(u8, v, "0");
         if (env("ZINC_GPU_ATTN")) |v| o.gpu_attn = !std.mem.eql(u8, v, "0");
-        if (env("ZINC_LONG_RESERVE")) |v| o.long_reserve = !std.mem.eql(u8, v, "0");
         if (env("ZINC_MIRROR_BORROW")) |v| o.borrow = !std.mem.eql(u8, v, "0") else if (o.lends and lendsHere()) o.borrow = true;
         if (env("ZINC_MIRROR_CTX")) |v| o.mirror_ctx = std.fmt.parseInt(usize, v, 10) catch null;
         if (env("ZINC_KV")) |s| {

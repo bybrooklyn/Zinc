@@ -444,7 +444,7 @@ fn growLong(m: *const Model, st: *State, d: *Dev, a: *@import("../../attention/s
     }
     try d.pf.ensure(d, c, cap);
     try a.roundBufs(cap);
-    if (st.taps) |tp| try tp.ensureRound(d.gpu, cap, c.hc_count);
+    if (st.taps) |tp| try tp.ensureRound(d.gpu, cap);
     try d.gpu.ensureBq(cap * c.hidden_size * c.hc_count);
     d.vfw = try Verify.init(d, m, st, cap, true);
     if (d.vfw.?.scratch) try d.vfw.?.stateBufs(d, false);

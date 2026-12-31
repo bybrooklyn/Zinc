@@ -171,20 +171,16 @@ fn budget(gpa: std.mem.Allocator, t: *const rt.Trace, mb: u64, skip: usize, quic
     try rows.append(a, .{ .name = "uniform lru1 f3", .quota = uni, .cfg = .{ .quota = uni, .mode = .lru1, .o = .{ .fills = 3 } } });
     try rows.append(a, .{ .name = "uniform 2q f3", .quota = uni, .cfg = .{ .quota = uni, .mode = .twoq, .o = .{ .fills = 3 } } });
     try rows.append(a, .{ .name = "ranked quota lfu f3 h64", .quota = glob, .cfg = .{ .quota = glob } });
-    // per-layer shares from the live counts (xshares), and Strata's batched swaps
+    // per-layer shares from the live counts (xshares)
     for ([_]u32{ 16, 64, 256 }) |rb| try rows.append(a, .{ .name = try std.fmt.allocPrint(a, "uniform lfu f3 h64 rebal{d}", .{rb}), .quota = uni, .cfg = .{ .quota = uni, .o = .{ .rebal = rb } } });
     try rows.append(a, .{ .name = "single pool lru f3", .quota = uni, .cfg = .{ .quota = uni, .mode = .pool, .o = .{ .fills = 3 } } });
     try rows.append(a, .{ .name = "single pool lru f64", .quota = uni, .cfg = .{ .quota = uni, .mode = .pool, .o = .{ .fills = 64 } } });
-    for ([_]usize{ 3, 16, 192 }) |f| try rows.append(a, .{ .name = try std.fmt.allocPrint(a, "uniform strata f{d}", .{f}), .quota = uni, .cfg = .{ .quota = uni, .o = xslots.Opts.strata(f) } });
     for ([_]f32{ 0, 0.5, 2 }) |mg| try rows.append(a, .{ .name = try std.fmt.allocPrint(a, "single pool heat f3 h64 m{d}", .{mg}), .quota = uni, .cfg = .{ .quota = uni, .mode = .heat, .o = .{ .margin = mg } } });
     if (seed) |sd| {
         try rows.append(a, .{ .name = "seeded uniform lfu f3 h64", .quota = uni, .cfg = .{ .quota = uni, .seed = sd } });
         try rows.append(a, .{ .name = "seeded lfu rebal64", .quota = uni, .cfg = .{ .quota = uni, .seed = sd, .o = .{ .rebal = 64 } } });
         try rows.append(a, .{ .name = "seeded pool heat m0.5", .quota = uni, .cfg = .{ .quota = uni, .seed = sd, .mode = .heat, .o = .{ .margin = 0.5 } } });
     }
-    var sr = xslots.Opts.strata(16);
-    sr.rebal = 64;
-    try rows.append(a, .{ .name = "uniform strata f16 rebal64", .quota = uni, .cfg = .{ .quota = uni, .o = sr } });
     try rows.append(a, .{ .name = "uniform warm-static 256", .quota = uni, .cfg = .{ .quota = uni, .mode = .warm, .warm = 256 } });
     try rows.append(a, .{ .name = "uniform static (oracle)", .quota = uni, .cfg = .{ .quota = uni, .mode = .static } });
     try rows.append(a, .{ .name = "global static (oracle)", .quota = glob, .cfg = .{ .quota = glob, .mode = .static } });
