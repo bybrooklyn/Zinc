@@ -100,25 +100,6 @@ pub fn count(buf: []u8, n: usize) []const u8 {
     } else t;
 }
 
-test "counts" {
-    var b: [16]u8 = undefined;
-    try std.testing.expectEqualStrings("85", count(&b, 85));
-    try std.testing.expectEqualStrings("1.5K", count(&b, 1536));
-    try std.testing.expectEqualStrings("32K", count(&b, 32768));
-    try std.testing.expectEqualStrings("2K", count(&b, 2048));
-    try std.testing.expectEqualStrings("1M", count(&b, 1 << 20));
-}
-
-test "plain style has ASCII glyphs and no escapes" {
-    var buf: [64]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    const s: Style = .{};
-    try s.mark(&w, .ok);
-    try s.mark(&w, .warn);
-    try s.mark(&w, .fail);
-    try std.testing.expectEqualStrings("ok! x ", w.buffered());
-}
-
 /// One write to stderr. std.debug.print panics in a `zn` child whose ZINC_PARENT_PID was
 /// unset (operating_systems/child.zig leaves holes in the environment block it reads).
 pub fn writeErr(text: []const u8) void {

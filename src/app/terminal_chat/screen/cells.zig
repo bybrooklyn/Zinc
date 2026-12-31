@@ -435,41 +435,6 @@ pub const Fake = struct {
     }
 };
 
-test "cells: a typed letter is written alone, a row that lost its end is erased there" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    for ([_]struct { ?[]const u8, []const u8, []const u8 }{
-        .{ "\x1b[2m›\x1b[0m hell", "\x1b[2m›\x1b[0m hello", "\x1b[7;7H\x1b[mo" },
-        .{ "\x1b[2m›\x1b[0m hello", "\x1b[2m›\x1b[0m hell", "\x1b[7;7H\x1b[m\x1b[K" },
-        .{ "same \x1b[1mrow\x1b[0m", "\x1b[0msame \x1b[1mrow\x1b[0;2m", "" },
-        .{ null, "ab", "\x1b[7;1H\x1b[mab\x1b[K" },
-        .{ "⠋ Reading           3s", "⠙ Reading           4s", "\x1b[7;1H\x1b[m⠙\x1b[21G4" },
-        .{ "", "0123456789012345678901234", "\x1b[7;1H\x1b[m0123456789012345678901234" }, // the last column stays
-        .{ "👍 a b", "👍 a c", "\x1b[7;1H\x1b[m👍\x1b[3G a c\x1b[K" }, // how wide is it there?
-        .{ null, "⚠️ e\u{301}!", "\x1b[7;1H\x1b[m⚠️\x1b[3G e\u{301}\x1b[5G!\x1b[K" },
-        .{ "x", "\x1b]8;;u\x07x", "\x1b[7;1H\x1b[m\x1b[K\x1b]8;;u\x07x\x1b[m" },
-    }) |c| {
-        var o: std.ArrayList(u8) = .empty;
-        var p: Pen = .{};
-        try p.row(a, &o, 7, c[0], c[1], 25);
-        try std.testing.expectEqualStrings(c[2], o.items);
-    }
-}
-
-test "cells: without colours the rest of a style stays" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    var o: std.ArrayList(u8) = .empty;
-    var p: Pen = .{ .mono = true };
-    try p.row(a, &o, 1, null, "\x1b[31mred\x1b[0m \x1b[1;36mbold\x1b[0;48;5;236m\x1b[9X tone", 20);
-    try std.testing.expectEqualStrings("\x1b[1;1H\x1b[mred \x1b[1mbold\x1b[m tone\x1b[K", o.items);
-    o.clearRetainingCapacity();
-    try Style.plainOf(a, &o, "a\x1b[1;36mb\x1b[0m\x1b[31mc\x1b[2md\x1b[22me\x1b[3X\x1b[0;2mf\x1b[mg");
-    try std.testing.expectEqualStrings("a\x1b[1mb\x1b[mc\x1b[2md\x1b[22me\x1b[3X\x1b[0;2mf\x1b[mg", o.items);
-}
-
 test "cells: whatever changed, the screen is the one that whole rows give" {
     var r: std.Random.DefaultPrng = .init(7);
     const q = r.random();

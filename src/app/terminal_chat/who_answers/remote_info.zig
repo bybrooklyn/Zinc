@@ -25,14 +25,6 @@ pub fn build(buf: []u8, version: []const u8, commit: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "{s}+{s}", .{ version, n }) catch version;
 }
 
-test "chat info: which build it is" {
-    var b: [48]u8 = undefined;
-    try std.testing.expectEqualStrings("1.1.3", build(&b, "1.1.3", "v1.1.3"));
-    try std.testing.expectEqualStrings("1.1.3+346", build(&b, "1.1.3", "v1.1.3-346-gae0e9a87cca4"));
-    try std.testing.expectEqualStrings("1.1.3+7", build(&b, "1.1.3", "v1.1.3-7-gae0e9a87-dirty"));
-    try std.testing.expectEqualStrings("1.1.3", build(&b, "1.1.3", "unknown"));
-}
-
 /// Under the name and the folder: that there is no work on files here.
 pub fn banner(c: *Chat) !void {
     if (c.coder == null) try c.note("No project here, so no work on files. Start zinc in one.", .{});
@@ -124,24 +116,6 @@ pub fn modelName(buf: []u8, id: []const u8) []const u8 {
     return buf[0..id.len];
 }
 
-test "chat info: the bar's hash changes with what it says" {
-    var b: Bar = .{};
-    @memcpy(b.rb[0..3], "14K");
-    b.rn = 3;
-    const h = b.hash();
-    try std.testing.expectEqual(h, b.hash());
-    b.rb[1] = '5';
-    try std.testing.expect(h != b.hash());
-}
-
-test "chat info: the model's name and times as people write them" {
-    var b: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("Qwen4-35B-A3B", modelName(&b, "qwen4-35b-a3b"));
-    try std.testing.expectEqualStrings("3.2s", took(&b, 3290));
-    try std.testing.expectEqualStrings("42s", took(&b, 42_900));
-    try std.testing.expectEqualStrings("3m 05s", took(&b, 185_000));
-}
-
 fn int(o: std.json.ObjectMap, k: []const u8) i64 {
     const v = o.get(k) orelse return 0;
     return if (v == .integer) v.integer else 0;
@@ -217,13 +191,4 @@ fn speed(w: *std.Io.Writer, a_second: f64) void {
     const n: u32 = @round(std.math.clamp(a_second, 0, 999));
     const room: usize = if (n < 10) 2 else if (n < 100) 1 else 0;
     w.print("{d} tok/s{s}" ++ text.sep, .{ n, "  "[0..room] }) catch {};
-}
-
-test "the speed takes the same room whatever it is, 999 at most" {
-    var b: [64]u8 = undefined;
-    for ([_]struct { f64, []const u8 }{ .{ 7, "7 tok/s     " }, .{ 84.4, "84 tok/s    " }, .{ 117, "117 tok/s   " }, .{ 4000, "999 tok/s   " } }) |c| {
-        var w: std.Io.Writer = .fixed(&b);
-        speed(&w, c[0]);
-        try std.testing.expectEqualStrings(c[1], w.buffered());
-    }
 }

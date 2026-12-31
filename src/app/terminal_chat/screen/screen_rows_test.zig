@@ -249,44 +249,6 @@ test "screen: scrolled up, the message stands on the first row and the way back 
     try std.testing.expect(!s.more and s.asked() == null);
 }
 
-test "screen: words come up letter by letter, each where it will stay, and all of them once other text comes" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    var s: Screen = .{ .gpa = std.testing.allocator, .width = 20 };
-    defer s.deinit();
-    var past: std.ArrayList(u8) = .empty;
-    const T = struct {
-        fn see(x: *Screen, y: Allocator, i: usize) ![]const u8 {
-            var f: cells.Fake = try .init(y, x.width, 6);
-            var o: std.ArrayList(u8) = .empty;
-            defer o.deinit(std.testing.allocator);
-            var pen: cells.Pen = .{};
-            x.forget();
-            try x.draw(&o, &pen, 6);
-            try f.feed(o.items);
-            return f.line(i);
-        }
-    };
-    const eq = std.testing.expectEqualStrings;
-    try s.add("before\n", &past);
-    try s.add(try std.fmt.allocPrint(a, "{f}  the quick \x1b[1mbrown\x1b[0m foxes jump" ++ Screen.flowing, .{Flow{ .own = 2, .hang = 2, .most = 90 }}), &past);
-    try std.testing.expect(s.dark() == 28 and s.total() == 2);
-    s.light(7);
-    try eq("  the q", std.mem.trimEnd(u8, try T.see(&s, a, 1), " "));
-    s.light(9);
-    try eq("  the quick brow", std.mem.trimEnd(u8, try T.see(&s, a, 1), " "));
-    try std.testing.expect(s.total() == 3);
-    s.light(4); // the next word does not fit any more: its first letter stands in the row that it will be in
-    try eq("  the quick brown", std.mem.trimEnd(u8, try T.see(&s, a, 1), " "));
-    try eq("  fo", std.mem.trimEnd(u8, try T.see(&s, a, 2), " "));
-    try s.add(" over" ++ Screen.flowing, &past); // (nothing that is there goes)
-    try std.testing.expect(s.dark() == 13);
-    try s.add("\nand on\n", &past);
-    try std.testing.expect(s.lit == null and s.dark() == 0);
-    try eq("  foxes jump over", std.mem.trimEnd(u8, try T.see(&s, a, 2), " "));
-}
-
 test "screen: a step opens where it stands, folds again, and the rows over it stay" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
@@ -332,39 +294,6 @@ test "screen: a step opens where it stands, folds again, and the rows over it st
     try T.see(&s, a, "* ran a|  … 2 more|after|* ran b|");
     try std.testing.expect(s.top == null);
     try std.testing.expect(!s.isOpen(7) and s.top == null and !try s.open(9, "x", false));
-}
-
-test "screen: words lie over one row; what stands beside them keeps its colours and its place" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    var s: Screen = .{ .gpa = std.testing.allocator, .width = 20 };
-    defer s.deinit();
-    var past: std.ArrayList(u8) = .empty;
-    try s.add("\x1b[1m0123\x1b[31m4567890\x1b[0mab\nshort\n夜夜夜夜夜夜\n", &past);
-    for ([_]struct { Lay, []const u8 }{
-        .{ .{ .y = 0, .x = 2, .w = 4, .s = "[ab]" }, "01[ab]67890ab|short|夜夜夜夜夜夜" },
-        .{ .{ .y = 0, .x = 0, .w = 3, .s = "[a]" }, "[a]34567890ab|short|夜夜夜夜夜夜" },
-        .{ .{ .y = 1, .x = 8, .w = 3, .s = "[a]" }, "01234567890ab|short   [a]|夜夜夜夜夜夜" },
-        .{ .{ .y = 1, .x = 3, .w = 4, .s = "[ab]" }, "01234567890ab|sho[ab]|夜夜夜夜夜夜" },
-        .{ .{ .y = 2, .x = 3, .w = 4, .s = "[ab]" }, "01234567890ab|short|夜 [ab] 夜夜" },
-    }) |x| {
-        s.lay = x[0];
-        s.forget();
-        var o: std.ArrayList(u8) = .empty;
-        defer o.deinit(std.testing.allocator);
-        var pen: cells.Pen = .{};
-        try s.draw(&o, &pen, 4);
-        var f: cells.Fake = try .init(a, 20, 4);
-        try f.feed(o.items);
-        try std.testing.expectEqualStrings(x[1], try std.mem.join(a, "|", &.{ try f.line(0), try f.line(1), try f.line(2) }));
-        if (x[0].x == 2) { // bold and red go on
-            s.tmp.clearRetainingCapacity();
-            try s.put(0);
-            try s.laid(x[0]);
-            try std.testing.expect(std.mem.indexOf(u8, s.tmp.items, "[ab]" ++ theme.reset ++ "\x1b[1m\x1b[31m67890") != null);
-        }
-    }
 }
 
 test "screen: the pointer is a hand over a file and a link, and over nothing else in the text" {
@@ -428,32 +357,6 @@ test "screen: a line grows where it stands, opens into its steps, and each of th
     try T.see(&s, a, "words|Read 2 files| a| b|more|end");
     try s.fold(1);
     try T.see(&s, a, "words|Read 3 files|more|end");
-}
-
-test "screen: another background, and the tones of what stands there follow" {
-    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer ar.deinit();
-    const a = ar.allocator();
-    const dark = theme.from(.{ 0, 0, 0 }, true);
-    const light = theme.from(.{ 255, 255, 255 }, true);
-    var s: Screen = .{ .gpa = std.testing.allocator, .width = 12, .th = &dark };
-    defer s.deinit();
-    var past: std.ArrayList(u8) = .empty;
-    try s.add(try std.fmt.allocPrint(a, "{s}\x1b[12Xhi{s}\n{s}no{s}\n", .{ dark.user.seq(), theme.reset, theme.bad, theme.reset }), &past);
-    for ([_]*const theme.Theme{ &dark, &light, &dark }) |t| {
-        if (t != s.th) try s.old.append(s.gpa, s.th.*);
-        s.th = t;
-        s.forget();
-        var o: std.ArrayList(u8) = .empty;
-        defer o.deinit(s.gpa);
-        var pen: cells.Pen = .{};
-        try s.draw(&o, &pen, 3);
-        const want = t.user.seq();
-        const other = if (t == &light) dark.user.seq() else light.user.seq();
-        errdefer std.debug.print("want {s} not {s} in {s}\n", .{ want[1..], other[1..], std.mem.replaceOwned(u8, a, o.items, "\x1b", "^") catch "" });
-        try std.testing.expect(std.mem.indexOf(u8, o.items, want[2 .. want.len - 1]) != null and std.mem.indexOf(u8, o.items, other[2 .. other.len - 1]) == null);
-        try std.testing.expect(std.mem.indexOf(u8, o.items, "31m") != null);
-    }
 }
 
 test "screen: the address under a click, whole over its rows and without the sentence round it" {

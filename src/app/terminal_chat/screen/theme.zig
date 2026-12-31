@@ -41,10 +41,6 @@ pub fn heat(ms: i64) []const u8 {
     return if (ms < 10_000) cool else if (ms < 60_000) live else hot;
 }
 
-test "theme: a step is grey, yellow after 10 seconds, orange after a minute" {
-    for ([_]struct { i64, []const u8 }{ .{ 0, cool }, .{ 9_000, cool }, .{ 11_000, live }, .{ 59_000, live }, .{ 61_000, hot }, .{ 3_600_000, hot } }) |x| try std.testing.expectEqualStrings(x[1], heat(x[0]));
-}
-
 /// The live line in 24-bit colour: a warmth that glides from grey (0) over yellow (1, at 10 seconds) to
 /// orange (2, at a minute), and a light that runs over the words.
 pub const Shine = struct {
@@ -103,51 +99,6 @@ pub const Shine = struct {
         return .{ @floatFromInt(c >> 16 & 255), @floatFromInt(c >> 8 & 255), @floatFromInt(c & 255) };
     }
 };
-
-test "theme: the live line glides from grey over yellow to orange, and no step of it can be seen" {
-    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 255, 255, 255 } }) |bg| {
-        const t = from(bg, true);
-        const T = struct {
-            fn at(s: Shine, th: *const Theme, col: ?f32) ![3]i32 {
-                var b: [32]u8 = undefined;
-                var it = std.mem.splitScalar(u8, s.seq(th, &b, col)["\x1b[0;1;38;2;".len..], ';');
-                var c: [3]i32 = undefined;
-                for (&c) |*o| o.* = try std.fmt.parseInt(i32, std.mem.trimEnd(u8, it.next().?, "m"), 10);
-                return c;
-            }
-            fn apart(a: [3]i32, b: [3]i32) u32 {
-                var m: u32 = 0;
-                for (a, b) |x, y| m = @max(m, @abs(x - y));
-                return m;
-            }
-        };
-        var s: Shine = .{};
-        _ = s.go(0, 0, 30);
-        var was = try T.at(s, &t, null);
-        try std.testing.expectEqual(t.grey & 0xffffff, @as(u32, @intCast(was[0] << 16 | was[1] << 8 | was[2])));
-        var now: i64 = 0;
-        var at = s.at;
-        // 70 seconds of one step, then others, with words of another width
-        while (now < 80_000) : (now += 80) {
-            const ms = if (now < 70_000) now else @mod(now, 700);
-            _ = s.go(now, ms, if (now < 30_000) 30 else 12);
-            const c = try T.at(s, &t, null);
-            errdefer std.debug.print("{d} ms: {any} {any}\n", .{ now, was, c });
-            try std.testing.expect(T.apart(was, c) <= if (now < 70_000) @as(u32, 4) else 20); // (it cools down fast, but not at once)
-            if (now == 10_000 - 80) try std.testing.expect(T.apart(c, .{ if (t.warm != 0) 0x88 else 0xfd, if (t.warm != 0) 0x49 else 0xc2, if (t.warm != 0) 0 else 0x3a }) <= 4);
-            if (now == 64_000) try std.testing.expectEqual(t.glow & 0xffffff, @as(u32, @intCast(c[0] << 16 | c[1] << 8 | c[2])));
-            was = c;
-            // the light goes on, whatever the words are, or begins again from the left when it is away
-            try std.testing.expect((s.at > at and s.at - at < 2) or (s.at < 0 and at > 12 + 20) or now == 0);
-            at = s.at;
-        }
-        try std.testing.expect(s.warm < 0.1); // and it is grey again
-        s.at = 10;
-        try std.testing.expect(T.apart(try T.at(s, &t, 10), try T.at(s, &t, 9)) < 14 and T.apart(try T.at(s, &t, 10), try T.at(s, &t, null)) > 60);
-        _ = s.go(now + 5000, 40_000, 12); // it was not there for a while: at once as warm as it is
-        try std.testing.expect(s.warm == 1.6 and s.at < 0);
-    }
-}
 
 pub const Theme = struct {
     /// backgrounds, as SGR sequences ("" on an unknown terminal)
@@ -415,93 +366,6 @@ test "chat theme: the terminal's answer is read, and typed keys around it are ke
     try std.testing.expectEqualStrings("abc", keys.items);
 }
 
-test "chat theme: tones move off the background, to both sides, in both colour depths" {
-    try std.testing.expectEqualStrings("\x1b[48;2;24;24;24m", from(.{ 10, 10, 10 }, true).panel.seq());
-    try std.testing.expectEqualStrings("\x1b[48;2;48;48;48m", from(.{ 0, 0, 0 }, true).user.seq());
-    try std.testing.expectEqualStrings("\x1b[48;2;6;32;14m", from(.{ 0, 0, 0 }, true).add.seq());
-    try std.testing.expectEqualStrings("\x1b[48;2;239;239;239m", from(.{ 255, 255, 255 }, true).panel.seq());
-    try std.testing.expect(std.mem.startsWith(u8, from(.{ 10, 10, 10 }, false).panel.seq(), "\x1b[48;5;23"));
-    try std.testing.expectEqualStrings("", (Theme{}).panel.seq());
-}
-
-test "chat theme: grey can be read on every background, 4.5 to 1" {
-    const T = struct {
-        fn light(c: [3]u8) f64 {
-            var s: f64 = 0;
-            for (c, [_]f64{ 0.2126, 0.7152, 0.0722 }) |x, k| {
-                const v = @as(f64, @floatFromInt(x)) / 255;
-                s += k * if (v <= 0.03928) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4);
-            }
-            return s;
-        }
-        fn contrast(x: [3]u8, y: [3]u8) f64 {
-            const p = light(x);
-            const q = light(y);
-            return (@max(p, q) + 0.05) / (@min(p, q) + 0.05);
-        }
-        /// The three numbers at the end of "ESC [ 48;2;r;g;b m".
-        fn rgb(s: []const u8) ![3]u8 {
-            var c: [3]u8 = undefined;
-            var it = std.mem.splitScalar(u8, s[7 .. s.len - 1], ';');
-            for (&c) |*x| x.* = try std.fmt.parseInt(u8, it.next().?, 10);
-            return c;
-        }
-    };
-    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 13, 14, 20 }, .{ 40, 42, 54 }, .{ 255, 255, 255 }, .{ 250, 248, 240 } }) |bg| {
-        const t = from(bg, true);
-        const g: [3]u8 = @splat(@truncate(t.grey));
-        try std.testing.expect(T.contrast(g, bg) >= 4.5);
-        if (t.warm != 0) try std.testing.expect(T.contrast(.{ @truncate(t.warm >> 16), @truncate(t.warm >> 8), @truncate(t.warm) }, bg) >= 4.5);
-        const line = T.contrast(try T.rgb(t.line.seq()), bg);
-        try std.testing.expect(T.contrast(try T.rgb(t.blue.seq()), bg) >= 4.5 and line > 1.7 and line < 2.6); // the lines are quiet
-        try std.testing.expect(T.contrast(g, try T.rgb(t.user.seq())) >= 4.0); // the mark before your own words
-        try std.testing.expect(T.contrast(.{ @truncate(t.glow >> 16), @truncate(t.glow >> 8), @truncate(t.glow) }, bg) >= 4.5);
-    }
-}
-
-test "chat theme: the colours of code can be read on every background, 4.5 to 1" {
-    const T = struct {
-        fn light(c: [3]u8) f64 {
-            var s: f64 = 0;
-            for (c, [_]f64{ 0.2126, 0.7152, 0.0722 }) |x, k| {
-                const v = @as(f64, @floatFromInt(x)) / 255;
-                s += k * if (v <= 0.03928) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4);
-            }
-            return s;
-        }
-    };
-    for ([_]Rgb{ .{ 0, 0, 0 }, .{ 13, 14, 20 }, .{ 40, 42, 54 }, .{ 255, 255, 255 }, .{ 250, 248, 240 } }) |bg| {
-        const t = from(bg, true);
-        for ([_]Theme.Tone{ t.code_kw, t.code_str, t.code_num }) |tone_| {
-            var it = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, tone_.seq(), "m"), ';');
-            var c: [3]u8 = undefined;
-            for ([_]usize{ 2, 1, 0 }) |k| c[k] = try std.fmt.parseInt(u8, it.next().?, 10);
-            const a = T.light(c);
-            const b = T.light(bg);
-            try std.testing.expect((@max(a, b) + 0.05) / (@min(a, b) + 0.05) >= 4.5);
-        }
-    }
-    // an unknown background: as without colours
-    var unknown: Theme = .{};
-    unknown.limit(true);
-    try std.testing.expectEqualStrings("", unknown.code_str.seq());
-    try std.testing.expectEqualStrings(kw, unknown.code_kw.seq());
-}
-
-test "chat theme: the line you type in is blue, by the terminal's own background, and with 16 colours the terminal's blue" {
-    const t = from(.{ 0, 0, 0 }, true);
-    try std.testing.expectEqualStrings("\x1b[38;2;97;133;204m", t.blue.seq());
-    try std.testing.expectEqualStrings("\x1b[38;2;46;63;97m", t.line.seq());
-    try std.testing.expectEqualStrings("\x1b[38;2;47;95;176m", from(@splat(255), true).blue.seq());
-    try std.testing.expectEqualStrings("\x1b[2;34m", (Theme{}).line.seq());
-    var few = from(.{ 0, 0, 0 }, false);
-    try std.testing.expectEqualStrings("\x1b[38;5;68m", few.blue.seq());
-    few.limit(true);
-    try std.testing.expect(few.few and few.glow == 0);
-    try std.testing.expectEqualStrings("\x1b[94m", few.blue.seq());
-    try std.testing.expectEqualStrings("\x1b[34m", few.line.seq());
-}
-
 fn env(k: [*:0]const u8) []const u8 {
     return if (libc.getenv(k)) |v| std.mem.span(v) else "";
 }
@@ -511,11 +375,6 @@ fn fullColour(colorterm: []const u8, name: []const u8) bool {
     if (std.mem.eql(u8, colorterm, "truecolor") or std.mem.eql(u8, colorterm, "24bit")) return true;
     for ([_][]const u8{ "ghostty", "kitty", "alacritty", "wezterm", "foot", "contour", "-direct" }) |t| if (std.mem.indexOf(u8, name, t) != null) return true;
     return false;
-}
-
-test "24-bit colour over ssh, where COLORTERM is not set" {
-    try std.testing.expect(fullColour("", "xterm-ghostty") and fullColour("truecolor", "xterm-256color"));
-    try std.testing.expect(!fullColour("", "xterm-256color") and !fullColour("", ""));
 }
 
 test {

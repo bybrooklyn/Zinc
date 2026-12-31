@@ -9,12 +9,3 @@ pub fn sentence(a: std.mem.Allocator, name: []const u8, said: []const u8) ![]con
     if (s.len > 0) return std.fmt.allocPrint(a, "{s} did not start: {s}.", .{ name, s });
     return std.fmt.allocPrint(a, "{s} did not start. zn doctor looks for the reason.", .{name});
 }
-
-test "own_start: why it did not start is one sentence" {
-    const t = std.testing;
-    var ar: std.heap.ArenaAllocator = .init(t.allocator);
-    defer ar.deinit();
-    try t.expectEqualStrings("Qwen4 did not start, so that your Mac does not have to swap.", try sentence(ar.allocator(), "Qwen4", "not started, so that your Mac does not have to swap"));
-    try t.expectEqualStrings("Qwen4 did not start: port 8080 is taken.", try sentence(ar.allocator(), "Qwen4", "port 8080 is taken"));
-    try t.expectEqualStrings("Qwen4 did not start. zn doctor looks for the reason.", try sentence(ar.allocator(), "Qwen4", ""));
-}

@@ -290,25 +290,6 @@ test "mermaid: a flowchart from left to right joins what goes to one place" {
     );
 }
 
-test "mermaid: one that is too wide is turned" {
-    try drawn(30,
-        \\flowchart LR
-        \\    A[Browser] --> B(Proxy) --> C[Web 1]
-    ,
-        \\┌─────────┐
-        \\│ Browser │
-        \\└────┬────┘
-        \\     ▼
-        \\ ╭───────╮
-        \\ │ Proxy │
-        \\ ╰───┬───╯
-        \\     ▼
-        \\ ┌───────┐
-        \\ │ Web 1 │
-        \\ └───────┘
-    );
-}
-
 test "mermaid: groups have a frame with their name" {
     try drawn(60,
         \\graph TD

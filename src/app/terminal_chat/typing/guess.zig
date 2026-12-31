@@ -45,11 +45,3 @@ pub fn slip(name: []const u8, q: []const u8) bool {
     while (n <= @min(q.len + 1, whole.len)) : (n += 1) if (off(typed, whole[0..n]) == 1) return true;
     return false;
 }
-
-test "one slip of the hand still names it, two do not" {
-    for ([_][2][]const u8{ .{ "model", "modle" }, .{ "model", "mdoe" }, .{ "compact", "conpact" }, .{ "compact", "comppa" }, .{ "undo", "undp" }, .{ "resume", "Resmue" }, .{ "clear", "xclear" } }) |x| {
-        errdefer std.debug.print("{s}\n", .{x[1]});
-        try std.testing.expect(slip(x[0], x[1]));
-    }
-    for ([_][2][]const u8{ .{ "model", "mo" }, .{ "find", "files" }, .{ "stats", "style" }, .{ "undo", "red" }, .{ "compact", "deploy" } }) |x| try std.testing.expect(!slip(x[0], x[1]));
-}

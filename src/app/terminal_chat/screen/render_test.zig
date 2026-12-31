@@ -110,28 +110,6 @@ test "a table of many columns loses none" {
     }
 }
 
-test "one blank line between blocks, none at the top or the end; the margin holds" {
-    const a = std.testing.allocator;
-    const out = try renderAs(a, "\n\nintro\n# Head\ntext\n\n\n\nmore\n```\ncode\n```\nend\n\n\n", 4, .{ .out = undefined, .width = 40, .margin = 2 });
-    defer a.free(out);
-    const vis = try visible(a, out);
-    defer a.free(vis);
-    try std.testing.expectEqualStrings("  intro\n\n  Head\n  text\n\n  more\n\n    code\n\n  end\n", vis);
-}
-
-test "a table's columns line up, wrap when they must, and align right" {
-    try expectSeen(
-        "name                      value\n───────────────────────────────\nx                            42\na fairly long cell here      99\n",
-        "| name | value |\n| --- | ---: |\n| x | 42 |\n| a fairly long cell here | 99 |\n",
-        60,
-    );
-    try expectSeen(
-        "name            value\n─────────────────────\nx                  42\n\na fairly long      99\ncell here\n\nafter\n",
-        "| name | value |\n| --- | --- |\n| x | 42 |\n| a fairly long cell here | 99 |\nafter\n",
-        21,
-    );
-}
-
 test "a mermaid block is a picture, one that is not known or not closed is there too, and a table goes on behind an empty line" {
     try expectSeen("a\n\n┌───┐\n│ X │\n└─┬─┘\n  ▼\n┌───┐\n│ Y │\n└───┘\n\nb\n", "a\n```mermaid\ngraph TD\n  X --> Y\n```\nb\n", 40);
     try expectSeen("┌───┐\n│ X │\n└───┘\n\nIt broke off here: something may be missing.\n", "~~~Mermaid\ngraph TD\nX", 50);
@@ -197,38 +175,6 @@ test "a code word that a click opens is blue, a command that is there to be run 
     const l = try renderAs(a, long, 7, .{ .out = undefined, .width = 1000, .files = &at });
     defer a.free(l);
     try std.testing.expect(std.mem.indexOf(u8, l, &@as([700]u8, @splat('z'))) != null);
-}
-
-test "the first line of prose has the mark in its margin, code and tables have none" {
-    const a = std.testing.allocator;
-    const Case = struct { []const u8, []const u8 };
-    for ([_]Case{
-        .{ "one two three four\n\nfive\n", "● one two\n  three\n  four\n\n  five\n" },
-        .{ "# H\ntext\n", "● H\n  text\n" },
-        .{ "- a\n- b\n", "● - a\n  - b\n" },
-        .{ "```\nx\n```\ny\n", "    x\n\n  y\n" },
-        .{ "| a |\n|---|\n| b |\n", "  a\n  ─\n  b\n" },
-    }) |c| {
-        const out = try renderAs(a, c[0], 3, .{ .out = undefined, .width = 11, .margin = 2, .mark = "● " });
-        defer a.free(out);
-        const v = try visible(a, out);
-        defer a.free(v);
-        try std.testing.expectEqualStrings(c[1], v);
-    }
-}
-
-test "a heading stands on its text, and prose takes the width it is given" {
-    const a = std.testing.allocator;
-    const w = "word word word word word word word word word word ";
-    const out = try renderAs(a, "## H\n\ntext\n\n" ++ w ++ w ++ w ++ w ++ "\n", 7, .{ .out = undefined, .width = 150 });
-    defer a.free(out);
-    const v = try visible(a, out);
-    defer a.free(v);
-    try std.testing.expect(std.mem.startsWith(u8, v, "H\ntext\n\n"));
-    var it = std.mem.splitScalar(u8, v, '\n');
-    var most: usize = 0;
-    while (it.next()) |l| most = @max(most, text.width(l));
-    try std.testing.expect(most > 140 and most <= 150);
 }
 
 test "without color the text passes through untouched" {

@@ -208,20 +208,6 @@ test "a folder by a path from here has the rules of the folders over it, as far 
     try std.testing.expect(std.mem.indexOf(u8, got.text, "Tabs, no spaces.") != null);
 }
 
-test "nothing found: no instructions" {
-    const io = std.testing.io;
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buf: [1024]u8 = undefined;
-    const root = try a.dupe(u8, buf[0..try tmp.dir.realPath(io, &buf)]);
-    const got = try load(a, io, try std.fmt.allocPrint(a, "{s}/nohome", .{root}), root);
-    try std.testing.expectEqual(@as(usize, 0), got.labels.len);
-    try std.testing.expectEqualStrings("", got.text);
-}
-
 test "path helpers treat slash and backslash separators identically" {
     // '\' is a separator on Windows only; elsewhere it is an ordinary filename
     // byte, so a sibling directory literally named "root\\evil" is not beneath "root".

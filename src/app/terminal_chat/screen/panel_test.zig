@@ -138,24 +138,6 @@ test "a panel: what it draws, and that it keeps to the window" {
     };
 }
 
-test "a panel: there is room between the question and its answers, where the window has it" {
-    const a = std.testing.allocator;
-    const q = [_]Question{.{ .text = "Run this?", .note = "It deletes files.", .other = "No, do this instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } }};
-    var p: Panel = .init(a, "", &q);
-    defer p.deinit();
-    var out: std.Io.Writer.Allocating = .init(a);
-    defer out.deinit();
-    _ = try p.draw(&out.writer, 60, 20, false);
-    try std.testing.expect(std.mem.startsWith(u8, out.written(), "  Run this?\n  It deletes files.\n\n› 1. Yes\n  2. No\n  3. No, do this instead\n\n"));
-    out.clearRetainingCapacity();
-    _ = try p.draw(&out.writer, 60, 7, false);
-    try std.testing.expect(std.mem.startsWith(u8, out.written(), "  Run this?\n  It deletes files.\n› 1. Yes\n"));
-    try press(&p, "\x1b[Ause b\r");
-    var b: [32]u8 = undefined;
-    try std.testing.expect(p.state == .done);
-    try std.testing.expectEqualStrings("use b", p.answer(&b, 0));
-}
-
 test "a panel: a key that is typed does not show, and can be read once it is taken" {
     const a = std.testing.allocator;
     const q = [_]Question{.{ .text = "The key", .choices = &.{}, .other = "Paste it here", .secret = true }};

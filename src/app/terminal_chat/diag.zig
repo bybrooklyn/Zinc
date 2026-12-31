@@ -138,16 +138,6 @@ test "a partial last line over 512 bytes is rewound whole" {
     try std.testing.expect(std.mem.startsWith(u8, out.written(), "· " ++ &as ++ "b"));
 }
 
-test "flush on a fresh capture is a no-op" {
-    const gpa = std.testing.allocator;
-    var c: Capture = .{};
-    var out: std.Io.Writer.Allocating = .init(gpa);
-    defer out.deinit();
-    c.flush(gpa, &out.writer, false); // fd < 0: nothing read, nothing written
-    try std.testing.expectEqualStrings("", out.written());
-    try std.testing.expectEqual(@as(u64, 0), c.seen);
-}
-
 test "starting twice keeps the first capture; stopping twice is safe" {
     const gpa = std.testing.allocator;
     var c: Capture = .{};

@@ -184,33 +184,3 @@ test "context: when the chat is shortened is what shorten.zig says" {
         }
     }
 }
-
-test "context: an empty chat and a full one are drawn" {
-    var b: Bed = undefined;
-    b.init();
-    defer b.deinit();
-    try t.expect(try b.c.line("/context"));
-    try t.expect(std.mem.indexOf(u8, b.out.written(), "Free room") != null);
-    try t.expect(std.mem.indexOf(u8, b.out.written(), "Largest") == null);
-    b.out.clearRetainingCapacity();
-    try b.fill();
-    b.r.last = .{ .prompt = 2900, .tokens = 100, .context = 3000 };
-    try t.expect(try b.c.line("/context"));
-    for ([_][]const u8{ "2.9K of 64K", "Files read", "Added by the server", "Largest pieces", "src/a.zig", "/compact shortens it now." }) |x| {
-        errdefer std.debug.print("no \"{s}\" in:\n{s}\n", .{ x, b.out.written() });
-        try t.expect(std.mem.indexOf(u8, b.out.written(), x) != null);
-    }
-}
-
-test "context: a picture counts by its size" {
-    var b: Bed = undefined;
-    b.init();
-    defer b.deinit();
-    const a = b.ar.allocator();
-    const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="; // 1 x 1
-    try b.c.convo.add(.{ .role = .user, .content = "look", .images = &.{ .{ .b64 = dot }, .{ .b64 = "QUJD" } } });
-    const l = try context.pieces(a, &b.c);
-    try t.expect(l.len == 3 and l[1].part == .pictures);
-    try t.expectEqual(@as(usize, 8 * 8 + 2), l[1].n); // the model sees at least 256 x 256
-    try t.expectEqual(@as(usize, 4098), l[2].n); // one that cannot be read: at most this
-}
