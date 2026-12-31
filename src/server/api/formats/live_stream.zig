@@ -227,7 +227,7 @@ pub fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Ses
             const tc = try parseToolCallAlloc(self.alloc, raw);
             defer tc.deinit(self.alloc);
             var hbuf: [384]u8 = undefined;
-            const head = std.fmt.bufPrint(&hbuf, "{s}\"choices\":[{\"index\":0,\"delta\":{{\"tool_calls\":[{\"index\":{d},\"id\":\"call_zinc_{x}_{d}\",\"type\":\"function\",\"function\":{{\"name\":\"", .{ chunkHead(), index, responses.newId(), index }) catch return;
+            const head = std.fmt.bufPrint(&hbuf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{d},\"id\":\"call_zinc_{x}_{d}\",\"type\":\"function\",\"function\":{{\"name\":\"", .{ chunkHead(), index, responses.newId(), index }) catch return;
             reqlog.tool();
             try buf.appendSlice(self.alloc, head);
             try appendJsonEscaped(self.alloc, &buf, tc.name);

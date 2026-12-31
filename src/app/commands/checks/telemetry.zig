@@ -46,10 +46,9 @@ pub const known_commands = [_][]const u8{
     "mtp-small", "opencode",  "pack",    "pause",    "perf",        "pi",         "plan",        "ple-extract",   "preflight",
     "pull",      "qch-train", "quant",   "resume",   "sensitivity", "serve",      "service",     "setup",         "status",
     "stop",      "telemetry", "test",    "tokenize", "tune",        "mcp-server", "version",     "vision-check",  "wizard",
-    "zir",
-    "replay",
+    "zir",       "replay",
     // synthetic (previewBody's sample; never a real argv[1])
-          "preview",
+       "preview",
 };
 
 /// The only command name a report may carry: a known subcommand, else "other"

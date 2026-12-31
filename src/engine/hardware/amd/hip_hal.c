@@ -6,7 +6,7 @@
 
 #include "operating_systems/dl.h"
 #include <errno.h>
-#include "sys/zn_log.h"
+#include "operating_systems/zn_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

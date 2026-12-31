@@ -8,7 +8,7 @@
 #if !defined(__APPLE__)
 #include "vulkan_os.h"
 #include "vk_defs.h"
-#include "sys/zn_log.h"
+#include "operating_systems/zn_log.h"
 int zn_vk_plain; // cooperative matrices off (cli/gpu_trial.zig, embedded)
 #include <stdio.h>
 #include <stdlib.h>

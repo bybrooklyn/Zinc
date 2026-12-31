@@ -155,7 +155,7 @@ pub fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up
             try x.stderr.writeAll(", and mcp__SERVER__NAME\n");
             return @backingInt(config.ExitCode.usage);
         }
-        k.only = if (x.o.helper == null) l else try std.mem.concat(x.arena, []const u8, &.{ l, &.{ "advice" } });
+        k.only = if (x.o.helper == null) l else try std.mem.concat(x.arena, []const u8, &.{ l, &.{"advice"} });
         k.mode = .auto; // who names a tool there allows it
     }
     if (x.o.no_tools) k.only = &.{};

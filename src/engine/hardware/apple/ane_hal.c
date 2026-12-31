@@ -3,7 +3,7 @@
 #if defined(__APPLE__)
 #include <dlfcn.h>
 #include <stdint.h>
-#include "sys/zn_log.h"
+#include "operating_systems/zn_log.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

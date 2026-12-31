@@ -132,6 +132,7 @@ pub const texts = @import("app/commands/make_models/texts.zig");
 pub const calib_conv = @import("app/commands/make_models/calib_conv.zig");
 pub const calib_gen = @import("app/commands/make_models/calib_gen.zig");
 pub const compile_cmd = @import("app/commands/make_models/compile.zig");
+pub const replay_cmd = @import("app/commands/make_models/replay_cmd.zig");
 pub const tokenize_cmd = @import("app/commands/chat/tokenize.zig");
 pub const ple_extract_cmd = @import("app/commands/make_models/ple_extract.zig");
 pub const mtp_accept_cmd = @import("app/commands/make_models/mtp_accept.zig");
