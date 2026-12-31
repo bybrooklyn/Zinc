@@ -7,7 +7,7 @@ So are the AVX2 kernels (§3), ARM and Metal (§5, `32`) and HIP (`37`). The sec
 ## 1. Pascal (GTX 10-series, sm_61): built
 
 - **Two PTX modules**, both committed and both rebuilt by `just ptx`:
-  - `matvec.ptx`: nvcc, compute_75, PTX ISA 6.5 (needs a CUDA 10.2 driver; `matvec_sm80.ptx` 7.0 / CUDA 11.0, `matvec_sm120.ptx` 8.8 / CUDA 12.9; pinned in `src/engine/hardware/nvidia/ptx_pin.zig`, rewritten and ptxas-checked by `zig build ptx`).
+  - `matvec.ptx`: nvcc, compute_75, PTX ISA 6.5 (needs a CUDA 10.2 driver; `matvec_sm80.ptx` 7.0 / CUDA 11.0, `matvec_sm120.ptx` 8.8 / CUDA 12.9; pinned in `src/engine/hardware/nvidia/ptx_pin.zig`, rewritten and ptxas-checked by `zig build ptx`, which also writes `kernels/ptx.sums`: a test fails when a kernel source changes and its PTX does not, or the other way round; comments do not count).
   - `matvec_sm61.ptx`: clang++, sm_61, ISA 6.4 (needs a CUDA 10.1 driver).
   - nvcc 13.5 (`/opt/cuda`) rejects compute_61 because CUDA 13 dropped sm_5x-7.0.
   - clang 23 targets sm_61 using the CUDA 13.5 headers and libdevice. It lacks a body for

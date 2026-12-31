@@ -81,6 +81,51 @@ pub fn sharesHyst(gpa: std.mem.Allocator, s: *const Slots, least: usize, ratio: 
     return moved;
 }
 
+/// Slots for a new size of the cache: none for the first `nres` layers, `each` on average for the
+/// others, in the proportion of `was` (what the layers had last). A layer that had none joins
+/// with an average share.
+pub fn scaled(was: []const usize, nres: usize, each: usize, experts: usize, out: []usize) void {
+    @memset(out, 0);
+    if (nres >= out.len) return;
+    const now = out[nres..];
+    const had = was[nres..];
+    @memset(now, each);
+    var sum: usize = 0;
+    var used: usize = 0;
+    for (had) |v| {
+        sum += v;
+        used += @intFromBool(v > 0);
+    }
+    if (used == 0 or each == 0) return;
+    const mean = sum / used;
+    const all = sum + (had.len - used) * mean;
+    const want = each * had.len;
+    const least = @min(floor, each);
+    var total: usize = 0;
+    for (now, had) |*v, h| {
+        v.* = std.math.clamp((if (h > 0) h else mean) * want / all, least, experts);
+        total += v.*;
+    }
+    // what rounding, the floor and the ceiling left over, one by one to or from the layer furthest off
+    while (total != want) {
+        const more = total < want;
+        var best: ?usize = null;
+        var best_v: i64 = 0;
+        for (now, had, 0..) |v, h, l| {
+            if (if (more) v >= experts else v <= least) continue;
+            const short = @as(i64, @intCast((if (h > 0) h else mean) * want)) - @as(i64, @intCast(v * all));
+            const off = if (more) short else -short;
+            if (best == null or off > best_v) {
+                best = l;
+                best_v = off;
+            }
+        }
+        const v = &now[best.?]; // (least <= each <= experts: there is one)
+        v.* = if (more) v.* + 1 else v.* - 1;
+        total = if (more) total + 1 else total - 1;
+    }
+}
+
 pub fn shares(gpa: std.mem.Allocator, s: *const Slots, least: usize, out: []usize) !void {
     const L = s.layers;
     const E = s.experts;
@@ -123,6 +168,26 @@ pub fn shares(gpa: std.mem.Allocator, s: *const Slots, least: usize, out: []usiz
         out[l] += 1;
         at[l] += 1;
     }
+}
+
+test "a new size keeps the layers' shares, the total and the floor" {
+    const t = std.testing;
+    const was = [_]usize{ 0, 12, 4, 8, 8 };
+    var q: [5]usize = undefined;
+    scaled(&was, 1, 4, 16, &q); // half of the size
+    try t.expectEqualSlices(usize, &.{ 0, 6, 2, 4, 4 }, &q);
+    scaled(&was, 1, 12, 16, &q); // the first has every expert then: the others share what it cannot take
+    try t.expectEqualSlices(usize, &.{ 0, 16, 7, 13, 12 }, &q);
+    scaled(&was, 2, 5, 16, &q); // one more resident layer
+    try t.expectEqualSlices(usize, &.{ 0, 0, 3, 6, 6 }, &q);
+    scaled(&was, 0, 8, 16, &q); // one fewer
+    try t.expectEqualSlices(usize, &.{ 8, 12, 4, 8, 8 }, &q);
+    scaled(&was, 1, 2, 16, &q); // no layer under the floor
+    try t.expectEqualSlices(usize, &.{ 0, 2, 2, 2, 2 }, &q);
+    scaled(&was, 1, 0, 16, &q);
+    try t.expectEqualSlices(usize, &.{ 0, 0, 0, 0, 0 }, &q);
+    scaled(&.{ 0, 5, 5, 5, 5 }, 1, 7, 16, &q);
+    try t.expectEqualSlices(usize, &.{ 0, 7, 7, 7, 7 }, &q);
 }
 
 test "the slots follow the counts; floors, empty layers and the total hold" {

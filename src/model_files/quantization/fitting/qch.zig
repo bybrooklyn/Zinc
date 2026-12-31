@@ -24,10 +24,6 @@ pub const Qch = struct {
     a: []const f32,
     b: []const f32,
 
-    pub fn applyOne(q: *const Qch, x: []f32) void {
-        q.applyRows(1, x);
-    }
-
     /// Apply with stack scratch for small heads.
     pub fn applyRows(q: *const Qch, n: usize, x: []f32) void {
         if (q.H + q.r <= 8192) {

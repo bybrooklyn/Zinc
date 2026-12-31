@@ -3,9 +3,9 @@
  * `good` submissions it is lost (mode 1: the driver says so) or hangs (mode 2: no answer, ever). */
 static VkFacts fk_cards[8];
 static int fk_n, fk_good, fk_mode, fk_submits;
-static uint64_t fk_used[MAX_HEAPS];
+static uint64_t fk_used[MAX_HEAPS], fk_allocs;
 typedef struct { uint64_t n; uint32_t heap; char *p; } FkMem;
-typedef struct { uint64_t n; FkMem *m; } FkBuf;
+typedef struct { uint64_t n; FkMem *m; uint64_t at; } FkBuf;
 typedef struct { int sType; const void *pNext; } FkNext;
 
 static VkFacts *fk(VkPhysicalDevice p) { return &fk_cards[(uintptr_t)p - 1]; }
@@ -94,28 +94,30 @@ static VkResult fkAllocate(VkDevice d, const VkMemoryAllocateInfo *ai, A a, VkDe
     uint32_t h = m.memoryProperties.memoryTypes[ai->memoryTypeIndex].heapIndex;
     VkFacts *f = fk((VkPhysicalDevice)d);
     if (f->usage[h] + fk_used[h] + ai->allocationSize > f->budget[h]) return -2;
+    if (fk_allocs >= 4096) return -10; /* (too many objects) */
     FkMem *x = calloc(1, sizeof *x);
     if (!x) return -1;
     x->n = ai->allocationSize, x->heap = h, x->p = x->n < (64u << 20) ? calloc(1, x->n) : NULL; /* (a large one is only counted) */
-    fk_used[h] += x->n;
+    fk_used[h] += x->n, fk_allocs++;
     return *o = (uint64_t)(uintptr_t)x, 0;
 }
 static void fkFree(VkDevice d, VkDeviceMemory m, A a) {
     (void)d, (void)a;
     FkMem *x = (void *)(uintptr_t)m;
-    fk_used[x->heap] -= x->n;
+    fk_used[x->heap] -= x->n, fk_allocs--;
     free(x->p), free(x);
 }
-static VkResult fkBind(VkDevice d, VkBuffer b, VkDeviceMemory m, uint64_t o) { return (void)d, (void)o, ((FkBuf *)(uintptr_t)b)->m = (void *)(uintptr_t)m, 0; }
+static VkResult fkBind(VkDevice d, VkBuffer b, VkDeviceMemory m, uint64_t o) { return (void)d, ((FkBuf *)(uintptr_t)b)->at = o, ((FkBuf *)(uintptr_t)b)->m = (void *)(uintptr_t)m, 0; }
 static VkResult fkMap(VkDevice d, VkDeviceMemory m, uint64_t o, uint64_t n, uint32_t f, void **p) { return (void)d, (void)n, (void)f, *p = ((FkMem *)(uintptr_t)m)->p + o, 0; }
 static uint64_t fkAddress(VkDevice d, const VkBufferDeviceAddressInfo *i) {
     (void)d;
-    FkMem *m = ((FkBuf *)(uintptr_t)i->buffer)->m;
-    return (uint64_t)(uintptr_t)(m->p ? (void *)m->p : (void *)m);
+    FkBuf *b = (void *)(uintptr_t)i->buffer;
+    return (uint64_t)(uintptr_t)(b->m->p ? (void *)b->m->p : (void *)b->m) + b->at;
 }
 static void fkCopy(VkCommandBuffer c, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *r) {
     (void)c;
-    for (uint32_t i = 0; i < n; i++) memmove(((FkBuf *)(uintptr_t)d)->m->p + r[i].dstOffset, ((FkBuf *)(uintptr_t)s)->m->p + r[i].srcOffset, r[i].size);
+    FkBuf *to = (void *)(uintptr_t)d, *from = (void *)(uintptr_t)s;
+    for (uint32_t i = 0; i < n; i++) memmove(to->m->p + to->at + r[i].dstOffset, from->m->p + from->at + r[i].srcOffset, r[i].size);
 }
 static VkResult fkCreateSemaphore(VkDevice d, const VkSemaphoreCreateInfo *c, A a, VkSemaphore *s) {
     (void)d, (void)c, (void)a;
@@ -170,10 +172,10 @@ void zinc_vk_fake(const VkFacts *cards, int n, int mode, int good) {
     if (n > 8) n = 8;
     for (int i = 0; i < n; i++) fk_cards[i] = cards[i];
     fk_n = n, fk_mode = mode, fk_good = good, fk_submits = 0;
-    memset(fk_used, 0, sizeof fk_used);
+    memset(fk_used, 0, sizeof fk_used), fk_allocs = 0;
     memset(&too_old, 0, sizeof too_old);
     inst = NULL, dev = NULL, npd = 0, cur = -1, trouble = 0, lost = false;
-    nbufs = 0, used_bytes = 0, nstreams = 0, def = NULL;
+    nbufs = 0, nallocs = 0, used_bytes = 0, blocks = NULL, nstreams = 0, def = NULL;
     fake_loader = cards || n ? fkInstanceProc : NULL;
     unlock(&mu);
 }

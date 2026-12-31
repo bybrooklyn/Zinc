@@ -131,14 +131,6 @@ test "host: quantRowQ8 is quantRowQ8G at 64, and Mat.decode of q8r64 is that deq
     }
 }
 
-fn hostQ4Code(row: []const u8, i: usize) i32 {
-    const j = i & ~@as(usize, 7);
-    const k = i % 8;
-    const b = row[j / 2 + (k % 4)];
-    const nib: i32 = if (k < 4) b & 15 else b >> 4;
-    return nib - 8;
-}
-
 test "host: grouped uploads refuse bad groups, a miss is clean, uploadQ8 falls back raw" {
     const gpu = try gpuOrSkip();
     defer gpu.deinit();

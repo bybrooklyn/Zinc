@@ -43,12 +43,14 @@ pub fn heldBytes(x: *const XCache) u64 {
 }
 
 /// Between steps (no fill pending): the first `nres` layers hold no slots, the others
-/// `quota` each. Slabs are mapped before and unmapped after; an entry kept from a slab
+/// `quota` each on average, shared out as `rebalance` left them. Slabs are mapped before and unmapped after; an entry kept from a slab
 /// that goes moves down first (a copy in VRAM). A refused map changes nothing.
 pub fn setQuota(x: *XCache, nres: usize, quota: usize) !void {
     const q = try x.gpa.alloc(usize, x.layers);
     defer x.gpa.free(q);
-    for (q, 0..) |*v, l| v.* = if (l < nres) 0 else @min(quota, x.experts);
+    if (x.share.len > 0) {
+        xshares.scaled(x.share, nres, @min(quota, x.experts), x.experts, q);
+    } else for (q, 0..) |*v, l| v.* = if (l < nres) 0 else @min(quota, x.experts);
     try x.setQuotas(q, quota);
 }
 
@@ -237,7 +239,9 @@ pub fn rebalance(x: *XCache) void {
     if (rb == 0 or x.s.token < rb or x.s.token % rb != 0 or x.s.n_pending != 0) return; // (setQuotas waits for flying fills)
     if (x.two != null) return x.rebalanceTwo() catch {};
     const q = x.gpa.alloc(usize, x.layers) catch return;
-    defer x.gpa.free(q);
-    const moved = xshares.sharesHyst(x.gpa, &x.s, xshares.floor, xshares.margin, 0, q) catch return;
-    if (moved >= xshares.min_moves) x.setQuotas(q, x.quota) catch {};
+    const moved = xshares.sharesHyst(x.gpa, &x.s, xshares.floor, xshares.margin, 0, q) catch 0;
+    if (moved < xshares.min_moves) return x.gpa.free(q);
+    x.setQuotas(q, x.quota) catch {};
+    x.gpa.free(x.share);
+    x.share = q; // (setQuota goes on from here)
 }

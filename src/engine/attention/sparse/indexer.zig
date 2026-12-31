@@ -226,11 +226,6 @@ inline fn scoreBlock(comptime nb: usize, qt: []const V, keys: [*]const f32, ih: 
     inline for (0..nb) |k| out[k] = sum[k] * inv;
 }
 
-/// Group a (score sa) ranks below group b; no two groups tie, their indices differ.
-fn worse(sa: f32, a: u32, sb: f32, b: u32) bool {
-    return sa < sb or (sa == sb and a > b);
-}
-
 /// Quickselect: the kb best candidates to the front, the kb-th best at kb-1.
 fn cut(cs: []f32, ci: []u32, kb: usize) void {
     const p = kb - 1;

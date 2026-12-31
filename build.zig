@@ -498,14 +498,25 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{ "matvec_mix80.cu", "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_wide80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
     nvcc_wide80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_wide80.ptx" });
     const ptx = b.step("ptx", "Rebuild src/engine/hardware/nvidia/kernels/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx, matvec_wide.ptx, matvec_wide80.ptx (nvcc; NVCC=path), matvec_sm61.ptx, matvec_mix_sm61.ptx and matvec_wide_sm61.ptx (clang++; CLANG, CUDA_PATH)");
-    // then pin each file's `.version` (engine/hardware/nvidia/ptx_pin.zig) and check it with ptxas for every arch it loads on
+    // at the end, what each was built from (kernels/ptx.sums): a test fails when one changes without the other
+    const ptx_sums = b.addRunArtifact(b.addExecutable(.{
+        .name = "ptx-sums",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev_tools/generated_code/ptx_sums.zig"),
+            .target = b.graph.host,
+            .imports = &.{.{ .name = "ptx_sums", .module = b.createModule(.{ .root_source_file = b.path("src/engine/hardware/nvidia/ptx_sums.zig") }) }},
+        }),
+    }));
+    ptx_sums.has_side_effects = true;
+    ptx.dependOn(&ptx_sums.step);
+    // before that, pin each file's `.version` (engine/hardware/nvidia/ptx_pin.zig) and check it with ptxas for every arch it loads on
     const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_wide.step, &clang_wide.step, &nvcc_wide80.step };
     for (@import("src/engine/hardware/nvidia/ptx_pin.zig").pins, gen_steps) |pn, gen| {
         const run = b.addSystemCommand(&.{ "sh", "dev_tools/generated_code/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);
         if (env.get("NVCC")) |n| if (std.fs.path.dirname(n)) |d| run.setEnvironmentVariable("PTXAS", b.fmt("{s}/ptxas", .{d}));
         run.step.dependOn(gen);
-        ptx.dependOn(&run.step);
+        ptx_sums.step.dependOn(&run.step);
     }
 
     // The SPIR-V is committed too; this rebuilds it with glslc (shaderc; GLSLC=path).

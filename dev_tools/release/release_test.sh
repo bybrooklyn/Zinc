@@ -49,6 +49,13 @@ expect_rc 1 "check-assets fails when an asset is missing" $RV check-assets "$tmp
 echo x > "$tmp/dist/zn-aarch64-macos"; : > "$tmp/dist/SHA256SUMS"
 expect_rc 1 "check-assets fails on an empty asset" $RV check-assets "$tmp/dist"
 
+# --- quality: a KL above 0.05 is a warning, never a failure
+q() { printf '%s\n' "$1" > "$tmp/q.md"; $RV warn-quality "$tmp/q.md"; }
+if [ "$(q 'the model (KL, lower is better): code 0.033, prose 0.123, measured on 1.1.1.')" = "::warning title=Quality::KL on prose is 0.123, above the limit of 0.05" ]; then ok "warn-quality names the KL above the limit"; else bad "warn-quality on a KL above the limit"; fi
+if [ "$(q '(KL, lower is better): code 0.033, prose 0.05')" = "ok: every stated KL is at most 0.05" ]; then ok "warn-quality is quiet at the limit"; else bad "warn-quality at the limit"; fi
+case "$(q 'no figure')" in "::warning"*) ok "warn-quality warns when no KL is stated" ;; *) bad "warn-quality without a KL" ;; esac
+expect_rc 0 "warn-quality passes on this README" $RV warn-quality README.md
+
 # --- 1d: binary --version must match the tag
 expect_rc 0 "check-version accepts zn v1.0.0 on tag v1.0.0" $RV check-version v1.0.0 "$tmp/fake-zn"
 expect_rc 1 "check-version rejects zn 9.9.9 on tag v1.0.0" $RV check-version v1.0.0 "$tmp/fake-zn-old"

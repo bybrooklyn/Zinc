@@ -513,9 +513,10 @@ test "pause gets in within a few ticks while a stream keeps the loop busy (#155)
     defer c.got.deinit(gpa);
     const th = try std.Thread.spawn(.{}, Client.run, .{ &c, s, &rig.model });
     while (c.seen.load(.acquire) < 8) std.Thread.yield() catch {};
-    const before = c.seen.load(.acquire);
+    // (rounds, not tokens the client has seen: its thread may be far behind, as on Windows)
+    const before = s.beat.load(.acquire);
     s.pause(); // old code: waits for the whole reply
-    const gap = c.seen.load(.acquire) - before;
+    const gap = s.beat.load(.acquire) - before;
     s.unpause();
     th.join();
     try testing.expect(gap <= 64);

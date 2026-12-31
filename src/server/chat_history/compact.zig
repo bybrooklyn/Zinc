@@ -16,8 +16,6 @@ pub const Opts = struct {
     /// The newest turns kept word for word: about this many tokens, and never fewer than `keep_turns`.
     tail: usize = 20_000,
     keep_turns: usize = 2,
-    /// Shrink old re-fetchable tool outputs at a swap (not built: the hook is `shrinkOutputs`).
-    shrink_tool_outputs: bool = false,
 
     /// The count that triggers: `at`, but never past 80% of what the session holds.
     pub fn trigger(o: Opts, max_context: usize) usize {
@@ -472,13 +470,6 @@ pub fn pairingOk(a: std.mem.Allocator, body: []const u8) bool {
         };
     }
     return open.items.len == 0;
-}
-
-/// Hook for shrinking old re-fetchable tool outputs at a swap (docs/28 a.5). Off, and not built:
-/// returns `msgs` as they are. Whatever it becomes must keep every call and its result.
-pub fn shrinkOutputs(msgs: []const Value, o: Opts) []const Value {
-    _ = o;
-    return msgs;
 }
 
 // ---- tests ----------------------------------------------------------------------------------

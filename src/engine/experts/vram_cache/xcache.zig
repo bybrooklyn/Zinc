@@ -111,6 +111,7 @@ pub const XCache = struct {
     hidden: usize,
     inter: usize,
     quota: usize, // slots per layer
+    share: []usize = &.{}, // [L] each layer's slots after the last rebalance; empty: none yet
     slot_bytes: usize,
     pool: Ptr, // region.base: slot p at pool + p * stride
     stride: usize,
@@ -304,6 +305,7 @@ pub const XCache = struct {
             x.gpa.free(x.putbuf);
         }
         x.gpa.free(x.phys);
+        x.gpa.free(x.share);
         for (x.res) |p| if (p != 0) hal.Backend.free(p);
         x.gpa.free(x.res);
         for (x.rmap) |p| if (p != 0) x.gpu.freeDev(p);
