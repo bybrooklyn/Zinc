@@ -339,12 +339,25 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
         return @backingInt(config.ExitCode.usage);
     }
     const root: []const u8 = if (c.coder) |k| k.project.root else x.o.cwd orelse ".";
+    if (@import("slash_commands/feedback.zig").isSendMsg(msg)) { // -p has no terminal to ask in: never filed, the link is printed
+        @import("slash_commands/feedback.zig").sendDraft(c, a) catch |e| {
+            try x.stderr.print("zinc: /feedback send: {s}\n", .{@errorName(e)});
+            try x.stderr.flush();
+            return 1;
+        };
+        return 0;
+    }
+    const fb = @import("slash_commands/feedback.zig").expand(a, msg) catch |e| {
+        try x.stderr.print("zinc: /feedback: {s}\n", .{@errorName(e)});
+        try x.stderr.flush();
+        return 1;
+    };
     const recon = @import("slash_commands/recon.zig").expand(a, io, root, msg) catch |e| {
         try x.stderr.print("zinc: /recon: git could not be read ({s})\n", .{@errorName(e)});
         try x.stderr.flush();
         return 1;
     };
-    try c.addUser(recon orelse msg, false);
+    try c.addUser(fb orelse recon orelse msg, false);
 
     var agent: agent_turn.Agent = .{
         .gpa = gpa,
