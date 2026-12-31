@@ -1,5 +1,6 @@
 //! The experts of several rows at once, for speculative rounds.
 const std = @import("std");
+const hal = @import("../../../hardware/hal.zig");
 const libc = @import("../../../../operating_systems/pc.zig").c;
 const xcache = @import("../xcache.zig");
 const Ptr = xcache.Ptr;
@@ -167,7 +168,7 @@ pub fn hitsRowsBatch(x: *XCache, pool_: Ptr, table: Ptr, tstride: usize, n: usiz
         var ts: u32 = @intCast(tstride);
         var pg = b_grp;
         var p0 = [_]?*anyopaque{ &pt, &nu, &ts, &pg };
-        try x.gpu.launch(x.kb[0].?, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &p0);
+        try x.gpu.launch(x.kb[0].?, .{ 1, 1, 1 }, .{ if (hal.vulkan()) 32 else 128, 1, 1 }, 0, &p0);
         if (xcache.side) |sc| try sc.after(x.gpu);
     }
     const max_g: u32 = @intCast(n * max_hits);

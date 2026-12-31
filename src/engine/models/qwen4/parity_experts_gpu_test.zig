@@ -60,7 +60,7 @@ test "k_xe_group_rows matches CPU slot grouping across n = 1..16" {
         var ts: u32 = tstride;
         var pg = d_grp;
         var pa = [_]?*anyopaque{ &pt, &nu, &ts, &pg };
-        try gpu.launch(fk, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &pa);
+        try gpu.launch(fk, .{ 1, 1, 1 }, .{ if (hal.vulkan()) 32 else 128, 1, 1 }, 0, &pa);
         try B.download(std.mem.sliceAsBytes(&got), d_grp, gpu.stream);
         try B.syncStream(gpu.stream);
         try testing.expectEqual(ng, got[0]);
@@ -129,7 +129,7 @@ test "k_xe_mv_grp equals per-row k_xe_mv bit for bit across all formats and L" {
         var ts: u32 = tstride;
         var pg = d_grp;
         var pa = [_]?*anyopaque{ &pt, &nu, &ts, &pg };
-        try gpu.launch(f_grp, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &pa);
+        try gpu.launch(f_grp, .{ 1, 1, 1 }, .{ if (hal.vulkan()) 32 else 128, 1, 1 }, 0, &pa);
     }
     var ng_host: u32 = 0;
     try B.download(std.mem.asBytes(&ng_host), d_grp, gpu.stream);
@@ -271,7 +271,7 @@ test "k_xe_tp4 and k_xe_tp6 equal k_xe_mv_grp bit for bit (q4, q6; cols 256..204
                     var ts: u32 = tstride;
                     var pg = d_grp;
                     var pa = [_]?*anyopaque{ &pt, &nu, &ts, &pg };
-                    try gpu.launch(f_grp, .{ 1, 1, 1 }, .{ 32, 1, 1 }, 0, &pa);
+                    try gpu.launch(f_grp, .{ 1, 1, 1 }, .{ if (hal.vulkan()) 32 else 128, 1, 1 }, 0, &pa);
                 }
                 var ng_host: u32 = 0;
                 try B.download(std.mem.asBytes(&ng_host), d_grp, gpu.stream);
