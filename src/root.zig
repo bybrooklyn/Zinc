@@ -181,6 +181,7 @@ test {
     _ = @import("engine/hardware/nvidia/skinny_test.zig");
     _ = @import("app/terminal_chat/who_answers/begin_test.zig"); // named here so that a filter finds its tests
     _ = @import("app/commands/update_test.zig"); // named here so that a filter finds its tests
+    _ = @import("app/terminal_chat/who_answers/models_test.zig"); // the one Models screen (/model and /providers)
     _ = @import("engine/prompt_processing/pf_cut.zig");
     _ = @import("engine/prompt_processing/pf_side.zig");
     _ = @import("engine/text_generation/choosing_words/likely.zig");

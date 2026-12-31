@@ -15,6 +15,7 @@ pub const Row = struct {
     note: []const u8 = "", // after the names, grey
     words: []const u8 = "", // searched as well, and not shown
     next: bool = false, // leads from the short list to the long one
+    head: bool = false, // a heading between the rows: shown, never taken, not searched
 };
 
 /// A piece of a line under the list: grey, or bold.
@@ -30,6 +31,8 @@ pub const More = struct {
     tab: ?*const fn (*anyopaque, *Board, usize) anyerror!void = null,
     /// The rows of the other list (`short`), for one that has two.
     page: ?*const fn (*anyopaque, *Board) anyerror!void = null,
+    /// Ctrl+A (`.home` in keys.zig): one more thing the screen can do.
+    ctrl_a: ?*const fn (*anyopaque, *Board) anyerror!void = null,
 };
 
 pub const Board = struct {
@@ -44,6 +47,7 @@ pub const Board = struct {
     numbers: usize = 0, // of a short list: so many rows have one
     cur: usize = 0, // in `rows`
     moved: bool = false, // the user has pressed something
+    tabbed: bool = false, // Tab took the marked row: the board closes so the screen can open it
     /// Looks before each drawing whether there is news (`renew`): what is asked for while the
     /// list stands comes in by itself.
     live: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, *Board) anyerror!void } = null,
@@ -84,15 +88,17 @@ pub const Board = struct {
         b.seen.clearRetainingCapacity();
         const q = std.mem.trim(u8, b.query.items, " ");
         if (q.len == 0) {
-            for (0..b.rows.len) |i| try b.seen.append(b.gpa, i);
+            for (b.rows, 0..) |r, i| if (!r.head) try b.seen.append(b.gpa, i);
             return;
         }
         var best: u8 = 9;
-        for (b.rows) |r| best = @min(best, rank(&r, q) orelse 9);
+        for (b.rows) |*r| if (!r.head) {
+            best = @min(best, rank(r, q) orelse 9);
+        };
         for (0..7) |n| {
             // one or two letters stand in the middle of nearly everything
             if (q.len <= 2 and n > @max(best, 1)) break;
-            for (b.rows, 0..) |r, i| if (rank(&r, q) == @as(u8, @intCast(n))) try b.seen.append(b.gpa, i);
+            for (b.rows, 0..) |*r, i| if (!r.head and rank(r, q) == @as(u8, @intCast(n))) try b.seen.append(b.gpa, i);
         }
     }
 
@@ -143,7 +149,11 @@ pub const Board = struct {
                 if (b.rows[b.cur].next) try b.flip() else p.state = .done;
             },
             .left, .right => if (b.more) |m| if (m.side) |f| if (on) try f(m.ctx, b, b.cur, k == .right),
-            .tab => if (b.more) |m| if (m.tab) |f| if (on) try f(m.ctx, b, b.cur),
+            .tab => if (b.more) |m| if (m.tab) |f| if (on) {
+                try f(m.ctx, b, b.cur);
+                if (b.tabbed) p.state = .done;
+            },
+            .home => if (b.more) |m| if (m.ctrl_a) |f| try f(m.ctx, b), // Ctrl+A
             .char => {
                 const c = k.char.b[0];
                 if (b.short) {
@@ -231,9 +241,9 @@ pub const Board = struct {
     const most = 7; // rows at once; a line under the title takes the place of one
     const field = "Search  "; // of a long list: what is typed goes behind it
 
-    /// A long list takes up to a third of a high window.
+    /// A long list takes up to a third of a high window; a short one ten lines, headings included.
     fn tallest(b: *const Board, high: usize) usize {
-        return if (b.short) most else std.math.clamp(high / 3, most, 14);
+        return if (b.short) 10 else std.math.clamp(high / 3, most, 14);
     }
 
     pub fn draw(b: *Board, w: *std.Io.Writer, width: usize, high: usize, color: bool) !panel.Panel.Drawn {
@@ -244,6 +254,13 @@ pub const Board = struct {
         var cut: [400]u8 = undefined;
         var y: usize = 0;
         try w.print("  {s}{f}{s}", .{ c.bold, text.safe(b.title), c.off });
+        if (b.short and b.hint.len > 0) { // (a short list has no search line: the hint stands by the title)
+            const pad = (W -| 2) -| (text.width(b.title) + text.width(b.hint));
+            if (pad > 0) {
+                try w.splatByteAll(' ', pad);
+                try w.print("{s}{f}{s}", .{ c.dim, text.safe(b.hint), c.off });
+            }
+        }
         try b.line(w, &y, none);
         if (b.say.len > 0) {
             var rows: [3][]const u8 = undefined;
@@ -281,12 +298,19 @@ pub const Board = struct {
         if (at >= b.top + room) b.top = at + 1 - room;
         b.top = @min(b.top, all -| room);
         const from: usize = if (b.short) 5 else 2;
-        const n = @min(all, room);
-        for (b.seen.items[b.top..][0..n]) |i| b.wide = @max(b.wide, @min(text.width(b.rows[i].name), 32, W / 2));
+        var vis: [32]usize = undefined;
+        var n = b.collect(b.top, room, &vis);
+        if (std.mem.indexOfScalar(usize, vis[0..n], b.cur) == null and all > 0) { // (headings took the room)
+            b.top = at;
+            n = b.collect(b.top, room, &vis);
+        }
+        for (vis[0..n]) |i| if (!b.rows[i].head) {
+            b.wide = @max(b.wide, @min(text.width(b.rows[i].name), 32, W / 2));
+        };
         const notes = from + b.wide + 3;
         b.tall = @min(@max(b.tall, n), room);
-        for (b.seen.items[b.top..][0..n]) |i| {
-            try b.row(w, i, from, notes, W, c);
+        for (vis[0..n]) |i| {
+            if (b.rows[i].head) try b.heading(w, i, c) else try b.row(w, i, from, notes, W, c);
             try b.line(w, &y, i);
         }
         for (n..b.tall) |_| try b.line(w, &y, none);
@@ -308,6 +332,29 @@ pub const Board = struct {
     }
 
     const none = std.math.maxInt(usize);
+
+    /// The rows that stand on screen from seen-row `top`: headings before them count, so the
+    /// lines never pass `room`.
+    fn collect(b: *const Board, top: usize, room: usize, vis: []usize) usize {
+        var at_row: usize = if (top > 0 and top <= b.seen.items.len) b.seen.items[top - 1] + 1 else 0;
+        var want = top;
+        var n: usize = 0;
+        while (at_row < b.rows.len and n < @min(room, vis.len)) : (at_row += 1) {
+            if (b.rows[at_row].head) {
+                vis[n] = at_row;
+                n += 1;
+            } else if (want < b.seen.items.len and b.seen.items[want] == at_row) {
+                vis[n] = at_row;
+                n += 1;
+                want += 1;
+            }
+        }
+        return n;
+    }
+
+    fn heading(b: *const Board, w: *std.Io.Writer, i: usize, c: Look) !void {
+        try w.print("  {s}{f}{s}", .{ c.dim, text.safe(b.rows[i].name), c.off });
+    }
 
     fn line(b: *Board, w: *std.Io.Writer, y: *usize, i: usize) !void {
         try w.writeByte('\n');
@@ -416,7 +463,7 @@ test "a board: a short list has numbers, a long one a search, and what is said o
     try r.init(true);
     defer r.deinit();
     try t.expectEqualStrings(
-        \\  Models
+        "  Models" ++ @as([48]u8, @splat(' ')) ++ "type a name, 7 in all\n" ++
         \\
         \\› 1  Claude Opus 5.6   Anthropic
         \\  2  Qwen4 35B         this computer
@@ -525,4 +572,64 @@ test "a board: a search takes the names first, beginnings before middles, then w
     try t.expect(r.p.state == .open and std.mem.indexOf(u8, try r.drawn(78, 30), "opus 4zz   nothing has that") != null);
     try r.p.key(.escape); // the search ends, then the list
     try t.expect(r.p.state == .open and r.b.query.items.len == 0 and !r.b.short and r.b.cur == 0);
+}
+
+test "a board: headings stand between the rows and are never the mark; Ctrl+A is its own key" {
+    const a = t.allocator;
+    const S = struct {
+        added: bool = false,
+        fn below(ctx: *anyopaque, b: *Board, i: usize, _: usize) anyerror![]const []const Word {
+            _ = ctx;
+            _ = i;
+            _ = b;
+            return &.{};
+        }
+        fn add(ctx: *anyopaque, b: *Board) anyerror!void {
+            const s: *@This() = @ptrCast(@alignCast(ctx));
+            s.added = true;
+            b.short = false;
+            try b.renew(&.{.{ .name = "B" }}, 0);
+        }
+    };
+    const rows = [_]Row{
+        .{ .name = "RECENT", .head = true },
+        .{ .name = "Model A" },
+        .{ .name = "YOURS", .head = true },
+        .{ .name = "Provider P" },
+        .{ .name = "Not set up" },
+    };
+    var s: S = .{};
+    var b: Board = .{ .gpa = a, .title = "Models", .short = true, .hint = "type to search" };
+    defer b.deinit();
+    b.more = .{ .ctx = &s, .below = S.below, .ctrl_a = S.add };
+    try b.renew(&rows, 1);
+    var p: panel.Panel = .init(a, "", &.{});
+    defer p.deinit();
+    p.board = &b;
+    p.own = true;
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    const press = struct {
+        fn f(pp: *panel.Panel, typed: []const u8) !void {
+            var ps: keys.Parser = .{};
+            for (typed) |c| if (ps.feed(c)) |k| try pp.key(k);
+        }
+    }.f;
+    _ = try p.draw(&out.writer, 78, 21, false);
+    try t.expect(std.mem.indexOf(u8, out.written(), "  RECENT\n") != null);
+    try t.expect(std.mem.indexOf(u8, out.written(), "  YOURS\n") != null);
+    try t.expect(std.mem.indexOf(u8, out.written(), "type to search") != null);
+    try press(&p, "\x1b[B"); // past the heading, on Provider P
+    try t.expectEqualStrings("Provider P", b.rows[b.cur].name);
+    try press(&p, "\x1b[B\x1b[A\x1b[A"); // to Not set up, and back past the heading to Model A
+    try t.expectEqualStrings("Model A", b.rows[b.cur].name);
+    try press(&p, "\x1b[B\x1b[B\r"); // enter takes Not set up
+    try t.expectEqual(@as(?usize, 4), b.chosen(&p));
+    p.state = .open;
+    try press(&p, "\x01"); // Ctrl+A
+    try t.expect(s.added and !b.short);
+    try press(&p, "recent"); // a heading is not searched for
+    out.clearRetainingCapacity();
+    _ = try p.draw(&out.writer, 78, 21, false);
+    try t.expect(std.mem.indexOf(u8, out.written(), "RECENT") == null);
 }

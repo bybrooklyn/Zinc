@@ -187,10 +187,12 @@ test "subagent: the model of the chat, the one set in /model, and another one on
     // set in /model: "Subagents" is the last row, there it is the second below the chat's own
     s.press = &.{ "\x1b[A\r", "small\r", "\x1b" };
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "Subagents          the same as the chat");
+    try has(s.asked.items, "Subagents");
+    try has(s.asked.items, "the same as the chat");
     try has(s.asked.items, "Which model for subagents?");
     try has(s.asked.items, "while a provider's model has the chat.");
-    try has(s.asked.items, "Subagents          Small One");
+    try has(s.asked.items, "Subagents");
+    try has(s.asked.items, "Small One");
     try s.g.c.send("again");
     try has(sent(&s, 10), "\"model\":\"small\"");
     try s.g.c.send("and with gpt");

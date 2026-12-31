@@ -198,6 +198,44 @@ pub fn quota(r: *Remote, c: *Chat) !void {
     }
 }
 
+/// How much of a plan one provider has used, short: "38% used", "used up"; "": it has no such
+/// plan, or it could not be read. Asked when the Models screen opens, as quota() asks for /usage.
+pub fn shortUse(w: *who_zig.Who, a: std.mem.Allocator, id: []const u8) []const u8 {
+    if (std.mem.eql(u8, id, "opencode-go")) {
+        const p = w.s.d.provider(id) orelse return "";
+        const entry = p.entry();
+        const key: ?[]const u8 = switch (p.key) {
+            .stored => w.keys.get(a, p.id),
+            .env => who_zig.envKey(&entry),
+            else => null,
+        };
+        const k = key orelse return "";
+        if (k.len == 0) return "";
+        switch (quota_zig.go(a, &w.wire, &entry, k, null) catch return "") {
+            .plan => |plan| return firstMeter(a, plan),
+            else => return "",
+        }
+    }
+    if (std.mem.eql(u8, id, "chatgpt")) {
+        const p = w.s.d.provider(id) orelse return "";
+        if (p.key != .sign_in) return "";
+        if (w.keys.get(a, p.id) == null) return "";
+        const h = w.holder() catch return "";
+        const token = h.token(a, false, null) catch return "";
+        switch (quota_zig.chatgpt(a, &w.wire, token, null) catch return "") {
+            .plan => |plan| return firstMeter(a, plan),
+            else => return "",
+        }
+    }
+    return "";
+}
+
+fn firstMeter(a: std.mem.Allocator, plan: quota_zig.Plan) []const u8 {
+    if (plan.meters.len == 0) return "";
+    const m = plan.meters[0];
+    return if (m.limited) "used up" else std.fmt.allocPrint(a, "{d:.0}% used", .{m.percent}) catch "";
+}
+
 /// The server's counters from /health.
 pub fn stats(r: *Remote, c: *Chat) !void {
     var arena = std.heap.ArenaAllocator.init(r.gpa);
