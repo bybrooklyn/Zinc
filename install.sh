@@ -59,7 +59,7 @@ release_name() {
     linux:x86_64)
       if has_flags $V4_FLAGS; then echo "zn-x86_64-linux-avx512"
       elif has_flags $V3_FLAGS; then echo "zn-x86_64-linux-v3"
-      else return 1; fi ;;
+      else echo "zn-x86_64-linux-any"; fi ;;
     *) return 1 ;;
   esac
 }
@@ -358,8 +358,7 @@ EOF
   elif NAME="$(release_name)"; then
     install_release "$NAME" || build_source
   else
-    echo "The released program needs a CPU with AVX2, which this one does not have: building"
-    echo "from source. It will run, but much slower."
+    echo "No released program fits this machine: building from source."
     build_source
   fi
   # one program, two names: `zinc` opens the coding agent, `zn` is the rest

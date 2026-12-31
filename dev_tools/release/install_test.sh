@@ -58,7 +58,7 @@ picks() { # <flags> <name, empty: none> <description>
 }
 picks "$V4_FLAGS" zn-x86_64-linux-avx512 "a CPU with every AVX-512 feature the build uses gets that build"
 for f in avx512_vnni gfni avx512vbmi avx512_vbmi2; do picks "$(echo " $V4_FLAGS " | sed "s/ $f / /")" zn-x86_64-linux-v3 "without $f it gets the AVX2 build"; done
-picks "avx sse4_2" "" "a CPU without AVX2 gets none of the two"
+picks "avx sse4_2" zn-x86_64-linux-any "a CPU without AVX2 gets the build for every x86_64"
 
 # --- what must not install, and must not start compiling either
 refused() { # <home> <description> <text>: exit 1, that text, no zn, nothing built

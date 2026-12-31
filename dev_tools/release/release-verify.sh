@@ -29,8 +29,8 @@ case "${1:-}" in
     [ $# -eq 2 ] || usage
     [ -d "$2" ] || fail "no such directory: $2"
     missing=0
-    for f in zn-x86_64-linux-avx512 zn-x86_64-linux-v3 zn-aarch64-linux zn-aarch64-macos \
-             zn-x86_64-windows-avx512.exe zn-x86_64-windows-v3.exe SHA256SUMS; do
+    for f in zn-x86_64-linux-avx512 zn-x86_64-linux-v3 zn-x86_64-linux-any zn-aarch64-linux zn-aarch64-macos \
+             zn-x86_64-windows-avx512.exe zn-x86_64-windows-v3.exe zn-x86_64-windows-any.exe SHA256SUMS; do
       if [ ! -s "$2/$f" ]; then echo "release-verify: missing asset: $2/$f" >&2; missing=1; fi
     done
     [ "$missing" -eq 0 ] || fail "expected release assets are missing (see above); refusing to publish"

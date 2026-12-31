@@ -19,7 +19,7 @@ with_key() { # <file> <start of the line>: the installer with this key instead o
 }
 with_key install.sh 'RELEASE_KEYS=' > "$tmp/repo/install.sh"
 with_key install.ps1 '$ReleaseKeys = ' > "$tmp/repo/install.ps1"
-for f in zn-x86_64-linux-avx512 zn-x86_64-linux-v3 zn-aarch64-linux zn-aarch64-macos zn-x86_64-windows-avx512.exe zn-x86_64-windows-v3.exe; do echo "$f" > "$tmp/rel/$f"; done
+for f in zn-x86_64-linux-avx512 zn-x86_64-linux-v3 zn-x86_64-linux-any zn-aarch64-linux zn-aarch64-macos zn-x86_64-windows-avx512.exe zn-x86_64-windows-v3.exe zn-x86_64-windows-any.exe; do echo "$f" > "$tmp/rel/$f"; done
 sums() { (cd "$tmp/rel" && { sha256sum zn-* 2>/dev/null || shasum -a 256 zn-*; } > SHA256SUMS); }
 sums; sed 's/^/build	Checksums	2026-01-01T00:00:00Z /' "$tmp/rel/SHA256SUMS" > "$tmp/log"
 cat > "$tmp/stub/gh" <<'S'

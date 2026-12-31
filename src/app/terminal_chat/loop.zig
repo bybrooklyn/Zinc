@@ -54,7 +54,10 @@ const pasting_zig = @import("composer/pasting.zig");
 const drawing = @import("composer/drawing.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
-    c.sendSkill(msg) catch |e| {
+    // `zn -p "/recon ..."`: the one typed command that is a task of its own
+    const recon = std.mem.eql(u8, msg, "/recon") or std.mem.startsWith(u8, msg, "/recon ");
+    const sent = if (recon) @import("slash_commands/recon.zig").run(c, std.mem.trim(u8, msg["/recon".len..], " \n")) else c.sendSkill(msg);
+    sent catch |e| {
         if (e == error.ReplyFailed) return 1;
         return e;
     };

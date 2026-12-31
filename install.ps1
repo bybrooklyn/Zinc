@@ -155,11 +155,15 @@ function Install-Release($variant) {
     }
 }
 
-# The v3 build (AVX2) runs on any recent x86_64; its preflight says if the AVX-512 one would.
+# The v3 build (AVX2) runs on any recent x86_64; its preflight says if the AVX-512 one would, and
+# "any" says that v3 does not start here.
 function Wants-Avx512 {
     $ErrorActionPreference = "Continue" # PowerShell 5.1 turns redirected stderr into errors
     $out = & $Zn preflight --no-bench 2>&1 | Out-String
-    if ($LASTEXITCODE -eq -1073741795) { throw "zn: this CPU lacks AVX2 (illegal instruction): build from source: type `$env:ZINC_FROM_SOURCE=1 and run this again" }
+    if ($LASTEXITCODE -ne 0) {
+        & $Zn --version 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { return "any" }
+    }
     # (a zn from before the last two were asked for does not print them, and does not need them)
     return ($out -match "F:1 BW:1 VNNI:1 GFNI:1") -and ($out -notmatch "VBMI2?:0")
 }
@@ -210,7 +214,9 @@ function Build-Source {
 
 Step "1/3 Installing zn"
 if (-not $env:ZINC_FROM_SOURCE -and (Install-Release "v3")) {
-    if (Wants-Avx512) { $null = Install-Release "avx512" }
+    $want = Wants-Avx512
+    if ("any" -eq $want) { if (-not (Install-Release "any")) { Build-Source } }
+    elseif ($want) { $null = Install-Release "avx512" }
 } else {
     Build-Source
 }

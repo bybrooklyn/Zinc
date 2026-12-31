@@ -1,4 +1,5 @@
 /* The 4-bit trellis encoder for quant_tcq4.h's format: tail-biting Viterbi over 64 states, 16 rows x 128 columns a call. */
+#ifdef __AVX512F__
 #include "quant_tcq4.h"
 #include "quant_bp3.h"
 
@@ -113,3 +114,4 @@ float zinc_tcq4_encode(const float *t, const float *w, const float *c, size_t d,
     for (int r = 0; r < 16; r++) s += best[r];
     return s;
 }
+#endif

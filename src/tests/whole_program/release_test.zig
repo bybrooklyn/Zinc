@@ -91,8 +91,8 @@ test "release assets: every name is built, checksummed and listed by check-asset
     const a = ar.allocator();
     const F = try load(io, a);
     const names = [_][]const u8{
-        "zn-x86_64-linux-avx512",       "zn-x86_64-linux-v3",       "zn-aarch64-linux", "zn-aarch64-macos",
-        "zn-x86_64-windows-avx512.exe", "zn-x86_64-windows-v3.exe",
+        "zn-x86_64-linux-avx512",       "zn-x86_64-linux-v3",       "zn-x86_64-linux-any", "zn-aarch64-linux", "zn-aarch64-macos",
+        "zn-x86_64-windows-avx512.exe", "zn-x86_64-windows-v3.exe", "zn-x86_64-windows-any.exe",
     };
     for (names) |n| {
         try expectHas(F.verify_sh, n); // check-assets requires it present and non-empty

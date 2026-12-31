@@ -152,7 +152,7 @@ pub fn advice(missing: []const u8, assume: std.Target.Cpu.Feature.Set) []const u
         if (f.zig == .avx512vnni and std.Target.x86.featureSetHas(assume, f.zig)) is512 = true;
     }
     if (is512) return "download the x86_64_v3 release (zn-x86_64-linux-v3 / zn-x86_64-windows-v3.exe), or build from source: zig build -Dcpu=native --release=fast";
-    return "build from source for this CPU: zig build -Dcpu=native --release=fast (or download the release that matches this CPU)";
+    return "build from source for this CPU: zig build -Dcpu=native --release=fast (or download the release that matches this CPU: the -any one runs on every x86_64)";
 }
 
 test "guard: missingNames names only the assumed features the fake CPU lacks" {

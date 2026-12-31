@@ -50,3 +50,7 @@ zig-pkg/
 # Your own models and code copies (or links to them)
 /models
 /.worktrees
+
+# crash dumps hold the memory of a program, keys included
+*.core
+core.*
