@@ -24,6 +24,7 @@ pub const help_text =
     \\  doctor              check this computer, and say what to fix
     \\  devices             the graphics cards it sees
     \\  plan                where the model's parts would go
+    \\  test speed          how fast it answers here, and how many answers are right
     \\  bench model         measure speed and quality here (bench --share: a table to paste)
     \\
     \\more

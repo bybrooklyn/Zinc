@@ -322,6 +322,7 @@ fn run(init: std.process.Init) !u8 {
 
     if (std.mem.eql(u8, cmd, "vision-check")) return zinc.vision_check.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "perf")) return zinc.perf.run(io, init.gpa, rest, stdout);
+    if (std.mem.eql(u8, cmd, "test")) return zinc.test_cmd.run(io, init.gpa, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "eval")) return zinc.eval_cmd.run(io, init.gpa, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "bench")) {
         // zn bench --share: one Markdown block on stdout, progress on stderr.

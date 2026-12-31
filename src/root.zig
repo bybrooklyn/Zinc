@@ -158,6 +158,7 @@ pub const mtp_bench = @import("tests/speed/graphics_card/mtp_bench.zig");
 pub const vision_check = @import("app/commands/checks/vision_check.zig");
 pub const plan_cmd = @import("app/commands/server/plan.zig");
 pub const perf = @import("tests/speed/whole_model/perf.zig");
+pub const test_cmd = @import("app/commands/zn_test/zn_test.zig");
 pub const eval_cmd = @import("app/commands/eval/eval.zig");
 pub const eval_record = @import("app/commands/eval/record.zig");
 pub const eval_sandbox = @import("app/commands/eval/sandbox.zig");
@@ -201,6 +202,7 @@ test {
     _ = @import("engine/attention/sparse/attn.zig"); // its tests were not reached from root
     _ = @import("server/api/formats/think_req.zig");
     _ = @import("app/commands/eval/tests.zig");
+    _ = @import("app/commands/zn_test/zn_test.zig");
     _ = @import("app/terminal_chat/screen/ui.zig");
     _ = @import("operating_systems/windows/win_mem.zig"); // its pure helpers; the kernel32 calls are never reached here
     _ = @import("app/setup/startup_ui.zig");
