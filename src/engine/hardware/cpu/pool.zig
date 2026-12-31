@@ -76,7 +76,11 @@ pub const Pool = struct {
     gpa: std.mem.Allocator,
     threads: []std.Thread,
     epoch: std.atomic.Value(u32) = .init(0),
-    done: std.atomic.Value(u32) = .init(0), // tasks finished in this job
+    done: std.atomic.Value(u32) align(std.atomic.cache_line) = .init(0), // tasks finished in this job
+    /// Threads that sleep on `epoch` and on `done`, or are about to: with none, a wake (a system call) is left
+    /// out. Raised before the sleep, which looks at the value again; read after the value has changed.
+    epoch_sleepers: std.atomic.Value(u32) align(std.atomic.cache_line) = .init(0),
+    done_sleepers: std.atomic.Value(u32) = .init(0),
     next: std.atomic.Value(u64) = .init(0), // job epoch << 32 | next task index
     n_tasks: std.atomic.Value(u32) = .init(0),
     func: *const fn (*anyopaque, usize) void = undefined,
@@ -226,9 +230,9 @@ pub const Pool = struct {
         self.ctx = ctx;
         self.done.store(0, .monotonic);
         self.next.store(@as(u64, e) << 32, .release);
-        self.epoch.store(e, .release);
+        self.epoch.store(e, .seq_cst);
         // as many workers as there are tasks beyond the caller's own
-        self.io.futexWake(u32, &self.epoch.raw, @intCast(@min(wake, self.threads.len)));
+        if (self.epoch_sleepers.load(.seq_cst) > 0) self.io.futexWake(u32, &self.epoch.raw, @intCast(@min(wake, self.threads.len)));
         return e;
     }
 
@@ -238,7 +242,9 @@ pub const Pool = struct {
             const d = self.done.load(.acquire);
             if (d == n) break;
             if (!self.calm.load(.monotonic) and !s.expired()) continue;
+            _ = self.done_sleepers.fetchAdd(1, .seq_cst);
             self.io.futexWaitUncancelable(u32, &self.done.raw, d);
+            _ = self.done_sleepers.fetchSub(1, .monotonic);
         }
     }
 
@@ -252,7 +258,7 @@ pub const Pool = struct {
             if (i >= n) return;
             if (self.next.cmpxchgWeak(v, v + 1, .acq_rel, .acquire) != null) continue;
             if (prof.on) prof.task(self.func, self.ctx, i) else self.func(self.ctx, i);
-            if (self.done.fetchAdd(1, .acq_rel) + 1 == n) self.io.futexWake(u32, &self.done.raw, 1);
+            if (self.done.fetchAdd(1, .seq_cst) + 1 == n and self.done_sleepers.load(.seq_cst) > 0) self.io.futexWake(u32, &self.done.raw, 1);
         }
     }
 
@@ -264,7 +270,9 @@ pub const Pool = struct {
             var s = Spin.init(os.monoNs);
             while (self.epoch.load(.acquire) == seen) {
                 if (!self.calm.load(.monotonic) and !s.expired()) continue;
+                _ = self.epoch_sleepers.fetchAdd(1, .seq_cst);
                 self.io.futexWaitUncancelable(u32, &self.epoch.raw, seen);
+                _ = self.epoch_sleepers.fetchSub(1, .monotonic);
             }
             seen = self.epoch.load(.acquire);
             if (self.stop) return;
@@ -439,6 +447,24 @@ test "every task of every job runs exactly once, whatever the task count" {
         pool.run(n, &job, Job.work);
         for (job.hits[0..n]) |h| try std.testing.expectEqual(@as(u32, 1), h.load(.monotonic));
         for (job.hits[n..]) |h| try std.testing.expectEqual(@as(u32, 0), h.load(.monotonic));
+    }
+}
+
+test "a job that ends while its caller goes to sleep wakes it" {
+    const pool = try Pool.create(std.testing.allocator, std.testing.io, 2);
+    defer pool.destroy();
+    const Job = struct {
+        ns: u64,
+        fn work(p: *anyopaque, i: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            const t0 = os.monoNs();
+            while (i == 1 and os.monoNs() - t0 < j.ns) std.atomic.spinLoopHint();
+        }
+    };
+    // the second task ends within 50 us of the end of the caller's spinning (a lost wake hangs here)
+    for (0..1000) |k| {
+        var job: Job = .{ .ns = spin_budget_ns - 50_000 + 100 * k };
+        pool.run(2, &job, Job.work);
     }
 }
 
