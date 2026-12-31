@@ -27,6 +27,23 @@ test "no committed PTX declares a .version above its pin (ptx_pin.zig)" {
     }
 }
 
+test "every committed PTX is the one built from the kernel sources beside it (ptx_sums.zig)" {
+    const sums = @import("ptx_sums.zig");
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    var dir = std.Io.Dir.cwd().openDir(io, sums.dir_path, .{}) catch return @import("../../../tests/testkit.zig").skip("no sources here", .{});
+    defer dir.close(io);
+    var have = std.mem.splitScalar(u8, try dir.readFileAlloc(io, sums.file_name, ar.allocator(), .limited(1 << 16)), '\n');
+    var want = std.mem.splitScalar(u8, try sums.render(io, ar.allocator(), dir), '\n');
+    var stale: usize = 0;
+    while (want.next()) |w| if (!std.mem.eql(u8, w, have.next() orelse "")) {
+        std.debug.print("{s}: it or its sources changed without the other: run `zig build ptx`\n", .{w[0 .. std.mem.indexOfScalar(u8, w, ' ') orelse w.len]});
+        stale += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 0), stale);
+}
+
 test "atMost" {
     try std.testing.expect(try atMost("6.5", "6.5"));
     try std.testing.expect(try atMost("6.5", "7.0"));
