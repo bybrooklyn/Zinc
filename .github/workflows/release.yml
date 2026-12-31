@@ -88,6 +88,8 @@ jobs:
         run: bash dev_tools/release/release-verify.sh check-version "$GITHUB_REF_NAME" dist/zn-x86_64-linux-v3
       - name: Checksums
         run: cd dist && sha256sum zn-* > SHA256SUMS && cat SHA256SUMS
+      - name: Quality (warns, never stops the release)
+        run: bash dev_tools/release/release-verify.sh warn-quality README.md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Every expected asset must be present
         run: bash dev_tools/release/release-verify.sh check-assets dist
       - name: Create draft release and upload assets

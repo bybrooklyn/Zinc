@@ -4,11 +4,12 @@
 #   release-verify.sh check-assets <dist-dir>           every expected asset present
 #   release-verify.sh check-version <tag> <binary>      <binary> --version must report <tag>
 #   release-verify.sh wants-signature <install.sh>      prints yes when it names a release key, else no
+#   release-verify.sh warn-quality <README.md>          a warning for each KL it states above 0.05, or for none stated; never fails
 # Exits non-zero (fails the step) on the first problem; 2 on usage errors.
 set -euo pipefail
 
 fail() { echo "release-verify: $*" >&2; exit 1; }
-usage() { echo "usage: $0 check-tag <tag> <zon> | check-assets <dir> | check-version <tag> <binary> | wants-signature <install.sh>" >&2; exit 2; }
+usage() { echo "usage: $0 check-tag <tag> <zon> | check-assets <dir> | check-version <tag> <binary> | wants-signature <install.sh> | warn-quality <README.md>" >&2; exit 2; }
 
 zon_version() {
   # first .version wins (a dependency could carry its own, later on the same line)
@@ -45,5 +46,11 @@ case "${1:-}" in
     [ $# -eq 2 ] || usage
     grep -q '^RELEASE_KEYS="' "$2" || fail "no RELEASE_KEYS in $2"
     if grep -q '^RELEASE_KEYS="ssh-' "$2"; then echo yes; else echo no; fi ;;
+  warn-quality) # over the limit a release says so and still goes out (docs/01 D15)
+    [ $# -eq 2 ] || usage
+    line="$(grep -m1 'KL, lower is better' "$2" || true)"
+    kl="$(printf '%s\n' "${line%%measured on*}" | grep -oE '[a-z]+ [0-9]+\.[0-9]+' || true)"
+    [ -n "$kl" ] || { echo "::warning title=Quality::$2 states no KL: nobody can see whether this release keeps the limit of 0.05"; exit 0; }
+    printf '%s\n' "$kl" | awk '$2 > 0.05 { print "::warning title=Quality::KL on " $1 " is " $2 ", above the limit of 0.05"; n++ } END { if (!n) print "ok: every stated KL is at most 0.05" }' ;;
   *) usage ;;
 esac
