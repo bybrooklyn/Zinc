@@ -3,7 +3,7 @@
 //! and its text, straight onto this terminal; replies then go through events.zig's Tee to
 //! remote_srv.zig's server. The secret is never a note, never an event and never a message:
 //! it is written to `c.log` alone, past the Tee. Off: server stopped, log closed, and the
-//! chat is as it was. No web page yet: the addresses printed are where one will stand.
+//! chat is as it was. The addresses printed end in /remote: the page that steers this chat.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Chat = @import("../repl.zig").Chat;
@@ -156,7 +156,7 @@ pub const Ctl = struct {
     /// The addresses to open, as a note: they are no secret, and another screen may see them.
     fn addresses(ctl: *Ctl, c: *Chat) !void {
         const s = ctl.srv orelse return;
-        for (s.bound) |ad| try c.note("Open http://{d}.{d}.{d}.{d}:{d}/ on your phone or another computer.", .{ ad[0], ad[1], ad[2], ad[3], s.port });
+        for (s.bound) |ad| try c.note("Open http://{d}.{d}.{d}.{d}:{d}/remote on your phone or another computer.", .{ ad[0], ad[1], ad[2], ad[3], s.port });
     }
 
     /// Stop the server, close the log, and put the chat's own sink back. Safe when already off.

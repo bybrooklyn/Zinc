@@ -2,6 +2,7 @@
 	import '../app.css';
 	import * as Tooltip from '#lib/llama-ui/components/ui/tooltip/index.ts';
 	import Frame from '#lib/components/app/notebook/Frame.svelte';
+	import Remote from '#lib/components/app/remote/Remote.svelte';
 	import { ZincImportOld } from '#lib/components/app/index.ts';
 	import { TOOLTIP_DELAY_DURATION } from '#lib/constants/index.ts';
 	import { useKeyboardShortcuts } from '#lib/hooks/use-keyboard-shortcuts.svelte.ts';
@@ -11,8 +12,16 @@
 	import { goto, syncLinkHistoryMode } from '#lib/utils/navigation.ts';
 	import { page } from '$app/state';
 	import { ModeWatcher } from 'mode-watcher';
+	import { onMount } from 'svelte';
 
 	let { children } = $props();
+
+	// the terminal chat's own server (remote_srv.zig) serves this app at /remote: there the
+	// page is the remote control alone, with none of the Frame around it
+	let remote = $state(false);
+	onMount(() => {
+		remote = window.location.pathname === '/remote' || window.location.pathname === '/remote/';
+	});
 
 	// store startup, ordered explicitly instead of import side effects
 	void initStores();
@@ -63,12 +72,16 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <Tooltip.Provider delayDuration={TOOLTIP_DELAY_DURATION}>
-	<Frame>{@render children?.()}</Frame>
+	{#if remote}
+		<Remote />
+	{:else}
+		<Frame>{@render children?.()}</Frame>
+	{/if}
 
 	<ModeWatcher />
 
 
-	{#if conversationsStore.offerOldImport}
+	{#if !remote && conversationsStore.offerOldImport}
 		<ZincImportOld />
 	{/if}
 </Tooltip.Provider>

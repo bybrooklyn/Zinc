@@ -66,6 +66,19 @@ pub const Log = struct {
         l.shut = true;
         l.more.broadcast(l.io);
     }
+
+    pub const Kept = struct { seq: u64, events: []Event };
+
+    /// What is still kept, copied on `a`, with the newest number: a screen that joins late
+    /// (or was told it missed some) starts from this and then asks for what comes after `seq`.
+    pub fn snapshot(l: *Log, a: Allocator) !Kept {
+        l.mu.lockUncancelable(l.io);
+        defer l.mu.unlock(l.io);
+        const kept = l.list.items[l.from..];
+        const events = try a.alloc(Event, kept.len);
+        for (kept, events) |e, *copy| copy.* = .{ .seq = e.seq, .kind = e.kind, .data = try a.dupe(u8, e.data) };
+        return .{ .seq = l.last, .events = events };
+    }
 };
 
 /// One screen's place in a log.
