@@ -3,30 +3,11 @@ const std = @import("std");
 const engine = @import("../../../engine/models/qwen4/model.zig");
 const load = @import("../server/load.zig");
 const kld = @import("kld.zig");
-const fit = @import("../../../model_files/training/qch_fit.zig");
-const Net = @import("../../../model_files/training/qch.zig").Net;
-const Mat = @import("../../../engine/hardware/cpu/mat.zig").Mat;
 const topkmod = @import("../../../tests/speed/quality/kld_topk.zig");
 const qch_train = @import("qch_train.zig");
 const run = qch_train.run;
 const collectWindows = qch_train.collectWindows;
 const positions = qch_train.positions;
-
-fn score(gpa: std.mem.Allocator, pool: ?*engine.Pool, net: ?*Net, lm: Mat, sets: []const fit.Set) !struct { m: fit.Metrics, n: usize } {
-    var m: fit.Metrics = .{};
-    var n: usize = 0;
-    for (sets) |s| {
-        const e = try fit.evalFull(gpa, pool, net, lm, s);
-        const w: f64 = @floatFromInt(s.n);
-        m.kl += e.kl * w;
-        m.top1 += e.top1 * w;
-        m.ppl += @log(e.ppl) * w;
-        m.ppl_teacher += @log(e.ppl_teacher) * w;
-        n += s.n;
-    }
-    const nf: f64 = @floatFromInt(@max(n, 1));
-    return .{ .m = .{ .kl = m.kl / nf, .top1 = m.top1 / nf, .ppl = @exp(m.ppl / nf), .ppl_teacher = @exp(m.ppl_teacher / nf) }, .n = n };
-}
 
 test "qch-train: trains from a top-k reference directory, writes a head load attaches" {
     const gpa = std.testing.allocator;

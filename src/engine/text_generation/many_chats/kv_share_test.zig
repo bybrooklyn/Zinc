@@ -296,7 +296,7 @@ test "kv share: a reply cut beside a peer runs on once the peer ends (review-b11
 
 test "kv share: on the GPU, three long replies over the share: the oldest is never cut, every reply is its reply alone or a prefix (review-b12)" {
     // device slots change the timing: here the two younger replies can both be paused
-    // when the oldest's next window is held; younger() must count a paused one, or the
+    // when the oldest's next window is held; a paused one must count as younger, or the
     // oldest is cut (review-b12 F3: A 17 of 40 at share 116 in 3 of 4 passes before)
     const gpa = testing.allocator;
     var rig: Rig = undefined;

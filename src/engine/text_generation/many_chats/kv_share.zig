@@ -175,17 +175,6 @@ pub fn next(s: *Scheduler, t: *const Ticket, want: usize) Next {
     return if (st.charge == 0) .{ .reach = r } else .{ .held = r };
 }
 
-/// A request admitted after t still holds its slot (decodes, prefills, or is paused
-/// itself): t may pause for it. A paused younger one counts too: t stays paused, and
-/// the youngest goes on or is cut first.
-pub fn younger(s: *Scheduler, t: *const Ticket) bool {
-    var after = false;
-    for (s.active.items) |x| {
-        if (x == t) after = true else if (after and !x.spec and !x.slot_released) return true;
-    }
-    return false;
-}
-
 fn anyPaused(s: *Scheduler) bool {
     for (s.active.items) |t| if (t.mem_paused) return true;
     return false;
