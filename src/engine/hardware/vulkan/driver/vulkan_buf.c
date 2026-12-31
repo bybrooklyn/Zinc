@@ -440,10 +440,10 @@ static bool after_xfer(Stream *s) {
 
 /* AMD's Windows driver replays a captured buffer slower than one recorded again (decode, a
    Radeon 8060S: 5-8%), and the profiler sees only recorded launches. ZINC_VK_GRAPHS=1 / 0
-   decides instead; ZINC_VK_NO_GRAPHS as before. */
+   decides instead. */
 bool zinc_vk_graphs_available(void) {
     static int ok = -1;
-    if (!dev || getenv("ZINC_VK_NO_GRAPHS")) return false;
+    if (!dev) return false;
     if (ok < 0) {
         const char *v = getenv("ZINC_VK_GRAPHS"), *p = getenv("ZINC_VK_PROF");
         if (v && *v) ok = strcmp(v, "0") != 0;

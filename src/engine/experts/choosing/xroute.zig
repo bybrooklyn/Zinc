@@ -270,8 +270,8 @@ pub const XRoute = struct {
         defer x.qn = 0;
         for (x.q[0..x.qn]) |p| {
             const v = try x.wait(gpu, p.li);
-            for (v.ids, v.wts, 0..) |e, w, i| {
-                const hit = xc.lookupW(p.li, e, w) != null;
+            for (v.ids, 0..) |e, i| {
+                const hit = xc.lookup(p.li, e) != null;
                 if (hit != (v.mask >> @intCast(i) & 1 != 0)) return error.XRouteMismatch;
             }
             for (v.ids, 0..) |e, i| if (v.mask >> @intCast(i) & 1 == 0) {
@@ -399,8 +399,8 @@ pub fn drain(d: anytype, c: anytype, st: anytype, r: *XRoute) !void {
     st.step_prof.wait += Gpu.now() - tw;
     var cs: [8]u32 = undefined;
     var nc: usize = 0;
-    for (v.ids, v.wts, 0..) |e, w, i| {
-        const hit = xc.lookupW(p.li, e, w) != null;
+    for (v.ids, 0..) |e, i| {
+        const hit = xc.lookup(p.li, e) != null;
         if (hit != (v.mask >> @intCast(i) & 1 != 0)) return error.XRouteMismatch;
         if (hit) continue;
         cs[nc] = e;

@@ -371,7 +371,7 @@ question 23.2 / 23.2 and 2,000 tokens 21.8 / 22.0 (two each). So 2 GiB there; th
 With that (two replies each by turns, 400 written, after a warm-up, same texts, nothing swapped): code 22.9 / 23.9, 500 tokens 26.3 / 26.9,
 1,000 tokens 21.1 / 21.9; at most 8.5 GB wired, at least 5.3 free.
 
-**Asking the drive early** for what a draft's words routed to last time (`ZINC_DRAFT_AHEAD=0`: off), on the GPU path, with / without
+**Asking the drive early** for what a draft's words routed to last time, on the GPU path, with / without
 it: with a window of 1 GiB code 22.5 / 23.3 (three replies each), with the 2 GiB above code 24.9 / 24.9 and 1,000 tokens
 21.9 / 21.8 (two each). A dead end there: no gain from turning it off, so it stays on. The processor's path, with 1 GiB, was not asked.
 

@@ -122,9 +122,6 @@ pub const Governor = struct {
             if (@import("../../operating_systems/os.zig").darwin) g.cfg.green = 256 << 20;
         }
         if (o.experts) |e| g.xl = .{ .bytes = e, .cg = o.floor_cg, .floor = o.floor };
-        if (libc.getenv("ZINC_GOV_IDLE_MIN")) |v| if (std.fmt.parseInt(u64, std.mem.span(v), 10)) |m| {
-            g.cfg.idle_unlock_ms = m * 60_000;
-        } else |_| {};
         g.idle_since.store(nowMs(), .monotonic);
         if (o.psi_trigger and o.root.len == 0) g.psi_fd = armTrigger();
         return g;

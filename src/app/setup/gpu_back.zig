@@ -2,7 +2,7 @@
 //! memory, engine/text_generation/many_chats/after_sleep.zig) goes on on the CPU, much slower. Its driver context is dead for
 //! good, so only a new process gets the card back: when nobody needs the server and a child process
 //! finds the card in order, serve ends as at POST /zinc/admin/restart (chats saved) and execs itself.
-//! At most once in 30 minutes. ZINC_GPU_RESTART=0 or "gpu_restart": 0 in config.json turns it off.
+//! At most once in 30 minutes. "gpu_restart": 0 in config.json turns it off.
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../../operating_systems/pc.zig").c;

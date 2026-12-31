@@ -284,18 +284,8 @@ test "gen: more bad flags name the flag and exit 1 (bad numbers, conflicts, dang
     }
 }
 
-test "gen: vocabFor is null for the whole vocabulary (ZINC_DRAFT_VOCAB=0 or >= V)" {
+test "gen: vocabFor is null where the vocabulary is no larger than the drafts' part of it" {
     const testing = std.testing;
-    const gpa = testing.allocator;
-    const saved = libc.getenv("ZINC_DRAFT_VOCAB");
-    defer {
-        if (saved) |s| _ = c_env.setenv("ZINC_DRAFT_VOCAB", s, 1) else _ = c_env.unsetenv("ZINC_DRAFT_VOCAB");
-    }
-    _ = c_env.setenv("ZINC_DRAFT_VOCAB", "0", 1);
-    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 100, null) == null);
-    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 0, null) == null);
-    _ = c_env.setenv("ZINC_DRAFT_VOCAB", "100", 1); // n >= V: no subset
-    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 100, null) == null);
-    _ = c_env.setenv("ZINC_DRAFT_VOCAB", "garbage", 1); // wanted() falls back to the default (32K >= V here)
-    try testing.expect(try vocabFor(testing.io, gpa, "/no/such/head", 100, null) == null);
+    try testing.expect(try vocabFor(testing.io, testing.allocator, "/no/such/head", 100, null) == null);
+    try testing.expect(try vocabFor(testing.io, testing.allocator, "/no/such/head", 0, null) == null);
 }

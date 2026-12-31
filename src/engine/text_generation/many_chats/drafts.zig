@@ -68,9 +68,9 @@ pub const Drafts = struct {
         return s;
     }
 
-    /// A drafter's own buffers (MtpDrafter.init: hidden, mark_hidden, sib_hidden).
+    /// A drafter's own buffers (MtpDrafter.init: hidden, mark_hidden).
     fn drafterBytes(md: *const spec.MtpDrafter) u64 {
-        return 3 * md.hidden.len * @sizeOf(f32);
+        return 2 * md.hidden.len * @sizeOf(f32);
     }
 
     /// Slot i's options: its head drafting (the session's lookup a second branch), else the
@@ -132,7 +132,7 @@ test "ledger: a slot's drafter buffers are `drafts` while it lives; deinit gives
     var ss: Session = undefined; // options reads only its lookup
     ss.lookup = null;
     _ = d.options(1, &ss) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(d0 + 3 * mtp.head.state.streams.len * @sizeOf(f32), c.get()); // hidden, mark, sibling
+    try std.testing.expectEqual(d0 + 2 * mtp.head.state.streams.len * @sizeOf(f32), c.get()); // hidden, mark
     d.deinit();
     try std.testing.expectEqual(d0, c.get());
 }

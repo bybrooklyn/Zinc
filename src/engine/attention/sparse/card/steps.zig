@@ -19,11 +19,6 @@ pub fn begin(a: *AttnDev, st: *const State) !void {
     try a.gpu.put(a.meta, a.host_meta);
 }
 
-pub fn keysOff() bool {
-    const v = std.c.getenv("ZINC_IDX_KEYS") orelse return false;
-    return std.mem.eql(u8, std.mem.span(v), "0");
-}
-
 pub fn setMeta(a: *AttnDev, n_tok: usize) void {
     a.host_meta[0] = @bitCast(@as(u32, @intCast(n_tok)));
 }

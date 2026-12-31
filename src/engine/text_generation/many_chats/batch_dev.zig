@@ -201,7 +201,7 @@ pub const BatchDev = struct {
     /// The GPU failed: free every slot's device state without touching the dead
     /// context, clear the round buffers, and mark all streams host-resident.
     /// Their VRAM GDN copies are gone with it: the caller rewinds each state from a round
-    /// snapshot (ZINC_ROUND_SNAP=1) or rebuilds it from its history (engine/text_generation/many_chats/replay.zig).
+    /// snapshot or rebuilds it from its history (engine/text_generation/many_chats/replay.zig).
     pub fn retireAll(b: *BatchDev) void {
         b.d.retire();
         for (b.slots.items) |s| {

@@ -198,7 +198,7 @@ fn macAll(a: std.mem.Allocator, self: u32) []Proc {
 }
 
 /// A name with a secret word between its underscores (ZINC_API_KEY, HF_TOKEN): never saved to
-/// history. Whole words only, so tuning names like ZINC_MLP_FORK stay.
+/// history. Whole words only, so tuning names like ZINC_TRUNK_MIX stay.
 pub fn secretName(name: []const u8) bool {
     const words = [_][]const u8{ "KEY", "KEYS", "APIKEY", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASS", "PASSWD", "PASSWORD", "AUTH", "CRED", "CREDS", "CREDENTIAL", "CREDENTIALS", "COOKIE", "COOKIES", "BEARER" };
     var it = std.mem.splitScalar(u8, name, '_');
@@ -238,7 +238,7 @@ pub fn zincEnv(a: std.mem.Allocator) []const []const u8 {
 test "secret-looking env names are not saved" {
     try std.testing.expect(secretName("ZINC_API_KEY"));
     try std.testing.expect(secretName("ZINC_hf_token"));
-    try std.testing.expect(!secretName("ZINC_MLP_FORK"));
+    try std.testing.expect(!secretName("ZINC_TRUNK_MIX"));
     try std.testing.expect(urlCredentials("https://u:p@host/x") and urlCredentials("a=1,http://tok@h"));
     try std.testing.expect(!urlCredentials("https://host/a@b") and !urlCredentials("8080"));
 }

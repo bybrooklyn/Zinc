@@ -199,35 +199,3 @@ test "q4q: weights with -8 codes and negative scales equal the CPU reference bit
         }
     }
 }
-
-test "q4q: ZINC_TRUNK_Q4_KEEP keeps a class at int8 in the plan and the upload" {
-    const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
-    defer gpu.deinit();
-    if (hal.metal or hal.hip) return @import("../../../tests/testkit.zig").skip("CUDA and Vulkan only (q4 kernels)", .{});
-    gpu.act8 = true;
-    var ckpt = model_zig.Checkpoint.init(testing.allocator);
-    defer ckpt.deinit();
-    try ckpt.addSafetensors(tiny.model);
-    var model = try model_zig.Model.init(testing.allocator, &ckpt, tiny.config);
-    defer model.deinit();
-    prec.q6_test_any = true; // (the tiny model has no descriptor)
-    prec.trunk_q4 = true;
-    defer {
-        prec.q6_test_any = false;
-        prec.trunk_q4 = false;
-        _ = c_env.unsetenv("ZINC_TRUNK_Q4_KEEP");
-    }
-    const sh = model.layers[0].moe.sh_gate;
-    const lm = model.lm_head;
-    try testing.expectEqual(Gpu.q8Ok(sh), prec.q4Role(&model, sh));
-    const q4_all = offload.classSizes(&model)[@backingInt(prec.Class.shared)].q8;
-    _ = setenv("ZINC_TRUNK_Q4_KEEP", "shared", 1);
-    try testing.expect(!prec.q4Role(&model, sh) and prec.q4Excluded(&model, sh));
-    try testing.expectEqual(Gpu.q8Ok(lm), prec.q4Role(&model, lm));
-    const kept = offload.classSizes(&model)[@backingInt(prec.Class.shared)].q8;
-    if (Gpu.q8Ok(sh)) try testing.expect(kept > q4_all); // int8 rows are bigger than q4 rows
-    _ = try offload.upload(gpu, &model, .{ .q8 = true, .q4 = true, .reserve = 0 });
-    try testing.expect(!gpu.residentQ4(sh));
-    try testing.expectEqual(Gpu.q8Ok(sh), gpu.residentQ8(sh) orelse false);
-    try testing.expectEqual(Gpu.q8Ok(lm), gpu.residentQ4(lm));
-}

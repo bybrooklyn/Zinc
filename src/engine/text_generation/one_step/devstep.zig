@@ -28,8 +28,6 @@ const metal_prof = @import("../../hardware/apple/metal_prof.zig");
 const xgpu_check = @import("../../experts/loading/mac/xgpu_check.zig");
 pub const qch = @import("../../../model_files/quantization/fitting/qch.zig");
 
-/// ZINC_OLD_GDN_HEAD=1: the two-pass head kernel (for A/B checks).
-pub var old_head = false;
 /// ZINC_SERIAL_SHARED=1: the shared expert after the routed ones instead of beside them (A/B).
 pub var serial_shared = false;
 /// Set (tests): prefill GDN token by token (k_gdn_head_n128), not chunkwise.

@@ -68,7 +68,7 @@ pub fn generateSpeculative(
     // a second drafter's branch (on the device trunk): room for two paths
     // a grammar constraint advances while walking, so one path only
     // (a block drafter's taps: the kept branch's rows move first, verifyTree)
-    const tree = options.alt != null and self.st.dev != null and self.constraint == null and spec.treeAt(params.temperature);
+    const tree = options.alt != null and self.st.dev != null and self.constraint == null;
     self.spec_depth.fixed_draft = options.drafter.taps;
     @import("../../speculative_decoding/drafters/metal_drafts.zig").price(&self.st, &self.spec_depth);
     const paths: usize = if (tree) 2 else 1;
@@ -467,7 +467,7 @@ pub fn verifyRound(
     const W = self.st.streams.len;
     const dev = self.st.dev;
     // a second drafter's branch: both verified in one round (a tree)
-    if (dev != null and k_in > 0 and alt.len > 0 and spec.treeAt(params.temperature)) {
+    if (dev != null and k_in > 0 and alt.len > 0) {
         if (try self.verifyTree(alloc, params, stop_id, tokens, k_in, logits, rows, alt, nodes, dice)) |r| return r;
     }
     // no VRAM for a round's buffers: the drafts go unverified, a plain step instead

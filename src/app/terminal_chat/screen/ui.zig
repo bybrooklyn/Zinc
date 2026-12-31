@@ -9,13 +9,11 @@ const libc = @import("../../../operating_systems/pc.zig").c;
 pub var force_ascii = false;
 /// --no-color
 pub var no_color = false;
-/// --verbose / ZINC_VERBOSE=1: every startup line as it always was.
+/// --verbose: every startup line as it always was.
 pub var verbose_flag = false;
 
 pub fn verbose() bool {
-    if (verbose_flag) return true;
-    const v = std.c.getenv("ZINC_VERBOSE") orelse return false;
-    return v[0] != 0 and v[0] != '0';
+    return verbose_flag;
 }
 
 pub const Kind = enum { ok, warn, fail };

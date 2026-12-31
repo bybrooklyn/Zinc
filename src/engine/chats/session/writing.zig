@@ -381,7 +381,7 @@ pub fn specOptions(self: *Session) ?spec.Options {
 /// The drafter of long copied runs, made on use (null: switched off).
 pub fn longCopy(self: *Session) ?*spec.Copy {
     if (@import("../../text_generation/many_chats/exact.zig").on()) return null; // (its length is picked by time)
-    if (self.copy == null and debug_env.longLookup()) self.copy = spec.Copy.init(self.gpa);
+    if (self.copy == null) self.copy = spec.Copy.init(self.gpa);
     const c = if (self.copy) |*x| x else return null;
     if (self.stops.tok) |t| c.tok = t; // (the request's: numbered listings need it)
     return c;

@@ -210,9 +210,9 @@ pub fn mixed(d: *Dev, x: *xcache.XCache, rx: *Scratch, c: *const Config, st: *St
         li: usize,
         resident: bool,
         count: bool,
-        pub fn get(s: @This(), e: u32, w: f32) ?u32 {
+        pub fn get(s: @This(), e: u32, _: f32) ?u32 {
             if (s.resident) return e;
-            return if (s.count) s.x.lookupW(s.li, e, w) else s.x.peek(s.li, e);
+            return if (s.count) s.x.lookup(s.li, e) else s.x.peek(s.li, e);
         }
     };
     const tb = tables(n, k, mb.sel[0 .. n * k], mb.wts[0 .. n * k], Look{ .x = x, .li = li, .resident = resident, .count = count }, T, O, W, slots);

@@ -4,7 +4,6 @@
 //! xslots.zig picks what they hold. A slot holds an expert as the file stores it (8x128 tiles
 //! and f16 scales, BP2/BP3/Q4: bpx.cacheable), so a fill is a copy; the kernels (xexact.cuh)
 //! decode the tiles and give the CPU's bits.
-const debug_env = @import("debug_env");
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
 const hal = @import("../../hardware/hal.zig");
@@ -56,17 +55,13 @@ pub var fail_copy: ?usize = null;
 pub var one_size = false;
 /// Make a cache with no slots rather than none (serve, when xadapt may grow it).
 pub var keep_empty = false;
-/// ZINC_ROUTE_ROWS=0: a round routes a row a launch, as before (A/B); tests set it.
-pub var route_rows_on: ?bool = null;
+/// Tests set it false: a round routes a row a launch, as where the kernels are missing.
+pub var route_rows_on = true;
 
 pub fn rowsBatched() bool {
-    return route_rows_on orelse debug_env.routeRows();
+    return route_rows_on;
 }
 
-/// ZINC_XCACHE_POLICY (lfu, lru2), ZINC_XCACHE_FILLS (a token), ZINC_XCACHE_HALF (tokens),
-/// ZINC_XCACHE_WEIGHTED=1 (lfu counts router weight, not uses), ZINC_XCACHE_STRATA=N (Strata's
-/// batched swaps, N fills a round), ZINC_XCACHE_REBAL=N (per-layer quotas every N tokens).
-/// lru2 is the old cache exactly: 2 fills a token unless ZINC_XCACHE_FILLS says otherwise.
 /// A chain of launches to run beside a multi-row experts call (Vulkan overlap): step i goes
 /// in right after its launch i, without a barrier, so it may run alongside it. Step i may
 /// read only what steps < i wrote, and nothing the routed launch i touches. The caller
@@ -91,28 +86,15 @@ pub const Side = struct {
 };
 pub var side: ?*Side = null; // set around one multi-row experts call by its caller
 
+/// ZINC_XCACHE_FILLS (a token).
 pub fn envOpts() xslots.Opts {
-    // STRATA is the base preset: the settings below still apply on top of it
-    const strata = libc.getenv("ZINC_XCACHE_STRATA");
-    var o: xslots.Opts = if (strata) |v| xslots.Opts.strata(@min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch 16)) else .{}; // (rowbuf: fills x a slot, pinned)
-    if (libc.getenv("ZINC_XCACHE_POLICY")) |v| o.policy = std.meta.stringToEnum(xslots.Policy, std.mem.span(v)) orelse o.policy;
-    if (strata == null) {
-        if (o.policy == .lru2) o.fills = 2 else o.empty_fills = 32;
-    }
+    var o: xslots.Opts = .{ .empty_fills = 32 };
     if (libc.getenv("ZINC_XCACHE_FILLS")) |v| {
         o.fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.fills);
         o.empty_fills = o.fills;
     }
     if (libc.getenv("ZINC_XCACHE_EMPTY_FILLS")) |v| o.empty_fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.empty_fills);
-    if (libc.getenv("ZINC_XCACHE_HALF")) |v| { // inf ok (no decay); 0/-1/NaN would NaN the counts
-        const h = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
-        if (h > 0) o.half = h;
-    }
-    if (libc.getenv("ZINC_XCACHE_WEIGHTED")) |v| o.weighted = v[0] != '0';
-    if (libc.getenv("ZINC_XCACHE_REBAL")) |v|
-        o.rebal = std.fmt.parseInt(u32, std.mem.span(v), 10) catch 0
-    else
-        o.rebal = 128;
+    o.rebal = 128;
     if (libc.getenv("ZINC_XCACHE_FLOOR")) |v| xshares.floor = std.fmt.parseInt(usize, std.mem.span(v), 10) catch xshares.floor;
     if (libc.getenv("ZINC_XCACHE_REBAL_MARGIN")) |v| {
         const m = std.fmt.parseFloat(f32, std.mem.span(v)) catch 0;
@@ -377,11 +359,6 @@ pub const XCache = struct {
         return if (x.s.lookup(li, e)) |sl| x.slotId(li, e, sl) else null;
     }
 
-    /// lookup, the use counted as the router's weight w.
-    pub fn lookupW(x: *XCache, li: usize, e: usize, w: f32) ?u32 {
-        return if (x.s.lookupW(li, e, w)) |sl| x.slotId(li, e, sl) else null;
-    }
-
     /// The slot of (layer, expert) if it has landed, counting nothing (Slots.peek,
     /// physical slot): prefill may serve experts decode filled, but its uses are not
     /// decode's, so they must not move LFU, hit/miss stats or admission (B4).
@@ -519,18 +496,4 @@ test "no cache when a token can pick more experts than the hit lists hold" {
     // returns before touching the GPU
     const gpu: *Gpu = undefined;
     try std.testing.expect(try XCache.init(std.testing.allocator, gpu, 2, 64, 128, 128, 1 << 30, max_hits + 1, .{}) == null);
-}
-
-test "ZINC_XCACHE_STRATA is a preset: the other settings still apply on top" {
-    const setenv = @import("../../../operating_systems/pc.zig").setenv;
-    const ue = struct {
-        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-    };
-    defer _ = ue.unsetenv("ZINC_XCACHE_STRATA");
-    defer _ = ue.unsetenv("ZINC_XCACHE_FILLS");
-    _ = setenv("ZINC_XCACHE_STRATA", "16", 1);
-    _ = setenv("ZINC_XCACHE_FILLS", "5", 1);
-    const o = envOpts();
-    try std.testing.expectEqual(@as(usize, 5), o.fills);
-    try std.testing.expectEqual(xslots.Opts.strata(16).every, o.every);
 }

@@ -109,7 +109,6 @@ const gpu = [_][]const u8{
     "engine.hardware.nvidia.q6_kernel_test.",
     "engine.hardware.nvidia.q6_dispatch_test.",
     "q4q: weights with -8",
-    "q4q: ZINC_TRUNK_Q4_KEEP",
     "q6q: weights with -32",
     "q6q: a mixed trunk",
     "q6q: a layer run",

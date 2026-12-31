@@ -44,7 +44,7 @@ pub fn quantRows(x: *XCache, x_in: Ptr, xq: Ptr, xs: Ptr, n: usize, rot_seed: ?u
 }
 
 /// Whether n rows (table capacity cap) take the grouped path: xe_group, the batched
-/// path's own guards (canBatchRows, ZINC_ROUTE_ROWS), and the k_xe_g_* kernels present
+/// path's own guards (canBatchRows), and the k_xe_g_* kernels present
 /// (probed once; a missing one means the batched path).
 pub fn groupedFor(x: *XCache, n: usize, cap: usize, rotated: bool) bool {
     if (!groupedOn() or x.on_mix or x.two != null or n < 2 or n > cap or !rowsBatched() or !x.canBatchRows(rotated) or x.kg_bad) return false;

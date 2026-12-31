@@ -213,7 +213,7 @@ fn sweep(r: *Rig, rnd: std.Random, out: *std.Io.Writer) !void {
 }
 
 fn refused(out: *std.Io.Writer) !u8 {
-    try out.writeAll("  refused: not enough VRAM for two pieces (ZINC_XPF_MB, ZINC_XPF_PIECE)\n");
+    try out.writeAll("  refused: not enough VRAM for two pieces (ZINC_XPF_PIECE)\n");
     try out.flush();
     return 1;
 }

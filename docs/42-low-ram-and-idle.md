@@ -31,7 +31,7 @@ The rows are posted before layer 0 (CPU and GPU-trunk steps) and gathered at the
 Whether that hides the p99 on the real model is not checked: it depends on which layer
 gathers, and a step-thread miss now issues its own read instead of joining a fault already
 in flight. Compare the decode profile's PLE time with `ZINC_PLE_IO=mmap` (below).
-Keep-alive: no difference here (this drive does not sleep). RAM saved: against the mapping without drops (`ZINC_PLE_DROP=0`, or Strata's
+Keep-alive: no difference here (this drive does not sleep). RAM saved: against the mapping without drops (a switch until 31 December 2026, or Strata's
 baseline) up to the table, 10-21 GB over a long session; against today's default (mapping
 with per-row `MADV_DONTNEED` + `fadvise`) the page cache was already small, so the saving
 is the churn and two syscalls a row, not gigabytes.

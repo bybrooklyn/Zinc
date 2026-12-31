@@ -33,12 +33,12 @@ pub fn setup(io: std.Io, m: *const engine.Model, bytes: []const u8, out: *std.Io
         if (budget == 0) return;
     }
     const t = try xtier.Tiers.create(std.heap.page_allocator, layers, bytes, budget, copied);
-    t.willneed = willneedOn();
+    t.willneed = true; // the per-expert verdicts (deriveWillneed) gate each piece
     // per-expert verdicts: probed lazily on an expert's first route (xtier.wnAllowed,
     // cached), not derived here: probing every piece cost ~1.5 s at a cold load
     // and ran even with WILLNEED off. One compressed shard still
     // mutes only its own experts.
-    t.hyst = if (std.c.getenv("ZINC_XTIER_HYST")) |v| std.fmt.parseFloat(f32, std.mem.span(v)) catch 0 else xtier.hyst_default;
+    t.hyst = xtier.hyst_default;
     xtier.current = t;
     if (mapped) {
         xtier.startDriver(2000);
@@ -58,7 +58,7 @@ fn filePages(io: std.Io, layers: []const engine.bpx.Layer, bytes: []const u8, ou
     const t = try xtier.Tiers.create(gpa, layers, bytes, b.experts, false);
     try xpaged.Paged.attach(t, gpa, b.experts);
     if (os.darwin) t.paged.?.room = xpaged.macRoom;
-    t.willneed = willneedOn();
+    t.willneed = true; // the per-expert verdicts (deriveWillneed) gate each piece
     const xahead = @import("../../../engine/experts/loading/small_ram/xahead.zig");
     if (b.experts < bytes.len and xahead.onFromEnv()) t.ahead = xahead.Ahead.start(gpa, io, t);
     if (std.c.getenv("ZINC_XWINDOW")) |v| t.paged.?.cap = (std.fmt.parseInt(u64, std.mem.span(v), 10) catch t.paged.?.cap >> 20) << 20; // MB
@@ -77,34 +77,12 @@ fn filePages(io: std.Io, layers: []const engine.bpx.Layer, bytes: []const u8, ou
     try out.print("zn: experts: up to {d:.2} GiB of {d:.2} stay in memory as pages of the model file, less when other programs need it{s}\n", .{ gib(@min(b.experts, bytes.len)), gib(bytes.len), if (b.experts < bytes.len) "; the rest is read when needed" else "" });
 }
 
-/// Route-time WILLNEED's master switch: ZINC_XTIER_WILLNEED=0 turns it off, any other
-/// value on; unset, on (the per-expert verdicts in deriveWillneed gate each piece).
-fn willneedOn() bool {
-    if (std.c.getenv("ZINC_XTIER_WILLNEED")) |v| return !std.mem.eql(u8, std.mem.span(v), "0");
-    return true;
-}
-
 fn gib(b: u64) f64 {
     return @as(f64, @floatFromInt(b)) / (1 << 30);
 }
 
-test "willneedOn: ZINC_XTIER_WILLNEED=0 is off, any other value on, unset on" {
+test "gib: bytes as GiB" {
     const t = std.testing;
-    const env = struct {
-        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-    };
-    var prev_buf: [512]u8 = undefined;
-    const prev: ?[:0]const u8 = if (std.c.getenv("ZINC_XTIER_WILLNEED")) |p| std.fmt.bufPrintSentinel(&prev_buf, "{s}", .{std.mem.span(p)}, 0) catch null else null;
-    defer _ = if (prev) |v| env.setenv("ZINC_XTIER_WILLNEED", v.ptr, 1) else env.unsetenv("ZINC_XTIER_WILLNEED");
-    _ = env.unsetenv("ZINC_XTIER_WILLNEED");
-    try t.expect(willneedOn());
-    _ = env.setenv("ZINC_XTIER_WILLNEED", "0", 1);
-    try t.expect(!willneedOn());
-    _ = env.setenv("ZINC_XTIER_WILLNEED", "1", 1);
-    try t.expect(willneedOn());
-    _ = env.setenv("ZINC_XTIER_WILLNEED", "anything", 1);
-    try t.expect(willneedOn());
     try t.expectEqual(@as(f64, 0), gib(0));
     try t.expectEqual(@as(f64, 1), gib(1 << 30));
     try t.expectEqual(@as(f64, 1.5), gib(3 << 29));

@@ -126,7 +126,7 @@ fn slots(gpa: std.mem.Allocator, t: *const Trace, acc: []const Acc, c: Cfg) !Res
             r.hits += 1;
             continue;
         }
-        if (s.lookupW(a.li, a.e, @floatCast(a.w)) != null) r.hits += 1 else {
+        if (s.lookup(a.li, a.e) != null) r.hits += 1 else {
             cpu[a.li] += 1;
             _ = s.missed(a.li, a.e);
         }

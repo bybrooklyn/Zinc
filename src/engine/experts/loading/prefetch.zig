@@ -2,7 +2,7 @@
 //! CPU waits; helper threads predict L+1's experts from layer L's MoE input (router L+1
 //! times x_L, both on the host) and read their bitplane bytes into the caches, so the
 //! expert run finds them in L3. Layer 0 gets the last token's layer-0 experts. Reads only:
-//! results never change. ZINC_PREFETCH=1 turns it on (ZINC_PF_THREADS, ZINC_PF_MODE=load|
+//! results never change. ZINC_PREFETCH=1 turns it on (ZINC_PF_MODE=load|
 //! hint|advise, ZINC_PF_MIN: % hit rate under which it pauses); with a partial RAM tier
 //! (xtier.current) it turns itself on in advise mode (fadvise WILLNEED of the predicted
 //! ranges: the SSD tier, docs/38). ZINC_ROUTE_PREDICT=1 prints, at exit, how well the
@@ -436,7 +436,7 @@ pub fn envOpts() ?Opts {
     const on = flag("ZINC_PREFETCH");
     const stats = if (debug_env.routePredict()) |v| !std.mem.eql(u8, v, "0") else false;
     if (!on and !stats) return null;
-    var o: Opts = .{ .stats = stats, .threads = if (on) num("ZINC_PF_THREADS") orelse 3 else 0 };
+    var o: Opts = .{ .stats = stats, .threads = if (on) 3 else 0 };
     o.min_pct = @intCast(num("ZINC_PF_MIN") orelse o.min_pct);
     if (libc.getenv("ZINC_PF_MODE")) |v| o.mode = if (std.mem.eql(u8, std.mem.span(v), "hint")) .hint else if (std.mem.eql(u8, std.mem.span(v), "advise")) .advise else .load;
     return o;

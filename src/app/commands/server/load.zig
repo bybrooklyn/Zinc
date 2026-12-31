@@ -209,7 +209,7 @@ fn pleCache(io: std.Io, m: *engine.Model, out: *std.Io.Writer) !void {
     for (m.layers) |*l| if (l.ple) |*p| if (p.direct) |d| {
         const pr = @import("../../../operating_systems/dio.zig").probe(d.files[0], d.files[0].size, 256, 16) catch break;
         try out.print("zn: PLE rows read directly{s} (4 KiB random reads {d:.0} MB/s, p99 {d:.0} us; ZINC_PLE_IO=mmap maps them)\n", .{ if (!d.files[0].direct) " (buffered: no O_DIRECT here)" else if (d.files[0].leaky) " (this filesystem caches direct reads, e.g. compressed btrfs: pages dropped after each read)" else "", pr.mb_s, pr.p99_us });
-        if (pr.slow()) try out.writeAll("zn: WARNING: slow drive for PLE rows: with RAM to spare, ZINC_PLE_IO=mmap ZINC_PLE_DROP=0 keeps them in the page cache\n");
+        if (pr.slow()) try out.writeAll("zn: WARNING: slow drive for PLE rows: with RAM to spare, a larger ZINC_PLE_CACHE_MB keeps more of them in memory\n");
         break;
     };
 }

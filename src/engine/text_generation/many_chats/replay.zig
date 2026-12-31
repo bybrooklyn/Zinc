@@ -1,5 +1,5 @@
-//! A GPU round failed mid-pass: its streams' states are half advanced and, without a
-//! per-round snapshot (decode.roundSnaps: too dear), lost. A reply goes on all the same:
+//! A GPU round failed mid-pass: its streams' states are half advanced and lost
+//! (a snapshot before each round is too dear). A reply goes on all the same:
 //! the state is forgotten and rebuilt from the session history (the prompt and every token
 //! already handed over, none of the failed round's; the pending token is not in it), a
 //! chunk a tick beside the other streams, then decoding resumes with the ticket's sampler,
