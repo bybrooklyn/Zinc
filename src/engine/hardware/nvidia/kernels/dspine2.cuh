@@ -105,6 +105,18 @@ extern "C" __global__ void ds2_keep(const unsigned *sel, unsigned *out, unsigned
     for (unsigned i = threadIdx.x; i < kb; i += 256) out[blockIdx.x * kb + i] = sel[blockIdx.x * kb + i];
 }
 
+// n one-row matvecs of one shape in one launch, each its own weights and input: y[i] = w[i] x[i], x and y rows cols and
+// rows floats apart. mv_warp_q8's rows and sums. Grid (groups, n), 256 threads.
+extern "C" __global__ void __launch_bounds__(256) ds2_mv5(const unsigned char *w0, const unsigned char *w1, const unsigned char *w2,
+                                                         const unsigned char *w3, const unsigned char *w4, const float *x,
+                                                         float *y, unsigned rows, unsigned cols) {
+    const unsigned row = (blockIdx.x * blockDim.x + threadIdx.x) / 32, lane = threadIdx.x & 31, i = blockIdx.y;
+    if (row >= rows) return;
+    const unsigned char *w = i == 0 ? w0 : i == 1 ? w1 : i == 2 ? w2 : i == 3 ? w3 : w4;
+    float s = warpSum(rowPartQ8(w, x + (size_t)i * cols, row, cols, lane, 32));
+    if (lane == 0) y[(size_t)i * rows + row] = s;
+}
+
 // The target positions each of the 5 layers reads: lst [5][DS2_LIST], cnt [5]. Of a context of at[1] tokens past
 // 2048, the first 384 groups that row at[2] of the target's attention picked before the last 512 tokens, then those
 // tokens (the tail starts at a group). Without picks (at[3] = 0) or in a shorter context: at[0] to the end.
@@ -232,12 +244,13 @@ extern "C" __global__ void __launch_bounds__(256) ds2_attn_fin(const float *part
 }
 
 // The target's GDN state read by the block, one value head h a block (grid 32, 128 threads).
-// q [7][2048]; z [7][zs]; bnd [3][bs] the projections (q, then k and v if wy) of the target's last three
+// q [7][qs] (2048 of each); kv and z rows ks and zs apart; bnd [3][bs] the projections (q, then k and v if wy) of the target's last three
 // inputs, of which the last nb exist. cw [cols][4] conv taps. wy: the block's own k, v, a, b ([7][10304]:
 // k 2048, v 4096, z 4096, a 32, b 32) update the state row by row, written as the rows' deltas.
 extern "C" __global__ void __launch_bounds__(128) ds2_gdn(const float *S, const float *q, const float *kv, const float *z, unsigned zs,
                                                          const float *bnd, unsigned bs, unsigned nb, const unsigned short *cw,
-                                                         const float *dt, const float *alog, const float *nw, float *out, unsigned wy) {
+                                                         const float *dt, const float *alog, const float *nw, float *out, unsigned wy,
+                                                         unsigned qs_, unsigned ks_) {
     __shared__ float qs[DS2_B][128], ks[DS2_B][128];
     const unsigned h = blockIdx.x, hk = h / 2, d = threadIdx.x;
     const float scale = 0.08838834764831845f;
@@ -246,7 +259,7 @@ extern "C" __global__ void __launch_bounds__(128) ds2_gdn(const float *S, const 
     for (unsigned p = 0; p < (wy ? 3u : 1u); p++) { // q, k, v: a 4-tap conv over time, silu; q and k to unit length
         const unsigned col = (p == 2 ? 4096 + h * 128 : p * 2048 + hk * 128) + d;
         const float *src = p == 0 ? q + hk * 128 + d : kv + (p == 1 ? hk * 128 : 2048 + h * 128) + d;
-        const unsigned st = p == 0 ? 2048 : 10304;
+        const unsigned st = p == 0 ? qs_ : ks_;
         const unsigned short *w = cw + (size_t)col * 4;
         float x[3 + DS2_B];
         for (unsigned i = 0; i < 3; i++) x[i] = i + nb >= 3 ? bnd[(size_t)i * bs + col] : 0.f;
@@ -275,10 +288,10 @@ extern "C" __global__ void __launch_bounds__(128) ds2_gdn(const float *S, const 
     for (unsigned i = 0; i < DS2_B; i++) {
         float o = rq[i] * scale;
         if (wy) {
-            const float xa = kv[(size_t)i * 10304 + 10240 + h] + dt[h];
+            const float xa = kv[(size_t)i * ks_ + 10240 + h] + dt[h];
             cum -= __expf(alog[h]) * (xa > 20.f ? xa : log1pf(__expf(xa)));
             cg[i] = cum;
-            const float beta = ds2Sig(kv[(size_t)i * 10304 + 10272 + h]);
+            const float beta = ds2Sig(kv[(size_t)i * ks_ + 10272 + h]);
             o *= __expf(cum);
             float r = v[i] - __expf(cum) * rk[i];
             for (unsigned j = 0; j < i; j++) {

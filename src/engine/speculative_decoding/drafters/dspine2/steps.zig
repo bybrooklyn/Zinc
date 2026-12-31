@@ -56,6 +56,13 @@ pub fn mul(d: *DSpine2, g: Ptr, u: Ptr, n: usize) !void {
     try d.go(d.kn.mul, flat(n), 256, .{ g, u, @as(u32, @intCast(n)) });
 }
 
+/// mul for `rows` rows of `width` that the next multiply reads: their int8 copy in the same launch.
+pub fn mulRows(d: *DSpine2, g: Ptr, u: Ptr, width: usize, rows: usize) !void {
+    const n = rows * width;
+    const q = (try d.gpu.rowsQ(g, width, rows)) orelse return d.mul(g, u, n);
+    try d.go(d.kn.mul_q, .{ @intCast((n / 64 + 7) / 8), 1, 1 }, 256, .{ g, u, q.xq, q.xs, @as(u32, @intCast(n)) });
+}
+
 pub fn conv(d: *DSpine2, x: Ptr, base: Ptr, side: u32, out: Ptr, add: bool) !void {
     const u = struct {
         fn f(v: u32) u32 {

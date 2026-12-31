@@ -77,7 +77,7 @@ pub fn draft(d: *DSpine2, in: Input, wide: bool, out: *[B]u32, conf: *[B]f32) !u
     try gpu.mmDev(e.ctx, 1, in.taps, b.o);
     try d.go(d.kn.ctx, flat(5 * H), 256, .{ in.taps, b.o, e.probs, b.c5 });
     try d.norm(b.c5, e.ctx_norm, b.c5, 5, H, 1);
-    for (&d.l, 0..) |*l, i| try gpu.mmDev(l.ctx, 1, at(b.c5, i * H), at(b.cx, i * H));
+    try d.contexts();
     try d.go(d.kn.slots, .{ H / 256, B, 1 }, 256, .{ b.ea, b.md, b.lat, e.s_up, e.slot, b.cx, b.h });
     // the GDN readers' projections of the target's last inputs
     for (d.l[2..], b.gb, [_]usize{ 0, 0, 1 }) |*l, p, w| try gpu.mmDevMany(l.g.?.bnd, 3, in.bnd[w], p);
@@ -128,6 +128,18 @@ pub fn draft(d: *DSpine2, in: Input, wide: bool, out: *[B]u32, conf: *[B]f32) !u
     return n;
 }
 
+/// Each layer's context matrix on its own row, five matvecs in one launch.
+pub fn contexts(d: *DSpine2) !void {
+    // (ds2_mv5 reads int8 rows)
+    if (d.q4) {
+        for (&d.l, 0..) |*l, i| try d.gpu.mmDev(l.ctx, 1, at(d.b.c5, i * H), at(d.b.cx, i * H));
+        return;
+    }
+    var w: [layers]Ptr = undefined;
+    for (&d.l, &w) |*l, *p| p.* = d.gpu.find(l.ctx) orelse return error.NotResident;
+    try d.go(d.kn.mv5, .{ H / 8, layers, 1 }, 256, .{ w[0], w[1], w[2], w[3], w[4], d.b.c5, d.b.cx, @as(u32, H), @as(u32, H) });
+}
+
 pub fn layer(d: *DSpine2, in: Input, i: usize) !void {
     const gpu = d.gpu;
     const b = &d.b;
@@ -157,13 +169,23 @@ pub fn layer(d: *DSpine2, in: Input, i: usize) !void {
     try gpu.mmDev(l.ad_up, B, b.lat, b.r);
     try d.axpy(b.o, b.r, b.o, 1, B * H);
     if (l.g) |*g| {
-        try gpu.mmDev(g.q, B, qx, b.gq);
-        try gpu.mmDevMany(g.kvzab, B, b.hc, b.gk);
+        // where q reads what the other projections read, all are one multiply, q first in b.gk
+        const one = qx == b.hc;
+        var ks: u32 = if (g.wy) 10304 else 4096; // a row of the others
+        if (one) {
+            try gpu.mmDevMany(g.all, B, b.hc, b.gk);
+            ks += H;
+        } else {
+            try gpu.mmDev(g.q, B, qx, b.gq);
+            try gpu.mmDevMany(g.kvzab, B, b.hc, b.gk);
+        }
         const w: usize = if (i == 4) 1 else 0;
-        const z = if (g.wy) at(b.gk, 6144) else b.gk;
-        const zs: u32 = if (g.wy) 10304 else 4096;
+        const q = if (one) b.gk else b.gq;
+        const qs: u32 = if (one) ks else H;
+        const kv = if (one) at(b.gk, H) else b.gk;
+        const z = if (g.wy) at(kv, 6144) else kv;
         const bs: u32 = if (g.wy) 8192 else 2048;
-        try d.go(d.kn.gdn, .{ 32, 1, 1 }, 128, .{ in.state[w], b.gq, b.gk, z, zs, b.gb[i - 2], bs, @as(u32, @intCast(in.nb)), g.conv, g.dt, g.alog, g.norm, b.go, @as(u32, @intFromBool(g.wy)) });
+        try d.go(d.kn.gdn, .{ 32, 1, 1 }, 128, .{ in.state[w], q, kv, z, ks, b.gb[i - 2], bs, @as(u32, @intCast(in.nb)), g.conv, g.dt, g.alog, g.norm, b.go, @as(u32, @intFromBool(g.wy)), qs, ks });
         try gpu.mmDev(g.out, B, b.go, b.r);
         if (g.gate) |*x| {
             try gpu.mmDev(x.h_down, B, b.hc, b.lat);
@@ -178,7 +200,7 @@ pub fn layer(d: *DSpine2, in: Input, i: usize) !void {
     try gpu.mmDev(l.conv_f, B, b.hn, b.dyn);
     try d.conv(b.hn, l.base_f, 0, b.hc, false);
     try gpu.mmDevEach(&.{ l.gate, l.up }, B, b.hc, &.{ b.g, b.u });
-    try d.mul(b.g, b.u, B * 6144);
+    try d.mulRows(b.g, b.u, 6144, B);
     try gpu.mmDev(l.down, B, b.g, b.o);
     try d.conv(b.o, l.base_f, 1, b.h, true);
 }
@@ -190,7 +212,7 @@ pub fn bridge(d: *DSpine2, i: usize, ctx: Ptr) !void {
     const h = &d.hop[i];
     try d.normQ(b.h, h.read_norm, b.hn, S);
     try gpu.mmDevEach(&.{ h.gate, h.down }, S, b.hn, &.{ b.g, b.u });
-    try d.mul(b.g, b.u, S * 384);
+    try d.mulRows(b.g, b.u, 384, S);
     try gpu.mmDev(h.up, S, b.g, b.r);
     try d.axpy(b.hn, b.r, b.hn, 1, S * H);
     if (h.x) |*x| {
