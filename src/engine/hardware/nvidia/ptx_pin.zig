@@ -20,6 +20,7 @@ pub const pins = [_]Pin{
     .{ .file = "matvec_wide.ptx", .src = "matvec_wide.cu", .isa = "6.5", .cuda = "10.2", .archs = &.{ "sm_75", "sm_80", "sm_86", "sm_89", "sm_90" } },
     .{ .file = "matvec_wide_sm61.ptx", .src = "matvec_wide.cu", .isa = "6.4", .cuda = "10.1", .archs = &.{} },
     .{ .file = "matvec_wide80.ptx", .src = "matvec_wide80.cu", .isa = "7.0", .cuda = "11.0", .archs = &.{ "sm_80", "sm_86", "sm_89", "sm_90", "sm_100", "sm_120" } },
+    .{ .file = "gptq.ptx", .src = "gptq.cu", .isa = "6.5", .cuda = "10.2", .archs = &.{ "sm_75", "sm_80", "sm_86", "sm_89", "sm_90" } },
 };
 
 /// CUDA driver version (as cuDriverGetVersion: 10020) the sm_75 module needs.

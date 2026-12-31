@@ -26,12 +26,19 @@ const Target = gptq_layer.Target;
 const Totals = gptq_layer.Totals;
 const whole = gptq_layer.whole;
 pub const StreamH = collecting.StreamH;
+const gq = @import("../gptq_gpu.zig");
+const isTcq3r = gptq_layer.isTcq3r;
+const downAvg = collecting.downAvg;
 
 /// Quantize w [rows x d] from the Hessian hsum (X^T X over n rows); e gets w - q. Falls
 /// back to diag-weighted RTN below min_tokens or when H stays indefinite after raising the
 /// damping. GPTQ, refine/stune, or diag RTN, from H (lower, blended).
 /// Returns in-sample [||W X^T||^2, ||E X^T||^2] via `hsum` (X^T X before blending).
 pub fn quantWH(gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []const f32, n: usize, avg: ?[]const f32, o: Options, hsum: []const f32, e: []f32, codes: []u8, scales: []f16) ![2]f64 {
+    return quantWHOn(null, null, gpa, fmt, rows, d, w, n, avg, o, hsum, e, codes, scales);
+}
+
+pub fn quantWHOn(gpu: ?*gq.Slot, bits: ?u8, gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []const f32, n: usize, avg: ?[]const f32, o: Options, hsum: []const f32, e: []f32, codes: []u8, scales: []f16) ![2]f64 {
     const h = try gpa.dupe(f32, hsum[0 .. d * d]);
     defer gpa.free(h);
     const p: f32 = if (avg != null) o.prior else 0;
@@ -48,7 +55,7 @@ pub fn quantWH(gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []
         const keep_h = o.refine > 0 or o.scale_tune;
         const hc = try gpa.alloc(f32, if (keep_h) d * d else 0);
         defer gpa.free(hc);
-        var damp = o.damp;
+        var damp = o.dampFor(n);
         for (0..4) |_| {
             const hb = try gpa.dupe(f32, h);
             defer gpa.free(hb);
@@ -58,7 +65,7 @@ pub fn quantWH(gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []
                 continue;
             };
             {
-                _ = gptq.solve(fmt, rows, d, w, hb, v, e, t, codes, scales);
+                _ = try gptq.solveOn(gpu, bits, fmt, rows, d, w, hb, v, e, t, codes, scales);
                 if (keep_h) refine.regularize(hc, d, damp);
                 if (o.refine > 0) _ = try refine.refine(gpa, fmt, rows, d, w, hc, o.refine, e, codes, scales);
                 if (o.scale_tune) _ = try @import("../stune.zig").tune(gpa, fmt, rows, d, hc, codes, scales, e);
@@ -75,10 +82,18 @@ pub fn quantWH(gpa: std.mem.Allocator, fmt: Format, rows: usize, d: usize, w: []
         mean /= @floatFromInt(d);
         const iv: f32 = if (mean > 0) @floatCast(1 / mean) else 1;
         for (imp, 0..) |*mm, i| mm.* = @max(h[i * d + i] * iv, 1e-3);
-        gptq.rtn(fmt, rows, d, w, imp, e, codes, scales);
+        if (bits) |b| gptq.rtnTrellis(b, rows, d, w, imp, e, codes, scales) else gptq.rtn(fmt, rows, d, w, imp, e, codes, scales);
     }
     const hsym = try gpa.alloc(f32, d * d);
     defer gpa.free(hsym);
+    if (gpu) |s| {
+        @memcpy(hsym, hsum[0 .. d * d]);
+        @import("../../../../engine/hardware/cpu/linalg.zig").symmetrize(hsym, d);
+        const dots = try gpa.alloc(f64, rows);
+        defer gpa.free(dots);
+        // refinement changes e after the solve's copy of it
+        return s.outErr(rows, d, w, e, hsym, done and o.refine == 0 and !o.scale_tune, dots);
+    }
     const ybuf = try gpa.alloc(f32, 64 * d);
     defer gpa.free(ybuf);
     return gptq.outErrH(rows, d, w, e, hsum, hsym, ybuf);
@@ -101,7 +116,7 @@ pub fn quantW(gpa: std.mem.Allocator, mode: Mode, fmt: Format, rows: usize, d: u
         const keep_h = o.refine > 0 or o.scale_tune;
         const hc = try gpa.alloc(f32, if (keep_h) d * d else 0);
         defer gpa.free(hc);
-        var damp = o.damp;
+        var damp = o.dampFor(n);
         for (0..4) |_| {
             if (keep_h) @memcpy(hc, h);
             if (gptq.prepare(h, d, damp, sc[0 .. 128 * d], v)) {
@@ -133,8 +148,9 @@ pub fn quantW(gpa: std.mem.Allocator, mode: Mode, fmt: Format, rows: usize, d: u
 }
 
 /// One layer's experts from streamed Hessians, into buf. The Grams are already in the
-/// rotated basis when o.rot_seed is set (StreamH rotates rows on arrival), so only the
-/// weights rotate here; the averages come from those same Grams. Modes that need raw rows
+/// rotated basis when o.rot_seed is set (StreamH rotates the rows), so only the
+/// weights rotate here; the averages come from those same Grams (`trellis`: down's from
+/// downAvg). Modes that need raw rows
 /// (whole-expert xtune, GPTAQ, tcq3) take the collector path instead.
 pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: usize, sh: *StreamH, total: usize, o: Options, target: Target, buf: []u8) !Totals {
     const c = &m.cfg;
@@ -164,6 +180,7 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
         target: Target,
         buf: []u8,
         avg: [2][]const f32,
+        xt: []const f32, // the sampled tokens [H x n] (`trellis`)
         rot: ?rot.Rot,
         res: []Totals,
         failed: std.atomic.Value(u16) = .init(0),
@@ -175,6 +192,10 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
         }
         fn one(j: *@This(), e: usize) !void {
             try shutdown.check();
+            var avg = j.avg;
+            defer if (avg[1].ptr != j.avg[1].ptr) j.gpa.free(avg[1]);
+            const slot = if (j.sh.gpu) |d| try d.acquire() else null;
+            defer if (slot) |sl| j.sh.gpu.?.release(sl);
             const hs = [2][]const f32{ j.sh.hgu[e * j.sh.H * j.sh.H ..][0 .. j.sh.H * j.sh.H], j.sh.hdn[e * j.sh.I * j.sh.I ..][0 .. j.sh.I * j.sh.I] };
             for (0..2) |k| {
                 const rows = if (k == 0) 2 * j.sh.I else j.sh.H;
@@ -195,9 +216,23 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
                 const scales = try j.gpa.alloc(f16, rows * pc / fmt.group);
                 defer j.gpa.free(scales);
                 for (0..rows) |r| mat.row(r, w[r * d ..][0..d]);
+                const r3 = kind != null and kind.? == .tcq3r;
+                if (k == 0 and (j.o.trellis > 0 or isTcq3r(j.target)) and j.xt.len > 0) avg[1] = try downAvg(j.gpa, w[0 .. rows * d], j.xt, j.xt.len / d, d, j.sh.I, if (j.rot) |r| r.dn else null);
                 if (j.rot) |r| rot.rotateRows(if (k == 0) r.gu else r.dn, w[0 .. rows * d]);
                 const hsum = hs[k];
-                const st = try quantWH(j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], j.avg[k], j.o, hsum, w[rows * d ..], codes, scales);
+                if (j.o.trellis > 0) {
+                    const part = j.buf.len / j.o.trellis; // the layer in the 4-bit file, then in the 3-bit one
+                    const r = &j.res[e];
+                    const stats = if (k == 0) [2]*Stats{ &r.gate_up, &r.gate_up3 } else [2]*Stats{ &r.down, &r.down3 };
+                    for (([_]u8{ 24, 3 })[0..j.o.trellis], stats[0..j.o.trellis], 0..) |bits, s, f| {
+                        const st = try quantWHOn(slot, bits, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], avg[k], j.o, hsum, w[rows * d ..], codes, scales);
+                        s.* = .{ .energy = st[0], .err = st[1] };
+                        putBpx(j.target.bpx, j.li, e, k == 1, codes, scales, j.buf[f * part ..][0..part]);
+                    }
+                    if (j.sh.counts[e] < j.o.min_tokens) r.rtn = 1;
+                    continue;
+                }
+                const st = try quantWHOn(slot, if (r3) gptq.tcq3r else null, j.gpa, fmt, rows, d, w[0 .. rows * d], j.sh.counts[e], avg[k], j.o, hsum, w[rows * d ..], codes, scales);
                 if (k == 0) j.res[e].gate_up = .{ .energy = st[0], .err = st[1] } else j.res[e].down = .{ .energy = st[0], .err = st[1] };
                 if (j.sh.counts[e] < j.o.min_tokens) j.res[e].rtn = 1;
                 switch (j.target) {
@@ -216,13 +251,21 @@ pub fn quantLayerH(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, li: us
     @memset(res, .{});
     const ro: ?rot.Rot = if (o.rot_seed) |s| try rot.Rot.init(gpa, s, li, H, I) else null;
     defer if (ro) |r| r.deinit(gpa);
-    var job: Job = .{ .gpa = gpa, .m = m, .li = li, .sh = sh, .o = o, .target = target, .buf = buf, .avg = .{ avg_gu, avg_dn }, .rot = ro, .res = res };
+    const ns = sh.sample.items.len / H;
+    const xt = try gpa.alloc(f32, H * ns);
+    defer gpa.free(xt);
+    for (0..ns) |t| for (0..H) |i| {
+        xt[i * ns + t] = sh.sample.items[t * H + i];
+    };
+    var job: Job = .{ .gpa = gpa, .m = m, .li = li, .sh = sh, .o = o, .target = target, .buf = buf, .avg = .{ avg_gu, avg_dn }, .xt = xt, .rot = ro, .res = res };
     if (pool) |p| p.run(E, &job, Job.work) else for (0..E) |e| Job.work(&job, e);
     if (job.failed.load(.acquire) != 0) return @errorFromInt(job.failed.load(.acquire));
     var tot: Totals = .{};
     for (res) |r| {
         tot.gate_up.add(r.gate_up);
         tot.down.add(r.down);
+        tot.gate_up3.add(r.gate_up3);
+        tot.down3.add(r.down3);
         tot.rtn += r.rtn;
     }
     return tot;

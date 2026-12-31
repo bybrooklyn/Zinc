@@ -242,3 +242,53 @@ test "GPTQ with H = I and no damping is the imatrix-free RTN" {
     try std.testing.expectEqualSlices(u8, &c2, &codes);
     try std.testing.expectEqualSlices(u16, @ptrCast(&s2), @ptrCast(&s));
 }
+
+test "tcq3r: GPTQ's codes packed into tiles decode to the values its error is measured on" {
+    if (!gptq.trellis_ok) return @import("../../../tests/testkit.zig").skip("the encoder needs AVX-512", .{});
+    const bpx = @import("../../../engine/experts/loading/bpx.zig");
+    const gl = @import("gptq_layer.zig");
+    const a = std.testing.allocator;
+    const rows = 32;
+    const d = 256;
+    var c = try Case.init(a, 3, rows, d, 1024, 1);
+    defer c.deinit();
+    const xt = try a.alloc(f32, d * c.n);
+    defer a.free(xt);
+    const h = try a.alloc(f32, d * d);
+    defer a.free(h);
+    gptq.gram(c.x, c.n, d, xt, h);
+    const sym = try a.dupe(f32, h);
+    defer a.free(sym);
+    const scratch = try a.alloc(f32, 128 * d);
+    defer a.free(scratch);
+    var v: [d]f32 = undefined;
+    try gptq.prepare(h, d, 0.01, scratch, &v);
+    const e = try a.alloc(f32, rows * d);
+    defer a.free(e);
+    var t: [rows * 128]f32 = undefined;
+    var codes: [rows * d]u8 = undefined;
+    var scales: [rows * d / 128]f16 = undefined;
+    const fmt = bpx.Kind.tcq3r.format();
+    _ = try gptq.solveOn(null, gptq.tcq3r, fmt, rows, d, c.w, h, &v, e, &t, &codes, &scales);
+    var data: [rows / 8 * (d / 128) * 384]u8 = @splat(0xAA);
+    var sc: [rows * d / 128]u16 = undefined;
+    gl.packBpx(.tcq3r, rows, d, &codes, &scales, &data, &sc);
+    const m: bpx.XMat = .init(.tcq3r, rows, d, &data, &sc);
+    for (0..rows) |r| {
+        var q: [d]u8 = undefined;
+        for (0..d / 128) |g| @import("../../../engine/experts/loading/xmat.zig").zinc_tcq3r_row_codes(data[(r / 8 * (d / 128) + g) * 384 ..].ptr, m.scaleAt(r, g), r % 8, q[g * 128 ..].ptr);
+        for (q, 0..) |code, j| {
+            const s: f32 = @as(f16, @bitCast(m.scaleAt(r, j / 128) & 0x7FE0));
+            try std.testing.expectEqual(c.w[r * d + j] - s * (@as(f32, @floatFromInt(code)) - 127.5), e[r * d + j]);
+        }
+    }
+    // the feedback across groups: less error through H than the same trellis rounded without it
+    var alone: [rows * d]f32 = undefined;
+    const imp: [d]f32 = @splat(1);
+    gptq.rtnTrellis(gptq.tcq3r, rows, d, c.w, &imp, &alone, &codes, &scales);
+    var buf: [64 * d]f32 = undefined;
+    var hsym: [d * d]f32 = undefined;
+    const with = gptq.outErrH(rows, d, c.w, e, sym, &hsym, &buf);
+    const without = gptq.outErrH(rows, d, c.w, &alone, sym, &hsym, &buf);
+    try std.testing.expect(with[1] < without[1]);
+}

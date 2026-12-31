@@ -526,6 +526,7 @@ test "StreamH flushes exactly 256 rows regardless of hook chunk sizes" {
     const c = &model.cfg;
     var sh = try gl.StreamH.init(a, &model, 0);
     defer sh.deinit();
+    sh.hold_max = 0; // flush as soon as a block is full
     // feed expert 0 in unaligned bites (1, then 300, then 200): 501 rows total
     const total: usize = 501;
     const xs_all = try a.alloc(f32, total * c.hidden_size);
@@ -553,6 +554,7 @@ test "StreamH flushes exactly 256 rows regardless of hook chunk sizes" {
     // iall: tokens fed in unaligned bites through the hook
     var sh2 = try gl.StreamH.init(a, &model, 0);
     defer sh2.deinit();
+    sh2.hold_max = 0; // flush as soon as a block is full
     const hh = sh2.hook();
     fed = 0;
     for ([_]usize{ 37, 333, 131 }) |bite| {
@@ -879,6 +881,197 @@ test "resume equals an uninterrupted streamed run (checkpointed layers walked, c
     var sr: xwrite.MemSink = .{ .bytes = resumed };
     _ = try gl.fill(a, null, model, &st, ids, o, .{ .bpx = l }, &sr, null);
     try testing.expectEqualSlices(u8, full, resumed);
+}
+
+test "gptq trellis pair: one walk gives a 4-bit and a 3-bit file; layer chunks give the same bytes; a big prior stays sound" {
+    if (!gptq.trellis_ok) return error.SkipZigTest;
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var w = try wideModel(al);
+    defer w.model.deinit();
+    defer w.ck.deinit();
+    const model = &w.model;
+    const L = model.layers.len;
+    var l = bpx.Layout.forModel(model);
+    l.plan = try @import("../measuring/xalloc.zig").parsePlan(al, "q8s,q8s", L, l.experts);
+    var prng = std.Random.DefaultPrng.init(77);
+    const ids = try al.alloc(u32, 700);
+    for (ids) |*t| t.* = prng.random().uintLessThan(u32, @intCast(model.cfg.vocab_size));
+    var st = try mz.State.init(a, model);
+    defer st.deinit();
+    st.bf16_experts = true;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dirbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dirbuf[0..try tmp.dir.realPath(testing.io, &dirbuf)];
+    var o: gl.Options = .{ .window = 256, .chunk = 100, .rot_seed = rot.default_seed, .trellis = 2, .stream_dir = try std.fmt.allocPrint(al, "{s}/s", .{dir}) };
+    const n = l.fileBytes();
+    const full = try al.alignedAlloc(u8, .@"64", 2 * n);
+    const parts = try al.alignedAlloc(u8, .@"64", 2 * n);
+    @memset(full, 0);
+    @memset(parts, 0);
+    var sf: xwrite.MemSink = .{ .bytes = full };
+    const tot = try gl.fill(a, null, model, &st, ids, o, .{ .bpx = l }, &sf, null);
+    try testing.expect(tot.gate_up.rel() < tot.gate_up3.rel() and tot.down.rel() < tot.down3.rel());
+    // every expert plain rounded, then a prior far above the token counts with damping by count
+    var none: xwrite.MemSink = .{ .bytes = parts };
+    var op = o;
+    op.min_tokens = 1 << 20;
+    const plain = try gl.fill(a, null, model, &st, ids, op, .{ .bpx = l }, &none, null);
+    try testing.expectEqual(L * l.experts, plain.rtn);
+    op.min_tokens = 1;
+    op.prior = 8000;
+    op.damp_tokens = 512;
+    const big = try gl.fill(a, null, model, &st, ids, op, .{ .bpx = l }, &none, null);
+    try testing.expectEqual(0, big.rtn);
+    // on the calibration tokens GPTQ beats plain rounding, also with the big prior
+    for ([_]gl.Totals{ tot, big }) |x| {
+        try testing.expect(x.gate_up.rel() < plain.gate_up.rel() and x.gate_up3.rel() < plain.gate_up3.rel());
+        try testing.expect(x.down.rel() < plain.down.rel() and x.down3.rel() < plain.down3.rel());
+    }
+    // the resume key follows the options and the tokens
+    {
+        const key = gl.ckptSeed(model, ids, o, .{ .bpx = l });
+        var od = o;
+        od.damp *= 2;
+        try testing.expect(key != gl.ckptSeed(model, ids, od, .{ .bpx = l }));
+        try testing.expect(key != gl.ckptSeed(model, ids, op, .{ .bpx = l }));
+        try testing.expect(key != gl.ckptSeed(model, ids[1..], o, .{ .bpx = l }));
+    }
+    // down's prior: the sample through the expert's own gate_up, here its own routed tokens
+    {
+        const H = l.hidden;
+        const I = l.inter;
+        var walk = try @import("../../../engine/prompt_processing/walk.zig").Walk.init(a, model, &st, ids, 256, 100);
+        defer walk.deinit();
+        var col = try gl.Collector.init(a, model, &walk.base);
+        defer col.deinit();
+        st.collect = col.hook();
+        defer st.collect = null;
+        try walk.layer(0);
+        const m = col.count(0);
+        try testing.expect(m > 0);
+        const gu = try al.alloc(f32, 2 * I * H);
+        for (0..2 * I) |i| model.layers[0].moe.gate_up.row(i, gu[i * H ..][0..H]);
+        const xt = try al.alloc(f32, H * m);
+        for (0..m) |t| for (0..H) |i| {
+            xt[i * m + t] = col.xs[0].items[t * H + i];
+        };
+        const got = try gl.downAvg(a, gu, xt, m, H, I, null);
+        defer a.free(got);
+        const want = try gl.avgGram(a, null, &.{col.act[0].items}, I);
+        defer a.free(want);
+        for (0..I) |i| for (got[i * I ..][0 .. i + 1], want[i * I ..][0 .. i + 1]) |g, x| try testing.expectApproxEqAbs(x, g, 1e-3 * (1 + @abs(x)));
+    }
+    // in two chunks, the caller writing the header
+    @memset(parts, 0);
+    for ([_][2]usize{ .{ 0, 1 }, .{ 1, L } }) |r| {
+        o.layers = r;
+        _ = try gl.fill(a, null, model, &st, ids, o, .{ .bpx = l }, &none, null);
+    }
+    // the 4-bit file alone is the pair's first file
+    o.trellis = 1;
+    o.layers = null;
+    const alone = try al.alloc(u8, n);
+    @memset(alone, 0);
+    var s1: xwrite.MemSink = .{ .bytes = alone };
+    _ = try gl.fill(a, null, model, &st, ids, o, .{ .bpx = l }, &s1, null);
+    try testing.expectEqualSlices(u8, full[0..n], alone);
+    var hb: [gl.header_max]u8 = undefined;
+    const head = gl.header(o, .{ .bpx = l }, xfile.fingerprint(model), &hb);
+    for ([_]usize{ 0, n }) |at| @memcpy(parts[at..][0..head.len], head);
+    try testing.expectEqualSlices(u8, full, parts);
+    // each half of a group holds at most the trellis's 32 or 16 levels
+    for ([_][]align(64) u8{ full[0..n], @alignCast(full[n..]) }, [_]usize{ 32, 16 }) |bytes, most| {
+        try bpx.attach(model, bytes);
+        const x = model.layers[0].moe.bp.?.gu[0];
+        const tb = x.kind.tileBytes();
+        for (0..8) |r| for (0..x.n_groups) |g| {
+            var codes: [128]u8 = undefined;
+            bpx.xmat.unpack(x.kind, x.data[g * tb ..][0..tb], r, &codes);
+            for ([_][]const u8{ codes[0..64], codes[64..] }) |half| {
+                var seen: [256]bool = @splat(false);
+                for (half) |c| seen[c] = true;
+                try testing.expect(std.mem.count(bool, &seen, &.{true}) <= most);
+            }
+        };
+    }
+}
+
+test "the walk's BF16 experts on the GPU match the CPU (random weights)" {
+    const a = testing.allocator;
+    const gpu = mz.Gpu.init(a, 0) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    const gq = @import("gptq_gpu.zig");
+    const moe = @import("../../../engine/experts/choosing/moe.zig");
+    const dev = gq.Dev.init(a) orelse return error.SkipZigTest;
+    defer dev.deinit();
+    var ckpt = mz.Checkpoint.init(a);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(mz.testdata.model);
+    var model = try mz.Model.init(a, &ckpt, mz.testdata.config);
+    defer model.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // the real expert's shape, over tile edges (64 rows) and with an unused expert
+    const H = 2048;
+    const I = 512;
+    const E = 5;
+    const n = 150;
+    const k = 2;
+    var c = model.cfg;
+    c.hidden_size = H;
+    c.moe_inter = I;
+    c.num_experts = E;
+    c.top_k = k;
+    var prng = std.Random.DefaultPrng.init(2412);
+    const rnd = prng.random();
+    const w = try al.alloc(u16, E * 3 * I * H);
+    for (w) |*v| v.* = @intCast(@as(u32, @bitCast(rnd.floatNorm(f32) * 0.02)) >> 16);
+    const bytes = std.mem.sliceAsBytes(w);
+    var m = model.layers[0].moe;
+    m.bp = null;
+    m.q_gate_up = null;
+    m.q_down = null;
+    m.gate_up = .{ .enc = .bf16, .rows = E * 2 * I, .cols = H, .data = bytes[0 .. E * 4 * I * H] };
+    m.down = .{ .enc = .bf16, .rows = E * H, .cols = I, .data = bytes[E * 4 * I * H ..] };
+    var b = try moe.Batch.init(al, &c, n);
+    for (0..n) |t| {
+        b.sel[t * k] = @intCast(t % 3); // expert 4 stays unused
+        b.sel[t * k + 1] = 3;
+        b.wts[t * k] = rnd.float(f32);
+        b.wts[t * k + 1] = if (t % 10 == 0) 0 else rnd.float(f32);
+    }
+    const x = try al.alloc(f32, n * H);
+    for (x) |*v| v.* = rnd.floatNorm(f32);
+    var st = try mz.State.init(a, &model);
+    defer st.deinit();
+    st.bf16_experts = true;
+    var fwd = gq.Experts.init(a, dev, bytes.len) orelse return error.SkipZigTest;
+    defer fwd.deinit();
+    var base: usize = 0;
+    var out: [2][]f32 = undefined;
+    var cols: [2]gl.Collector = undefined;
+    for (&out, &cols, 0..) |*o, *col, i| {
+        o.* = try al.alloc(f32, n * H);
+        col.* = try gl.Collector.init(al, &model, &base);
+        col.k = k;
+        col.H = H;
+        col.I = I;
+        st.collect = col.hook();
+        st.xfwd = if (i == 1) &fwd else null;
+        moe.batchChosen(&c, &st, &m, 0, &b, n, x, o.*);
+    }
+    try testing.expect(!fwd.off and fwd.layer == 0);
+    for (out[0], out[1]) |p, q| try testing.expectApproxEqAbs(p, q, 1e-4 * (1 + @abs(p)));
+    for (0..E) |e| {
+        try testing.expectEqualSlices(u32, cols[0].tok[e].items, cols[1].tok[e].items);
+        try testing.expectEqualSlices(f32, cols[0].xs[e].items, cols[1].xs[e].items);
+        for (cols[0].act[e].items, cols[1].act[e].items) |p, q| try testing.expectApproxEqAbs(p, q, 1e-4 * (1 + @abs(p)));
+    }
 }
 
 test "a per-expert plan whose kind table outgrows the header buffer is refused, not written past it" {
