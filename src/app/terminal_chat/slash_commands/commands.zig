@@ -39,6 +39,7 @@ pub const Cmd = union(enum) {
     compact: []const u8, // what to keep above all
     context,
     superverify: []const u8, // empty: on or off; count [model]: over stored chats
+    recon: []const u8, // what matters to the user in this merge
     skills,
     hooks: []const u8, // empty: list; add: the project's
     plugins: []const u8, // empty: list; add: the project's
@@ -102,6 +103,7 @@ pub const rest = [_]Named{
     .{ .name = "/instructions", .desc = "the AGENTS.md and CLAUDE.md files Zinc follows" },
     .{ .name = "/mcp", .desc = "MCP servers and their tools", .arg = .optional },
     .{ .name = "/superverify", .desc = "check this chat's work", .arg = .optional, .acts = true },
+    .{ .name = "/recon", .desc = "gather every branch's work, merge it, clean up", .arg = .optional, .acts = true },
     .{ .name = "/hooks", .desc = "your Claude Code hooks, and the project's", .arg = .optional },
     .{ .name = "/plugins", .desc = "tools and rules of your own, and the project's", .arg = .optional },
     .{ .name = "/providers", .desc = "connect OpenRouter, ChatGPT, Ollama and others", .arg = .optional },
@@ -283,6 +285,7 @@ pub const help_more =
     \\    /sudo  /sudo off         let Zinc run commands as root in this chat; end it
     \\    /remote on|off|reset     follow this chat from your phone or another computer
     \\    /superverify             check the work of this chat, until typed again
+    \\    /recon                   merge every branch's finished work and clean up
     \\    /image <file>            attach a picture (also Ctrl+V, @file.png, or its path pasted)
     \\    /save  /load <file>      the chat to a file and back
     \\    //text                   a message that begins with /
@@ -440,6 +443,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "compact")) return .{ .compact = arg };
     if (eq(name, "context")) return .context;
     if (eq(name, "superverify")) return .{ .superverify = arg };
+    if (eq(name, "recon")) return .{ .recon = arg };
     if (eq(name, "config") or eq(name, "settings") or eq(name, "permissions")) return .config;
     if (eq(name, "remote")) return .{ .remote = arg };
     if (eq(name, "skills")) return .skills;

@@ -93,7 +93,8 @@ static void feedback(const float *lv, int nl, const float *x, const float *w, co
     static _Thread_local float (*left)[K][16], (*val)[M][16];
     if (!left) left = own(sizeof(float[M][K][16]));
     if (!val) val = own(sizeof(float[K][M][16]));
-    static _Thread_local __mmask16 tb[K][M];
+    static _Thread_local __mmask16 (*tb)[M];
+    if (!tb) tb = own(sizeof(__mmask16[K][M]));
     _Alignas(64) float t[2][16], inv[2][16], cs[M][16];
     float sl[4][8] = {0}, mid[4][8];
     for (int a = 0; a < 4; a++) {

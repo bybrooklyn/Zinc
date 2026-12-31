@@ -247,5 +247,6 @@ test {
     _ = @import("app/terminal_chat/permissions/audit.zig");
     _ = @import("app/terminal_chat/permissions/audit_ask.zig");
     _ = @import("app/terminal_chat/permissions/audit_proof.zig");
+    _ = @import("app/terminal_chat/slash_commands/recon.zig");
     _ = @import("app/terminal_chat/permissions/remote_ctl.zig");
 }
