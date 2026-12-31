@@ -100,6 +100,8 @@ test "chat completions: the request" {
     try t.expect(at(w, "tool_choice") == .null); // (Claude's cache would be lost)
     const no: Model = .{ .id = "open/large" };
     x.model = &no;
+    try t.expect(at(try sent(a, as_chat, &x), "tool_choice") == .null); // an unknown server may refuse it
+    x.entry = &.{ .id = "openai", .name = "OpenAI", .url = "" };
     try is(try sent(a, as_chat, &x), "tool_choice", "none");
     try t.expect(at(w, "messages.2.reasoning_content") == .null and at(w, "max_tokens").integer == 9 + 16384);
 }

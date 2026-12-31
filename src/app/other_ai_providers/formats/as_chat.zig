@@ -30,7 +30,9 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     }
     if (x.tools.len > 0) {
         try w.print("\"tools\":{s},", .{x.tools});
-        if (x.no_calls and !claude) try w.writeAll("\"tool_choice\":\"none\","); // (as_messages.zig: it would cost Claude's cache)
+        // "none" only where it is known to work: others refuse the whole request (OpenCode Go: only "auto"),
+        // and the last message says "no calls" anyway. (Claude: it would cost the cache, as_messages.zig.)
+        if (x.no_calls and std.mem.eql(u8, x.entry.id, "openai")) try w.writeAll("\"tool_choice\":\"none\",");
     }
     try w.writeAll("\"messages\":[");
     var first = true;
