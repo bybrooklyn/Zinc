@@ -90,6 +90,7 @@ pub fn ask(w: *Who, c: *const conn.Conn, a: Allocator, how: []const u8, question
     defer w.paid(c.by, "", said.cost); // (of answers that broke off)
     const r = c.reply(a, &cv, .{ .bare = &bare }, s, &said) catch |e| return .{ .no = if (e == error.Server) try said.told(a) else if (e == error.Interrupted) "it was broken off" else @errorName(e) };
     w.paid(c.by, "", r.stats.cost);
+    w.planAdd(r.stats.allowance);
     if (r.stats.interrupted) return .{ .no = "it was broken off" };
     const t = std.mem.trim(u8, r.text, " \r\n\t");
     return if (t.len == 0) .{ .no = "it was empty" } else .{ .yes = .{ .text = t, .cost = r.stats.cost } };

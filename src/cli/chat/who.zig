@@ -54,6 +54,7 @@ pub const Who = struct {
     home: struct { n_ctx: usize = 0, card_ctx: usize = 0, vision: bool = false, slots: usize = 0, name: []const u8 = "" } = .{},
     all: Tally = .{},
     nanos: std.atomic.Value(u64) = .init(0), // billionths of a dollar, in this session
+    plan_nanos: std.atomic.Value(u64) = .init(0), // dollars of a plan used in this chat, as the provider said (OpenCode Go)
     base: []const u8 = "", // the terminal's own tools, before anything is added
     run_helper: ?[]const u8 = null, // --helper: whom this run may ask, without a question; not saved
     helper_left: usize = std.math.maxInt(usize), // --helper-calls
@@ -326,10 +327,26 @@ pub const Who = struct {
         return w.trouble_buf[0..w.trouble_n.swap(0, .acq_rel)];
     }
 
+    /// Dollars of a provider's plan this chat has used, where it says so itself.
+    pub fn planAdd(w: *Who, dollars: f64) void {
+        if (!(dollars > 0 and dollars < 1e6)) return;
+        _ = w.plan_nanos.fetchAdd(@intFromFloat(dollars * 1e9), .monotonic);
+    }
+
+    pub fn planSpent(w: *const Who) f64 {
+        return @as(f64, @floatFromInt(w.plan_nanos.load(.monotonic))) / 1e9;
+    }
+
+    /// A stored chat's plan dollars, as owes is for what it cost.
+    pub fn planOwes(w: *Who, dollars: f64) void {
+        w.plan_nanos.store(if (dollars > 0 and dollars < 1e6) @intFromFloat(dollars * 1e9) else 0, .monotonic);
+    }
+
     /// What this chat has cost: another chat begins at nothing, a stored one at what it had.
     pub fn owes(w: *Who, dollars: f64) void {
         w.cached.clear();
         w.nanos.store(if (dollars > 0 and dollars < 1e6) @intFromFloat(dollars * 1e9) else 0, .monotonic);
+        w.plan_nanos.store(0, .monotonic);
     }
 
     pub fn spent(w: *const Who) f64 {

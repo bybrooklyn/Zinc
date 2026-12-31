@@ -152,7 +152,8 @@ pub const Reader = struct {
                 const d = got.obj(u, "input_tokens_details");
                 const read = (if (d) |y| got.int(y, "cached_tokens") else null) orelse 0;
                 const write = (if (d) |y| got.int(y, "cache_write_tokens") else null) orelse 0;
-                g.use = .{ .fresh = in -| (read + write), .read = read, .write = write, .out = got.int(u, "output_tokens") orelse 0, .thought = if (got.obj(u, "output_tokens_details")) |y| got.int(y, "reasoning_tokens") else null, .cost = got.num(u, "cost") };
+                const plan_dollars = got.allowance(u);
+                g.use = .{ .fresh = in -| (read + write), .read = read, .write = write, .out = got.int(u, "output_tokens") orelse 0, .thought = if (got.obj(u, "output_tokens_details")) |y| got.int(y, "reasoning_tokens") else null, .cost = got.num(u, "cost") orelse plan_dollars, .allowance = plan_dollars };
             }
             if (t[9] == 'f') {
                 try g.wrong(data);

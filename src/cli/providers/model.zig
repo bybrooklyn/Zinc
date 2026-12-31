@@ -16,6 +16,7 @@ pub const Usage = struct {
     out: usize = 0,
     thought: ?usize = null, // so many of those were thinking, when the provider says it
     cost: ?f64 = null, // dollars, when the provider says so itself
+    allowance: ?f64 = null, // dollars of a plan's limit, where the provider says so itself (OpenCode Go)
     again: usize = 0, // of `read`: only since its own search ran inside of the reply, and it read all of it once more
     searches: usize = 0, // of its own, each paid for by itself
 

@@ -15,10 +15,11 @@ pub const Part = struct {
     n: usize = 1,
     out: usize, // tokens and dollars until then
     cost: f64,
+    allowance: f64 = 0, // dollars of a plan, as with cost
     t0: i96,
     first: i96,
 
-    pub fn of(was: ?Part, g: *Got, r: *Reader, cost: f64, t0: i96, first: i96) !Part {
+    pub fn of(was: ?Part, g: *Got, r: *Reader, cost: f64, allowance: f64, t0: i96, first: i96) !Part {
         try g.flush();
         g.proof.clearRetainingCapacity();
         try r.finish(g);
@@ -29,6 +30,7 @@ pub const Part = struct {
             .n = if (was) |x| x.n + 1 else 1,
             .out = g.use.out + if (was) |x| x.out else 0,
             .cost = cost + if (was) |x| x.cost else 0,
+            .allowance = allowance + if (was) |x| x.allowance else 0,
             .t0 = if (was) |x| x.t0 else t0,
             .first = if (was) |x| x.first else first,
         };

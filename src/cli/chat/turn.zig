@@ -105,6 +105,8 @@ pub const Stats = struct {
     max: usize = 0,
     /// dollars, of a provider's reply (0: nothing, or it does not say)
     cost: f64 = 0,
+    /// dollars of a provider's plan this reply used, where it says so itself (OpenCode Go)
+    allowance: f64 = 0,
     /// what ran worse than it could (server/fallbacks.zig)
     worse: @import("../../server/fallbacks.zig").Set = .{},
 

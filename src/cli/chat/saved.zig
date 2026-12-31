@@ -266,6 +266,7 @@ pub fn persist(c: *Chat) !void {
         if (row.tools != null) if (row.thoughts) |t| try v.object.put(a, "thoughts", .{ .array = t });
         if (m.aside) try v.object.put(a, "aside", .{ .bool = true });
         if (m.role == .assistant and c.eng == .remote) if (c.eng.remote.who) |w| if (w.spent() > 0) try v.object.put(a, "paid", .{ .float = w.spent() }); // the chat's, up to here
+        if (m.role == .assistant and c.eng == .remote) if (c.eng.remote.who) |w| if (w.planSpent() > 0) try v.object.put(a, "plan", .{ .float = w.planSpent() }); // and of its plan, up to here
         if (c.eng == .remote and c.eng.remote.web and m.role == .assistant) try v.object.put(a, "web", .{ .bool = true });
         if (c.coder) |k| if (k.private and m.role == .assistant) try v.object.put(a, "private", .{ .bool = true });
         if (m.role == .user) { // the effort, as the server's turns record it
@@ -388,6 +389,11 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         if (c.eng == .remote) if (c.eng.remote.who) |w| if (o.get("paid")) |x| switch (x) {
             .float => |f| w.owes(f),
             .integer => |n| w.owes(@floatFromInt(n)),
+            else => {},
+        };
+        if (c.eng == .remote) if (c.eng.remote.who) |w| if (o.get("plan")) |x| switch (x) {
+            .float => |f| w.planOwes(f),
+            .integer => |n| w.planOwes(@floatFromInt(n)),
             else => {},
         };
         if (c.coder) |k| k.private = k.private or o.get("private") != null;

@@ -322,6 +322,10 @@ pub const Reader = struct {
         if (got.int(u, "output_tokens")) |n| s.out = n;
         if (got.obj(u, "output_tokens_details")) |x| s.thought = got.int(x, "thinking_tokens");
         if (got.num(u, "cost")) |n| s.cost = n;
+        if (got.allowance(u)) |al| {
+            s.allowance = al;
+            if (s.cost == null) s.cost = al;
+        }
         if (got.obj(u, "server_tool_use")) |x| s.searches = got.int(x, "web_search_requests") orelse 0;
     }
 

@@ -6,6 +6,8 @@ const running = @import("../running.zig");
 const text = @import("text.zig");
 const status = @import("status.zig");
 const count = @import("stats.zig").count;
+const quota_zig = @import("../providers/quota.zig");
+const who_zig = @import("who.zig");
 
 /// "~/code/app": a path under HOME said shorter.
 pub fn short(buf: []u8, path: []const u8) []const u8 {
@@ -180,6 +182,45 @@ pub fn cost(r: *Remote, c: *Chat) !void {
     var l: [24]u8 = undefined;
     const last = if (c.times.paid > 0) w.price(&l, c.times.paid) else "";
     try c.note("cost          {s}, by the providers' own prices{s}{s}", .{ w.bill(&m), if (last.len > 0) "; the last answer " else "", last });
+}
+
+/// Subscription use, asked only here, when /usage (/cost) is run: one line per connected
+/// provider that has such a plan, and a plain word where it could not be read.
+pub fn quota(r: *Remote, c: *Chat) !void {
+    const w = r.who orelse return;
+    var ar: std.heap.ArenaAllocator = .init(c.gpa);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const now_s: i64 = @intCast(@divTrunc(std.Io.Clock.real.now(c.io).nanoseconds, std.time.ns_per_s));
+    for (w.s.d.providers) |*p| {
+        if (std.mem.eql(u8, p.id, "opencode-go")) {
+            const entry = p.entry();
+            const key: ?[]const u8 = switch (p.key) {
+                .stored => w.keys.get(a, p.id),
+                .env => who_zig.envKey(&entry),
+                else => null,
+            };
+            const k = key orelse continue;
+            if (k.len == 0) continue;
+            switch (try quota_zig.go(a, &w.wire, &entry, k, null)) {
+                .plan => |plan| try c.note("{s}", .{try quota_zig.line(a, entry.name, plan, now_s, w.planSpent())}),
+                .no_plan => {},
+                .failed => try c.note("OpenCode Go: usage could not be read", .{}),
+            }
+        } else if (std.mem.eql(u8, p.id, "chatgpt")) {
+            if (p.key != .sign_in) continue;
+            if (w.keys.get(a, p.id) == null) continue; // nobody is signed in
+            const h = try w.holder();
+            const token = h.token(a, false, null) catch {
+                try c.note("ChatGPT: usage could not be read", .{});
+                continue;
+            };
+            switch (try quota_zig.chatgpt(a, &w.wire, token, null)) {
+                .plan => |plan| try c.note("{s}", .{try quota_zig.line(a, "ChatGPT", plan, now_s, 0)}),
+                .no_plan, .failed => try c.note("ChatGPT: usage could not be read", .{}),
+            }
+        }
+    }
 }
 
 /// The server's counters from /health.

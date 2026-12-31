@@ -1618,6 +1618,7 @@ pub const Chat = struct {
         var tb: [96]u8 = undefined;
         if (c.times.n > 0) try c.note("time          {s}", .{c.times.words(&tb)});
         if (c.eng == .remote) try info.cost(c.eng.remote, c);
+        if (c.eng == .remote) try info.quota(c.eng.remote, c);
         if (s.tokens > 0) {
             const first = @as(f64, @floatFromInt(if (s.ttft_ns > 0) s.ttft_ns else s.prefill_ns)) / 1e9;
             if (far == null) {

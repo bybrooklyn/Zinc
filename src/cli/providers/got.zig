@@ -229,6 +229,11 @@ pub fn num(o: Obj, k: []const u8) ?f64 {
     };
     return if (std.math.isFinite(x)) x else null; // ("nan" is a number to parseFloat, and no price)
 }
+/// `usage.opencode.allowance`: dollars of OpenCode Go's monthly plan limit that this reply used.
+pub fn allowance(u: Obj) ?f64 {
+    const o = obj(u, "opencode") orelse return null;
+    return num(o, "allowance");
+}
 
 pub const quiet = struct {
     fn no(_: *anyopaque) bool {

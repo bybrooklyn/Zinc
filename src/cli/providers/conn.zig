@@ -320,7 +320,7 @@ pub const Conn = struct {
                 } else if (r.g.fault) |x| {
                     f = x;
                 } else if (r.g.done and r.g.end == .pause and !halts and (if (part) |*x| x.n else 0) < pause.most) {
-                    part = try .of(part, &r.g, &r.read.messages, if (c.entry.plan) 0 else c.model.cost(r.g.use), t0, r.first);
+                    part = try .of(part, &r.g, &r.read.messages, if (c.entry.plan) 0 else c.model.cost(r.g.use), r.g.use.allowance orelse 0, t0, r.first);
                     continue;
                 } else if (r.g.done) return c.whole(gpa, &r, t0, false, part) else if (!r.streamed and fault_zig.page(r.all.items) != null) f = try fault_zig.of(a, 200, r.all.items, .{});
             } else |e| switch (e) {
@@ -414,11 +414,13 @@ pub const Conn = struct {
             .truncated = !broken and cut,
             .context_full = g.end == .full,
             .cost = if (c.entry.plan) 0 else c.model.cost(g.use),
+            .allowance = g.use.allowance orelse 0,
         };
         s.context = s.prompt + s.tokens;
         if (part) |x| {
             s.tokens += x.out;
             s.cost += x.cost;
+            s.allowance += x.allowance;
         }
         const calls = if (cut) &.{} else try own(gpa, g);
         errdefer {
@@ -684,6 +686,7 @@ test {
     _ = @import("oauth.zig");
     _ = @import("openrouter.zig");
     _ = @import("chatgpt.zig");
+    _ = @import("quota.zig");
 }
 
 test "a conversation's id goes to OpenCode and to nobody else" {

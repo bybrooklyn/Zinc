@@ -151,7 +151,10 @@ fn elsewhere(a: Allocator, c: *const @import("../providers/conn.zig").Conn, w: ?
     var said: @import("../providers/conn.zig").Said = .{};
     defer if (w) |y| y.paid(c.by, "", said.cost); // (of answers that broke off)
     const r = c.reply(a, &cv, .{ .level = cv.think, .bare = &bare }, sink, &said) catch return .{ .why = try std.mem.concat(a, u8, &.{ "The check did not answer. ", said.text() }) };
-    if (w) |y| y.paid(c.by, "", r.stats.cost);
+    if (w) |y| {
+        y.paid(c.by, "", r.stats.cost);
+        y.planAdd(r.stats.allowance);
+    }
     if (r.stats.interrupted) return .{ .why = if (stop(ctx)) "The check was broken off." else "The check took too long." };
     const s = std.mem.trim(u8, r.text, " \r\n\t\"'`.");
     return word(s);
