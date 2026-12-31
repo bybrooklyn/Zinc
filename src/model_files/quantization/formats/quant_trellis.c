@@ -2,6 +2,7 @@
  * for GPTQ, 16 rows x 128 columns a call. The values go on the q8s grid (gptq.trellis); quant_tcq4.c is the real
  * 4-bit file's encoder. AVX-512 only. */
 #ifdef __AVX512F__
+#include <stdlib.h>
 #include <immintrin.h>
 #include <math.h>
 #include <stddef.h>
@@ -80,8 +81,18 @@ static inline __m512 nearest(const float *mid, const float *lv, __m512 z) {
 /* One pass with GPTQ's feedback: each of the 64 paths keeps its own targets for the columns still to come, with the
  * errors it made. x targets, w weights, q values [128][16]; c [128][stride d]; sf: a scale factor a row; er: each
  * row's weighted error. */
+/* 64-byte aligned, kept for the thread's life. */
+static void *own(size_t n) {
+    void *p = _mm_malloc(n, 64);
+    if (!p) abort();
+    return p;
+}
+
 static void feedback(const float *lv, int nl, const float *x, const float *w, const float *c, size_t d, const float *v, const float *sf, const float *fix, const int *st, int *end, float *q, float *er) {
-    static _Thread_local _Alignas(64) float left[M][K][16], val[K][M][16]; /* a path's targets (at slot[state]); its value */
+    /* a path's targets (at slot[state]); its value. A megabyte: allocated by the threads that quantize, not held by every one */
+    static _Thread_local float (*left)[K][16], (*val)[M][16];
+    if (!left) left = own(sizeof(float[M][K][16]));
+    if (!val) val = own(sizeof(float[K][M][16]));
     static _Thread_local __mmask16 tb[K][M];
     _Alignas(64) float t[2][16], inv[2][16], cs[M][16];
     float sl[4][8] = {0}, mid[4][8];
@@ -177,7 +188,8 @@ float zinc_trellis_group(int bits, const float *t, const float *w, const float *
  * and a first end state come from zinc_tcq4_encode without feedback; tries > 1: also from the end state that the
  * feedback itself picks. codes [16][128] get table entries (0..255), scales [16] the f16 T: w = T (entry - 128). */
 float zinc_trellis4_real(int tries, const float *t, const float *w, const float *c, size_t d, const float *v, float *out, uint8_t *codes, uint16_t *scales) {
-    static _Thread_local float e0[16 * 2048];
+    static _Thread_local float *e0;
+    if (!e0) e0 = own(16 * 2048 * sizeof(float));
     uint8_t nib[16 * K];
     float s = zinc_tcq4_encode(t, t, 0, K, v, nib, scales, e0), lv[32];
     _Alignas(64) float x[K * 16], wt[K * 16], q[K * 16], T[16];
