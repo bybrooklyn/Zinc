@@ -299,6 +299,7 @@ pub const Composer = struct {
     stop: std.atomic.Value(bool) = .init(false),
     quit: std.atomic.Value(bool) = .init(false),
     panel: ?*Panel = null, // a question stands instead of the line
+    panel_gen: u64 = 0, // bumped when a panel stands or clears; a remote answer names the one standing
     last_key: i64 = 0,
     came: i64 = 0, // when the window got the keyboard, or lost it
     looks: ?bool = null, // the window has the keyboard (null: this terminal does not say)
@@ -539,6 +540,156 @@ pub const Composer = struct {
         return b.waiting.take();
     }
 
+    // ---- for another screen ----
+
+    /// What stands in the question panel, for another screen: a copy of its questions (on
+    /// `arena`) and the generation they stand under. Null: no panel stands, or it is answered
+    /// and clearing. Only the questions are copied: what was typed for one, secret or not,
+    /// stays in the panel and is never copied out.
+    pub const Standing = struct {
+        gen: u64,
+        questions: []const panel_zig.Question,
+    };
+
+    /// A line from another screen, from any thread. It enters the same queue a typed and sent
+    /// line enters, so mid-turn it steers (`take`) and at rest `next` hands it over like one.
+    /// Chosen here: a line that, trimmed, starts with "/" or "!" is refused (false, and
+    /// nothing is queued), never sent on as plain text. From another screen it must not run
+    /// as a command or as a line for the user's shell, and its words are not mangled instead.
+    pub fn remotePush(b: *Composer, s: []const u8) !bool {
+        const t = std.mem.trimStart(u8, s, " \t\r\n");
+        if (t.len == 0 or t[0] == '/' or t[0] == '!') return false;
+        const shown = try b.c.gpa.dupe(u8, s);
+        errdefer b.c.gpa.free(shown);
+        b.dock.lock();
+        defer b.dock.unlock();
+        try b.push(.{ .line = .{ .shown = shown } });
+        return true;
+    }
+
+    /// Stop, from any thread: the same effect Esc (and Ctrl+C) have while something goes on
+    /// (`halt`). The running step is stopped, and a standing panel is closed. At rest it does
+    /// nothing, as Esc does: a draft in the line is the terminal user's, and is not wiped.
+    pub fn remoteStop(b: *Composer) void {
+        b.dock.lock();
+        defer b.dock.unlock();
+        if (!b.busy and b.panel == null) return;
+        b.halt();
+        b.cond.signal(b.c.io); // (a panel waiting in `ask` wakes and closes)
+    }
+
+    /// The standing panel's questions and generation, a copy on `arena`; see `Standing`.
+    pub fn standing(b: *Composer, arena: std.mem.Allocator) !?Standing {
+        b.dock.lock();
+        defer b.dock.unlock();
+        const p = b.panel orelse return null;
+        if (p.state != .open) return null;
+        const qs = try arena.alloc(panel_zig.Question, p.qs.len);
+        for (p.qs, qs) |q, *copy| {
+            copy.* = q;
+            copy.head = try arena.dupe(u8, q.head);
+            copy.text = try arena.dupe(u8, q.text);
+            copy.note = try arena.dupe(u8, q.note);
+            copy.also = try arena.dupe(u8, q.also);
+            copy.block = try arena.dupe(u8, q.block);
+            copy.hot = try arena.dupe([2]u32, q.hot);
+            copy.other = try arena.dupe(u8, q.other);
+            const cs = try arena.alloc(panel_zig.Choice, q.choices.len);
+            for (q.choices, cs) |c, *cc| {
+                cc.* = c;
+                cc.label = try arena.dupe(u8, c.label);
+                cc.note = try arena.dupe(u8, c.note);
+            }
+            copy.choices = cs;
+        }
+        return .{ .gen = b.panel_gen, .questions = qs };
+    }
+
+    /// Answer the standing panel from another screen, from any thread, as one step under the
+    /// same lock the box's thread holds while it feeds keys (`run`): no key of the terminal
+    /// interleaves, and the first answer wins. `answers`, one per question and in the panel's
+    /// own words: a choice's label (for one that takes many, the labels with ", " between
+    /// them, as the panel writes them), or what was typed for the one to type, which for one
+    /// that takes many stands after its labels the same way. False: nothing stands, `gen` is
+    /// stale, the panel is one only the terminal may answer (sudo_panel.zig), or an answer
+    /// is neither. Then nothing is changed: every answer is judged before any is put in.
+    pub fn remoteAnswer(b: *Composer, gen: u64, answers: []const []const u8) !bool {
+        const Plan = struct {
+            picked: u32 = 0,
+            cur: usize = 0,
+            typed: []const u8 = "",
+            other: bool = false,
+
+            fn of(q: panel_zig.Question, s: []const u8) ?@This() {
+                const choices = q.choices[0..@min(q.choices.len, panel_zig.max_choices)];
+                const other_at = choices.len; // where the one to type stands (panel.zig's count)
+                for (choices, 0..) |c, j| if (std.mem.eql(u8, s, c.label)) return .{ .picked = @as(u32, 1) << @intCast(j), .cur = j };
+                if (s.len == 0) {
+                    if (q.blank and q.other.len > 0) return .{ .cur = other_at, .other = true };
+                    return null;
+                }
+                if (q.many) {
+                    var pl: @This() = .{};
+                    var rest = s;
+                    var sep_after = false; // (the last label was taken, and ", " with it)
+                    while (rest.len > 0) {
+                        var best: ?usize = null;
+                        var best_len: usize = 0;
+                        for (choices, 0..) |c, j| if (c.label.len > best_len and std.mem.startsWith(u8, rest, c.label)) {
+                            best = j;
+                            best_len = c.label.len;
+                        };
+                        const j = best orelse break;
+                        const after = rest[best_len..];
+                        if (after.len == 0) {
+                            pl.picked |= @as(u32, 1) << @intCast(j);
+                            pl.cur = j;
+                            rest = "";
+                            sep_after = false;
+                            break;
+                        }
+                        if (!std.mem.startsWith(u8, after, ", ")) break;
+                        pl.picked |= @as(u32, 1) << @intCast(j);
+                        pl.cur = j;
+                        rest = after[2..];
+                        sep_after = rest.len == 0;
+                    }
+                    if (sep_after) return null; // ("Tests, " ends in nothing)
+                    if (pl.picked != 0 and rest.len == 0) return pl;
+                    if (q.other.len == 0) return null;
+                    pl.other = true;
+                    pl.typed = if (pl.picked != 0) rest else s;
+                    pl.cur = other_at;
+                    return pl;
+                }
+                if (q.other.len == 0) return null;
+                return .{ .cur = other_at, .other = true, .typed = s };
+            }
+        };
+        b.dock.lock();
+        defer b.dock.unlock();
+        const p = b.panel orelse return false;
+        if (p.state != .open or b.eof or b.stop.load(.acquire) or gen != b.panel_gen or p.local or p.aside != null or p.board != null or p.qs.len == 0 or answers.len != p.qs.len) return false;
+        var plans: [panel_zig.max_questions]Plan = undefined; // the first qs.len are judged below
+        for (p.qs, answers, 0..) |q, s, i| plans[i] = Plan.of(q, s) orelse return false;
+        // room for what was typed, before any of it is put in: should that fail, the panel is as it was
+        for (plans[0..p.qs.len], 0..) |pl, i| if (pl.other and pl.typed.len > 0) try p.typed[i].ensureTotalCapacity(p.gpa, pl.typed.len);
+        for (plans[0..p.qs.len], 0..) |pl, i| {
+            // what the terminal typed for it so far goes: a remote answer replaces it, whole
+            std.crypto.secureZero(u8, p.typed[i].allocatedSlice());
+            p.typed[i].clearRetainingCapacity();
+            p.picked[i] = pl.picked;
+            p.cur[i] = pl.cur;
+            if (pl.other) {
+                p.picked[i] |= @as(u32, 1) << @intCast(@min(p.qs[i].choices.len, panel_zig.max_choices));
+                if (pl.typed.len > 0) p.typed[i].appendSliceAssumeCapacity(pl.typed);
+            }
+        }
+        p.state = .done;
+        b.cond.signal(b.c.io); // (`ask` wakes, and clears the panel: the generation moves on)
+        return true;
+    }
+
     /// Show a question and wait for its end. What was being typed stays in the line.
     fn ask(ctx: *anyopaque, p: *Panel) void {
         const b = of(ctx);
@@ -563,9 +714,11 @@ pub const Composer = struct {
         b.asked_for = p.own and b.handed;
         b.typing = if (b.asked_for) now else if (now - b.last_key < 700) b.last_key + 700 else now + 200;
         b.panel = p;
+        b.panel_gen += 1; // (it stands: answers naming an older generation are stale)
         term.ring(); // (it stands there at once)
         defer {
             b.panel = null;
+            b.panel_gen += 1; // (it cleared)
             b.quiet = term.nowMs();
             term.ring(); // (the line is back at once)
             if (p.pasting) { // the rest of it comes yet: text for the line, no keys
@@ -2647,6 +2800,206 @@ test "chat composer: a list that the user opened stands at once; the model's que
         try std.testing.expectEqualStrings(x[2], p.answer(&buf, 0));
         try std.testing.expectEqualStrings(x[3], b.ed.line());
     }
+}
+
+test "chat composer remote: a pushed line waits in the same queue and steers; one starting / or ! is refused, never queued; stop halts while busy" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const a = std.testing.allocator;
+    const b = &x.b;
+    const Push = struct {
+        fn go(y: *Composer, s: []const u8) void {
+            _ = y.remotePush(s) catch {};
+        }
+    };
+    b.busy = true; // (a turn goes on)
+    const th = try std.Thread.spawn(.{}, Push.go, .{ b, "and the tests" });
+    th.join();
+    const one = Composer.take(b).?;
+    defer one.deinit(a);
+    try std.testing.expectEqualStrings("and the tests", one.shown);
+    for ([_][]const u8{ "/exit", "  !rm -rf x", "\t/model zinc", "", "   " }) |s| {
+        try std.testing.expect(!try b.remotePush(s));
+    }
+    try std.testing.expectEqual(@as(usize, 0), b.waiting.lines());
+    try std.testing.expect(try b.remotePush("later"));
+    const two = b.next().?;
+    defer two.line.deinit(a);
+    try std.testing.expectEqualStrings("later", two.line.shown);
+    b.busy = false;
+    b.remoteStop(); // at rest: nothing
+    try std.testing.expect(!Composer.stopped(b));
+    b.busy = true;
+    b.remoteStop();
+    try std.testing.expect(Composer.stopped(b));
+    b.stop.store(false, .release);
+    b.busy = false;
+    // a standing panel is closed by it, and `ask` wakes and clears it
+    const q = [_]panel_zig.Question{.{ .text = "Allow?", .other = "", .choices = &.{ .{ .label = "Yes" }, .{ .label = "No" } } }};
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    const Ask = struct {
+        fn go(y: *Composer, pp: *Panel) void {
+            Composer.ask(y, pp);
+        }
+    };
+    const ath = try std.Thread.spawn(.{}, Ask.go, .{ b, &p });
+    while (true) {
+        b.dock.lock();
+        const open = b.panel != null;
+        b.dock.unlock();
+        if (open) break;
+        std.Thread.yield() catch {};
+    }
+    b.remoteStop();
+    ath.join();
+    try std.testing.expect(p.state == .closed);
+    b.stop.store(false, .release);
+}
+
+test "chat composer remote: standing copies the questions under their generation, a secret's typed words are not in the copy, and the first answer wins whole" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const a = std.testing.allocator;
+    const b = &x.b;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const T = struct {
+        fn wait(y: *Composer, al: std.mem.Allocator) !Composer.Standing {
+            while (true) {
+                if (try y.standing(al)) |s| return s;
+                std.Thread.yield() catch {};
+            }
+        }
+        fn ask(y: *Composer, p: *Panel) void {
+            Composer.ask(y, p);
+        }
+        fn answer(y: *Composer, gen: u64, done: *std.atomic.Value(bool)) void {
+            _ = y.remoteAnswer(gen, &.{ "Yes", "sk-remote" }) catch {};
+            done.store(true, .release);
+        }
+    };
+    const qs = [_]panel_zig.Question{
+        .{ .text = "Allow this?", .other = "Say what to do instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } },
+        .{ .text = "The key?", .other = "Paste it here", .secret = true, .choices = &.{} },
+    };
+    var p: Panel = .init(a, "Ask", &qs);
+    defer p.deinit();
+    const th = try std.Thread.spawn(.{}, T.ask, .{ b, &p });
+    const st = try T.wait(b, aa);
+    try std.testing.expectEqual(@as(usize, 2), st.questions.len);
+    try std.testing.expectEqualStrings("Allow this?", st.questions[0].text);
+    try std.testing.expectEqualStrings("Yes", st.questions[0].choices[0].label);
+    try std.testing.expect(st.questions[0].text.ptr != qs[0].text.ptr); // a copy, on the arena
+    try std.testing.expect(st.questions[1].secret);
+    // the terminal types part of the secret answer: holding the lock, as the box's thread does
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        var ps: keys.Parser = .{};
+        try p.key(.right);
+        for ("sk-terminal") |ch| if (ps.feed(ch)) |k| try p.key(k);
+        try std.testing.expectEqualStrings("sk-terminal", p.typed[1].items);
+    }
+    const st2 = (try b.standing(aa)).?;
+    try std.testing.expectEqual(st.gen, st2.gen);
+    for (st2.questions) |q| {
+        for ([_][]const u8{ q.head, q.text, q.note, q.also, q.block, q.other }) |s| {
+            try std.testing.expect(std.mem.indexOf(u8, s, "sk-terminal") == null);
+        }
+        for (q.choices) |c| for ([_][]const u8{ c.label, c.note }) |s| {
+            try std.testing.expect(std.mem.indexOf(u8, s, "sk-terminal") == null);
+        };
+    }
+    try std.testing.expect(!try b.remoteAnswer(st.gen + 1, &.{ "Yes", "sk-remote" })); // stale
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{"Yes"})); // one short
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        try std.testing.expect(p.state == .open);
+    }
+    // while this thread holds the lock the terminal's thread could not feed keys either: the answer waits
+    var answered: std.atomic.Value(bool) = .init(false);
+    b.dock.lock();
+    const rth = try std.Thread.spawn(.{}, T.answer, .{ b, st.gen, &answered });
+    try std.testing.io.sleep(.fromMilliseconds(50), .awake);
+    try std.testing.expect(!answered.load(.acquire));
+    b.dock.unlock();
+    rth.join();
+    try std.testing.expect(answered.load(.acquire));
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "No", "changed" })); // the first won
+    th.join();
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Yes", p.answer(&buf, 0));
+    try std.testing.expectEqualStrings("sk-remote", p.words(1));
+    try std.testing.expect((try b.standing(aa)) == null);
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        try std.testing.expectEqual(st.gen + 1, b.panel_gen); // cleared: on again
+    }
+    // the next panel stands under the next generation, and the old one is stale against it
+    const q2 = [_]panel_zig.Question{.{ .text = "Again?", .other = "", .choices = &.{ .{ .label = "Yes" }, .{ .label = "No" } } }};
+    var p2: Panel = .init(a, "Ask", &q2);
+    defer p2.deinit();
+    const th2 = try std.Thread.spawn(.{}, T.ask, .{ b, &p2 });
+    const st3 = try T.wait(b, aa);
+    try std.testing.expectEqual(st.gen + 2, st3.gen);
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{"Yes"}));
+    try std.testing.expect(try b.remoteAnswer(st3.gen, &.{"No"}));
+    th2.join();
+    try std.testing.expectEqualStrings("No", p2.answer(&buf, 0));
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        try std.testing.expectEqual(st.gen + 3, b.panel_gen);
+    }
+}
+
+test "chat composer remote: a panel only the terminal may answer takes none, and an answer that fits nothing refuses the whole set" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const a = std.testing.allocator;
+    const b = &x.b;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    try std.testing.expect((try b.standing(ar.allocator())) == null);
+    try std.testing.expect(!try b.remoteAnswer(0, &.{"Yes"}));
+    const Dummy = struct {
+        fn f(_: *anyopaque) void {}
+    };
+    const qs = [_]panel_zig.Question{
+        .{ .text = "Which extras?", .many = true, .other = "Something else", .choices = &.{ .{ .label = "Tests" }, .{ .label = "Docs" }, .{ .label = "Types" } } },
+        .{ .text = "Allow?", .other = "", .choices = &.{ .{ .label = "Yes" }, .{ .label = "No" } } },
+    };
+    var p: Panel = .init(a, "Ask", &qs);
+    defer p.deinit();
+    b.panel = &p; // (as `ask` puts it there; the generation is the one `standing` hands out)
+    defer b.panel = null;
+    const st = (try b.standing(ar.allocator())).?;
+    p.local = true; // (sudo_panel.zig's panels)
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Yes" }));
+    p.local = false;
+    p.aside = .{ .ctx = &p, .f = Dummy.f }; // (the terminal lent to sudo for a password)
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Yes" }));
+    p.aside = null;
+    // the second answer is neither a choice nor anything to type: refused whole, nothing put in
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Maybe" }));
+    try std.testing.expect(p.state == .open and p.picked[0] == 0 and p.picked[1] == 0);
+    try std.testing.expect(try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Yes" }));
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Tests, Docs", p.answer(&buf, 0));
+    try std.testing.expectEqualStrings("Yes", p.answer(&buf, 1));
+    // labels and typed words together, as the panel itself writes a many answer
+    p.state = .open;
+    try std.testing.expect(try b.remoteAnswer(st.gen, &.{ "Tests, and fun", "No" }));
+    try std.testing.expect(p.chose(0, 0) and !p.chose(0, 1));
+    try std.testing.expectEqualStrings("and fun", p.words(0));
+    try std.testing.expectEqualStrings("Tests, and fun", p.answer(&buf, 0));
 }
 
 test "chat composer: a paste whose end comes in two parts, or never, does not hold the line" {

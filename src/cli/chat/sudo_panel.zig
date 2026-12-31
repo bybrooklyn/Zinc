@@ -55,6 +55,7 @@ fn yes(c: *Chat, p: anytype, span: sudo.Span) !bool {
     }};
     var box: panel.Panel = .init(c.gpa, "", &q);
     box.own = true;
+    box.local = true; // (a yes lets sudo ask for the password on the terminal: no other screen says it)
     defer box.deinit();
     p.f(p.ctx, &box);
     return box.state == .done and box.cur[0] == 0;
@@ -68,6 +69,7 @@ pub fn lend(d: *Display) sudo.Lend {
             const p = x.panel orelse return false;
             var box: panel.Panel = .init(x.gpa, "", &.{});
             defer box.deinit();
+            box.local = true; // (sudo asks for the password on the lent terminal)
             box.aside = .{ .ctx = job.ctx, .f = job.f };
             p.f(p.ctx, &box);
             return true;
