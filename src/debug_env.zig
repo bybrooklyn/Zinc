@@ -61,6 +61,18 @@ pub fn attnBench() bool {
     return read("ZINC_ATTN_BENCH", bool, present);
 }
 
+pub fn benchProf() bool {
+    return read("ZINC_BENCH_PROF", bool, present);
+}
+
+pub fn benchCtx() ?[:0]const u8 {
+    return read("ZINC_BENCH_CTX", ?[:0]const u8, ownedString);
+}
+
+pub fn benchSteps() ?usize {
+    return read("ZINC_BENCH_STEPS", ?usize, optionalInt(usize));
+}
+
 pub fn benchBatch() bool {
     return read("ZINC_BENCH_BATCH", bool, present);
 }
@@ -75,14 +87,6 @@ pub fn benchEach() bool {
 
 pub fn benchGpuOnly() bool {
     return read("ZINC_BENCH_GPU_ONLY", bool, present);
-}
-
-pub fn benchMtpSmall() bool {
-    return read("ZINC_BENCH_MTP_SMALL", bool, present);
-}
-
-pub fn benchProf() bool {
-    return read("ZINC_BENCH_PROF", bool, present);
 }
 
 pub fn benchRoomy() bool {
@@ -154,18 +158,6 @@ pub fn benchCold() ?[:0]const u8 {
     return read("ZINC_BENCH_COLD", ?[:0]const u8, ownedString);
 }
 
-pub fn benchCtx() ?[:0]const u8 {
-    return read("ZINC_BENCH_CTX", ?[:0]const u8, ownedString);
-}
-
-pub fn benchDisk() ?[:0]const u8 {
-    return read("ZINC_BENCH_DISK", ?[:0]const u8, ownedString);
-}
-
-pub fn benchDraftUs() usize {
-    return read("ZINC_BENCH_DRAFT_US", usize, integer(usize, 0));
-}
-
 pub fn benchHits() ?[:0]const u8 {
     return read("ZINC_BENCH_HITS", ?[:0]const u8, ownedString);
 }
@@ -186,10 +178,6 @@ pub fn benchShapes() ?[:0]const u8 {
     return read("ZINC_BENCH_SHAPES", ?[:0]const u8, ownedString);
 }
 
-pub fn benchSteps() ?usize {
-    return read("ZINC_BENCH_STEPS", ?usize, optionalInt(usize));
-}
-
 pub fn benchThreads() usize {
     return read("ZINC_BENCH_THREADS", usize, integer(usize, 8));
 }
@@ -200,10 +188,6 @@ pub fn benchTokens() ?[:0]const u8 {
 
 pub fn benchVocab() ?usize {
     return read("ZINC_BENCH_VOCAB", ?usize, optionalInt(usize));
-}
-
-pub fn benchVram() usize {
-    return read("ZINC_BENCH_VRAM", usize, integer(usize, 20));
 }
 
 pub fn benchXcopies() usize {
@@ -390,11 +374,6 @@ fn zeroDisables(value: ?[:0]const u8) ?bool {
     return !std.mem.eql(u8, value orelse return null, "0");
 }
 
-fn firstByteNotZero(value: ?[:0]const u8) bool {
-    const v = value orelse return true;
-    return v[0] != '0';
-}
-
 pub fn pfAttn() bool {
     return read("ZINC_PF_ATTN", bool, notZero);
 }
@@ -411,7 +390,7 @@ pub fn pfGpuprep() bool {
     return read("ZINC_PF_GPUPREP", bool, notZero);
 }
 
-/// ZINC_EXACT=1: runs that repeat word for word (engine/exact.zig).
+/// ZINC_EXACT=1: runs that repeat word for word (engine/text_generation/many_chats/exact.zig).
 pub fn exact() bool {
     return read("ZINC_EXACT", bool, switchedOn);
 }
@@ -444,10 +423,6 @@ pub fn routePredict() ?[:0]const u8 {
     return read("ZINC_ROUTE_PREDICT", ?[:0]const u8, ownedString);
 }
 
-pub fn routeRows() bool {
-    return read("ZINC_ROUTE_ROWS", bool, firstByteNotZero);
-}
-
 pub fn attnHeads() bool {
     return read("ZINC_ATTN_HEADS", bool, present);
 }
@@ -476,20 +451,8 @@ pub fn mtpHost() bool {
     return read("ZINC_MTP_HOST", bool, present);
 }
 
-pub fn mtpLowrankCheck() bool {
-    return read("ZINC_MTP_LOWRANK_CHECK", bool, present);
-}
-
-pub fn noForcedBatch() bool {
-    return read("ZINC_NO_FORCED_BATCH", bool, present);
-}
-
 pub fn noFuse() bool {
     return read("ZINC_NO_FUSE", bool, present);
-}
-
-pub fn oldGdnHead() bool {
-    return read("ZINC_OLD_GDN_HEAD", bool, present);
 }
 
 pub fn roundRows() bool {
@@ -500,10 +463,6 @@ pub fn serialShared() bool {
     return read("ZINC_SERIAL_SHARED", bool, present);
 }
 
-pub fn treeGreedy() bool {
-    return read("ZINC_TREE_GREEDY", bool, present);
-}
-
 pub fn mtpChain() bool {
     return read("ZINC_MTP_CHAIN", bool, notZero);
 }
@@ -512,10 +471,6 @@ pub fn mtpChain() bool {
 pub fn subagents() ?usize {
     const v = std.c.getenv("ZINC_SUBAGENTS") orelse return null;
     return std.fmt.parseInt(usize, std.mem.span(v), 10) catch null;
-}
-
-pub fn longLookup() bool {
-    return read("ZINC_LONG_LOOKUP", bool, notZero);
 }
 
 pub fn pfAhead() bool {
@@ -694,7 +649,7 @@ pub fn testGpuHang() ?u64 {
     return read("ZINC_TEST_GPU_HANG", ?u64, optionalInt(u64));
 }
 
-/// Seconds after its start at which serve takes the card's memory for lost (server/after_sleep.zig).
+/// Seconds after its start at which serve takes the card's memory for lost (engine/text_generation/many_chats/after_sleep.zig).
 pub fn testGpuGone() ?u64 {
     return read("ZINC_TEST_GPU_GONE", ?u64, optionalInt(u64));
 }

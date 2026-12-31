@@ -1,0 +1,229 @@
+# Where each file of the old src/ goes (dev_tools/engine_split/move.py reads this; #110).
+# "[old folder]", then "new folder: names". A name stands for name.zig, name_test.zig and name_fuzz.zig; with a dot or
+# a * it is a file name or a pattern. The first line that fits a file takes it.
+[engine]
+tests/speed: gdn_round_bench gdn_tree_bench xsim xsim_* xtier_model xtier_kl_tiny
+tests: testdata
+engine/models/qwen4: config model model_fuzz hyper mtp mtp_file mtp_x descr state testdata.zig golden_test.zig chain_test.zig parity_gpu_test.zig ckpt_test.zig checkpoint kv_test.zig
+engine/attention/sparse: attn attn_dev attn_fit indexer pf_attn pf_sel
+engine/attention/linear: gdn gdn_chunk gdn_round gdn_tree
+engine/engram: ple ple_*
+engine/vision: vision vision_* image image_fuzz exif resize
+engine/speculative_decoding: spec spec_* dflash dspine2 dspine2_design drafter draft_vocab draft_host_test.zig taps lowrank_head metal_drafts verify_dev verify_test.zig host_depth host_keep round_dev round_log round_x round_metal_test.zig needle_test.zig
+engine/chats: session snapshot conv_file conv_store conv_test.zig disk_cache disk_saver prefix_cache
+engine/kv_cache: kv_room kv_fit_test.zig long_cost
+engine/prompt_processing: prefill prefill_dev prefill_vram_test.zig pf_* xpf xpf_* xhot walk walk_dev ttft
+engine/text_generation: batch batch_* constrained devstep handoff gen_limit likely think_budget think_cap determinism_test.zig repeat exact
+engine/experts/choosing: moe moe_round moe_split_test.zig route_stats route_trace route_test.zig predict_trace xroute xround spec_route defer defer_*
+engine/experts/vram_cache: xcache xadapt xslab xslots xshares xsizes xfreq xrot one_piece xhome xmix_test.zig xmixed_test.zig vram_share_test.zig
+engine/experts/loading: bpx xmat xfile xlayout xwrite xtier xtier3 xtier_* xpaged xpaged_look xahead xhost xrange prefetch willneed warm offload xgpu xgpu_* xwrap xshared xroom rot
+engine/memory_planner: placement placement_* ram_budget loading startup
+engine/hardware/nvidia: gpu_mix ktune mv_gen mv_spec q6_* q8g_test.zig fused_q_test.zig skinny_test.zig
+engine/hardware/apple: mac_pick metal_prof pf_side trunk_wrap
+engine/hardware/cpu: pool pool_prof mat matmat math expv linalg trunk8 bounds_test.zig
+engine/hardware: gpu gpu_prec gpu_prof trunk_cache trunk_both_test.zig row_bits_test.zig row_bits_gpu_test.zig mlp_fork_test.zig filemap diag
+model_files/quantization: autoround awq calib gptaq gptq gptq_* kld q4_quant qch qch_dev qmat quantize refine sensitivity sensitivity_cmd stune xalloc xerr xtune xtune_probe
+[engine/testdata]
+engine/vision/testdata: *
+[gpu]
+engine/hardware/nvidia: *.cu *.cuh *.ptx *.inc cuda_hal.* ptx_pin tensor_cores
+engine/hardware/amd: hip_hal.c hip_test.zig
+engine/hardware/apple: metal*
+engine/hardware/vulkan: vulkan* vk_*
+engine/hardware: hal pool init_watch intel_hal.c
+[gpu/hip]
+engine/hardware/amd: *
+[gpu/metal]
+engine/hardware/apple/metal: *
+[gpu/metal/sim]
+engine/hardware/apple/metal/sim: *
+[gpu/metal/sim/metal_stdlib]
+engine/hardware/apple/metal/sim/metal_stdlib: *
+[gpu/vk]
+engine/hardware/vulkan: *
+[gpu/vk/spv]
+engine/hardware/vulkan/spv: *
+[cpu]
+engine/hardware/cpu: *
+[kv]
+engine/kv_cache: *
+[mem]
+engine/memory_planner: *
+[gov]
+engine/hardware/cpu: topo prio
+engine/memory_planner: *
+[gov/testdata]
+engine/memory_planner/testdata: *
+[quant]
+model_files/quantization: *
+[oracle]
+tests/correct_answers: *
+[pack]
+model_files/packages: *
+[sched]
+tests/speed: *
+[trace]
+tests/speed: *
+[embed]
+agent_tools/document_search: *
+[train]
+model_files/training: *
+[zir]
+model_files/packages: *
+[zir/testdata]
+model_files/packages/testdata: *
+[eval]
+app/commands/eval: *
+[tok]
+engine/text_generation: sampler scan grammar* repeat_guard dash headline param_kind think_level
+engine/tokenizer: *
+[sys]
+operating_systems/windows: win_* beneath_win hw_probe_win.* qos
+operating_systems/mac: mac_*
+operating_systems/linux: cgroup scope heap
+server/api: json_*
+agent_tools/web: http_head
+agent_tools/permissions: apart
+app/terminal_chat: ui
+operating_systems: *
+[server]
+server/access: access keyring peer_uid api_guard_test.zig http_limits_test.zig http_proxy_test.zig
+server/web_page: static_ui ui.html ui_embed rich
+server/chat_history: conv_* draft forget compact compact_* held_pics
+engine/text_generation: scheduler decode slots lane drafts kv_share replay stops gen_limit_test.zig batch_* *_sched_test.zig grow_points_test.zig guard_skip_test.zig halt_test.zig idle_wake_test.zig kv_codec_test.zig vram_own_test.zig model_queue_test.zig spec_test.zig exact_test.zig after_sleep placement
+engine/prompt_processing: warm_prompt
+server/api: *
+[server/testdata/harness]
+server/api/testdata/harness: *
+[tools]
+agent_tools/undo: undo undo_* listing clone
+agent_tools/git: git_* gitbox
+agent_tools/mcp: mcp mcp_*
+agent_tools/sandbox: sandbox sandbox_* seatbelt seccomp psec binds mac_procs mac_roots mac_xcrun workspace_gc
+agent_tools/permissions: approvals guard hosts sudo_door url_out agent_dirs settings
+agent_tools/shell: shell shell_* jobs win_run outcome squeeze squeeze_node.txt terse untail errors errors_tools on_path warm
+agent_tools/web: web web_* webtools chain ddg engines domains pacer favicons html reader tags links passages rank dates prefetch cites fake_server
+agent_tools/document_search: rag bm25 pdf zipr extract tools_fuzz
+agent_tools/code_lookup: lsp lsp_* outline outline_langs search search_out pattern pattern_* needle diagnose toml output_fuzz
+agent_tools/files: files beneath held edit edits project whole line_diff ignore letters picture swap_test.zig
+agent_tools: *
+[tools/testdata]
+agent_tools/testdata: *
+[tools/testdata/web]
+agent_tools/testdata/web: *
+[cli]
+tests/speed: *_bench *_bench_test.zig long_bench_* pf_bench metal_bench* perf perf_* expert_decode step_* metal_model xtier_kl kld_* xladder mix_bench
+engine/hardware/apple: metal_check metal_check_*
+app/setup: setup setup_* wizard first_start startup_ui service card_ready mac_start gpu_trial gpu_saved gpu_back gpu_help doctor doctor_* pc_check friendly fsinfo
+app/mcp_server: mcp_server
+app/commands: *
+[cli/chat]
+app/terminal_chat: *
+[cli/chat/charts]
+app/terminal_chat/charts: *
+[cli/chat/testdata]
+app/terminal_chat/testdata: *
+[cli/mcp_server]
+app/mcp_server: *
+[cli/over_ssh]
+app/remote_ssh: *
+[cli/providers]
+app/other_ai_providers: *
+[cli/providers/testdata]
+app/other_ai_providers/testdata: *
+[testdata]
+tests/testdata: *
+[testdata/qwen4_tiny]
+tests/testdata/qwen4_tiny: *
+[testdata/ui]
+tests/testdata/ui: *
+[testdata/ui/_app/immutable]
+tests/testdata/ui/_app/immutable: *
+[testdata/ui/licenses]
+tests/testdata/ui/licenses: *
+[]
+tests/speed: bench_*
+tests/whole_program: e2e_* e2e release_test.zig vram_tools_test.zig
+tests/broken_input: fuzz fuzz_tests
+tests: testkit test_line
+app/setup: preflight
+operating_systems/windows: zn.manifest
+# the folders that were still too full
+[app/terminal_chat]
+app/terminal_chat/permissions: allowed ask ask_title asks block hot judge places places_win plainly ps_rules ps_words rules rules_* sudo sudo_panel words quiet only dots ground near new_dirs held_dirs own_home own_path own_tmp npm_box scratch
+app/terminal_chat/screen: board cells change display dock exit_line hand highlight kind live loading page pane panel pictures progress render screen screen_fuzz slide stats stream table term text theme title ui under widths wrap pty notify deeds
+app/terminal_chat/typing: at_mouse attach clip far_clip mac_clip win_clip editor keys history files guess menu offers uses waiting outside opens
+app/terminal_chat/saved_chats: sent sent_held saved journal redo replay last start leaving texts cached recap shorten trim takeback keep
+app/terminal_chat/who_answers: models providers signin lists who own_model self thinks ollama other_pc remote remote_info wire own_start begin pulse worse awake spend retry
+app/terminal_chat/subagents: apart crew mates subagent does sub_model helpers advice
+app/terminal_chat/extensions: brings hooks hook_run mcp plugins skills skill_file skills_fit instructions project_fuzz
+app/terminal_chat/memory: memory memory_*
+app/terminal_chat/slash_commands: commands prefs setting search_set btw beside context context_view diff tasks find
+app/terminal_chat/coding: coder check checks tools missing behind servers web_here pages meant
+app/terminal_chat: *
+[engine/text_generation]
+engine/text_generation/answer_format: constrained grammar* param_kind
+engine/text_generation/thinking: think_budget* think_cap think_level headline
+engine/text_generation/choosing_words: sampler scan repeat_guard dash stops likely gen_limit
+engine/text_generation/one_step: devstep handoff repeat determinism spec
+engine/text_generation/many_chats: *
+[app/commands]
+app/commands/eval: eval eval_check
+app/commands/make_models: alloc calib calib.txt calib_* compile compile_* kld gate gate_* mtp_* qch_train quant quant_gptq small_head draft_dump ple_extract texts zir zir_keys zir_publish
+app/commands/download: pull pull_* small_pull zir_pull
+app/commands/server: serve serve_* running launch autostart hclient ctl mcp conv_setup load load_tier plan vram_knobs vram_users
+app/commands/chat: chat gen tokenize
+app/commands/checks: rss_check sandbox_check vision_check ktune_run gpu_opt telemetry absent
+app/commands: *
+[server/api]
+server/api/formats: responses srv_* count_tokens json_* think_req usage embed_http tool_call tool_fail
+server/api/agent: agent agent_* turn_mode sys_prompt prompt_srv tools_http mcp_secrets runtime_info capture harness
+server/api/settings: settings_api setup_web idle_api
+server/api/status: stats nvml reqlog fallbacks friendly_err request_cancel ctx_limit
+server/api: *
+[server/api/testdata/harness]
+server/api/agent/testdata/harness: *
+[app/other_ai_providers]
+app/other_ai_providers/formats: as_* got reply_fuzz sent_back searches own_search pause prep formats want
+app/other_ai_providers/sign_in: chatgpt oauth openrouter keys
+app/other_ai_providers/keep_private: hold reads
+app/other_ai_providers/models: model models table list.zon ollama ratio takes store shared
+app/other_ai_providers/connection: conn pool ahead wire fault fake
+app/other_ai_providers: *
+[tests/speed]
+tests/speed/programs: bench_*
+tests/speed/quality: kld_* eval_bench
+tests/speed/experts: expert_* xcache_bench xhot_bench xpf_bench xsim xsim_* xtier_* xladder router trace prefetch_bench defer_bench coldread_bench pick_bench mix_bench recycle_bench
+tests/speed/graphics_card: gpu_bench dma_bench vram_bench step_* rows_bench round_bench gdn_* dev_* metal_* host_round_bench pf_bench mtp_bench
+tests/speed/whole_model: perf perf_* share_bench prompt_bench long_bench long_bench_*
+tests/speed: *
+[model_files/quantization]
+model_files/quantization/formats: bp2 bp3 q4 quant_*.c quant_*.h tcq tcq3r qmat rowq q4_quant quantize
+model_files/quantization/fitting: autoround awq gptaq gptq gptq_* refine stune xtune xtune_probe qch qch_dev shifter
+model_files/quantization/measuring: calib kld sensitivity sensitivity_cmd weight_error xerr xalloc
+model_files/quantization: *
+[engine/hardware/nvidia]
+engine/hardware/nvidia/kernels: *.cu *.cuh *.ptx *.inc
+engine/hardware/nvidia: *
+[engine/hardware/cpu]
+engine/hardware/cpu/kernels: *.c *.h *.S
+engine/hardware/cpu: *
+[engine/hardware/vulkan]
+engine/hardware/vulkan/kernels: *.comp *.glsl
+engine/hardware/vulkan/driver: *.c *.h
+engine/hardware/vulkan: *
+[engine/hardware/vulkan/spv]
+engine/hardware/vulkan/kernels/spv: *
+[engine/experts/loading]
+engine/experts/loading/mac: xgpu xgpu_* xpaged xpaged_look xwrap xroom xshared
+engine/experts/loading/small_ram: xtier xtier3 xtier_* xahead willneed
+engine/experts/loading/file: xfile xlayout xwrite xrange xhost
+engine/experts/loading: *
+[engine/speculative_decoding]
+engine/speculative_decoding/drafters: dflash dspine2 dspine2_design drafter draft_vocab draft_host lowrank_head metal_drafts taps
+engine/speculative_decoding/copying: spec_copy spec_ngram spec_bare needle
+engine/speculative_decoding/checking: verify_dev verify round_* host_*
+engine/speculative_decoding: *
+[engine/prompt_processing]
+engine/prompt_processing/experts: xpf xpf_* xhot pf_xcache pf_warm
+engine/prompt_processing: *

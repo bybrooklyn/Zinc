@@ -48,58 +48,58 @@ pub fn build(b: *std.Build) void {
         lib.linkSystemLibrary("pthread", .{});
     }
 
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_bp2_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_bp3_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q4_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_q8_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq4_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/oracle/gemv_tcq3r_oracle.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp2.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_bp3.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_q4.c"), .flags = oracle_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/quant/quant_tcq3r.c"), .flags = native_flags }); // AVX-512, else empty
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp2_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_bp3_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q4_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemm_bpx_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_q8_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx512.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq3r.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_tcq4_avx2.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_split_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_bp2_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_bp3_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_q4_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_q8_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_tcq_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_tcq4_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/tests/correct_answers/gemv_tcq3r_oracle.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_bp2.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_bp3.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_q4.c"), .flags = oracle_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_tcq3r.c"), .flags = native_flags }); // AVX-512, else empty
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_bp2_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_bp3_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_q4_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemm_bpx_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_q8_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq4_avx512.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq3r.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_tcq4_avx2.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_split_avx512.c"), .flags = native_flags });
     // AVX2 expert kernels (x86-64 v3): only functions that still run without AVX-512
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemv_avx2.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/cpu/gemm_avx2.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_avx2.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemm_avx2.c"), .flags = native_flags });
     // aarch64 kernels (empty elsewhere); kern.zig picks one at run time
     for ([_][]const u8{ "gemv_neon.c", "gemv_neon_dot.c", "gemv_neon_i8mm.c", "trunk_neon.c" }) |f|
-        lib.addCSourceFile(.{ .file = b.path(b.fmt("src/cpu/{s}", .{f})), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/sys/mac_mem.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/cuda_hal.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/hip_hal.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/intel_hal.c"), .flags = native_flags });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/metal_hal.c"), .flags = native_flags }); // empty off Apple
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
+        lib.addCSourceFile(.{ .file = b.path(b.fmt("src/engine/hardware/cpu/kernels/{s}", .{f})), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/operating_systems/mac/mac_mem.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/nvidia/cuda_hal.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/amd/hip_hal.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/intel_hal.c"), .flags = native_flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/apple/metal_hal.c"), .flags = native_flags }); // empty off Apple
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/vulkan/driver/vulkan_hal.c"), .flags = native_flags }); // empty on Apple
     if (metal_sim) addMetalSim(b, lib);
     // Wuffs PNG/JPEG/WebP decoder (vendored): its own flags, not -Werror
     lib.addCSourceFile(.{ .file = b.path("src/third_party/wuffs_image.c"), .flags = &.{ "-std=c99", "-O2" } });
     if (target.result.cpu.arch == .x86_64 and target.result.os.tag != .windows) { // SysV asm
-        lib.addAssemblyFile(b.path("src/cpu/gemv_bp2_zen5.S"));
-        lib.addAssemblyFile(b.path("src/cpu/gemv_bp3_zen5.S"));
-        lib.addAssemblyFile(b.path("src/cpu/gemv_q4_zen5.S"));
-        lib.addAssemblyFile(b.path("src/cpu/gemm_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemv_bp2_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemv_bp3_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemv_q4_zen5.S"));
+        lib.addAssemblyFile(b.path("src/engine/hardware/cpu/kernels/gemm_zen5.S"));
     }
     const uipack_tests = addUi(b, lib);
     if (b.graph.host.result.os.tag != .windows) uipack_tests.dependOn(&b.addRunArtifact(b.addTest(.{ // the runner's own part
         .name = "envsnap",
-        .root_module = b.createModule(.{ .root_source_file = b.path("tools/test_runner/envsnap.zig"), .target = b.graph.host, .link_libc = true }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("dev_tools/test_runner/envsnap.zig"), .target = b.graph.host, .link_libc = true }),
     })).step);
 
     const exe = b.addExecutable(.{
         .name = "zn",
-        .win32_manifest = b.path("src/zn.manifest"),
+        .win32_manifest = b.path("src/operating_systems/windows/zn.manifest"),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -131,36 +131,39 @@ pub fn build(b: *std.Build) void {
     const lm_head_bench = b.addExecutable(.{
         .name = "bench-lm-head",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_lm_head.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
         }),
     });
+    named(b, lm_head_bench);
     b.step("bench-lm-head", "Time full and restricted BF16 output projections").dependOn(&b.addRunArtifact(lm_head_bench).step);
 
     const sampler_bench = b.addExecutable(.{
         .name = "bench-sampler",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_sampler.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
         }),
     });
+    named(b, sampler_bench);
     b.step("bench-sampler", "Time a top_p=1 draw: full sort against the head path").dependOn(&b.addRunArtifact(sampler_bench).step);
 
     const indexer_bench = b.addExecutable(.{
         .name = "bench-indexer",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_indexer.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
         }),
     });
+    named(b, indexer_bench);
     indexer_bench.root_module.addIncludePath(b.path("src"));
-    indexer_bench.root_module.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags }); // the pool pins threads
+    indexer_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags }); // the pool pins threads
     const indexer_run = b.addRunArtifact(indexer_bench);
     indexer_run.addPassthruArgs();
     b.step("bench-indexer", "Time a prefill chunk's indexer selection, token by token and tiled").dependOn(&indexer_run.step);
@@ -168,15 +171,16 @@ pub fn build(b: *std.Build) void {
     const ple_bench = b.addExecutable(.{
         .name = "bench-ple",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_ple.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, ple_bench);
     ple_bench.root_module.addIncludePath(b.path("src"));
-    ple_bench.root_module.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags });
+    ple_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     const ple_run = b.addRunArtifact(ple_bench);
     ple_run.addPassthruArgs();
     b.step("bench-ple", "Time a prefill chunk's PLE row gather on the real n-gram table, cold and read ahead").dependOn(&ple_run.step);
@@ -184,15 +188,16 @@ pub fn build(b: *std.Build) void {
     const ple_stream = b.addExecutable(.{
         .name = "bench-ple-stream",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_ple_stream.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, ple_stream);
     ple_stream.root_module.addIncludePath(b.path("src"));
-    ple_stream.root_module.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags });
+    ple_stream.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     const ple_stream_run = b.addRunArtifact(ple_stream);
     ple_stream_run.addPassthruArgs();
     b.step("bench-ple-stream", "PLE row cache hit rate and gather times on a calibration token stream; extract vs checkpoint").dependOn(&ple_stream_run.step);
@@ -200,13 +205,14 @@ pub fn build(b: *std.Build) void {
     const lowram = b.addExecutable(.{
         .name = "bench-lowram",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_lowram.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, lowram);
     const lowram_run = b.addRunArtifact(lowram);
     lowram_run.addPassthruArgs();
     b.step("bench-lowram", "Synthetic low-RAM benches: PLE direct reads, expert tiers, resume, KV spill").dependOn(&lowram_run.step);
@@ -214,14 +220,14 @@ pub fn build(b: *std.Build) void {
     const vram_hold = b.addExecutable(.{
         .name = "vram-hold",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/vram_hold.zig"),
+            .root_source_file = b.path("dev_tools/load_tests/vram_hold.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
-    const vram_hold_tests = b.addTest(.{ .root_module = vram_hold.root_module, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server } });
+    const vram_hold_tests = b.addTest(.{ .root_module = vram_hold.root_module, .test_runner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server } });
     _ = &vram_hold_tests;
     const vram_hold_run = b.addRunArtifact(vram_hold);
     vram_hold_run.addPassthruArgs();
@@ -231,14 +237,14 @@ pub fn build(b: *std.Build) void {
     const vram_frag = b.addExecutable(.{
         .name = "vram-frag",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/vram_frag.zig"),
+            .root_source_file = b.path("dev_tools/load_tests/vram_frag.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
-    const vram_frag_tests = b.addTest(.{ .root_module = vram_frag.root_module, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server } });
+    const vram_frag_tests = b.addTest(.{ .root_module = vram_frag.root_module, .test_runner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server } });
     _ = &vram_frag_tests;
     const vram_frag_run = b.addRunArtifact(vram_frag);
     vram_frag_run.addPassthruArgs();
@@ -249,13 +255,14 @@ pub fn build(b: *std.Build) void {
     const grammar_bench = b.addExecutable(.{
         .name = "bench-grammar",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_grammar.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
+    named(b, grammar_bench);
     const grammar_run = b.addRunArtifact(grammar_bench);
     grammar_run.addPassthruArgs();
     b.step("bench-grammar", "Time constraint masks on a real vocabulary and forced runs on the tiny model").dependOn(&grammar_run.step);
@@ -263,13 +270,14 @@ pub fn build(b: *std.Build) void {
     const vision_bench = b.addExecutable(.{
         .name = "bench-vision",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_vision.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "zinc", .module = lib }},
         }),
     });
+    named(b, vision_bench);
     const vision_run = b.addRunArtifact(vision_bench);
     vision_run.addPassthruArgs();
     b.step("bench-vision", "Time the vision tower at real shapes on random weights (CPU, or --gpu)").dependOn(&vision_run.step);
@@ -277,15 +285,16 @@ pub fn build(b: *std.Build) void {
     const pages_bench = b.addExecutable(.{
         .name = "bench-kv-pages",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_kv_pages.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, pages_bench);
     pages_bench.root_module.addIncludePath(b.path("src"));
-    pages_bench.root_module.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags });
+    pages_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     const pages_run = b.addRunArtifact(pages_bench);
     pages_run.addPassthruArgs();
     b.step("bench-kv-pages", "Time attention over paged against contiguous KV").dependOn(&pages_run.step);
@@ -293,13 +302,14 @@ pub fn build(b: *std.Build) void {
     const conv_bench = b.addExecutable(.{
         .name = "bench-conv",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_conv.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, conv_bench);
     conv_bench.root_module.addIncludePath(b.path("src"));
     const conv_run = b.addRunArtifact(conv_bench);
     conv_run.addPassthruArgs();
@@ -308,39 +318,42 @@ pub fn build(b: *std.Build) void {
     const gptq_bench = b.addExecutable(.{
         .name = "bench-gptq",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_gptq.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, gptq_bench);
     gptq_bench.root_module.addIncludePath(b.path("src"));
-    gptq_bench.root_module.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags });
+    gptq_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     b.step("bench-gptq", "Time GPTQ of synthetic experts at the real shapes").dependOn(&b.addRunArtifact(gptq_bench).step);
 
     const xq_bench = b.addExecutable(.{
         .name = "bench-xq",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_xq.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
         }),
     });
+    named(b, xq_bench);
     xq_bench.root_module.addIncludePath(b.path("src"));
-    xq_bench.root_module.addCSourceFile(.{ .file = b.path("src/sys/hw_probe.c"), .flags = native_flags });
+    xq_bench.root_module.addCSourceFile(.{ .file = b.path("src/operating_systems/hw_probe.c"), .flags = native_flags });
     b.step("bench-xq", "Format prototypes (LUT, zero points, g64, trellis) on synthetic experts").dependOn(&b.addRunArtifact(xq_bench).step);
 
     const weight_error_bench = b.addExecutable(.{
         .name = "bench-weight-error",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/bench_weight_error.zig"),
+            .root_source_file = b.path("src/bench.zig"),
             .target = target,
             .optimize = optimize,
         }),
     });
+    named(b, weight_error_bench);
     const weight_error_run = b.addRunArtifact(weight_error_bench);
     if (b.option([]const u8, "weight-error-args", "Arguments for bench-weight-error, split on spaces")) |raw| {
         var it = std.mem.tokenizeScalar(u8, raw, ' ');
@@ -350,10 +363,10 @@ pub fn build(b: *std.Build) void {
 
     const filters = b.option([]const []const u8, "test-filter", "Run only tests whose names contain this") orelse &.{};
     // the vram tools' tests ride the unit tier too (same names, no GPU touched)
-    const vram_h = b.createModule(.{ .root_source_file = b.path("tools/vram_hold.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
-    const vram_f = b.createModule(.{ .root_source_file = b.path("tools/vram_frag.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
-    const vram_tests = b.addTest(.{ .name = "vram-tools", .filters = filters, .test_runner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server }, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/vram_tools_test.zig"),
+    const vram_h = b.createModule(.{ .root_source_file = b.path("dev_tools/load_tests/vram_hold.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_f = b.createModule(.{ .root_source_file = b.path("dev_tools/load_tests/vram_frag.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "zinc", .module = lib }} });
+    const vram_tests = b.addTest(.{ .name = "vram-tools", .filters = filters, .test_runner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server }, .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tests/whole_program/vram_tools_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -363,21 +376,21 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zinc", .module = lib },
         },
     }) });
-    // tiers (tools/test_runner/tiers.zig, docs/TESTING.md): one binary, the runner picks the tests
-    const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tools/test_runner/runner.zig"), .mode = .server };
+    // tiers (dev_tools/test_runner/tiers.zig, docs/TESTING.md): one binary, the runner picks the tests
+    const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("dev_tools/test_runner/runner.zig"), .mode = .server };
     const tests = b.addTest(.{ .root_module = lib, .filters = filters, .test_runner = runner });
-    // for a computer without Zig (tools/win-check-kit.sh)
+    // for a computer without Zig (dev_tools/other_computers/win-check-kit.sh)
     b.step("test-exe", "The unit tests as a program: zig-out/bin/zn-tests").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = if (target.result.os.tag == .windows) "zn-tests.exe" else "zn-tests" }).step);
     // some tests keep MiBs on the stack (as Linux's main thread allows); Windows reserves 1 MiB
     if (target.result.os.tag == .windows) {
         tests.stack_size = 64 << 20;
-        tests.win32_manifest = b.path("src/zn.manifest");
+        tests.win32_manifest = b.path("src/operating_systems/windows/zn.manifest");
     }
     // the CLI against a spawned `zn serve` of the tiny model (needs the binary's path)
     const exe_path = b.addOptions();
     exe_path.addOptionPath("zn_exe", exe.getEmittedBin());
     const e2e = b.addTest(.{ .name = "e2e", .filters = filters, .test_runner = runner, .root_module = b.createModule(.{
-        .root_source_file = b.path("src/e2e_test.zig"),
+        .root_source_file = b.path("src/tests/whole_program/e2e_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -387,7 +400,7 @@ pub fn build(b: *std.Build) void {
     const T = Tests{ .b = b, .parts = parts, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .report = b.addExecutable(.{
         .name = "test-report",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/test_runner/report.zig"),
+            .root_source_file = b.path("dev_tools/test_runner/report.zig"),
             .target = b.graph.host,
             .link_libc = true,
             .imports = &.{.{ .name = "debug_env", .module = debug_env }},
@@ -403,7 +416,7 @@ pub fn build(b: *std.Build) void {
     const mvspec = b.addExecutable(.{
         .name = "gen-mvspec",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/gen_mv_spec.zig"),
+            .root_source_file = b.path("dev_tools/generated_code/gen_mv_spec.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseFast,
             .link_libc = true,
@@ -413,102 +426,116 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const mvspec_run = b.addRunArtifact(mvspec);
-    b.step("gen-mvspec", "Generate src/gpu/mv_spec_instances.inc from the model descriptors").dependOn(&mvspec_run.step);
+    b.step("gen-mvspec", "Generate src/engine/hardware/nvidia/kernels/mv_spec_instances.inc from the model descriptors").dependOn(&mvspec_run.step);
     const mvspec_check = b.addRunArtifact(mvspec);
     mvspec_check.addArg("--check");
-    b.step("check-mvspec", "Fail if src/gpu/mv_spec_instances.inc is stale").dependOn(&mvspec_check.step);
+    b.step("check-mvspec", "Fail if src/engine/hardware/nvidia/kernels/mv_spec_instances.inc is stale").dependOn(&mvspec_check.step);
 
     // The PTX is committed so building needs no CUDA toolkit; this regenerates it.
     const nvcc = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
-    nvcc.addFileArg(b.path("src/gpu/matvec.cu"));
-    nvcc.addFileInput(b.path("src/gpu/mv_spec.cuh"));
-    nvcc.addFileInput(b.path("src/gpu/mv_spec_instances.inc"));
-    nvcc.addFileInput(b.path("src/gpu/mm_skinny.cuh"));
-    nvcc.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
-    nvcc.addFileInput(b.path("src/gpu/dspine2.cuh"));
-    nvcc.addFileInput(b.path("src/gpu/vision.cu"));
-    nvcc.addFileInput(b.path("src/gpu/xexact.cuh"));
-    nvcc.addFileInput(b.path("src/gpu/tcq4.cuh"));
-    nvcc.addArgs(&.{ "-o", "src/gpu/matvec.ptx" });
+    nvcc.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec.cu"));
+    for (matvec_parts) |f| nvcc.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/matvec/{s}.cuh", .{f})));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec_instances.inc"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mm_skinny.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/gdn_tree.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/dspine2.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/vision.cu"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/xexact.cuh"));
+    nvcc.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+    nvcc.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec.ptx" });
     // compute_80 (Ampere+): int8 mma m16n8k32, cp.async; loaded beside matvec.ptx on cc >= 8.0
     const nvcc80 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
-    nvcc80.addFileArg(b.path("src/gpu/matvec_sm80.cu"));
-    nvcc80.addFileInput(b.path("src/gpu/tcq4.cuh"));
-    nvcc80.addFileInput(b.path("src/gpu/sm80.cuh"));
-    nvcc80.addArgs(&.{ "-o", "src/gpu/matvec_sm80.ptx" });
+    nvcc80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_sm80.cu"));
+    for (matvec_sm80_parts) |f| nvcc80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/matvec_sm80/{s}.cuh", .{f})));
+    nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+    nvcc80.addFileInput(b.path("src/engine/hardware/nvidia/kernels/sm80.cuh"));
+    nvcc80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_sm80.ptx" });
     // compute_120 (Blackwell+): 256-bit streaming loads/stores, wider dynamic-smem TC/GDN/expert tiles; loaded on cc >= 12.0
     const nvcc120 = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_120", "-O3" });
-    nvcc120.addFileArg(b.path("src/gpu/matvec_sm120.cu"));
-    nvcc120.addArgs(&.{ "-o", "src/gpu/matvec_sm120.ptx" });
+    nvcc120.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_sm120.cu"));
+    nvcc120.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_sm120.ptx" });
     // compute_61 (Pascal) and PTX ISA 6.4 for old drivers: CUDA 13 nvcc dropped sm_61, clang has it
     const env = b.graph.environ_map;
     const clang = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
     clang.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
-    clang.addFileArg(b.path("src/gpu/matvec.cu"));
-    clang.addFileInput(b.path("src/gpu/mv_spec.cuh"));
-    clang.addFileInput(b.path("src/gpu/mv_spec_instances.inc"));
-    clang.addFileInput(b.path("src/gpu/mm_skinny.cuh"));
-    clang.addFileInput(b.path("src/gpu/gdn_tree.cuh"));
-    clang.addFileInput(b.path("src/gpu/vision.cu"));
-    clang.addFileInput(b.path("src/gpu/dspine2.cuh"));
-    clang.addFileInput(b.path("src/gpu/xexact.cuh"));
-    clang.addFileInput(b.path("src/gpu/tcq4.cuh"));
-    clang.addArgs(&.{ "-o", "src/gpu/matvec_sm61.ptx" });
+    clang.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec.cu"));
+    for (matvec_parts) |f| clang.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/matvec/{s}.cuh", .{f})));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mv_spec_instances.inc"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/mm_skinny.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/gdn_tree.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/vision.cu"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/dspine2.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/xexact.cuh"));
+    clang.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+    clang.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_sm61.ptx" });
     // layers with tcq3r experts: a module of its own for sm_75 (nvcc) and sm_61 (clang)
     const nvcc_mix = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
     const clang_mix = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
     clang_mix.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
     for ([_]*std.Build.Step.Run{ nvcc_mix, clang_mix }, [_][]const u8{ "matvec_mix", "matvec_mix_sm61" }) |c, out| {
-        c.addFileArg(b.path("src/gpu/matvec_mix.cu"));
-        c.addFileInput(b.path("src/gpu/tcq3r.cuh"));
-        c.addFileInput(b.path("src/gpu/tcq4.cuh"));
-        c.addArgs(&.{ "-o", b.fmt("src/gpu/{s}.ptx", .{out}) });
+        c.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_mix.cu"));
+        c.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq3r.cuh"));
+        c.addFileInput(b.path("src/engine/hardware/nvidia/kernels/tcq4.cuh"));
+        c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/nvidia/kernels/{s}.ptx", .{out}) });
     }
     const nvcc_mix80 = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
-    nvcc_mix80.addFileArg(b.path("src/gpu/matvec_mix80.cu"));
-    for ([_][]const u8{ "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_mix80.addFileInput(b.path(b.fmt("src/gpu/{s}", .{f})));
-    nvcc_mix80.addArgs(&.{ "-o", "src/gpu/matvec_mix80.ptx" });
+    nvcc_mix80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_mix80.cu"));
+    for ([_][]const u8{ "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_mix80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
+    nvcc_mix80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_mix80.ptx" });
     // wide layers (experts of several sizes): another module of the same two builds
     const nvcc_wide = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
     const clang_wide = b.addSystemCommand(&.{ env.get("CLANG") orelse "clang++", "-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=sm_61", "--cuda-feature=+ptx64", "-O3", "-S", "-Wno-unknown-cuda-version" });
     clang_wide.addArg(b.fmt("--cuda-path={s}", .{env.get("CUDA_PATH") orelse "/opt/cuda"}));
     for ([_]*std.Build.Step.Run{ nvcc_wide, clang_wide }, [_][]const u8{ "matvec_wide", "matvec_wide_sm61" }) |c, out| {
-        c.addFileArg(b.path("src/gpu/matvec_wide.cu"));
-        for ([_][]const u8{ "matvec_mix.cu", "xexact.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| c.addFileInput(b.path(b.fmt("src/gpu/{s}", .{f})));
-        c.addArgs(&.{ "-o", b.fmt("src/gpu/{s}.ptx", .{out}) });
+        c.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_wide.cu"));
+        for ([_][]const u8{ "matvec_mix.cu", "xexact.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| c.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
+        c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/nvidia/kernels/{s}.ptx", .{out}) });
     }
     const nvcc_wide80 = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
-    nvcc_wide80.addFileArg(b.path("src/gpu/matvec_wide80.cu"));
-    for ([_][]const u8{ "matvec_mix80.cu", "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_wide80.addFileInput(b.path(b.fmt("src/gpu/{s}", .{f})));
-    nvcc_wide80.addArgs(&.{ "-o", "src/gpu/matvec_wide80.ptx" });
-    const ptx = b.step("ptx", "Rebuild src/gpu/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx, matvec_wide.ptx, matvec_wide80.ptx (nvcc; NVCC=path), matvec_sm61.ptx, matvec_mix_sm61.ptx and matvec_wide_sm61.ptx (clang++; CLANG, CUDA_PATH)");
-    // then pin each file's `.version` (gpu/ptx_pin.zig) and check it with ptxas for every arch it loads on
+    nvcc_wide80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_wide80.cu"));
+    for ([_][]const u8{ "matvec_mix80.cu", "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_wide80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
+    nvcc_wide80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_wide80.ptx" });
+    const ptx = b.step("ptx", "Rebuild src/engine/hardware/nvidia/kernels/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx, matvec_wide.ptx, matvec_wide80.ptx (nvcc; NVCC=path), matvec_sm61.ptx, matvec_mix_sm61.ptx and matvec_wide_sm61.ptx (clang++; CLANG, CUDA_PATH)");
+    // at the end, what each was built from (kernels/ptx.sums): a test fails when one changes without the other
+    const ptx_sums = b.addRunArtifact(b.addExecutable(.{
+        .name = "ptx-sums",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev_tools/generated_code/ptx_sums.zig"),
+            .target = b.graph.host,
+            .imports = &.{.{ .name = "ptx_sums", .module = b.createModule(.{ .root_source_file = b.path("src/engine/hardware/nvidia/ptx_sums.zig") }) }},
+        }),
+    }));
+    ptx_sums.has_side_effects = true;
+    ptx.dependOn(&ptx_sums.step);
+    // before that, pin each file's `.version` (engine/hardware/nvidia/ptx_pin.zig) and check it with ptxas for every arch it loads on
     const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_wide.step, &clang_wide.step, &nvcc_wide80.step };
-    for (@import("src/gpu/ptx_pin.zig").pins, gen_steps) |pn, gen| {
-        const run = b.addSystemCommand(&.{ "sh", "tools/ptx_pin.sh", b.fmt("src/gpu/{s}", .{pn.file}), pn.isa });
+    for (@import("src/engine/hardware/nvidia/ptx_pin.zig").pins, gen_steps) |pn, gen| {
+        const run = b.addSystemCommand(&.{ "sh", "dev_tools/generated_code/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);
         if (env.get("NVCC")) |n| if (std.fs.path.dirname(n)) |d| run.setEnvironmentVariable("PTXAS", b.fmt("{s}/ptxas", .{d}));
         run.step.dependOn(gen);
-        ptx.dependOn(&run.step);
+        ptx_sums.step.dependOn(&run.step);
     }
 
     // The SPIR-V is committed too; this rebuilds it with glslc (shaderc; GLSLC=path).
-    const spirv = b.step("spirv", "Rebuild src/gpu/vk/spv/*.spv from src/gpu/vk/*.comp (glslc)");
-    for (@import("src/gpu/vk/kernels.zig").list) |k| {
+    const spirv = b.step("spirv", "Rebuild src/engine/hardware/vulkan/kernels/spv/*.spv from src/engine/hardware/vulkan/kernels/*.comp (glslc)");
+    for (@import("src/engine/hardware/vulkan/kernels.zig").list) |k| {
         for ([_]bool{ false, true }) |dot| {
             if (dot and !k.dot) continue;
-            const c = b.addSystemCommand(&.{ env.get("GLSLC") orelse "glslc", "-fshader-stage=compute", "--target-env=vulkan1.2", "-O", "-Isrc/gpu/vk" });
+            const c = b.addSystemCommand(&.{ env.get("GLSLC") orelse "glslc", "-fshader-stage=compute", "--target-env=vulkan1.2", "-O", "-Isrc/engine/hardware/vulkan/kernels" });
             c.addArg(b.fmt("-DK_{s}", .{k.name}));
             if (dot) c.addArg("-DDOT=1");
             c.addArgs(k.defs);
-            c.addFileArg(b.path(b.fmt("src/gpu/vk/{s}.comp", .{k.src})));
-            for ([_][]const u8{ "common", "exact", "topk", "skinny", "quant", "packed", "f16codes", "trellis" }) |h| c.addFileInput(b.path(b.fmt("src/gpu/vk/{s}.glsl", .{h})));
-            c.addArgs(&.{ "-o", b.fmt("src/gpu/vk/spv/{s}{s}.spv", .{ k.name, if (dot) ".dot" else "" }) });
+            c.addFileArg(b.path(b.fmt("src/engine/hardware/vulkan/kernels/{s}.comp", .{k.src})));
+            for ([_][]const u8{ "common", "exact", "topk", "skinny", "quant", "packed", "f16codes", "trellis" }) |h| c.addFileInput(b.path(b.fmt("src/engine/hardware/vulkan/kernels/{s}.glsl", .{h})));
+            c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/vulkan/kernels/spv/{s}{s}.spv", .{ k.name, if (dot) ".dot" else "" }) });
             spirv.dependOn(&c.step);
         }
     }
 
-    @import("tools/tune/build.zig").add(b);
+    @import("dev_tools/tune/build.zig").add(b);
 
     const check = b.step("check", "Compile the tests and the binary without running anything");
     check.dependOn(&tests.step);
@@ -517,7 +544,7 @@ pub fn build(b: *std.Build) void {
 }
 
 /// The test steps: each runs its tiers one after another (one heavy run at a time), then
-/// prints the skips and the slowest tests (tools/test_runner/report.zig).
+/// prints the skips and the slowest tests (dev_tools/test_runner/report.zig).
 const Tests = struct {
     b: *std.Build,
     parts: usize,
@@ -571,41 +598,48 @@ const Tests = struct {
     }
 };
 
-/// -Dmetal-sim: metal_hal.c's calls answered by src/gpu/metal/sim, with every .metal kernel
+/// -Dmetal-sim: metal_hal.c's calls answered by src/engine/hardware/apple/metal/sim, with every .metal kernel
 /// compiled as C++ (gen.zig).
 fn addMetalSim(b: *std.Build, lib: *std.Build.Module) void {
     const run = b.addRunArtifact(b.addExecutable(.{
         .name = "metal-sim-gen",
-        .root_module = b.createModule(.{ .root_source_file = b.path("src/gpu/metal/sim/gen.zig"), .target = b.graph.host }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("src/engine/hardware/apple/metal/sim/gen.zig"), .target = b.graph.host }),
     }));
-    run.addDirectoryArg(b.path("src/gpu"));
+    run.addDirectoryArg(b.path("src/engine/hardware/apple"));
     run.has_side_effects = true; // (it reads the .metal files metal.zig names)
     const flags: []const []const u8 = &.{
         "-std=c++17",           "-O2",                   "-fno-fast-math",       "-ffp-contract=off", "-fno-exceptions",
         "-fno-rtti",            "-Wall",                 "-Wextra",              "-Werror",           "-Wno-unknown-attributes",
         "-Wno-unknown-pragmas", "-Wno-unused-parameter", "-Wno-unused-function",
     };
-    lib.addIncludePath(b.path("src/gpu/metal/sim"));
+    lib.addIncludePath(b.path("src/engine/hardware/apple/metal/sim"));
     lib.addCSourceFile(.{ .file = run.addOutputFileArg("kernels.cpp"), .flags = flags, .language = .cpp });
-    lib.addCSourceFile(.{ .file = b.path("src/gpu/metal/sim/metal_sim.cpp"), .flags = flags });
+    lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/apple/metal/sim/metal_sim.cpp"), .flags = flags });
 }
 
 const UiMode = enum { auto, on, off };
 
-/// Embeds the chat UI bundle in build/ui (scripts/get-ui.sh) as the module "ui_bundle";
+/// Tells src/bench.zig which of the programs it starts this one is.
+fn named(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    const o = b.addOptions();
+    o.addOption([]const u8, "name", exe.name);
+    exe.root_module.addOptions("program", o);
+}
+
+/// Embeds the chat UI bundle in build/ui (dev_tools/web_page/get-ui.sh) as the module "ui_bundle";
 /// returns the packer's tests.
 fn addUi(b: *std.Build, lib: *std.Build.Module) *std.Build.Step {
     const mode = b.option(UiMode, "ui", "Embed the chat UI from build/ui: auto (if built), on (build it; needs bun), off") orelse .auto;
     const pack = b.addExecutable(.{
         .name = "uipack",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/uipack.zig"),
+            .root_source_file = b.path("dev_tools/web_page/uipack.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-            .imports = &.{.{ .name = "static_ui", .module = b.createModule(.{ .root_source_file = b.path("src/server/static_ui.zig") }) }},
+            .imports = &.{.{ .name = "static_ui", .module = b.createModule(.{ .root_source_file = b.path("src/server/web_page/static_ui.zig") }) }},
         }),
     });
-    lib.addImport("ui_test_bundle", b.createModule(.{ .root_source_file = packUi(b, pack, b.path("src/testdata/ui"), null) }));
+    lib.addImport("ui_test_bundle", b.createModule(.{ .root_source_file = packUi(b, pack, b.path("src/tests/testdata/ui"), null) }));
 
     // probed from the cwd (zig build runs at the repo root); removing the bundle reconfigures,
     // and without one every build reconfigures until it appears
@@ -615,7 +649,7 @@ fn addUi(b: *std.Build, lib: *std.Build.Module) *std.Build.Step {
         .off => null,
         .auto => if (built) packUi(b, pack, b.path("build/ui"), null) else null,
         .on => blk: {
-            const get = b.addSystemCommand(&.{ "bash", "scripts/get-ui.sh", "build/ui" });
+            const get = b.addSystemCommand(&.{ "bash", "dev_tools/web_page/get-ui.sh", "build/ui" });
             get.has_side_effects = true; // it returns at once when build/ui matches its pinned commit
             break :blk packUi(b, pack, b.path("build/ui"), &get.step);
         },
@@ -636,3 +670,9 @@ fn packUi(b: *std.Build, pack: *std.Build.Step.Compile, dir: std.Build.LazyPath,
     _ = run.addDepFileOutputArg("ui.d");
     return out.path(b, "bundle.zig");
 }
+
+/// The files that matvec.cu is made of.
+const matvec_parts = [_][]const u8{ "multiply", "trunk_step", "int8_multiply", "gdn_chunk", "expert_routing", "joined_steps", "hyper_connections", "shared_expert", "gdn_step", "prompt_multiply", "attention_step", "attention_rounds", "expert_inputs", "streamed_experts", "prompt_attention", "dflash", "round_routing" };
+
+/// The files that matvec_sm80.cu is made of.
+const matvec_sm80_parts = [_][]const u8{ "q4_multiply", "q6_multiply", "hyper_connections", "bf16_multiply", "prompt_attention", "streamed_experts", "gdn_chunk" };

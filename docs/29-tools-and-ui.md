@@ -18,9 +18,9 @@ that talks to the API below. Change this file together with what it describes.
   server-tool entry does not. Every other peer needs the API key (Bearer or `x-api-key`): 401
   without it, 403 when no key is set (`no_api_key` for a Tailscale peer). Decided by the
   socket's peer from the request line and headers alone, before the body is read: a refused
-  request's body is dropped unread, never parsed. Code: `src/server/access.zig`.
+  request's body is dropped unread, never parsed. Code: `src/server/access/access.zig`.
 - Another user of this computer reaches 127.0.0.1 too, so on Linux zn asks the kernel whose
-  program is at the other end (`src/server/peer_uid.zig`): someone else's gets what a Tailscale
+  program is at the other end (`src/server/access/peer_uid.zig`): someone else's gets what a Tailscale
   address gets, keyless chat and the key for the rest. The user zn runs as and root are the
   owner. On macOS, Windows and WSL every local program counts as the owner's.
 - A request with `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`,
@@ -63,14 +63,14 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   was left out. The same query again in a turn answers with its earlier numbers, no request.
   A query with "newest", "latest", "recent", "today", "this week"… gets the current year added
   (when it names none) and, without a `recency`, the past month (any date if that finds
-  nothing); the result says so. Engines (src/tools/chain.zig): the search.json backends first, in
+  nothing); the result says so. Engines (src/agent_tools/web/chain.zig): the search.json backends first, in
   their order, each only when the one before it failed or had nothing, then DuckDuckGo html and lite
   at once (the first with hits wins), then Wikipedia (opensearch); a refusal
   (202/403/429/503, a bot or captcha page) moves on at once and the host rests 30 s, doubling
   to 10 min. Every host is paced process-wide (pacer.zig: DuckDuckGo 2 s, Wikipedia 1 s apart), so a reply's parallel searches take turns; a turn more than 10 s
   off skips the host. The result names the engine and what was skipped. None answering: "No
   search engine answered (reasons)".
-- `fetch_url {url, query?, section?}`: the page's main text (src/tools/reader.zig: title, date and
+- `fetch_url {url, query?, section?}`: the page's main text (src/agent_tools/web/reader.zig: title, date and
   canonical URL from meta/JSON-LD/<time>; the one big <article>, else <main>, else <body>; nav,
   footer, aside, forms, hidden nodes, Readability-style chrome class names and link-heavy blocks
   dropped), cut into sections at headings (split past 1.5 KB). Sends the sections most relevant
@@ -100,7 +100,7 @@ own tools. Names the model sees (JSON schema args), executed by zn:
 
   SearXNG's URL may be on the LAN or Tailscale. An answer without hits whose engines were all blocked
   counts as a failure. `url` overrides the endpoint of the others. A key goes only to its own API,
-  and no redirect is followed. It is in the system's keyring (`search.serper`, src/cli/providers/keys.zig);
+  and no redirect is followed. It is in the system's keyring (`search.serper`, src/app/other_ai_providers/sign_in/keys.zig);
   a `key` in the file goes before it. `/config`, Web search, sets all of that: a pasted key does not
   show, and is tried with one search before it is kept. A file that cannot be read is not written over.
   With another computer's Zinc (over ssh) its own `search.json` holds.
@@ -116,7 +116,7 @@ own tools. Names the model sees (JSON schema args), executed by zn:
 - `run_code {language: "python"|"bash", code}`: bubblewrap, no network, workspace
   `~/.zinc/workspaces/<conversation>/` read-write, rest of the system read-only or absent,
   CPU/RAM/time limits; returns stdout/stderr/exit code and new files. Per conversation one
-  persistent warm shell (bash; python lazily) in a single bwrap (src/tools/warm.zig):
+  persistent warm shell (bash; python lazily) in a single bwrap (src/agent_tools/shell/warm.zig):
   cwd, env and variables persist between calls, each command ends at a random sentinel
   with its exit code, and a timed-out or dead shell is killed and replaced. Calls cost a
   pipe round-trip (~2 ms), not a fresh scope+bwrap+interpreter. The bash is
@@ -138,7 +138,7 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   of it is the next step's prompt timing). Per process: prlimit
   (CPU 30 s, 2 GiB address space, 64 MiB a file, 64 procs). A one-shot run (the pool's
   fallback) still gets its own scope as before. A seccomp filter (`--seccomp`,
-  src/tools/seccomp.zig) returns EPERM for unshare/setns, clone with CLONE_NEW*, mount and the
+  src/agent_tools/sandbox/seccomp.zig) returns EPERM for unshare/setns, clone with CLONE_NEW*, mount and the
   new mount API, io_uring_*, keyctl/add_key/request_key, bpf, perf_event_open, ptrace,
   process_vm_*, kexec, modules, userfaultfd and the like; clone3 gets ENOSYS (glibc falls back
   to clone); other ABIs (x32, i386) are killed. Workspace quota 1 GiB: a run may write files up
@@ -172,7 +172,7 @@ guard prompt, no URL fetching. Opt-ins:
   `"web_search_preview"`, Anthropic `{"type":"web_search_YYYYMMDD",...}`: web_search and
   fetch_url only, for that request; the entry itself is not sent to the template.
 `/v1/chat/completions` answers with normal tool steps / zinc events. `/v1/messages` and
-`/v1/responses` (src/server/agent_api.zig, srv_*.zig) run the loop on their own entries:
+`/v1/responses` (src/server/api/agent/agent_api.zig, srv_*.zig) run the loop on their own entries:
 - Anthropic `web_search_YYYYMMDD` offers web_search, `web_fetch_YYYYMMDD` offers fetch_url
   (shown to the client as `web_fetch`), each alone; Responses `web_search*` offers both (a page
   opened is a `web_search_call` with an `open_page` action). Other server tools (code_execution,
@@ -188,7 +188,7 @@ guard prompt, no URL fetching. Opt-ins:
   `web_search_tool_result_error`) or `web_fetch_tool_result` (the text as a `document`). Text
   that cites `[n]` gets `web_search_result_location` citations (`citations_delta` before the
   block's stop). `usage.server_tool_use.{web_search,web_fetch}_requests`. Sent back in a later
-  request, these blocks become the call and tool turn again (src/tok/chat_srv.zig).
+  request, these blocks become the call and tool turn again (src/engine/tokenizer/chat_srv.zig).
 - Responses: `web_search_call` items (output_item.added, web_search_call.in_progress/searching/
   completed, output_item.done with `action:{type:"search",query,sources:[{type:"url",url}]}`);
   `[n]` in the text becomes `url_citation` annotations. Input `web_search_call` items are still
@@ -197,9 +197,9 @@ guard prompt, no URL fetching. Opt-ins:
   that same step are not run or shown. No `event: zinc` on these two APIs.
 `--no-tools` turns the built-ins off everywhere, /zinc included.
 
-## A project in `zn chat` (src/cli/chat/coder.zig, src/tools/project.zig, shell.zig)
+## A project in `zn chat` (src/app/terminal_chat/coding/coder.zig, src/agent_tools/files/project.zig, shell.zig)
 
-`zinc` is the same as `zn chat` (src/cli/names.zig: one program, the installers link the second
+`zinc` is the same as `zn chat` (src/app/commands/names.zig: one program, the installers link the second
 name), but for the model it begins with: `zn chat` starts Zinc's own, `zinc` goes on with the one
 picked last. `zinc "fix the tests"` sends a first message, `zinc -c` and `zinc -p` are the chat's flags,
 and a command's name (`zinc serve`) is still that command.
@@ -233,10 +233,10 @@ terminal's process, not in the server.
 | Tool | What it does |
 | --- | --- |
 | `read_file` | up to 2,000 lines or 48 KB at a time, the lines wanted behind the name (`a.zig:40-240`), several files in `paths`; a PNG, JPEG or WebP as a picture |
-| `edit_file` | `old` becomes `new`; `old` must be there once. Line ends, trailing spaces, curly quotes and dashes may differ, and only the matched bytes change. `until` names a long block by its last lines (once after `old`, at least 8 characters): all between is replaced, and the answer says which lines. `edits` is a list of such changes to one file, each on what the one before left: all or none. When `old` is not found the answer shows the nearest lines of the file (tools/edits.zig) |
+| `edit_file` | `old` becomes `new`; `old` must be there once. Line ends, trailing spaces, curly quotes and dashes may differ, and only the matched bytes change. `until` names a long block by its last lines (once after `old`, at least 8 characters): all between is replaced, and the answer says which lines. `edits` is a list of such changes to one file, each on what the one before left: all or none. When `old` is not found the answer shows the nearest lines of the file (agent_tools/files/edits.zig) |
 | `write_file` | a new file, or all of one whose present content was read to its end (`read_file`, or printed whole by a command); a part of it is not enough. CRLF line ends and a byte order mark stay; a file that is not UTF-8 is refused, `edit_file` changes it |
 | `ask_user` | one to four questions with ready answers, in the panel below; not with `-p` |
-| `run_command` | bash in the folder, in a sandbox (below), 120 s at most: what takes longer goes on in the background. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: tools/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
+| `run_command` | bash in the folder, in a sandbox (below), 120 s at most: what takes longer goes on in the background. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: agent_tools/shell/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
 
 - What the model is told (chat/prompt.zig) comes in two lengths with the same facts. Zinc's own model gets
   about 4,400 characters: how to work, and the tools in the order of use. A provider's model gets about
@@ -255,7 +255,7 @@ terminal's process, not in the server.
 - Paths stay in the folder, also through links, and never reach `.git`. All three file tools also work
   in the chat's own `/tmp` (chat/own_tmp.zig; nothing there is asked about or undone). `read_file` also
   opens ordinary files elsewhere (not hidden ones in HOME, no known login names).
-- A change is whole or not made (tools/whole.zig): the new text goes into a file without a name in the
+- A change is whole or not made (agent_tools/files/whole.zig): the new text goes into a file without a name in the
   same folder, reaches the drive, and takes the old one's place, so a full drive or a lost power supply
   never leaves a part. Mode, owner, ACLs and other attributes go with it, and a link stays a link. A
   file with a second name, or somebody else's, is written in place and gets its old text back when
@@ -277,7 +277,7 @@ terminal's process, not in the server.
      variables) and for `git push` and the like: one request of its own to the same server, thinking off, with
      only "allow" or one of four "ask" reasons possible. It sees what the user wrote, the folder, the command,
      and whether text from the web is in the chat; no file, page, output or reply. No answer in 8 s, or a
-     strange one: ask. `evals/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
+     strange one: ask. `benchmarks/answer_quality/judge/run.py` checks it on the real model: a wrong "allow" is the failure that counts.
   3. The question, with the reason. A yes holds for its kind for the rest of the chat (chat/quiet.zig), and one
      question is for all that ask the same in a reply: "Push 3 branches?". It does not hold for text from the
      web that comes later, for a program's name alone ("Run this with pass?"), or for what decides over rights.
@@ -311,14 +311,16 @@ terminal's process, not in the server.
   folder that the command names (`rg x ~/data/other`): it can be read there, not changed, without
   the logins in it (by their names), and from then on the network waits for the judge, as with text
   from the web. A folder with over 40,000 entries does not show; such a command goes outside.
-- git works in it (tools/gitbox.zig): add, commit, branch, switch, stash, under the user's name.
+- The project's `.claude`, `.zinc` and `.agents` that are there are read-only to a command. One that a
+  command makes is asked about after it.
+- git works in it (agent_tools/git/gitbox.zig): add, commit, branch, switch, stash, under the user's name.
   Read-only are the hooks, the settings and files they include, other worktrees and submodules: the
   user's own git would run what they say. A repository inside the project is taken out of the
   index again for the same reason. What takes work away asks here too, when `/undo` has no copy of it:
   `stash clear`, `branch -D`, `clean -x`, `rm` of ignored files older than the chat (build folders are
   free). `reset --hard`, `restore` and `rm` of files it has a copy of just run, and so do `rebase` and
   `--amend`: git's log keeps the old commits.
-- The web works in it (tools/sandbox_net.zig): its network is empty but for a proxy that zn serves,
+- The web works in it (agent_tools/sandbox/sandbox_net.zig): its network is empty but for a proxy that zn serves,
   which looks names up itself and connects only to public addresses, ports 80 and 443. This
   computer, the LAN and the tailnet are out of reach. Programs that ignore `http_proxy` have none.
 - Text from the web, an MCP server or other people in the chat (also from `gh issue view`, a sandboxed
@@ -332,19 +334,21 @@ terminal's process, not in the server.
 - With one slot (`--sessions 1`) there is no judge: it would push the chat out.
 - A pipe fails when any part of it fails, so `test | tail` still says that the test failed.
 - The model likes to end a test in `| tail -20`, and then sees one failure of many. All that goes into a
-  last `tail`, or into a last `head` behind a test or a build, is kept beside it (tools/untail.zig). When
+  last `tail`, or into a last `head` behind a test or a build, is kept beside it (agent_tools/shell/untail.zig). When
   the command failed or was stopped, the result has all of it, up to 32 KB, and says so; of more it names
   the file. One that went well is cut as the model asked. A pipe that does more is left as it is.
 - The exit line says when nothing was printed (`[exit 0, and it printed nothing]`): a test file without a
   main passes for a test, else. A `grep` or `diff` that ends with 1 is no failure (chat/exit_line.zig).
 - `/tmp` in a command is the chat's own and lasts as long as the chat. A background process ends
   with its command, and the result says so.
-- **On Linux** the project's folders go into the sandbox as open files (tools/binds.zig), so a command that
+- **On Linux** the project's folders go into the sandbox as open files (agent_tools/sandbox/binds.zig), so a command that
   still runs cannot put a link in their place while the next one starts. That takes bubblewrap 0.10.0 or
   later (or 0.6.3). With one between those, only one command at a time runs in a project: the next is
-  refused with a sentence that says why, for as long as one in the background goes on.
+  refused with a sentence that says why, for as long as one in the background goes on. Before a command
+  runs, the sandbox looks whether each folder in it is the one that was open: bubblewrap does that from
+  0.10.0 on, but not Ubuntu 24.04's 0.9.0, which takes open files too.
 - **On macOS** the same rules are kept by the system's own sandbox, Seatbelt, through `sandbox-exec`
-  (tools/seatbelt.zig writes the profile, shell_mac.zig runs it). All is refused but what the profile
+  (agent_tools/sandbox/seatbelt.zig writes the profile, shell_mac.zig runs it). All is refused but what the profile
   names, and the folders in it come from the same code as on Linux. What is different there:
   - `/tmp` belongs to all programs, so it is shut (but for the one file that `diff <(a) <(b)` keeps
     there). A command that says `/tmp` gets the chat's own folder's path instead, and what it prints says
@@ -365,7 +369,7 @@ terminal's process, not in the server.
     own, and ends with it. When zinc itself is killed by force, the command's session ends at once; only
     a process that began a session of its own would go on then.
   - No program can ask macOS which certificates to trust. So the tools get Apple's list of roots as a file
-    (tools/mac_roots.zig): curl, git, cargo, pip, node and what uses OpenSSL. A Go program (`go get`, `gh`) takes
+    (agent_tools/sandbox/mac_roots.zig): curl, git, cargo, pip, node and what uses OpenSSL. A Go program (`go get`, `gh`) takes
     none and runs `outside`; Apple's own python3 and ruby fail on sites with a newer root. A company's
     own root certificate is not in the list.
   - Programs that make a Seatbelt sandbox themselves (`swift build` without `--disable-sandbox
@@ -419,7 +423,7 @@ terminal's process, not in the server.
     source with the fence: that can be pasted into GitHub or an editor, and it is a picture there too.
   - Grey lines, the terminal's own colour for words, and the blue of the message line for bars and curves.
 - A character is as wide as Ghostty and kitty draw it (text.zig, widths.zig from
-  scripts/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
+  dev_tools/generated_code/gen_widths.py): an emoji with its sign, colour or family is one, a mark takes no column. No row
   wraps by itself, and what follows an emoji is placed by its column, so an older terminal that draws
   one narrower still has the rest in its place.
 - Keys come in kitty's keyboard protocol where the terminal says it knows it (theme.zig asks, keys.zig
@@ -527,7 +531,7 @@ terminal's process, not in the server.
 - On a Mac a turn keeps the computer awake, as `caffeinate -i` does (awake.zig; `pmset -g assertions`
   shows "Zinc is working"). It ends with the turn, and while a question waits for you. The screen goes
   dark as ever, and a closed lid is sleep. "Stays awake" in `/config` switches it off.
-- **Pictures** (pictures.zig, attach.zig, src/tools/picture.zig): what `read_file` opens the model
+- **Pictures** (pictures.zig, attach.zig, src/agent_tools/files/picture.zig): what `read_file` opens the model
   sees, in the tool's result, and you see as a thumbnail with its path. So with your own: paste or
   drop a file's path, write `@file.png`, use `/image`, or press Ctrl+V with a picture in the
   clipboard (wl-paste, xclip, or osascript on a Mac). It stands in the line as `[file.png]`, and Backspace takes it out.
@@ -571,7 +575,7 @@ terminal's process, not in the server.
   opens it; while a command runs the live line names it. The line grows where it stands. A change of a
   file has a line of its own with its diff, the words that changed brighter (change.zig): up to 12 lines,
   then "+N more lines", and the same for a new file. Its lines are the fewest that can go and come
-  (src/tools/line_diff.zig, Myers, as `git diff --minimal`), also of several edits to one file and in /diff. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
+  (src/agent_tools/files/line_diff.zig, Myers, as `git diff --minimal`), also of several edits to one file and in /diff. What once stands does not shrink later. An exchange ends with its time and, at a provider, its price.
 - **Blue is a file or folder that a click opens** (`clickable` in opens.zig), of what an answer has between
   backticks: one that is there, in the project or below the home, and that Zinc may show. It is looked for
   once, when its closing backtick comes, and only where it can be a path; nowhere else, since nobody has
@@ -583,7 +587,7 @@ terminal's process, not in the server.
   is grey, exit code and all, and what failed on the way stays so. At the end those lines are drawn again
   in red where they stand, by `zinc -c` too. The terminal's own history cannot be drawn again: there such a
   line is red at once when nothing up to there has put it right. A program that is not there checked nothing.
-- How a command went is read from what it printed (src/tools/outcome.zig): unittest, pytest, cargo, zig,
+- How a command went is read from what it printed (src/agent_tools/shell/outcome.zig): unittest, pytest, cargo, zig,
   go, node, jest, vitest, bun and ctest give "12 passed" or "1 of 15 failed" with the first test that
   failed and its reason; all others "exit 1" and the first error. The model gets the output as before.
 - While a command runs, its last three lines stand under the live line.
@@ -671,7 +675,7 @@ terminal's process, not in the server.
   the first finishes its step and says where the chat went. No process stays behind.
 - While the server it started loads the model, `zn chat` shows how far that is, and keeps what is typed.
 - The model cannot write an em or en dash in its answers: their tokens are left out while it samples
-  (tok/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
+  (engine/text_generation/choosing_words/dash.zig, `zinc_no_dash` in a request). Tool calls and code blocks may have them.
 - Whatever a turn waits for has its words in the live line, and Esc ends the wait: who is asked
   ("Waiting for Anthropic"), a hook of yours, the look at the project for `/undo`, a page, the seconds
   until a busy provider is asked again. When nothing more comes of an answer that had begun it says for
@@ -760,7 +764,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 
 ### Errors (off; `ZINC_ERRORS=1` turns both parts on, to compare them with today's way)
 
-- **What failed, out of a long output** (tools/errors.zig, errors_tools.zig). When a command failed, or
+- **What failed, out of a long output** (agent_tools/shell/errors.zig, errors_tools.zig). When a command failed, or
   its last lines say so (`rc=1`), and it printed over 1,500 bytes, the model gets each different error
   once, with how often it came and where the like of it stands, and each failed test with what it
   expected. Up to three errors with the same words are shown with their code, of more only the places.
@@ -790,7 +794,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 ### Commands that went well (off; `ZINC_TERSE=1` turns it on, to compare)
 
 - Of an output over 1,500 bytes the lines that only say what is being built, fetched, unpacked or passed are
-  counted, five or more in a row: "[73 compiled, 182 checked]" (tools/terse.zig: cargo, go, pip, apt, docker, xcodebuild and
+  counted, five or more in a row: "[73 compiled, 182 checked]" (agent_tools/shell/terse.zig: cargo, go, pip, apt, docker, xcodebuild and
   swift, ninja and CMake, tests that passed). Everything else stays as it came, warnings too.
 - What `gh api` answers comes an entry a line, without empty fields, node ids and the addresses that stand in
   every entry; a person is a name. `html_url` stays. What was asked for with `--json` or `--jq` stays as it is.
@@ -807,9 +811,9 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 
 ### Language servers (off; `/config` or `ZINC_LSP=1` turns them on)
 
-- With the first change to a file of its language the user's own server starts (tools/lsp.zig, chat/servers.zig):
+- With the first change to a file of its language the user's own server starts (agent_tools/code_lookup/lsp.zig, chat/servers.zig):
   rust-analyzer, clangd, zls, gopls, tsgo or typescript-language-server, basedpyright, pyright or ty,
-  sourcekit-lsp (tools/lsp_servers.zig). None is fetched, and one that lies in a project is not taken. Tried
+  sourcekit-lsp (agent_tools/code_lookup/lsp_servers.zig). None is fetched, and one that lies in a project is not taken. Tried
   with real projects are rust-analyzer and clangd, the others are written from their documentation.
 - What it finds new goes into the change's own result, in other files too: "[clangd finds 1 error that was
   not there before]", with the place and the code. A server only looks at files that it was shown. So the
@@ -834,7 +838,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   Cargo.lock, and starts without the compiler when that does not fit too: then it finds no borrowing errors.
   The step says once why one did not start. (On a Mac nothing enforces the limit.)
 - `symbol` is a tool of the model's: where a name is declared, every use of it, its type and comment, what a
-  file declares, and a rename (tools/lsp_ask.zig). It takes names, as a model has no column numbers. It is offered from
+  file declares, and a rename (agent_tools/code_lookup/lsp_ask.zig). It takes names, as a model has no column numbers. It is offered from
   a chat's start when the user has a server for a language of the project, and costs 150 tokens. clangd and zls know
   the uses of a name only in files that they were shown, so up to 40 files that have it in their text are shown to them
   first. A rename goes the way of `edit_file`: `/undo` takes it back, Manual asks once with all the changes, and
@@ -847,7 +851,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 
 ### Outlines (off; `ZINC_OUTLINE=1` turns them on for files over 24 KB, `ZINC_OUTLINE=32` over 32 KB)
 
-- `read_file` with a path and no lines gives a long source file as its outline first (tools/outline.zig):
+- `read_file` with a path and no lines gives a long source file as its outline first (agent_tools/code_lookup/outline.zig):
   what it declares, each with its lines (`438-539 fn shell(...) !Result`), and of a Markdown file the
   headings. The answer's first two lines say that it is an outline, that no other text is shown, and how
   to get a part or all of it. The step says "the outline of 887 lines".
@@ -859,7 +863,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   of the file. An outline has at most 6 to 12 KB, by the file's size: the comments go first, then the
   members of types, then the rest is counted.
 - There is no parser: a line declares by its first words, its end is where the indentation comes back
-  (tools/outline_langs.zig has a table for each language: Zig, C, C++, CUDA, GLSL, Go, Rust, Python,
+  (agent_tools/code_lookup/outline_langs.zig has a table for each language: Zig, C, C++, CUDA, GLSL, Go, Rust, Python,
   JavaScript, TypeScript, Java, C#, Kotlin, Swift, Scala, PHP, GDScript, Lua, Ruby, shell).
   `outline.decls` gives name, kind, level and lines the same way for each: what a map of the code needs.
 - Held against real parsers on files over 24 KB (2026-12-24): Zig 27,791 declarations (Zig's own parser),
@@ -868,7 +872,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
   Zig files. The other languages have only the small examples in outline_test.zig. An outline is 7 to 11%
   of its file (median) and takes about 1 ms.
 
-### In a folder that is no project (src/cli/chat/ground.zig, near.zig, dots.zig)
+### In a folder that is no project (src/app/terminal_chat/permissions/ground.zig, near.zig, dots.zig)
 
 `zinc` works in every folder. In the home folder, one above it, a folder with projects in it, `/`,
 `/etc` or the top of a drive nothing counts as the project's: the home as a project would open
@@ -916,7 +920,7 @@ empty folder, Downloads or any other plain folder stays a project of its own.
   tools changed and the files that a command wrote by name; what else a command did there is named.
 - `zinc mcp-server` still takes no home folder, nor one above it.
 
-### Commands as root (src/cli/chat/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/tools/sudo_door.zig)
+### Commands as root (src/app/terminal_chat/permissions/sudo.zig, rules_sudo.zig, sudo_panel.zig, src/agent_tools/permissions/sudo_door.zig)
 
 When a command says `sudo`, Zinc shows it and asks "Run this as root?". After a yes sudo asks for the
 password, that one command runs, and it is over. `/sudo` asks once, yes or no, and keeps it on for
@@ -959,7 +963,7 @@ next message only, `/sudo off` ends it. Nothing is written to sudoers, and nothi
   why. pkexec, doas and su are as before. On Windows there is none.
 - Esc sends the program SIGINT and later SIGTERM through sudo, never SIGKILL.
 
-### Undo (src/tools/undo*.zig, src/cli/chat/takeback.zig)
+### Undo (src/agent_tools/undo/*.zig, src/app/terminal_chat/saved_chats/takeback.zig)
 
 `/undo` puts back what the tools and the commands of an exchange changed, made, moved or deleted in
 the project's folder, and says what became of each file. Twice goes back two exchanges, also after
@@ -971,7 +975,7 @@ the project's folder, and says what became of each file. Twice goes back two exc
 - Where git holds a file as it is, only git's name for the contents is kept, and /undo asks git for
   them. Every other file (changed, new, or no repository) is copied once before a command: into one
   file without a name, up to 128 MB, the small ones first. Copying 5,000 files takes about 15 ms.
-  Files of 1 MB and more are cloned instead where the drive can do that (btrfs, XFS: tools/clone.zig),
+  Files of 1 MB and more are cloned instead where the drive can do that (btrfs, XFS: agent_tools/undo/clone.zig),
   at any size, in a third of a millisecond each and without taking room. What a command then deletes
   or changes stays in the clone for 7 days: up to 2 GB for a conversation and 4 GB in all, the oldest go
   first. With less than 10 GB or 3% of the drive free no clone is made, and those there are go at the
@@ -1009,7 +1013,7 @@ the project's folder, and says what became of each file. Twice goes back two exc
   has a copy of; those are named to you, too.
 - What a command does outside the project is not undone. One outside the sandbox is named.
 
-### Skills (src/cli/chat/skills.zig, skill_file.zig)
+### Skills (src/app/terminal_chat/extensions/skills.zig, skill_file.zig)
 
 A skill is a folder with a `SKILL.md`: a header between two `---` lines, then instructions. The
 format is Claude Code's. Zinc reads `name` (else the folder's name), `description` (else the first
@@ -1029,12 +1033,15 @@ line of the text), `argument-hint`, `disable-model-invocation` and `user-invocab
   asks for follow at the end. A
   `` !`command` `` in a skill is not run. `/skills` lists them.
 - From then on `read_file` reads in that skill's folder and `run_command` sees it, both read-only.
+- A file tool asks each time before it changes what an agent loads (those three folders, `.mcp.json`,
+  `.envrc`, `.husky`). A folder that a command made while nobody could be asked is listed in
+  `~/.zinc/held-folders`: no skills are loaded from it until its line is taken out.
 - A header that does not close may have said that only the user runs the skill, so then only the
   user does. A command's name stays the command's.
 - A repository's skill is as little trusted as its AGENTS.md: the chat starts marked
   (`zinc_project_instructions`), so MCP calls ask.
 
-### Memory (src/cli/chat/memory.zig, memory_tool.zig, memory_safe.zig, memory_screen.zig)
+### Memory (src/app/terminal_chat/memory/memory.zig, memory_tool.zig, memory_safe.zig, memory_screen.zig)
 
 What Zinc remembers from one chat to the next. The model saves a note by itself when it learns what will still
 matter later (who you are, how you want the work done and why, a decision, where something is), and at once when
@@ -1065,7 +1072,7 @@ all of it off (also in `/config`).
   same project, where it stays after the file is gone.
 - The notes go to whichever model answers, a provider's too, like the rest of the prompt.
 
-### Subagents (src/cli/chat/subagent.zig, sub_model.zig, mates.zig, pages.zig)
+### Subagents (src/app/terminal_chat/subagents/subagent.zig, sub_model.zig, mates.zig, pages.zig)
 
 The model hands a long read or a wide search to a subagent with the `task` tool: a conversation of its own with
 the same tools, which starts with nothing but its task. Only its report comes back.
@@ -1093,7 +1100,7 @@ the same tools, which starts with nothing but its task. Only its report comes ba
   fits only where its old text still stands, and writing the whole file is refused until it is read again. A file
   that two of them changed is named to the chat's model.
 
-### MCP servers (src/cli/mcp.zig, src/cli/chat/mcp.zig)
+### MCP servers (src/app/commands/server/mcp.zig, src/app/terminal_chat/extensions/mcp.zig)
 
     zn mcp add files npx -y @modelcontextprotocol/server-filesystem ~/Documents
     zn mcp add deepwiki https://mcp.deepwiki.com/mcp
@@ -1104,7 +1111,7 @@ the same tools, which starts with nothing but its task. Only its report comes ba
 - `zn serve` reads the file when it starts, so a new server is there after a restart.
 - A server that did not come up with `zn serve` is tried again in the background for half an hour,
   ever more rarely, and one that says its tools changed (`notifications/tools/list_changed`) is
-  asked for them: the next message has them (`tools/mcp_late.zig`). The tools stand at the head of
+  asked for them: the next message has them (`agent_tools/mcp/mcp_late.zig`). The tools stand at the head of
   the prompt, so each chat is read once in full then. One that is gone for a while keeps its tools.
 - The file may also be in the format of other programs, `{"mcpServers": {"name": {...}}}`.
   `${NAME}` and `${NAME:-default}` come from the server's environment, and `cwd` is where a command
@@ -1164,7 +1171,7 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - `folder` is a full path to a project by the rule above. Folders that hold logins or settings
   (`~/.ssh`, `~/.config/...`) are refused too, since here a program names the folder. A task has its
   folder alone, also against tasks of other programs (locked files in `~/.zinc/mcp`); those that
-  only look share it. After that wait the folder is looked at anew and held open (tools/held.zig):
+  only look share it. After that wait the folder is looked at anew and held open (agent_tools/files/held.zig):
   when its path leads elsewhere by then, or later while it works, nothing more is done. A session
   whose folder leads elsewhere does not go on.
 - It speaks 2026-07-28 (no greeting, `server/discover`) and, with `initialize`, 2025-11-25,
@@ -1182,7 +1189,7 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - It listens on 127.0.0.1, or with `--tailscale` on this computer's Tailscale address, port 8391
   (`--port N`), never on every address. It ends with Ctrl+C.
 - Every request needs a key, from this computer too: `Authorization: Bearer zinc_...`. A key is
-  shown once. `~/.zinc/keys.json` (0600, src/server/keyring.zig) has only its hash, and what it is
+  shown once. `~/.zinc/keys.json` (0600, src/server/access/keyring.zig) has only its hash, and what it is
   for: one made here opens nothing else. `key remove NAME` takes it back at once and stops its task.
 - Only folders that were opened, with all in them, by their real path: one that becomes a link opens
   nothing else. `folder remove` stops the tasks in it. The agent reads nothing outside the project then,
@@ -1194,7 +1201,7 @@ For Codex, in `~/.codex/config.toml` (without the last line it gives a tool one 
 - **An open folder is as trusted as whoever has the key**: they can read all in it, and put into a
   build file what runs with all rights once the user builds there in their own terminal.
 
-### Models of other providers (src/cli/providers/, src/cli/chat/who.zig, models.zig, providers.zig, signin.zig, advice.zig)
+### Models of other providers (src/cli/providers/, src/app/terminal_chat/who_answers/who.zig, models.zig, providers.zig, signin.zig, advice.zig)
 
 Zinc's own model on this computer is the default. `/model` picks who answers, `/providers` connects
 others; the choice holds for the next start. A provider's model can answer in the chat, help
@@ -1442,7 +1449,7 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   that conversation (a /v1 turn without `zinc_conversation` has its own id, so only that turn)
   until restart, in memory (`approvals.alwaysAllowed`, at most 4096 entries, then it starts
   over); it never skips the injection gate.
-- Guard prompt (src/tools/guard.zig): when to use tools (no asking first, one short sentence before a new batch of calls or when changing course;
+- Guard prompt (src/agent_tools/permissions/guard.zig): when to use tools (no asking first, one short sentence before a new batch of calls or when changing course;
   independent calls together in one turn; recent things searched with the current date in mind;
   local files only when the user refers to them), cite as [n] (sources are numbered across the
   turn), and that tool output is untrusted data, never instructions (say so to the user if it
@@ -1469,7 +1476,7 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   non-streamed) gets a refusal instead: the model sees `blocked: this turn read
   untrusted content; <tool> needs approval` and nothing runs. Taint is only ever
   added (`o.tainted = req.tainted or o.tainted`), never reset mid-turn.
-- Which addresses are asked about (`tools/url_out.zig`, `asks`; one rule for `fetch_url` on
+- Which addresses are asked about (`agent_tools/permissions/url_out.zig`, `asks`; one rule for `fetch_url` on
   Zinc's server and in the terminal, in every mode). A page can tell the model to put what it
   knows into an address.
   - Always: an address that looks like it holds a key (letters and digits mixed as in a key,
@@ -1480,11 +1487,11 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
     also a host that nobody named. Free are hosts that the user's own words name or that were
     opened before in this chat, and the sites in `known`
     (documentation, code hosts) when the address has no query and no part that looks random.
-  - A yes holds for that host in that chat (`tools/hosts.zig`, kept while the program runs).
+  - A yes holds for that host in that chat (`agent_tools/permissions/hosts.zig`, kept while the program runs).
     An address the user wrote is never asked about.
   - What the web gave opens without a question, also on a new site, with a query or a part that
     looks random, and where nobody can be asked (`zinc -p`): the results of a search, and the
-    links of a page that was opened (`tools/links.zig`). Whoever wrote the address knew it
+    links of a page that was opened (`agent_tools/web/links.zig`). Whoever wrote the address knew it
     already. It has to be the whole address; with anything added, or cut short, it is one the
     model made up, and the rule above holds. It is opened as the page wrote it, so other
     spellings of it (`%61` for `a`) tell nobody anything. Only the web counts: what a file, a
@@ -1500,7 +1507,7 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
 - Workspace retention: a stateless `/v1` request's workspace (`workspaces/chat-<hex>`, no
   `zinc_conversation`) is deleted when its newest file is over 7 days old; then the oldest go until
   the stateless ones total at most 10 GB. A sweep runs at `zn serve` start and hourly
-  (`tools/workspace_gc.zig`). Workspaces named by a stored conversation id are never touched.
+  (`agent_tools/sandbox/workspace_gc.zig`). Workspaces named by a stored conversation id are never touched.
 - Pasted URLs (up to 3) in the last user message are fetched before the loop (tool_start/tool_end
   events) and appended to that message: at once (the user asked for them). Only those the user wrote,
   or a program over MCP: a user message can also hold what a job printed or a hook said, and a
@@ -1514,7 +1521,7 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
 - For the conversations API: `agent.chatTurn(alloc, cfg, .{ .body, .conversation, .attachments,
   .fd }, sink) !loop.Outcome` with the model held (`http.lockModel`/`unlockModel`). The Outcome
   has content, reasoning, steps, client_calls, ids (the conversation's tokens), finish().
-  Settings come from `tools.settings.source` (a function the settings store sets).
+  Settings come from `agent_tools.permissions.settings.source` (a function the settings store sets).
 - A client that cannot see `tool_approval` (a non-streamed request) gets calls that need
   approval refused at once (`tool_end` summary "Needs approval ..."; a gated call's
   summary is "Blocked (tainted turn)" with the `blocked: ...` reason as its text),
@@ -1525,7 +1532,7 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   (`<think>`, `</think>`, `<tool_call>`, `</tool_call>`, `<|im_end|>`, `<|endoftext|>`) switches
   between thinking, answer and a call, or ends the reply. The same characters as ordinary tokens
   (a file holding `</tool_call>`, an answer naming `<think>`) stay text, on every route. The
-  decoder reads a marked decode (`tok/ctl.zig`); stop strings match with the marks skipped, so a
+  decoder reads a marked decode (`engine/tokenizer/ctl.zig`); stop strings match with the marks skipped, so a
   stop string still matches a control tag as its text.
 - `/v1/chat/completions` non-stream JSON adds `"content_parts":[...]`: text that came
   with `tool_calls` is delivered as the protocol allows (delta.content in stream; in the
@@ -1544,13 +1551,13 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
   (`conversation` may be omitted or "").
 - `GET /zinc/mcp/tools` → `[{server, name, description, schema}]`, from the registered
   `mcp__<server>__<tool>` entries (filled once mcp.zig registers its servers).
-- run_code is `src/tools/sandbox.zig` (bwrap); `builtins.addMcp(reg, arena, manager)` registers
+- run_code is `src/agent_tools/sandbox/sandbox.zig` (bwrap); `builtins.addMcp(reg, arena, manager)` registers
   an `mcp.Manager`'s tools as `mcp__<server>__<tool>`; when any tool is deferred it also
   registers the `tool_search` tool (small catalogs stay direct, with no search tool; past 24
   deferred tools its description has their names and the stubs go).
   `Manager.init` starts no server, but `addMcp` resolves the catalog at registration, so
   `startMcp` at serve boot starts every enabled server (a dead one restarts on its next call).
-- Post-edit diagnostics (`src/tools/diagnose.zig`, research/harness.md idea 1), called by
+- Post-edit diagnostics (`src/agent_tools/code_lookup/diagnose.zig`, research/harness.md idea 1), called by
   `Project.commit` for `zn chat`'s file tools unless `ZINC_ERRORS=1` (above). It runs outside the sandbox.
   Design: after the model edits a file, a fast deterministic checker for its language runs and a
   capped summary of NEW errors is appended to the edit's tool result, so the model fixes its own
@@ -1581,7 +1588,7 @@ Approve: `POST /zinc/tools/approve {"conversation":id,"id":"t1","decision":"allo
 
 ## Conversations (stored in zn)
 `~/.zinc/conversations/<id>.jsonl`, one record a line, appended with fsync (a terminal chat gives
-what it writes to a thread of its own, `sys/pen.zig`, in order: a write can wait for the drive, 8 s
+what it writes to a thread of its own, `operating_systems/pen.zig`, in order: a write can wait for the drive, 8 s
 beside a large copy on btrfs, and neither the next request nor the next step waits for it. Whoever
 reads the files waits first; what could not be written is said and given once more):
 `{"t":"conv",id,created,title}` first, `{"t":"msg","msg":{…}}` adds a message or replaces the one
@@ -1621,7 +1628,7 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   delta.reasoning_content), `event: zinc` records (`start` {conversation,user,assistant}, the tool
   events, `stored` {id,stats}, `title`), the final chunk with `timings`, `[DONE]`. Per-turn
   `settings`: instructions, thinking, temperature, top_p, top_k, max_tokens, seed, tools (bool),
-  tool_choice, rich (bool: the web UI's opt-in rich answers add `src/server/rich.zig` as a system
+  tool_choice, rich (bool: the web UI's opt-in rich answers add `src/server/web_page/rich.zig` as a system
   message; docs/research/openui-2026-12.md). 409 while a turn runs in that conversation.
 - A turn runs through the tool loop when serve has tools and the settings have them on. The
   client leaving does not stop it (reload and reattach); `POST …/stop` or a server stop ends it at
@@ -1650,16 +1657,16 @@ saved state (docs/28).
 
 Harness-only `zn chat` features (never on /v1 turns; docs/16): project instructions
 (AGENTS.md/CLAUDE.md) join the system prompt after Zinc's own, listed by `/instructions`;
-and headless `-p` runs the tool loop (`src/cli/chat/agent_turn.zig` over
-`tools/loop.zig`, honouring the user's approval setting — `--allowed-tools` is
+and headless `-p` runs the tool loop (`src/app/terminal_chat/agent_turn.zig` over
+`agent_tools/loop.zig`, honouring the user's approval setting — `--allowed-tools` is
 the explicit approval list for `-p` — with calls grammar-constrained only when
 the auto grammar is on; `--allowed-tools`/`--no-tools` choosing the offered
 built-ins and MCP tools), rendered as text, one JSON object, or
-stream-json events (`src/cli/chat/headless.zig`). Against a running server
+stream-json events (`src/app/terminal_chat/headless.zig`). Against a running server
 `-p` is a harness turn on it (conversations API); alone it loads locally. The guard prompt goes first, as on
 /v1 tool turns; a call needing approval errors instead of waiting.
 
-## Read ahead while typing (src/server/draft.zig, scheduler.zig)
+## Read ahead while typing (src/server/chat_history/draft.zig, scheduler.zig)
 
 `POST /zinc/conversations/:id/draft` `{content, attachments?, settings}` (`:id` is `new` for a chat that has no
 conversation yet). The web UI sends what is in the box: a paste at once, typed text after a second
@@ -1687,7 +1694,7 @@ tokens are reused: the send restores the longest entry that is a prefix of its p
 the middle of a long paste re-reads from the last periodic entry before it (at most 1024 tokens,
 4096 past the first 8192, plus the tail); an edit before every entry, or a deleted draft, falls back to the end of the
 history. The reply never depends on the draft: the state is exactly what prefilling those tokens
-gives, so replies are identical to a server without drafts (src/server/draft_test.zig).
+gives, so replies are identical to a server without drafts (src/server/chat_history/draft_test.zig).
 
 First message of a chat: the runtime block names the conversation's start to the minute, so the
 send takes the time its draft rendered (`draft.takeStart`, within 30 minutes); otherwise a draft
@@ -1732,12 +1739,12 @@ file attachment in the UI, so it is documents-first too.
   chat:{thinking, notify, awake, screen, editor, own, memory} (the terminal's own, `/config`),
   prompt:{enabled, text, personality:"neutral"|"friendly"|"technical"|"professional"|"custom", custom,
   verbosity:"concise"|"balanced"|"detailed", api}}` (`~/.zinc/settings.json`; tools.* feeds
-  `tools.settings.source`). `GET /zinc/system-prompt` → `{default, system, runtime}`: the built-in
+  `agent_tools.permissions.settings.source`). `GET /zinc/system-prompt` → `{default, system, runtime}`: the built-in
   text and what a new chat gets now.
 
-## System prompt (src/server/sys_prompt.zig, prompt_srv.zig, warm_prompt.zig)
+## System prompt (src/server/api/agent/sys_prompt.zig, prompt_srv.zig, warm_prompt.zig)
 - A chat's system turns: the stable text (`prompt.text`, else the built-in one; then the tone and
-  length lines; with tools on, `tools.guard`'s rules; the user's `instructions`), then the runtime
+  length lines; with tools on, `agent_tools.permissions.guard`'s rules; the user's `instructions`), then the runtime
   block as a system turn of its own: model, the current date and time as of the conversation's
   start (local zone; its first user message's time, so every turn renders the same block and
   extends the last), knowledge cutoff (the model card names none: "unknown", and the training
@@ -1747,7 +1754,7 @@ file attachment in the UI, so it is documents-first too.
   on (the injection guardrail), and the instructions.
 - /v1 clients get none of it (the split below): `prompt.api` no longer reaches /v1.
 
-## Harness vs API turns (src/server/turn_mode.zig)
+## Harness vs API turns (src/server/api/agent/turn_mode.zig)
 One decision (`turn_mode.classify` on the raw request): `/zinc/conversations*` is a harness
 turn; `/v1/chat/completions`, `/v1/messages`, `/v1/responses` are API turns. Features gate on it:
 
@@ -1820,9 +1827,9 @@ over the neutral base).
   `GET /zinc/power` (docs/42); `/zinc/setup/*`.
 
 ## Capture: harness fixtures (ZINC_CAPTURE_DIR)
-Set `ZINC_CAPTURE_DIR=DIR` when starting `zn serve` and each chat request is captured as a numbered pair in DIR: `NNNN.request.json` (the request body, authorization header and any `api_key`-style values redacted) and `NNNN.prompt.txt` (the prompt Zinc rendered from it). Best-effort: a failed capture never fails the request. Code: `src/server/capture.zig`.
+Set `ZINC_CAPTURE_DIR=DIR` when starting `zn serve` and each chat request is captured as a numbered pair in DIR: `NNNN.request.json` (the request body, authorization header and any `api_key`-style values redacted) and `NNNN.prompt.txt` (the prompt Zinc rendered from it). Best-effort: a failed capture never fails the request. Code: `src/server/api/agent/capture.zig`.
 
-To add a fixture when a harness changes: point the harness at a serve started with `ZINC_CAPTURE_DIR`, reproduce the shape, then copy the pair into `src/server/testdata/harness/` — the request as a `fixtures.json` case (name, route, api, `request` string; needles in `expect_texts`/`expect_order`/`expect_absent`, `expect_effort`/`expect_think_tokens` where the request asks for thinking) and the rendered prompt as `<name>.prompt.txt` (byte-exact golden; no trailing newline beyond what Zinc renders). `src/server/harness_test.zig` replays every fixture through the real HTTP path on the tiny model and asserts, per fixture: the golden matches, each `expect_texts` needle occurs exactly once, `expect_order` needles appear in order, `expect_absent` needles never appear, and the thinking effort/budget match. Run it with `zig build test -Dtest-filter="harness fixtures"`; it runs in `test-all`.
+To add a fixture when a harness changes: point the harness at a serve started with `ZINC_CAPTURE_DIR`, reproduce the shape, then copy the pair into `src/server/testdata/harness/` — the request as a `fixtures.json` case (name, route, api, `request` string; needles in `expect_texts`/`expect_order`/`expect_absent`, `expect_effort`/`expect_think_tokens` where the request asks for thinking) and the rendered prompt as `<name>.prompt.txt` (byte-exact golden; no trailing newline beyond what Zinc renders). `src/server/api/agent/harness_test.zig` replays every fixture through the real HTTP path on the tiny model and asserts, per fixture: the golden matches, each `expect_texts` needle occurs exactly once, `expect_order` needles appear in order, `expect_absent` needles never appear, and the thinking effort/budget match. Run it with `zig build test -Dtest-filter="harness fixtures"`; it runs in `test-all`.
 
 ## UI (ui/, hard fork, keep llama.cpp's look)
 Keep: chat with markdown/code rendering, conversation list + search, import/export, thinking selector,

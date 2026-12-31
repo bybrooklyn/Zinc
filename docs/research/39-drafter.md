@@ -10,7 +10,7 @@ labelled as such.
 
 LookAtMyQuant ships a 52 MB 4-bit Eagle-3-style drafter (no licence, so it cannot
 be used) reported at 1.87 tokens per verify step (acceptance 60/38/22 % at steps
-1/2/3) with no MoE experts to run. Our MTP head (`src/engine/mtp.zig`) is a full
+1/2/3) with no MoE experts to run. Our MTP head (`src/engine/models/qwen4/mtp.zig`) is a full
 extra decoder layer with routed experts — about 1.6 GiB (1.72 GB) in BF16, read into RAM a
 few experts a draft. A ~50 M-parameter *dense* drafter that reads the target's
 final hidden states would make drafting nearly free on an 8 GB card: the draft
@@ -42,8 +42,8 @@ draft    = argmax over the subset
 - *Inputs.* `hidden_t` is the target's final HC streams (`State.streams`,
   width `w = hidden*hc_count` = 2048·4 = 8192 on the real model, 48·4 = 192 on
   the tiny fixture), fed by `Session` exactly as for the MTP head
-  (`spec.Drafter.accept/prompt/mark`, `src/engine/spec.zig`;
-  `src/engine/session.zig` prefill sink + post-verify feed). `embed` is the
+  (`spec.Drafter.accept/prompt/mark`, `src/engine/speculative_decoding/spec.zig`;
+  `src/engine/chats/session.zig` prefill sink + post-verify feed). `embed` is the
   target's embedding row, frozen. This is the Eagle fusion (feature + token
   embedding), with the target's last hidden states in place of Eagle's
   penultimate layer — the streams *are* the final states in Zinc's HC layout,
@@ -57,7 +57,7 @@ draft    = argmax over the subset
 - *Head.* Default `mode=target`: the drafter outputs a `hidden`-sized vector
   through `Wo` and scores it with the target's own `lm_head` rows for a draft
   vocabulary subset (the same trick as the MTP draft vocabulary,
-  `src/engine/draft_vocab.zig`: 32K of 248K ids, an eighth of the head's reads).
+  `src/engine/speculative_decoding/drafters/draft_vocab.zig`: 32K of 248K ids, an eighth of the head's reads).
   `mode=own` carries its own `[subset][d]` head instead. Verification always
   runs the full target, so the subset/head choice cannot change output — only
   acceptance.
@@ -76,7 +76,7 @@ MTP head's prior is also final-streams-only).
 ## 2. Training objective and data
 
 **Data.** Generations of the target itself: prompts the coordinator chooses
-(a mix resembling real use — chat, code, prose; `evals/` has prompt corpora),
+(a mix resembling real use — chat, code, prose; `benchmarks/answer_quality/` has prompt corpora),
 run greedily (or at the serving temperature, §6) by `zn draft-dump`, dumping
 per position `(streams_t, token_t, greedy_next_t)`. On-policy data matters:
 the drafter drafts what the target actually writes, so it trains on the
@@ -113,8 +113,8 @@ which is also the coverage ceiling the trainer prints).
 
 **Format.** ZDR1: magic, JSON header `{w,h,d,layers,vocab,eps,mode,subset_n}`,
 f32 norms, then qmat 4-bit packed weights (group 64, f16 scales — the exact
-`src/engine/qmat.zig`/`quantize.zig` packing, bit-checked in §5), then the
-subset ids. The Zig loader (`src/engine/drafter.zig: parse/loadFile`) validates
+`src/model_files/quantization/formats/qmat.zig`/`quantize.zig` packing, bit-checked in §5), then the
+subset ids. The Zig loader (`src/engine/speculative_decoding/drafters/drafter.zig: parse/loadFile`) validates
 every shape against the target and refuses unsorted subsets, truncation, and
 target mismatch.
 
@@ -141,17 +141,17 @@ headroom to widen. Packed bytes = params/2 + one f16 scale per 64 weights
 
 For contrast (measured shapes, docs in-tree): the MTP head is a full decoder
 layer with 256 routed experts; `zn pull --mtp` fetches 1.72 GB of its tensors
-(`src/cli/pull_mtp.zig`). The drafter reads **no experts at all** — on an 8 GB
+(`src/app/commands/download/pull_mtp.zig`). The drafter reads **no experts at all** — on an 8 GB
 card the drafting cost collapses to reading ~15–50 MB of dense weights from RAM
 (or holding them in VRAM), while verify still pays the trunk.
 
 ## 4. Where it plugs in
 
-- **Speculative path (unchanged):** `spec.Drafter` (`src/engine/spec.zig`) —
+- **Speculative path (unchanged):** `spec.Drafter` (`src/engine/speculative_decoding/spec.zig`) —
   `propose` (chained drafts), `prompt` (prefix keep/cutback, like MTP's),
   `accept` (last consumed streams), `mark` (prompt-end snapshot), `confidence`.
   `Session` feeds it prefill chunks and each verify round's accepted streams
-  exactly as it feeds MTP (`src/engine/session.zig`); verification itself is
+  exactly as it feeds MTP (`src/engine/chats/session.zig`); verification itself is
   `verify_dev`/host batch unchanged. `--spec N` caps depth; adaptive depth
   (`spec.Depth`) and confidence cutting apply as for MTP.
 - **Flag:** `zn gen --drafter FILE [--spec N]` (mutually exclusive with
@@ -171,26 +171,26 @@ Commands run (all through `zbuild`, `-Dtest-filter` while iterating):
 - `zbuild zig build test -Dtest-filter=drafter` → **78 passed, 0 skipped,
   0 failed** (`test-test-unit.tsv`), including:
   - *scalar reference*: one `step` matches a from-scratch loop over the
-    dequantized packed weights to 1e-4 (`engine.drafter.test.…scalar reference…`);
+    dequantized packed weights to 1e-4 (`engine.speculative_decoding.drafters.drafter.test.…scalar reference…`);
   - *lossless*: a `Session` with the toy drafter (random weights, `d=32, L=2`,
     subset 64) generates byte-identical greedy output to plain decoding over
     24 tokens with `spec_stats.drafted ≥ 24`
-    (`engine.drafter.test.…keeps plain greedy output (lossless)`);
+    (`engine.speculative_decoding.drafters.drafter.test.…keeps plain greedy output (lossless)`);
   - *ZDR1 round-trip*: `writePacked`→`parse` reproduces drafts exactly;
     bad magic / truncation / target mismatch / unsorted subset refused.
 - `zbuild zig build test -Dtest-filter=draft-dump` → **69 passed, 0 failed**,
   including a ZDD1 record check on the tiny model (header `w=192`, record
   layout, greedy targets) for both `--text` and `--prompt-file` modes.
-- Trainer (`tools/drafter/train.py`, torch 2.15 CPU in `tfvenv`): synthetic
+- Trainer (`dev_tools/drafter/train.py`, torch 2.15 CPU in `tfvenv`): synthetic
   learnable-rule run trains and writes ZDR1 (17,552 bytes for the toy);
   held-out loss falls epoch over epoch (6.26 → 5.93 over 3 epochs on the toy
   rule — the toy rule's ceiling is low because its embeddings are random;
   *not* an acceptance claim). The Python 4-bit packing was checked by decoding
   packed rows under the qmat layout (max abs err 0.048 at σ=0.1 weights).
 
-Files: `src/engine/drafter.zig` (inference + ZDR1 + tests),
-`src/cli/draft_dump.zig` (`zn draft-dump`), `src/cli/gen.zig` (`--drafter`
-wiring), `tools/drafter/train.py`. Registration: `engine.drafter` in
+Files: `src/engine/speculative_decoding/drafters/drafter.zig` (inference + ZDR1 + tests),
+`src/app/commands/make_models/draft_dump.zig` (`zn draft-dump`), `src/app/commands/chat/gen.zig` (`--drafter`
+wiring), `dev_tools/drafter/train.py`. Registration: `engine.speculative_decoding.drafters.drafter` in
 `model.zig` (plus its test-root import), `draft_dump_cmd` in `root.zig`/`main.zig`.
 
 **Not verified / not done:** real-model acceptance, speed, or memory (no
@@ -203,7 +203,7 @@ Exact commands, in order. Nothing here was run against the real model in this
 job (rule: no real-model runs by agents).
 
 1. **Prompts.** Build a prompt mix approximating real use (chat/code/prose;
-   aim 2–5k prompts averaging ~200 tokens of reply). `evals/` corpora are a
+   aim 2–5k prompts averaging ~200 tokens of reply). `benchmarks/answer_quality/` corpora are a
    starting point. One prompt per line goes to `--prompt-file`.
 2. **Dump (GPU hours: generation-bound).**
    `zn draft-dump --model <DIR> --prompt-file prompts.txt --out dump.zdd --max-new 512`
@@ -217,7 +217,7 @@ job (rule: no real-model runs by agents).
    Disk: ~32 KB/record at `w=8192` → 1M records ≈ 32 GB. Keep ≤1M records
    for the first train; subsample positions if needed.
 3. **Train.**
-   `python tools/drafter/train.py --data dump.zdd --model-dir <DIR> --out drafter.zdr --d 1024 --layers 2 --subset-n 32768 --mode target --epochs 3`
+   `python dev_tools/drafter/train.py --data dump.zdd --model-dir <DIR> --out drafter.zdr --d 1024 --layers 2 --subset-n 32768 --mode target --epochs 3`
    GPU hours (modelled): ~7–26M trainable params, 1M records, K=4 chain
    steps ≈ 4M drafter forwards/epoch at ~50–200 MFLOP each — minutes-to-an-hour
    on a desktop GPU for 3 epochs; the dump (§6.2) dominates. Watch the printed

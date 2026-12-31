@@ -1,0 +1,386 @@
+//! The line itself: its history, drafts, completions and commands.
+const std = @import("std");
+pub const term = @import("../screen/term.zig");
+const start_zig = @import("../saved_chats/start.zig");
+pub const theme = @import("../screen/theme.zig");
+pub const Chat = @import("../repl.zig").Chat;
+const cmds = @import("../slash_commands/commands.zig");
+const loop_test = @import("../loop_test.zig");
+pub const History = loop_test.History;
+pub const Composer = loop_test.Composer;
+pub const Typed = loop_test.Typed;
+
+test "chat composer: Enter does not wait for the history's file, nor any key after it; files that are put back are not stopped half way" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const dir = try t.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const path = try std.fs.path.join(a, &.{ dir, "chat_history" });
+    defer a.free(path);
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = io;
+    c.coder = null;
+    c.leave = .{};
+    c.whole = .init(false);
+    c.refill = null;
+    c.attached = .{ .gpa = a, .io = io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    hist.open(io, path);
+    const Held = struct { // another program has the file for three seconds, or the drive is busy with something else
+        f: std.Io.File,
+        go: std.atomic.Value(bool) = .init(false),
+        fn letGo(h: *@This()) void {
+            for (0..3000) |_| if (h.go.load(.acquire)) break else std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+            h.f.close(std.testing.io);
+        }
+    };
+    var held: Held = .{ .f = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive }) };
+    const th = try std.Thread.spawn(.{}, Held.letGo, .{&held});
+    defer th.join();
+    defer held.go.store(true, .release);
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    const t0 = term.nowMs();
+    _ = b.heard("hello\rx", 0);
+    try std.testing.expect(term.nowMs() - t0 < 100);
+    try std.testing.expectEqualStrings("x", b.ed.line());
+    try std.testing.expectEqual(@as(usize, 1), b.waiting.lines());
+    b.busy = true;
+    c.whole.store(true, .release);
+    try b.key(.escape);
+    try b.key(.interrupt);
+    try std.testing.expect(!Composer.stopped(&b) and b.said_n > 0);
+    c.whole.store(false, .release);
+    try b.key(.escape);
+    try std.testing.expect(Composer.stopped(&b));
+}
+
+test "chat composer: ? shows the keys and is no message; Esc twice at rest goes back to a message" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.leave = .{};
+    c.whole = .init(false);
+    c.refill = null;
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    const T = struct {
+        fn keys_(x: *Composer, s: []const u8) !void {
+            for (s) |ch| if (x.ed.parser.feed(ch)) |k| try x.key(k);
+        }
+    };
+    try T.keys_(&b, "?");
+    try std.testing.expect(b.menu.open() and b.menu.rows().len == cmds.keys.len);
+    try T.keys_(&b, "\r");
+    try std.testing.expect(!b.waiting.any() and b.ed.line().len == 0 and !b.menu.open());
+    try T.keys_(&b, "? no"); // what begins so is a message
+    try std.testing.expect(!b.menu.open());
+    try b.key(.escape); // the draft first
+    try std.testing.expect(b.ed.line().len == 0 and !b.waiting.any());
+    try b.key(.escape);
+    try std.testing.expect(!b.waiting.any());
+    try b.key(.escape);
+    const x = b.next().?;
+    defer x.line.deinit(a);
+    try std.testing.expectEqualStrings("/rewind", x.line.shown);
+    b.busy = false;
+    try b.key(.escape); // one alone, long after, does nothing
+    b.esc_at -= 5000;
+    try b.key(.escape);
+    try std.testing.expect(!b.waiting.any());
+    // pressed on and on they stop the work, on the screen at once, and nothing else: no way back, no way out
+    b.esc_at = 0;
+    b.quit_by = 0;
+    for ([_]@import("../typing/keys.zig").Key{ .escape, .interrupt }) |k| {
+        b.stop.store(false, .release);
+        b.busy = true;
+        try b.key(k);
+        try std.testing.expect(b.stop.load(.acquire) and b.ending(term.nowMs()));
+        b.busy = false;
+        for (0..6) |_| try b.key(k);
+        try std.testing.expect(!b.waiting.any() and b.esc_at == 0 and b.quit_by == 0 and !b.eof);
+    }
+    b.stop.store(false, .release);
+    c.refill = try a.dupe(u8, "make b"); // what /rewind gives back
+    try b.push(.wake);
+    _ = b.next();
+    try std.testing.expectEqualStrings("make b", b.ed.line());
+}
+
+test "chat composer: Up goes on through what was sent, over commands too; one that is changed has its list again" {
+    const a = std.testing.allocator;
+    var c: Chat = undefined;
+    c.gpa = a;
+    c.io = std.testing.io;
+    c.coder = null;
+    c.leave = .{};
+    c.whole = .init(false);
+    c.refill = null;
+    c.attached = .{ .gpa = a, .io = c.io };
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    const sent = [_][]const u8{ "fix it", "/model", "?", "see @src", "/clear" };
+    for (sent) |s| try hist.add(s);
+    var b: Composer = .{ .c = &c, .dock = .{ .gpa = a, .io = c.io }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+    defer b.deinit();
+    var i: usize = sent.len;
+    while (i > 0) {
+        i -= 1;
+        try b.key(.up);
+        try std.testing.expectEqualStrings(sent[i], b.ed.line());
+        try std.testing.expect(!b.menu.open());
+    }
+    try b.key(.down);
+    try std.testing.expectEqualStrings("/model", b.ed.line());
+    try b.key(.backspace);
+    try std.testing.expect(b.menu.open()); // it is being typed now
+    try b.key(.enter);
+    b.ed.reset();
+}
+
+test "chat composer: a message that is taken at once does not wait first, and a command that is over at once is no work" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    try x.keys_("hello\r");
+    try std.testing.expect(!x.shows("queued") and b.waiting.any());
+    b.held_at = term.nowMs() - 500; // nobody takes it
+    try std.testing.expect(x.shows("queued"));
+    const m = b.next().?;
+    defer m.line.deinit(b.c.gpa);
+    try std.testing.expect(b.busy and x.shows("Add a message"));
+    b.busy = false;
+    b.held_at = 0;
+    try x.keys_("/usage\r");
+    const c = b.next().?;
+    defer c.line.deinit(b.c.gpa);
+    try std.testing.expect(b.busy and !x.shows("Add a message") and x.shows("Ask for a change"));
+    b.quiet -= 1000; // it takes long
+    try std.testing.expect(x.shows("Add a message"));
+    b.quiet = term.nowMs();
+    b.turn_at = 1; // or a model works
+    try std.testing.expect(x.shows("Add a message"));
+    b.turn_at = 0;
+}
+
+test "chat composer: at the start Tab goes into the chats over the line, Enter opens one; what is typed is always for the line" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const b = &x.b;
+    const all = [_]start_zig.Row{ .{ .title = "an old one", .put = "an old one", .id = "c1" }, .{ .title = "make it dark", .put = "c2", .id = "c2" } };
+    try x.keys_("\t"); // nothing is known yet
+    try std.testing.expect(b.start.at == null and x.line().len == 0);
+    b.start = .{ .on = true, .rows = &all };
+    try std.testing.expect(x.shows("make it dark"));
+    const row = b.dock.rows - b.dock.h + b.dock.at_row;
+    try x.keys_("\t");
+    try std.testing.expect(x.shows(theme.pick ++ " " ++ theme.picked ++ "make it dark") and b.dock.hidden and x.shows("enter opens it"));
+    try std.testing.expectEqual(row, b.dock.rows - b.dock.h + b.dock.at_row);
+    // a letter is for the line, also "j" or "k", and the list lets go; with something typed Tab is no way in
+    try x.keys_("k");
+    try eq("k", x.line());
+    try x.keys_("\t");
+    try std.testing.expect(b.start.at == null and x.shows("make it dark"));
+    try x.keys_("\x7f\t\x1b[A\x1b[A");
+    try std.testing.expect(b.start.at.? == 0);
+    try x.keys_("\x1b[B\x1b[B"); // down, and out of it
+    try std.testing.expect(b.start.at == null and x.line().len == 0);
+    // Enter: the chat goes on, and the start is over
+    try x.keys_("\t\r");
+    try std.testing.expect(!b.start.on and !x.shows("make it dark"));
+    const got = b.waiting.pop().?.line;
+    defer got.deinit(b.c.gpa);
+    try eq("/resume c2", got.shown);
+    // a click opens the row under it; one that only brought the window here marks it
+    b.start = .{ .on = true, .rows = &all };
+    try std.testing.expect(x.shows("an old one"));
+    const y: u16 = @intCast(b.dock.rows - b.dock.h + b.dock.hit.recent);
+    b.came = term.nowMs();
+    try b.mouse(.{ .what = .press, .y = y, .x = 5 });
+    try std.testing.expect(b.start.on and b.start.at.? == 0);
+    b.came = 0;
+    try b.mouse(.{ .what = .press, .y = y, .x = 5 });
+    const old = b.waiting.pop().?.line;
+    defer old.deinit(b.c.gpa);
+    try eq("/resume an old one", old.shown);
+    // one of another folder ends this chat, and says where to go; not over something typed
+    if (!start_zig.Then.can) return;
+    const far = [_]start_zig.Row{ .{ .name = "bare", .folder = "/a/bare" }, .{ .name = "site", .title = "make it dark", .id = "c9", .folder = "/a/site" } };
+    b.start = .{ .on = true, .rows = &far };
+    defer start_zig.then = null;
+    try x.keys_("hm");
+    try b.goOn(1);
+    try std.testing.expect(!b.eof and start_zig.then == null and x.shows("first send or empty the line"));
+    try x.keys_("\x7f\x7f\t\r");
+    try std.testing.expect(b.eof and start_zig.then.?.chat);
+    try eq("/a/site", std.mem.sliceTo(&start_zig.then.?.folder, 0));
+    try eq("c9", std.mem.sliceTo(&start_zig.then.?.id, 0));
+    // sending anything ends the start
+    b.eof = false;
+    b.start = .{ .on = true, .rows = &far };
+    try x.keys_("hello\r");
+    try std.testing.expect(!b.start.on);
+    b.waiting.pop().?.line.deinit(b.c.gpa);
+}
+
+test "chat composer: the rest of a command stands grey behind the cursor; Tab and Right take it, Enter runs it as before" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    try x.keys_("/mo");
+    try std.testing.expect(x.shows("/mo" ++ theme.dim ++ "del" ++ theme.reset));
+    try x.keys_("\x1b[C");
+    try eq("/model", x.line());
+    try std.testing.expect(!x.shows(theme.dim ++ "del"));
+    for ([_][2][]const u8{ .{ "/un\t", "/undo" }, .{ "/mo\x1b[D\x1b[C", "/mo" }, .{ "/mdl", "/mdl" }, .{ "/tokens", "/tokens" }, .{ "/", "/" }, .{ "the /mo", "the /mo" }, .{ "please mo", "please mo" } }) |k| {
+        x.b.ed.reset();
+        x.b.menu.follow("", 0);
+        try x.keys_(k[0]);
+        errdefer std.debug.print("{s}: {s}, grey \"{s}\"\n", .{ k[0], x.line(), x.b.ghost() });
+        try eq(k[1], x.line());
+        try eq(if (std.mem.endsWith(u8, k[1], "/mo") and k[1].len == 3) "del" else "", x.b.ghost()); // (back at its end)
+    }
+    x.b.ed.reset();
+    try x.keys_("/mo\x1b[D"); // the cursor is in it
+    try eq("", x.b.ghost());
+    x.b.ed.reset();
+    x.b.dock.cols = 20; // no room for all of it: none, and nothing of the line is covered
+    try x.keys_("/instructi");
+    try std.testing.expect(x.shows("ons"));
+    x.b.dock.cols = 15;
+    try std.testing.expect(!x.shows(theme.dim ++ "ons"));
+}
+
+test "chat composer: what is run most comes first, after what fits best; a slip is written into the line, and Enter runs it then" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    try x.keys_("/c");
+    try eq("/clear", x.b.menu.rows()[0].name);
+    for (0..2) |_| {
+        x.b.ed.reset();
+        try x.keys_("/context\r");
+    }
+    try std.testing.expect(x.b.waiting.lines() == 2 and x.b.uses.of("/context") == 2 and x.b.uses.of("/clear") == 0);
+    try x.keys_("/c");
+    try eq("/context", x.b.menu.rows()[0].name);
+    try eq("ontext", x.b.ghost());
+    x.b.ed.reset();
+    try x.keys_("/");
+    try eq("/context", x.b.menu.rows()[0].name);
+    for ([_][2][]const u8{ .{ "/cmpact", "/compact" }, .{ "/mdl", "/model" }, .{ "/modle", "/model" }, .{ "/thnik", "/think" } }) |k| {
+        x.b.ed.reset();
+        const n = x.b.waiting.lines();
+        try x.keys_(k[0]);
+        errdefer std.debug.print("{s}: {s}\n", .{ k[0], x.line() });
+        try eq(k[1], x.b.menu.rows()[0].name);
+        try x.keys_("\r");
+        try eq(k[1], x.line());
+        try std.testing.expectEqual(n, x.b.waiting.lines());
+        try x.keys_("\r");
+        try std.testing.expectEqual(n + 1, x.b.waiting.lines());
+    }
+}
+
+test "chat composer: a skill can be begun anywhere in a message; a path, a word with a slash and a command open nothing" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    x.b.menu.skills = &.{ .{ .name = "/tdd", .desc = "tests first", .arg = .optional, .acts = true }, .{ .name = "/homework", .desc = "home", .arg = .optional, .acts = true } };
+    try x.keys_("fix it with /td");
+    try std.testing.expect(x.b.menu.rows().len == 1 and x.shows("tests first") and x.b.ghost().len == 0);
+    try x.keys_("\r"); // into the message, which is not sent yet
+    try eq("fix it with /tdd ", x.line());
+    try std.testing.expect(!x.b.waiting.any() and !x.b.menu.open());
+    try x.keys_("please\r");
+    try std.testing.expectEqual(@as(usize, 1), x.b.waiting.lines());
+    for ([_][]const u8{ "look in /home/me", "and/td", "see /di", "see /usr", "a//td", "/plan it, /di" }) |l| {
+        x.b.ed.reset();
+        try x.keys_(l);
+        errdefer std.debug.print("{s}\n", .{l});
+        try std.testing.expect(!x.b.menu.open());
+    }
+    x.b.ed.reset();
+    try x.keys_("yes /"); // they show, and Enter still sends
+    try std.testing.expect(x.b.menu.rows().len == 2 and !x.b.menu.marked());
+    try x.keys_("\r");
+    try std.testing.expectEqual(@as(usize, 2), x.b.waiting.lines());
+    try x.keys_("a\nuse /h\t");
+    try eq("a\nuse /homework ", x.line());
+}
+
+test "chat composer: Ctrl+S puts a draft away with its paste; it comes back after what is sent next, or at once" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const long: [20][4]u8 = @splat("row\r".*);
+    const draft = "why [pasted 1: 20 lines] here";
+    for ([_][]const u8{ "why \x1b[200~", @ptrCast(&long), "\x1b[201~ here" }) |s| try x.keys_(s);
+    try eq(draft, x.line());
+    try std.testing.expect(!x.shows("draft kept"));
+    for ([_][]const u8{ "first this\r", "/help\r", "\x13" }, [_]usize{ 1, 2, 2 }) |next, n| {
+        try x.keys_("\x13");
+        try eq("", x.line());
+        try std.testing.expect(x.shows("draft kept, ctrl+s"));
+        try x.keys_(next);
+        try eq(draft, x.line());
+        try std.testing.expect(x.b.waiting.lines() == n and !x.shows("draft kept"));
+    }
+    const all = try x.b.ed.full(a);
+    defer a.free(all);
+    try std.testing.expect(std.mem.count(u8, all, "row\n") == 20 and std.mem.endsWith(u8, all, " here"));
+    // over another line the two change places: none is lost, also when the chat is left now
+    try x.keys_("\x13another\x13");
+    try eq(draft, x.line());
+    x.b.unsent();
+    try std.testing.expect(std.mem.startsWith(u8, x.c.leave.line, "another\nwhy row") or std.mem.indexOf(u8, x.c.leave.line, "\nanother\nwhy row") != null);
+    try x.keys_("\x13");
+    try eq("another", x.line());
+    // a message to be changed takes the line, and the draft that came back goes away again for it
+    x.b.ed.reset();
+    try x.keys_("\x13");
+    x.c.refill = try a.dupe(u8, "the old message");
+    const next = x.b.next().?;
+    next.line.deinit(a);
+    try eq("the old message", x.line());
+    try std.testing.expect(x.shows("draft kept"));
+    x.b.waiting.open = 1;
+    defer x.b.waiting.open = null;
+    try x.keys_("\x13");
+    try eq("the old message", x.line());
+}
+
+test "chat composer: a waiting message that is being changed is there once when the chat ends, and so is the draft before it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    x.b.busy = true;
+    try x.keys_("first\r");
+    try x.keys_("half a draft");
+    try x.keys_("\x1b[A changed"); // Up: into the one that waits
+    try std.testing.expectEqualStrings("first changed", x.line());
+    x.b.unsent();
+    try std.testing.expectEqualStrings("first changed\nhalf a draft", x.c.leave.line);
+}

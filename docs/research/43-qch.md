@@ -31,15 +31,15 @@ normalised input. B starts at zero, so an untrained head changes nothing, bit fo
 | LoRA (Hu et al. 2021, [2106.09685](https://arxiv.org/abs/2106.09685)) | Frozen weights plus trained low-rank `BA` per layer | Variant A is a LoRA on `lm_head`'s input |
 | LQER (Zhang et al., ICML 2024, [2402.02446](https://arxiv.org/abs/2402.02446)) | SVD of the activation-scaled weight error `(W - Wq) S`, no training | Per-matrix and closed form, like variant C |
 | QERA (Zhang et al., ICLR 2025, [2410.06040](https://arxiv.org/abs/2410.06040)) | Closed form that minimises the layer *output* error from input autocorrelation | `rrr.zig`'s reduced-rank ridge is the same estimator applied at the residual stream |
-| EoRA (Liu et al. 2024, [2410.21271](https://arxiv.org/abs/2410.21271)) | Projects the compression error into the eigenspace of input activations; +10.8% ARC-C for LLaMA3-8B at 3 bits | Variant C (`train/eora.zig`) |
+| EoRA (Liu et al. 2024, [2410.21271](https://arxiv.org/abs/2410.21271)) | Projects the compression error into the eigenspace of input activations; +10.8% ARC-C for LLaMA3-8B at 3 bits | Variant C (`model_files/training/eora.zig`) |
 | LLM-QAT (Liu et al. 2023, [2305.17888](https://arxiv.org/abs/2305.17888)) | Distils the quantized model from the full one on its own generations | The teacher-KL loss here; ours trains only the head |
 
 ## Variants and how they are trained
 
 - **A** (the owner's design): the head above. It is trained on KL(teacher top-k + tail
-  bucket ‖ corrected) through the frozen `lm_head` (`train/loss.zig`, the `mtp-tune` loss)
-  with AdamW (`train/qch_fit.zig`), keeping the values with the best validation loss.
-  **A-mse** fits the same shape in closed form to `x_bf16 - x_q` (`train/rrr.zig`: ridge,
+  bucket ‖ corrected) through the frozen `lm_head` (`model_files/training/loss.zig`, the `mtp-tune` loss)
+  with AdamW (`model_files/training/qch_fit.zig`), keeping the values with the best validation loss.
+  **A-mse** fits the same shape in closed form to `x_bf16 - x_q` (`model_files/training/rrr.zig`: ridge,
   then the top r eigenvectors of the fitted output).
 - **B**: adapters on the four HC streams after every k-th layer,
   `s += B (A gn(s))`, where gn is RMS per stream. They are fitted layer by layer to the
@@ -51,10 +51,10 @@ normalised input. B starts at zero, so an untrained head changes nothing, bit fo
   for GDN or PLE, and layers 0, 1 and 3 are GDN.
 - **C** (EoRA on the hottest experts): `W' = Wq + B A` for an expert's gate_up and down,
   where B A is the rank-r fit of `W - Wq` in the metric of that expert's BF16 inputs:
-  B = the top r eigenvectors of `dW C dWᵀ` with `C = XᵀX`, A = Bᵀ dW (`train/eora.zig`,
+  B = the top r eigenvectors of `dW C dWᵀ` with `C = XᵀX`, A = Bᵀ dW (`model_files/training/eora.zig`,
   checked against `rrr.zig`'s regression on `Y = X dWᵀ`). It is closed form, from
   calibration inputs only. The tiny-model run reads each bitplane expert back through its
-  own kernels and runs `Wq + B A` as BF16 experts (`train/qch_sweep_c.zig`). It is not in
+  own kernels and runs `Wq + B A` as BF16 experts (`model_files/training/qch_sweep_c.zig`). It is not in
   the engine.
 
 ## Tiny-model results
@@ -205,7 +205,7 @@ kernels and the GPU expert cache.
 
 ## Files and commands
 
-- `engine/qch.zig`: the file format and the CPU head. `engine/qch_dev.zig` is the GPU head,
+- `model_files/quantization/fitting/qch.zig`: the file format and the CPU head. `model_files/quantization/fitting/qch_dev.zig` is the GPU head,
   built from existing kernels (`k_group_rms` with unit weights, A and B as resident f32
   matrices through `mvDev`/`mmDev`, `k_silu_mul` with ones, `k_add`). It needs no new PTX.
 - `<experts>.qch`: `ZQCH` header (hidden, rank, act, a fingerprint of the experts file),
@@ -225,7 +225,7 @@ kernels and the GPU expert cache.
   the most of the teacher's top-k mass, or a `.vocab` file from `mtp-tune`. The teacher is
   conditioned on it (`loss.runCond`). The rows are copied in their own encoding, so the
   logits are the head's own. The final score still uses every row.
-- `train/eora.zig` and `train/qch_sweep_c.zig`: variant C's fit and its tiny-model run.
+- `model_files/training/eora.zig` and `model_files/training/qch_sweep_c.zig`: variant C's fit and its tiny-model run.
 
 ## Real-model recipe (not run)
 

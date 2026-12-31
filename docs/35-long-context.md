@@ -1,7 +1,6 @@
 # 35 — Long context: cost model, what runs where, 1M on a 30 GB box (2026-12-07)
 
-Synthetic, no model: `zn bench long` (`ZINC_BENCH_CTX=128,512,1024` in K tokens,
-`ZINC_BENCH_DISK=DIR` adds spilled-KV reads). The model: `src/engine/long_cost.zig`.
+Synthetic, no model: measured with `zn bench long`, a command until 31 December 2026. The model: `src/engine/kv_cache/long_cost.zig`.
 RTX 3070 Ti beside a desktop and another zn using 5 GB of it, Ryzen 9700X at load 7-12:
 GPU figures moved 2x between runs; best of 3 below.
 
@@ -50,7 +49,7 @@ adaptive VRAM planner (xpf.planner shrinks the cache / drops resident layers fir
 gives it back when the next context is short or the conversation retires
 (`releaseLong`). **Opt-in until measured: off by default; `ZINC_LONG_KEYS=1` turns it on.**
 Prefill's gathered K/V and pf_sel ask the planner the same way.
-`zn serve --long-reserve` (`ZINC_LONG_RESERVE=1`) reserves both at startup instead.
+`zn serve --long-reserve` reserves both at startup instead.
 
 Real-model A/B for the lazy grant (run both, same prompt, median of 3):
 
@@ -58,8 +57,7 @@ Real-model A/B for the lazy grant (run both, same prompt, median of 3):
     zn gen --model M --prompt-file $P --max-tokens 256     # default: no lazy grant
     ZINC_LONG_KEYS=1 zn gen --model M --prompt-file $P --max-tokens 256
     # read decode tok/s past 32K and VRAM (expert cache shrink); keep the default off
-    # unless the grant is faster and the cache loss is worth it. `ZINC_IDX_KEYS=0`
-    # additionally drops keys-only layers (the old split) for the same command.
+    # unless the grant is faster and the cache loss is worth it.
 
 ## Prefill, a layer and a 2048-token chunk, ms
 
@@ -89,7 +87,7 @@ attends with the GPU's groups. The union's size on real text is not measured.
   index keys for as many layers as fit (f32: the CPU's groups to the bit) and whole layers
   in what is left, when that costs less than the old split (past ~58K tokens). Within the
   planner's grant (`placement.attn_bytes`, xadapt's reserve); batch mirrors keep the old
-  split. `ZINC_IDX_KEYS=0`: old split. `ZINC_IDX_FP8=1`: FP8 keys (opt-in: they changed the
+  split. `ZINC_IDX_FP8=1`: FP8 keys (opt-in: they changed the
   tiny model's logits by 0.48; the real model's recall with them is unmeasured).
 - Decode kernels: score2 from 8K groups, two-level top-k from 16K groups (same groups).
 - Prefill: index keys on the GPU across chunks and slices (`pf_sel.zig`; short of VRAM it
@@ -150,7 +148,7 @@ pf_sel's 1.25 GiB of keys + 64 MB of scores fit just; if not, the CPU selects (n
 fallback yet). The gathered K/V takes its share (`placement.gather_bytes`) and as much
 pageable RAM for staging, which kv_room counts as taken past 32K.
 
-Spilling KV to disk: no server does it. The store for it is written (`src/kv/spill.zig`), and only its
+Spilling KV to disk: no server does it. The store for it is written (`src/engine/kv_cache/spill.zig`), and only its
 benchmark uses it (`zig build bench-lowram -- spill 2`, docs/42 §3). Random 4 KiB O_DIRECT reads on this NVMe are 68 us on one
 thread, 4.4 us with eight; a token whose 5120 selected groups all came from disk would wait
 23 ms (and 350 ms on one thread). Only worth it if few selected groups are cold.
@@ -165,7 +163,6 @@ the GPU (4G tokens), row offsets size_t.
 
 ## Owner's checks (real model; not run here)
 
-    zn bench long                                          # this table on your box
     zn eval --long --only recall --recall 131072,524288    # through a running zn serve
     ZINC_IDX_FP8=1 zn serve ... ; zn eval --long --only recall --compare   # FP8 keys
     ZINC_KV=nvfp4 zn serve ... ; zn eval --long --only recall --compare    # NVFP4 KV
@@ -175,4 +172,4 @@ the GPU (4G tokens), row offsets size_t.
     ZINC_IDX_FP8=1 zn kld --model M --experts E --ref SCRATCH/ref128k --skip 131072
     just perf --long 131072                                # 128K prefill + decode tok/s
     ZINC_TTFT_PROF=1 zn gen --model M --prompt-file P512K --max-tokens 64  # 512K split
-    ZINC_PF_GATHER=0 / ZINC_PF_GSEL=0 / ZINC_IDX_KEYS=0 ... # A/B each change
+    ZINC_PF_GATHER=0 / ZINC_PF_GSEL=0 ... # A/B each change

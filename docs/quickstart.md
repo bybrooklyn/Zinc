@@ -15,16 +15,16 @@ You need Zig 0.17. The other tools are optional: `bun` for the chat UI, `nvcc` a
 git clone https://github.com/bybrooklyn/Zinc.git
 cd Zinc
 just setup                  # checks your tools (needs just)
-scripts/run-tests.sh        # the fast tests: no GPU, no model
-scripts/start-server.sh     # builds zn if needed, then starts it
+dev_tools/start/run-tests.sh        # the fast tests: no GPU, no model
+dev_tools/start/start-server.sh     # builds zn if needed, then starts it
 ```
 
 | Script | What it does |
 |---|---|
-| `scripts/start-server.sh` | The API server on port 8080. Flags go to `zn serve`. |
-| `scripts/start-gui.sh` | The same with the chat UI built in, opened in your browser (needs bun). |
-| `scripts/run-tests.sh` | The fast tests. `gpu`, `e2e` or `all` for the others ([TESTING.md](TESTING.md)). |
-| `scripts/run-benchmark.sh` | Speed and quality on the real model. Flags go to `zn bench model`. |
+| `dev_tools/start/start-server.sh` | The API server on port 8080. Flags go to `zn serve`. |
+| `dev_tools/start/start-gui.sh` | The same with the chat UI built in, opened in your browser (needs bun). |
+| `dev_tools/start/run-tests.sh` | The fast tests. `gpu`, `e2e` or `all` for the others ([TESTING.md](TESTING.md)). |
+| `dev_tools/start/run-benchmark.sh` | Speed and quality on the real model. Flags go to `zn bench model`. |
 
 `start-server.sh` and `run-benchmark.sh` build only when there is no `zig-out/bin/zn`. After a change, run `zig build --release=fast`.
 

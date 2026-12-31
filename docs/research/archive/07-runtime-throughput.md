@@ -81,7 +81,7 @@ With zero cache, 443 MB of expert weights must cross a 70 GB/s bus: the bus alon
 
 ## MTP drafts (2026-12-07)
 
-A draft costs the head's one layer plus its lm_head. Built since: the lm_head covers only a 32K draft vocabulary (`<head>.vocab`, made from token counts plus the added tokens; verification is unchanged, so output is exact), and the head's routed experts can live in VRAM (one resident layer, ~0.39 GiB, `mtp_x.zig`; the plan reserves them beside the mirror's first 16K tokens when MTP is asked for, ahead of the mirror's rest, but never at the cost of the expert cache's floor (min_slots a layer): on the 8 GB card (4.4 GiB free) they stay on the host, the cache keeps its 512 MB and the mirror cap falls short of its full size but stays past 32K tokens, and the plan line says "(its experts on the host)". Where they fit past that floor they are taken (16 GB cards, the 5.7 GiB-free card). Planned VRAM is taken at load and held (re-taken each round while there is room); an unplanned plan (no room, or `ZINC_MTP_XHOST=1`) creates no Hold at all: the experts stay on the host and never ask the cache or the mirror for room. With a plan only via a bench/test (no startup plan), the measured hold decides: taken once rounds draft, given back after 128 rounds with only Depth's probes drafting, or when held is not 5% faster per head entry than the CPU's 4-bit rows. `zn bench mtp` (random weights, 3070 Ti, two runs while other agents kept the GPU ~70% busy, so noisy):
+A draft costs the head's one layer plus its lm_head. Built since: the lm_head covers only a 32K draft vocabulary (`<head>.vocab`, made from token counts plus the added tokens; verification is unchanged, so output is exact), and the head's routed experts can live in VRAM (one resident layer, ~0.39 GiB, `mtp_x.zig`; the plan reserves them beside the mirror's first 16K tokens when MTP is asked for, ahead of the mirror's rest, but never at the cost of the expert cache's floor (min_slots a layer): on the 8 GB card (4.4 GiB free) they stay on the host, the cache keeps its 512 MB and the mirror cap falls short of its full size but stays past 32K tokens, and the plan line says "(its experts on the host)". Where they fit past that floor they are taken (16 GB cards, the 5.7 GiB-free card). Planned VRAM is taken at load and held (re-taken each round while there is room); an unplanned plan (no room, or `ZINC_MTP_XHOST=1`) creates no Hold at all: the experts stay on the host and never ask the cache or the mirror for room. With a plan only via a benchmarks/coding_agents/test (no startup plan), the measured hold decides: taken once rounds draft, given back after 128 rounds with only Depth's probes drafting, or when held is not 5% faster per head entry than the CPU's 4-bit rows. `zn bench mtp` (random weights, 3070 Ti, two runs while other agents kept the GPU ~70% busy, so noisy):
 
 | | a draft | a feed (cut back + entry) |
 |---|---|---|
@@ -105,7 +105,7 @@ Plain: 53 and 70. Real chained acceptance falls with depth, so these are upper b
 
 The runner's 3070 Ti (5.5-5.7 GiB free, bf16 trunk, no expert cache), the untuned head, load ~8 from other jobs. The plan used to give the mirror all the room after the trunk, so the head drafted on the host; it now comes before the mirror (`placement.zig`; the mirror fell from ~33K to 23-30K tokens).
 
-| `zn mtp-accept`, tools/gate/code.txt, 2000 tokens | before (host) | after (its own device step) |
+| `zn mtp-accept`, dev_tools/gate/code.txt, 2000 tokens | before (host) | after (its own device step) |
 |---|---|---|
 | a draft, cut backs included | 9.12 ms | 0.65 ms (host norms 0.03, routed experts on the CPU 0.24, GPU calls 0.35; 2 trips) |
 | accepted, drafts 1..8 given the ones before | 78.4 / 79.8 / 80.2 / 81.8 % | 78.5 / 79.8 / 80.3 / 81.8 / 79.9 / 79.3 / 77.3 / 76.9 % |
@@ -160,15 +160,15 @@ Greedy outputs of every speculative mode, prompt lookup included, part from plai
 ```
 S=SCRATCH/mtp; M=~/.zinc/models; mkdir -p $S
 zn calib-gen --model $M/raw --out $S/chat.txt --tokens 30000            # ~20 min: chat and tool turns
-zn mtp-accept --model $M/raw --mtp $M/mtp.safetensors --text tools/gate/code.txt --tokens 2000
+zn mtp-accept --model $M/raw --mtp $M/mtp.safetensors --text dev_tools/gate/code.txt --tokens 2000
 #   (also prose, math, tools) -> "draft 1: NN% ... tokens a round at depth k", "head: X ms a draft"
 zn mtp-tune --model $M/raw --mtp $M/mtp.safetensors --out $M/mtp-tuned.safetensors \
-  --data $S/mtp.data --text $S/chat.txt --text ~/.zinc/calib.txt --text evals/coding/humaneval.jsonl \
-  --text evals/math/gsm8k.jsonl --text src/cli/perf_long.txt --minutes 35
+  --data $S/mtp.data --text $S/chat.txt --text ~/.zinc/calib.txt --text benchmarks/answer_quality/coding/humaneval.jsonl \
+  --text benchmarks/answer_quality/math/gsm8k.jsonl --text src/tests/speed/whole_model/perf_long.txt --minutes 35
 #   collection: ~16.5 KB a position into $S (a rerun resumes); "draft vocabulary ... covers NN%";
 #   "acceptance before ... draft 1..4"; "step N: ... held-out top-1 NN% (best)"; early stop;
 #   "acceptance after ..." (expect draft 1 up); writes mtp-tuned.safetensors and .vocab
-zn mtp-accept --model $M/raw --mtp $M/mtp-tuned.safetensors --text tools/gate/code.txt --tokens 2000
+zn mtp-accept --model $M/raw --mtp $M/mtp-tuned.safetensors --text dev_tools/gate/code.txt --tokens 2000
 zn gen --model $M/raw --mtp $M/mtp-tuned.safetensors --user "Write a Python LRU cache" --max-tokens 400
 zn gen --model $M/raw --spec 0 --user "Write a Python LRU cache" --max-tokens 400   # plain
 #   gen prints "depth: draft 1..4 accepted ..., X ms a draft" and tok/s

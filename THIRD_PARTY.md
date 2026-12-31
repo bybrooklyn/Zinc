@@ -4,7 +4,7 @@ Parts of Zinc are taken from other projects, changed to fit. Each keeps its own 
 
 ## AirMind
 
-`src/gpu/metal/gemm.metal` follows `k_gemm_f16_sgm` of [AirMind](https://github.com/fxsjy/AirMind) 0.5.3.
+`src/engine/hardware/apple/metal/gemm.metal` follows `k_gemm_f16_sgm` of [AirMind](https://github.com/fxsjy/AirMind) 0.5.3.
 
 ```
 MIT License

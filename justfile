@@ -32,15 +32,15 @@ setup:
     bun=$(command -v bun || echo "$HOME/.bun/bin/bun")
     if [[ -x "$bun" ]]; then echo "bun   $("$bun" --version) (the chat UI)"; else echo "bun   none (optional: zn serves its built-in page; https://bun.sh)"; fi
 
-# build the chat UI in ui/ (our llama.cpp fork) into build/ui (needs bun)
+# build the chat UI in web_ui/ (our llama.cpp fork) into build/ui (needs bun)
 ui:
-    scripts/get-ui.sh build/ui
+    dev_tools/web_page/get-ui.sh build/ui
 
 # release build, chat UI compiled in when bun is here (else the built-in page)
 build:
     #!/usr/bin/env bash
     set -euo pipefail
-    if command -v bun >/dev/null || [[ -x "$HOME/.bun/bin/bun" ]]; then scripts/get-ui.sh build/ui || echo "just: chat UI build failed; zn gets the built-in page"; fi
+    if command -v bun >/dev/null || [[ -x "$HOME/.bun/bin/bun" ]]; then dev_tools/web_page/get-ui.sh build/ui || echo "just: chat UI build failed; zn gets the built-in page"; fi
     zig build --release=fast -Dcpu=native
 
 # the fast unit tier, while iterating: no GPU, no spawned servers (docs/TESTING.md)
@@ -74,17 +74,17 @@ check:
 
 # format the sources
 fmt:
-    zig fmt src build.zig tools/uipack.zig tools/test_runner
+    zig fmt src build.zig dev_tools/web_page/uipack.zig dev_tools/test_runner
 
 # fail if anything is not formatted
 fmt-check:
-    zig fmt --check src build.zig tools/uipack.zig tools/test_runner
+    zig fmt --check src build.zig dev_tools/web_page/uipack.zig dev_tools/test_runner
 
-# rebuild src/gpu/matvec.ptx (nvcc, sm_75), matvec_sm80.ptx (nvcc, Ampere+) and matvec_sm61.ptx (clang++, Pascal) from matvec.cu
+# rebuild src/engine/hardware/nvidia/kernels/matvec.ptx (nvcc, sm_75), matvec_sm80.ptx (nvcc, Ampere+) and matvec_sm61.ptx (clang++, Pascal) from matvec.cu
 ptx:
     CUDA_PATH="{{cuda}}" NVCC="${NVCC:-{{cuda}}/bin/nvcc}" zig build ptx
 
-# rebuild src/gpu/vk/spv/*.spv (the Vulkan kernels) from src/gpu/vk/*.comp with glslc
+# rebuild src/engine/hardware/vulkan/kernels/spv/*.spv (the Vulkan kernels) from src/engine/hardware/vulkan/kernels/*.comp with glslc
 spirv:
     zig build spirv
 
@@ -200,22 +200,22 @@ kld: build
 # Maps the 112 GB checkpoint with BF16 experts (needs RAM to cache most of it, else slow);
 # ~1 MB a scored token on disk, ~2.5 GB in all. The chat text (tools) is read whole and
 # keeps only its assistant turns. Held out: never pass them to `just calib`.
-# (real model) BF16 gate references, one per short text of tools/gate (the long ones: gate-long-refs)
+# (real model) BF16 gate references, one per short text of dev_tools/gate (the long ones: gate-long-refs)
 gate-refs tokens="512": build
     mkdir -p {{gate_refs}}
-    for t in code math prose tools; do n={{tokens}}; if [ $t = tools ]; then n=all; fi; {{bin}} kld --model {{model}} --text tools/gate/$t.txt --save {{gate_refs}}/$t.logits --tokens $n || exit 1; done
+    for t in code math prose tools; do n={{tokens}}; if [ $t = tools ]; then n=all; fi; {{bin}} kld --model {{model}} --text dev_tools/gate/$t.txt --save {{gate_refs}}/$t.logits --tokens $n || exit 1; done
 
 # (real model) the quality gate on the experts file; exit 3 on a hard fail (docs/04)
 gate: build
     #!/usr/bin/env bash
     set -o pipefail
-    {{bin}} gate --model {{model}} --experts {{experts}} --refs {{gate_refs}} --thresholds tools/gate/thresholds.json --json {{gate_refs}}/report.json | tee {{gate_refs}}/report.txt
+    {{bin}} gate --model {{model}} --experts {{experts}} --refs {{gate_refs}} --thresholds dev_tools/gate/thresholds.json --json {{gate_refs}}/report.json | tee {{gate_refs}}/report.txt
 
-# (real model) long-context gate references: BF16 logits over tools/gate/long*.txt (~1 MB a token, docs/04)
+# (real model) long-context gate references: BF16 logits over dev_tools/gate/long*.txt (~1 MB a token, docs/04)
 gate-long-refs:
     mkdir -p {{gate_refs}}-long
-    {{bin}} kld --model {{model}} --text tools/gate/long.txt --save {{gate_refs}}-long/longprose.logits --tokens 16384 || exit 1
-    {{bin}} kld --model {{model}} --text tools/gate/longneedle.txt --save {{gate_refs}}-long/longneedle.logits --tokens 32768 || exit 1
+    {{bin}} kld --model {{model}} --text dev_tools/gate/long.txt --save {{gate_refs}}-long/longprose.logits --tokens 16384 || exit 1
+    {{bin}} kld --model {{model}} --text dev_tools/gate/longneedle.txt --save {{gate_refs}}-long/longneedle.logits --tokens 32768 || exit 1
 
 # (real model) long-context gate: KL per position bucket on ~/.zinc/gate-long (docs/04)
 gate-long: build
@@ -225,7 +225,7 @@ gate-long: build
 
 # (real model) long-context check: a fact hidden at DEPTH (0-1) in CHARS of text (~4 chars a token)
 needle chars="40000" depth="0.5": build
-    python3 tools/needle.py {{chars}} {{depth}} > /tmp/zinc-needle.txt
+    python3 dev_tools/load_tests/needle.py {{chars}} {{depth}} > /tmp/zinc-needle.txt
     {{bin}} gen --model {{model}} --user "$(cat /tmp/zinc-needle.txt)" --max-tokens 400 | tail -8
 
 # launch a coding agent against a running server (claude, codex, pi, hermes)
@@ -234,4 +234,4 @@ agent name="claude": build
 
 # peak RSS and tok/s at --ram 8, 12, 16 (real model; BUDGETS="8 12" to pick)
 lite-bench *args:
-    scripts/lite_bench.sh {{args}}
+    dev_tools/load_tests/lite_bench.sh {{args}}

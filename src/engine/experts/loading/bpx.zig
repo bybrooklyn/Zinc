@@ -1,0 +1,685 @@
+//! Experts in the bitplane formats of the hand-written AVX-512 kernels (src/model_files/quantization, src/engine/hardware/cpu):
+//! by default gate_up as BP3 (3-bit, 128-weight groups), down as Q4 (4-bit, docs/01 D6); a
+//! plan can give each layer BP2, BP3, Q4 or Q8 for either (xmat.zig, xlayout.zig). They run at
+//! 176-189 GMAC/s a core against ~20 for qmat's kernel. Activations go in as int8 with one
+//! scale per 64 values (quantAct), as the GPU's int8 path.
+const std = @import("std");
+const shutdown = @import("../../../operating_systems/shutdown.zig");
+const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
+const q4 = @import("../../../model_files/quantization/formats/q4.zig");
+const Model = @import("../../models/qwen4/model.zig").Model;
+const Pool = @import("../../hardware/cpu/pool.zig").Pool;
+const quantize = @import("../../../model_files/quantization/formats/quantize.zig");
+const qmat = @import("../../../model_files/quantization/formats/qmat.zig");
+const hal = @import("../../hardware/hal.zig");
+const xfile = @import("file/xfile.zig");
+const Calib = @import("../../../model_files/quantization/measuring/calib.zig").Calib;
+const diag = @import("../../hardware/diag.zig");
+const rot = @import("rot.zig");
+
+pub const G = 128; // weights per group in both formats
+/// Activation values per int8 scale (quantAct).
+pub const ag = 64;
+/// Sums and scales quantAct writes for cols values (whole 128-groups).
+pub fn actGroups(cols: usize) usize {
+    return 2 * ((cols + G - 1) / G);
+}
+
+const xl = @import("file/xlayout.zig");
+pub const Header = xl.Header;
+pub const Plan = xl.Plan;
+pub const Layout = xl.Layout;
+pub const xmat = @import("xmat.zig");
+pub const Kind = xmat.Kind;
+pub const XMat = xmat.XMat;
+
+/// One layer's experts, ready for the kernels (every expert of a layer has the same formats).
+pub const Layer = struct {
+    gu: []const XMat,
+    dn: []const XMat,
+    rot: ?rot.Rot = null, // inputs go in rotated (x before gate_up, h before down)
+    /// bpx.cacheable's verdict, computed once at attach (no per-token rescan).
+    /// Null only for hand-built test/bench layers, where cacheable() computes it on
+    /// the spot; attach (layerAt) always sets it.
+    cacheable_: ?bool = null,
+    /// Needs matvec_mix.cu's kernels (mixedKernels), set with cacheable_.
+    mix_: bool = false,
+    /// isWide, set with cacheable_.
+    wide_: bool = false,
+};
+
+/// A checked bitplane file: its layout (its own expert plan) and rotation seed, if rotated.
+pub const Checked = struct { l: Layout, seed: ?u64 };
+
+/// Validate a bitplane file against `model` and return its layout and rotation seed.
+pub fn check(model: *Model, bytes: []const u8) !Checked {
+    var l = Layout.forModel(model);
+    if (!l.ok()) return bad("the model's shape is not whole 128-weight groups");
+    if (bytes.len < @sizeOf(Header)) return bad("too short");
+    if (@intFromPtr(bytes.ptr) % @alignOf(u16) != 0) return bad("not aligned in memory");
+    const h = std.mem.bytesToValue(Header, bytes[0..@sizeOf(Header)]);
+    if (!std.mem.eql(u8, &h.magic, "Q4ZB") or (h.version < 1 or h.version > 4)) return bad("not a bitplane experts file");
+    if (std.mem.indexOfNone(u8, &h._pad, &.{0}) != null or h._r != 0 or h.rot > 1) return bad("unknown header fields");
+    const a0 = model.arena.allocator();
+    if (h.version == 4) {
+        if (h.layers != l.layers or h.experts != l.experts) return bad("made for another model shape");
+        const kt_len = @as(usize, h.layers) * h.experts * 2;
+        if (bytes.len < @sizeOf(Header) + kt_len) return bad("too short for its kind table");
+        l.plan = Header.planFromTable(&h, a0, bytes[@sizeOf(Header)..][0..kt_len], l.layers, l.experts) orelse return bad("unknown expert formats");
+    } else l.plan = h.plan() orelse return bad("unknown expert formats");
+    if (h.rot == 1 and !(rot.ok(l.hidden) and rot.ok(l.inter))) return bad("rotated, but the sizes are not powers of two");
+    if (h.layers != l.layers or h.experts != l.experts or h.hidden != l.hidden or h.inter != l.inter) return bad("made for another model shape");
+    if (bytes.len != l.fileBytes()) return bad("wrong size (damaged or truncated)");
+    if (model.experts_absent and model.experts_fp == null) model.experts_fp = h.fingerprint; // (load.zig says it is unchecked)
+    if (h.fingerprint != xfile.fingerprint(model)) return bad("made from other weights");
+    return .{ .l = l, .seed = if (h.rot == 1) h.rot_seed else null };
+}
+
+/// Use a bitplane experts file for every layer (sets moe.bp). The bytes must outlive the model.
+pub fn attach(model: *Model, bytes: []const u8) !void {
+    const c = try check(model, bytes);
+    const a = model.arena.allocator();
+    for (model.layers, 0..) |*layer, li| layer.moe.bp = try layerAt(a, bytes, c.l, li, c.seed);
+}
+
+/// Several bitplane files at once, `want` giving each layer's and half's format per expert:
+/// a half takes its matrices from the first file whose layout has that format for every
+/// expert of the layer. The files must share the model, the rotation and the expert shape.
+pub fn attachMix(model: *Model, files: []const []const u8, want: Plan) !void {
+    if (files.len == 0) return bad("no experts files");
+    const a = model.arena.allocator();
+    const cs = try a.alloc(Checked, files.len);
+    for (files, cs) |f, *c| c.* = try check(model, f);
+    for (cs[1..]) |c| if (c.seed != cs[0].seed) return bad("the files differ in rotation");
+    const E = cs[0].l.experts;
+    const mats = try a.alloc([2][]XMat, files.len);
+    for (model.layers, 0..) |*layer, li| {
+        for (files, cs, mats) |f, c, *m| m.* = try layerMats(a, c.l, li, f);
+        const gu = try a.alloc(XMat, E);
+        const dn = try a.alloc(XMat, E);
+        for (0..E) |e| {
+            const kg = mixSource(cs, want, li, e, true) orelse return bad("no file has an expert's gate_up format");
+            const kd = mixSource(cs, want, li, e, false) orelse return bad("no file has an expert's down format");
+            gu[e] = mats[kg][0][e];
+            dn[e] = mats[kd][1][e];
+        }
+        var lay: Layer = .{ .gu = gu, .dn = dn, .rot = if (cs[0].seed) |sd| try rot.Rot.init(a, sd, li, cs[0].l.hidden, cs[0].l.inter) else null };
+        lay.cacheable_ = computeCacheable(lay);
+        lay.mix_ = mixedKernels(lay);
+        lay.wide_ = computeWide(lay);
+        layer.moe.bp = lay;
+    }
+}
+
+/// The first file whose layout gives expert e of layer li, one half, the format `want` asks.
+fn mixSource(cs: []const Checked, want: Plan, li: usize, e: usize, gate_up: bool) ?usize {
+    const E = cs[0].l.experts;
+    const need = if (gate_up) want.guKindE(li, e, E) else want.dnKindE(li, e, E);
+    for (cs, 0..) |c, k| {
+        const have = if (gate_up) c.l.guKind(li, e) else c.l.dnKind(li, e);
+        if (have == need) return k;
+    }
+    return null;
+}
+
+/// Layer li's experts in a file's bytes (laid out as `l`), inputs rotated by `seed` if given.
+pub fn layerAt(a: std.mem.Allocator, bytes: []const u8, l: Layout, li: usize, seed: ?u64) !Layer {
+    const m = try layerMats(a, l, li, bytes);
+    var lay: Layer = .{ .gu = m[0], .dn = m[1], .rot = if (seed) |sd| try rot.Rot.init(a, sd, li, l.hidden, l.inter) else null };
+    lay.cacheable_ = computeCacheable(lay);
+    lay.mix_ = mixedKernels(lay);
+    lay.wide_ = computeWide(lay);
+    return lay;
+}
+
+/// Formats with no VRAM cache path on any backend (the CPU runs them).
+fn cpuOnly(k: Kind) bool {
+    return switch (k) {
+        .q8, .tcq3 => true,
+        .bp2, .bp3, .q4, .q6, .q8s, .tcq4, .tcq3r => false,
+    };
+}
+
+/// Formats only the CUDA kernels (xexact.cuh) decode: Vulkan (moe.comp), HIP and Metal do not.
+fn cudaOnly(k: Kind) bool {
+    return k == .q6 or k == .q8s or k == .tcq4 or k == .tcq3r;
+}
+
+/// Whether the backend in use decodes q6 and q8s: CUDA, or not chosen yet (plan sizing runs
+/// before the device is up, and assumes CUDA until Vulkan is picked); never Vulkan, HIP, Metal.
+fn wideBackend() bool {
+    return !hal.metal and !hal.hip and hal.api != .vulkan;
+}
+
+/// The code a wide layer's half goes to the kernels with (matvec_wide.cu), or null: not one of its formats.
+pub fn wideClass(k: Kind) ?u3 {
+    return switch (k) {
+        .bp2 => 0,
+        .tcq3r => 1,
+        .tcq4 => 2,
+        .q6 => 3,
+        .q8s => 4,
+        else => null,
+    };
+}
+
+/// Both halves' codes of a wide layer's expert: gate_up's in bits 3 to 5, down's in bits 0 to 2.
+pub fn wideCode(l: Layer, e: usize) u6 {
+    return @as(u6, wideClass(l.gu[e].kind).?) << 3 | wideClass(l.dn[e].kind).?;
+}
+
+/// A wide layer: every expert half in bp2, tcq3r, tcq4, q6 or q8s, and no other kernels run the layer: its experts are
+/// not all alike and not all wholly one of the two trellises (those are matvec_mix.cu's), or all are alike with tcq3r
+/// beside a half that is no trellis. The VRAM cache runs it on CUDA.
+pub fn isWide(l: Layer) bool {
+    return if (l.cacheable_ == null) computeWide(l) else l.wide_;
+}
+
+fn computeWide(l: Layer) bool {
+    if (l.gu.len == 0) return false;
+    var alike = true;
+    var pairs = true;
+    for (l.gu, l.dn) |g, d| {
+        if (wideClass(g.kind) == null or wideClass(d.kind) == null) return false;
+        alike = alike and g.kind == l.gu[0].kind and d.kind == l.dn[0].kind;
+        pairs = pairs and g.kind == d.kind and g.kind.rowTrellis();
+    }
+    const g = l.gu[0].kind;
+    const d = l.dn[0].kind;
+    if (alike) return (g == .tcq3r or d == .tcq3r) and !(g.rowTrellis() and d.rowTrellis());
+    return !pairs;
+}
+
+fn computeCacheable(l: Layer) bool {
+    if (l.gu.len == 0) return false;
+    if (computeWide(l)) return true;
+    var uniform = true;
+    var pairs = true; // every expert wholly tcq3r or wholly tcq4: the mixed kernels take both in one launch
+    for (l.gu, l.dn) |g, d| {
+        if (g.kind != l.gu[0].kind or d.kind != l.dn[0].kind) uniform = false;
+        if (!g.kind.rowTrellis() or d.kind != g.kind) pairs = false;
+        if (cpuOnly(g.kind) or cpuOnly(d.kind)) return false;
+    }
+    if (l.gu[0].kind == .tcq3r or l.dn[0].kind == .tcq3r) uniform = uniform and l.gu[0].kind.rowTrellis() and l.dn[0].kind.rowTrellis();
+    return uniform or pairs;
+}
+
+/// Whether the VRAM cache runs the layer on matvec_mix.cu's kernels: it has a tcq3r matrix, or experts of two formats.
+/// (tcq3r beside another format than tcq4 stays on the CPU: computeCacheable's caller asks this for cacheable layers.)
+pub fn mixedKernels(l: Layer) bool {
+    for (l.gu, l.dn) |g, d| if (g.kind == .tcq3r or d.kind == .tcq3r or g.kind != l.gu[0].kind or d.kind != l.dn[0].kind) return true;
+    return false;
+}
+
+/// Whether the layer runs on those kernels here: Vulkan has them (mix.comp) for every trellis layer, tcq4 alone too.
+pub fn onMix(l: Layer) bool {
+    return l.mix_ or (hal.vulkan() and trellis(l));
+}
+
+fn trellis(l: Layer) bool {
+    return l.gu.len > 0 and l.gu[0].kind.rowTrellis() and l.dn[0].kind.rowTrellis();
+}
+
+/// Which of matvec_mix.cu's two formats expert e has: 1 tcq4 beside tcq3r experts; else 0 (a uniform layer; a wide
+/// one has wideCode).
+pub fn slotClass(l: Layer, e: usize) u2 {
+    return @intFromBool(onMix(l) and !isWide(l) and l.gu[e].kind == .tcq4);
+}
+
+/// Layer li's matrices in `bytes` (a whole file of layout l; tcq3 reads its table from the header).
+pub fn layerMats(a: std.mem.Allocator, l: Layout, li: usize, bytes: []const u8) ![2][]XMat {
+    const gu = try a.alloc(XMat, l.experts);
+    const dn = try a.alloc(XMat, l.experts);
+    for (0..l.experts) |e| {
+        gu[e] = .init(l.guKind(li, e), 2 * l.inter, l.hidden, @constCast(bytes.ptr + l.guPlanesAt(li, e)), @ptrCast(@alignCast(@constCast(bytes.ptr + l.guScalesAt(li, e)))));
+        dn[e] = .init(l.dnKind(li, e), l.hidden, l.inter, @constCast(bytes.ptr + l.dnDataAt(li, e)), @ptrCast(@alignCast(@constCast(bytes.ptr + l.dnScalesAt(li, e)))));
+        if (gu[e].kind == .tcq3) gu[e].table = bytes[@offsetOf(Header, "tcq_table")..][0..128];
+        if (dn[e].kind == .tcq3) dn[e].table = bytes[@offsetOf(Header, "tcq_table")..][0..128];
+    }
+    return .{ gu, dn };
+}
+
+/// Whether the VRAM cache can serve the layer exactly as stored. The GPU slots hold the
+/// layer's widest codes and the cache's kernels run one layer's formats for every expert,
+/// so a layer mixing formats between experts (or carrying q8/tcq3) stays on the CPU, but for
+/// tcq3r and tcq4 experts side by side; q6 and q8s are cached on CUDA only, the row trellises on Vulkan too.
+pub fn cacheable(l: Layer) bool {
+    if (!(l.cacheable_ orelse computeCacheable(l))) return false;
+    if (isWide(l)) return wideBackend();
+    // q6, q8s and the row trellises only where the backend decodes them (experts of two formats are both row trellises)
+    return wideBackend() or !(cudaOnly(l.gu[0].kind) or cudaOnly(l.dn[0].kind)) or (hal.vulkan() and trellis(l));
+}
+
+/// The widest gate_up and down formats (bits) of the model's cacheable layers: the VRAM
+/// cache's slot size (xcache.slotBytesBits); Q4 if none.
+pub fn widest(model: anytype) [2]u8 {
+    var b: [2]u8 = .{ 0, 0 };
+    for (model.layers) |*l| if (l.moe.bp) |bp| if (cacheable(bp)) {
+        for (bp.gu) |g| b[0] = @max(b[0], g.kind.bits());
+        for (bp.dn) |d| b[1] = @max(b[1], d.kind.bits());
+    };
+    return if (b[0] == 0) .{ 4, 4 } else b;
+}
+
+/// The layer's zero points (gate_up, down), for the VRAM cache's kernels.
+pub fn zeroPoints(l: Layer) [2]f32 {
+    return .{ l.gu[0].kind.gpuZp(), l.dn[0].kind.gpuZp() };
+}
+
+fn bad(msg: []const u8) error{BadExpertsFile} {
+    diag.set("{s}", .{msg});
+    return error.BadExpertsFile;
+}
+
+/// Put 8 rows' codes (one group of 128 each) into a BP3 tile (the oracle's layout).
+pub fn packBp3(codes: *const [8][G]u8, tile: []u8) void {
+    xmat.pack(.bp3, codes, tile);
+}
+
+/// Put 8 rows' codes into a Q4 tile (the oracle's layout).
+pub fn packQ4(codes: *const [8][G]u8, tile: []u8) void {
+    xmat.pack(.q4, codes, tile);
+}
+
+/// Quantize one expert matrix (rows x cols of `m`, from row r0) into tiles and scales.
+/// `bits` 2, 3, 4, 6 or 8 (xmat.Kind.ofBits: 8 is the legacy q8). Returns the error stats.
+pub fn quantExpert(pool: ?*Pool, m: @import("../../hardware/cpu/mat.zig").Mat, r0: usize, rows: usize, bits: u8, imp: ?[]const f32, data: []u8, scales: []u16) Stats {
+    return quantExpertRot(pool, m, r0, rows, bits, imp, null, data, scales);
+}
+
+/// quantExpert of W R^T: each row rotated by `signs` (rot.rotate) first.
+pub fn quantExpertRot(pool: ?*Pool, m: @import("../../hardware/cpu/mat.zig").Mat, r0: usize, rows: usize, bits: u8, imp: ?[]const f32, signs: ?[]const f32, data: []u8, scales: []u16) Stats {
+    return quantExpertKind(pool, m, r0, rows, Kind.ofBits(bits).?, imp, signs, data, scales);
+}
+
+/// quantExpertRot for a Kind (bits 8 alone cannot tell q8 from q8s; q6 and q8s pack split tiles).
+pub fn quantExpertKind(pool: ?*Pool, m: @import("../../hardware/cpu/mat.zig").Mat, r0: usize, rows: usize, kind: Kind, imp: ?[]const f32, signs: ?[]const f32, data: []u8, scales: []u16) Stats {
+    const Job = struct {
+        m: @import("../../hardware/cpu/mat.zig").Mat,
+        r0: usize,
+        kind: Kind,
+        imp: ?[]const f32,
+        signs: ?[]const f32,
+        data: []u8,
+        scales: []u16,
+        stats: [xl.max_hidden / 8]Stats = @splat(.{}),
+        tiles: usize,
+        fn work(p: *anyopaque, rt: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            const cols = j.m.cols;
+            const ng = cols / G;
+            const kd = j.kind;
+            const fmt = kd.format();
+            var w: [qmat.max_cols]f32 = undefined;
+            var codes: [8][qmat.max_cols]u8 = undefined;
+            var d: [8][qmat.max_cols / G]f16 = undefined;
+            const slot = rt;
+            for (0..8) |rr| {
+                const row = w[0..cols];
+                j.m.row(j.r0 + rt * 8 + rr, row);
+                if (j.signs) |s| rot.rotate(s, row);
+                for (row, 0..) |v, c| j.stats[slot].energy += (if (j.imp) |im| im[c] else 1) * v * v;
+                j.stats[slot].err += quantize.rowCodes(fmt, .{ .imp = j.imp }, row, codes[rr][0..cols], d[rr][0..ng]);
+            }
+            const tb = kd.tileBytes();
+            for (0..ng) |g| {
+                var tc: [8][G]u8 = undefined;
+                for (0..8) |rr| @memcpy(&tc[rr], codes[rr][g * G ..][0..G]);
+                const tile = j.data[(rt * ng + g) * tb ..][0..tb];
+                xmat.pack(kd, &tc, tile);
+                // kernel: w = ws (c - zp), ours: w = d (2c - (L-1)) = 2d (c - (L-1)/2)
+                for (0..8) |rr| j.scales[(rt * ng + g) * 8 + rr] = @bitCast(@as(f16, @floatCast(2.0 * @as(f32, d[rr][g]))));
+            }
+        }
+    };
+    var job: Job = .{ .m = m, .r0 = r0, .kind = kind, .imp = imp, .signs = signs, .data = data, .scales = scales, .tiles = rows / 8 };
+    std.debug.assert(job.tiles <= job.stats.len and m.cols <= qmat.max_cols);
+    if (pool) |p| p.run(job.tiles, &job, Job.work) else for (0..job.tiles) |t| Job.work(&job, t);
+    var s: Stats = .{};
+    for (job.stats) |t| s.add(t);
+    return s;
+}
+
+const Stats = @import("file/xwrite.zig").Stats;
+pub const Totals = struct { gate_up: Stats = .{}, down: Stats = .{} };
+
+/// Quantize every expert into `sink` (`put(offset, bytes)`), weighted by `calib` if given.
+pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, model: *const Model, cal: ?*const Calib, release: bool, sink: anytype, log: ?*std.Io.Writer) !Totals {
+    return fillRot(gpa, pool, model, cal, null, release, sink, log);
+}
+
+/// fill, every expert's inputs rotated (signs from `seed`) when given. A diagonal
+/// importance is flat after a Hadamard rotation, so `cal` is then ignored.
+pub fn fillRot(gpa: std.mem.Allocator, pool: ?*Pool, model: *const Model, cal: ?*const Calib, seed: ?u64, release: bool, sink: anytype, log: ?*std.Io.Writer) !Totals {
+    return fillPlan(gpa, pool, model, cal, seed, &.{}, release, sink, log);
+}
+
+/// fillRot with each layer's formats from `plan`.
+pub fn fillPlan(gpa: std.mem.Allocator, pool: ?*Pool, model: *const Model, cal_in: ?*const Calib, seed: ?u64, plan: *const Plan, release: bool, sink: anytype, log: ?*std.Io.Writer) !Totals {
+    var l = Layout.forModel(model);
+    l.plan = plan.*;
+    if (l.plan.trellis(l.layers, l.experts)) return bad("tcq3 is quantized by GPTQ only (zn quant --gptq --bitplane)");
+    for (0..l.layers) |li| for (0..l.experts) |e| if (l.guKind(li, e).rowTrellis() or l.dnKind(li, e).rowTrellis()) return bad("tcq3r and tcq4 are quantized by GPTQ only");
+    const cal = if (seed != null) null else cal_in;
+    const I2 = 2 * l.inter;
+    const gu_d = try gpa.alloc(u8, l.guTiles() * (l.hidden / G) * Kind.q8.tileBytes());
+    defer gpa.free(gu_d);
+    const gu_s = try gpa.alloc(u16, l.guScales());
+    defer gpa.free(gu_s);
+    const dn_d = try gpa.alloc(u8, l.dnTiles() * (l.inter / G) * Kind.q8.tileBytes());
+    defer gpa.free(dn_d);
+    const dn_s = try gpa.alloc(u16, l.dnScales());
+    defer gpa.free(dn_s);
+    const imp_gu = try gpa.alloc(f32, l.hidden);
+    defer gpa.free(imp_gu);
+    const imp_dn = try gpa.alloc(f32, l.inter);
+    defer gpa.free(imp_dn);
+    var tot: Totals = .{};
+    // writes of one expert overlap the quantization of the next
+    var aw: AsyncSink(@TypeOf(sink.*)) = .{ .gpa = gpa, .inner = sink };
+    defer aw.deinit();
+    for (model.layers, 0..) |*layer, li| {
+        var lt: Totals = .{};
+        const r: ?rot.Rot = if (seed) |s| try rot.Rot.init(gpa, s, li, l.hidden, l.inter) else null;
+        defer if (r) |x| x.deinit(gpa);
+        for (0..l.experts) |e| {
+            const gk = l.guKind(li, e);
+            const dk = l.dnKind(li, e);
+            const gd = gu_d[0..l.guExp(li, e)];
+            const dd = dn_d[0..l.dnExp(li, e)];
+            try shutdown.check(); // Ctrl+C: the caller drops the partial file
+            if (release and e + 1 < l.experts) {
+                layer.moe.gate_up.rowsView((e + 1) * I2, I2).willNeed();
+                layer.moe.down.rowsView((e + 1) * l.hidden, l.hidden).willNeed();
+            }
+            if (cal) |cb| {
+                cb.importance(li, e, false, imp_gu);
+                cb.importance(li, e, true, imp_dn);
+            }
+            lt.gate_up.add(quantExpertKind(pool, layer.moe.gate_up, e * I2, I2, gk, if (cal != null) imp_gu else null, if (r) |x| x.gu else null, gd, gu_s));
+            lt.down.add(quantExpertKind(pool, layer.moe.down, e * l.hidden, l.hidden, dk, if (cal != null) imp_dn else null, if (r) |x| x.dn else null, dd, dn_s));
+            try aw.put(l.guPlanesAt(li, e), gd);
+            try aw.put(l.guScalesAt(li, e), std.mem.sliceAsBytes(gu_s));
+            try aw.put(l.dnDataAt(li, e), dd);
+            try aw.put(l.dnScalesAt(li, e), std.mem.sliceAsBytes(dn_s));
+            try aw.commit();
+            if (release) {
+                layer.moe.gate_up.rowsView(e * I2, I2).dontNeed();
+                layer.moe.down.rowsView(e * l.hidden, l.hidden).dontNeed();
+            }
+        }
+        tot.gate_up.add(lt.gate_up);
+        tot.down.add(lt.down);
+        if (log) |w| {
+            try w.print("layer {d}/{d}: relative error gate_up {e:.3}, down {e:.3}\n", .{ li + 1, l.layers, lt.gate_up.rel(), lt.down.rel() });
+            try w.flush();
+        }
+    }
+    try aw.finish();
+    const h = Header.make(xfile.fingerprint(model), l, seed);
+    if (l.plan.perExpert()) {
+        const kt = try gpa.alloc(u8, l.kindTableBytes());
+        defer gpa.free(kt);
+        @memset(kt, 0); // the padding goes to disk
+        Header.writeKindTable(l, kt);
+        try sink.put(@sizeOf(Header), kt);
+    }
+    try sink.put(0, std.mem.asBytes(&h));
+    return tot;
+}
+
+// ---- kernels ----
+
+/// x as int8 (aq, padded to whole 128-groups) with one scale and sum per `ag` values
+/// (actGroups(x.len) of each). Callers may transform x first: it only sees the floats.
+pub fn quantAct(x: []const f32, aq: []i8, sum: []i32, scale: []f32) void {
+    const n = actGroups(x.len);
+    std.debug.assert(aq.len >= n * ag and sum.len >= n and scale.len >= n);
+    @import("../../hardware/cpu/kern.zig").active().act(x.ptr, x.len, aq.ptr, sum.ptr, scale.ptr);
+}
+
+/// quantAct of v, first rotated in place (R v; the 1/sqrt(n) goes into the scales) when
+/// `signs` is given.
+pub fn quantRot(signs: ?[]const f32, v: []f32, aq: []i8, sum: []i32, scale: []f32) void {
+    quantAct(rotIf(signs, v), aq, sum, scale);
+    if (signs != null) {
+        const k = 1 / @sqrt(@as(f32, @floatFromInt(v.len)));
+        for (scale[0..actGroups(v.len)]) |*s| s.* *= k;
+    }
+}
+
+fn rotIf(signs: ?[]const f32, v: []f32) []f32 {
+    if (signs) |s| rot.apply(s, v);
+    return v;
+}
+
+/// The layer's sign vectors for x (gate_up) and h (down), or null.
+pub fn guSigns(l: Layer) ?[]const f32 {
+    return if (l.rot) |r| r.gu else null;
+}
+pub fn dnSigns(l: Layer) ?[]const f32 {
+    return if (l.rot) |r| r.dn else null;
+}
+
+pub fn gemvGateUp(m: *const bp3.Bp3Matrix, aq: []const i8, sum: []const i32, scale: []const f32, y: []f32) void {
+    xmat.gemv(&XMat.ofBp3(m.*), aq.ptr, sum.ptr, scale.ptr, y.ptr);
+}
+
+pub fn gemvDown(m: *const q4.Q4Matrix, aq: []const i8, sum: []const i32, scale: []const f32, y: []f32) void {
+    xmat.gemv(&XMat.ofQ4(m.*), aq.ptr, sum.ptr, scale.ptr, y.ptr);
+}
+
+/// gemvGateUp for several tokens at once (each tile decoded once); bit for bit the same y.
+pub fn gemmGateUp(m: *const bp3.Bp3Matrix, aq: []const [*]const i8, sum: []const [*]const i32, scale: []const [*]const f32, y: []const [*]f32) void {
+    xmat.gemm(&XMat.ofBp3(m.*), aq, sum, scale, y);
+}
+
+/// gemvDown for several tokens at once.
+pub fn gemmDown(m: *const q4.Q4Matrix, aq: []const [*]const i8, sum: []const [*]const i32, scale: []const [*]const f32, y: []const [*]f32) void {
+    xmat.gemm(&XMat.ofQ4(m.*), aq, sum, scale, y);
+}
+
+/// Tokens per expertTokens call, and the count from which it uses the batched kernels.
+pub const max_tokens = 64;
+pub const max_inter = xl.max_inter; // bounds expertTokens' stack buffers (~600 KB)
+const ng2 = max_inter / ag;
+pub var gemm_min: usize = 2; // zn bench experts: batched wins from 2 tokens
+
+/// Expert e over up to max_tokens tokens (int8 inputs aq/sum/scale, outputs y[t][H]):
+/// y = down(silu(gate) * up)(x), one gemv a token below gemm_min tokens, batched from it.
+pub const TokUse = enum { prefill, decode, noted }; // noted: the caller told xtier already
+
+pub fn expertTokens(l: Layer, e: usize, aq: []const [*]const i8, sum: []const [*]const i32, scale: []const [*]const f32, inter: usize, y: []const [*]f32, kind: TokUse) void {
+    const nt = aq.len;
+    std.debug.assert(nt <= max_tokens and inter <= max_inter);
+    const xt = @import("small_ram/xtier.zig");
+    switch (kind) { // caller classifies (moe.Batch.prefill)
+        .prefill => xt.notePrefill(l, @intCast(e), nt),
+        .decode => xt.noteDecode(l, @intCast(e)),
+        .noted => {},
+    }
+    const silu = @import("../../hardware/cpu/math.zig").siluX;
+    var gu: [max_tokens * 2 * max_inter]f32 align(64) = undefined;
+    var aq2: [max_tokens * max_inter]i8 align(64) = undefined;
+    var sum2: [max_tokens * ng2]i32 = undefined;
+    var s2: [max_tokens * ng2]f32 = undefined;
+    var gp: [max_tokens][*]f32 = undefined;
+    var ap: [max_tokens][*]const i8 = undefined;
+    var sp: [max_tokens][*]const i32 = undefined;
+    var cp: [max_tokens][*]const f32 = undefined;
+    const batched = nt >= gemm_min;
+    for (0..nt) |t| gp[t] = gu[t * 2 * inter ..].ptr;
+    if (batched) xmat.gemm(&l.gu[e], aq, sum, scale, gp[0..nt]) else for (0..nt) |t| xmat.gemv(&l.gu[e], aq[t], sum[t], scale[t], gp[t]);
+    for (0..nt) |t| {
+        const g = gu[t * 2 * inter ..][0 .. 2 * inter];
+        for (g[0..inter], g[inter..]) |*a, u| a.* = silu(a.*) * u;
+        quantRot(dnSigns(l), g[0..inter], aq2[t * inter ..][0..inter], sum2[t * ng2 ..][0 .. inter / ag], s2[t * ng2 ..][0 .. inter / ag]);
+        ap[t] = aq2[t * inter ..].ptr;
+        sp[t] = sum2[t * ng2 ..].ptr;
+        cp[t] = s2[t * ng2 ..].ptr;
+    }
+    if (batched) xmat.gemm(&l.dn[e], ap[0..nt], sp[0..nt], cp[0..nt], y) else for (0..nt) |t| xmat.gemv(&l.dn[e], ap[t], sp[t], cp[t], y[t]);
+}
+
+/// A sink over a byte buffer.
+pub const MemSink = struct {
+    bytes: []u8,
+    pub fn put(self: *MemSink, at: usize, data: []const u8) !void {
+        @memcpy(self.bytes[at..][0..data.len], data);
+    }
+};
+
+/// Codes of row r (cols of them) from a BP3 matrix: the inverse of packBp3.
+pub fn bp3Row(m: *const bp3.Bp3Matrix, r: usize, codes: []u8) void {
+    XMat.ofBp3(m.*).rowCodes(r, codes);
+}
+
+/// Codes of row r from a Q4 matrix: the inverse of packQ4.
+pub fn q4Row(m: *const q4.Q4Matrix, r: usize, codes: []u8) void {
+    XMat.ofQ4(m.*).rowCodes(r, codes);
+}
+
+/// The f16 scale of (row r, group g), as stored for the kernels (w = s (code - zp)).
+pub fn scaleAt(scales: [*]const u16, r: usize, g: usize, ng: usize) u16 {
+    return scales[((r / 8) * ng + g) * 8 + r % 8];
+}
+
+/// Row tiles [t0, t1) of a BP3 matrix as a matrix of its own (rows are stored in 8-row tiles).
+pub fn bp3Tiles(m: *const bp3.Bp3Matrix, t0: usize, t1: usize) bp3.Bp3Matrix {
+    var v = m.*;
+    v.rows = (t1 - t0) * 8;
+    v.n_row_tiles = t1 - t0;
+    v.planes = m.planes + t0 * m.n_groups * bp3.tile_bytes;
+    v.scales_f16 = m.scales_f16 + t0 * m.n_groups * 8;
+    if (m.zeros_f16) |z| v.zeros_f16 = z + t0 * m.n_groups * 8;
+    return v;
+}
+
+/// Row tiles [t0, t1) of a Q4 matrix.
+pub fn q4Tiles(m: *const q4.Q4Matrix, t0: usize, t1: usize) q4.Q4Matrix {
+    var v = m.*;
+    v.rows = (t1 - t0) * 8;
+    v.n_row_tiles = t1 - t0;
+    v.nibbles = m.nibbles + t0 * m.n_groups * q4.tile_bytes;
+    v.scales_f16 = m.scales_f16 + t0 * m.n_groups * 8;
+    if (m.zeros_f16) |z| v.zeros_f16 = z + t0 * m.n_groups * 8;
+    return v;
+}
+
+/// One token through the experts `sel`: y[i] = down_i(silu(gate_i) * up_i)(x), x given as
+/// int8 (aq, sum, scale: see quantAct). Each expert's rows are split in `parts` row ranges, so 8 experts
+/// make 8 * parts tasks per phase: every thread gets work, and one slow thread no longer
+/// holds up the layer. gu is [sel][2I], y is [sel][H].
+pub fn experts(pool: ?*Pool, l: Layer, sel: []const u32, aq: []const i8, sum: []const i32, scale: []const f32, inter: usize, hidden: usize, parts: usize, gu: []f32, y: []f32) void {
+    @import("small_ram/xtier.zig").note(l, sel); // residency tiers count uses
+    const Job = struct {
+        l: Layer,
+        sel: []const u32,
+        aq: []const i8,
+        sum: []const i32,
+        scale: []const f32,
+        I: usize,
+        H: usize,
+        parts: usize,
+        gu: []f32,
+        y: []f32,
+        fn range(nt: usize, np: usize, part: usize) [2]usize {
+            return .{ part * nt / np, (part + 1) * nt / np };
+        }
+        fn gateUp(p: *anyopaque, i: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            const e = i / j.parts;
+            const m = &j.l.gu[j.sel[e]];
+            const t = range(m.n_row_tiles, j.parts, i % j.parts);
+            if (t[0] == t[1]) return;
+            const v = m.tiles(t[0], t[1]);
+            xmat.gemv(&v, j.aq.ptr, j.sum.ptr, j.scale.ptr, j.gu[e * 2 * j.I + t[0] * 8 ..].ptr);
+        }
+        fn down(p: *anyopaque, i: usize) void {
+            const j: *@This() = @ptrCast(@alignCast(p));
+            const e = i / j.parts;
+            const m = &j.l.dn[j.sel[e]];
+            const t = range(m.n_row_tiles, j.parts, i % j.parts);
+            if (t[0] == t[1]) return;
+            // each part redoes the expert's activation (I values): nothing shared, no barrier
+            const g = j.gu[e * 2 * j.I ..][0 .. 2 * j.I];
+            var act: [8192]f32 = undefined;
+            for (act[0..j.I], g[0..j.I], g[j.I..]) |*a, gv, u| a.* = @import("../../hardware/cpu/math.zig").siluX(gv) * u;
+            var aq2: [8192]i8 align(64) = undefined;
+            var sum2: [8192 / ag]i32 = undefined;
+            var s2: [8192 / ag]f32 = undefined;
+            const n2 = j.I / ag;
+            quantRot(dnSigns(j.l), act[0..j.I], aq2[0..j.I], sum2[0..n2], s2[0..n2]);
+            const v = m.tiles(t[0], t[1]);
+            xmat.gemv(&v, &aq2, &sum2, &s2, j.y[e * j.H + t[0] * 8 ..].ptr);
+        }
+    };
+    var job: Job = .{ .l = l, .sel = sel, .aq = aq, .sum = sum, .scale = scale, .I = inter, .H = hidden, .parts = parts, .gu = gu, .y = y };
+    const n = sel.len * parts;
+    // an expert's down parts start when its gate/up parts are done: one dispatch a layer
+    if (pool) |pl| return pl.runThen(n, parts, &job, Job.gateUp, Job.down);
+    for (0..n) |i| Job.gateUp(&job, i);
+    for (0..n) |i| Job.down(&job, i);
+}
+
+/// Wraps a sink so the file writes of one expert run on a thread while the next expert is
+/// quantized: put() copies, commit() hands the expert's pieces over (after the previous
+/// expert's writes finished), finish() waits for the last.
+pub fn AsyncSink(comptime S: type) type {
+    return struct {
+        const Self = @This();
+        const Piece = struct { at: usize, off: usize, len: usize };
+        gpa: std.mem.Allocator,
+        inner: *S,
+        bytes: [2]std.ArrayList(u8) = .{ .empty, .empty },
+        pieces: [2]std.ArrayList(Piece) = .{ .empty, .empty },
+        cur: usize = 0,
+        thread: ?std.Thread = null,
+        failed: ?anyerror = null,
+
+        pub fn deinit(s: *Self) void {
+            s.finish() catch {};
+            for (&s.bytes, &s.pieces) |*b, *p| {
+                b.deinit(s.gpa);
+                p.deinit(s.gpa);
+            }
+        }
+
+        pub fn put(s: *Self, at: usize, data: []const u8) !void {
+            const b = &s.bytes[s.cur];
+            try s.pieces[s.cur].append(s.gpa, .{ .at = at, .off = b.items.len, .len = data.len });
+            try b.appendSlice(s.gpa, data);
+        }
+
+        fn write(s: *Self, which: usize) void {
+            for (s.pieces[which].items) |p| {
+                s.inner.put(p.at, s.bytes[which].items[p.off..][0..p.len]) catch |e| {
+                    s.failed = e;
+                    return;
+                };
+            }
+        }
+
+        pub fn commit(s: *Self) !void {
+            try s.wait();
+            s.thread = try std.Thread.spawn(.{}, write, .{ s, s.cur });
+            s.cur ^= 1;
+            s.bytes[s.cur].clearRetainingCapacity();
+            s.pieces[s.cur].clearRetainingCapacity();
+        }
+
+        fn wait(s: *Self) !void {
+            if (s.thread) |t| t.join();
+            s.thread = null;
+            if (s.failed) |e| return e;
+        }
+
+        pub fn finish(s: *Self) !void {
+            try s.wait();
+        }
+    };
+}
+
+test {
+    _ = @import("bpx_test.zig");
+}
