@@ -91,7 +91,16 @@ void zinc_probe_cpu_flags(ZincCpuFlags *out) {
     memset(out, 0, sizeof(*out));
 #if defined(__x86_64__) || defined(__i386__)
     unsigned a = 0, b = 0, c = 0, d = 0;
-    if (__get_cpuid(1, &a, &b, &c, &d)) out->has_f16c = (c & (1u << 29)) != 0;
+    if (__get_cpuid(1, &a, &b, &c, &d)) {
+        out->has_f16c = (c & (1u << 29)) != 0;
+        out->has_sse4_2 = (c & (1u << 20)) != 0;
+        out->has_avx = (c & (1u << 28)) != 0;
+        out->has_fma = (c & (1u << 12)) != 0;
+        out->has_movbe = (c & (1u << 22)) != 0;
+        out->has_popcnt = (c & (1u << 23)) != 0;
+        out->has_xsave = (c & (1u << 26)) != 0;
+    }
+    if (__get_cpuid_count(0x80000001, 0, &a, &b, &c, &d)) out->has_abm = (c & (1u << 5)) != 0;
     if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
         out->has_avx512f     = (b & (1u << 16)) != 0;
         out->has_avx512bw    = (b & (1u << 30)) != 0;
@@ -99,6 +108,9 @@ void zinc_probe_cpu_flags(ZincCpuFlags *out) {
         out->has_avx512vbmi2 = (c & (1u << 6))  != 0;
         out->has_gfni        = (c & (1u << 8))  != 0;
         out->has_avx512vnni  = (c & (1u << 11)) != 0;
+        out->has_avx2        = (b & (1u << 5))  != 0;
+        out->has_bmi1        = (b & (1u << 3))  != 0;
+        out->has_bmi2        = (b & (1u << 8))  != 0;
     }
     if (__get_cpuid_count(7, 1, &a, &b, &c, &d)) out->has_avx512bf16 = (a & (1u << 5)) != 0;
 #endif

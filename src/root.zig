@@ -101,6 +101,7 @@ pub const init_watch = @import("engine/hardware/init_watch.zig");
 pub const vram_users = @import("app/commands/server/vram_users.zig");
 pub const metal_check = @import("engine/hardware/apple/metal_check.zig");
 pub const service = @import("app/setup/service.zig");
+pub const update_cmd = @import("app/commands/update.zig");
 pub const mcp_cmd = @import("app/commands/server/mcp.zig");
 pub const mcp_server = @import("app/mcp_server/run.zig");
 pub const sandbox_check = @import("app/commands/checks/sandbox_check.zig");
@@ -179,6 +180,7 @@ test {
     _ = @import("operating_systems/windows/win_topo.zig");
     _ = @import("engine/hardware/nvidia/skinny_test.zig");
     _ = @import("app/terminal_chat/who_answers/begin_test.zig"); // named here so that a filter finds its tests
+    _ = @import("app/commands/update_test.zig"); // named here so that a filter finds its tests
     _ = @import("engine/prompt_processing/pf_cut.zig");
     _ = @import("engine/prompt_processing/pf_side.zig");
     _ = @import("engine/text_generation/choosing_words/likely.zig");

@@ -52,6 +52,7 @@ fn run(init: std.process.Init) !u8 {
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-probe")) return zinc.doctor_gpu.child(args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], zinc.card_ready.verb)) return zinc.card_ready.child(init.gpa, io);
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-trial")) return zinc.gpu_trial.child(init.gpa, args[2]);
+    if (args.len == 2 and std.mem.eql(u8, args[1], zinc.update_cmd.check_verb)) return zinc.update_cmd.child(init.gpa, io);
 
     var out_buf: [4096]u8 = undefined;
     var out_w = zinc.cli_io.streaming_stdout(io, &out_buf);
@@ -150,6 +151,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "mcp-server")) return zinc.mcp_server.run(io, init.gpa, @ptrCast(args[2..]), stdout, raw_stderr);
     if (std.mem.eql(u8, cmd, "mcp")) return zinc.mcp_cmd.run(io, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "service")) return zinc.service.run(io, arena, args[2..], stdout);
+    if (std.mem.eql(u8, cmd, "update")) return zinc.update_cmd.run(io, init.gpa, home, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "replay")) return zinc.replay_cmd.run(io, init.gpa, @ptrCast(args[2..]), stdout, raw_stderr);
     if (std.mem.eql(u8, cmd, "metal-check")) return zinc.metal_check.run(io, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "doctor")) return zinc.doctor.run(io, init.gpa, arena, args[2..], stdout);

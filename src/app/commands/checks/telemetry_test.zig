@@ -389,6 +389,7 @@ test "telemetry: outbox is sent once to a local mock and emptied; off sends noth
 
 test "telemetry: command is a known subcommand or other, never raw argv" {
     try testing.expectEqualStrings("gen", safeCommand("gen"));
+    try testing.expectEqualStrings("update", safeCommand("update"));
     try testing.expectEqualStrings("serve", safeCommand("serve"));
     try testing.expectEqualStrings("--help", safeCommand("--help"));
     try testing.expectEqualStrings("other", safeCommand("/home/me/secret-model"));
