@@ -312,7 +312,6 @@ test "MTP sibling branch: the first draft's runner-up and its chain, once, for i
     try testing.expectEqual(@as(usize, 0), sib.propose(sib.ctx, hist, &alt)); // once
 }
 
-
 test "MTP drafts leave greedy output, stops and max_tokens unchanged at depths 1..4" {
     const gpa = testing.allocator;
     var ckpt = model_zig.Checkpoint.init(gpa);

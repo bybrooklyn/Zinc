@@ -18,6 +18,7 @@ pub const ReqGenParams = struct {
     no_tools: bool = false, // tool_choice none: no call reaches the client
     single_call: bool = false, // parallel_tool_calls:false / disable_parallel_tool_use:true
     once: bool = false, // zinc_once: nobody goes on with this chat once it is answered (docs/28)
+    background: bool = false, // zinc_background: held while any other request is answered
     chat: u32 = 0, // whose words these are (chatMark)
 };
 
@@ -139,6 +140,7 @@ pub fn genParams(root: ?std.json.ObjectMap, default_max: usize, default_sample: 
         out.chat = chatMark(v.string);
     };
     if (obj.get("zinc_once")) |v| out.once = v == .bool and v.bool;
+    if (obj.get("zinc_background")) |v| out.background = v == .bool and v.bool;
     if (obj.get("zinc_no_dash")) |v| out.sample.no_dash = v == .bool and v.bool; // engine/text_generation/choosing_words/dash.zig
     if (obj.get("presence_penalty")) |v| if (v != .null) {
         const f: f32 = switch (v) {

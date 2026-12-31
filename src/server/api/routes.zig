@@ -2,7 +2,6 @@
 const std = @import("std");
 const libc = @import("../../operating_systems/pc.zig").c;
 pub const chat = @import("../../engine/tokenizer/chat.zig");
-const think_req = @import("formats/think_req.zig");
 pub const repeat_guard = @import("../../engine/text_generation/choosing_words/repeat_guard.zig");
 pub const stops = @import("../../engine/text_generation/choosing_words/stops.zig");
 const ctx_limit = @import("status/ctx_limit.zig");
@@ -25,6 +24,7 @@ const http = @import("http.zig");
 const headers = @import("headers.zig");
 const server_state = @import("status/server_state.zig");
 const chat_request = @import("chat_request.zig");
+const chat_reply = @import("../reply.zig");
 pub const verdict = http.verdict;
 pub const resetEarlyHeaders = http.resetEarlyHeaders;
 pub const paramError = http.paramError;
@@ -272,26 +272,12 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
             reportChatFailure(fd, api.?, err, hs, null);
             return;
         };
-        reseed(cfg, lm, gp.seed);
-        lm.stops = .{ .tok = tok, .list = gp.stops };
-        defer lm.stops = .{};
-        const active = constrain(alloc, cfg, lm, tok, api_now, req_root, prompt.thinking) catch |err| {
+        var set: chat_reply.Setup = .{};
+        set.begin(alloc, tools_arena.allocator(), cfg, lm, tok, api_now, req_root, prompt.thinking, turn, gp) catch |err| {
             reportChatFailure(fd, api_now, err, hs, lm.last_fit);
             return;
         };
-        defer unconstrain(alloc, lm, active);
-        var think = think_req.budgetFor(tools_arena.allocator(), tok, req_root, prompt.thinking, turn, thinkClock()) catch |err| {
-            reportChatFailure(fd, api_now, err, hs, lm.last_fit);
-            return;
-        };
-        lm.think = if (think) |*b| b else null;
-        defer lm.think = null;
-        lm.once = gp.once;
-        lm.chat = gp.chat;
-        defer lm.once = false;
-        lm.guard_repeat = feats.repeat_guard; // a looping reply ends with finish length
-        lm.guard_skip = repeat_guard.toolSpan(tok); // a tool call's body is never cut
-        defer lm.guard_repeat = false;
+        defer set.end();
         // Both stream handlers write headers before any fallible generation work.
         (switch (api.?) {
             .openai => streamLiveOpenAi(fd, alloc, lm, tok, prompt, gp),
@@ -303,7 +289,7 @@ fn serveRequestInner(alloc: std.mem.Allocator, cfg: ServerConfig, req_in: []cons
     if (conv_turn.route(req)) |r| if (verdict(cfg, req, fd) == .ok) return conv_turn.serve(alloc, cfg, req, fd, r.kind, r.id);
     if (@import("../chat_history/draft.zig").route(req)) |id| if (verdict(cfg, req, fd) == .ok) return @import("../chat_history/draft.zig").serve(alloc, cfg, req, fd, id);
     if (std.mem.startsWith(u8, req, "GET ")) if (conv_api.split(std.mem.sliceTo(requestPath(req), '?'))) |sp| if (std.mem.eql(u8, sp.rest, "/stream") and verdict(cfg, req, fd) == .ok)
-        return conv_turn.follow(fd, sp.id);
+        return conv_turn.follow(alloc, cfg.conv_store, fd, sp.id);
     if (serveStatic(alloc, cfg, req, fd)) return;
     // B7 (C9): stream /zinc/files downloads instead of holding the file in RAM
     if (serveFileDownload(alloc, cfg, req, fd)) return;

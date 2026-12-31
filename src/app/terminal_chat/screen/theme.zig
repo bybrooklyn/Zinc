@@ -372,7 +372,6 @@ test "chat theme: the terminal's answer is read, and typed keys around it are ke
     try std.testing.expectEqualStrings("abc", keys.items);
 }
 
-
 fn env(k: [*:0]const u8) []const u8 {
     return if (libc.getenv(k)) |v| std.mem.span(v) else "";
 }

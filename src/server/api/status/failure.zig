@@ -112,6 +112,14 @@ pub const ChatFailure = struct {
     }
 };
 
+/// What a client is told about `err`, without the HTTP around it (the C ABI's sentence).
+pub fn failureText(arena: std.mem.Allocator, err: anyerror, fit: ?usize) []const u8 {
+    const f = ChatFailure.fromError(.openai, err, fit);
+    const v = std.json.parseFromSliceLeaky(std.json.Value, arena, f.body, .{ .allocate = .alloc_always }) catch return @errorName(err);
+    const m = (v.object.get("error") orelse return @errorName(err)).object.get("message") orelse return @errorName(err);
+    return m.string;
+}
+
 pub fn reportChatFailure(fd: libc.fd_t, api: chat.Api, err: anyerror, streaming: bool, fit: ?usize) void {
     reportChatFailureMode(fd, api, err, streaming, fit, .api);
 }

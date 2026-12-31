@@ -223,7 +223,6 @@ test "nothing found: no instructions" {
     try std.testing.expectEqualStrings("", got.text);
 }
 
-
 test "path helpers treat slash and backslash separators identically" {
     // '\' is a separator on Windows only; elsewhere it is an ordinary filename
     // byte, so a sibling directory literally named "root\\evil" is not beneath "root".

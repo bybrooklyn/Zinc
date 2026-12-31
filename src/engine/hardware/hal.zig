@@ -420,7 +420,6 @@ pub fn choose(ordinal: c_int) void {
     } else api = .vulkan;
 }
 
-
 test {
     _ = @import("hal_test.zig");
 }

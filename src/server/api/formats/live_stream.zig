@@ -17,6 +17,7 @@ const reply_json = @import("reply_json.zig");
 const request_settings = @import("../request_settings.zig");
 const prompt_tokens_zig = @import("../prompt_tokens.zig");
 const keep_waiting = @import("../keep_waiting.zig");
+const chat_reply = @import("../../reply.zig");
 pub const model_id = http.model_id;
 pub const startChunks = http.startChunks;
 pub const chunkHead = http.chunkHead;
@@ -170,21 +171,13 @@ pub fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Ses
     const LiveCtx = struct {
         fd: libc.fd_t,
         alloc: std.mem.Allocator,
-        tok: *const bpe.Tokenizer,
-        dec: stream_decoder.StreamDecoder,
-        filt: stops.StopFilter = .{ .stops = &.{} },
-        safe: std.ArrayList(u8) = .empty,
-        tool_idx: usize = 0,
-        pol: grammar_req.ToolPolicy = .{},
-        ended: bool = false, // single_call: a second call arrived; end there
+        d: chat_reply.Decode,
         chunk_end: []const u8,
         lm: *engine.Session,
         prompt_len: usize,
         timings_per_token: bool,
         raw_reasoning: bool,
         reasoning_open: bool = false,
-        end_think: ?u32, // null: not thinking (any more)
-        reasoning: usize = 0,
 
         fn emitTiming(self: *@This()) !void {
             const stats = ChatTimings.measure(self.lm.generation_usage.?.*, self.prompt_len, ChatTimings.cachedOf(self.lm));
@@ -215,57 +208,39 @@ pub fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Ses
             self.reasoning_open = false;
             try self.emitText("content", "</think>");
         }
-        fn onEvent(self: *@This(), ev: stream_decoder.Event) !void {
+        pub fn piece(self: *@This(), kind: stream_decoder.EventKind, data: []const u8) !void {
+            if (kind == .thinking) {
+                if (!self.raw_reasoning) return self.emitText("reasoning_content", data);
+                if (!self.reasoning_open) {
+                    try self.emitText("content", "<think>");
+                    self.reasoning_open = true;
+                }
+                return self.emitText("content", data);
+            }
+            try self.closeReasoning();
+            try self.emitText("content", data);
+        }
+        pub fn call(self: *@This(), index: usize, raw: []const u8) !void {
             var buf: std.ArrayList(u8) = .empty;
             defer buf.deinit(self.alloc);
-            switch (ev.kind) {
-                .thinking => {
-                    if (!self.raw_reasoning) return self.emitText("reasoning_content", ev.data);
-                    if (!self.reasoning_open) {
-                        try self.emitText("content", "<think>");
-                        self.reasoning_open = true;
-                    }
-                    try self.emitText("content", ev.data);
-                },
-                .text => {
-                    try self.closeReasoning();
-                    try self.emitText("content", ev.data);
-                },
-                .tool_call => {
-                    if (self.pol.no_tools) return;
-                    if (self.pol.single_call and self.tool_idx > 0) {
-                        self.ended = true;
-                        return;
-                    }
-                    try self.closeReasoning();
-                    const tc = try parseToolCallAlloc(self.alloc, ev.data);
-                    defer tc.deinit(self.alloc);
-                    var hbuf: [384]u8 = undefined;
-                    const head = std.fmt.bufPrint(&hbuf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{d},\"id\":\"call_zinc_{x}_{d}\",\"type\":\"function\",\"function\":{{\"name\":\"", .{ chunkHead(), self.tool_idx, responses.newId(), self.tool_idx }) catch return;
-                    self.tool_idx += 1;
-                    reqlog.tool();
-                    try buf.appendSlice(self.alloc, head);
-                    try appendJsonEscaped(self.alloc, &buf, tc.name);
-                    try buf.appendSlice(self.alloc, "\",\"arguments\":\"");
-                    try appendJsonEscaped(self.alloc, &buf, tc.arguments);
-                    try buf.appendSlice(self.alloc, "\"}}]},\"finish_reason\":null}]");
-                    try buf.appendSlice(self.alloc, self.chunk_end);
-                    try writeAll(self.fd, buf.items);
-                },
-                .stop => {},
-            }
+            try self.closeReasoning();
+            const tc = try parseToolCallAlloc(self.alloc, raw);
+            defer tc.deinit(self.alloc);
+            var hbuf: [384]u8 = undefined;
+            const head = std.fmt.bufPrint(&hbuf, "{s}\"choices\":[{\"index\":0,\"delta\":{{\"tool_calls\":[{\"index\":{d},\"id\":\"call_zinc_{x}_{d}\",\"type\":\"function\",\"function\":{{\"name\":\"", .{ chunkHead(), index, responses.newId(), index }) catch return;
+            reqlog.tool();
+            try buf.appendSlice(self.alloc, head);
+            try appendJsonEscaped(self.alloc, &buf, tc.name);
+            try buf.appendSlice(self.alloc, "\",\"arguments\":\"");
+            try appendJsonEscaped(self.alloc, &buf, tc.arguments);
+            try buf.appendSlice(self.alloc, "\"}}]},\"finish_reason\":null}]");
+            try buf.appendSlice(self.alloc, self.chunk_end);
+            try writeAll(self.fd, buf.items);
         }
         fn onToken(self: *@This(), id: u32) !void {
-            if (self.end_think) |e| {
-                if (id == e) self.end_think = null else self.reasoning += 1;
-            }
+            self.d.count(id);
             if (shutdown.requested()) return error.ShuttingDown;
-            var tmp: std.ArrayList(u8) = .empty;
-            defer tmp.deinit(self.alloc);
-            try self.tok.appendDecodedTokenMarked(self.alloc, &tmp, id);
-            try self.filt.push(self.alloc, tmp.items, &self.safe);
-            try self.dec.feed(self.safe.items, self, onEvent);
-            if (self.filt.hit != null or self.ended) return error.StopSequence;
+            try self.d.push(self, id);
             if (self.timings_per_token) try self.emitTiming();
             try tickSse(self.fd, .openai);
             try checkConnection(self.fd);
@@ -279,20 +254,14 @@ pub fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Ses
     var ctx = LiveCtx{
         .fd = fd,
         .alloc = alloc,
-        .tok = tok,
-        .dec = stream_decoder.StreamDecoder.initWithThinking(alloc, prompt.thinking),
-        .filt = .{ .stops = gp.stops },
+        .d = .init(alloc, tok, prompt.thinking, gp.stops, .{ .no_tools = gp.no_tools, .single_call = gp.single_call }),
         .chunk_end = chunk_end,
         .lm = lm,
         .prompt_len = prompt_ids.len,
         .timings_per_token = gp.timings_per_token,
         .raw_reasoning = gp.raw_reasoning,
-        .end_think = if (prompt.thinking) tok.special_to_id.get("</think>") else null,
-        .pol = .{ .no_tools = gp.no_tools, .single_call = gp.single_call },
     };
-    defer ctx.filt.deinit(alloc);
-    defer ctx.safe.deinit(alloc);
-    defer ctx.dec.deinit();
+    defer ctx.d.deinit();
     var usage: engine.Session.GenerationUsage = .{ .begin_ns = engine.Session.monoNs() };
     lm.generation_usage = &usage;
     defer lm.generation_usage = null;
@@ -303,21 +272,20 @@ pub fn streamLiveOpenAi(fd: libc.fd_t, alloc: std.mem.Allocator, lm: *engine.Ses
         if (err != error.StopSequence) return err;
         http.reply_truncated = false;
     }
-    try ctx.dec.feed(ctx.filt.rest(), &ctx, LiveCtx.onEvent);
-    try ctx.dec.flush(&ctx, LiveCtx.onEvent);
+    try ctx.d.finish(&ctx);
     try ctx.closeReasoning();
     // a choices-less chunk only for clients that asked for one (llama.cpp's web UI sends
     // timings_per_token for its tokens/s)
     if (gp.include_usage or gp.timings_per_token) try ctx.emitTiming();
 
-    const finish = if (ctx.tool_idx > 0) "tool_calls" else if (http.reply_truncated or ctx.dec.cut_tool) "length" else "stop";
-    owes(ctx.tool_idx > 0);
+    const finish = if (ctx.d.tool_idx > 0) "tool_calls" else if (http.reply_truncated or ctx.d.dec.cut_tool) "length" else "stop";
+    owes(ctx.d.tool_idx > 0);
     const chunk_head = chunkHead();
     var end_buf: [512]u8 = undefined;
     const end_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{s}\"}}]{s}", .{ chunk_head, finish, chunk_end });
     try writeAll(fd, end_msg);
     if (gp.include_usage) {
-        const u = chat_usage.of(prompt_ids.len, lm.reused_tokens, usage.tokens, ctx.reasoning);
+        const u = chat_usage.of(prompt_ids.len, lm.reused_tokens, usage.tokens, ctx.d.reasoning);
         const usage_msg = try std.fmt.bufPrint(&end_buf, "{s}\"choices\":[],\"usage\":{f},\"decode_time_ns\":{d}}}\n\n", .{ chunk_head, std.json.fmt(u, .{}), usage.decodeNs() });
         try writeAll(fd, usage_msg);
     }

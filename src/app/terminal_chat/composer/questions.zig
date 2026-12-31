@@ -13,6 +13,7 @@ const progress = @import("../screen/progress.zig");
 const hand_zig = @import("../screen/hand.zig");
 const far_clip = @import("../typing/far_clip.zig");
 const loop = @import("../loop.zig");
+const panel_zig = @import("../screen/panel.zig");
 pub const Panel = loop.Panel;
 const Composer = loop.Composer;
 const oneLine = loop.oneLine;
@@ -43,7 +44,7 @@ pub fn room(b: *Composer) void {
     b.tidy_at = term.nowMs();
     b.dock.unlock();
     if (go) term.ring(); // the box may be asleep (nap)
-    if (go) shorten.run(b.c, "", .{ .ctx = b, .f = wanted }) catch {};
+    if (go) shorten.run(b.c, "", .{ .ctx = b, .f = wanted }, false) catch {};
     b.dock.lock();
     b.tidy = false;
     b.dock.unlock();
@@ -70,11 +71,52 @@ pub fn job(b: *Composer) !void {
     b.ahead();
 }
 
+/// What /superverify found while nobody typed: tried, and what is shown to be so starts a turn.
+pub fn audit(b: *Composer) !void {
+    const c = b.c;
+    b.dock.lock();
+    const typing = b.ed.line().len > 0;
+    b.dock.unlock();
+    if (typing) return; // (the box asks again once the line is empty)
+    var t: std.ArrayList(u8) = .empty;
+    defer t.deinit(c.gpa);
+    b.auditing = true;
+    defer b.auditing = false;
+    c.audit.yields = .{ .ctx = b, .f = taken };
+    defer c.audit.yields = null;
+    _ = try @import("../permissions/audit_run.zig").deliver(c, true, &t);
+    c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
+    if (t.items.len == 0) return b.ahead();
+    b.auditing = false;
+    c.audit.yields = null;
+    try c.note("Found something: fixing it.", .{});
+    _ = try oneLine(c, t.items);
+    if (b.stop.load(.acquire)) c.audit.held = true; // (stopped: the rest waits for the user)
+    c.diag.flush(c.gpa, &b.dock.w, c.disp.color);
+    b.room();
+    b.ahead();
+}
+
 pub fn wanted(ctx: *anyopaque) bool {
     const b = of(ctx);
     b.dock.lock();
     defer b.dock.unlock();
     return b.eof or b.waiting.any();
+}
+
+/// Nothing goes on and nothing waits: what ended or was found meanwhile is taken up.
+pub fn owed(b: *Composer) void {
+    if (b.busy or b.tidy or b.panel != null or b.waiting.items.items.len > 0) return;
+    if (b.jobs()) |s| if (s.news() != null or s.stray() != null) return b.push(.job) catch {};
+    if (b.ed.line().len == 0 and b.c.audit.ready(b.c.io)) b.push(.audit) catch {};
+}
+
+/// The user wants the chat, or is writing to it: what /superverify tries by itself waits.
+pub fn taken(ctx: *anyopaque) bool {
+    const b = of(ctx);
+    b.dock.lock();
+    defer b.dock.unlock();
+    return b.eof or b.waiting.any() or b.ed.line().len > 0;
 }
 
 /// What may come after a command by now, for the menu.
@@ -100,6 +142,7 @@ pub fn next(b: *Composer) ?Waiting.What {
     while (!b.c.leave.now()) {
         if (b.waiting.popBut(begin.holds(b.c))) |x| {
             if (x == .line) b.reads = false;
+            if (x == .line) b.c.audit.held = false;
             b.busy = true;
             b.since = term.nowMs();
             b.quiet = b.since;
@@ -123,6 +166,156 @@ pub fn take(ctx: *anyopaque) ?ed_zig.Line {
     b.dock.lock();
     defer b.dock.unlock();
     return b.waiting.take();
+}
+
+// ---- for another screen ----
+
+/// What stands in the question panel, for another screen: a copy of its questions (on
+/// `arena`) and the generation they stand under. Null: no panel stands, or it is answered
+/// and clearing. Only the questions are copied: what was typed for one, secret or not,
+/// stays in the panel and is never copied out.
+pub const Standing = struct {
+    gen: u64,
+    questions: []const panel_zig.Question,
+};
+
+/// A line from another screen, from any thread. It enters the same queue a typed and sent
+/// line enters, so mid-turn it steers (`take`) and at rest `next` hands it over like one.
+/// Chosen here: a line that, trimmed, starts with "/" or "!" is refused (false, and
+/// nothing is queued), never sent on as plain text. From another screen it must not run
+/// as a command or as a line for the user's shell, and its words are not mangled instead.
+pub fn remotePush(b: *Composer, s: []const u8) !bool {
+    const t = std.mem.trimStart(u8, s, " \t\r\n");
+    if (t.len == 0 or t[0] == '/' or t[0] == '!') return false;
+    const shown = try b.c.gpa.dupe(u8, s);
+    errdefer b.c.gpa.free(shown);
+    b.dock.lock();
+    defer b.dock.unlock();
+    try b.push(.{ .line = .{ .shown = shown } });
+    return true;
+}
+
+/// Stop, from any thread: the same effect Esc (and Ctrl+C) have while something goes on
+/// (`halt`). The running step is stopped, and a standing panel is closed. At rest it does
+/// nothing, as Esc does: a draft in the line is the terminal user's, and is not wiped.
+pub fn remoteStop(b: *Composer) void {
+    b.dock.lock();
+    defer b.dock.unlock();
+    if (!b.busy and b.panel == null) return;
+    b.halt();
+    b.cond.signal(b.c.io); // (a panel waiting in `ask` wakes and closes)
+}
+
+/// The standing panel's questions and generation, a copy on `arena`; see `Standing`.
+pub fn standing(b: *Composer, arena: std.mem.Allocator) !?Standing {
+    b.dock.lock();
+    defer b.dock.unlock();
+    const p = b.panel orelse return null;
+    if (p.state != .open) return null;
+    const qs = try arena.alloc(panel_zig.Question, p.qs.len);
+    for (p.qs, qs) |q, *copy| {
+        copy.* = q;
+        copy.head = try arena.dupe(u8, q.head);
+        copy.text = try arena.dupe(u8, q.text);
+        copy.note = try arena.dupe(u8, q.note);
+        copy.also = try arena.dupe(u8, q.also);
+        copy.block = try arena.dupe(u8, q.block);
+        copy.hot = try arena.dupe([2]u32, q.hot);
+        copy.other = try arena.dupe(u8, q.other);
+        const cs = try arena.alloc(panel_zig.Choice, q.choices.len);
+        for (q.choices, cs) |c, *cc| {
+            cc.* = c;
+            cc.label = try arena.dupe(u8, c.label);
+            cc.note = try arena.dupe(u8, c.note);
+        }
+        copy.choices = cs;
+    }
+    return .{ .gen = b.panel_gen, .questions = qs };
+}
+
+/// Answer the standing panel from another screen, from any thread, as one step under the
+/// same lock the box's thread holds while it feeds keys (`run`): no key of the terminal
+/// interleaves, and the first answer wins. `answers`, one per question and in the panel's
+/// own words: a choice's label (for one that takes many, the labels with ", " between
+/// them, as the panel writes them), or what was typed for the one to type, which for one
+/// that takes many stands after its labels the same way. False: nothing stands, `gen` is
+/// stale, the panel is one only the terminal may answer (sudo_panel.zig), or an answer
+/// is neither. Then nothing is changed: every answer is judged before any is put in.
+pub fn remoteAnswer(b: *Composer, gen: u64, answers: []const []const u8) !bool {
+    const Plan = struct {
+        picked: u32 = 0,
+        cur: usize = 0,
+        typed: []const u8 = "",
+        other: bool = false,
+
+        fn of(q: panel_zig.Question, s: []const u8) ?@This() {
+            const choices = q.choices[0..@min(q.choices.len, panel_zig.max_choices)];
+            const other_at = choices.len; // where the one to type stands (panel.zig's count)
+            for (choices, 0..) |c, j| if (std.mem.eql(u8, s, c.label)) return .{ .picked = @as(u32, 1) << @intCast(j), .cur = j };
+            if (s.len == 0) {
+                if (q.blank and q.other.len > 0) return .{ .cur = other_at, .other = true };
+                return null;
+            }
+            if (q.many) {
+                var pl: @This() = .{};
+                var rest = s;
+                var sep_after = false; // (the last label was taken, and ", " with it)
+                while (rest.len > 0) {
+                    var best: ?usize = null;
+                    var best_len: usize = 0;
+                    for (choices, 0..) |c, j| if (c.label.len > best_len and std.mem.startsWith(u8, rest, c.label)) {
+                        best = j;
+                        best_len = c.label.len;
+                    };
+                    const j = best orelse break;
+                    const after = rest[best_len..];
+                    if (after.len == 0) {
+                        pl.picked |= @as(u32, 1) << @intCast(j);
+                        pl.cur = j;
+                        rest = "";
+                        sep_after = false;
+                        break;
+                    }
+                    if (!std.mem.startsWith(u8, after, ", ")) break;
+                    pl.picked |= @as(u32, 1) << @intCast(j);
+                    pl.cur = j;
+                    rest = after[2..];
+                    sep_after = rest.len == 0;
+                }
+                if (sep_after) return null; // ("Tests, " ends in nothing)
+                if (pl.picked != 0 and rest.len == 0) return pl;
+                if (q.other.len == 0) return null;
+                pl.other = true;
+                pl.typed = if (pl.picked != 0) rest else s;
+                pl.cur = other_at;
+                return pl;
+            }
+            if (q.other.len == 0) return null;
+            return .{ .cur = other_at, .other = true, .typed = s };
+        }
+    };
+    b.dock.lock();
+    defer b.dock.unlock();
+    const p = b.panel orelse return false;
+    if (p.state != .open or b.eof or b.stop.load(.acquire) or gen != b.panel_gen or p.local or p.aside != null or p.board != null or p.qs.len == 0 or answers.len != p.qs.len) return false;
+    var plans: [panel_zig.max_questions]Plan = undefined; // the first qs.len are judged below
+    for (p.qs, answers, 0..) |q, s, i| plans[i] = Plan.of(q, s) orelse return false;
+    // room for what was typed, before any of it is put in: should that fail, the panel is as it was
+    for (plans[0..p.qs.len], 0..) |pl, i| if (pl.other and pl.typed.len > 0) try p.typed[i].ensureTotalCapacity(p.gpa, pl.typed.len);
+    for (plans[0..p.qs.len], 0..) |pl, i| {
+        // what the terminal typed for it so far goes: a remote answer replaces it, whole
+        std.crypto.secureZero(u8, p.typed[i].allocatedSlice());
+        p.typed[i].clearRetainingCapacity();
+        p.picked[i] = pl.picked;
+        p.cur[i] = pl.cur;
+        if (pl.other) {
+            p.picked[i] |= @as(u32, 1) << @intCast(@min(p.qs[i].choices.len, panel_zig.max_choices));
+            if (pl.typed.len > 0) p.typed[i].appendSliceAssumeCapacity(pl.typed);
+        }
+    }
+    p.state = .done;
+    b.cond.signal(b.c.io); // (`ask` wakes, and clears the panel: the generation moves on)
+    return true;
 }
 
 /// Show a question and wait for its end. What was being typed stays in the line.
@@ -149,9 +342,11 @@ pub fn ask(ctx: *anyopaque, p: *Panel) void {
     b.asked_for = p.own and b.handed;
     b.typing = if (b.asked_for) now else if (now - b.last_key < 700) b.last_key + 700 else now + 200;
     b.panel = p;
+    b.panel_gen += 1; // (it stands: answers naming an older generation are stale)
     term.ring(); // (it stands there at once)
     defer {
         b.panel = null;
+        b.panel_gen += 1; // (it cleared)
         b.quiet = term.nowMs();
         term.ring(); // (the line is back at once)
         if (p.pasting) { // the rest of it comes yet: text for the line, no keys

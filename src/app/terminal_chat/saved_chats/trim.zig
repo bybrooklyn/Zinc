@@ -173,7 +173,7 @@ pub fn reply(c: *Chat, sink: turn.Sink) !turn.Reply {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     var look: Looking = .{ .sink = sink, .io = c.io, .t0 = wire.ms(c.io) };
-know(ar.allocator(), c.io, &c.convo, x, try tops(c, ar.allocator()), .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../../other_ai_providers/connection/conn.zig").stopped(c.gpa) else e;
+    know(ar.allocator(), c.io, &c.convo, x, try tops(c, ar.allocator()), .{ .ctx = &look, .f = Looking.stop }) catch |e| return if (e == error.Interrupted) @import("../../other_ai_providers/connection/conn.zig").stopped(c.gpa) else e;
     if (look.told) if (sink.waits) |f| f(sink.ctx, "");
     if (c.eng.remote.who) |w| c.convo.search = w.s.d.search == .anthropic;
     try c.convo.meet(x.by, c.eng.remote.project, x.effort(c.convo.think), x.usual());

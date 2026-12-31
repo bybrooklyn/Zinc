@@ -581,7 +581,6 @@ pub const Model = struct {
     }
 };
 
-
 /// Every PLE head's rows inside the table: not empty (the hash is taken modulo its size).
 pub fn pleHeadsOk(sizes: []const u64, offs: []const u64, total_rows: usize) bool {
     for (sizes, offs) |n, o| {

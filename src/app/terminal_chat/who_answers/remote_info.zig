@@ -100,7 +100,6 @@ pub const Bar = struct {
             if (s.len == 0) continue;
             if (w.end == 0 and p == .model) b.wn = s.len;
             w.print("{s}{s}", .{ if (w.end > 0 and !std.mem.endsWith(u8, w.buffered(), text.sep)) text.sep else "", s }) catch {};
-
         }
         b.rn = std.mem.trimEnd(u8, w.buffered(), " ").len;
     }

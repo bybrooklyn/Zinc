@@ -42,6 +42,8 @@ const progress = @import("screen/progress.zig");
 const hand_zig = @import("screen/hand.zig");
 const far_clip = @import("typing/far_clip.zig");
 const at_mouse = @import("typing/at_mouse.zig");
+const remote_ctl = @import("permissions/remote_ctl.zig");
+const remote_srv = @import("permissions/remote_srv.zig");
 const questions = @import("composer/questions.zig");
 const reading_zig = @import("composer/reading.zig");
 const views = @import("composer/views.zig");
@@ -90,6 +92,12 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer still.ar.deinit();
     var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .color = c.disp.color }, .ed = .init(c.gpa, &hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu, .flat = if (c.coder) |k| k.ground != null else false }, .waiting = .{ .gpa = c.gpa } };
     defer b.deinit();
+    var ctl: remote_ctl.Ctl = .{ .chat = remote_srv.forComposer(&b) }; // /remote's, for this box's life
+    c.ctl = &ctl;
+    defer {
+        ctl.stopAll(c); // leaving the chat stops it, whatever the setting
+        c.ctl = null;
+    }
     b.far = term.far();
     b.tty = &raw;
     if (std.fs.path.dirname(hist_path)) |d| if (std.fs.path.join(c.gpa, &.{ d, "commands.json" })) |p| {
@@ -208,6 +216,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         term.ring(); // (its thread waits for a key)
     }
     if (c.own_start == .ask) try begin.first(c, .ask);
+    ctl.atStart(c); // chat.remote: on, off, or asked once here (never in -p, a pipe, or a test)
     work: while (blk: {
         b.offer();
         break :blk b.next();
@@ -233,6 +242,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         },
         .wake => b.ahead(),
         .job => try b.job(),
+        .audit => try b.audit(),
         .stands => {
             const back_ = try begin.over(c) == .back;
             if (back_) try b.giveBack(true) else b.ahead();
@@ -272,6 +282,7 @@ pub const Composer = struct {
     next_at: i64 = 0,
     lit_at: i64 = 0,
     was_busy: bool = false,
+    auditing: bool = false, // what /superverify found is tried, or fixed
     tidy: bool = false, // room is made in the conversation while the user reads
     held_at: i64 = 0, // a message waits since then, though nothing goes on
     tidy_at: i64 = 0,
@@ -297,6 +308,7 @@ pub const Composer = struct {
     stop: std.atomic.Value(bool) = .init(false),
     quit: std.atomic.Value(bool) = .init(false),
     panel: ?*Panel = null, // a question stands instead of the line
+    panel_gen: u64 = 0, // bumped when a panel stands or clears; a remote answer names the one standing
     last_key: i64 = 0,
     came: i64 = 0, // when the window got the keyboard, or lost it
     looks: ?bool = null, // the window has the keyboard (null: this terminal does not say)
@@ -396,6 +408,14 @@ pub const Composer = struct {
     pub const ahead = questions.ahead;
     pub const room = questions.room;
     pub const job = questions.job;
+    pub const audit = questions.audit;
+    pub const owed = questions.owed;
+    pub const taken = questions.taken;
+    pub const Standing = questions.Standing;
+    pub const remotePush = questions.remotePush;
+    pub const remoteStop = questions.remoteStop;
+    pub const standing = questions.standing;
+    pub const remoteAnswer = questions.remoteAnswer;
     const wanted = questions.wanted;
     pub const offer = questions.offer;
     pub const next = questions.next;

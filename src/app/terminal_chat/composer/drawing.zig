@@ -156,6 +156,7 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
         .who = sb.wn,
         .menu = if (b.ed.searching) &.{} else b.menu.rows(),
         .ghost = b.ghost(),
+        .skills = b.menu.skills,
     };
     if (b.c.coder) |k| v.says(k.modeShown());
     var wb: [Waiting.shown]Row = undefined;
@@ -163,13 +164,15 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
     v.tone = b.theme.user.seq();
     var nb: [400]u8 = undefined;
     var sbuf: [400]u8 = undefined;
-    var rb: [64]u8 = undefined;
+    var rb: [128]u8 = undefined;
     var pb: std.Io.Writer.Allocating = .init(b.c.gpa);
     defer pb.deinit();
     var hw: std.Io.Writer.Allocating = .init(b.c.gpa);
     defer hw.deinit();
     var gb: [96]u8 = undefined;
     var mb: [96]u8 = undefined;
+    var cbuf: [48]u8 = undefined;
+    const checking = b.c.audit.progress(b.c.io, &cbuf); // /superverify's thread is at work
     b.coming(&v, now, &mb);
     const held = b.heldBack(&hw.writer, &v);
     v.sent = hw.written();
@@ -194,7 +197,7 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
         v.tail = sb.tail();
         v.deep = if (b.dock.rows < 20) 0 else 3;
         v.spin = b.turn(now);
-        const what = if (b.stop.load(.acquire)) "Ending the step" else if (b.eof) "Finishing this step, then it closes" else sb.now();
+        const what = if (b.stop.load(.acquire)) "Ending the step" else if (b.eof) "Finishing this step, then it closes" else if (b.auditing) checking orelse "Trying a finding" else sb.now();
         v.now = b.steady(what, now);
         if (std.mem.eql(u8, v.now, what)) {
             v.read = sb.read;
@@ -204,6 +207,7 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
         var ca: [16]u8 = undefined;
         var cb: [16]u8 = undefined;
         var w: std.Io.Writer = .fixed(&rb);
+        if (!b.auditing) if (checking) |p| w.print("{s}" ++ text.sep, .{p}) catch {};
         if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
         if (left(now - sb.since, sb.read)) |secs| w.print("about {d}s left" ++ text.sep, .{secs}) catch {};
         if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
@@ -238,6 +242,11 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
             b.warm(&v, now, now - b.held_at);
             v.figures = figures(&nb, now - b.held_at, 0);
         }
+        if (!held and !b.waiting.any()) if (checking) |p| {
+            v.spin = b.turn(now);
+            v.now = p;
+            b.warm(&v, now, 0);
+        };
         if (!held) v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
     }
     if (b.waiting.open != null) v.left = "enter keeps the change" ++ text.sep ++ "empty it to drop the message" ++ text.sep ++ "esc leaves it as it was" else if (cmds.own(v.line) != null) v.left = "enter runs it in your shell, and Zinc sees what it says";
@@ -254,7 +263,7 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
     var uw: std.Io.Writer.Allocating = .init(ar.allocator());
     const all = b.listed(ar.allocator(), b.under.on != null and b.under.all) catch &.{};
     b.under.follow(all);
-    if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, b.dock.color, now) catch {};
+    if (all.len > 0) b.under.rows(&uw.writer, all, @max(2, (b.dock.rows -| 8) / 2), b.dock.wide() - 2, if (b.dock.color) b.theme.blue.seq() else null, now) catch {};
     v.under = uw.written();
     v.listed = b.under.on != null;
     if (v.listed and v.left.len == 0) v.left = if (b.dock.scr != null) "enter looks inside" ++ text.sep ++ "esc goes back" else "esc goes back"; // (the terminal's own history has no place for it)

@@ -89,6 +89,11 @@ pub fn bufferedHook(ctx: *anyopaque) anyerror!void {
     try tickJson(f.*);
 }
 
+fn bufferedStop(ctx: *anyopaque) anyerror!void {
+    const f: *const libc.fd_t = @ptrCast(@alignCast(ctx));
+    try checkConnection(f.*);
+}
+
 fn generateBuffered(fd: ?libc.fd_t, lm: *engine.Session, alloc: std.mem.Allocator, prompt: []const u32, max_tokens: usize, stop_id: ?u32, sample: sampler.SampleParams, tok: ?*const bpe.Tokenizer, stop_list: []const []const u8) ![]u32 {
     const Buffer = struct {
         fd: ?libc.fd_t,
@@ -121,7 +126,7 @@ fn generateBuffered(fd: ?libc.fd_t, lm: *engine.Session, alloc: std.mem.Allocato
     // a long prefill notices a client that left between chunks, not only at the first token,
     // and sends early headers + whitespace keep-alives (tickJson) while it runs
     var hook_fd = fd orelse -1;
-    if (fd != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook_fd), .f = bufferedHook };
+    if (fd != null) lm.st.chunk_hook = .{ .ctx = @ptrCast(&hook_fd), .f = bufferedHook, .stop = bufferedStop };
     defer if (fd != null) {
         lm.st.chunk_hook = null;
     };
@@ -185,7 +190,7 @@ pub fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req:
     const who = access.caller(cfg.api_key, peerOf(cfg, fd), req);
     if (try zincRoutes(alloc, cfg, req, who)) |r| return r;
     // a keyless remote caller (a tailnet browser) gets the model folder's name, not the host path
-    if (getRoute(req_line, "/props")) return props(alloc, cfg, who.peer == .loopback or who.keyed);
+    if (getRoute(req_line, "/props")) return props(alloc, cfg, who.peer == .loopback or who.peer == .owner or who.keyed);
     if (getRoute(req_line, "/slots")) return slotsResponse(alloc, cfg);
     if (getRoute(req_line, "/zinc/stats")) return .{ .status = "200 OK", .content_type = "application/json", .body = try zstats.json(alloc, engineStats(cfg)) };
     if (getRoute(req_line, "/zinc/setup/status")) return .{ .status = "200 OK", .content_type = "application/json", .body = try setup_web.status(alloc, hasModel(cfg)) };
@@ -202,6 +207,8 @@ pub fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req:
     if (try tools_http.route(alloc, cfg, req)) |r| return r;
 
     if (getRoute(req_line, "/health")) {
+        // up or not, and which model: the rest counts and times other people's chats
+        if (access.keylessGuest(who)) return .{ .status = "200 OK", .content_type = "application/json", .body = try std.fmt.allocPrint(alloc, "{{\"status\":\"{s}\",\"engine\":\"zinc\",\"model\":\"{s}\",\"model_loaded\":{}}}", .{ if (gpuState(cfg).degraded()) "degraded" else "ok", model_id, cfg.model_path != null }) };
         var pre_buf: [512]u8 = undefined;
         const st = http.started_s.load(.monotonic);
         const r = http.last_rate.load(.monotonic);
@@ -264,7 +271,7 @@ pub fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req:
             .owned_by = "zinc",
             .created = http.started_s.load(.monotonic),
             .status = .{ .value = "loaded" },
-            .path = if (who.peer == .loopback or who.keyed) cfg.model_path orelse "" else std.fs.path.basename(cfg.model_path orelse ""),
+            .path = if (who.peer == .loopback or who.peer == .owner or who.keyed) cfg.model_path orelse "" else std.fs.path.basename(cfg.model_path orelse ""),
             .context_length = contextSize(cfg),
             .architecture = .{ .input_modalities = if (hasVision(cfg))
                 @as([]const []const u8, &.{ "text", "image" })
@@ -356,8 +363,10 @@ pub fn handleRequestWithSocket(alloc: std.mem.Allocator, cfg: ServerConfig, req:
             lm.generation_usage = &measurements;
             defer lm.generation_usage = null;
             lm.once = gp.once;
+            lm.background = gp.background;
             lm.chat = gp.chat;
             defer lm.once = false;
+            defer lm.background = false;
             lm.guard_repeat = feats.repeat_guard;
             lm.guard_skip = repeat_guard.toolSpan(tok);
             defer lm.guard_repeat = false;

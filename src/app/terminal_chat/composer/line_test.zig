@@ -20,6 +20,7 @@ test "chat composer: Enter does not wait for the history's file, nor any key aft
     const path = try std.fs.path.join(a, &.{ dir, "chat_history" });
     defer a.free(path);
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = io;
     c.coder = null;
@@ -62,6 +63,7 @@ test "chat composer: Enter does not wait for the history's file, nor any key aft
 test "chat composer: ? shows the keys and is no message; Esc twice at rest goes back to a message" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -119,6 +121,7 @@ test "chat composer: ? shows the keys and is no message; Esc twice at rest goes 
 test "chat composer: Up goes on through what was sent, over commands too; one that is changed has its list again" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;

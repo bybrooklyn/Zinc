@@ -65,7 +65,6 @@ pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, sk
         for (&out, 0..) |*o, i| {
             const w: @TypeOf(with) = @bitCast(@as(u7, i));
             o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("../subagents/subagent.zig").json_far else @import("../subagents/subagent.zig").json) ++ (if (w.run) "," ++ (if (w.whole) whole_json else if (w.screen and !win) run_screen_json else run_json) ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
-
         }
         break :blk out;
     };
@@ -1008,7 +1007,6 @@ pub const Coder = struct {
         };
     }
 
-
     /// A command under --whole-machine: as the user, in any folder, and with no way back by /undo.
     fn anywhere(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
         const cache = c.cache orelse return bad(a, "run_command", "there are no commands on this system");
@@ -1257,7 +1255,6 @@ pub const Coder = struct {
         defer apart.wait(sink, false); // (before the time is counted: that is this call's)
         return judge.ask(a, x.server, of, sink.ctx, sink.stop);
     }
-
 
     /// In a chat with web text or private files a sandboxed command waits here at each new host.
     pub const Gate = struct {

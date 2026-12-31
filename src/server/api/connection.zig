@@ -5,6 +5,8 @@ const chat = @import("../../engine/tokenizer/chat.zig");
 const ledger = @import("../../engine/memory_planner/mem.zig");
 pub const shutdown = @import("../../operating_systems/shutdown.zig");
 const peer_uid = @import("../access/peer_uid.zig");
+const access = @import("../access/access.zig");
+const tenant = @import("../../engine/tenant.zig");
 const conv_turn = @import("../chat_history/conv_turn.zig");
 const request_cancel = @import("status/request_cancel.zig");
 const http = @import("http.zig");
@@ -17,7 +19,6 @@ pub const jsonShape = http.jsonShape;
 pub const waitForModel = http.waitForModel;
 const ServerConfig = http.ServerConfig;
 const nowMs = http.nowMs;
-const peerOf = http.peerOf;
 const ownerOf = http.ownerOf;
 const isEmbedPost = http.isEmbedPost;
 const refuse = http.refuse;
@@ -41,7 +42,7 @@ const loopback_reserve = 16;
 /// Answer `cfd` on its own thread, or 503 and close it when max_connections are open
 /// (for a peer other than loopback, max_connections - loopback_reserve).
 pub fn dispatch(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) void {
-    const cap: usize = if (peerOf(cfg, cfd) == .loopback) max_connections else max_connections - loopback_reserve;
+    const cap: usize = if ((cfg.test_peer orelse access.ofFd(cfd)) == .loopback) max_connections else max_connections - loopback_reserve;
     if (http.open_connections.fetchAdd(1, .acq_rel) >= cap) {
         _ = http.open_connections.fetchSub(1, .acq_rel);
         sendHttp(cfd, "503 Service Unavailable", "application/json", "{\"error\":{\"type\":\"overloaded\",\"message\":\"too many connections\"}}");
@@ -73,7 +74,9 @@ fn connectionThread(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t)
 pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) void {
     @setRuntimeSafety(true);
     defer _ = libc.close(cfd);
-    http.stranger = peer_uid.of(cfd) == .stranger; // now: once the client closes, nobody can say
+    http.program = peer_uid.of(cfd); // now: once the client closes, nobody can say
+    tenant.current = 0;
+    defer tenant.current = 0;
     const max_req_bytes: usize = 16 * 1024 * 1024;
     const max_header_bytes: usize = 64 * 1024;
     var tmp: [8192]u8 = undefined;
@@ -136,6 +139,8 @@ pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) v
                 // peer's body is never read, let alone parsed (JSON costs ~350x its size)
                 const v = verdict(cfg, req_buf.items[0..hdr_end.?], cfd);
                 if (v != .ok) return refuse(cfd, v, req_buf.items[0..hdr_end.?]);
+                // whose cache this request may use (engine/tenant.zig)
+                tenant.current = access.tenantOf(ownerOf(cfg, req_buf.items[0..hdr_end.?], cfd), peer_uid.last_uid);
                 // bodies are read by Content-Length only: a chunked one would be cut wrong
                 if (hasHeader(req_buf.items[0..p], "Transfer-Encoding")) {
                     sendHttp(cfd, "411 Length Required", "application/json", "{\"error\":{\"message\":\"Transfer-Encoding is not supported; send Content-Length\"}}");

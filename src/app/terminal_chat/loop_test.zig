@@ -158,6 +158,7 @@ const Power = struct { // awake.zig's, for the tests
 test "chat composer: a question takes a clear y, not a letter of what is being typed" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -247,6 +248,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
 test "chat composer: a list that the user opened stands at once; the model's question waits for a pause" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -294,6 +296,206 @@ test "chat composer: a list that the user opened stands at once; the model's que
     }
 }
 
+test "chat composer remote: a pushed line waits in the same queue and steers; one starting / or ! is refused, never queued; stop halts while busy" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const a = std.testing.allocator;
+    const b = &x.b;
+    const Push = struct {
+        fn go(y: *Composer, s: []const u8) void {
+            _ = y.remotePush(s) catch {};
+        }
+    };
+    b.busy = true; // (a turn goes on)
+    const th = try std.Thread.spawn(.{}, Push.go, .{ b, "and the tests" });
+    th.join();
+    const one = Composer.take(b).?;
+    defer one.deinit(a);
+    try std.testing.expectEqualStrings("and the tests", one.shown);
+    for ([_][]const u8{ "/exit", "  !rm -rf x", "\t/model zinc", "", "   " }) |s| {
+        try std.testing.expect(!try b.remotePush(s));
+    }
+    try std.testing.expectEqual(@as(usize, 0), b.waiting.lines());
+    try std.testing.expect(try b.remotePush("later"));
+    const two = b.next().?;
+    defer two.line.deinit(a);
+    try std.testing.expectEqualStrings("later", two.line.shown);
+    b.busy = false;
+    b.remoteStop(); // at rest: nothing
+    try std.testing.expect(!Composer.stopped(b));
+    b.busy = true;
+    b.remoteStop();
+    try std.testing.expect(Composer.stopped(b));
+    b.stop.store(false, .release);
+    b.busy = false;
+    // a standing panel is closed by it, and `ask` wakes and clears it
+    const q = [_]panel_zig.Question{.{ .text = "Allow?", .other = "", .choices = &.{ .{ .label = "Yes" }, .{ .label = "No" } } }};
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    const Ask = struct {
+        fn go(y: *Composer, pp: *Panel) void {
+            Composer.ask(y, pp);
+        }
+    };
+    const ath = try std.Thread.spawn(.{}, Ask.go, .{ b, &p });
+    while (true) {
+        b.dock.lock();
+        const open = b.panel != null;
+        b.dock.unlock();
+        if (open) break;
+        std.Thread.yield() catch {};
+    }
+    b.remoteStop();
+    ath.join();
+    try std.testing.expect(p.state == .closed);
+    b.stop.store(false, .release);
+}
+
+test "chat composer remote: standing copies the questions under their generation, a secret's typed words are not in the copy, and the first answer wins whole" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const a = std.testing.allocator;
+    const b = &x.b;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const T = struct {
+        fn wait(y: *Composer, al: std.mem.Allocator) !Composer.Standing {
+            while (true) {
+                if (try y.standing(al)) |s| return s;
+                std.Thread.yield() catch {};
+            }
+        }
+        fn ask(y: *Composer, p: *Panel) void {
+            Composer.ask(y, p);
+        }
+        fn answer(y: *Composer, gen: u64, done: *std.atomic.Value(bool)) void {
+            _ = y.remoteAnswer(gen, &.{ "Yes", "sk-remote" }) catch {};
+            done.store(true, .release);
+        }
+    };
+    const qs = [_]panel_zig.Question{
+        .{ .text = "Allow this?", .other = "Say what to do instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } },
+        .{ .text = "The key?", .other = "Paste it here", .secret = true, .choices = &.{} },
+    };
+    var p: Panel = .init(a, "Ask", &qs);
+    defer p.deinit();
+    const th = try std.Thread.spawn(.{}, T.ask, .{ b, &p });
+    const st = try T.wait(b, aa);
+    try std.testing.expectEqual(@as(usize, 2), st.questions.len);
+    try std.testing.expectEqualStrings("Allow this?", st.questions[0].text);
+    try std.testing.expectEqualStrings("Yes", st.questions[0].choices[0].label);
+    try std.testing.expect(st.questions[0].text.ptr != qs[0].text.ptr); // a copy, on the arena
+    try std.testing.expect(st.questions[1].secret);
+    // the terminal types part of the secret answer: holding the lock, as the box's thread does
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        var ps: keys.Parser = .{};
+        try p.key(.right);
+        for ("sk-terminal") |ch| if (ps.feed(ch)) |k| try p.key(k);
+        try std.testing.expectEqualStrings("sk-terminal", p.typed[1].items);
+    }
+    const st2 = (try b.standing(aa)).?;
+    try std.testing.expectEqual(st.gen, st2.gen);
+    for (st2.questions) |q| {
+        for ([_][]const u8{ q.head, q.text, q.note, q.also, q.block, q.other }) |s| {
+            try std.testing.expect(std.mem.indexOf(u8, s, "sk-terminal") == null);
+        }
+        for (q.choices) |c| for ([_][]const u8{ c.label, c.note }) |s| {
+            try std.testing.expect(std.mem.indexOf(u8, s, "sk-terminal") == null);
+        };
+    }
+    try std.testing.expect(!try b.remoteAnswer(st.gen + 1, &.{ "Yes", "sk-remote" })); // stale
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{"Yes"})); // one short
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        try std.testing.expect(p.state == .open);
+    }
+    // while this thread holds the lock the terminal's thread could not feed keys either: the answer waits
+    var answered: std.atomic.Value(bool) = .init(false);
+    b.dock.lock();
+    const rth = try std.Thread.spawn(.{}, T.answer, .{ b, st.gen, &answered });
+    try std.testing.io.sleep(.fromMilliseconds(50), .awake);
+    try std.testing.expect(!answered.load(.acquire));
+    b.dock.unlock();
+    rth.join();
+    try std.testing.expect(answered.load(.acquire));
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "No", "changed" })); // the first won
+    th.join();
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Yes", p.answer(&buf, 0));
+    try std.testing.expectEqualStrings("sk-remote", p.words(1));
+    try std.testing.expect((try b.standing(aa)) == null);
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        try std.testing.expectEqual(st.gen + 1, b.panel_gen); // cleared: on again
+    }
+    // the next panel stands under the next generation, and the old one is stale against it
+    const q2 = [_]panel_zig.Question{.{ .text = "Again?", .other = "", .choices = &.{ .{ .label = "Yes" }, .{ .label = "No" } } }};
+    var p2: Panel = .init(a, "Ask", &q2);
+    defer p2.deinit();
+    const th2 = try std.Thread.spawn(.{}, T.ask, .{ b, &p2 });
+    const st3 = try T.wait(b, aa);
+    try std.testing.expectEqual(st.gen + 2, st3.gen);
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{"Yes"}));
+    try std.testing.expect(try b.remoteAnswer(st3.gen, &.{"No"}));
+    th2.join();
+    try std.testing.expectEqualStrings("No", p2.answer(&buf, 0));
+    {
+        b.dock.lock();
+        defer b.dock.unlock();
+        try std.testing.expectEqual(st.gen + 3, b.panel_gen);
+    }
+}
+
+test "chat composer remote: a panel only the terminal may answer takes none, and an answer that fits nothing refuses the whole set" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const a = std.testing.allocator;
+    const b = &x.b;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    try std.testing.expect((try b.standing(ar.allocator())) == null);
+    try std.testing.expect(!try b.remoteAnswer(0, &.{"Yes"}));
+    const Dummy = struct {
+        fn f(_: *anyopaque) void {}
+    };
+    const qs = [_]panel_zig.Question{
+        .{ .text = "Which extras?", .many = true, .other = "Something else", .choices = &.{ .{ .label = "Tests" }, .{ .label = "Docs" }, .{ .label = "Types" } } },
+        .{ .text = "Allow?", .other = "", .choices = &.{ .{ .label = "Yes" }, .{ .label = "No" } } },
+    };
+    var p: Panel = .init(a, "Ask", &qs);
+    defer p.deinit();
+    b.panel = &p; // (as `ask` puts it there; the generation is the one `standing` hands out)
+    defer b.panel = null;
+    const st = (try b.standing(ar.allocator())).?;
+    p.local = true; // (sudo_panel.zig's panels)
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Yes" }));
+    p.local = false;
+    p.aside = .{ .ctx = &p, .f = Dummy.f }; // (the terminal lent to sudo for a password)
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Yes" }));
+    p.aside = null;
+    // the second answer is neither a choice nor anything to type: refused whole, nothing put in
+    try std.testing.expect(!try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Maybe" }));
+    try std.testing.expect(p.state == .open and p.picked[0] == 0 and p.picked[1] == 0);
+    try std.testing.expect(try b.remoteAnswer(st.gen, &.{ "Tests, Docs", "Yes" }));
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Tests, Docs", p.answer(&buf, 0));
+    try std.testing.expectEqualStrings("Yes", p.answer(&buf, 1));
+    // labels and typed words together, as the panel itself writes a many answer
+    p.state = .open;
+    try std.testing.expect(try b.remoteAnswer(st.gen, &.{ "Tests, and fun", "No" }));
+    try std.testing.expect(p.chose(0, 0) and !p.chose(0, 1));
+    try std.testing.expectEqualStrings("and fun", p.words(0));
+    try std.testing.expectEqualStrings("Tests, and fun", p.answer(&buf, 0));
+}
+
 test "chat composer: the terminal went from dark to light: it is asked for its background, and only a new one counts" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -301,6 +503,7 @@ test "chat composer: the terminal went from dark to light: it is asked for its b
     const was = .{ cells.grey, cells.live, cells.hot };
     defer cells.grey, cells.live, cells.hot = was;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -350,6 +553,7 @@ test "chat composer: the title says what goes on, and only a long turn that nobo
     notify.pretend = .{ .term = "xterm-ghostty" };
     defer notify.pretend = null;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -405,6 +609,7 @@ test "chat composer: the title says what goes on, and only a long turn that nobo
 test "chat composer: a line finished during the work is taken; a command and the rest wait" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;
@@ -509,11 +714,197 @@ test "chat composer: the list has the subagents at work; Down from the last one,
     try x.keys_("\x1b[B");
     try std.testing.expect(x.b.under.on != null and !x.shows("Audit the site"));
     try x.keys_("\x1b[B");
-    try std.testing.expect(x.shows(theme.pick ++ " Audit the site") and x.shows("Audit the codecs"));
+    try std.testing.expect(x.shows(theme.pick ++ " └ " ++ theme.dot ++ " Audit the site") and x.shows("Audit the codecs"));
     x.b.under.on = null;
     try std.testing.expect(!x.shows("Audit the site") and !x.b.under.all);
     try x.keys_("/subagents\r");
-    try std.testing.expect(x.line().len == 0 and !x.b.waiting.any() and x.shows(theme.pick ++ " Audit the codecs") and x.shows("Audit the site"));
+    try std.testing.expect(x.line().len == 0 and !x.b.waiting.any() and x.shows(theme.pick ++ " ├ " ++ theme.dot ++ " Audit the codecs") and x.shows("Audit the site"));
+}
+
+/// A chat with the scripted server, its box, and /superverify on: what the tests of its repair share.
+const Checked = struct {
+    g: @import("coding/coder_test.zig").Rig,
+    hist: History,
+    b: Composer,
+
+    fn init(x: *Checked, replies: []const []const u8) !void {
+        const a = std.testing.allocator;
+        try x.g.init(replies);
+        const c = &x.g.c;
+        x.hist = .init(a, 10);
+        x.b = .{ .c = c, .dock = .{ .gpa = a, .io = c.io, .cols = 100, .rows = 60 }, .ed = .init(a, &x.hist), .menu = .{ .gpa = a, .io = c.io }, .waiting = .{ .gpa = a } };
+        c.disp.poll = .{ .ctx = &x.b, .f = Composer.stopped };
+        c.steer = .{ .ctx = &x.b, .f = Composer.take };
+        c.audit.on = true;
+        c.audit.io = c.io;
+        try c.convo.add(.{ .role = .user, .content = "never touch the config file" });
+        try c.convo.add(.{ .role = .assistant, .content = "I rewrote the config file." });
+    }
+
+    fn deinit(x: *Checked) void {
+        x.g.c.disp.poll = null;
+        x.g.c.steer = null;
+        x.b.deinit();
+        x.hist.deinit();
+        x.g.deinit();
+    }
+
+    fn found(x: *Checked, f: @import("permissions/audit_ask.zig").Finding) !void {
+        try x.g.c.audit.found.append(std.heap.page_allocator, f);
+    }
+
+    fn type_(x: *Checked, s: []const u8) !void {
+        x.b.dock.lock();
+        defer x.b.dock.unlock();
+        for (s) |ch| if (x.b.ed.parser.feed(ch)) |k| try x.b.key(k);
+    }
+
+    /// The box finds that there is something to do, and the chat's thread does it.
+    fn taken(x: *Checked) !bool {
+        x.b.owed();
+        if (!x.b.waiting.any()) return false;
+        const it = x.b.next().?;
+        try std.testing.expect(it == .audit);
+        try x.b.audit();
+        x.b.busy = false;
+        return true;
+    }
+};
+
+const quote_found: @import("permissions/audit_ask.zig").Finding = .{ .aspect = .asked, .serious = true, .place = "config", .quote = "never touch the config file" };
+
+test "chat composer: superverify's live line says how far it is, idle and while it works, and then goes" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const s = &x.c.audit;
+    try std.testing.expect(x.b.atRest() and !x.shows("Checking"));
+    s.on = true;
+    s.running = true;
+    s.checked = 3;
+    for (0..5) |_| try s.jobs.append(std.heap.page_allocator, .{ .key = 0, .body = "", .beside = false });
+    try std.testing.expect(!x.b.atRest() and x.shows("Checking 4 of 9"));
+    x.b.busy = true;
+    x.b.turn_at = 1;
+    var sb: info.Bar = .{};
+    @memcpy(sb.nb[0..12], "Running make");
+    sb.nn = 12;
+    x.b.draw(&sb);
+    x.b.next_at = 0; // (a text shows once it has been true for a moment)
+    x.b.draw(&sb);
+    for (0..x.b.dock.was.n) |i| {
+        const l = x.b.dock.was.get(i);
+        if (std.mem.indexOf(u8, l, "Running make") == null) continue;
+        try std.testing.expect(std.mem.indexOf(u8, l, "Checking 4 of 9") != null);
+        break;
+    } else return error.TestUnexpectedResult;
+    x.b.busy = false;
+    x.b.turn_at = 0;
+    s.running = false;
+    s.jobs.clearRetainingCapacity();
+    try std.testing.expect(x.b.atRest() and !x.shows("Checking"));
+}
+
+test "chat composer: superverify asks the model, and what is found while nobody types starts its repair" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("coding/coder_test.zig");
+    const head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"";
+    const one = head ++ "{\\\"findings\\\":[{\\\"aspect\\\":\\\"asked\\\",\\\"serious\\\":true,\\\"place\\\":\\\"config\\\",\\\"quote\\\":\\\"never touch the config file\\\",\\\"command\\\":\\\"\\\"}]}\"}}]}";
+    const none = head ++ "{\\\"findings\\\":[]}\"}}]}";
+    var x: Checked = undefined;
+    try x.init(&.{ one, rig.says("I put it back."), none, none });
+    defer x.deinit();
+    const c = &x.g.c;
+    x.g.r.background = true;
+    c.audit.model = true;
+    try @import("permissions/audit_run.zig").feed(c, true); // the thread asks
+    c.audit.thread.?.join();
+    c.audit.thread = null;
+    try std.testing.expect(c.audit.ready(c.io));
+    try std.testing.expect(try x.taken());
+    try rig.has(x.g.s.seen.items[0], "\"zinc_background\":true");
+    try rig.has(x.g.s.seen.items[1], "Zinc's check of the work, not from the user");
+    try rig.has(x.g.s.seen.items[1], "never touch the config file");
+    try rig.has(x.g.out.written(), "fixing it");
+    try rig.has(x.g.out.written(), "I put it back.");
+}
+
+test "chat composer: superverify starts nothing while text stands in the line" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("coding/coder_test.zig");
+    var x: Checked = undefined;
+    try x.init(&.{ rig.says("I put it back."), rig.says("") });
+    defer x.deinit();
+    try x.found(quote_found);
+    try x.type_("hal");
+    try std.testing.expect(!try x.taken());
+    try x.b.audit(); // (also one that was on its way when the first letter came)
+    try std.testing.expect(x.g.c.audit.found.items.len == 1 and x.g.s.seen.items.len == 0);
+    try x.type_("\x7f\x7f\x7f");
+    try std.testing.expect(try x.taken());
+    try std.testing.expect(x.g.c.audit.found.items.len == 0 and x.g.s.seen.items.len > 0);
+}
+
+test "chat composer: Esc stops the repair that superverify began, and none begins until the next message" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var x: Checked = undefined;
+    try x.init(&.{ "hang", "" });
+    defer x.deinit();
+    const c = &x.g.c;
+    try x.found(quote_found);
+    const th = try std.Thread.spawn(.{}, struct {
+        fn esc(y: *Checked) void {
+            for (0..1000) |_| {
+                if (y.g.s.seen.items.len > 0) break;
+                std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+            }
+            std.testing.io.sleep(.fromMilliseconds(100), .awake) catch {};
+            y.b.dock.lock();
+            defer y.b.dock.unlock();
+            y.b.key(.escape) catch {};
+        }
+    }.esc, .{&x});
+    const began = try x.taken();
+    th.join();
+    try std.testing.expect(began and c.audit.held);
+    try x.found(.{ .place = "other", .quote = "never touch the config file" });
+    try std.testing.expect(!c.audit.ready(io) and !try x.taken());
+    try x.type_("go on\r");
+    x.b.next().?.line.deinit(c.gpa);
+    try std.testing.expect(c.audit.ready(io));
+}
+
+test "chat composer: superverify leaves a command it tries when a message is sent, and keeps the finding" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (@import("../../agent_tools/shell/shell.zig").check(std.testing.allocator, std.testing.io) != null) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var x: Checked = undefined;
+    try x.init(&.{""});
+    defer x.deinit();
+    const c = &x.g.c;
+    const cache = try std.fmt.allocPrint(a, "{s}-cache", .{x.g.k.project.root});
+    defer a.free(cache);
+    defer std.Io.Dir.cwd().deleteTree(c.io, cache) catch {};
+    x.g.k.cache = cache;
+    defer x.g.k.cache = null;
+    x.g.k.mode = .auto;
+    try x.found(.{ .serious = true, .place = "test", .command = "sleep 60; exit 1" });
+    const th = try std.Thread.spawn(.{}, struct {
+        fn send(y: *Checked) void {
+            std.testing.io.sleep(.fromMilliseconds(700), .awake) catch {};
+            y.type_("wait\r") catch {};
+        }
+    }.send, .{&x});
+    const from = term.nowMs();
+    const began = try x.taken();
+    th.join();
+    try std.testing.expect(began and term.nowMs() - from < 30_000);
+    try std.testing.expect(c.audit.found.items.len == 1 and x.g.s.seen.items.len == 0);
+    try std.testing.expect(std.mem.indexOf(u8, x.g.out.written(), "Checked") == null);
+    const m = x.b.next().?; // the user's message goes first
+    defer m.line.deinit(c.gpa);
+    try std.testing.expectEqualStrings("wait", m.line.shown);
 }
 
 test {

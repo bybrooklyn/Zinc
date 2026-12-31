@@ -92,6 +92,7 @@ pub fn props(alloc: std.mem.Allocator, cfg: ServerConfig, full_path: bool) !Resp
         .model_path = if (full_path) cfg.model_path orelse "" else std.fs.path.basename(cfg.model_path orelse ""),
         .commit = @import("build_info").commit, // zn eval keys its history on these two
         .grammar = cfg.grammar,
+        .zinc_background = cfg.scheduler != null,
         .total_slots = if (cfg.slots) |sl| sl.sessions.len else @as(usize, @intFromBool(cfg.loaded_model != null)),
         .default_generation_settings = .{
             .n_ctx = contextSize(cfg),
@@ -118,6 +119,11 @@ pub fn props(alloc: std.mem.Allocator, cfg: ServerConfig, full_path: bool) !Resp
         .ui_agent = false,
         .warming = engine.warm.status(),
     });
+}
+
+/// The body of GET /zinc/stats.
+pub fn statsJson(alloc: std.mem.Allocator, cfg: ServerConfig) ![]u8 {
+    return zstats.json(alloc, engineStats(cfg));
 }
 
 pub fn slotsResponse(alloc: std.mem.Allocator, cfg: ServerConfig) !Response {

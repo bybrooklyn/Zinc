@@ -67,7 +67,6 @@ test "audit2: -p uses a running server as a harness turn, else starts one; the p
     try std.testing.expectEqual(Route.headless_local, route(o, false, true)); // --local wins over the server
 }
 
-
 test "remote -p: text format prints the streamed answer on stdout" {
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);

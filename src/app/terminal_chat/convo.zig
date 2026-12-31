@@ -550,7 +550,6 @@ pub const Convo = struct {
     }
 };
 
-
 /// One message as the server takes it; `whole`: with what trim.zig took out (journal.zig).
 pub fn writeMsg(w: *std.Io.Writer, m: *const Msg, whole: bool) !void {
     var j: std.json.Stringify = .{ .writer = w };

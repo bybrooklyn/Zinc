@@ -11,6 +11,7 @@ pub const Typed = loop_test.Typed;
 test "chat composer: a paste whose end comes in two parts, or never, does not hold the line" {
     const a = std.testing.allocator;
     var c: Chat = undefined;
+    c.audit = .{};
     c.eng = .{ .local = undefined }; // a letter asks who answers
     c.gpa = a;
     c.io = std.testing.io;
@@ -50,6 +51,7 @@ test "chat composer: a pasted picture is a word in the line; Backspace takes it 
     const a = std.testing.allocator;
     var r: @import("../who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0, .vision = true };
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = a;
     c.io = std.testing.io;
     c.coder = null;

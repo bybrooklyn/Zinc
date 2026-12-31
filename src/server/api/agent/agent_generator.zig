@@ -421,4 +421,3 @@ pub const Gen = struct {
         return .{ .ids = live.ids.items, .reasoning = live.reasoning, .calls = live.calls.items, .call_ids = live.call_ids.items, .truncated = lm.truncated or live.dec.cut_tool or (lm.looping and g.turn.mode == .api), .dropped_call = live.dec.tool_in_think, .answered_now = asked, .looped = lm.looping, .stop = live.filt.hit, .reused = reused_out, .prompt_ns = usage.prompt_ns, .work_ns = usage.work_ns, .ttft_ns = usage.ttftNs() };
     }
 };
-

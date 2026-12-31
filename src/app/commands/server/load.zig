@@ -607,7 +607,6 @@ pub fn plePlanned(out: *std.Io.Writer) !usize {
     return engine.ram_budget.current.?.ple >> 20;
 }
 
-
 /// Whether the plan copies an experts file of `len` bytes into RAM (else it says why).
 fn wantRam(io: std.Io, len: usize, out: *std.Io.Writer) bool {
     if (onMac()) return envIs("ZINC_EXPERTS_RAM", "1"); // a copy is memory macOS can only swap

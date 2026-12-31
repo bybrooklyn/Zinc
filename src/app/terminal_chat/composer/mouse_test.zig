@@ -36,6 +36,7 @@ test "chat composer: a click on a file's name opens the file, and one beside it 
     k.project = &pr;
     k.home = "/nonexistent/home";
     var c: Chat = undefined;
+    c.audit = .{};
     c.gpa = std.testing.allocator;
     c.io = io;
     c.coder = &k;

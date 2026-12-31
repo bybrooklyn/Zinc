@@ -138,4 +138,3 @@ test "web here: a search that ran beside others gets the numbers it would have h
     try std.testing.expectEqualStrings("[7] One\nsee [2] there\n[8] Two", r.text);
     try std.testing.expectEqual(@as(usize, 8), r.sources[1].n);
 }
-

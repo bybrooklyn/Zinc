@@ -1,6 +1,5 @@
 const std = @import("std");
 
-
 test "theme: a chat that is told to end as it begins leaves none of the terminal's answers for the shell" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
     const T = @import("../../../operating_systems/shutdown_test.zig");

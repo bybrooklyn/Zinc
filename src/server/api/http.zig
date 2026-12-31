@@ -122,6 +122,8 @@ pub const wantsProgress = prompt_tokens_zig.wantsProgress;
 pub const promptIdsCapped = prompt_tokens_zig.promptIdsCapped;
 pub const promptIds = prompt_tokens_zig.promptIds;
 pub const ChatFailure = failure_zig.ChatFailure;
+pub const failureText = failure_zig.failureText;
+pub const statsJson = server_state.statsJson;
 pub const reportChatFailure = failure_zig.reportChatFailure;
 pub const reportChatFailureMode = failure_zig.reportChatFailureMode;
 pub const streamLiveResponses = live_stream.streamLiveResponses;
@@ -236,6 +238,8 @@ pub const ServerConfig = struct {
     queue_timeout_ms: u32 = 600_000,
     /// Peers other than loopback and Tailscale need it (`Authorization: Bearer` or `x-api-key`).
     api_key: ?[]const u8 = null,
+    /// The user's own Tailscale devices get what this computer gets (config "tailscale_owner").
+    tailscale_owner: bool = false,
     /// The seed of a request that gives none (tests fix it).
     fresh_seed: *const fn (?std.Io) u64 = freshSeed,
     /// Enforce response_format, tool schemas and tool_choice (off: --no-grammar).
@@ -259,6 +263,8 @@ pub const ServerConfig = struct {
     machine: []const u8 = "",
     /// Conversation compaction (compact.zig); `at` 0 turns it off.
     compact: @import("../chat_history/compact.zig").Opts = .{},
+    /// Ends serve() after so long without a request (unused.zig); 0: never.
+    quit_after_ms: u64 = 0,
     /// Each generation's time caps (--gen-timeout, --gen-idle): sessionFor sets them.
     gen_limit: engine.gen_limit.Limit = .secs(engine.gen_limit.default_timeout_s, engine.gen_limit.default_idle_s),
     /// Optional CPU embedding encoder (direct or lazy on first /v1/embeddings or hybrid RAG call).
@@ -436,9 +442,15 @@ pub fn keepAlive(ctx: *anyopaque) anyerror!void {
     });
 }
 
+fn keepAliveStop(ctx: *anyopaque) anyerror!void {
+    const k: *const KeepAlive = @ptrCast(@alignCast(ctx));
+    if (shutdown.requested()) return error.ShuttingDown;
+    try checkConnection(k.fd);
+}
+
 pub fn setHook(lm: *engine.Session, k: *const KeepAlive) void {
     armWire(k.fd);
-    lm.st.chunk_hook = .{ .ctx = @ptrCast(@constCast(k)), .f = keepAlive };
+    lm.st.chunk_hook = .{ .ctx = @ptrCast(@constCast(k)), .f = keepAlive, .stop = keepAliveStop };
 }
 
 pub const ParsedToolCall = tool_call.Parsed;
@@ -446,17 +458,29 @@ pub const ParsedToolCall = tool_call.Parsed;
 /// Tool schemas of the request being answered (per connection thread).
 pub threadlocal var request_tools: ?std.json.Value = null;
 
+/// The C ABI's request (capi/): its tools for this thread's reply, null when it ends.
+pub fn setRequestTools(t: ?std.json.Value) void {
+    request_tools = t;
+}
+
 pub fn parseToolCallAlloc(alloc: std.mem.Allocator, raw: []const u8) !ParsedToolCall {
     return tool_call.parse(alloc, raw, request_tools);
 }
 
 pub fn peerOf(cfg: ServerConfig, fd: ?libc.fd_t) access.Peer {
     const p = cfg.test_peer orelse if (fd) |f| access.ofFd(f) else .loopback;
-    return if (p == .loopback and stranger) .neighbour else p;
+    if (p == .loopback and program == .stranger) return .neighbour;
+    if (p != .tailscale) return p;
+    const f = fd orelse return p;
+    // This computer's own Tailscale address: tailscaled would say "yours" for every user of it
+    if (access.fromHere(f)) return access.hereOverTailscale(program, cfg.tailscale_owner);
+    // tailscaled says whether it is the user's own device (cached 30 s by address)
+    return if (cfg.tailscale_owner and @import("../tailnet.zig").owns(f)) .owner else p;
 }
 
-/// This thread's connection comes from another user of this computer (set by connection()).
-pub threadlocal var stranger = false;
+/// Whose program is at the other end of this thread's connection (set by connection()); it
+/// says something only for a program on this computer.
+pub threadlocal var program: peer_uid.Owner = .unknown;
 
 pub fn ownerOf(cfg: ServerConfig, req: []const u8, fd: ?libc.fd_t) access.Owner {
     const addr = cfg.test_peer_addr orelse if (fd) |f| access.addrOfFd(f) else @as([16]u8, @splat(0));
@@ -691,10 +715,17 @@ pub fn serve(alloc: std.mem.Allocator, cfg: ServerConfig, out: *std.Io.Writer) !
     zstats.readyTable(if (engine.placement.current) |p| engine.placement.planned(p) else .{}, out) catch {};
     try out.flush();
 
+    var unused: @import("../unused.zig").Unused = .start(cfg.quit_after_ms, nowMs());
     // Ctrl+C wakes the poll through the self-pipe (operating_systems/shutdown.zig)
     var fds = [_]libc.pollfd{ .{ .fd = sock, .events = libc.POLL.IN, .revents = 0 }, .{ .fd = shutdown.fd(), .events = libc.POLL.IN, .revents = 0 }, .{ .fd = extra orelse -1, .events = libc.POLL.IN, .revents = 0 } };
     while (!shutdown.requested()) {
-        if (libc.poll(&fds, fds.len, 1000) <= 0) continue;
+        if (libc.poll(&fds, fds.len, 1000) <= 0) {
+            if (!unused.over(nowMs(), !nobody())) continue;
+            out.print("zn serve: no chat and no request for {d} min, stopping\n", .{cfg.quit_after_ms / std.time.ms_per_min}) catch {};
+            out.flush() catch {};
+            break;
+        }
+        _ = unused.over(nowMs(), true);
         for ([_]usize{ 0, 2 }) |k| {
             if (fds[k].revents == 0) continue;
             // CLOEXEC: a restart (exec) must not inherit the sockets
@@ -802,4 +833,7 @@ test {
     _ = @import("status/failure.zig");
     _ = @import("../web_page/serve_files.zig");
     _ = @import("headers.zig");
+    _ = @import("../unused.zig");
+    _ = @import("../unused_test.zig");
+    _ = @import("../link_judge.zig");
 }

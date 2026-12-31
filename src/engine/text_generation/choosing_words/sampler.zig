@@ -787,7 +787,6 @@ fn verifySampledWhole(logits: []const f32, params: SampleParams, x: u32, q: []co
     return pick;
 }
 
-
 test {
     _ = @import("sampler_test.zig");
 }

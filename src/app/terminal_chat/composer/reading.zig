@@ -111,7 +111,7 @@ pub fn run(b: *Composer) void {
             p.state = .closed;
             b.cond.signal(b.c.io);
         };
-        if (!b.busy and !b.tidy and b.panel == null and b.waiting.items.items.len == 0) if (b.jobs()) |s| if (s.news() != null or s.stray() != null) b.push(.job) catch {};
+        b.owed();
         if (resized or b.asking() or b.pane() != shows) at_mouse.shut(b) else at_mouse.covered(b);
         if (b.pane() != shows) { // what goes on is another's now
             fresh = true;
@@ -212,6 +212,8 @@ pub fn nap(b: *const Composer) i32 {
     if (@import("builtin").os.tag == .windows) return 500; // (no signal there when the window changes its size)
     if (b.jobs()) |s| if (s.running() > 0 or s.news() != null) return 500;
     if (b.clips.state != .idle) return 500;
+    var pb: [48]u8 = undefined;
+    if (b.c.audit.progress(b.c.io, &pb) != null) return 500;
     return long;
 }
 
@@ -229,6 +231,8 @@ pub fn rhythm(b: *const Composer) i32 {
 
 /// Nothing goes on that shows.
 pub fn atRest(b: *const Composer) bool {
+    var pb: [48]u8 = undefined;
+    if (b.c.audit.progress(b.c.io, &pb) != null) return false;
     return !b.busy and !b.tidy and !b.glide.on and !b.reads and begin.now.load(.acquire) == null and (b.view == null or b.view.?.job == null or b.view.?.ended) and b.menu.lister.on == null and b.menu.chats.on == null and (b.btw == null or b.btw.?.state != .asking) and !b.waiting.any() and b.panel == null and term.nowMs() > b.quit_by + 100;
 }
 
