@@ -104,7 +104,7 @@ pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*
     var n: usize = 0;
     for (x.said) |t| n += t.len;
     if (n > said_max) return .{ .why = "This chat is too long for a quick check." };
-    if (s.via) |c| return elsewhere(a, c, s.who, x, ctx, stop);
+    if (s.via) |c| return elsewhere(a, c, s.who, s.chat orelse "", x, ctx, stop);
     var of = x;
     of.chat = s.chat;
     const body = try request(a, of);
@@ -129,7 +129,7 @@ pub fn ask(a: Allocator, s: Server, x: Case, ctx: *anyopaque, stop: *const fn (*
 
 /// The same question to a provider's model. Nothing makes it keep to the answers, so it is told
 /// them; what is none of them is a question to the user.
-fn elsewhere(a: Allocator, c: *const @import("../../other_ai_providers/connection/conn.zig").Conn, w: ?*@import("../who_answers/who.zig").Who, x: Case, ctx: *anyopaque, stop: *const fn (*anyopaque) bool) !Answer {
+fn elsewhere(a: Allocator, c: *const @import("../../other_ai_providers/connection/conn.zig").Conn, w: ?*@import("../who_answers/who.zig").Who, chat: []const u8, x: Case, ctx: *anyopaque, stop: *const fn (*anyopaque) bool) !Answer {
     const T = struct {
         end: i64,
         ctx: *anyopaque,
@@ -150,7 +150,12 @@ fn elsewhere(a: Allocator, c: *const @import("../../other_ai_providers/connectio
     var bare: usize = 0;
     var said: @import("../../other_ai_providers/connection/conn.zig").Said = .{};
     defer if (w) |y| y.paid(c.by, "", said.cost); // (of answers that broke off)
-    const r = c.reply(a, &cv, .{ .level = cv.think, .bare = &bare }, sink, &said) catch return .{ .why = try std.mem.concat(a, u8, &.{ "The check did not answer. ", said.text() }) };
+    // (with the chat's id: OpenCode wants one on every request)
+    const r = c.reply(a, &cv, .{ .level = cv.think, .bare = &bare, .chat = chat }, sink, &said) catch again: {
+        // some take no word on how hard to think: once more without it
+        if (said.kind == .input) if (c.reply(a, &cv, .{ .level = .auto, .bare = &bare, .chat = chat }, sink, &said)) |x2| break :again x2 else |_| {};
+        return .{ .why = try std.mem.concat(a, u8, &.{ "The check did not answer. ", said.text() }) };
+    };
     if (w) |y| {
         y.paid(c.by, "", r.stats.cost);
         y.planAdd(r.stats.allowance);
