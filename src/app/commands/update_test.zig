@@ -239,12 +239,13 @@ const FakeRel = struct {
     }
 
     fn opts(e: *FakeRel, a: std.mem.Allocator) !Opts {
+        // (the keys slice must outlive this call: the arena holds it, not a temporary)
         return .{
             .data_dir = e.data_dir,
             .current = "1.0.0",
             .api_url = try std.fmt.allocPrint(a, "file://{s}/release/latest.json", .{e.root}),
             .download_base = try std.fmt.allocPrint(a, "file://{s}/release/", .{e.root}),
-            .keys = &.{e.pubkey},
+            .keys = try a.dupe([]const u8, &.{e.pubkey}),
             .allow_file = true,
         };
     }

@@ -134,7 +134,7 @@ test "other pc: what is wrong stands over the list, and nothing has changed" {
     s.press = &.{ "\x01qwen4\r", "\x1b[200~-oProxyCommand=x\x1b[201~\r", "\x1b[200~me@pc\x1b[201~\r" };
     try t.expect(try s.g.c.line("/providers"));
     try has(s.asked.items, "That is not a name ssh can use.");
-    try has(s.asked.items, "Add a provider");
+    try has(s.asked.items, "type to search\n  pc lets nobody in without a key or a password, and Zinc takes no password.");
     try has(s.asked.items, "pc lets nobody in without a key or a password, and Zinc takes no password.");
     try has(s.asked.items, "ssh-copy-id");
     try t.expect(s.w.s.d.ssh.len == 0 and s.w.tunnel == null and r.pc.times() == 1);

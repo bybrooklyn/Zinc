@@ -32,9 +32,16 @@ test "ollama: what runs in its cloud stands apart, is asked about once, and gets
     try s.init(&.{}, &(lists ++ .{fake.Answer{ .path = "/chat/completions", .body = comptime rig.says("Hi."), .stays = true }}));
     defer s.deinit();
     try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1") });
+    // (the one-screen Models list: searching by name draws each model with where it runs)
+    for ([_][]const u8{ "gemma", "glm", "mine" }) |q| {
+        var buf: [32]u8 = undefined;
+        try t.expect(try s.g.c.line(try std.fmt.bufPrint(&buf, "/model {s}", .{q})));
+    }
+    try has(s.asked.items, "› gemma4:31b   this computer");
+    try has(s.asked.items, "› glm-5.2      Ollama Cloud");
+    try has(s.asked.items, "› mine:latest   Ollama Cloud");
     s.press = &.{ "glm\r", "\x1b[B\r" }; // No
     try t.expect(try s.g.c.line("/model"));
-    for ([_][]const u8{ "gemma4:31b         this computer\n", "glm-5.2            Ollama Cloud\n", "mine:latest        Ollama Cloud\n" }) |x| try has(s.asked.items, x);
     try has(s.asked.items, "glm-5.2 runs at Ollama, not on this computer. Use it?");
     try has(s.asked.items, "Zinc sends it this chat and the code it reads.");
     try t.expect(s.w.s.d.main == null and !s.w.s.d.providers[0].passes);
