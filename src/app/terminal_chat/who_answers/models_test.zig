@@ -53,15 +53,28 @@ test "models screen: recent and providers first, typing finds a model, ctrl-a br
     try t.expect(s.w.s.d.provider("deepseek") == null);
 }
 
-const long40000 = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":40000,\"completion_tokens\":1000}}\n\n";
+// Anthropic's own streaming, as its model answers: 40,000 tokens were read, 1,000 written.
+const long40000 = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":40000,\"output_tokens\":1}}}\n\n" ++
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"One.\"}}\n\n" ++
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000}}\n\n" ++
+    "data: {\"type\":\"message_stop\"}\n\n";
+const longAgain = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":40000,\"output_tokens\":1}}}\n\n" ++
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Two.\"}}\n\n" ++
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000}}\n\n" ++
+    "data: {\"type\":\"message_stop\"}\n\n";
+const summary = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":40000,\"output_tokens\":1}}}\n\n" ++
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"A summary of what matters, kept word for word here.\"}}\n\n" ++
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":20}}\n\n" ++
+    "data: {\"type\":\"message_stop\"}\n\n";
 
 test "models screen: switching in a long chat offers compacting on the old model first" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
     try s.init(&.{}, &.{
-        .{ .kind = "application/json", .body = claudes, .stays = true },
-        .{ .body = long40000 ++ comptime says("One.") },
-        .{ .body = comptime says("A summary of what matters, kept word for word here.") },
+        .{ .path = "/v1/models", .kind = "application/json", .body = claudes, .stays = true },
+        .{ .body = long40000 },
+        .{ .body = longAgain },
+        .{ .body = summary },
     });
     defer s.deinit();
     try anthropic(&s);
@@ -71,6 +84,8 @@ test "models screen: switching in a long chat offers compacting on the old model
     try t.expect(try s.g.c.line("/model claude-opus-5-6"));
     try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
     try t.expect(std.mem.indexOf(u8, s.g.out.written(), "Shortened:") == null);
+    // on the new model the chat is written there, and long there too
+    try s.g.c.send("again");
     // compact first, on the model that has the chat, then switch
     s.press = &.{"1"};
     try t.expect(try s.g.c.line("/model claude-opus-4-8"));

@@ -228,6 +228,10 @@ const FakeRel = struct {
     fn sign(e: *FakeRel, name: []const u8, sums_path: []const u8) !void {
         const a = e.ar.allocator();
         const p = try std.fmt.allocPrint(a, "{s}/release/{s}", .{ e.root, name });
+        // signing again does not replace the signature that is there (install_test.sh removes it
+        // too): take it away, or still the old key's signature is the one that gets downloaded
+        const sig = try std.fmt.allocPrint(a, "{s}.sig", .{sums_path});
+        std.Io.Dir.cwd().deleteFile(std.testing.io, sig) catch {};
         const r = try std.process.run(a, std.testing.io, .{ .argv = &.{ "ssh-keygen", "-Y", "sign", "-f", p, "-n", "zinc-release", sums_path }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) });
         a.free(r.stdout);
         a.free(r.stderr);

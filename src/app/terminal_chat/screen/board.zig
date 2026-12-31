@@ -307,7 +307,14 @@ pub const Board = struct {
         for (vis[0..n]) |i| if (!b.rows[i].head) {
             b.wide = @max(b.wide, @min(text.width(b.rows[i].name), 32, W / 2));
         };
-        const notes = from + b.wide + 3;
+        var wide = b.wide;
+        var need: usize = 0;
+        for (vis[0..n]) |i| if (!b.rows[i].head) {
+            need = @max(need, text.width(b.rows[i].note));
+        };
+        // (a note that would be cut gives up standing in its column: the words matter more)
+        if (need > 0) wide = @min(wide, W -| from -| 3 -| need);
+        const notes = from + wide + 3;
         b.tall = @min(@max(b.tall, n), room);
         for (vis[0..n]) |i| {
             if (b.rows[i].head) try b.heading(w, i, c) else try b.row(w, i, from, notes, W, c);
