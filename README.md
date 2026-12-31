@@ -16,7 +16,7 @@ Zinc runs Qwen4-35B-A3B on a gaming PC with an 8 GB graphics card. It comes with
 | First word after a new 5,000-token prompt | **2.4 s** |
 | First word after a new 14,500-token prompt | **5.0 s** |
 
-Measured on 27 December 2026 with a Ryzen 9700X and DDR5-4800, the middle of five runs. Faster RAM makes it faster. With other programs on the graphics card it is slower: 55 to 66 tok/s with Discord and a browser open, on a build from 13 December. [All measurements](docs/benchmarks.md)
+Measured on 27 December 2026 with a Ryzen 9700X and DDR5-4800, the middle of five runs. Faster RAM makes it faster. With other programs on the graphics card it is slower. [All measurements](docs/benchmarks.md)
 
 <p align="center">
   <img alt="The same code written at 30 and at 120 tokens a second, side by side" src="https://raw.githubusercontent.com/bybrooklyn/Zinc/media/speed-30-120.gif" width="800">
@@ -67,7 +67,9 @@ By default Zinc drafts ahead to write faster on NVIDIA and on a Mac. On AMD and 
 
 It is tested most on Linux with NVIDIA. CUDA on Windows is not validated yet. [What has run where](docs/27-status.md#what-ran-where)
 
-## The coding agent
+## The Zinc harness
+
+`zinc` is a coding agent in your terminal. It reads, searches and edits a project, looks at pictures, runs commands and checks its own work. It is made for Qwen4 and takes 9 MB of RAM itself when it opens. Other models work too.
 
 ```sh
 cd your-project
@@ -80,17 +82,47 @@ zinc                         # or: zinc "fix the failing test"
 
 A real session with Qwen4 on the PC above, on 26 December. It runs in real time, with one cut of 73 seconds.
 
-`zinc` reads, searches and edits the files of a project, looks at pictures and runs commands. It is made for this one model and takes 9 MB of RAM itself when it opens.
+<p align="center">
+  <img alt="zinc fixes a bug in a small Python project, runs the tests, then /undo takes the change back" src="https://raw.githubusercontent.com/bybrooklyn/Zinc/media/harness.gif" width="760">
+</p>
 
-- **Safe by default.** On Linux and macOS commands run in a sandbox that cannot reach your logins. It asks before it publishes or deletes for good, and before it pushes, unless you told it to. On Windows it runs no commands yet.
+A real session with Muse Ember 1.1, a cloud model: Zinc finds a bug, fixes it, runs the tests, and `/undo` takes it back. It runs in real time.
+
+### It is light
+
+Memory each program itself takes, 20 seconds after it opens in an empty folder:
+
+| Harness | RAM |
+|---|---|
+| **Zinc** | **9 MB** |
+| Claude Code 2.1.358 | 94 MB |
+| Pi 1.8.0 | 116 MB |
+| OpenCode 2.6.4 | 355 MB |
+| Codex CLI 0.177.3 | 368 MB |
+
+Measured on 31 December 2026 on Linux: PSS of the whole process tree, the middle of three runs, with an empty home folder and no network. The model is not counted, only the harness. It grows during real work.
+
+### Zinc helps build Zinc
+
+We use it on this repository. Subagents started with `zinc -p` write parts of Zinc, and each change is built, tested and read before it goes in.
+
+### It is careful with your machine
+
+- **A sandbox.** On Linux and macOS commands run where they cannot reach your logins. It asks before it publishes or deletes for good, and before it pushes, unless you told it to. On Windows it runs no commands yet.
 - **Undo.** `/undo` takes back a message and what it did to your files, `/redo` brings it back.
 - **Plan mode.** Shift+Tab, and nothing can be changed. Once more, and each change asks first.
-- **Subagents and background commands.** Ctrl+B sends a long command to the background.
-- **Your setup works.** Skills, MCP servers and Claude Code's command hooks, and a project's own tools in `.zinc/plugins`.
-- **Other models too.** `/providers` connects OpenRouter, your ChatGPT plan, Ollama or any compatible server. `zinc` then works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
-- **For scripts.** `zinc -p "fix the failing test"` does one task and prints the answer. `zinc -c` goes on with the last chat. Claude Code and Codex can give it work through `zinc mcp-server`.
 
-In a real session on 24 December it wrote 192 replies at 77 tok/s on average: 92 in short chats, 65 at 85,000 tokens.
+### It does long work
+
+- **Subagents and background commands.** Ctrl+B sends a long command to the background.
+- **Chats are kept.** `zinc -c` goes on with the last one, `zinc replay` plays one again.
+- **For scripts.** `zinc -p "fix the failing test"` does one task and prints the answer. Claude Code and Codex can give it work through `zinc mcp-server`.
+
+### It fits your setup
+
+- **Your tools.** Skills, MCP servers, Claude Code's command hooks, `CLAUDE.md` and `AGENTS.md`, and a project's own tools in `.zinc/plugins`.
+- **Your models.** `/providers` connects OpenRouter, OpenCode Go, your ChatGPT plan, Ollama or any compatible server. `zinc` then works without the 42 GB download. Logins that Zinc recognizes are taken out of what they get.
+- **What you have used.** `/usage` shows how much of an OpenCode Go or ChatGPT plan is gone, and when it resets.
 
 [How it works](docs/29-tools-and-ui.md) · [Commands and keys](docs/29-tools-and-ui.md#commands-and-keys)
 
