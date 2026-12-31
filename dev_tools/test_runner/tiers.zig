@@ -22,6 +22,7 @@ const e2e = [_][]const u8{
 const gpu = [_][]const u8{
     // every test in these files
     "engine.text_generation.many_chats.batch_dev_test.",
+    "model_files.quantization.fitting.gptq_grid_test.test.gptq grid:",
     "engine.text_generation.many_chats.batch_pp_test.",
     "engine.experts.choosing.defer_round_test.",
     "engine.experts.choosing.defer_test.",

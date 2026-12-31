@@ -44,6 +44,12 @@ pub const Plan = struct {
         if (p.perExpert()) for (p.gu_e, p.dn_e) |g, d| if (g != .bp3 or d != .q4) return false;
         return true;
     }
+    /// Some matrix of the first `layers` layers (or of an expert) has format k.
+    pub fn has(p: *const Plan, k: Kind, layers: usize) bool {
+        for (p.gu[0..layers], p.dn[0..layers]) |g, d| if (g == k or d == k) return true;
+        for (p.gu_e, p.dn_e) |g, d| if (g == k or d == k) return true;
+        return false;
+    }
     /// Some layer (or expert) is tcq3: a version 3 file, or 4 with per-expert formats.
     pub fn trellis(p: *const Plan, layers: usize, experts: usize) bool {
         for (p.gu[0..layers], p.dn[0..layers]) |g, d| if (g == .tcq3 or d == .tcq3) return true;
@@ -279,6 +285,20 @@ test "a legacy plan writes a version 1 header; others list their formats and rea
     bad = h1;
     bad.kinds[0][0] = 3; // v1 lists nothing
     try std.testing.expect(bad.plan() == null);
+}
+
+test "tcq3r keeps the version 2 header, its code and BP3's tile size" {
+    const l: Layout = .{ .layers = 2, .experts = 2, .hidden = 256, .inter = 128 };
+    var m = l;
+    m.plan = .uniform(Kind.parse("tcq3r").?, .tcq3r);
+    const h = Header.make(7, m, null);
+    try std.testing.expectEqual(@as(u32, 2), h.version);
+    try std.testing.expectEqual([2]u8{ 0x93, 0x93 }, h.kinds[1]);
+    try std.testing.expectEqual(Kind.tcq3r, h.plan().?.dn[1]);
+    try std.testing.expectEqual(@as(usize, 384), Kind.tcq3r.tileBytes());
+    var p = l;
+    p.plan = .uniform(.bp3, .bp3);
+    try std.testing.expectEqual(p.fileBytes(), m.fileBytes());
 }
 
 test "a plan with tcq3 writes a version 3 header with the codebook; v1/v2 must not carry one" {

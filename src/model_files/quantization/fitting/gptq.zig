@@ -6,10 +6,12 @@
 //! inverting H. Each group's scales are fitted (quantize.rowCodes, weights V_jj^2) on t
 //! with the errors of earlier groups applied, as GPTQ fits on the updated weights.
 const std = @import("std");
+const builtin = @import("builtin");
 const la = @import("../../../engine/hardware/cpu/linalg.zig");
 const quantize = @import("../formats/quantize.zig");
 const qmat = @import("../formats/qmat.zig");
 const Format = qmat.Format;
+const Slot = @import("gptq_gpu.zig").Slot;
 
 /// H = X^T X (lower triangle) for X [n x d]; xt gets X^T [d x n].
 pub fn gram(x: []const f32, n: usize, d: usize, xt: []f32, h: []f32) void {
@@ -72,20 +74,42 @@ pub fn prepare(h: []f32, d: usize, damp: f32, scratch: []f32, vjj2: []f32) !void
 /// (padding gets the middle code, as quantize does), scales [rows][groups]. e gets w - q
 /// [rows x d]; t is rows * fmt.group scratch. Returns sum_j vjj2_j (t_j - q_j)^2 = e^T H e.
 pub fn solve(fmt: Format, rows: usize, d: usize, w: []const f32, c: []const f32, vjj2: []const f32, e: []f32, t: []f32, codes: []u8, scales: []f16) f64 {
+    return solveOn(null, null, fmt, rows, d, w, c, vjj2, e, t, codes, scales) catch unreachable; // only the GPU fails
+}
+
+/// `solve` with the GEMMs on `gpu` when given (bit-identical), which keeps w and e
+/// resident for its outErr. `bits`: a trellis's values as q8s codes (fmt), not the grid's.
+pub fn solveOn(gpu: ?*Slot, bits: ?u8, fmt: Format, rows: usize, d: usize, w: []const f32, c: []const f32, vjj2: []const f32, e: []f32, t: []f32, codes: []u8, scales: []f16) !f64 {
     const G: usize = fmt.group;
     const pc = fmt.paddedCols(d);
     const ng = pc / G;
     const mid: u8 = @intCast((fmt.levels - 1) / 2);
+    if (gpu) |s| if (bits) |b| if (b == tcq3r) { // tcq3r (quant/quant_tcq3r.h), 5 tries; e stays on the card
+        try s.solveTrellis3r(5, rows, d, w, c, vjj2, codes, scales);
+        return 0;
+    };
+    if (gpu) |s| if (bits) |b| if (b >= 14) { // (e stays on the card)
+        try s.solveTrellis4(b / 10, rows, d, w, c, vjj2, codes, scales);
+        return 0;
+    };
     var err: f64 = 0;
     var b0: usize = 0;
     var g: usize = 0;
+    if (gpu) |s| try s.solveBegin(rows, d, w, c);
     while (b0 < d) : ({
         b0 += G;
         g += 1;
     }) {
         const wd = @min(G, d - b0);
-        for (0..rows) |r| @memcpy(t[r * G ..][0..wd], w[r * d + b0 ..][0..wd]);
-        if (b0 > 0) la.gemm(rows, wd, b0, 1, e.ptr, d, c.ptr + b0, d, t.ptr, G);
+        if (gpu) |s| try s.solveT(rows, d, b0, wd, G, t) else {
+            for (0..rows) |r| @memcpy(t[r * G ..][0..wd], w[r * d + b0 ..][0..wd]);
+            if (b0 > 0) la.gemm(rows, wd, b0, 1, e.ptr, d, c.ptr + b0, d, t.ptr, G);
+        }
+        if (bits) |b| {
+            err += trellis(b, rows, d, b0, w, c, vjj2[b0..], e, t, codes, scales, g, ng);
+            if (gpu) |s| try s.solveErr(rows, d, b0, wd, e, t);
+            continue;
+        }
         for (0..rows) |r| {
             var tmp: [256]u8 = undefined;
             var sc: [1]f16 = undefined;
@@ -96,6 +120,69 @@ pub fn solve(fmt: Format, rows: usize, d: usize, w: []const f32, c: []const f32,
         // 16 rows at a time, transposed: each column's rounding and its updates are vectors
         var r0: usize = 0;
         while (r0 < rows) : (r0 += RB) err += columns(fmt, RB0(rows - r0), d, b0, wd, w[r0 * d ..], c, vjj2, e[r0 * d ..], t[r0 * G ..], codes[r0 * pc ..], scales[r0 * ng + g ..], ng);
+        if (gpu) |s| try s.solveErr(rows, d, b0, wd, e, t);
+    }
+    return err;
+}
+
+/// The trellis encoder (quant/quant_trellis.c) is in this build.
+pub const trellis_ok = builtin.cpu.arch == .x86_64 and std.Target.x86.featureSetHas(builtin.cpu.features, .avx512f);
+extern "c" fn zinc_trellis_group(bits: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, out: [*]f32) f32;
+extern "c" fn zinc_tcq3r_encode(tries: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, codes: [*]u8, scales: [*]u16, ss: usize, e: [*]f32) f32;
+/// `solveOn`'s bits for tcq3r (quant/quant_tcq3r.c), rows rounded on the CPU: codes get u << 1 | P, scales the
+/// file's u16s (the scale and the path's start state), both as packBpx takes them.
+pub const tcq3r: u8 = 13;
+const tcq3r_tries = 5; // scales tried with the feedback: the encoder's note
+extern "c" fn zinc_trellis4_real(tries: c_int, t: [*]const f32, w: [*]const f32, c: ?[*]const f32, d: usize, v: [*]const f32, out: [*]f32, codes: [*]u8, scales: [*]u16) f32;
+
+/// Group g (columns from b0): tcq3r codes, or 3- or 4-bit trellis values stored on the q8s grid, so q8s's
+/// kernels run them. c null: plain rounding of t, no feedback.
+fn trellis(bits: u8, rows: usize, d: usize, b0: usize, w: []const f32, c: ?[]const f32, v: []const f32, e: []f32, t: []const f32, codes: []u8, scales: []f16, g: usize, ng: usize) f64 {
+    if (!trellis_ok) unreachable; // fill refuses the run
+    std.debug.assert(rows % 16 == 0 and d % 128 == 0);
+    var err: f64 = 0;
+    var r0: usize = 0;
+    while (r0 < rows) : (r0 += 16) {
+        var out: [16 * 128]f32 = undefined;
+        if (bits == tcq3r) {
+            var cd: [16 * 128]u8 = undefined;
+            var sc: [16]u16 = undefined;
+            err += zinc_tcq3r_encode(tcq3r_tries, t.ptr + r0 * 128, w.ptr + r0 * d + b0, if (c) |x| x.ptr + b0 * d + b0 else null, d, v.ptr, &cd, &sc, 1, e.ptr + r0 * d + b0);
+            for (0..16) |i| {
+                scales[(r0 + i) * ng + g] = @bitCast(sc[i]);
+                @memcpy(codes[(r0 + i) * d + b0 ..][0..128], cd[i * 128 ..][0..128]);
+            }
+            continue;
+        }
+        if (bits >= 14) { // the real file's format: 14 (one try), 24 (two); codes are table entries, scales T
+            var cd: [16 * 128]u8 = undefined;
+            var sc: [16]u16 = undefined;
+            err += zinc_trellis4_real(bits / 10, t.ptr + r0 * 128, w.ptr + r0 * d + b0, if (c) |x| x.ptr + b0 * d + b0 else null, d, v.ptr, &out, &cd, &sc);
+            for (0..16) |i| {
+                scales[(r0 + i) * ng + g] = @bitCast(sc[i]);
+                for (0..128) |k| {
+                    const at = (r0 + i) * d + b0 + k;
+                    codes[at] = cd[i * 128 + k];
+                    e[at] = w[at] - out[i * 128 + k];
+                }
+            }
+            continue;
+        }
+        err += zinc_trellis_group(bits, t.ptr + r0 * 128, w.ptr + r0 * d + b0, if (c) |x| x.ptr + b0 * d + b0 else null, d, v.ptr, &out);
+        for (0..16) |i| {
+            const o = out[i * 128 ..][0..128];
+            var top: f32 = 0;
+            for (o) |x| top = @max(top, @abs(x));
+            const df: f16 = @floatCast(top / 255);
+            const f: f32 = df;
+            scales[(r0 + i) * ng + g] = df;
+            for (o, 0..) |x, k| {
+                const q: f32 = if (f > 0) std.math.clamp(@round((x / f + 255) * 0.5), 0, 255) else 127;
+                const at = (r0 + i) * d + b0 + k;
+                codes[at] = @intFromFloat(q);
+                e[at] = w[at] - f * (2 * q - 255);
+            }
+        }
     }
     return err;
 }
@@ -182,6 +269,21 @@ pub fn rtn(fmt: Format, rows: usize, d: usize, w: []const f32, imp: ?[]const f32
     }
 }
 
+/// rtn onto the trellis of `bits`, as q8s codes.
+pub fn rtnTrellis(bits: u8, rows: usize, d: usize, w: []const f32, imp: []const f32, e: []f32, codes: []u8, scales: []f16) void {
+    const ng = d / 128;
+    var t: [16 * 128]f32 = undefined;
+    for (0..ng) |g| {
+        var r0: usize = 0;
+        while (r0 < rows) : (r0 += 16) {
+            for (0..16) |i| @memcpy(t[i * 128 ..][0..128], w[(r0 + i) * d + g * 128 ..][0..128]);
+            _ = trellis(bits, 16, d, g * 128, w[r0 * d ..], null, imp[g * 128 ..], e[r0 * d ..], &t, codes[r0 * d ..], scales[r0 * ng ..], g, ng);
+        }
+    }
+}
+
 test {
     _ = @import("gptq_test.zig");
+    _ = @import("gptq_tcq3r_test.zig");
+    _ = @import("gptq_grid_test.zig");
 }

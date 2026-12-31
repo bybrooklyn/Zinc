@@ -26,6 +26,8 @@ engine.hardware.nvidia.q6_quant_test.test.q6q: weights with -32 codes and negati
 model_files.quantization.fitting.qch_dev.test.qch on the GPU equals the CPU head; its cost at the real shape (ZINC_QCH_BENCH=1)
 model_files.quantization.fitting.qch_dev_test.test.qch on the GPU: ZINC_QCH=0 over a loaded head is the no-head logits
 model_files.quantization.fitting.qch_dev_test.test.qch on the GPU: device steps and verify rounds move the logits as host steps do
+model_files.quantization.fitting.gptq_layer_test.test.the walk's BF16 experts on the GPU match the CPU (random weights)
+model_files.quantization.fitting.gptq_tcq3r_test.test.gptq tcq3r: rounding on the GPU matches zinc_tcq3r_encode
 engine.speculative_decoding.checking.round_metal_test.test.Metal: rounds of 2, 3 and 5 rows on the GPU give the bits of steps, cut back or not
 engine.hardware.row_bits_gpu_test.test.Metal row bits: a matrix times one row or several on the GPU
 engine.hardware.row_bits_gpu_test.test.Metal row bits: a prompt read in pieces on the GPU, and in single steps

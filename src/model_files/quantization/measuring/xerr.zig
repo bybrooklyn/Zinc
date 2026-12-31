@@ -189,7 +189,7 @@ const Job = struct {
             const v = sc[128 * d ..][0..d];
             // one factorization for every format (GPTQ below min_tokens: imatrix rounding)
             var ok = false;
-            var damp = j.o.damp;
+            var damp = j.o.dampFor(n);
             if (n >= j.o.min_tokens) for (0..4) |_| {
                 gl.buildH(xtr.items, n, d, j.avg[k], j.o.prior, xtt, h);
                 if (gptq.prepare(h, d, damp, sc[0 .. 128 * d], v)) {

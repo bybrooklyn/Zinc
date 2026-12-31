@@ -113,7 +113,7 @@ pub fn tag() u64 {
         h.update(std.mem.span(libc.getenv(n) orelse "\x00unset"));
         h.update("\x00");
     }
-    h.update("\x00unset\x00"); // a fifth switch that is gone, for the same reason
+    h.update("\x00"); // a fifth switch that is gone, for the same reason: unset, it hashed only this byte
     return h.final();
 }
 

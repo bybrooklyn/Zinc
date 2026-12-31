@@ -108,6 +108,7 @@ pub const zir_cmd = @import("app/commands/make_models/zir.zig");
 pub const kld_cmd = @import("app/commands/make_models/kld.zig");
 pub const alloc_cmd = @import("app/commands/make_models/alloc.zig");
 pub const sensitivity_cmd = @import("model_files/quantization/measuring/sensitivity_cmd.zig");
+pub const expert_bits = @import("model_files/quantization/measuring/expert_bits.zig"); // `zig build expert-bits`
 pub const xladder_cmd = @import("tests/speed/experts/xladder.zig");
 pub const gate_cmd = @import("app/commands/make_models/gate.zig");
 pub const calib_cmd = @import("app/commands/make_models/calib.zig");

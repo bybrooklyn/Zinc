@@ -122,7 +122,7 @@ float zinc_tcq3r_encode(int tries, const float *t, const float *w, const float *
             if (!fb) bsf[r] = sf[f];
             if (!fb && c) continue; /* only the scale */
             scales[r * ss] = zinc_tcq3r_scale(h[r], (unsigned)st[r]);
-            for (int k = 0; k < K; k++) codes[r * K + k] = cd[k * 16 + r], e[r * d + k] = wt[k * 16 + r] - q[k * 16 + r];
+            for (int k = 0; k < K; k++) codes[r * K + k] = cd[k * 16 + r], e[r * d + k] = wt[k * 16 + r] - (h[r] ? q[k * 16 + r] : 0);
         }
     }
     for (int r = 0; r < 16; r++) s += best[r];

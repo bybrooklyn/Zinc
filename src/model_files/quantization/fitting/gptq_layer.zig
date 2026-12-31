@@ -11,6 +11,9 @@ pub const Mat = @import("../../../engine/hardware/cpu/mat.zig").Mat;
 pub const qmat = @import("../formats/qmat.zig");
 pub const Format = qmat.Format;
 pub const gptq = @import("gptq.zig");
+const gq = @import("gptq_gpu.zig");
+const wc = @import("gptq_cache.zig");
+const gs = @import("gptq_store.zig");
 pub const bpx = @import("../../../engine/experts/loading/bpx.zig");
 pub const rot = @import("../../../engine/experts/loading/rot.zig");
 pub const refine = @import("refine.zig");
@@ -18,8 +21,12 @@ pub const xfile = @import("../../../engine/experts/loading/file/xfile.zig");
 const Walk = @import("../../../engine/prompt_processing/walk.zig").Walk;
 pub const Stats = @import("../../../engine/experts/loading/file/xwrite.zig").Stats;
 
+pub const trellis_ok = gptq.trellis_ok;
+
 pub const Options = struct {
     damp: f32 = 0.01,
+    /// More damping for experts with few tokens: damp * (1 + damp_tokens / n) (0: the same for all).
+    damp_tokens: f32 = 0,
     /// Pseudo-tokens of the layer-average Hessian mixed into each expert's.
     prior: f32 = 64,
     /// Experts with fewer tokens get imatrix RTN (diag(H) importance).
@@ -62,11 +69,31 @@ pub const Options = struct {
     /// Streamed Hessians (no per-expert activations held) and a resumable layer
     /// checkpoint under this directory (null: none). See fill.
     stream_dir: ?[]const u8 = null,
+    /// Streamed runs: keep the walk's captured rows here and skip the walk when they are
+    /// all there (gptq_cache.zig).
+    walk_cache: ?[]const u8 = null,
+    /// Streamed runs: each layer's Grams are kept here and read back in later runs (gptq_store.zig).
+    measurements: ?[]const u8 = null,
+    /// Only record (measurements or walk_cache): nothing is quantized.
+    record_only: bool = false,
+    /// Test (streamed, q8s for all): every expert on the 4-bit trellis, stored as q8s codes (1),
+    /// and from the same Hessians a second file on the 3-bit one (2). The second goes to the
+    /// sink from offset fileBytes on, each layer before the first file's. 0: off.
+    trellis: u8 = 0,
+
+    pub fn dampFor(o: Options, n: usize) f32 {
+        return o.damp * (1 + o.damp_tokens / @as(f32, @floatFromInt(@max(n, 1))));
+    }
 };
 
 pub const Mode = enum { gptq, rtn };
 
 // (streamed Hessians are below, appended before quantLayer)
+
+/// A tcq3r run: streamed like --trellis, rounded by its encoder, down's prior through the expert's own gate_up.
+pub fn isTcq3r(target: Target) bool {
+    return target == .bpx and target.bpx.plan.has(.tcq3r, target.bpx.layers);
+}
 
 /// Where the experts go: the bitplane file or a qmat experts file.
 pub const Target = union(enum) {
@@ -85,6 +112,11 @@ pub const Target = union(enum) {
             .xfile => |l| l.gateUpBytes() + l.downBytes(),
         };
     }
+    fn fileBytes(t: Target) usize {
+        return switch (t) {
+            inline else => |l| l.fileBytes(),
+        };
+    }
     fn maxLayerBytes(t: Target) usize {
         return switch (t) {
             .bpx => |l| l.maxLayerBytes(),
@@ -101,6 +133,9 @@ pub const Target = union(enum) {
 pub const Totals = struct {
     gate_up: Stats = .{},
     down: Stats = .{},
+    /// The 3-bit file's (Options.trellis).
+    gate_up3: Stats = .{},
+    down3: Stats = .{},
     rtn: usize = 0,
     /// Nanoseconds in the walk and in quantizing (fill only).
     walk_ns: u64 = 0,
@@ -116,6 +151,9 @@ pub const avgGram = collecting.avgGram;
 pub const avgRows = collecting.avgRows;
 pub const buildH = collecting.buildH;
 pub const quantWH = fitting.quantWH;
+pub const quantWHOn = fitting.quantWHOn;
+pub const downAvg = collecting.downAvg;
+const down_sample = collecting.down_sample;
 pub const quantW = fitting.quantW;
 pub const packBpx = packing.packBpx;
 pub const putBpx = packing.putBpx;
@@ -130,7 +168,7 @@ pub const tableFits = packing.tableFits;
 pub const header = packing.header;
 pub const putHeader = packing.putHeader;
 pub const ckptSeedForTest = resuming.ckptSeedForTest;
-const ckptSeed = resuming.ckptSeed;
+pub const ckptSeed = resuming.ckptSeed;
 const layerCkpt = resuming.layerCkpt;
 const putCkpt = resuming.putCkpt;
 
@@ -145,11 +183,25 @@ pub fn whole(o: Options) bool {
 /// With `stream_dir` (GPTQ, no gptaq/whole/tcq3/errors, no `layers`): Hessians stream in
 /// 256-row flushes and the walk streams spill to disk past 65536 tokens, so peak RAM does
 /// not grow with the token count; each finished layer is checkpointed under stream_dir
-/// and a rerun resumes after the last one. A `layers` chunk runs the in-memory walk.
+/// and a rerun resumes after the last one. A `layers` chunk runs the in-memory walk, but
+/// with `trellis` the streamed one, without checkpoints (the caller keeps the finished layers).
 pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, ids: []const u32, o: Options, target: Target, sink: anytype, log: ?*std.Io.Writer) !Totals {
     if (!tableFits(target)) return error.KindTableTooLarge;
-    const streamed = o.stream_dir != null and o.layers == null and o.write and o.errors == null and !whole(o) and !o.gptaq;
+    const r3 = isTcq3r(target);
+    const streamed = o.stream_dir != null and (o.layers == null or o.trellis > 0 or r3 or o.record_only) and o.write and o.errors == null and !whole(o) and !o.gptaq;
     if (streamed and target == .bpx and target.bpx.plan.trellis(m.cfg.numLayers(), m.cfg.num_experts)) return error.TcqNeedsCollector;
+    if (o.trellis > 0) {
+        if (o.trellis > 2 or !streamed or !gptq.trellis_ok or o.refine > 0 or o.scale_tune or target != .bpx) return error.BadTrellisRun;
+        for (0..m.layers.len) |li| for (0..m.cfg.num_experts) |e| {
+            if (target.bpx.guKind(li, e) != .q8s or target.bpx.dnKind(li, e) != .q8s) return error.BadTrellisRun;
+        };
+    }
+    if (r3) { // both matrices of every expert, and only through the streamed path
+        if (!streamed or !gptq.trellis_ok or o.refine > 0 or o.scale_tune) return error.BadTcq3rRun;
+        for (0..m.layers.len) |li| for (0..m.cfg.num_experts) |e| {
+            if (target.bpx.guKind(li, e) != .tcq3r or target.bpx.dnKind(li, e) != .tcq3r) return error.BadTcq3rRun;
+        };
+    }
     if (streamed) return fillStreamed(gpa, pool, m, st, ids, o, target, sink, log);
     var walk = try Walk.init(gpa, m, st, ids, o.window, o.chunk);
     defer walk.deinit();
@@ -206,7 +258,7 @@ pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, i
         }
         if (log) |w| {
             if (o.errors) |t| try logErrs(w, li, &t.rows[li]);
-            if (o.write) try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.3}, down {e:.3}\n", .{ li + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
+            if (o.write) try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.6}, down {e:.6}\n", .{ li + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
             if (lt.rtn > 0) try w.print("  {d} experts under {d} tokens: imatrix rounding\n", .{ lt.rtn, o.min_tokens });
             try w.flush();
         }
@@ -216,16 +268,53 @@ pub fn fill(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, i
 }
 
 fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *State, ids: []const u32, o: Options, target: Target, sink: anytype, log: ?*std.Io.Writer) !Totals {
+    const lo, const hi = o.layers orelse .{ 0, m.layers.len };
+    if (lo > hi or hi > m.layers.len) return error.BadLayerRange;
+    if (o.layers != null and lo == hi) return .{};
     const io = st.io();
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, o.stream_dir.?);
+    var cache: ?wc.Cache = if (o.walk_cache) |dir| try wc.Cache.init(gpa, io, dir, m, ids, &.{ o.window, o.chunk, @intFromBool(o.dev != null) }) else null;
+    defer if (cache) |*c| c.deinit();
+    const cached = if (cache) |*c| c.has(m.layers.len) else false;
+    var store: ?gs.Store = if (o.measurements) |dir| try .init(gpa, io, dir, m, ids, &.{ o.window, o.chunk, @intFromBool(o.dev != null), o.cap, o.rot_seed orelse 0 }) else null;
+    // A run without the card only reads them: take those a walk on the card recorded. (The key names the walk's device.)
+    if (store != null and o.dev == null and !o.record_only and lo < hi and !store.?.has(lo)) {
+        const card: gs.Store = try .init(gpa, io, o.measurements.?, m, ids, &.{ o.window, o.chunk, 1, o.cap, o.rot_seed orelse 0 });
+        if (card.has(lo)) store = card;
+    }
+    var stored = store != null;
+    for (lo..hi) |l| stored = stored and store.?.has(l);
+    if (stored and o.record_only) return .{};
+    if (store) |*s| if (o.record_only) try s.saveIds(ids);
+    if (store != null and !stored and !o.record_only) return error.MeasurementsMissing; // another text, model or setting: never a silent second walk
     // spill under the stream dir (with the checkpoints), never TMPDIR/RAM-disk
-    var walk = try Walk.initCap(gpa, m, st, ids, o.window, o.chunk, 65536, o.stream_dir.?);
-    defer walk.deinit();
-    walk.dev = o.dev;
+    var walk: ?Walk = if (cached or stored) null else try Walk.initCap(gpa, m, st, ids, o.window, o.chunk, 65536, o.stream_dir.?);
+    defer if (walk) |*w| w.deinit();
+    if (walk) |*w| w.dev = o.dev;
+    if (cached) if (log) |w| {
+        try w.writeAll("zn quant: every layer's inputs are in the walk cache: no walk\n");
+        try w.flush();
+    };
     var sh = try StreamH.init(gpa, m, o.cap);
     defer sh.deinit();
-    const buf = try gpa.alloc(u8, target.maxLayerBytes());
+    sh.pool = pool;
+    const gpu = if (st.gpu != null) gq.Dev.init(gpa) else null;
+    defer if (gpu) |g| g.deinit();
+    sh.gpu = gpu;
+    // the walk's routed experts on the card too, when a layer of them fits
+    const xb = m.layers[0].moe.gate_up.data.len + m.layers[0].moe.down.data.len;
+    var fwd: ?gq.Experts = if (walk != null and gpu != null) gq.Experts.init(gpa, gpu.?, xb) else null;
+    defer if (fwd) |*x| x.deinit();
+    st.xfwd = if (fwd) |*x| x else null;
+    defer st.xfwd = null;
+    if (walk != null) if (log) |w| {
+        try w.print("zn quant: the walk's experts run on the {s}\n", .{if (fwd != null) "GPU" else "CPU"});
+        try w.flush();
+    };
+    if (o.trellis > 0 or isTcq3r(target) or store != null) sh.sample_every = (ids.len + down_sample - 1) / down_sample;
+    const files: usize = @max(o.trellis, 1);
+    const buf = try gpa.alloc(u8, files * target.maxLayerBytes());
     defer gpa.free(buf);
     var tot: Totals = .{};
     const saved = st.collect;
@@ -235,18 +324,30 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
     // resume: walk checkpointed layers with collect off (their streams must advance),
     // applying their bytes to sink; the first missing layer starts fresh collection.
     while (li < m.layers.len) : (li += 1) {
-        const lb = try layerCkpt(gpa, io, o.stream_dir.?, li, seed, target.layerBytes(li));
-        if (lb == null) break;
-        defer gpa.free(lb.?);
-        try sink.put(target.layerOffset(li), lb.?);
+        if (o.layers != null) {
+            if (li == lo) break; // the caller has the layers before it
+        } else {
+            const lb = try layerCkpt(gpa, io, o.stream_dir.?, li, seed, files * target.layerBytes(li));
+            if (lb == null) break;
+            defer gpa.free(lb.?);
+            try putLayer(sink, o, target, li, lb.?);
+        }
         st.collect = null;
-        try walk.layer(li);
+        if (walk) |*wk| {
+            // a resumed layer is walked anyway: record it too
+            if (cache) |*c| {
+                c.inner = null;
+                st.collect = c.hook();
+            }
+            try wk.layer(li);
+            if (cache) |*c| try c.save(li);
+        }
         if (log) |w| {
-            try w.print("layer {d}/{d}: resumed from checkpoint\n", .{ li + 1, m.layers.len });
+            try w.print("layer {d}/{d}: {s}\n", .{ li + 1, m.layers.len, if (o.layers == null) "resumed from checkpoint" else "walked only" });
             try w.flush();
         }
     }
-    for (li..m.layers.len) |l| {
+    for (li..hi) |l| {
         try shutdown.check();
         sh.clear();
         var rr: ?rot.Rot = null;
@@ -259,35 +360,86 @@ fn fillStreamed(gpa: std.mem.Allocator, pool: ?*Pool, m: *const Model, st: *Stat
             sh.rot_dn = null;
         }
         defer if (rr) |r| r.deinit(gpa);
-        st.collect = sh.hook();
         const t0 = now();
-        try walk.layer(l);
+        if (o.record_only and store == null) { // the held-out rows
+            if (walk) |*wk| {
+                cache.?.inner = null;
+                st.collect = cache.?.hook();
+                try wk.layer(l);
+                st.collect = null;
+                try cache.?.save(l);
+            }
+            continue;
+        }
+        const have = if (store) |*s| s.has(l) else false;
+        if (have) {
+            st.collect = null;
+            if (walk) |*wk| try wk.layer(l);
+            if (o.record_only) continue;
+            try store.?.load(l, &sh);
+        } else if (walk) |*wk| {
+            st.collect = sh.hook();
+            if (cache) |*c| {
+                c.inner = st.collect;
+                st.collect = c.hook();
+            }
+            var rows: ?gs.Rows = if (store) |*s| try .init(s, l, m, st.collect.?) else null;
+            defer if (rows) |*r| r.deinit();
+            if (rows) |*r| st.collect = r.hook();
+            try wk.layer(l);
+            st.collect = null;
+            if (rows) |*r| try r.finish(l);
+            if (cache) |*c| try c.save(l);
+        } else try cache.?.replay(l, sh.hook());
         const t1 = now();
         tot.walk_ns += t1 - t0;
         defer tot.quant_ns += now() - t1;
         st.collect = null;
         if (sh.failed) return error.OutOfMemory;
         try sh.flushAll();
-        const lb = buf[0..target.layerBytes(l)];
+        if (store) |*s| {
+            if (!have) try s.save(l, &sh);
+            if (log) |w| {
+                try w.print("layer {d}: measurements {s}, {d} tokens, {d:.1}s\n", .{ l + 1, if (have) "loaded" else "saved", sh.iall_n, @as(f64, @floatFromInt(now() - t0)) / 1e9 });
+                try w.flush();
+            }
+        }
+        if (o.record_only) continue;
+        const lb = buf[0 .. files * target.layerBytes(l)];
         @memset(lb, 0);
         const lt = try quantLayerH(gpa, pool, m, l, &sh, ids.len, o, target, lb);
-        try sink.put(target.layerOffset(l), lb);
-        try putCkpt(io, o.stream_dir.?, l, seed, lb);
+        try putLayer(sink, o, target, l, lb);
+        if (o.layers == null) try putCkpt(io, o.stream_dir.?, l, seed, lb);
         tot.gate_up.add(lt.gate_up);
         tot.down.add(lt.down);
+        tot.gate_up3.add(lt.gate_up3);
+        tot.down3.add(lt.down3);
         tot.rtn += lt.rtn;
         if (o.release) {
             m.layers[l].moe.gate_up.dontNeed();
             m.layers[l].moe.down.dontNeed();
         }
         if (log) |w| {
-            try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.3}, down {e:.3}\n", .{ l + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
+            try w.print("layer {d}/{d}: relative output error on the calibration tokens: gate_up {e:.6}, down {e:.6}\n", .{ l + 1, m.layers.len, lt.gate_up.rel(), lt.down.rel() });
+            if (o.trellis == 2) try w.print("  3-bit file: gate_up {e:.3}, down {e:.3}\n", .{ lt.gate_up3.rel(), lt.down3.rel() });
             if (lt.rtn > 0) try w.print("  {d} experts under {d} tokens: imatrix rounding\n", .{ lt.rtn, o.min_tokens });
             try w.flush();
         }
     }
+    if (o.layers != null) return tot; // the caller writes the header
+    if (o.trellis == 2) {
+        var hbuf: [header_max]u8 = undefined;
+        try sink.put(target.fileBytes(), header(o, target, xfile.fingerprint(m), &hbuf));
+    }
     try putHeader(sink, o, target, xfile.fingerprint(m), gpa);
     return tot;
+}
+
+/// A finished layer's bytes (the 3-bit file's half first, so the last put ends the layer).
+fn putLayer(sink: anytype, o: Options, target: Target, li: usize, lb: []const u8) !void {
+    const n = target.layerBytes(li);
+    if (o.trellis == 2) try sink.put(target.fileBytes() + target.layerOffset(li), lb[n..]);
+    try sink.put(target.layerOffset(li), lb[0..n]);
 }
 
 fn logErrs(w: *std.Io.Writer, li: usize, r: *const @import("../measuring/xerr.zig").Row) !void {
