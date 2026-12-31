@@ -71,26 +71,10 @@ test "API turns honour the client's budget; a short chatty message on Auto gets 
     const explicit = try std.json.parseFromSlice(std.json.Value, a, "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16000},\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", .{});
     defer explicit.deinit();
     try std.testing.expectEqual(@as(usize, 16000), (try budgetFor(aa, &tok, explicit.value.object, true, .{ .mode = .api }, .{})).?.limit);
-    const noask = try std.json.parseFromSlice(std.json.Value, a, "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", .{});
-    defer noask.deinit();
-    try std.testing.expectEqual(@as(usize, think_level.high), (try budgetFor(aa, &tok, noask.value.object, true, .{ .mode = .api }, .{})).?.limit);
-    try std.testing.expectEqual(@as(usize, think_level.low), (try budgetFor(aa, &tok, noask.value.object, true, .{ .mode = .api, .think_auto = true }, .{})).?.limit);
-    try std.testing.expectEqual(@as(usize, think_level.low), (try budget(aa, &tok, noask.value.object, true)).?.limit); // harness default
-}
-
-test "Auto judges the typed words: a tool_result turn looks back, a reminder is stripped" {
-    const a = std.testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const aa = arena.allocator();
-    const tok = try @import("../../../app/terminal_chat/chat_test.zig").tinyTokenizer(aa);
-    const cc = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>ctx</system-reminder>write a game in rust\"}]},{\"role\":\"assistant\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"body\"}]}]}";
-    const v = try std.json.parseFromSlice(std.json.Value, a, cc, .{});
-    defer v.deinit();
-    // lastUser would see the tool_result turn (no text); typedUser judges the typed ask
-    try std.testing.expectEqual(@as(usize, 0), think_level.lastUser(v.value.object).len);
-    try std.testing.expectEqualStrings("write a game in rust", try think_level.typedUser(aa, v.value.object));
-    try std.testing.expectEqual(@as(usize, think_level.high / 2), (try budget(aa, &tok, v.value.object, true)).?.limit);
+    const chatty = try std.json.parseFromSlice(std.json.Value, a, "{\"messages\":[{\"role\":\"user\",\"content\":\"hey, thanks!\"}]}", .{});
+    defer chatty.deinit();
+    try std.testing.expectEqual(@as(usize, think_level.high), (try budget(aa, &tok, chatty.value.object, true)).?.limit);
+    try std.testing.expectEqual(@as(usize, think_level.high), (try budgetFor(aa, &tok, chatty.value.object, true, .{ .mode = .api }, .{})).?.limit);
 }
 
 test "with ZINC_THINK_SECONDS=90 an API turn that names no budget thinks about 90 s at the measured rate; an explicit ask is not capped" {

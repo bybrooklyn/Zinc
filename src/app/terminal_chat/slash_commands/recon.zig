@@ -1,4 +1,4 @@
-//! `/recon [what matters]`: look at every branch and worktree, and give the model that list and how to merge it.
+//! `/recon [what matters]`: look at every branch and worktree, and give the model that list, and how to merge and clean up.
 const std = @import("std");
 const Chat = @import("../repl.zig").Chat;
 
@@ -30,6 +30,7 @@ fn inventory(a: std.mem.Allocator, io: std.Io, root: []const u8) ![]const u8 {
     if (!head.ok) return error.NoRepository;
     try w.print("Current branch: {s}\n\nBranches with commits it lacks (new = not there in another form; conflicts = files a merge would stop at):\n", .{head.out});
     const refs = try git(a, io, root, &.{ "for-each-ref", "--sort=-committerdate", "--no-merged=HEAD", "--format=%(refname:short) %(committerdate:short)", "refs/heads", "refs/remotes" });
+    var done: std.ArrayList(u8) = .empty;
     var shown: usize = 0;
     var aside: usize = 0;
     var lines = std.mem.tokenizeScalar(u8, refs.out, '\n');
@@ -48,7 +49,10 @@ fn inventory(a: std.mem.Allocator, io: std.Io, root: []const u8) ![]const u8 {
         while (picks.next()) |p| {
             if (p[0] == '+') new += 1;
         }
-        if (new == 0) continue;
+        if (new == 0) {
+            try done.print(a, "- {s}  (same changes already here)\n", .{name});
+            continue;
+        }
         const tree = try git(a, io, root, &.{ "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", name });
         var files = std.mem.tokenizeScalar(u8, tree.out, '\n');
         _ = files.next(); // the tree it would be
@@ -59,6 +63,12 @@ fn inventory(a: std.mem.Allocator, io: std.Io, root: []const u8) ![]const u8 {
     }
     if (shown == 0) try w.writeAll("- none\n");
     if (aside > 0) try w.print("({d} more not listed: archived ones, or older than the {d} above)\n", .{ aside, most });
+    const merged = try git(a, io, root, &.{ "for-each-ref", "--merged=HEAD", "--format=%(refname:short)", "refs/heads" });
+    var in = std.mem.tokenizeScalar(u8, merged.out, '\n');
+    while (in.next()) |name| {
+        if (!std.mem.eql(u8, name, head.out)) try done.print(a, "- {s}\n", .{name});
+    }
+    if (done.items.len > 0) try w.print("\nAll of it is in {s} already:\n{s}", .{ head.out, done.items });
     try w.writeAll("\nWorktrees:\n");
     const trees = try git(a, io, root, &.{ "worktree", "list", "--porcelain" });
     var path: []const u8 = "";
@@ -68,19 +78,21 @@ fn inventory(a: std.mem.Allocator, io: std.Io, root: []const u8) ![]const u8 {
         if (!std.mem.startsWith(u8, line, "HEAD ")) continue;
         const state = try git(a, io, path, &.{ "status", "--porcelain" });
         const changed = if (state.out.len == 0) 0 else std.mem.count(u8, state.out, "\n") + 1;
-        try w.print("- {s}  uncommitted files {d}\n", .{ path, changed });
+        const in_head = try git(a, io, root, &.{ "merge-base", "--is-ancestor", line["HEAD ".len..], "HEAD" });
+        try w.print("- {s}  uncommitted files {d}{s}\n", .{ path, changed, if (changed == 0 and in_head.ok) "  nothing only here" else "" });
     }
     return out.written();
 }
 
 const plan =
-    \\Bring together the finished work of this repository's branches and worktrees.
+    \\Bring together the finished work of this repository's branches and worktrees, and clean up what is left over.
     \\
     \\1. Spread out: give subagents groups of the branches below to read. Each says for its branches: finished, unfinished, already in, or meant to stay apart, and why.
     \\2. Show me that as a short table and the order you would merge in. Ask before you go on.
     \\3. Merge in a new worktree on a new branch, one branch at a time. After each, build and test; a merge that fails is fixed or left out before the next.
-    \\4. Leave uncommitted work, archived and private branches as they are. Do not delete branches or worktrees, and do not push, unless I say so.
-    \\5. End with what is in, what is left out and why.
+    \\4. Then clean up. List the branches whose work is all in, the worktrees with nothing only in them, and their build folders and caches, with sizes. Ask once, then remove what I agree to: `git worktree remove` and `git branch -d`, which refuse to lose work.
+    \\5. Never remove uncommitted or unmerged work. Keep dropped work as a branch named archive/..., with a line on why. Leave private branches alone, and do not push unless I say so.
+    \\6. End with what is in, what is removed, what is left and why.
 ;
 
 fn message(a: std.mem.Allocator, list: []const u8, arg: []const u8) ![]const u8 {
@@ -112,5 +124,6 @@ test "/recon: the list says what is new and what would conflict" {
     try t.expect(std.mem.indexOf(u8, list, "- side ") != null);
     try t.expect(std.mem.indexOf(u8, list, "new 1  conflicts 1") != null);
     try t.expect(std.mem.indexOf(u8, list, "- archive/old") == null);
+    try t.expect(std.mem.indexOf(u8, list, "nothing only here") != null);
     try t.expect(std.mem.indexOf(u8, list, "1 more not listed") != null);
 }

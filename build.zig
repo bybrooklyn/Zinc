@@ -381,9 +381,6 @@ pub fn build(b: *std.Build) void {
     mvspec_check.addArg("--check");
     b.step("check-mvspec", "Fail if src/engine/hardware/nvidia/kernels/mv_spec_instances.inc is stale").dependOn(&mvspec_check.step);
 
-    // Last of `zig build ptx`: the hashes that say which source the PTX is from (gpu/ptx_sum_test.zig).
-    const sums = b.addSystemCommand(&.{ "sh", "dev_tools/ptx_sum.sh" });
-
     // The PTX is committed so building needs no CUDA toolkit; this regenerates it.
     const nvcc = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });
     nvcc.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec.cu"));
@@ -434,7 +431,7 @@ pub fn build(b: *std.Build) void {
         c.addArgs(&.{ "-o", b.fmt("src/engine/hardware/nvidia/kernels/{s}.ptx", .{out}) });
     }
     const nvcc_mix80 = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_80", "-O3" });
-
+    nvcc_mix80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_mix80.cu"));
     for ([_][]const u8{ "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_mix80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
     nvcc_mix80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_mix80.ptx" });
     // wide layers (experts of several sizes): another module of the same two builds
@@ -471,7 +468,6 @@ pub fn build(b: *std.Build) void {
         run.step.dependOn(gen);
         ptx_sums.step.dependOn(&run.step);
     }
-    ptx.dependOn(&sums.step);
 
     // The SPIR-V is committed too; this rebuilds it with glslc (shaderc; GLSLC=path).
     const spirv = b.step("spirv", "Rebuild src/engine/hardware/vulkan/kernels/spv/*.spv from src/engine/hardware/vulkan/kernels/*.comp (glslc)");
