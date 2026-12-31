@@ -21,6 +21,7 @@ pub fn change(c: *Coder, a: Allocator, name: []const u8, path: []const u8, o: st
     defer q.deinit();
     q.own_check = false; // (its messages would name the folder as it is out here)
     q.mine = true;
+    q.no_hint = true;
     const rel = p[5..];
     const planned = if (write)
         try q.planWrite(a, rel, tool.str(o, "content") orelse return try coder.bad(a, name, "content is missing"))

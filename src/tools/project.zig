@@ -14,6 +14,7 @@ const settings = @import("settings.zig");
 const picture = @import("picture.zig");
 const undo_zig = @import("undo.zig");
 const undo_apply = @import("undo_apply.zig");
+const suggest = @import("suggest.zig");
 const Allocator = std.mem.Allocator;
 pub const Result = tool.Result;
 
@@ -38,6 +39,7 @@ pub const Project = struct {
     name: []const u8 = "", // what the model calls the file it reads, when that is not its path in here
     own_check: bool = true, // after a change, by diagnose.zig; false: chat/check.zig does it
     mine: bool = false, // the sandbox's /tmp: no file in it is the user's
+    no_hint: bool = false, // a folder named in full (a skill's, another folder, /tmp): a path in it is not how the model calls it
     writing: bool = false, // a command that may change files runs (chat/apart.zig)
     runner: ?*const diagnose.Runner = null, // for tests: in place of the checkers
     undo: undo_zig.Undo,
@@ -252,7 +254,7 @@ pub const Project = struct {
 
     /// A folder's names, sorted, folders with a "/": a model reads "." to look around.
     fn list(p: *Project, a: Allocator, rel: []const u8) !Result {
-        const real = p.dir.realPathFileAlloc(p.io, rel, a) catch |e| return refuse(a, rel, e);
+        const real = p.dir.realPathFileAlloc(p.io, rel, a) catch |e| return if (e == error.FileNotFound) p.notThere(a, rel) else refuse(a, rel, e);
         if (!p.holds(real)) return refuse(a, rel, error.BadPath);
         const at = if (real.len > p.root.len) std.mem.trimStart(u8, real[p.root.len..], "/\\") else ".";
         var d = beneath.names(p.io, p.dir, at) catch |e| return refuse(a, rel, if (e == error.NotDir) error.NotAFile else e);
@@ -275,6 +277,12 @@ pub const Project = struct {
         return .{ .text = try std.fmt.allocPrint(a, "{s}:\n{s}{s}", .{ sum, try std.mem.join(a, "\n", names.items[0..n]), more }), .summary = sum };
     }
 
+    /// Not there: what it likely meant in this project, after "no such file."
+    fn notThere(p: *const Project, a: Allocator, path: []const u8) !Result {
+        const hint: []const u8 = if (p.no_hint) "" else suggest.suffix(a, p.io, p.dir, p.root, path) catch "";
+        return fail(a, "{s}: no such file.{s}", .{ path, hint });
+    }
+
     /// `offset` 0: no lines were asked for.
     pub fn read(p: *Project, a: Allocator, path: []const u8, offset: usize, limit: usize) !Result {
         const bare = std.mem.trimEnd(u8, path, if (win) "/\\" else "/");
@@ -283,7 +291,7 @@ pub const Project = struct {
         const pic = picture.named(rel);
         const text = p.loadMax(a, rel, if (pic) picture.max_file else max_file) catch |e| return switch (e) {
             error.IsDir, error.NotAFile => p.list(a, rel),
-            else => if (pic and e == error.TooLarge) fail(a, "{s} {s}.", .{ rel, picture.too_big }) else refuse(a, rel, e),
+            else => if (pic and e == error.TooLarge) fail(a, "{s} {s}.", .{ rel, picture.too_big }) else if (e == error.FileNotFound) p.notThere(a, rel) else refuse(a, rel, e),
         };
         const binary = std.mem.indexOfScalar(u8, text[0..@min(text.len, 8192)], 0) != null;
         if (picture.kindOf(text) != null or (binary and pic)) return look(a, rel, text);
@@ -359,7 +367,7 @@ pub const Project = struct {
             .at => |t| t,
             .no => |r| return .{ .no = r },
         };
-        const text = before orelse return no(refuse(a, rel, error.FileNotFound));
+        const text = before orelse return no(p.notThere(a, rel));
         if (wide(text)) return no(notText(a, rel, text));
         if (!std.unicode.utf8ValidateSlice(text)) for (changes) |c| {
             if (std.mem.indexOf(u8, c.old, "\u{fffd}") != null) return no(fail(a, "{s} is not UTF-8 text: \u{fffd} stands for a letter that cannot be shown. Take an old without such letters.", .{rel}));
@@ -566,6 +574,7 @@ fn refuse(a: Allocator, path: []const u8, e: anyerror) !Result {
 test {
     _ = edit;
     _ = edits;
+    _ = suggest;
     _ = whole_zig;
     _ = @import("project_test.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("undo_test.zig"); // commands run only there

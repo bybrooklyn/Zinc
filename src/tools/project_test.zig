@@ -433,3 +433,23 @@ test "project: on Windows a path of the project in full counts, with either slas
     for ([_][]const u8{ slash, ".\\" }) |p| try has((try b.p.read(a, p, 0, 100)).text, "src/");
     for ([_][]const u8{ "C:\\Windows\\win.ini", "\\\\box\\share\\x", "src\\a.txt::$DATA", "..\\x" }) |p| try testing.expect(!(try b.p.read(a, p, 0, 100)).ok);
 }
+
+test "project: a path that is not there names the file it likely meant" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    const a = b.a();
+    try b.put("src/main.zig", "one\n");
+    try b.p.dir.createDirPath(io, "ignored");
+    try b.p.dir.createDirPath(io, "node_modules");
+    try b.put("ignored/main.zig", "x\n");
+    try b.put("node_modules/main.zig", "x\n");
+    try b.put(".gitignore", "ignored/\n");
+    try testing.expectEqualStrings("main.zig: no such file. Did you mean: src/main.zig?", (try b.p.read(a, "main.zig", 1, 10)).text);
+    try testing.expectEqualStrings("src/nope.zzz: no such file.", (try b.p.read(a, "src/nope.zzz", 1, 10)).text);
+    const e = try b.p.change(a, "lib/main.zig", "one", "two");
+    try testing.expect(!e.ok);
+    try has(e.text, "Did you mean: src/main.zig?");
+    const out = try b.p.read(a, "../main.zig", 1, 10);
+    try testing.expect(!out.ok and std.mem.indexOf(u8, out.text, "Did you mean") == null);
+}
