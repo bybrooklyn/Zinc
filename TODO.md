@@ -32,4 +32,3 @@ In this order, one at a time. Nothing here starts before Qwen4-35B-A3B is finish
 - [ ] One test fails on some PCs: `k_inject_rms_q4 equals k_inject_rms_q` (GPU).
 - [ ] On ARM Linux (in an emulator) an experts file made in memory and one made with streaming differ by a step in some weights: `end-to-end: fill vs fillStreamed with --rotate`.
 - [ ] One Windows test depends on timing: `Stop while a tool runs keeps its step`.
-- [ ] **One wait instead of two for a cached layer** (branch `archive/2026-12-oneget`, the part of the 18 December bundle that `dev` lacks): the router's numbers and the layer's input come from the card together. On 22 December 53 waits a round became 28, and a round 12.3 to 11.9 ms, which may be chance. Bring it to today's `dev` and measure.
