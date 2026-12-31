@@ -627,7 +627,10 @@ pub const Coder = struct {
             break :blk Project.open(a, c.project.io, k.dir) catch |e| return bad(a, "read_file", @errorName(e));
         } else null;
         defer if (folder) |*f| f.deinit();
-        if (folder) |*f| f.name = path;
+        if (folder) |*f| {
+            f.name = path;
+            f.no_hint = true; // named in full: a path in it is not how the model calls it
+        }
         var r = if (folder) |*f| try f.read(a, in.?.rel, from, lines) else try c.readFile(a, path, from, lines);
         if (r.ok) r.summary = try std.mem.concat(a, u8, &.{ "Read ", if (in) |s| c.skills.all[s.i].name else "", if (in != null) "/" else "", r.summary });
         return r;
@@ -686,6 +689,7 @@ pub const Coder = struct {
         if (own) rel = std.mem.trimStart(u8, try std.fs.path.join(a, &.{ dir[c.project.root.len..], rel }), if (win) "/\\" else "/");
         var other: Project = undefined;
         if (!own) other = Project.open(c.project.gpa, c.project.io, dir) catch return bad(a, p, "there is no such file");
+        if (!own) other.no_hint = true;
         defer if (own) {
             c.project.name = "";
         } else other.deinit();
