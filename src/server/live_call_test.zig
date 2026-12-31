@@ -2,9 +2,9 @@
 const std = @import("std");
 const testing = std.testing;
 const live = @import("live_call.zig");
-const loop = @import("../tools/loop.zig");
-const tool = @import("../tools/tool.zig");
-const tool_call = @import("tool_call.zig");
+const loop = @import("../agent_tools/loop.zig");
+const tool = @import("../agent_tools/tool.zig");
+const tool_call = @import("api/formats/tool_call.zig");
 
 var ticks: u64 = 0;
 fn running() u64 {

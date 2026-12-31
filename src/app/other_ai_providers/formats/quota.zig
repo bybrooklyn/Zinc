@@ -5,8 +5,8 @@
 //! terminal. A key is sent in the header and never printed, nor is a response body.
 const std = @import("std");
 const got = @import("got.zig");
-const wire = @import("wire.zig");
-const table = @import("table.zig");
+const wire = @import("../connection/wire.zig");
+const table = @import("../models/table.zig");
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const b64 = std.base64.url_safe_no_pad;

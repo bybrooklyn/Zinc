@@ -157,7 +157,7 @@ pub fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out
     defer ple_moved.deinit();
     // as serve does: what the load touched counts as used RAM on Windows until given back,
     // and kv_room then refuses even a short reply on a 32 GB machine
-    if (@import("builtin").os.tag == .windows) @import("../sys/win_mem.zig").trimWorkingSet();
+    if (@import("builtin").os.tag == .windows) @import("../../../operating_systems/windows/win_mem.zig").trimWorkingSet();
     defer if (dev) |d| d.deinit();
     st.dev = dev;
     st.trunk = dev;

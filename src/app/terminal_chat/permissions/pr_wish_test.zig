@@ -1,10 +1,10 @@
 //! The wish for a pull request: which commands it covers, how long it holds, and in a chat.
 const std = @import("std");
 const pr = @import("pr_wish.zig");
-const convo = @import("convo.zig");
+const convo = @import("../convo.zig");
 const places = @import("places.zig");
-const t0 = @import("coder_test.zig");
-const Sink = @import("turn.zig").Sink;
+const t0 = @import("../coding/coder_test.zig");
+const Sink = @import("../turn.zig").Sink;
 const testing = std.testing;
 const io = testing.io;
 
@@ -161,7 +161,7 @@ const Chat = struct {
 
     fn start(c: *Chat, replies: []const []const u8) !void {
         if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-        if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+        if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
         try c.g.init(replies);
         const g = &c.g;
         const a = g.ar.allocator();
@@ -181,7 +181,7 @@ const Chat = struct {
         _ = setenv("PATH", try std.fmt.allocPrintSentinel(a, "{s}:/usr/bin:/bin", .{c.bin}, 0), 1);
         _ = setenv("GH_CONFIG_DIR", try a.dupeSentinel(u8, c.bin, 0), 1);
         _ = setenv("GH_TOKEN", "none", 1);
-        const found = try @import("../../tools/shell.zig").run(a, io, .{ .root = g.k.project.root, .cache = "", .outside = true, .command = "command -v gh" });
+        const found = try @import("../../../agent_tools/shell/shell.zig").run(a, io, .{ .root = g.k.project.root, .cache = "", .outside = true, .command = "command -v gh" });
         try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ c.bin, "/gh\n" }), found.text);
     }
 

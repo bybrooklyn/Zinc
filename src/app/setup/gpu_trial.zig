@@ -31,7 +31,7 @@ pub fn passes(gpa: std.mem.Allocator, io: std.Io, ordinal: c_int, out: *std.Io.W
     const key = try keyOf(a, &f);
     const path = try pathOf(a, io);
     const old = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 10)) catch "";
-    if (@import("../sys/host.zig").embedded) return embedded(kept(old, key), ordinal != hal.auto_ordinal, out);
+    if (@import("../../operating_systems/host.zig").embedded) return embedded(kept(old, key), ordinal != hal.auto_ordinal, out);
     const v = kept(old, key) orelse blk: {
         try out.writeAll("zn: first start with this graphics card and driver: trying them out (some seconds, only once)\n");
         try out.flush();

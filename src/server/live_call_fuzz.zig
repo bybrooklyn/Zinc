@@ -1,9 +1,9 @@
 //! Fuzz: any call, cut anywhere, is shown without a crash and as JSON.
 const std = @import("std");
-const fuzz = @import("../fuzz.zig");
+const fuzz = @import("../tests/broken_input/fuzz.zig");
 const live = @import("live_call.zig");
 const view = @import("live_call_test.zig");
-const tool = @import("../tools/tool.zig");
+const tool = @import("../agent_tools/tool.zig");
 
 const words = [_][]const u8{ "<function=write_file>", "<function=", "<parameter=content>", "<parameter=path>", "<parameter=", "</parameter>", "</function>", "\n", "\r\n", ">", "<", "{", "\"", "\u{e9}", "\u{1f600}", "\xff", "\xc3" };
 const seeds = [_][]const u8{

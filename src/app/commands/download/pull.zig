@@ -1,7 +1,7 @@
 const std = @import("std");
 const safetensors = @import("../../../model_files/packages/safetensors.zig");
 const sums = @import("pull_sums.zig");
-const former = @import("former.zig");
+const former = @import("../make_models/former.zig");
 
 pub const default_repo = @import("../../../config.zig").Model.repo_id;
 

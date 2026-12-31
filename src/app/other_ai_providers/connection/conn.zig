@@ -373,7 +373,7 @@ pub const Conn = struct {
                 if (f.kind == .often or f.kind == .busy) c.pauses(a, &f, key, &hold, s);
                 // (who is behind the provider is named where they said it: OpenRouter only passes that on)
                 const from = if ((f.kind == .often or f.kind == .busy) and f.from.len > 0 and f.from.len < 40 and !std.ascii.eqlIgnoreCase(f.from, c.speaker())) f.from else "";
-                try c.waitFor(a, sink, if (from.len > 0) try std.fmt.allocPrint(a, "{f} (through {s})", .{ @import("../chat/text.zig").safe(from), c.speaker() }) else c.speaker(), switch (f.kind) {
+                try c.waitFor(a, sink, if (from.len > 0) try std.fmt.allocPrint(a, "{f} (through {s})", .{ @import("../../terminal_chat/screen/text.zig").safe(from), c.speaker() }) else c.speaker(), switch (f.kind) {
                     .often => "wants a pause",
                     .busy => "is busy",
                     .line => switch (way) {

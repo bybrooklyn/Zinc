@@ -713,7 +713,7 @@ fn bpBatchOf(c: *const Config, st: *State, bp: bpx.Layer, b: *const Batch, n: us
         fn work(p: *anyopaque, i: usize) void {
             const j: *@This() = @ptrCast(@alignCast(p));
             const e = if (j.ids) |d| d[i] else j.e_lo + i;
-            const wait = @import("pf_wait.zig").Job.start();
+            const wait = @import("../../pf_wait.zig").Job.start();
             defer wait.end();
             const HH = j.c.hidden_size;
             const kk = j.c.top_k;

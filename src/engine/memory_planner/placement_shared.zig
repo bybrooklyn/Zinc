@@ -39,7 +39,7 @@ pub fn look(on: bool, ordinal: c_int) void {
 /// are made up of the RAM too (Mesa shows two thirds of all it may use), and the kernel's file tells.
 fn carvedOut(f: *const vk.Facts) u64 {
     const os = @import("builtin").os.tag;
-    if (os == .windows) return windowsCarve(f, @import("../sys/win_mem.zig").hidden());
+    if (os == .windows) return windowsCarve(f, @import("../../operating_systems/windows/win_mem.zig").hidden());
     if (os != .linux) return 0;
     const io = std.Io.Threaded.global_single_threaded.io();
     var dir = std.Io.Dir.cwd().openDir(io, "/sys/class/drm", .{ .iterate = true }) catch return 0;

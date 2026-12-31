@@ -8,7 +8,7 @@
 const std = @import("std");
 const lane = @import("lane.zig");
 const Ticket = lane.Ticket;
-const caller = @import("../engine/tenant.zig");
+const caller = @import("../../tenant.zig");
 const Scheduler = @import("scheduler.zig").Scheduler;
 const decode = @import("decode.zig");
 

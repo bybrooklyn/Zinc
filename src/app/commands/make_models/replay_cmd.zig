@@ -1,12 +1,12 @@
 //! `zinc replay [ID]`: a chat as its model has it (chat/sent.zig), step by step, with what each
 //! step added: where its tokens went.
 const std = @import("std");
-const config = @import("../config.zig");
-const cli_io = @import("cli_io.zig");
-const convo = @import("chat/convo.zig");
-const text = @import("chat/text.zig");
-const js = @import("../sys/json_fast.zig");
-const cs = @import("../server/conv_store.zig");
+const config = @import("../../../config.zig");
+const cli_io = @import("../cli_io.zig");
+const convo = @import("../../terminal_chat/convo.zig");
+const text = @import("../../terminal_chat/screen/text.zig");
+const js = @import("../../../server/api/formats/json_fast.zig");
+const cs = @import("../../../server/chat_history/conv_store.zig");
 
 const usage = "usage: zinc replay [ID]\n  a chat step by step, with what each step added; without ID the latest one\n";
 const head = "{\"zinc_sent\":1}\n"; // chat/sent.zig's

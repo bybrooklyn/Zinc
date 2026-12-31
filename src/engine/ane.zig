@@ -4,10 +4,10 @@
 //! processor's: the same int8 weights, fp16 activations where the processor has int8 ones.
 const std = @import("std");
 const builtin = @import("builtin");
-const mat = @import("mat.zig");
+const mat = @import("hardware/cpu/mat.zig");
 const Mat = mat.Mat;
-const Pool = @import("pool.zig").Pool;
-const State = @import("state.zig").State;
+const Pool = @import("hardware/cpu/pool.zig").Pool;
+const State = @import("models/qwen4/state.zig").State;
 const mil = @import("ane_mil.zig");
 
 const Handle = opaque {};

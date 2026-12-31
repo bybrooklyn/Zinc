@@ -3,7 +3,7 @@
 //! and its output goes into a file that the model can read.
 const std = @import("std");
 const shell = @import("shell.zig");
-const stall = @import("stall.zig");
+const stall = @import("../web/stall.zig");
 const Allocator = std.mem.Allocator;
 const Flag = std.atomic.Value(bool);
 const win = @import("builtin").os.tag == .windows;

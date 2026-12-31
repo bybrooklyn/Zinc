@@ -4,8 +4,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const debug_env = @import("debug_env");
-const xtier = @import("xtier.zig");
-const Gpu = @import("gpu.zig").Gpu;
+const xtier = @import("experts/loading/small_ram/xtier.zig");
+const Gpu = @import("hardware/gpu.zig").Gpu;
 
 var on = false;
 var wall: std.atomic.Value(u64) = .init(0);

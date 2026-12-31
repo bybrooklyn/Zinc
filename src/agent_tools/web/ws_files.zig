@@ -3,16 +3,16 @@
 //! followed and only plain files are touched: what run_code left there cannot lead elsewhere.
 const std = @import("std");
 const builtin = @import("builtin");
-const tool = @import("tool.zig");
-const files = @import("files.zig");
-const edit = @import("edit.zig");
-const edits = @import("edits.zig");
-const whole = @import("whole.zig");
-const beneath = @import("beneath.zig");
-const line_diff = @import("line_diff.zig");
-const project = @import("project.zig");
-const ws = @import("sandbox_files.zig");
-const sandbox = @import("sandbox.zig");
+const tool = @import("../tool.zig");
+const files = @import("../files/files.zig");
+const edit = @import("../files/edit.zig");
+const edits = @import("../files/edits.zig");
+const whole = @import("../files/whole.zig");
+const beneath = @import("../files/beneath.zig");
+const line_diff = @import("../files/line_diff.zig");
+const project = @import("../files/project.zig");
+const ws = @import("../sandbox/sandbox_files.zig");
+const sandbox = @import("../sandbox/sandbox.zig");
 const Allocator = std.mem.Allocator;
 const Obj = std.json.ObjectMap;
 

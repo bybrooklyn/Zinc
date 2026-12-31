@@ -5,9 +5,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const allowed = @import("allowed.zig");
-const hooks = @import("hooks.zig");
-const text = @import("text.zig");
-const term = @import("term.zig");
+const hooks = @import("../extensions/hooks.zig");
+const text = @import("../screen/text.zig");
+const term = @import("../screen/term.zig");
 const Part = @import("status.zig").Part;
 
 pub const most = 4;
@@ -148,7 +148,7 @@ pub const Parts = struct {
         defer a.free(r.stdout);
         defer a.free(r.stderr);
         const line = std.mem.trim(u8, std.mem.sliceTo(r.stdout, '\n'), " \t\r");
-        const kept = @import("wrap.zig").truncate(&s.next, line, 30);
+        const kept = @import("../screen/wrap.zig").truncate(&s.next, line, 30);
         if (kept.ptr != &s.next) @memcpy(s.next[0..kept.len], kept);
         s.nn = kept.len;
     }

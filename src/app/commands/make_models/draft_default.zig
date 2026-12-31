@@ -1,7 +1,7 @@
 //! Who drafts when the user has not said, the same in `zn serve` and `zn gen`.
 const std = @import("std");
-const hal = @import("../gpu/hal.zig");
-const spec = @import("../engine/spec.zig");
+const hal = @import("../../../engine/hardware/hal.zig");
+const spec = @import("../../../engine/speculative_decoding/spec.zig");
 
 /// Prompt lookup's depth. 0 beside a head or drafter model; else --spec N, else the backend's default.
 pub fn lookup(spec_n: ?usize, vulkan: bool, head: bool) usize {

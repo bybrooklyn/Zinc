@@ -1,8 +1,8 @@
 //! What you type, in colour: a command or a skill, a file after "@", and `code`. Only what Zinc knows
 //! as a command is one, so a mistyped name stays as the text is.
 const std = @import("std");
-const cmds = @import("commands.zig");
-const space = @import("skills.zig").space;
+const cmds = @import("../slash_commands/commands.zig");
+const space = @import("../extensions/skills.zig").space;
 
 pub const Kind = enum { text, command, file, code };
 pub const Span = struct { kind: Kind, end: usize };

@@ -188,7 +188,7 @@ test "/config: who helps Qwen when it gets stuck" {
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
     const row = comptime blk: { // the first behind the settings themselves
         var keys: []const u8 = "";
-        for (0..9 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
+        for (0..10 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
         break :blk keys ++ "\r";
     };
     s.press = &.{ row, "3", "haiku 5\r" };
@@ -261,7 +261,7 @@ test "providers: the browser brings OpenRouter's key without a paste" {
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, over: c_int) c_int;
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 const providers = @import("providers.zig");
-const table = @import("../providers/table.zig");
+const table = @import("../../other_ai_providers/models/table.zig");
 
 test "providers: a key that is in the environment stands first, is taken at one Enter, and shows nowhere" {
     if (win or std.c.getenv("GROQ_API_KEY") != null) return error.SkipZigTest;
@@ -286,8 +286,8 @@ test "providers: a key that is in the environment stands first, is taken at one 
 }
 
 test "providers: Enter on the empty key line opens the key page of the list, then the paste is taken" {
-    if (@import("builtin").os.tag != .linux or @import("term.zig").far() or std.c.getenv("GROQ_API_KEY") != null) return error.SkipZigTest;
-    const desktop = @import("../../sys/desktop.zig");
+    if (@import("builtin").os.tag != .linux or @import("../screen/term.zig").far() or std.c.getenv("GROQ_API_KEY") != null) return error.SkipZigTest;
+    const desktop = @import("../../../operating_systems/desktop.zig");
     var s: Two = undefined;
     try s.init(&.{}, &.{.{ .path = "/v1/models", .kind = "application/json", .body = two_models }});
     defer s.deinit();
@@ -313,7 +313,7 @@ test "providers: Enter on the empty key line opens the key page of the list, the
     var got: []const u8 = "";
     for (0..300) |_| {
         got = std.Io.Dir.cwd().readFileAlloc(io, seen, a, .limited(4096)) catch {
-            @import("../providers/fake.zig").nap(10);
+            @import("../../other_ai_providers/connection/fake.zig").nap(10);
             continue;
         };
         break;

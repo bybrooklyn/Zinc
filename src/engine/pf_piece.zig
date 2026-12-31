@@ -4,8 +4,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const debug_env = @import("debug_env");
-const os = @import("../sys/os.zig");
-const xpaged = @import("xpaged.zig");
+const os = @import("../operating_systems/os.zig");
+const xpaged = @import("experts/loading/mac/xpaged.zig");
 
 pub const most = 1024;
 /// Zinc's slots ask for 512; smaller pieces are on purpose (a slice beside other chats, a test).
@@ -23,7 +23,7 @@ fn pick(per: usize, tokens: usize, m: ?os.MacMem, wired: u64) usize {
 
 /// The piece for a call of `tokens` whose caller asks `per`; end() when the call is over.
 pub fn begin(per: usize, tokens: usize) usize {
-    if (std.c.getenv("ZINC_PREFILL_CHUNK") != null) return @import("pf_cut.zig").pinned(per);
+    if (std.c.getenv("ZINC_PREFILL_CHUNK") != null) return @import("prompt_processing/pf_cut.zig").pinned(per);
     if (builtin.os.tag != .macos) return per;
     const m = os.macMem();
     const wired = xpaged.wired.load(.monotonic);

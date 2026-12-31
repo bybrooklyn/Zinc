@@ -8,7 +8,7 @@ const px = @import("ple_extract.zig");
 const po = @import("ple_out.zig");
 const hot_zig = @import("ple_hot.zig");
 const rowq = @import("../../model_files/quantization/formats/rowq.zig");
-const dio_page = @import("../../../operating_systems/dio.zig").page;
+const dio_page = @import("../../operating_systems/dio.zig").page;
 const Fixture = @import("ple_cache_test.zig").Fixture;
 
 test "direct PLE reads: same gathers as the mapping at 8, 1, 0 ways" {

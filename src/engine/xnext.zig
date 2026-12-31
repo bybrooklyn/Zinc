@@ -2,8 +2,8 @@
 //! read the experts the processor ran there the round before, so some lie in the L3 cache when
 //! they are wanted. Only reads: the replies' bytes are the same.
 const std = @import("std");
-const bpx = @import("bpx.zig");
-const prefetch = @import("prefetch.zig");
+const bpx = @import("experts/loading/bpx.zig");
+const prefetch = @import("experts/loading/prefetch.zig");
 
 const words = 16; // 1024 experts
 pub const Set = [words]u64;

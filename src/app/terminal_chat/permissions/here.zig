@@ -1,7 +1,7 @@
 //! An open chat tells Zinc's server that it is there, so that a server a chat started does not
 //! end under it (server/unused.zig). A server without that rule answers the same and goes on.
 const std = @import("std");
-const hc = @import("../hclient.zig");
+const hc = @import("../../commands/server/hclient.zig");
 
 const every_s = 20;
 var port: std.atomic.Value(u16) = .init(0);

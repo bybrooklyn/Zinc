@@ -256,7 +256,7 @@ pub const Convo = struct {
     /// What the call `x` gave to curl out of a file is a login from now on (providers/lent.zig).
     pub fn lent(c: *Convo, tmp: std.mem.Allocator, io: std.Io, x: Call) !void {
         const was = c.knows;
-        const v = try @import("../providers/lent.zig").values(tmp, io, @import("../../config.zig").homeDir(), x.name, x.args);
+        const v = try @import("../other_ai_providers/formats/lent.zig").values(tmp, io, @import("../../config.zig").homeDir(), x.name, x.args);
         if (v.len > 0) try c.know(v);
         c.knows = was; // (the project's own are not looked through by this)
     }

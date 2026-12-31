@@ -1,6 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
-const fuzz = @import("../fuzz.zig");
+const fuzz = @import("../../tests/broken_input/fuzz.zig");
 const Screen = @import("vt.zig").Screen;
 
 fn shown(cols: u16, rows: u16, in: []const u8, colours: bool) ![]u8 {

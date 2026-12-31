@@ -3,8 +3,8 @@
 //! the state is the last piece's end, as if this one had never begun.
 const std = @import("std");
 const debug_env = @import("debug_env");
-const State = @import("state.zig").State;
-const Snapshot = @import("snapshot.zig").Snapshot;
+const State = @import("models/qwen4/state.zig").State;
+const Snapshot = @import("chats/snapshot.zig").Snapshot;
 
 /// Shorter pieces are done before anyone waits for them (tests: 0).
 pub var above: usize = 64;

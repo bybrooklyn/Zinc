@@ -142,7 +142,7 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
     const c = &m.cfg;
     const H = c.hidden_size;
     const H4 = H * c.hc_count;
-    const piece = @import("pf_piece.zig");
+    const piece = @import("../pf_piece.zig");
     const per = if (st.gdn_round == null) piece.begin(per_asked, tokens.len) else per_asked;
     defer piece.end();
     if (st.decode_profile) |profile| profile.host_calls += 1;
@@ -157,9 +157,9 @@ pub fn run(m: *const Model, st: *State, tokens: []const u32, per_asked: usize, l
     var warm: @import("../engram/ple_warm.zig").Warm = undefined;
     const warming = warm.begin(m, st, tokens, per);
     defer if (warming) warm.stop();
-    var undo: @import("pf_stop.zig").Undo = .{};
+    var undo: @import("../pf_stop.zig").Undo = .{};
     defer undo.deinit();
-    var waits = @import("pf_wait.zig").Prompt.begin();
+    var waits = @import("../pf_wait.zig").Prompt.begin();
     defer waits.end(tokens.len, if (st.pool) |pl| pl.threads.len + 1 else 1);
     var done: usize = 0;
     while (done < tokens.len) {
@@ -246,7 +246,7 @@ pub fn layerOne(m: *const Model, st: *State, li: usize, ch: *Chunk, chunk: []con
     }
     inject(st, H, c.hc_count, ch, n);
     pre(c, st, &layer.mlp_hc, ch, n, true);
-    if (li + 1 < m.layers.len and !st.bf16_experts) if (m.layers[li + 1].moe.bp) |bp| @import("pf_next.zig").ask(bp, n, c.top_k);
+    if (li + 1 < m.layers.len and !st.bf16_experts) if (m.layers[li + 1].moe.bp) |bp| @import("../pf_next.zig").ask(bp, n, c.top_k);
     const tm = now();
     moe.batch(c, st, &layer.moe, li, &ch.mb, n, ch.xs[0 .. n * H], ch.ys[0 .. n * H]);
     st.prof.moe += now() - tm;

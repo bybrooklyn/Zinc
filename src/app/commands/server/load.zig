@@ -86,7 +86,7 @@ pub fn model(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, dir: 
     errdefer m.deinit();
     engine.trunk_cache.source = ckpt; // after init: a failed load leaves no pointer to the freed checkpoint
     try pleSetup(io, arena, ckpt, &m, out);
-    const former = @import("former.zig");
+    const former = @import("../make_models/former.zig");
     if (isPackage(ckpt) and former.isPackage(io, gpa, dir)) try out.writeAll(former.line ++ "\n");
     if (isPackage(ckpt)) for ([_][]const u8{ "vision", "mtp" }) |c| {
         if (!mount.present(ckpt, c)) try out.print("zn: the package has no {s} component\n", .{c});

@@ -44,6 +44,7 @@ pub const Offers = struct {
     pub fn after(o: *const Offers, name: []const u8) ?List {
         if (std.mem.eql(u8, name, "/model")) return .{ .all = o.models, .acts = true };
         if (std.mem.eql(u8, name, "/think")) return .{ .all = if (o.levels.len > 0) o.levels else cmds.values(name) };
+        if (std.mem.eql(u8, name, "/remote")) return .{ .all = cmds.values(name) };
         return if (std.mem.eql(u8, name, "/diff")) .{ .all = o.files, .free = true } else null;
     }
 };

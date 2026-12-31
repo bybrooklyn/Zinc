@@ -735,7 +735,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
         .conv_store = cstore,
         .compact = .{ .at = compact_at orelse @import("../../../server/chat_history/compact.zig").defaultAt(fit), .provisional = compact_at == null },
         .gen_limit = genLimit(io, arena, home, gen_timeout_s, gen_idle_s),
-        .quit_after_ms = if (own) @import("../server/unused.zig").afterMs(@import("running.zig").configSecs(io, arena, home, "server_idle_min")) else 0,
+        .quit_after_ms = if (own) @import("../../../server/unused.zig").afterMs(@import("running.zig").configSecs(io, arena, home, "server_idle_min")) else 0,
         .embed_lazy = if (embed_lazy) |*l| l else null,
         .rag_dir = rag_dir,
         .home = home,

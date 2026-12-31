@@ -176,8 +176,8 @@ pub const Depth = struct {
     }
 
     /// What all chats' rounds with a block drafter taught (on unless ZINC_SPEC_FIT=0).
-    pub fn fitted(d: *const Depth) ?*@import("spec_fit.zig").Fit {
-        return if (d.fixed_draft) @import("spec_fit.zig").get() else null;
+    pub fn fitted(d: *const Depth) ?*@import("../spec_fit.zig").Fit {
+        return if (d.fixed_draft) @import("../spec_fit.zig").get() else null;
     }
 
     fn bin(c: f32) usize {

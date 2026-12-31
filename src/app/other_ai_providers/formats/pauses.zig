@@ -18,7 +18,7 @@ const most = 256 << 10; // bytes; then it begins anew
 /// Without a word when it cannot be written: the chat goes on.
 pub fn add(a: Allocator, io: std.Io, path: []const u8, p: Pause) void {
     const l = line(a, std.Io.Clock.real.now(io).toMilliseconds(), p) catch return;
-    const f = std.Io.Dir.cwd().createFile(io, path, .{ .read = true, .truncate = false, .lock = .exclusive, .permissions = @import("../../sys/private.zig").file_perm }) catch return;
+    const f = std.Io.Dir.cwd().createFile(io, path, .{ .read = true, .truncate = false, .lock = .exclusive, .permissions = @import("../../../operating_systems/private.zig").file_perm }) catch return;
     defer f.close(io);
     var at = (f.stat(io) catch return).size;
     if (at > most) {

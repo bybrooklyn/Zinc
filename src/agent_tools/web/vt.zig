@@ -1,7 +1,7 @@
 //! A small terminal screen: what a program on a pty would be showing. Cursor, erase, scroll
 //! region, alternate screen and colours; enough for what curses and hand-written games send.
 const std = @import("std");
-const text = @import("../cli/chat/text.zig");
+const text = @import("../../app/terminal_chat/screen/text.zig");
 
 pub const max_cols = 200;
 pub const max_rows = 60;

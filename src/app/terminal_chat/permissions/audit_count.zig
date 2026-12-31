@@ -5,8 +5,8 @@ const std = @import("std");
 const audit = @import("audit.zig");
 const asks = @import("audit_ask.zig");
 const proof = @import("audit_proof.zig");
-const convo = @import("convo.zig");
-const Chat = @import("repl.zig").Chat;
+const convo = @import("../convo.zig");
+const Chat = @import("../repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 
 const Line = struct { chat: []const u8, kind: []const u8, at: usize, what: []const u8, key: u64, right: ?bool = null };

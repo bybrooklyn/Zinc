@@ -2,7 +2,7 @@
 //! wire (the tools, what is stored, the request's bytes), and from there to the reply's first words.
 //! The server prints its own parts (engine/ttft.zig).
 const std = @import("std");
-const now = @import("../../engine/gpu.zig").Gpu.now;
+const now = @import("../../../engine/hardware/gpu.zig").Gpu.now;
 
 var ended: u64 = 0;
 var sent_at: u64 = 0;

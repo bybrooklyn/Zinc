@@ -3,11 +3,11 @@
 //! once the call is whole. It reads the decoder's buffer, which only grows, so a token, a tag
 //! or a character cut anywhere waits for the rest.
 const std = @import("std");
-const loop = @import("../tools/loop.zig");
-const tool = @import("../tools/tool.zig");
-const tool_call = @import("tool_call.zig");
-const approvals = @import("../tools/approvals.zig");
-const libc = @import("../sys/pc.zig").c;
+const loop = @import("../agent_tools/loop.zig");
+const tool = @import("../agent_tools/tool.zig");
+const tool_call = @import("api/formats/tool_call.zig");
+const approvals = @import("../agent_tools/permissions/approvals.zig");
+const libc = @import("../operating_systems/pc.zig").c;
 const Allocator = std.mem.Allocator;
 
 /// A long value is sent at most this often.

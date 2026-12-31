@@ -4,7 +4,7 @@
 //! another tailnet, not a tagged one. Anything unclear, late or failed is a no.
 const std = @import("std");
 const builtin = @import("builtin");
-const libc = @import("../sys/pc.zig").c;
+const libc = @import("../operating_systems/pc.zig").c;
 const Value = std.json.Value;
 
 /// Where tailscaled listens (Linux; tailscaled on macOS). Tests: a fake one.

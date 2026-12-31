@@ -2,13 +2,13 @@
 //! in a copy of the project (the sandbox, no network, no logins) and did not fail there before
 //! the chat's changes, or the user's own sentence.
 const std = @import("std");
-const convo = @import("convo.zig");
-const shell = @import("../../tools/shell.zig");
-const listing = @import("../../tools/listing.zig");
-const beneath = @import("../../tools/beneath.zig");
-const Undo = @import("../../tools/undo.zig").Undo;
-const undo_apply = @import("../../tools/undo_apply.zig");
-const undo_git = @import("../../tools/undo_git.zig");
+const convo = @import("../convo.zig");
+const shell = @import("../../../agent_tools/shell/shell.zig");
+const listing = @import("../../../agent_tools/undo/listing.zig");
+const beneath = @import("../../../agent_tools/files/beneath.zig");
+const Undo = @import("../../../agent_tools/undo/undo.zig").Undo;
+const undo_apply = @import("../../../agent_tools/undo/undo_apply.zig");
+const undo_git = @import("../../../agent_tools/undo/undo_git.zig");
 const Finding = @import("audit_ask.zig").Finding;
 const Allocator = std.mem.Allocator;
 
@@ -233,10 +233,10 @@ test "superverify: only what the chat broke counts, tried in a copy, and the pro
     try tmp.dir.createDirPath(io, "p/.git");
     try tmp.dir.writeFile(io, .{ .sub_path = "p/kept", .data = "old\n" });
     const top = try tmp.dir.realPathFileAlloc(io, ".", a);
-    var p = try @import("../../tools/project.zig").Project.open(t.allocator, io, try tmp.dir.realPathFileAlloc(io, "p", a));
+    var p = try @import("../../../agent_tools/files/project.zig").Project.open(t.allocator, io, try tmp.dir.realPathFileAlloc(io, "p", a));
     defer p.deinit();
     p.undo.base = try std.fmt.allocPrint(a, "{s}/undo", .{top});
-    const watch = @import("../../tools/undo_watch.zig");
+    const watch = @import("../../../agent_tools/undo/undo_watch.zig");
     const w = try watch.begin(&p.undo);
     const home = try std.fmt.allocPrint(a, "{s}/home", .{top});
     const out = try shell.run(a, io, .{ .root = p.root, .command = "echo new > kept", .cache = home });

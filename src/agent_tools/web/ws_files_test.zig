@@ -2,8 +2,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
-const tool = @import("tool.zig");
-const files = @import("files.zig");
+const tool = @import("../tool.zig");
+const files = @import("../files/files.zig");
 const ws_files = @import("ws_files.zig");
 
 const Box = struct {

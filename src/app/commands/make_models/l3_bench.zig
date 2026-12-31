@@ -3,11 +3,11 @@
 //! comes back after 255 others. Warm: its bytes were just read by the pool, in another order, so
 //! mostly by other cores. Medians; every case takes its turn in each round.
 const std = @import("std");
-const bpx = @import("../engine/bpx.zig");
-const Pool = @import("../engine/pool.zig").Pool;
-const Gpu = @import("../engine/gpu.zig").Gpu;
-const eb = @import("expert_bench.zig");
-const decode = @import("expert_decode.zig");
+const bpx = @import("../../../engine/experts/loading/bpx.zig");
+const Pool = @import("../../../engine/hardware/cpu/pool.zig").Pool;
+const Gpu = @import("../../../engine/hardware/gpu.zig").Gpu;
+const eb = @import("../../../tests/speed/experts/expert_bench.zig");
+const decode = @import("../../../tests/speed/experts/expert_decode.zig");
 const H = eb.H;
 const I = eb.I;
 

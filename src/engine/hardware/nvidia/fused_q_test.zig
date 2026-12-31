@@ -998,7 +998,7 @@ test "hcUpMixPrefill declines bad shapes before touching the device (no GPU need
 test "k_hc_up_mix4 and the plain up matvec each match the sums made on the CPU" {
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
-    if (hal.metal or hal.hip) return @import("../testkit.zig").skip("CUDA and Vulkan only", .{});
+    if (hal.metal or hal.hip) return @import("../../../tests/testkit.zig").skip("CUDA and Vulkan only", .{});
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

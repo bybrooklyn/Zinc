@@ -115,7 +115,7 @@ pub fn adopt(w: *Who, r: *Remote) !bool {
         x = Remote.init(r.gpa, a, t.here, null) catch return false;
     };
     r.port = x.port;
-    @import("here.zig").at(w.io, t.here);
+    @import("../permissions/here.zig").at(w.io, t.here);
     r.key = null;
     r.model_path = x.model_path;
     if (r.params.given == 0) r.params = x.params;

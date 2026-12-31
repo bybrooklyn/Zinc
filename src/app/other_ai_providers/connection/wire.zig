@@ -95,7 +95,7 @@ pub const Wire = struct {
     /// Over the connection `c`, which is this request's now. `heard`: an answer had begun.
     fn once(w: *Wire, a: std.mem.Allocator, uri: std.Uri, place: *const Place, c: *Connection, q: Ask, heard: *bool, to: anytype) !void {
         const io = w.http.io;
-        const opencode = @import("table.zig").opencode(q.url);
+        const opencode = @import("../models/table.zig").opencode(q.url);
         var req = w.http.request(q.method, uri, .{
             .connection = c,
             .redirect_behavior = .unhandled,

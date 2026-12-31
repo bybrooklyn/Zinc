@@ -749,7 +749,7 @@ test "hooks chat: the server's own calls are asked about, before and after" {
         ev ++ "\"tool_hook\",\"id\":\"h2\",\"call\":\"b\",\"name\":\"fetch_url\",\"args\":{\"url\":\"https://a.example/\"},\"stage\":\"after\",\"ok\":true,\"text\":\"page\",\"conversation\":\"c\"}\n\n" ++
         comptime says("done"), ok, ok });
     defer g.deinit();
-    var h: @import("hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{
+    var h: @import("../extensions/hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{
         .{ .event = .PreToolUse, .matcher = "WebSearch", .command = "echo not that >&2; exit 2" },
         .{ .event = .PostToolUse, .matcher = "WebFetch", .command = "echo '{\"hookSpecificOutput\":{\"additionalContext\":\"seen\"}}'" },
     } };
@@ -782,7 +782,7 @@ test "hooks chat: before a compaction one says no, or adds what to keep" {
     var g: Rig = undefined;
     try g.init(&.{ says("fine"), says("Done: everything that was asked. Left: nothing at all."), says("unused") });
     defer g.deinit();
-    const shorten = @import("shorten.zig");
+    const shorten = @import("../saved_chats/shorten.zig");
     try g.c.send("go");
     g.c.hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreCompact, .matcher = "manual", .command = "echo not now >&2; exit 2" }} };
     try testing.expectError(error.ReplyFailed, shorten.run(&g.c, "", null, true));
@@ -799,7 +799,7 @@ test "hooks chat: two subagents' hooks run at the same time, and neither touches
     try g.init(&.{});
     defer g.deinit();
     // each waits for the other's mark, so they overlap or the test says no
-    var h: @import("hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreToolUse, .command = "touch mark.$$; i=0; while [ $(ls mark.* | wc -l) -lt 2 ]; do i=$((i+1)); [ $i -gt 200 ] && exit 2; sleep 0.05; done; echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"sure?\"}}'" }} };
+    var h: @import("../extensions/hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreToolUse, .command = "touch mark.$$; i=0; while [ $(ls mark.* | wc -l) -lt 2 ]; do i=$((i+1)); [ $i -gt 200 ] && exit 2; sleep 0.05; done; echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"sure?\"}}'" }} };
     g.k.hooks = &h;
     const One = struct {
         k: *coder.Coder,
@@ -834,7 +834,7 @@ test "hooks chat: Esc while a hook runs hangs up and answers nothing" {
     var g: Rig = undefined;
     try g.init(&.{"event: zinc\ndata: {\"type\":\"tool_hook\",\"id\":\"h1\",\"call\":\"a\",\"name\":\"web_search\",\"args\":{\"query\":\"q\"},\"stage\":\"before\",\"conversation\":\"c\"}\n\n"});
     defer g.deinit();
-    var h: @import("hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreToolUse, .command = "touch esc; sleep 30" }} };
+    var h: @import("../extensions/hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = g.undo_dir, .all = &.{.{ .event = .PreToolUse, .command = "touch esc; sleep 30" }} };
     g.k.hooks = &h;
     const Esc = struct {
         dir: std.Io.Dir,
@@ -869,7 +869,7 @@ extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 test "coder: with ZINC_SCREEN a command's screen is its result" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    if (@import("../../tools/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     if (libc.getenv("ZINC_SCREEN") != null) return error.SkipZigTest; // the caller's own stays
     _ = setenv("ZINC_SCREEN", "1", 1);
     defer _ = unsetenv("ZINC_SCREEN");

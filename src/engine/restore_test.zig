@@ -2,14 +2,14 @@
 //! saved conversation, the long prompt's .state file and the shared prefix, on the tiny model.
 const std = @import("std");
 const testing = std.testing;
-const model_zig = @import("model.zig");
+const model_zig = @import("models/qwen4/model.zig");
 const State = model_zig.State;
-const KvCodec = @import("state.zig").KvCodec;
-const Snapshot = @import("snapshot.zig").Snapshot;
-const Session = @import("session.zig").Session;
-const PrefixCache = @import("prefix_cache.zig").Cache;
-const disk_cache = @import("disk_cache.zig");
-const store_zig = @import("conv_store.zig");
+const KvCodec = @import("models/qwen4/state.zig").KvCodec;
+const Snapshot = @import("chats/snapshot.zig").Snapshot;
+const Session = @import("chats/session.zig").Session;
+const PrefixCache = @import("chats/prefix_cache.zig").Cache;
+const disk_cache = @import("chats/disk_cache.zig");
+const store_zig = @import("chats/conv_store.zig");
 
 const chunk = 64; // prompt chunks, so the lengths fall before, on and after a border
 

@@ -197,7 +197,7 @@ pub fn first(c: *Chat, how: How) !void {
 
 /// The former default is installed: said once, with how to get the new one.
 fn formerNote(c: *Chat, a: Allocator, w: *Who) !void {
-    const former = @import("../former.zig");
+    const former = @import("../../commands/make_models/former.zig");
     const pkg = try std.fmt.allocPrint(a, "{s}/models/zir", .{w.data});
     if (!former.isPackage(w.io, c.gpa, pkg)) return;
     const told = try std.fmt.allocPrint(a, "{s}/new-model.told", .{w.data});

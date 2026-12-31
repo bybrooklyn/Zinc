@@ -250,7 +250,7 @@ pub const Stager = struct {
     }
 
     fn run(s: *Stager) void {
-        @import("../sys/crumb.zig").role = "expert stager";
+        @import("../../../operating_systems/crumb.zig").role = "expert stager";
         _ = prio.set(.helper);
         var done: u32 = 0;
         var hb: usize = 0;

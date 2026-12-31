@@ -24,7 +24,7 @@ pub fn forChat(a: std.mem.Allocator, cfg: http.ServerConfig, o: sys_prompt.Optio
 }
 
 /// zn's tools by name (built-ins and MCP's).
-fn builtins(a: std.mem.Allocator, cfg: http.ServerConfig, groups: @import("../tools/groups.zig").Groups) ![]const []const u8 {
+fn builtins(a: std.mem.Allocator, cfg: http.ServerConfig, groups: @import("../../../agent_tools/web/groups.zig").Groups) ![]const []const u8 {
     const rt = cfg.tools orelse return &.{};
     var out: std.ArrayList([]const u8) = .empty;
     for (rt.tools().list.items) |t| if (groups.allows(t.name)) try out.append(a, t.name);

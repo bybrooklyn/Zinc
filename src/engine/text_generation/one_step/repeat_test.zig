@@ -156,7 +156,7 @@ test "repeat: with the int8 trunk and a low rank of 256, steps and rounds, whole
     var toks: [np + n + 128]u32 = undefined;
     var prng = std.Random.DefaultPrng.init(0x256);
     for (&toks) |*v| v.* = prng.random().uintLessThan(u32, 320);
-    const x: @import("xpf.zig").Opts = .{ .min_tokens = 4, .piece = 2, .mb = 64, .cpu = 0 };
+    const x: @import("../../prompt_processing/experts/xpf.zig").Opts = .{ .min_tokens = 4, .piece = 2, .mb = 64, .cpu = 0 };
     const steps = try gpa.alloc(f32, n * V);
     defer gpa.free(steps);
     const got = try gpa.alloc(f32, n * V);

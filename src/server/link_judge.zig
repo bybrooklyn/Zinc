@@ -2,11 +2,11 @@
 //! thread as one short side request, which the scheduler serves once and keeps nothing of.
 //! It sees what the user wrote and the address.
 const std = @import("std");
-const http = @import("http.zig");
-const Session = @import("../engine/session.zig").Session;
-const judge = @import("../cli/chat/judge.zig");
-const loop = @import("../tools/loop.zig");
-const link_gate = @import("../tools/link_gate.zig");
+const http = @import("api/http.zig");
+const Session = @import("../engine/chats/session.zig").Session;
+const judge = @import("../app/terminal_chat/permissions/judge.zig");
+const loop = @import("../agent_tools/loop.zig");
+const link_gate = @import("../agent_tools/web/link_gate.zig");
 
 /// From the question to a yes; past it the address is not opened.
 const timeout_ms = 8000;

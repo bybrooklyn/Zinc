@@ -295,7 +295,7 @@ test "github: a stand-in gh is read without a question; each comment is asked ab
     defer for ([_][*:0]const u8{ "GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN" }) |v| {
         _ = unsetenv(v);
     };
-    const on_path = @import("../../tools/on_path.zig");
+    const on_path = @import("../../../agent_tools/shell/on_path.zig");
     const clean = try on_path.clean(a) orelse std.mem.span(std.c.getenv("PATH").?);
     try testing.expect(std.mem.startsWith(u8, clean, dir)); // else nothing is run
 

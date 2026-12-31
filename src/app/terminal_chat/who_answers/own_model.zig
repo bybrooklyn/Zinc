@@ -39,7 +39,7 @@ pub fn keep(c: *Chat, a: Allocator, id: []const u8) ![]const u8 {
         w.answers(r, null);
     } else {
         const s = c.sink();
-        _ = @import("sub_model.zig").learn(w, a, by, .{ .ctx = s.ctx, .f = s.stop }) catch false;
+        _ = @import("../subagents/sub_model.zig").learn(w, a, by, .{ .ctx = s.ctx, .f = s.stop }) catch false;
         const x = w.conn(by) catch null orelse {
             const name = by[if (std.mem.indexOfScalar(u8, by, '/')) |i| i + 1 else 0..];
             const who = if (now != null or w.zinc) w.label() else return std.fmt.allocPrint(a, "{s} answered in this chat, and is not connected any more. /model picks another.", .{name});

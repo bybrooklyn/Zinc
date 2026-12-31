@@ -274,7 +274,7 @@ var own_name_buf: [253]u8 = undefined;
 /// On any failure own_name stays "": then only the 100.x address passes the Host check.
 pub fn learnName() void {
     if (comptime builtin.os.tag != .windows) {
-        const tailnet = @import("tailnet.zig");
+        const tailnet = @import("../tailnet.zig");
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
         const body = tailnet.get(arena.allocator(), "/localapi/v0/status?peers=false", tailnet.nowMs() + 2000) orelse return;

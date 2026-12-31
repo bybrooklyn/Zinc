@@ -2,7 +2,7 @@
 //! look at, never verdicts; only what audit_proof.zig can show goes on. Two kinds only: "unread"
 //! and "unsaid" were tried on 600 stored sessions and were wrong nearly every time.
 const std = @import("std");
-const convo = @import("convo.zig");
+const convo = @import("../convo.zig");
 const Msg = convo.Msg;
 const Allocator = std.mem.Allocator;
 

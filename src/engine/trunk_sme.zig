@@ -7,8 +7,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const debug_env = @import("debug_env");
-const kern = @import("../cpu/kern.zig");
-const Pool = @import("pool.zig").Pool;
+const kern = @import("hardware/cpu/kern.zig");
+const Pool = @import("hardware/cpu/pool.zig").Pool;
 
 /// Where cpu/sme_dots.S is built. Callers gate on it at compile time: elsewhere the symbols are not there.
 pub const built = builtin.cpu.arch == .aarch64 and builtin.os.tag != .windows;

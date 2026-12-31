@@ -1,10 +1,10 @@
 //! DSpine2's row, list and pass kernels against plain loops on the processor (dspine2_test.zig has the others).
 const std = @import("std");
 const testing = std.testing;
-const hal = @import("../gpu/hal.zig");
-const sf = @import("../pack/safetensors.zig");
-const Gpu = @import("gpu.zig").Gpu;
-const t = @import("dspine2_test.zig");
+const hal = @import("hardware/hal.zig");
+const sf = @import("../model_files/packages/safetensors.zig");
+const Gpu = @import("hardware/gpu.zig").Gpu;
+const t = @import("speculative_decoding/drafters/dspine2_test.zig");
 const card = t.card;
 const near = t.near;
 

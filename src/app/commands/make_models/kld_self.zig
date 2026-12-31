@@ -4,14 +4,14 @@
 //! =ref asks which of the two lies nearer the original: --save is then a directory of BF16 reference
 //! windows (kld_topk.zig), each read without and with the Neural Engine.
 const std = @import("std");
-const Model = @import("../engine/model.zig").Model;
-const State = @import("../engine/model.zig").State;
-const Checkpoint = @import("../engine/model.zig").Checkpoint;
-const kld = @import("../engine/kld.zig");
-const hyper = @import("../engine/hyper.zig");
-const prefill = @import("../engine/prefill.zig");
-const ane = @import("../engine/ane.zig");
-const topk = @import("kld_topk.zig");
+const Model = @import("../../../engine/models/qwen4/model.zig").Model;
+const State = @import("../../../engine/models/qwen4/model.zig").State;
+const Checkpoint = @import("../../../engine/models/qwen4/model.zig").Checkpoint;
+const kld = @import("../../../model_files/quantization/measuring/kld.zig");
+const hyper = @import("../../../engine/models/qwen4/hyper.zig");
+const prefill = @import("../../../engine/prompt_processing/prefill.zig");
+const ane = @import("../../../engine/ane.zig");
+const topk = @import("../../../tests/speed/quality/kld_topk.zig");
 
 pub const Mode = enum { write, read, ref };
 const every = 8;
@@ -156,7 +156,7 @@ fn nearer(io: std.Io, gpa: std.mem.Allocator, m: *const Model, st: *State, dir: 
     std.mem.sort([]const u8, names.items, {}, byNumber);
 
     const budget: i96 = if (std.c.getenv("ZINC_KLD_SECONDS")) |v| std.fmt.parseInt(u32, std.mem.span(v), 10) catch 420 else 420;
-    const fp = @import("../engine/xfile.zig").fingerprint(m);
+    const fp = @import("../../../engine/experts/loading/file/xfile.zig").fingerprint(m);
     var kinds: [kinds_max]Pair = @splat(.{});
     var n_kinds: usize = 0;
     var all: Pair = .{ .name = "all" };

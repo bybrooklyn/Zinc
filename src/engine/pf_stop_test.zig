@@ -1,9 +1,9 @@
 //! A piece given up partway leaves the state of the piece before it, bit for bit.
 const std = @import("std");
 const testing = std.testing;
-const engine = @import("model.zig");
-const State = @import("state.zig").State;
-const testdata = @import("testdata.zig");
+const engine = @import("models/qwen4/model.zig");
+const State = @import("models/qwen4/state.zig").State;
+const testdata = @import("../tests/testdata.zig");
 const pf_stop = @import("pf_stop.zig");
 
 const Count = struct {

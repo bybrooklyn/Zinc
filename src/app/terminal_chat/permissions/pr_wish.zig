@@ -8,7 +8,7 @@ const github = @import("github.zig");
 const places = @import("places.zig");
 const rules = @import("rules.zig");
 const Allocator = std.mem.Allocator;
-const Msg = @import("convo.zig").Msg;
+const Msg = @import("../convo.zig").Msg;
 const eql = std.mem.eql;
 
 pub const Cover = struct { repo: []const u8, creates: bool };
@@ -33,7 +33,7 @@ pub const Wish = struct {
     }
 
     /// Whether the message that asked still stands in the chat (/undo, /rewind).
-    pub fn stands(w: Wish, a: Allocator, msgs: []const Msg, pasted: *const @import("convo.zig").Pasted) !bool {
+    pub fn stands(w: Wish, a: Allocator, msgs: []const Msg, pasted: *const @import("../convo.zig").Pasted) !bool {
         if (w.said == 0) return false;
         for (msgs) |*m| {
             const own = m.said();

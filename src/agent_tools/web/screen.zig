@@ -1,7 +1,7 @@
 //! A program with a screen: it runs on a pty, keys are pressed with pauses between them,
 //! and what the screen shows comes back as text. Always ended (Linux; in shell.zig's sandbox).
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
+const libc = @import("../../operating_systems/pc.zig").c;
 const vt = @import("vt.zig");
 const linux = std.os.linux;
 const Allocator = std.mem.Allocator;

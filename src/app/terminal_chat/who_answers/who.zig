@@ -146,7 +146,7 @@ pub const Who = struct {
         const from = w.s.d.provider(p.provider).?;
         const a = w.ar.allocator();
         const c = try a.create(Conn);
-        c.* = .{ .io = w.io, .wire = &w.wire, .entry = try @import("../providers/table.zig").speaking(a, from.entry(), p.model.speaks), .model = p.model, .by = try a.dupe(u8, name), .root = w.root, .log = try std.fmt.allocPrint(a, "{s}/pauses.log", .{w.data}), .allowed = from.passes, .ratio = .of(p.model.id) };
+        c.* = .{ .io = w.io, .wire = &w.wire, .entry = try @import("../../other_ai_providers/models/table.zig").speaking(a, from.entry(), p.model.speaks), .model = p.model, .by = try a.dupe(u8, name), .root = w.root, .log = try std.fmt.allocPrint(a, "{s}/pauses.log", .{w.data}), .allowed = from.passes, .ratio = .of(p.model.id) };
         switch (from.key) {
             .none => {},
             .stored => {
@@ -198,7 +198,7 @@ pub const Who = struct {
         if (other_pc.on(w)) return other_pc.look(w, r);
         const t = running.target(w.io, a, std.fs.path.dirname(w.data) orelse return false);
         if (running.probe(a, t.port) == null) return false;
-        @import("here.zig").at(w.io, t.port);
+        @import("../permissions/here.zig").at(w.io, t.port);
         const x = Remote.init(r.gpa, a, t.port, t.key) catch return false;
         r.port = x.port;
         r.key = x.key;
@@ -293,11 +293,11 @@ pub const Who = struct {
     pub const Tally = struct {
         n: [5]std.atomic.Value(u64) = @splat(.init(0)),
 
-        pub fn add(t: *Tally, s: @import("turn.zig").Stats) void {
+        pub fn add(t: *Tally, s: @import("../turn.zig").Stats) void {
             for (&t.n, [_]u64{ s.prompt, s.reused, s.written, s.tokens, 1 }) |*x, v| _ = x.fetchAdd(v, .monotonic);
         }
 
-        pub fn sum(t: *const Tally) @import("headless.zig").Total {
+        pub fn sum(t: *const Tally) @import("../headless.zig").Total {
             var v: [5]u64 = undefined;
             for (&t.n, &v) |*x, *y| y.* = x.load(.monotonic);
             return .{ .prompt_tokens = v[0], .cached_tokens = v[1], .cache_write_tokens = v[2], .completion_tokens = v[3], .replies = v[4] };

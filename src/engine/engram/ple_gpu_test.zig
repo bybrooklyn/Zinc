@@ -511,7 +511,7 @@ test "ple_core generic path agrees with the CPU core (fast-path canary)" {
 // row: equal bits in the streams, the ring and the position. The last run is a cut back: the
 // state before the run before it, and only its first rows again.
 test "a drafted round's PLE rows on the GPU have the processor step's bits" {
-    const prefill_dev = @import("prefill_dev.zig");
+    const prefill_dev = @import("../prompt_processing/prefill_dev.zig");
     const gpu = Gpu.init(testing.allocator, 0) catch return error.SkipZigTest;
     defer gpu.deinit();
     if (hal.api != .cuda or hal.hip or hal.metal) return error.SkipZigTest; // (known once a Gpu is)

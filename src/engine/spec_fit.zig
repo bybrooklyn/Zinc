@@ -134,7 +134,7 @@ test "before any round the line is the first one, and a confidence is the drafte
 }
 
 test "the pick asks the fit when it is on, for a block drafter only" {
-    const Depth = @import("spec.zig").Depth;
+    const Depth = @import("speculative_decoding/spec.zig").Depth;
     force = true;
     defer force = null;
     defer kept = .{};
@@ -154,7 +154,7 @@ test "the pick asks the fit when it is on, for a block drafter only" {
 }
 
 test "the fit is on for a block drafter unless ZINC_SPEC_FIT=0" {
-    const Depth = @import("spec.zig").Depth;
+    const Depth = @import("speculative_decoding/spec.zig").Depth;
     const env = struct {
         extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, over: c_int) c_int;
         extern "c" fn unsetenv(name: [*:0]const u8) c_int;

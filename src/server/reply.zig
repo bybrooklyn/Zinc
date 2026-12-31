@@ -2,22 +2,22 @@
 //! tokens turned into thinking, text and tool calls (Decode). Used by the /v1 stream
 //! (http.zig) and the C ABI (capi/).
 const std = @import("std");
-const engine = @import("../engine/model.zig");
-const http = @import("http.zig");
-const stops = @import("stops.zig");
-const turn_mode = @import("turn_mode.zig");
-const think_req = @import("think_req.zig");
-const chat = @import("../tok/chat.zig");
-const bpe = @import("../tok/bpe.zig");
-const grammar_req = @import("../tok/grammar_req.zig");
-const stream_decoder = @import("../tok/stream_decoder.zig");
-const repeat_guard = @import("../tok/repeat_guard.zig");
+const engine = @import("../engine/models/qwen4/model.zig");
+const http = @import("api/http.zig");
+const stops = @import("../engine/text_generation/choosing_words/stops.zig");
+const turn_mode = @import("api/agent/turn_mode.zig");
+const think_req = @import("api/formats/think_req.zig");
+const chat = @import("../engine/tokenizer/chat.zig");
+const bpe = @import("../engine/tokenizer/bpe.zig");
+const grammar_req = @import("../engine/text_generation/answer_format/grammar_req.zig");
+const stream_decoder = @import("../engine/tokenizer/stream_decoder.zig");
+const repeat_guard = @import("../engine/text_generation/choosing_words/repeat_guard.zig");
 
 pub const Setup = struct {
     lm: *engine.Session = undefined,
     alloc: std.mem.Allocator = undefined,
     active: ?*grammar_req.Active = null,
-    think: ?@import("../engine/think_budget.zig").Budget = null,
+    think: ?@import("../engine/text_generation/thinking/think_budget.zig").Budget = null,
 
     /// Seed, stop strings, grammar, thinking budget and guards. `arena` outlives the reply.
     pub fn begin(s: *Setup, alloc: std.mem.Allocator, arena: std.mem.Allocator, cfg: http.ServerConfig, lm: *engine.Session, tok: *const bpe.Tokenizer, api: chat.Api, root: ?std.json.ObjectMap, thinking: bool, turn: turn_mode.Turn, gp: http.ReqGenParams) !void {

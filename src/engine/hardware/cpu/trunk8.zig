@@ -7,7 +7,7 @@ const std = @import("std");
 const kern = @import("kern.zig");
 const mat = @import("mat.zig");
 const Mat = mat.Mat;
-const sme = @import("trunk_sme.zig");
+const sme = @import("../../trunk_sme.zig");
 const Pool = @import("pool.zig").Pool;
 
 pub const max_cols = 16384; // trunk_neon.c's stack buffers
@@ -202,5 +202,5 @@ pub fn matmat(pool: *Pool, m: Mat, n: usize, x: []const f32, y: []f32) bool {
 
 test {
     _ = @import("trunk8_test.zig");
-    _ = @import("trunk_sme_test.zig");
+    _ = @import("../../trunk_sme_test.zig");
 }

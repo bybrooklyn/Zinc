@@ -637,7 +637,7 @@ test "AVX2 bp2/bp3 gemv past the LUT size falls back to the oracle" {
     // gemv_avx2.c: n_groups > LUT_MAX_NG (64) routes to the oracle. 65 groups is the
     // smallest such matrix; the LUT path would overflow its stack tables instead.
     if (@import("builtin").cpu.arch != .x86_64 or !kern.x86.avx2_ok) return;
-    const bp2 = @import("../quant/bp2.zig");
+    const bp2 = @import("../../../model_files/quantization/formats/bp2.zig");
     var prng = std.Random.DefaultPrng.init(65);
     const rnd = prng.random();
     const rows, const cols = .{ 17, 65 * 128 };
@@ -659,7 +659,7 @@ test "AVX2 bp2/bp3 gemv past the LUT size falls back to the oracle" {
     rnd.bytes(data);
     const scl = try a.alloc(u16, nrt * ng * 8);
     for (scl) |*s| s.* = @bitCast(@as(f16, @floatCast((rnd.float(f32) - 0.3) * 0.03)));
-    const bp3 = @import("../quant/bp3.zig");
+    const bp3 = @import("../../../model_files/quantization/formats/bp3.zig");
     var want: [17]f32 = undefined;
     var got: [17]f32 = undefined;
     const m3: bp3.Bp3Matrix = .{ .rows = rows, .cols = cols, .n_groups = ng, .n_row_tiles = nrt, .planes = data.ptr, .scales_f16 = scl.ptr, .zeros_f16 = null };

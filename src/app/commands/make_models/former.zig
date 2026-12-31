@@ -2,9 +2,9 @@
 //! It stays usable by name, and a folder that holds it keeps it until the new one is asked for,
 //! so a `zn pull` never turns one model into the other on its own.
 const std = @import("std");
-const zir = @import("../zir/zir.zig");
-const mount = @import("../zir/mount.zig");
-const official = @import("zir_pull.zig").official_repo;
+const zir = @import("../../../model_files/packages/zir.zig");
+const mount = @import("../../../model_files/packages/mount.zig");
+const official = @import("../download/zir_pull.zig").official_repo;
 
 /// The package repository of zn 1.0 to 1.2.
 pub const repo = "Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B";

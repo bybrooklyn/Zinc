@@ -6,8 +6,8 @@ const std = @import("std");
 const audit = @import("audit.zig");
 const asks = @import("audit_ask.zig");
 const proof = @import("audit_proof.zig");
-const convo = @import("convo.zig");
-const Chat = @import("repl.zig").Chat;
+const convo = @import("../convo.zig");
+const Chat = @import("../repl.zig").Chat;
 const Allocator = std.mem.Allocator;
 
 const gpa = std.heap.page_allocator; // (kept by two threads, freed with the chat)
@@ -196,7 +196,7 @@ fn keyOf(f: asks.Finding) u64 {
 
 const Stop = struct {
     s: *State,
-    sink: @import("turn.zig").Sink,
+    sink: @import("../turn.zig").Sink,
 
     fn f(ctx: *anyopaque) bool {
         const x: *Stop = @ptrCast(@alignCast(ctx));

@@ -155,12 +155,12 @@ test "paged tier: what is about to be used is read by other threads, once, and i
 
 test "paged tier: the next layer is read ahead only when asked for, and only where two layers fit the window" {
     if (windows) return error.SkipZigTest;
-    const next = @import("pf_next.zig");
+    const next = @import("../../../pf_next.zig");
     var f: Fix = undefined;
     const p = try paged(&f, 0);
     defer f.deinit();
     const t = f.t;
-    t.ahead = @import("xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
+    t.ahead = @import("../small_ram/xahead.zig").Ahead.start(testing.allocator, testing.io, t) orelse return error.NoThreads;
     xtier.current = t;
     defer xtier.current = null;
     const l = f.model.layers[1].moe.bp.?;

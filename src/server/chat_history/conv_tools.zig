@@ -9,7 +9,7 @@ const cs = @import("conv_store.zig");
 const ct = @import("conv_turn.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 const Value = std.json.Value;
-const monoNs = @import("../engine/model.zig").Session.monoNs;
+const monoNs = @import("../../engine/models/qwen4/model.zig").Session.monoNs;
 
 /// Run `t` with the tools (the caller holds the model, as for any conversation turn).
 pub fn run(t: *ct.Turn, attachments: []const []const u8, tainted: bool) !void {

@@ -5,7 +5,7 @@
 //! alone may be put in place of the old one, so that the other kernels stay as measured. Such a change is
 //! recorded like any other: tools/ptx_sum.sh, and the commit names the kernel and the compiler.
 const std = @import("std");
-const pin = @import("ptx_pin.zig");
+const pin = @import("../nvidia/ptx_pin.zig");
 
 const list = @embedFile("ptx.sha256");
 const Entry = struct { sum: []const u8, file: []const u8 };

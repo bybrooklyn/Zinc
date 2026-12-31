@@ -12,8 +12,8 @@
 //! token from a success is 32 random bytes in hex, good for 12 hours.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const config = @import("../../config.zig");
-const private = @import("../../sys/private.zig");
+const config = @import("../../../config.zig");
+const private = @import("../../../operating_systems/private.zig");
 const win = @import("builtin").os.tag == .windows;
 
 pub const secret_len = 20;

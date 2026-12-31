@@ -8,7 +8,7 @@ const small_head = @import("../make_models/small_head.zig");
 const setup = @import("../../setup/setup.zig");
 
 /// Both default models have the same head, Qwen's own, so one copy serves them: in the former repository.
-pub const base = "https://huggingface.co/" ++ @import("former.zig").repo ++ "/resolve/main/mac/";
+pub const base = "https://huggingface.co/" ++ @import("../make_models/former.zig").repo ++ "/resolve/main/mac/";
 pub const file: drafter.File = .{ .name = small_head.name, .size = 477_074_944, .sha256 = "8a14e17efffe8b4bc39cb5ba50722a2a982e6d74fab1f4e9bc1f56984d110e13".* };
 
 /// Where from and what; the tests have a server of their own.

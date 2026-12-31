@@ -2,9 +2,9 @@
 //! answered, and goes on when it is over.
 const std = @import("std");
 const testing = std.testing;
-const Slots = @import("slots.zig").Slots;
-const Scheduler = @import("scheduler.zig").Scheduler;
-const sch = @import("scheduler_test.zig");
+const Slots = @import("../engine/text_generation/many_chats/slots.zig").Slots;
+const Scheduler = @import("../engine/text_generation/many_chats/scheduler.zig").Scheduler;
+const sch = @import("../engine/text_generation/many_chats/scheduler_test.zig");
 
 test "scheduler: a background request waits for the other and then ends as any" {
     const gpa = testing.allocator;

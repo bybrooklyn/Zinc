@@ -3,9 +3,9 @@
 //! where it was measured (docs/32); ZINC_PF_NEXT=0 or 1 decides. Reads only: no bit changes. No
 //! buffer of its own: the pages lie in the window (xpaged.zig).
 const std = @import("std");
-const bpx = @import("bpx.zig");
-const xtier = @import("xtier.zig");
-const os = @import("../sys/os.zig");
+const bpx = @import("experts/loading/bpx.zig");
+const xtier = @import("experts/loading/small_ram/xtier.zig");
+const os = @import("../operating_systems/os.zig");
 
 const mac = @import("builtin").os.tag == .macos;
 

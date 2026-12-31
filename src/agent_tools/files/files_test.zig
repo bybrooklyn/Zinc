@@ -235,7 +235,7 @@ test "zip limits: max_entries and max_unpack stop the unpack" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var s = try tmpStore(a, &tmp);
-    const z = try s.save(a, "pack.zip", @embedFile("testdata/two.zip"));
+    const z = try s.save(a, "pack.zip", @embedFile("../testdata/two.zip"));
     s.max_entries = 1;
     try testing.expectError(error.TooManyFiles, s.attachBlock(a, null, "c1", z.id));
     s.max_entries = 4000;

@@ -13,7 +13,7 @@ const starts = std.mem.startsWith;
 
 /// One of them; null: none.
 pub fn inCommand(a: Allocator, cmd: []const u8) Allocator.Error!?[]const u8 {
-    return script(a, try @import("lent.zig").without(a, cmd, null), 0);
+    return script(a, try @import("../formats/lent.zig").without(a, cmd, null), 0);
 }
 
 /// These run nothing out of a file or a text, and take no names from their input.

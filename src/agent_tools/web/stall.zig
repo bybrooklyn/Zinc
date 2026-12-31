@@ -2,7 +2,7 @@
 //! a key from a terminal is stopped, since nobody can press it; one that only waits is told of,
 //! so that it goes to the background (jobs.zig). Never touched: processor or disk work, a socket.
 const std = @import("std");
-const libc = @import("../sys/pc.zig").c;
+const libc = @import("../../operating_systems/pc.zig").c;
 const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
 

@@ -4,7 +4,7 @@
 //! in events of our own (`zinc.*`). No network here, and no chat uses it yet.
 const std = @import("std");
 const turn = @import("turn.zig");
-const asks = @import("asks.zig");
+const asks = @import("permissions/asks.zig");
 const convo = @import("convo.zig");
 const Picture = @import("../../agent_tools/files/picture.zig").Picture;
 const Question = @import("screen/panel.zig").Question;
@@ -134,6 +134,10 @@ pub const Tee = struct {
 
     fn of(ctx: *anyopaque) *Tee {
         return @ptrCast(@alignCast(ctx));
+    }
+
+    pub fn deinit(t: *Tee) void {
+        t.clearShown();
     }
 
     fn clearShown(t: *Tee) void {
@@ -445,7 +449,7 @@ test "events: an ask logs the panel question whole, a secret answer is not logge
         }
     };
     var fake: Fake = .{};
-    var pk: @import("../../tools/shell.zig").Peek = .{};
+    var pk: @import("../../agent_tools/shell/shell.zig").Peek = .{};
     const wrapped: turn.Sink = .{ .ctx = &fake, .thinking = Fake.put, .text = Fake.put, .stop = Fake.onStop, .again = Fake.onAgain, .waits = Fake.onWaits, .diff = Fake.onDiff, .approve = Fake.onApprove, .denied = Fake.onDenied, .ran = Fake.onRan, .apart = Fake.onApart, .peek = &pk, .questions = Fake.onQuestions };
     var l: Log = .{ .gpa = a, .io = std.testing.io };
     defer l.deinit();

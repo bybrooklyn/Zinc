@@ -11,13 +11,13 @@
 //! revokes all tokens and closes all connections before returning (bounded).
 const std = @import("std");
 const builtin = @import("builtin");
-const libc = @import("../../sys/pc.zig").c;
-const sys_os = @import("../../sys/os.zig");
-const access = @import("../../server/access.zig");
-const events = @import("events.zig");
+const libc = @import("../../../operating_systems/pc.zig").c;
+const sys_os = @import("../../../operating_systems/os.zig");
+const access = @import("../../../server/access/access.zig");
+const events = @import("../events.zig");
 const remote_auth = @import("remote_auth.zig");
-const panel = @import("panel.zig");
-const loop = @import("loop.zig");
+const panel = @import("../screen/panel.zig");
+const loop = @import("../loop.zig");
 const Auth = remote_auth.Auth;
 const Allocator = std.mem.Allocator;
 

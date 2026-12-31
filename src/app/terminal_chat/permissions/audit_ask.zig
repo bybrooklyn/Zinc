@@ -2,9 +2,9 @@
 //! user's words, the calls and their results, never the thinking or the answer's reasons.
 //! All of it is data to it. What it says goes on only when audit_proof.zig can show it.
 const std = @import("std");
-const libc = @import("../../sys/pc.zig").c;
-const hc = @import("../hclient.zig");
-const convo = @import("convo.zig");
+const libc = @import("../../../operating_systems/pc.zig").c;
+const hc = @import("../../commands/server/hclient.zig");
+const convo = @import("../convo.zig");
 const audit = @import("audit.zig");
 const Allocator = std.mem.Allocator;
 

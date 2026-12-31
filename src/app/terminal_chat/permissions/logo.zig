@@ -1,12 +1,12 @@
 //! A new chat opens with the name, big: five rows that fill in from the left once (screen.zig
 //! `wipe`), then one line with the model and the folder. A small or narrow window has the usual line.
 const std = @import("std");
-const Chat = @import("repl.zig").Chat;
-const Screen = @import("screen.zig").Screen;
-const info = @import("remote_info.zig");
-const theme = @import("theme.zig");
-const text = @import("text.zig");
-const wrap = @import("wrap.zig");
+const Chat = @import("../repl.zig").Chat;
+const Screen = @import("../screen/screen.zig").Screen;
+const info = @import("../who_answers/remote_info.zig");
+const theme = @import("../screen/theme.zig");
+const text = @import("../screen/text.zig");
+const wrap = @import("../screen/wrap.zig");
 
 const art = [5][]const u8{
     "███████ ██ ██   ██  ██████",
@@ -55,7 +55,7 @@ fn line(c: *Chat, b: *[640]u8) []const u8 {
         if (c.eng.remote.far()) |x| {
             w.print("{f}", .{text.safe(name)}) catch {};
             if (!x.far()) w.writeAll(", on this computer") catch {} else w.print(", through {f}", .{text.safe(x.entry.name)}) catch {};
-        } else if (c.eng.remote.port != 0 or c.own_start != .no) w.print("{f}, on {s}", .{ text.safe(name), @import("other_pc.zig").place(who) }) catch {};
+        } else if (c.eng.remote.port != 0 or c.own_start != .no) w.print("{f}, on {s}", .{ text.safe(name), @import("../who_answers/other_pc.zig").place(who) }) catch {};
     };
     if (c.coder) |k| {
         var p: [600]u8 = undefined;

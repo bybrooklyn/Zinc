@@ -1,12 +1,12 @@
 //! `zn bench sme`: the trunk's int8 matrices of a prompt as today (i8mm) and with one and two threads on
 //! Apple's matrix unit, by piece size, packing included, bit for bit compared. No model, under 300 MB.
 const std = @import("std");
-const kern = @import("../cpu/kern.zig");
-const mat = @import("mat.zig");
-const trunk8 = @import("trunk8.zig");
+const kern = @import("hardware/cpu/kern.zig");
+const mat = @import("hardware/cpu/mat.zig");
+const trunk8 = @import("hardware/cpu/trunk8.zig");
 const sme = @import("trunk_sme.zig");
-const os = @import("../sys/os.zig");
-const Pool = @import("pool.zig").Pool;
+const os = @import("../operating_systems/os.zig");
+const Pool = @import("hardware/cpu/pool.zig").Pool;
 
 const shapes = [_][2]usize{ .{ 8192, 2048 }, .{ 4096, 2048 }, .{ 2048, 4096 }, .{ 256, 8192 }, .{ 8192, 256 } };
 const sizes = [_]usize{ 64, 256, 512, 1024 };

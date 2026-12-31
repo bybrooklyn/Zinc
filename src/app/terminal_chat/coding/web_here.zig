@@ -14,7 +14,7 @@ const Who = @import("../who_answers/who.zig").Who;
 const turn = @import("../turn.zig");
 const page = @import("tools.zig").page;
 const Pages = @import("pages.zig").Pages;
-const side_web = @import("side_web.zig");
+const side_web = @import("../permissions/side_web.zig");
 
 const names = [_][]const u8{ "web_search", "fetch_url" };
 

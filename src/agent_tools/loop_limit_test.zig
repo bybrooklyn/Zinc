@@ -62,7 +62,7 @@ test "kv fit: a tool loop past the context at step 1 reports it (event, finish l
 
 /// Calls read_file until it is told to stop, then answers.
 const Keen = struct {
-    tok: *const @import("../tok/bpe.zig").Tokenizer,
+    tok: *const @import("../engine/tokenizer/bpe.zig").Tokenizer,
     n: usize = 0,
     none: usize = 0, // steps without tools
     heed: bool = true,
@@ -184,7 +184,7 @@ fn nothing(_: *anyopaque, _: loop.Event) anyerror!void {}
 
 /// One call the page was shown, and one of a tool that is not there; then the answer.
 const Shown = struct {
-    tok: *const @import("../tok/bpe.zig").Tokenizer,
+    tok: *const @import("../engine/tokenizer/bpe.zig").Tokenizer,
     n: usize = 0,
     fn step(ctx: *anyopaque, a: std.mem.Allocator, _: []const u32, _: loop.Choice, _: loop.Sink) anyerror!loop.StepOut {
         const s: *Shown = @ptrCast(@alignCast(ctx));

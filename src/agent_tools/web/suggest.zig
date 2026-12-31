@@ -4,9 +4,9 @@
 //! followed, and it stops after a few thousand entries or about 50 ms.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const files = @import("files.zig");
-const listing = @import("listing.zig");
-const Rules = @import("ignore.zig").Rules;
+const files = @import("../files/files.zig");
+const listing = @import("../undo/listing.zig");
+const Rules = @import("../files/ignore.zig").Rules;
 const Dir = std.Io.Dir;
 
 pub var max_entries: usize = 5000; // a test can lower it (project.zig read_bytes)
@@ -50,7 +50,7 @@ fn normalize(a: Allocator, root_path: []const u8, wanted: []const u8) !?[]const 
     var rel = std.mem.trim(u8, wanted, " \t\r\n");
     if (std.fs.path.isAbsolute(rel)) {
         const inside = if (@import("builtin").os.tag == .windows)
-            @import("../cli/chat/places_win.zig").within(rel, root_path)
+            @import("../../app/terminal_chat/permissions/places_win.zig").within(rel, root_path)
         else
             root_path.len > 0 and std.mem.startsWith(u8, rel, root_path) and (rel.len == root_path.len or std.fs.path.isSep(rel[root_path.len]));
         if (!inside or rel.len <= root_path.len) return null;

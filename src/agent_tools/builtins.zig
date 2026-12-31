@@ -26,7 +26,7 @@ pub fn addAll(reg: *tool.Registry) !void {
     try reg.add(.{ .name = "run_code", .description = "Run Python or bash in a sandbox: no network, the conversation's workspace as the current directory. Returns stdout, stderr, the exit code and new files.", .schema =
         \\{"type":"object","properties":{"language":{"type":"string","enum":["python","bash"]},"code":{"type":"string"},"description":{"type":"string","description":"what this call does, 3-8 words, past tense"}},"required":["language","code"]}
     , .verb = "Running code", .serial = true, .call = runCode });
-    try @import("ws_files.zig").addAll(reg);
+    try @import("web/ws_files.zig").addAll(reg);
 }
 
 fn need(args: Obj, key: []const u8) ![]const u8 {

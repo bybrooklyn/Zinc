@@ -112,6 +112,8 @@ pub const Ctx = struct {
         c.opens_in = .of(s.chat.editor);
         c.own_screen = !std.mem.eql(u8, s.chat.screen, "terminal");
         c.own_always = std.mem.eql(u8, s.chat.own, "always");
+        c.home = x.home;
+        c.remote_want = repl.RemoteMode.of(s.chat.remote);
         c.memory = .{ .gpa = x.gpa, .io = x.io, .on = s.chat.memory, .base = std.fmt.allocPrint(x.arena, "{s}/{s}/memory", .{ x.home, config.dataDirName(x.io, x.home) }) catch return c };
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;

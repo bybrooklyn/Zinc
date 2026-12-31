@@ -339,7 +339,7 @@ test "who: a link of a page that was read opens without a question" {
 
 test "who: two pages of one reply are read side by side: asked in turn, results and lines in call order" {
     if (win) return error.SkipZigTest;
-    const hosts = @import("../../tools/hosts.zig");
+    const hosts = @import("../../../agent_tools/permissions/hosts.zig");
     var s: Two = undefined;
     // the first is asked about and refused, the two others a page offered (private addresses: no network)
     const reply = comptime calls(&.{
@@ -367,7 +367,7 @@ test "who: two pages of one reply are read side by side: asked in turn, results 
 
 test "who: Esc while pages of one reply are read: each call has a result, and no more is asked" {
     if (win) return error.SkipZigTest;
-    const hosts = @import("../../tools/hosts.zig");
+    const hosts = @import("../../../agent_tools/permissions/hosts.zig");
     const Esc = struct {
         var broke: std.atomic.Value(bool) = .init(false);
         fn put(_: *anyopaque, _: []const u8) anyerror!void {}

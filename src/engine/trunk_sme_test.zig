@@ -2,11 +2,11 @@
 //! qemu-aarch64 -cpu max,sme-default-vector-length=64).
 const std = @import("std");
 const t = std.testing;
-const kern = @import("../cpu/kern.zig");
-const mat = @import("mat.zig");
-const trunk8 = @import("trunk8.zig");
+const kern = @import("hardware/cpu/kern.zig");
+const mat = @import("hardware/cpu/mat.zig");
+const trunk8 = @import("hardware/cpu/trunk8.zig");
 const sme = @import("trunk_sme.zig");
-const Pool = @import("pool.zig").Pool;
+const Pool = @import("hardware/cpu/pool.zig").Pool;
 
 test "trunk_sme: a prompt on the matrix unit equals the plain loop bit for bit" {
     if (!kern.smeOk()) return error.SkipZigTest;

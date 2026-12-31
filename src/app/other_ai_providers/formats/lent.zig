@@ -4,8 +4,8 @@
 //! exactly one of these two forms is none; for the second one what stands in the file is known as a
 //! login from then on, and is taken out wherever it shows up (`values`).
 const std = @import("std");
-const hold = @import("hold.zig");
-const isSecret = @import("../chat/places.zig").isSecret;
+const hold = @import("../keep_private/hold.zig");
+const isSecret = @import("../../terminal_chat/permissions/places.zig").isSecret;
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const starts = std.mem.startsWith;
@@ -133,7 +133,7 @@ test "lent: ssh -i and a header of curl only use a key; whatever else names one 
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    const inCommand = @import("reads.zig").inCommand;
+    const inCommand = @import("../keep_private/reads.zig").inCommand;
     for ([_][]const u8{
         "ssh -i ~/.ssh/id_rsa box uptime",
         "s(){ timeout 60 ssh -i ~/.ssh/box_key -o BatchMode=yes me@box \"$@\"; }; s 'uptime; docker ps' | head -40",

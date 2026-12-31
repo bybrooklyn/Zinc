@@ -4,13 +4,13 @@
 //! own is a command (own_status.zig): it runs only once they have allowed it in /config.
 const std = @import("std");
 const builtin = @import("builtin");
-const settings = @import("../../server/settings_api.zig");
-const panel = @import("panel.zig");
-const term = @import("term.zig");
-const Chat = @import("repl.zig").Chat;
-const convo = @import("convo.zig");
+const settings = @import("../../../server/api/settings/settings_api.zig");
+const panel = @import("../screen/panel.zig");
+const term = @import("../screen/term.zig");
+const Chat = @import("../repl.zig").Chat;
+const convo = @import("../convo.zig");
 const own = @import("own_status.zig");
-const text = @import("text.zig");
+const text = @import("../screen/text.zig");
 
 pub const Part = enum {
     model,
@@ -87,9 +87,9 @@ pub const Line = struct {
         l.at = now;
         if (data.len > 0) l.read(gpa, io, data);
         l.mine.run(gpa, io, root, allow, l.parts(), now);
-        l.bn = if (root.len > 0) @import("files.zig").branch(io, root, &l.bb).len else 0;
+        l.bn = if (root.len > 0) @import("../typing/files.zig").branch(io, root, &l.bb).len else 0;
         if (builtin.is_test) return; // (what is free here differs from run to run)
-        l.ram = @import("../friendly.zig").freeRam(io) orelse 0;
+        l.ram = @import("../../setup/friendly.zig").freeRam(io) orelse 0;
         if (std.mem.indexOfScalar(Part, l.parts(), .vram) != null) vram.look(io, now);
     }
 
@@ -135,7 +135,7 @@ pub const vram = struct {
     fn ask(io: std.Io) void {
         defer busy.store(false, .release);
         const a = std.heap.smp_allocator;
-        const exe = @import("../../tools/on_path.zig").sure(a, "nvidia-smi");
+        const exe = @import("../../../agent_tools/shell/on_path.zig").sure(a, "nvidia-smi");
         const r = std.process.run(a, io, .{ .argv = &.{ exe, "--query-gpu=memory.free", "--format=csv,noheader,nounits" }, .timeout = .{ .duration = .{ .raw = .fromSeconds(3), .clock = .awake } } }) catch return;
         defer a.free(r.stdout);
         defer a.free(r.stderr);
@@ -185,7 +185,7 @@ pub fn hint(msg: []const u8) []const u8 {
 
 /// /config: Enter on a part takes it off the line, or puts it at the end of it.
 pub fn config(c: *Chat, a: std.mem.Allocator, show: anytype, now: []const u8) !void {
-    const prefs = @import("prefs.zig");
+    const prefs = @import("../slash_commands/prefs.zig");
     const data = if (c.eng == .remote) if (c.eng.remote.who) |w| w.data else "" else "";
     var mine: own.Parts = .{};
     if (data.len > 0) mine.read(a, c.io, try std.fs.path.join(a, &.{ data, "status.json" }));

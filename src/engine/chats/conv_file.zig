@@ -340,5 +340,5 @@ test "Sink and Source cross a small buffer byte for byte, in odd chunks" {
 
 test {
     _ = @import("conv_test.zig");
-    _ = @import("restore_test.zig");
+    _ = @import("../restore_test.zig");
 }

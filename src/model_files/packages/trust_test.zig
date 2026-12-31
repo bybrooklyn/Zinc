@@ -135,7 +135,7 @@ test "pull: a list signed by the root replaces the built-in keys, and stays when
     try serve(&e, 5);
     _ = try pull.run(io, gpa, &o);
     // `zn zir verify` goes by the list the pull kept, the withdrawal included
-    const zcli = @import("../cli/zir.zig");
+    const zcli = @import("../../app/commands/make_models/zir.zig");
     const base = trust.built_in;
     const roots = [_][32]u8{root.public_key.toBytes()};
     _ = try zcli.checkSigBy(io, gpa, e.f.path("dl2"), false, base, &roots, o.keys_file);

@@ -67,7 +67,7 @@ pub const Progress = struct {
     start: u64 = 0,
 
     pub fn update(p: *Progress, done: u64) void {
-        if (@import("../sys/host.zig").embedded or libc.isatty(2) != 1 or p.total == 0) return;
+        if (@import("../../operating_systems/host.zig").embedded or libc.isatty(2) != 1 or p.total == 0) return;
         const t = now();
         if (p.start == 0) p.start = t;
         const end = done >= p.total;

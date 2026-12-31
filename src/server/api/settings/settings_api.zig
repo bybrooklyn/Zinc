@@ -28,7 +28,7 @@ pub const Settings = struct {
         api: bool = false,
     } = .{},
     /// `zn chat`'s own (app/terminal_chat/slash_commands/prefs.zig): thinking on screen: lines, line or all.
-    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own", editor: []const u8 = "auto", own: []const u8 = "ask", memory: bool = true, lsp: bool = false, note: bool = false, status: []const u8 = "model,speed,context,cost,folder,branch,ram,vram" } = .{},
+    chat: struct { thinking: []const u8 = "lines", notify: bool = true, awake: bool = true, screen: []const u8 = "own", editor: []const u8 = "auto", own: []const u8 = "ask", remote: []const u8 = "ask", memory: bool = true, lsp: bool = false, note: bool = false, status: []const u8 = "model,speed,context,cost,folder,branch,ram,vram" } = .{},
 };
 
 const thinking_values = [_][]const u8{ "auto", "off", "low", "medium", "high", "xhigh" };
@@ -167,6 +167,7 @@ pub fn handle(a: std.mem.Allocator, io: std.Io, home: []const u8, method: []cons
                 if (t.object.get("lsp")) |x| s.chat.lsp = if (x == .bool) x.bool else return try bad(a, "chat.lsp: a boolean");
                 if (t.object.get("note")) |x| s.chat.note = if (x == .bool) x.bool else return try bad(a, "chat.note: a boolean");
                 if (t.object.get("own")) |x| s.chat.own = if (x == .string and (std.mem.eql(u8, x.string, "ask") or std.mem.eql(u8, x.string, "always"))) x.string else return try bad(a, "chat.own: ask|always");
+                if (t.object.get("remote")) |x| s.chat.remote = if (x == .string and (std.mem.eql(u8, x.string, "ask") or std.mem.eql(u8, x.string, "on") or std.mem.eql(u8, x.string, "off"))) x.string else return try bad(a, "chat.remote: ask|on|off");
                 if (t.object.get("status")) |x| s.chat.status = if (x == .string and x.string.len < 200) x.string else return try bad(a, "chat.status: part names, as \"model,context,ram\"");
                 if (t.object.get("editor")) |x| s.chat.editor = if (x == .string and x.string.len < 32) x.string else return try bad(a, "chat.editor: auto, code, cursor, zed, sublime or system");
             };

@@ -61,7 +61,7 @@ pub fn build(b: *std.Build) void {
     // ELF: zlib-compress the debug sections (51 of 89 MB uncompressed); stack traces keep file:line
     if (target.result.os.tag == .linux and !strip) exe.compress_debug_sections = .zlib;
     b.installArtifact(exe);
-    @import("tools/build_capi.zig").add(b, target, optimize, lib, exe);
+    @import("dev_tools/build_capi.zig").add(b, target, optimize, lib, exe);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -382,7 +382,7 @@ pub fn build(b: *std.Build) void {
     b.step("check-mvspec", "Fail if src/engine/hardware/nvidia/kernels/mv_spec_instances.inc is stale").dependOn(&mvspec_check.step);
 
     // Last of `zig build ptx`: the hashes that say which source the PTX is from (gpu/ptx_sum_test.zig).
-    const sums = b.addSystemCommand(&.{ "sh", "tools/ptx_sum.sh" });
+    const sums = b.addSystemCommand(&.{ "sh", "dev_tools/ptx_sum.sh" });
 
     // The PTX is committed so building needs no CUDA toolkit; this regenerates it.
     const nvcc = b.addSystemCommand(&.{ b.graph.environ_map.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3" });

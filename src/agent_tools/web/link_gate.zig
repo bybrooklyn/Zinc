@@ -2,8 +2,8 @@
 //! hosts.zig would ask about is not opened when it carries a key or text out, and else is
 //! opened only if the judge allows it.
 const std = @import("std");
-const hosts = @import("hosts.zig");
-const url_out = @import("url_out.zig");
+const hosts = @import("../permissions/hosts.zig");
+const url_out = @import("../permissions/url_out.zig");
 
 /// Sees the user's own words and the address, nothing a page or the model said. False: no
 /// clear yes, in time.

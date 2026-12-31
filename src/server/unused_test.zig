@@ -1,13 +1,13 @@
 //! serve() with a limit: an open chat's asking keeps it up, and when that stops it ends.
 const std = @import("std");
 const t = std.testing;
-const http = @import("http.zig");
-const here = @import("../cli/chat/here.zig");
+const http = @import("api/http.zig");
+const here = @import("../app/terminal_chat/permissions/here.zig");
 
 test "a program that took zn's place keeps its server while it runs, and no longer" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = t.io;
-    const port = try @import("../cli/serve_stop_test.zig").freePort();
+    const port = try @import("../app/commands/server/serve_stop_test.zig").freePort();
     const S = struct {
         var done: std.atomic.Value(bool) = .init(false);
         fn run(p: u16, i: std.Io, out: *std.Io.Writer) void {
@@ -36,16 +36,16 @@ test "a program that took zn's place keeps its server while it runs, and no long
         try std.Io.sleep(io, .fromMilliseconds(100), .awake);
     }
     const ended = S.done.load(.acquire);
-    if (!ended) @import("../sys/shutdown.zig").request();
+    if (!ended) @import("../operating_systems/shutdown.zig").request();
     th.join();
-    if (!ended) @import("../sys/shutdown.zig").reset();
+    if (!ended) @import("../operating_systems/shutdown.zig").reset();
     try t.expect(up and ended);
 }
 
 test "a server with a limit stays while a chat asks, ends when none does, and frees its port" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = t.io;
-    const port = try @import("../cli/serve_stop_test.zig").freePort();
+    const port = try @import("../app/commands/server/serve_stop_test.zig").freePort();
     const S = struct {
         var done: std.atomic.Value(bool) = .init(false);
         fn run(p: u16, i: std.Io, out: *std.Io.Writer) void {
@@ -67,12 +67,12 @@ test "a server with a limit stays while a chat asks, ends when none does, and fr
         try std.Io.sleep(io, .fromMilliseconds(100), .awake);
     }
     if (!S.done.load(.acquire)) { // never ended: stop it, so that the test can fail
-        @import("../sys/shutdown.zig").request();
-        defer @import("../sys/shutdown.zig").reset();
+        @import("../operating_systems/shutdown.zig").request();
+        defer @import("../operating_systems/shutdown.zig").reset();
         th.join();
         return error.TestUnexpectedResult;
     }
     th.join();
     try t.expect(std.mem.indexOf(u8, out.written(), "no chat and no request") != null);
-    try t.expect(@import("../cli/running.zig").probe(std.heap.c_allocator, port) == null);
+    try t.expect(@import("../app/commands/server/running.zig").probe(std.heap.c_allocator, port) == null);
 }

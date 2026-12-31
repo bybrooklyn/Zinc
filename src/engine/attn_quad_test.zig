@@ -1,9 +1,9 @@
 //! ZINC_ATTN_QUAD: four heads against each decoded K row give one head's bits. ZINC_ATTN_BENCH=1 also times both.
 const std = @import("std");
-const attn = @import("attn.zig");
-const nvfp4 = @import("../kv/nvfp4.zig");
-const Config = @import("config.zig").Config;
-const os = @import("../sys/os.zig");
+const attn = @import("attention/sparse/attn.zig");
+const nvfp4 = @import("kv_cache/nvfp4.zig");
+const Config = @import("models/qwen4/config.zig").Config;
+const os = @import("../operating_systems/os.zig");
 
 test "attention four heads a row: the bits of one head a row" {
     const gpa = std.testing.allocator;

@@ -5,11 +5,11 @@
 //! page numbers and the hooks are as if they had run one by one.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const apart = @import("apart.zig");
-const coder = @import("coder.zig");
-const convo = @import("convo.zig");
-const turn = @import("turn.zig");
-const Chat = @import("repl.zig").Chat;
+const apart = @import("../subagents/apart.zig");
+const coder = @import("../coding/coder.zig");
+const convo = @import("../convo.zig");
+const turn = @import("../turn.zig");
+const Chat = @import("../repl.zig").Chat;
 
 pub const most = 4;
 
