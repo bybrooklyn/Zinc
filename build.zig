@@ -232,6 +232,18 @@ pub fn build(b: *std.Build) void {
     vision_run.addPassthruArgs();
     b.step("bench-vision", "Time the vision tower at real shapes on random weights (CPU, or --gpu)").dependOn(&vision_run.step);
 
+    const expert_bits = b.addExecutable(.{
+        .name = "expert-bits",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/expert_bits.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "zinc", .module = lib }},
+        }),
+    });
+    b.step("expert-bits", "Build expert-bits: every expert's error at several sizes, on the card").dependOn(&b.addInstallArtifact(expert_bits, .{}).step);
+
     const pages_bench = b.addExecutable(.{
         .name = "bench-kv-pages",
         .root_module = b.createModule(.{
@@ -447,7 +459,12 @@ pub fn build(b: *std.Build) void {
     nvcc_wide80.addFileArg(b.path("src/engine/hardware/nvidia/kernels/matvec_wide80.cu"));
     for ([_][]const u8{ "matvec_mix80.cu", "sm80.cuh", "tcq3r.cuh", "tcq4.cuh" }) |f| nvcc_wide80.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
     nvcc_wide80.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/matvec_wide80.ptx" });
-    const ptx = b.step("ptx", "Rebuild src/engine/hardware/nvidia/kernels/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx, matvec_wide.ptx, matvec_wide80.ptx (nvcc; NVCC=path), matvec_sm61.ptx, matvec_mix_sm61.ptx and matvec_wide_sm61.ptx (clang++; CLANG, CUDA_PATH)");
+    // the quantizer's GEMM and rounding; no FMA: its sums match the CPU's bit for bit (quantization/fitting/gptq_gpu.zig)
+    const nvccq = b.addSystemCommand(&.{ env.get("NVCC") orelse "nvcc", "-ptx", "-arch=compute_75", "-O3", "--fmad=false" });
+    nvccq.addFileArg(b.path("src/engine/hardware/nvidia/kernels/gptq.cu"));
+    for ([_][]const u8{ "gptq_tcq4.cuh", "gptq_tcq3r.cuh" }) |f| nvccq.addFileInput(b.path(b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{f})));
+    nvccq.addArgs(&.{ "-o", "src/engine/hardware/nvidia/kernels/gptq.ptx" });
+    const ptx = b.step("ptx", "Rebuild src/engine/hardware/nvidia/kernels/matvec.ptx, matvec_sm80.ptx, matvec_sm120.ptx, matvec_mix.ptx, matvec_mix80.ptx, matvec_wide.ptx, matvec_wide80.ptx, gptq.ptx (nvcc; NVCC=path), matvec_sm61.ptx, matvec_mix_sm61.ptx and matvec_wide_sm61.ptx (clang++; CLANG, CUDA_PATH)");
     // at the end, what each was built from (kernels/ptx.sums): a test fails when one changes without the other
     const ptx_sums = b.addRunArtifact(b.addExecutable(.{
         .name = "ptx-sums",
@@ -460,7 +477,7 @@ pub fn build(b: *std.Build) void {
     ptx_sums.has_side_effects = true;
     ptx.dependOn(&ptx_sums.step);
     // before that, pin each file's `.version` (engine/hardware/nvidia/ptx_pin.zig) and check it with ptxas for every arch it loads on
-    const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_wide.step, &clang_wide.step, &nvcc_wide80.step };
+    const gen_steps = [_]*std.Build.Step{ &nvcc.step, &nvcc80.step, &nvcc120.step, &clang.step, &nvcc_mix.step, &nvcc_mix80.step, &clang_mix.step, &nvcc_wide.step, &clang_wide.step, &nvcc_wide80.step, &nvccq.step };
     for (@import("src/engine/hardware/nvidia/ptx_pin.zig").pins, gen_steps) |pn, gen| {
         const run = b.addSystemCommand(&.{ "sh", "dev_tools/generated_code/ptx_pin.sh", b.fmt("src/engine/hardware/nvidia/kernels/{s}", .{pn.file}), pn.isa });
         run.addArgs(pn.archs);
@@ -577,6 +594,8 @@ fn addEngine(b: *std.Build, lib: *std.Build.Module, target: std.Build.ResolvedTa
     lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_bp2.c"), .flags = f.oracle });
     lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_bp3.c"), .flags = f.oracle });
     lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_q4.c"), .flags = f.oracle });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_trellis.c"), .flags = f.native });
+    lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_tcq4.c"), .flags = f.native });
     lib.addCSourceFile(.{ .file = b.path("src/model_files/quantization/formats/quant_tcq3r.c"), .flags = f.native }); // AVX-512, else empty
     lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_bp2_avx512.c"), .flags = f.native });
     lib.addCSourceFile(.{ .file = b.path("src/engine/hardware/cpu/kernels/gemv_bp3_avx512.c"), .flags = f.native });

@@ -4,6 +4,7 @@ pub const Model = @import("../../../../engine/models/qwen4/model.zig").Model;
 pub const Pool = @import("../../../../engine/hardware/cpu/pool.zig").Pool;
 pub const gptq = @import("../gptq.zig");
 pub const rot = @import("../../../../engine/experts/loading/rot.zig");
+const gq = @import("../gptq_gpu.zig");
 
 /// Every routed expert's inputs of one layer, with token indices.
 pub const Collector = struct {
@@ -168,11 +169,12 @@ pub fn buildH(x: []const f32, n: usize, d: usize, avg: ?[]const f32, prior: f32,
     }
 }
 
-/// Per-expert Hessians streamed during the walk: each expert's rows are buffered and
-/// flushed into its summed Gram every exactly 256 rows (gemm's k-block, so the sums
+/// Per-expert Hessians streamed during the walk: the hooks only buffer rows; past
+/// `hold_max` bytes, and at the layer's end (flushAll), they are flushed into the summed
+/// Grams on the pool, in blocks of exactly 256 rows (gemm's k-block, so the sums
 /// are bit-identical to one Gram over all rows, whatever the hook's chunk sizes).
 /// Past `cap` an expert thins out (see `thin`). With a rotation (`rot_gu`/`rot_dn`) the
-/// rows are rotated as they arrive (R x), so every Gram already is R H R^T -- the same
+/// rows are rotated (R x) before their Gram, so every Gram already is R H R^T -- the same
 /// basis the in-memory path's rotated inputs give -- and the layer averages built from
 /// them rotate with the experts.
 pub const StreamH = struct {
@@ -196,7 +198,17 @@ pub const StreamH = struct {
     /// Rotation signs for gate_up/down inputs (owned by the fill loop), or null.
     rot_gu: ?[]const f32 = null,
     rot_dn: ?[]const f32 = null,
-    toks_buf: std.ArrayList(f32) = .empty,
+    /// Flushes run one expert a task on it (null: the caller's thread).
+    pool: ?*Pool = null,
+    /// The Grams on CUDA (bit-identical), or null.
+    gpu: ?*gq.Dev = null,
+    /// Every sample_every-th token's input, not rotated (0: none), for downAvg.
+    sample: std.ArrayList(f32) = .empty,
+    sample_every: usize = 0,
+    /// Floats buffered and not yet in a Gram.
+    held: usize = 0,
+    /// Buffered floats that force a flush mid-walk: RAM stays bounded at any token count.
+    hold_max: usize = (2 << 30) / @sizeOf(f32),
 
     pub const flush_at = 256;
 
@@ -225,7 +237,7 @@ pub const StreamH = struct {
         s.gpa.free(s.hdn);
         s.gpa.free(s.iall);
         s.iall_buf.deinit(s.gpa);
-        s.toks_buf.deinit(s.gpa);
+        s.sample.deinit(s.gpa);
         for (s.bp, s.ba) |*a, *b| {
             a.deinit(s.gpa);
             b.deinit(s.gpa);
@@ -242,12 +254,20 @@ pub const StreamH = struct {
         @memset(s.hdn, 0);
         @memset(s.iall, 0);
         s.iall_buf.clearRetainingCapacity();
+        s.sample.clearRetainingCapacity();
         s.iall_n = 0;
-        s.toks_buf.clearRetainingCapacity();
+        s.held = 0;
+        // freed: an expert busy in one layer would keep its room in all later ones
         for (s.bp, s.ba) |*a, *b| {
-            a.clearRetainingCapacity();
-            b.clearRetainingCapacity();
+            a.clearAndFree(s.gpa);
+            b.clearAndFree(s.gpa);
         }
+    }
+
+    /// Rows into the rotated basis, once, right before their Gram: R H R^T, as the
+    /// weights W R^T. (Rotating the summed H would differ in rounding.)
+    fn turn(signs: ?[]const f32, rows: []f32) void {
+        if (signs) |r| rot.rotateRows(r, rows);
     }
 
     pub fn hook(s: *StreamH) @import("../../../../engine/models/qwen4/state.zig").Collect {
@@ -256,33 +276,26 @@ pub const StreamH = struct {
 
     fn shTokens(ctx: *anyopaque, x: []const f32) void {
         const s: *StreamH = @ptrCast(@alignCast(ctx));
-        // rotate a copy (R x): the iall average must be in the same basis as the
-        // rotated per-expert Grams, as rotateInputs rotates col.all in memory.
-        const src = if (s.rot_gu) |signs| blk: {
-            s.toks_buf.clearRetainingCapacity();
-            s.toks_buf.appendSlice(s.gpa, x) catch {
-                s.failed = true;
-                return;
-            };
-            rot.rotateRows(signs, s.toks_buf.items);
-            break :blk s.toks_buf.items;
-        } else x;
-        s.iall_buf.appendSlice(s.gpa, src) catch {
+        s.iall_buf.appendSlice(s.gpa, x) catch {
             s.failed = true;
             return;
         };
-        s.iall_n += src.len / s.H;
-        while (s.iall_buf.items.len / s.H >= flush_at) {
-            _ = s.flushIallBlock() catch {
+        if (s.sample_every > 0) for (0..x.len / s.H) |t| {
+            if ((s.iall_n + t) % s.sample_every == 0) s.sample.appendSlice(s.gpa, x[t * s.H ..][0..s.H]) catch {
                 s.failed = true;
-                return;
             };
-        }
+        };
+        s.iall_n += x.len / s.H;
+        s.held += x.len;
+        s.bound() catch {
+            s.failed = true;
+        };
     }
 
     fn flushIallBlock(s: *StreamH) !usize {
         const xt = try s.gpa.alloc(f32, s.H * flush_at);
         defer s.gpa.free(xt);
+        turn(s.rot_gu, s.iall_buf.items[0 .. flush_at * s.H]);
         gptq.gramAdd(s.iall_buf.items[0 .. flush_at * s.H], flush_at, s.H, xt, s.iall, 1);
         const rest = s.iall_buf.items.len - flush_at * s.H;
         if (rest > 0) std.mem.copyForwards(f32, s.iall_buf.items[0..rest], s.iall_buf.items[flush_at * s.H ..]);
@@ -296,6 +309,7 @@ pub const StreamH = struct {
         const n = s.iall_buf.items.len / s.H;
         const xt = try s.gpa.alloc(f32, s.H * @max(n, 1));
         defer s.gpa.free(xt);
+        turn(s.rot_gu, s.iall_buf.items);
         gptq.gramAdd(s.iall_buf.items, n, s.H, xt, s.iall, 1);
         s.iall_buf.clearRetainingCapacity();
     }
@@ -339,25 +353,71 @@ pub const StreamH = struct {
 
     fn keep(s: *StreamH, e: usize, take: usize, xs: []const f32, act: []const f32) !void {
         if (take == 0) return;
-        // rotate copies (R x) so the Grams are R H R^T, matching weights W R^T.
-        // (Rotating the summed H afterwards would differ in rounding from the
-        // in-memory path's rotated rows.)
-        if (s.rot_gu) |signs| {
-            const tmp = try s.gpa.alloc(f32, take * s.H);
-            defer s.gpa.free(tmp);
-            @memcpy(tmp, xs[0 .. take * s.H]);
-            rot.rotateRows(signs, tmp);
-            try s.bp[e].appendSlice(s.gpa, tmp);
-        } else try s.bp[e].appendSlice(s.gpa, xs[0 .. take * s.H]);
-        if (s.rot_dn) |signs| {
-            const tmp = try s.gpa.alloc(f32, take * s.I);
-            defer s.gpa.free(tmp);
-            @memcpy(tmp, act[0 .. take * s.I]);
-            rot.rotateRows(signs, tmp);
-            try s.ba[e].appendSlice(s.gpa, tmp);
-        } else try s.ba[e].appendSlice(s.gpa, act[0 .. take * s.I]);
+        try s.bp[e].appendSlice(s.gpa, xs[0 .. take * s.H]);
+        try s.ba[e].appendSlice(s.gpa, act[0 .. take * s.I]);
         s.counts[e] += take;
-        while (s.bp[e].items.len / s.H >= flush_at) try s.flushBlock(e);
+        s.held += take * (s.H + s.I);
+        try s.bound();
+    }
+
+    /// Past hold_max, every full block goes into its Gram.
+    fn bound(s: *StreamH) !void {
+        if (s.held < s.hold_max) return;
+        try s.drain(false);
+        s.held = 0;
+        for (s.bp, s.ba) |a, b| s.held += a.items.len + b.items.len;
+        s.held += s.iall_buf.items.len;
+    }
+
+    /// Full blocks (`all`: and the rest) of every expert and of the layer average, one
+    /// pool task each.
+    fn drain(s: *StreamH, all: bool) !void {
+        const Job = struct {
+            s: *StreamH,
+            all: bool,
+            failed: std.atomic.Value(bool) = .init(false),
+            fn work(p: *anyopaque, e: usize) void {
+                const j: *@This() = @ptrCast(@alignCast(p));
+                j.one(e) catch j.failed.store(true, .monotonic);
+            }
+            fn one(j: *@This(), e: usize) !void {
+                const x = j.s;
+                if (e == x.E) {
+                    if (x.gpu) |d| {
+                        const slot = try d.acquire();
+                        defer d.release(slot);
+                        return gramOn(slot, &x.iall_buf, x.H, x.iall, x.rot_gu, j.all);
+                    }
+                    if (j.all) return x.flushIall();
+                    while (x.iall_buf.items.len / x.H >= flush_at) _ = try x.flushIallBlock();
+                } else if (x.gpu) |d| {
+                    const slot = try d.acquire();
+                    defer d.release(slot);
+                    try x.flushOn(slot, e, j.all);
+                } else if (j.all) try x.flush(e) else while (x.bp[e].items.len / x.H >= flush_at) try x.flushBlock(e);
+            }
+        };
+        var job: Job = .{ .s = s, .all = all };
+        if (s.pool) |p| p.run(s.E + 1, &job, Job.work) else for (0..s.E + 1) |e| Job.work(&job, e);
+        if (job.failed.load(.monotonic)) return error.OutOfMemory;
+    }
+
+    /// Expert e's full blocks (`all`: every row) into its Grams on the GPU, in one call
+    /// each: its k-blocks are the CPU's 256-row flushes.
+    fn flushOn(s: *StreamH, slot: *gq.Slot, e: usize, all: bool) !void {
+        try gramOn(slot, &s.bp[e], s.H, s.hgu[e * s.H * s.H ..][0 .. s.H * s.H], s.rot_gu, all);
+        try gramOn(slot, &s.ba[e], s.I, s.hdn[e * s.I * s.I ..][0 .. s.I * s.I], s.rot_dn, all);
+    }
+
+    fn gramOn(slot: *gq.Slot, rows: *std.ArrayList(f32), d: usize, h: []f32, signs: ?[]const f32, all: bool) !void {
+        var n = rows.items.len / d;
+        if (!all) n -= n % flush_at;
+        if (n == 0) return;
+        turn(signs, rows.items[0 .. n * d]);
+        try slot.gram(rows.items[0 .. n * d], n, d, h);
+        const rest = rows.items.len - n * d;
+        if (rest > 0) std.mem.copyForwards(f32, rows.items[0..rest], rows.items[n * d ..]);
+        rows.shrinkRetainingCapacity(rest);
     }
 
     fn flushBlock(s: *StreamH, e: usize) !void {
@@ -365,6 +425,8 @@ pub const StreamH = struct {
         defer s.gpa.free(xt);
         const xt2 = try s.gpa.alloc(f32, s.I * flush_at);
         defer s.gpa.free(xt2);
+        turn(s.rot_gu, s.bp[e].items[0 .. flush_at * s.H]);
+        turn(s.rot_dn, s.ba[e].items[0 .. flush_at * s.I]);
         gptq.gramAdd(s.bp[e].items[0 .. flush_at * s.H], flush_at, s.H, xt, s.hgu[e * s.H * s.H ..][0 .. s.H * s.H], 1);
         gptq.gramAdd(s.ba[e].items[0 .. flush_at * s.I], flush_at, s.I, xt2, s.hdn[e * s.I * s.I ..][0 .. s.I * s.I], 1);
         const rest_p = s.bp[e].items.len - flush_at * s.H;
@@ -382,6 +444,8 @@ pub const StreamH = struct {
         defer s.gpa.free(xt);
         const xt2 = try s.gpa.alloc(f32, s.I * @max(s.ba[e].items.len / s.I, 1));
         defer s.gpa.free(xt2);
+        turn(s.rot_gu, s.bp[e].items);
+        turn(s.rot_dn, s.ba[e].items);
         gptq.gramAdd(s.bp[e].items, s.bp[e].items.len / s.H, s.H, xt, s.hgu[e * s.H * s.H ..][0 .. s.H * s.H], 1);
         gptq.gramAdd(s.ba[e].items, s.ba[e].items.len / s.I, s.I, xt2, s.hdn[e * s.I * s.I ..][0 .. s.I * s.I], 1);
         s.bp[e].clearRetainingCapacity();
@@ -389,7 +453,31 @@ pub const StreamH = struct {
     }
 
     pub fn flushAll(s: *StreamH) !void {
-        for (0..s.E) |e| try s.flush(e);
-        try s.flushIall();
+        try s.drain(true);
+        s.held = 0;
     }
 };
+
+/// Tokens a layer that downAvg sees: 8 a column of down.
+pub const down_sample = 4096;
+
+/// The mean of h h^T (lower) over the sampled tokens xt [H x n], h = silu(gate x) * up x of
+/// this expert's own gate_up gu: the prior of its down. Other experts' hidden units are
+/// other features, so their average says nothing about this one's.
+pub fn downAvg(gpa: std.mem.Allocator, gu: []const f32, xt: []const f32, n: usize, H: usize, I: usize, signs: ?[]const f32) ![]f32 {
+    const y = try gpa.alloc(f32, 2 * I * n);
+    defer gpa.free(y);
+    @memset(y, 0);
+    @import("../../../../engine/hardware/cpu/linalg.zig").gemm(2 * I, n, H, 1, gu.ptr, H, xt.ptr, n, y.ptr, n);
+    const a = try gpa.alloc(f32, n * I);
+    defer gpa.free(a);
+    for (0..n) |t| for (a[t * I ..][0..I], 0..) |*v, i| {
+        v.* = @import("../../../../engine/hardware/cpu/math.zig").silu(y[i * n + t]) * y[(I + i) * n + t];
+    };
+    if (signs) |r| rot.rotateRows(r, a);
+    const h = try gpa.alloc(f32, I * I);
+    gptq.gram(a, n, I, y[0 .. I * n], h);
+    const inv = 1 / @as(f32, @floatFromInt(n));
+    for (h) |*v| v.* *= inv;
+    return h;
+}

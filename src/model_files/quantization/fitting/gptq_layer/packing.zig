@@ -8,6 +8,8 @@ pub const Format = gptq_layer.Format;
 pub const Options = gptq_layer.Options;
 pub const Target = gptq_layer.Target;
 
+extern "c" fn zinc_tcq3r_pack_row(codes: [*]const u8, r: usize, tile: [*]u8) void;
+
 /// Codes [rows][cols] and scales [rows][cols/128] into kernel tiles of format k.
 pub fn packBpx(k: bpx.Kind, rows: usize, cols: usize, codes: []const u8, scales: []const f16, data: []u8, sc: []u16) void {
     const G = 128;
@@ -17,6 +19,13 @@ pub fn packBpx(k: bpx.Kind, rows: usize, cols: usize, codes: []const u8, scales:
         var tc: [8][G]u8 = undefined;
         for (0..8) |rr| @memcpy(&tc[rr], codes[(rt * 8 + rr) * cols + g * G ..][0..G]);
         const tile = data[(rt * ng + g) * tb ..][0..tb];
+        if (k == .tcq3r) { // the codes are the path and picks, the scales already the file's u16s
+            for (0..8) |rr| {
+                zinc_tcq3r_pack_row(&tc[rr], rr, tile.ptr);
+                sc[(rt * ng + g) * 8 + rr] = @bitCast(scales[(rt * 8 + rr) * ng + g]);
+            }
+            continue;
+        }
         bpx.xmat.pack(k, &tc, tile);
         // kernel: w = s (c - zp); ours: w = d (2c - (L-1)), so s = 2d
         for (0..8) |rr| sc[(rt * ng + g) * 8 + rr] = @bitCast(@as(f16, @floatCast(2.0 * @as(f32, scales[(rt * 8 + rr) * ng + g]))));

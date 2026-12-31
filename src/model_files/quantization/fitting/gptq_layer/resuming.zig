@@ -33,6 +33,8 @@ pub fn ckptSeed(m: *const Model, ids: []const u32, o: Options, target: Target) u
     h.update(std.mem.asBytes(&@as(u8, @backingInt(o.round))));
     h.update(std.mem.asBytes(&@as(u16, o.iters)));
     h.update(std.mem.asBytes(&@as(u16, o.batch)));
+    if (o.damp_tokens != 0) h.update(std.mem.asBytes(&o.damp_tokens));
+    if (o.trellis > 0) h.update(&.{ 't', o.trellis });
     switch (target) {
         .bpx => |l| {
             h.update("bpx");
