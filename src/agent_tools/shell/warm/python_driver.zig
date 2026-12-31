@@ -46,7 +46,11 @@ pub const py_driver =
     \\        os.dup2(saved_in, 0)
     \\    os.write(1, out_buf.getvalue().encode())
     \\    os.write(2, err_buf.getvalue().encode())
-    \\    os.write(1, ("\n" + marker + str(rc) + "\n").encode())
+    \\    try:
+    \\        at = os.getcwd().replace("\n", " ")[:200]
+    \\    except OSError:
+    \\        at = "a folder that was deleted"
+    \\    os.write(1, ("\n" + marker + str(rc) + " " + at + "\n").encode("utf-8", "replace"))
     \\def main():
     \\    while True:
     \\        hdr = b""

@@ -155,7 +155,7 @@ pub fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up
             try x.stderr.writeAll(", and mcp__SERVER__NAME\n");
             return @backingInt(config.ExitCode.usage);
         }
-        k.only = l;
+        k.only = if (x.o.helper == null) l else try std.mem.concat(x.arena, []const u8, &.{ l, &.{ "advice" } });
         k.mode = .auto; // who names a tool there allows it
     }
     if (x.o.no_tools) k.only = &.{};
@@ -164,6 +164,7 @@ pub fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up
         return 1;
     };
     if (r.far()) |f| try x.stderr.print("zinc: {s} from {s} answers\n", .{ f.model.label(), f.entry.name });
+    if (k.whole) try x.stderr.print("zinc: {s}\n", .{coder_zig.whole_text});
     if (k.mode == .manual) try x.stderr.writeAll("zinc: Manual mode, and nobody is here to ask: it only reads. --allowed-tools a,b allows tools.\n");
     var c = x.chat(.{ .remote = &r });
     defer c.deinit();
@@ -186,6 +187,7 @@ pub fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up
     if (c.hooks.offered.len > 0) try x.stderr.writeAll("zinc: this project has hooks of its own that nobody allowed, so they do not run; /hooks add in the chat lets them\n");
     try x.startHooks(&c);
     defer x.endHooks(&c, "other");
+    const before = if (x.who) |w| w.spent() else 0; // (a chat that goes on has cost something)
     var failed = false;
     c.sendSkill(msg) catch |e| if (e == error.ReplyFailed) {
         failed = true;
@@ -195,6 +197,12 @@ pub fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up
     const oc: headless_zig.Outcome = if (stop.d.expired(x.io)) .timeout else if (failed) .error_reply else if (c.cut or last.role != .assistant) .truncated else .ok;
     if (oc == .timeout and std.mem.trim(u8, text, " \r\n\t").len == 0) text = try @import("../../terminal_chat/time_left.zig").noAnswer(x.arena, k, x.o.timeout_s);
     const s = r.last;
+    if (r.far()) |f| {
+        hl.model = f.by;
+        hl.cost = if (f.model.price != null) x.who.?.spent() - before else null;
+    }
+    if (x.who) |w| hl.total = w.all.sum();
+    hl.chat = c.conv_id;
     if (x.o.out_format == .text) try printAnswer(x.stdout, text) else try hl.finish(try text_mod.utf8Clean(x.arena, text), try text_mod.utf8Clean(x.arena, last.reasoning), .{ .prompt = s.prompt, .reused = s.reused, .tokens = s.tokens, .prefill_ns = s.prefill_ns, .decode_ns = s.decode_ns, .truncated = s.truncated }, oc);
     for (hl.refused.items, hl.whys.items) |what, why| try x.stderr.print("zinc: not done: {f}. {f}\n", .{ text_mod.safe(what), text_mod.safe(why) });
     if (oc == .timeout) try x.stderr.writeAll("zinc: stopped at --timeout\n");

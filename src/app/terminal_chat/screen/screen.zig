@@ -20,8 +20,8 @@ pub const leave = "\x1b[?1002l\x1b[?1006l\x1b[r\x1b[?7h\x1b[?1049l";
 pub const keys_on = "\x1b[>5u";
 pub const keys_off = "\x1b[<u";
 
-/// Text, changes, bars and lines across end here together, however wide the window is.
-pub const cap = 150;
+/// Text, changes, bars and lines across go as far as the window does. (No window is wider than this.)
+pub const cap = 500;
 
 /// The column before which text ends in a window of `width`: two are free at the right, as at the left.
 pub fn edge(width: usize) usize {
@@ -86,11 +86,12 @@ pub const Screen = struct {
     mark: ?[2]Spot = null, // from where the button went down to where it is
     /// Over the text of a window that is scrolled up: in its first row the message of the user's that this
     /// is the answer to, in its last one the way back (dock.zig; "": it stands elsewhere).
-    foot: [160]u8 = undefined,
+    foot: [500]u8 = undefined, // (with the empty columns before it)
     foot_n: usize = 0,
     over: [2]bool = .{ false, false }, // whether they stood there in the last picture
     more: bool = false, // text came since it was scrolled up
     lay: ?Lay = null,
+    wipe: usize = filled, // the big name (logo.zig): so many columns of it show
     drawn: std.ArrayList(Shown) = .empty,
     high: usize = 0, // the window's rows when it was drawn (0: nothing of it stands)
     at: isize = 0, // the row that stands in its first one
@@ -103,6 +104,7 @@ pub const Screen = struct {
     pub const block = "\x1b]z";
     /// Behind text that came just now from the model: it need not show all at once.
     pub const flowing = block ++ "f\x07";
+    pub const filled = std.math.maxInt(usize);
 
     pub fn deinit(s: *Screen) void {
         for ([_]*std.ArrayList(u8){ &s.b, &s.style, &s.tmp }) |l| l.deinit(s.gpa);

@@ -18,7 +18,6 @@ const tools_mod = @import("../../agent_tools/tools.zig");
 const guard = @import("../../agent_tools/permissions/guard.zig");
 const conv_mod = @import("convo.zig");
 const turn = @import("turn.zig");
-const files_mod = @import("../../agent_tools/files/files.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
 
 /// One finished step's figures, for --output-format json (the last step's).

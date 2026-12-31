@@ -50,7 +50,6 @@ pub fn agentEnv(a: std.mem.Allocator, agent: Agent, port: u16, ctx: ?usize) ![]c
             .{ "ANTHROPIC_DEFAULT_SONNET_MODEL", zinc_model },
             .{ "ANTHROPIC_DEFAULT_OPUS_MODEL", zinc_model },
             .{ "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1" },
-            .{ "ANTHROPIC_CUSTOM_HEADERS", "X-Zinc-Think: auto" },
         };
         const n = told(ctx) orelse return a.dupe([2][]const u8, &rows);
         // it does not know the model, and would take a size of its own for it
@@ -68,20 +67,14 @@ pub fn envHint(a: std.mem.Allocator, agent: Agent, port: u16, ctx: ?usize) ![]co
     return out.items;
 }
 
-/// Whether `args` (before any `--`) already names a model with `--model` (or `--model=...`).
-pub fn hasOwnModel(args: []const []const u8) bool {
-    for (args, 0..) |x, i| {
-        if (std.mem.eql(u8, x, "--")) break;
-        if (std.mem.eql(u8, x, "--model") and i + 1 < args.len) return true;
-        if (std.mem.startsWith(u8, x, "--model=")) return true;
-    }
-    return false;
-}
-
 /// pi's argv prefix: `--model zinc/<model>` unless the user passed their own
 /// `--model` (or `--model=...`).
 pub fn piModelArgs(args: []const []const u8) []const []const u8 {
-    if (hasOwnModel(args)) return &.{};
+    for (args, 0..) |x, i| {
+        if (std.mem.eql(u8, x, "--")) break;
+        if (std.mem.eql(u8, x, "--model") and i + 1 < args.len) return &.{};
+        if (std.mem.startsWith(u8, x, "--model=")) return &.{};
+    }
     return &.{ "--model", pi_model };
 }
 

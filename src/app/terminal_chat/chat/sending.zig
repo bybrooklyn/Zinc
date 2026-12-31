@@ -48,6 +48,11 @@ pub fn filesNow(c: *Chat, a: std.mem.Allocator) ![]const u8 {
 }
 
 pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
+    if (c.tee) |tee| {
+        const s = try std.fmt.allocPrint(c.gpa, fmt, args);
+        defer c.gpa.free(s);
+        try tee.fail(s);
+    }
     if (c.notes_to) |l| return l.print(c.gpa, " " ++ fmt, args);
     const w = c.log;
     if (c.disp.docked) try c.disp.gap(.note);
@@ -68,13 +73,14 @@ pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
 }
 
 pub fn banner(c: *Chat) !void {
-    try c.head();
+    if (!try @import("../permissions/logo.zig").open(c)) try c.head();
     if (c.eng == .remote) {
         const said = if (c.own_start != .no) "" else try @import("../who_answers/who.zig").banner(c.gpa, c.eng.remote);
         defer c.gpa.free(said);
         if (said.len > 0) try c.note("{s}", .{said});
     }
     if (c.coder) |k| if (k.no_run.len > 0) try c.note("{s}.", .{k.no_run});
+    if (c.coder) |k| if (k.whole) try c.fail("{s}", .{coder_zig.whole_text});
     try mcp_zig.offer(c);
     try c.offerHooks();
     if (c.coder) |k| for (k.plugins.faults) |f| try c.fail("{s}", .{f});
@@ -116,8 +122,9 @@ pub fn addUser(c: *Chat, msg: []const u8, aside: bool) !void {
     const planning = if (c.coder) |k| k.planning else false;
     const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
     const skill = if (c.names_skills) try skills_zig.named(c, a, try c.pasted.without(a, msg[0..own_])) else ""; // (not what a pasted text names)
-    try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
+    try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("../permissions/status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
     c.told_plan = planning;
+    if (c.coder) |k| k.wish.heard(try c.pasted.without(a, c.convo.last().?.said()));
     if (c.to != null or try c.disp.pictures(got.pics)) return;
     var b: [64]u8 = undefined;
     for (got.pics[got.noted..]) |p| try c.note("{s}, {s}", .{ p.path, p.facts(&b) });
@@ -341,7 +348,11 @@ pub fn generate(c: *Chat) !void {
     };
     while (true) : (n += 1) {
         c.lastWords();
-        if (!try c.reply(false) and !try c.heldBack()) break;
+        if (!try c.reply(false) and !try c.heldBack()) {
+            try @import("../permissions/audit_run.zig").feed(c, true);
+            const s_ = c.sink();
+            if (s_.stop(s_.ctx) or c.leave.now() or !try @import("../permissions/audit_run.zig").deliver(c, true, null)) break; // (else it goes on with what was found)
+        }
         if (c.coder != null) journal.step(c, from);
         if (c.leave.now()) return c.leaves();
         if (c.owed) {
@@ -353,6 +364,7 @@ pub fn generate(c: *Chat) !void {
         if (try trim.run(c, trim.full(c))) try c.note("Old output left out to stay fast: about {d}K tokens now.", .{(c.eng.last().context + c.fresh) / 1024});
         if (try trim.fit(c)) try c.note("That was more than fits into this chat, so its middle was left out.", .{});
         if (n == c.max_replies) {
+            try c.lastTurn();
             c.cut = true;
             try c.save();
             end = .stopped;
@@ -364,7 +376,9 @@ pub fn generate(c: *Chat) !void {
             cuts = c.shortened;
             from = c.begins();
         }
-        if (try c.steered() and c.coder != null) journal.step(c, from); // (it is seen, so it is kept, also if this is killed)
+        const told = try @import("../permissions/audit_run.zig").deliver(c, false, null);
+        if ((try c.steered() or told) and c.coder != null) journal.step(c, from); // (it is seen, so it is kept, also if this is killed)
+        try @import("../permissions/audit_run.zig").feed(c, false);
     }
     end = .done;
     try c.startPlan();
@@ -374,6 +388,22 @@ pub fn tells(c: *Chat, s: Title.State) void {
     const t = c.told orelse return;
     const l = c.convo.last();
     t.f(t.ctx, s, if (l != null and l.?.role == .assistant) l.?.content else "");
+}
+
+/// The steps of -p are used up: one more reply without tools, so that what it found is not lost.
+pub fn lastTurn(c: *Chat) !void {
+    const s = c.sink();
+    if (c.coder == null or s.stop(s.ctx)) return;
+    try c.convo.add(.{ .role = .user, .aside = true, .content = "[This run has reached its step limit: no tool runs any more. Answer now: what you found, what you did, and what is still open or not checked.]" });
+    c.ending = true;
+    defer c.ending = false;
+    c.step_level = .off;
+    c.owed = true; // (it is not asked once more)
+    if (c.eng == .remote) c.eng.remote.no_calls = true;
+    _ = c.reply(false) catch |e| {
+        if (e != error.ReplyFailed) return e;
+        _ = c.convo.pop();
+    };
 }
 
 /// The last part of a run with a time limit: an answer, no tool and no more thinking.
@@ -440,7 +470,7 @@ pub fn madeRoom(c: *Chat) !bool {
     c.fresh = trim.since(c, c.counted);
     if (!shorten.due(c)) return true;
     if (c.still) |s| s.drop(c.io); // another conversation takes this one's place
-    shorten.run(c, "", null) catch |e| return if (e == error.ReplyFailed) false else e;
+    shorten.run(c, "", null, false) catch |e| return if (e == error.ReplyFailed) false else e;
     return true;
 }
 
@@ -468,13 +498,15 @@ pub fn steered(c: *Chat) !bool {
         defer c.gpa.free(t);
         try c.pasted.note(c.gpa, l.pastes);
         try c.disp.said(l.shown);
+        if (c.tee) |tee| try tee.user(t);
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
         const said = c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t }) catch |e| {
             if (e == error.ReplyFailed and c.refill == null) c.refill = try c.gpa.dupe(u8, t); // back into the line
             return e;
         };
-        if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(if (said.context.len > 0) try std.mem.concat(ar.allocator(), u8, &.{ t, convo_zig.hook_mark, said.context }) else t, true);
+        const with = try std.mem.concat(ar.allocator(), u8, &.{ t, if (said.context.len > 0) convo_zig.hook_mark else "", said.context, if (c.aside_note) convo_zig.aside_note else "" });
+        if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(with, true);
     }
     return c.convo.msgs.items.len > n;
 }
@@ -504,7 +536,10 @@ pub fn reply(c: *Chat, more: bool) !bool {
     if (c.step_level) |l| if (c.eng != .remote or c.eng.remote.far() == null) {
         c.convo.think = l;
     };
-    if (c.tee) |t| try t.begin(c.info.model);
+    if (c.tee) |t| {
+        t.cols = c.disp.width;
+        try t.begin(c.info.model);
+    }
     if (c.coder) |k| k.time.asks = true;
     const got = if (more) c.eng.local.cont(c.sink()) else if (c.eng == .remote) trim.reply(c, c.sink()) else c.eng.reply(&c.convo, c.sink());
     c.convo.think = level;
@@ -546,6 +581,7 @@ pub fn reply(c: *Chat, more: bool) !bool {
         const s = w.trouble();
         if (s.len > 0) try c.note("{s}, so it did not search. /config, Web search, puts that right.", .{s});
     };
+    const calls: []const convo_zig.Call = if (c.ending) &.{} else r.calls;
     c.counted = c.convo.msgs.items.len + @intFromBool(!more); // with this reply
     c.fresh = 0;
     if (c.eng == .remote) c.beyond = r.stats.prompt -| c.guess();
@@ -554,7 +590,7 @@ pub fn reply(c: *Chat, more: bool) !bool {
     defer c.diag.flush(c.gpa, c.log, c.log_color);
     const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
     c.owed = false;
-    if (!more and r.calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
+    if (!more and calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
         c.broke = true;
         try c.fail("{s} sent an empty answer.{s}", .{ if (c.info.model.len > 0) c.info.model else "The model", if (c.to == null) " /retry asks again." else "" });
         return error.ReplyFailed;
@@ -567,9 +603,9 @@ pub fn reply(c: *Chat, more: bool) !bool {
         defer c.gpa.free(rs);
         _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
         try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-    } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = r.calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (r.calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, r.calls) else null });
+    } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, calls) else null });
     c.kept(&r);
-    if (r.calls.len > 0) {
+    if (calls.len > 0) {
         if (c.still) |s| s.take(c); // (the calls can take long)
         if (try c.runCalls(&r)) return true;
         try c.save();

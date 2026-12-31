@@ -36,7 +36,7 @@ pub fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []c
     }
     const r = try rules.outside(a, if (outside) &out else &in, cmd);
     if (outside) c.private = c.private or r.home;
-    if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }), .each = r.rights };
+    if (outside and r.v == .ask) return .{ .why = try std.mem.concat(a, u8, &.{ r.v.ask, if (r.rights and c.web) " Text from the web is in this chat." else "", if (r.more) rules.unread else "" }), .each = r.rights or r.anew };
     const keys: []const []const u8 = if (r.v == .ask or !r.whole) &.{} else if (r.keys.len == 0) &.{rules.only_reads} else r.keys;
     const said = calm and keys.len > 0 and for (keys) |k| { // yes to the same kind, earlier in this chat
         if (!c.quiet.holds(k, c.web)) break false;
@@ -119,10 +119,14 @@ pub fn limit(c: *const Coder, asked: usize) u32 {
 
 /// `args`: an asks.zig `Say`: why, what "always" covers ("": it is not offered), the command, ...
 pub fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
-    const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
     const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
+    defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
+    return answerTo(a, name, args, sink);
+}
+
+pub fn answerTo(a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
+    const f = sink.approve orelse return .{ .no = null }; // nobody there to ask
     const d = try f(sink.ctx, if (args.always.len == 0) once else name, try std.json.Stringify.valueAlloc(a, args, .{}), @import("../../turn.zig").ours);
-    c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
     if (std.mem.eql(u8, d, "allow")) return .yes;
     if (std.mem.eql(u8, d, "always")) return if (args.always.len > 0) .always else .yes;
     const words = if (std.mem.startsWith(u8, d, "deny:")) std.mem.trim(u8, d[5..], " \t\r\n") else "";

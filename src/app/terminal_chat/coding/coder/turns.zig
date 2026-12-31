@@ -56,6 +56,7 @@ pub fn forget(c: *Coder) void {
     c.always = false;
     c.web = false;
     c.private = false;
+    c.wish = .{};
     c.outlines.all.clearRetainingCapacity();
     c.quiet.deinit(c.project.gpa);
     if (c.ground) |g| g.forget();

@@ -3,6 +3,7 @@ const std = @import("std");
 const text = @import("../text.zig");
 const wrap = @import("../wrap.zig");
 const theme = @import("../theme.zig");
+const typed_zig = @import("../../permissions/typed.zig");
 const term = @import("../term.zig");
 const dock = @import("../dock.zig");
 const Dock = dock.Dock;
@@ -55,6 +56,7 @@ pub fn box(d: *Dock, v: View) void {
     // stands alone
     const up = d.below() > 0;
     var soft: usize = 0; // rows that the user opened: the text comes back when they go
+    var loose: usize = 0; // those of the subagents: it comes back with each that goes
     // (in the terminal's own history a line still being written has no blank one under it yet)
     if ((up or (d.scr == null and !d.fresh)) and v.aside.len + v.sent.len + v.thought.len + v.now.len + v.waiting.len > 0) r.end();
     if (!up and v.sent.len > 0) d.lines(v.sent);
@@ -120,7 +122,7 @@ pub fn box(d: *Dock, v: View) void {
         d.hit.place = r.n;
         d.place(v);
         r.end();
-        const free_ = d.fill(low, soft);
+        const free_ = d.fill(low, soft, 0);
         d.put_rows(free_ + top, 0, false);
         return d.jumps(if (place_ > 0) free_ + place_ else 0);
     }
@@ -141,7 +143,7 @@ pub fn box(d: *Dock, v: View) void {
             d.put(&r.b, "  {s}{s}{s}", .{ dim, wrap.truncate(&cut, v.empty, inner -| 2), off });
         } else {
             const from = r.b.items.len;
-            d.put(&r.b, "{f}", .{text.safe(clip(d.row(v.line, i), inner))}); // (what is typed is clean; a line can come from a file too)
+            d.typed(all[i], clip(d.row(v.line, i), inner), v); // (what is typed is clean; a line can come from a file too)
             std.mem.replaceScalar(u8, r.b.items[from..], '\t', ' ');
             if (v.ghost.len > 0 and i + 1 == all.len and text.width(d.row(v.line, i)) + text.width(v.ghost) <= inner) d.put(&r.b, "{s}{f}{s}", .{ dim, text.safe(v.ghost), off });
         }
@@ -161,21 +163,36 @@ pub fn box(d: *Dock, v: View) void {
         d.hit.under = r.n;
         d.lines(v.under);
         d.hit.under_n = r.n - d.hit.under;
-        // (rows of it go, and the line does not move for each of them; what the user looked up goes at once)
-        if (!v.listed) d.under_rows = if (d.was_listed) d.hit.under_n else @max(d.under_rows, d.hit.under_n);
-        const own = d.hit.under_n -| d.under_rows;
-        for (d.hit.under_n..@max(d.under_rows, d.hit.under_n)) |_| r.end();
+        // (it is as high as what it has: a row that goes leaves no hole, and the text takes its place)
         r.end();
-        soft += if (d.under_rows == 0) r.n - d.hit.under else own;
-    } else d.under_rows = 0;
-    d.was_listed = v.listed;
+        loose = r.n - d.hit.under;
+    }
     d.hit.place = r.n; // always the last row
     d.place(v);
     r.end();
 
-    const free_ = if (v.start) 0 else d.fill(low, soft + seen - 1);
+    const free_ = if (v.start) 0 else d.fill(low, soft + seen - 1, loose);
     d.put_rows(free_ + top + 1 + at - first, 2 + @min(inner, text.width(v.line[all[at]..v.cur])), !v.listed);
     d.jumps(if (place_ > 0) free_ + place_ else 0);
+}
+
+/// A row of what is typed, which begins at `from` in it.
+pub fn typed(d: *Dock, from: usize, s: []const u8, v: View) void {
+    if (!d.color or v.line.len > 16 << 10) return d.put(&d.new.b, "{f}", .{text.safe(s)});
+    const end = from + s.len;
+    var at: usize = 0;
+    while (at < end) {
+        const x = typed_zig.next(v.line, at, v.skills);
+        defer at = x.end;
+        if (x.end <= from) continue;
+        const part = v.line[@max(at, from)..@min(x.end, end)];
+        const tone = switch (x.kind) {
+            .text => "",
+            .command, .file => d.th.named.seq(),
+            .code => d.th.code_word.seq(),
+        };
+        d.put(&d.new.b, "{s}{s}{f}{s}", .{ tone, if (x.kind == .command) theme.bold else "", text.safe(part), if (tone.len > 0) theme.reset else "" });
+    }
 }
 
 /// Rows that are drawn already, a '\n' after each.
@@ -202,7 +219,7 @@ pub fn asking(d: *Dock, v: View) void {
     d.hit.panel = 1;
     d.foot(if (d.below() > 0) v.jump else "");
     const c = v.panel_cur orelse .{ 0, 0 };
-    d.put_rows(d.fill(0, if (v.own) r.n -| 4 else 0) + 1 + c[0], c[1], v.panel_cur != null);
+    d.put_rows(d.fill(0, if (v.own) r.n -| 4 else 0, 0) + 1 + c[0], c[1], v.panel_cur != null);
     d.jumps(0);
 }
 

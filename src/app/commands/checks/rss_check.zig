@@ -122,6 +122,7 @@ test "report names planned vs measured and the verdict" {
     try report(&w2, "after generation", null, .{ .rss_anon = 1 << 20 });
     try std.testing.expect(std.mem.indexOf(u8, w2.buffered(), "no RAM plan") != null);
 }
+
 test "withinPlan: exactly at a large plan's 10% tolerance, and a max-size plan does not overflow" {
     const p: u64 = 20 << 30;
     try std.testing.expect(withinPlan(p, .{ .rss_anon = p + (p / 10) }));

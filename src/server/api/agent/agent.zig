@@ -3,10 +3,12 @@
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
 const http = @import("../http.zig");
+const link_judge = @import("../../link_judge.zig");
 const reqlog = @import("../status/reqlog.zig");
 pub const fallbacks = @import("../status/fallbacks.zig");
 const ctx_limit = @import("../status/ctx_limit.zig");
 const grammar_req = @import("../../../engine/text_generation/answer_format/grammar_req.zig");
+const Groups = @import("../../../agent_tools/web/groups.zig").Groups;
 const stream_decoder = @import("../../../engine/tokenizer/stream_decoder.zig");
 const bpe = @import("../../../engine/tokenizer/bpe.zig");
 pub const tools = @import("../../../agent_tools/tools.zig");
@@ -33,7 +35,6 @@ pub const Request = agent_request.Request;
 pub const wants = agent_request.wants;
 pub const wantsTurn = agent_request.wantsTurn;
 pub const optIn = agent_request.optIn;
-pub const thinkOptIn = agent_request.thinkOptIn;
 pub const modeOf = agent_request.modeOf;
 const bodyOptIn = agent_request.bodyOptIn;
 pub const runs = agent_request.runs;
@@ -73,14 +74,38 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
         // harness only: an API turn renders exactly what the client sent (no prefetch)
         if (req.mode == .harness) {
             if (root.get("zinc_rounds")) |v| env.rounds = v == .bool and v.bool;
-            if (env.rounds) env.max_steps = rt.max_rounds;
+            if (root.get("zinc_hooks")) |v| if (v == .array) for (v.array.items) |x| if (x == .string) {
+                env.hooks.before = env.hooks.before or std.mem.eql(u8, x.string, "before");
+                env.hooks.after = env.hooks.after or std.mem.eql(u8, x.string, "after");
+            };
+            // a search ahead of its call would leave before a hook could say no
+            if (env.hooks.before) {
+                const own = try a.create(tools.tool.Env);
+                own.* = rt.env;
+                own.prefetch = null;
+                env.tenv = own;
+            }
             // the pages the client keeps have their numbers already
             if (root.get("zinc_next_source")) |v| if (v == .integer and v.integer > 0 and v.integer < 1 << 20) {
                 o.cites.base = @intCast(v.integer);
                 o.next_source = o.cites.base;
             };
         }
-        if (req.mode == .harness) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
+        // web off: nothing is searched ahead either
+        if (!Groups.fromOff(root.get("zinc_groups_off")).web) {
+            const own = try a.create(tools.tool.Env);
+            own.* = env.tenv.*;
+            own.prefetch = null;
+            env.tenv = own;
+        }
+        // a chat goes on until the model is done
+        if (req.chat or env.rounds) {
+            env.long = true;
+            env.max_steps = rt.max_rounds;
+            env.context = http.contextSize(cfg);
+            env.live = req.chat;
+        }
+        if (req.mode == .harness and Groups.fromOff(root.get("zinc_groups_off")).web) try prefetch.input(a, env, &o, &root, conv, req.attachments, sink);
         const sub = try a.create(tools.tool.Registry);
         sub.* = .{ .gpa = a };
         const opt: turn_mode.ApiTools = if (req.mode == .harness) .all else blk: {
@@ -88,7 +113,7 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
             break :blk bodyOptIn(root);
         };
         const add_guard = req.guard and (req.mode == .harness or opt != .none);
-        list = try withToolsOpt(a, rt, &root, sub, add_guard, opt);
+        list = try withToolsOpt(a, rt, &root, sub, add_guard, opt, req.chat);
         env.reg = sub; // a client tool named like a built-in goes back to the client
     } else { // the entry binds only the free web tools (prepare refuses .all): consent
         // rides the entry and free tools skip approval anyway; settings mode stays.
@@ -128,10 +153,15 @@ pub fn chatTurn(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: Request, 
     var stop_buf: [stops.max_stops][]const u8 = undefined;
     gp.stops = try stops.parse(root, &stop_buf);
     if (try ctx_limit.budget(root, prompt.ids.len, http.contextSize(cfg))) |b| gp.max_tokens = @min(gp.max_tokens, b);
-    var gen: Gen = .{ .gpa = alloc, .cfg = cfg, .tok = tok, .root = root, .api = req.api, .tools = list, .head_tools = list.len, .images = if (vis) |v| v.images else &.{}, .gp = gp, .fd = req.fd, .thinking = prompt.thinking, .seed = gp.seed orelse cfg.fresh_seed(cfg.io), .reg = env.reg, .turn = .{ .mode = req.mode, .api = req.api, .think_auto = req.think_auto }, .guard_repeat = feats.repeat_guard };
+    var gen: Gen = .{ .gpa = alloc, .cfg = cfg, .tok = tok, .root = root, .api = req.api, .tools = list, .head_tools = list.len, .images = if (vis) |v| v.images else &.{}, .gp = gp, .fd = req.fd, .thinking = prompt.thinking, .seed = gp.seed orelse cfg.fresh_seed(cfg.io), .reg = env.reg, .turn = .{ .mode = req.mode, .api = req.api }, .show_calls = req.chat, .guard_repeat = feats.repeat_guard };
     defer gen.releaseHeld();
     var e = env;
     e.gen = .{ .ctx = &gen, .step = Gen.step };
+    var web: link_judge.Web = .{ .a = alloc, .cfg = cfg, .sink = sink };
+    if (req.chat) {
+        e.decides = true; // the web chat asks nothing about an address
+        e.judge = web.judged();
+    }
     // streamed prefill is harness-only: /v1 opt-in turns stay faithful
     const harness_turn = turn_mode.features(.{ .mode = req.mode }).zinc_prompt or req.mode == .harness;
     if (harness_turn) e.prefill = .{ .ctx = &gen, .begin = Gen.pfBegin, .try_begin = Gen.pfTryBegin, .feed = Gen.pfFeed, .finish = Gen.pfFinish, .release_for_tool = Gen.pfReleaseForTool, .rollback = Gen.pfRollback };
@@ -175,7 +205,7 @@ pub fn serve(alloc: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, 
     const mode = modeOf(alloc, req);
     var out: Out = .{ .zinc_events = opt == .all, .alloc = alloc, .fd = fd, .stream = stream, .usage = gp.include_usage, .timings = gp.include_usage or gp.timings_per_token, .raw = gp.raw_reasoning };
     // headers go out with the first event: a request refused before that gets its 4xx
-    var o = chatTurn(alloc, cfg, .{ .body = body, .conversation = conv, .fd = fd, .tools_opt = opt, .mode = mode, .think_auto = thinkOptIn(alloc, req) }, out.sink()) catch |e| return http.reportChatFailure(fd, .openai, e, out.headers, http.frontFit());
+    var o = chatTurn(alloc, cfg, .{ .body = body, .conversation = conv, .fd = fd, .tools_opt = opt, .mode = mode }, out.sink()) catch |e| return http.reportChatFailure(fd, .openai, e, out.headers, http.frontFit());
     defer o.deinit();
     http.owes(o.client_calls.len > 0);
     (if (stream) out.end(&o) else out.reply(&o)) catch {};
@@ -213,6 +243,38 @@ test "a client tool named like a built-in is not run as the built-in" {
     try std.testing.expect(sub.find("run_code") == null and sub.find("read_file") == null);
 }
 
+test "a chat's own tools: in a conversation, never for an API client that did not name them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = a } };
+    try tools.builtins.addAll(&rt.reg);
+    for ([_]struct { []const u8, bool, bool }{
+        .{ "{\"zinc_tools\":true}", false, false },
+        .{ "{\"zinc_tools\":true,\"zinc_tools_only\":[\"web_search\",\"mcp__*\"]}", false, false },
+        .{ "{\"zinc_tools\":true,\"zinc_tools_only\":[\"write_file\",\"edit_file\"]}", false, true },
+        .{ "{}", true, true },
+    }) |c| {
+        var root = (try std.json.parseFromSliceLeaky(Value, a, c[0], .{})).object;
+        const list = try withToolsOpt(a, &rt, &root, null, false, .all, c[1]);
+        try std.testing.expectEqual(c[2], hasTool(list, "write_file"));
+        try std.testing.expectEqual(c[2], hasTool(list, "edit_file"));
+    }
+}
+
+test "a turn's switches take their tools away, and only those" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rt: tools.Runtime = .{ .reg = .{ .gpa = a } };
+    try tools.builtins.addAll(&rt.reg);
+    var root = (try std.json.parseFromSliceLeaky(Value, a, "{\"zinc_groups_off\":[\"web\",\"files\"]}", .{})).object;
+    var sub: tools.tool.Registry = .{ .gpa = a };
+    const list = try withToolsOpt(a, &rt, &root, &sub, false, .all, true);
+    for ([_][]const u8{ "web_search", "fetch_url", "write_file", "edit_file" }) |n| try std.testing.expect(!hasTool(list, n) and sub.find(n) == null);
+    for ([_][]const u8{ "run_code", "read_file" }) |n| try std.testing.expect(hasTool(list, n) and sub.find(n) != null);
+}
+
 test "search_only opt-in (web_fetch entry) adds web_search + fetch_url only; raw entry dropped" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -228,7 +290,7 @@ test "search_only opt-in (web_fetch entry) adds web_search + fetch_url only; raw
         const body = try std.fmt.allocPrint(a, "{{\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"tools\":[{s}]}}", .{entry});
         var root = (try std.json.parseFromSliceLeaky(Value, a, body, .{})).object;
         var sub: tools.tool.Registry = .{ .gpa = a };
-        const list = try withToolsOpt(a, &rt, &root, &sub, true, .search_only);
+        const list = try withToolsOpt(a, &rt, &root, &sub, true, .search_only, false);
         const ser = try std.json.Stringify.valueAlloc(a, Value{ .object = root }, .{});
         try std.testing.expect(std.mem.indexOf(u8, ser, "\"web_fetch\":\"") == null and std.mem.indexOf(u8, ser, "\"type\":\"web_fetch\"") == null);
         try std.testing.expect(sub.find("web_search") != null and sub.find("fetch_url") != null);

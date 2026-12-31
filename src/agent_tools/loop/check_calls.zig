@@ -99,14 +99,14 @@ fn typeName(spec: Value) []const u8 {
 
 /// The error text + Step for a call that never ran (schema mismatch): the
 /// model sees it as a tool result and the turn continues.
-pub fn schemaStep(o: *Outcome, sink: Sink, name: []const u8, arguments: []const u8, problem: []const u8, available: []const []const u8) !Called {
+pub fn schemaStep(o: *Outcome, sink: Sink, id_in: ?[]const u8, name: []const u8, arguments: []const u8, problem: []const u8, available: []const []const u8) !Called {
     const a = o.arena.allocator();
     @import("../../server/api/formats/tool_fail.zig").note(.schema_mismatch, name);
     const text = try @import("../../server/api/formats/tool_fail.zig").message(a, .schema_mismatch, name, problem, available);
     var idb: [approvals.id_len]u8 = undefined;
-    const id = try a.dupe(u8, approvals.nextId(&idb));
+    const id = id_in orelse try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = std.json.parseFromSliceLeaky(Value, a, arguments, .{}) catch .{ .object = .empty };
-    const step: Step = .{ .id = id, .name = name, .args = args, .ok = false, .summary = "Arguments do not match the schema", .ms = 0, .preview = try tool.clip(a, text, 300), .text = text };
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "Arguments do not match the schema", .ms = 0, .preview = try tool.clip(a, text, 300), .text = text };
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = text };
 }

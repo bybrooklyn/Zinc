@@ -80,6 +80,11 @@ pub fn persist(c: *Chat) !void {
 }
 
 pub fn note(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
+    if (c.tee) |tee| {
+        const s = try std.fmt.allocPrint(c.gpa, fmt, args);
+        defer c.gpa.free(s);
+        try tee.note(s);
+    }
     if (c.notes_to) |l| return l.print(c.gpa, " " ++ fmt, args);
     const w = c.log;
     if (c.disp.docked) try c.disp.gap(.note);
@@ -112,6 +117,11 @@ pub fn trouble(c: *Chat) !void {
         while (i > 0 and c.convo.msgs.items[i - 1].role != .assistant) : (i -= 1) c.convo.msgs.items[i - 1].no_to = by;
         one = try std.mem.concat(a, u8, &.{ one, " ", try c.filesNow(a), "Say it another way, or pick another model with /model, then /retry." });
     };
+    if (c.tee) |tee| {
+        try tee.fail(one);
+        const more = r.wrong.more();
+        if (more.len > 0) try tee.fail(more);
+    }
     const w = c.log;
     if (c.disp.docked) try c.disp.gap(.note);
     const margin = c.disp.margin();

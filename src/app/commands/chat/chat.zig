@@ -53,6 +53,48 @@ pub const RemoteAcc = one_answer.RemoteAcc;
 /// `zn chat` was typed: with Zinc's own model, whichever another chat had last. `zinc` goes on with that one.
 pub var own_first: bool = false;
 
+/// Token savings being compared (Zinc-Bench), off unless the variable is set.
+fn onTrial() void {
+    const kb = struct {
+        fn of(name: [*:0]const u8) ?usize {
+            const v = libc.getenv(name) orelse return null;
+            const n = std.fmt.parseInt(usize, std.mem.span(v), 10) catch return null;
+            return std.math.clamp(n, 1, 48) << 10;
+        }
+    };
+    if (libc.getenv("ZINC_TRY_REPEATS") != null) @import("../../terminal_chat/convo.zig").Convo.skip_repeats = true;
+    if (kb.of("ZINC_TRY_SEARCH_KB")) |n| @import("../../../agent_tools/code_lookup/search_out.zig").most = n;
+    if (kb.of("ZINC_TRY_READ_KB")) |n| @import("../../../agent_tools/files/project.zig").read_bytes = n;
+}
+
+/// A signal ends the wait for a provider's list.
+pub const asked_stop: @import("../../other_ai_providers/connection/wire.zig").Stop = .{ .ctx = @constCast(@as(*const anyopaque, "")), .f = struct {
+    fn f(_: *anyopaque) bool {
+        return @import("../../../operating_systems/shutdown.zig").requested();
+    }
+}.f };
+
+/// --use: `main` becomes the model called `want`, for this run alone. What is wrong with it, or null.
+pub fn useThis(a: std.mem.Allocator, w: *Who, want: []const u8, main: *?[]const u8) !?[]const u8 {
+    const sub_model = @import("../../terminal_chat/subagents/sub_model.zig");
+    if (try sub_model.isOwn(a, w, want)) {
+        main.* = null;
+        return if (w.installed or w.fallback() == null) null else "Zinc's own model is not on this computer (zn setup brings it)";
+    }
+    if (w.s.d.pick(want) != null) {
+        main.* = want;
+        return null;
+    }
+    if (try sub_model.find(w, a, want, asked_stop)) |x| {
+        try w.s.know(x.provider, x.model); // (not saved: the user did not choose it)
+        main.* = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.provider, x.model.id });
+        return null;
+    }
+    var l: std.ArrayList(u8) = .empty;
+    for (w.s.d.providers) |*p| try l.print(a, "{s}{s}", .{ if (l.items.len > 0) ", " else "", p.id });
+    return try std.fmt.allocPrint(a, "no connected model is called \"{s}\". Connected: {s}. /providers in the chat adds one, /model lists the models.", .{ want, if (l.items.len > 0) l.items else "nobody" });
+}
+
 pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !u8 {
     // a chat of another folder was picked at the start: on to it, once all of this one is put away
     defer if (@import("../../terminal_chat/saved_chats/start.zig").then) |*t| {
@@ -69,10 +111,11 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const home = @import("../../../config.zig").homeDir();
+    onTrial();
     var o = parseArgs(io, home, args) orelse {
         const cli_io = @import("../cli_io.zig");
         for (args) |a| if (cli_io.wantsHelp(a)) return cli_io.badFlag(stdout, "chat", a, usage_text);
-        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, start_options.fault.flag, k)) return cli_io.badValue(stderr, "chat", k, start_options.fault.v);
+        for ([_][]const u8{ "--show-thinking", "--no-color", "--ascii-only", "--local", "--no-tools", "--whole-machine", "--verbose", "--no-ascii-only", "--resume", "-p", "--output-format", "--max-turns", "--use", "--helper", "--helper-calls", "--allowed-tools", "--cwd", "--timeout", "--model", "--experts", "--mtp", "--prompt", "--image", "--system", "--think", "--temp", "--top-p", "--top-k", "--presence", "--frequency", "--repetition", "--seed", "--max-tokens", "--gpu", "--threads", "--ctx", "--kv-nvfp4-after", "--kv", "--spec" }) |k| if (std.mem.eql(u8, start_options.fault.flag, k)) return cli_io.badValue(stderr, "chat", k, start_options.fault.v);
         if (std.mem.startsWith(u8, start_options.fault.flag, "-")) return cli_io.badFlag(stderr, "chat", start_options.fault.flag, "`zinc --help` lists them\n");
         try stderr.print("zinc: put a first message in quotes: zinc \"{s} ...\"\n", .{start_options.fault.flag});
         try stderr.flush();
@@ -124,6 +167,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     var ctx: Ctx = .{ .io = io, .gpa = gpa, .arena = arena, .home = home, .o = o, .one_shot = one_shot, .out_tty = out_tty, .message = message, .piped = piped_in, .stdout = stdout, .stderr = stderr };
     var target = running.target(io, arena, home);
     var server_up = !o.local and running.probe(arena, target.port) != null;
+    if (!o.local) @import("../../terminal_chat/permissions/here.zig").at(io, target.port);
     // the models of others that the user connected (/providers)
     var who: Who = undefined;
     if (!o.local) {
@@ -140,12 +184,36 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     }
     // a chat that goes on has a model of its own
     var main: ?[]const u8 = if (o.local or o.named or (own_first and (have_model or server_up))) null else who.s.d.main;
-    if (!o.local and !o.named and (o.go_on or o.resume_id != null)) {
+    if (!o.local and !o.named and o.use == null and (o.go_on or o.resume_id != null)) {
         const data = try std.fmt.allocPrint(arena, "{s}/{s}", .{ home, config.dataDirName(io, home) });
         var st: Store = .{ .io = io, .dir = try Store.defaultDir(arena, io, home) };
         if (try @import("../../terminal_chat/who_answers/own_model.zig").asked(arena, io, &st, try std.fmt.allocPrint(arena, "{s}/last.json", .{data}), o.resume_id, o.cwd orelse ".")) |by| {
-            if (by.len == 0) main = null else if (who.s.d.pick(by) != null) main = by;
+            if (by.len == 0) main = null else if (@import("../../terminal_chat/subagents/sub_model.zig").learn(&who, arena, by, asked_stop) catch false) main = by else if (one_shot) {
+                // (nobody is here to see that another one goes on with it, at another price)
+                try stderr.print("zinc: {s} answered in this chat, and cannot be reached now. --use NAME goes on with another model.\n", .{by});
+                try stderr.flush();
+                return @backingInt(config.ExitCode.usage);
+            }
         }
+    }
+    if (o.use) |want| {
+        const no = if (o.local or o.named) "--use is for a chat on the server or with a provider's model, not with --local, --model, --experts or --mtp" else try useThis(arena, &who, want, &main);
+        if (no) |s| {
+            try stderr.print("zinc: {s}\n", .{s});
+            try stderr.flush();
+            return @backingInt(config.ExitCode.usage);
+        }
+        who.fixed = o.go_on or o.resume_id != null;
+    }
+    if (o.helper) |want| {
+        var by: ?[]const u8 = null;
+        if (try useThis(arena, &who, want, &by) != null or by == null) {
+            try stderr.print("zinc: --helper: no connected model is called \"{s}\". /model lists them.\n", .{want});
+            try stderr.flush();
+            return @backingInt(config.ExitCode.usage);
+        }
+        who.run_helper = by;
+        who.helper_left = o.helper_calls;
     }
     if (!o.local and !o.named and other_pc.on(&who)) {
         // Zinc's own model is on another computer: that way is opened when it is the one that answers
@@ -154,6 +222,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         if (main == null) switch (try other_pc.begin(&who, if (term.isTty(2)) stderr else null, one_shot)) {
             .up => {
                 target.port = who.tunnel.?.here;
+                @import("../../terminal_chat/permissions/here.zig").at(io, target.port);
                 target.key = null;
                 server_up = true;
             },
@@ -222,7 +291,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);
                 if (model_dir_auto) |md| {
                     if (have_model) {
-                        try stderr.writeAll("zinc: starting Zinc's server. It stays for the next task; zn stop ends it.\n");
+                        try stderr.writeAll("zinc: starting Zinc's server. It stays for the next task and ends when unused.\n");
                         try stderr.flush();
                     }
                     var why: []const u8 = "";

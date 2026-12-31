@@ -4,6 +4,7 @@ const disk_cache = @import("../disk_cache.zig");
 const prefix_cache = @import("../prefix_cache.zig");
 const ConvStore = @import("../conv_store.zig").Store;
 const session_zig = @import("../session.zig");
+const caller = @import("../../tenant.zig");
 const Session = session_zig.Session;
 
 /// The state filed is no longer the one held.
@@ -26,7 +27,7 @@ pub fn saveConv(self: *Session) void {
 /// Whether saveConv has a state to file.
 pub fn convPending(self: *const Session) bool {
     const cs = self.conv orelse return false;
-    if (self.aside == .over) return false;
+    if (self.aside == .over or self.tenant != 0) return false;
     const sn = if (self.snap) |*x| x else return false;
     const n = self.snap_tokens.items.len;
     return n >= cs.min_tokens and n != self.conv_saved and n == sn.pos and sn.spans_len == 0 and !sn.kv_f32;
@@ -36,7 +37,7 @@ pub fn convPending(self: *const Session) bool {
 /// than `have` tokens and reading it beats prefilling the difference.
 /// wiped: a load failed after the state was forgotten (nothing in memory is left).
 pub fn convRestore(self: *Session, prompt: []const u32, have: usize) enum { no, yes, wiped } {
-    if (@import("../../text_generation/many_chats/exact.zig").on()) return .no;
+    if (@import("../../text_generation/many_chats/exact.zig").on() or self.tenant != 0) return .no; // the files are the owner's
     const cost: prefix_cache.Cost = if (self.prefixes) |pc| pc.cost else .{};
     const spill = if (self.prefixes) |pc| pc.spill else null;
     var cs: *ConvStore = undefined;
@@ -96,13 +97,21 @@ pub fn extends(prefix: []const u32, prompt: []const u32) bool {
 /// cache or the disk cache (the rest is to prefill); the prompt's new images go into
 /// the state. kept: the state is the last one, or the snapshot's (not rebuilt).
 pub fn reuse(self: *Session, prompt: []const u32) !struct { start: usize, kept: bool, hit: bool = false } {
+    if (self.tenant != caller.current) { // another caller's tokens: none of them count
+        self.forget();
+        self.tenant = caller.current;
+    }
     const images = self.images;
     var start: usize = 0;
     var kept = true;
     var src: prefix_cache.Source = .slot;
     var own = if ((extends(self.history.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.history.items, prompt))) and self.imagesMatch(self.history.items.len)) self.history.items.len else 0;
     // not one a switched conversation left (kv_room): this one starts in its own codec
-    const shared = if (self.prefixes) |pc| (if (pc.match(prompt, images)) |e| (if (e.snap.codec == self.kv_base) e else null) else null) else null;
+    const shared = if (self.prefixes) |pc| blk: {
+        pc.tenant = self.tenant;
+        defer pc.tenant = 0;
+        break :blk if (pc.match(prompt, images)) |e| (if (e.snap.codec == self.kv_base) e else null) else null;
+    } else null;
     var snap_len = if (self.snap != null and self.snap.?.intact() and (extends(self.snap_tokens.items, prompt) or (prompt.len > 0 and std.mem.eql(u32, self.snap_tokens.items, prompt)))) self.snap_tokens.items.len else 0;
     self.restored_tokens = 0;
     self.restore_ns = 0;
@@ -138,7 +147,7 @@ pub fn reuse(self: *Session, prompt: []const u32) !struct { start: usize, kept: 
     } else {
         self.forget();
         kept = false;
-        if (self.disk) |d| {
+        if (if (self.tenant == 0) self.disk else null) |d| {
             const hit = disk_cache.load(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch null;
             // a cached state has no images: no use if the prompt has one inside it
             if (hit != null and (images.len == 0 or images[0].start >= hit.?)) {

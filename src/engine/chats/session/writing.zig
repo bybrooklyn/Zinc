@@ -10,6 +10,7 @@ pub const prefill = @import("../../prompt_processing/prefill.zig");
 const constrained = @import("../../text_generation/answer_format/constrained.zig");
 const kv_room = @import("../../kv_cache/kv_room.zig");
 const think_budget = @import("../../text_generation/thinking/think_budget.zig");
+const verify_dev = @import("../../speculative_decoding/checking/verify_dev.zig");
 const predict_trace = @import("../../experts/choosing/predict_trace.zig");
 const repeat_guard = @import("../../text_generation/choosing_words/repeat_guard.zig");
 const session_zig = @import("../session.zig");
@@ -387,6 +388,25 @@ pub fn longCopy(self: *Session) ?*spec.Copy {
     return c;
 }
 
+/// Whether copied text fills usual rounds: as asked, else where a Mac's GPU checks drafts (measured there).
+pub fn copyShortOn(asked: ?bool, mac_gpu: bool) bool {
+    return asked orelse mac_gpu;
+}
+
+/// Copied text as the drafts of a usual round (ZINC_COPY_SHORT): out filled, or false.
+pub fn copyFill(self: *Session, history: []const u32, out: []u32) bool {
+    const mac_gpu = @import("../../hardware/hal.zig").metal and verify_dev.metal_rounds;
+    if (!copyShortOn(Session.copy_short_test orelse debug_env.copyShort(), mac_gpu) or out.len == 0) return false;
+    const c = self.longCopy() orelse return false;
+    return c.fill(history, out) catch false;
+}
+
+/// How many rows of out copyFill takes: a Mac's GPU computes no more than these at once.
+pub fn fillRows(n: usize) usize {
+    const drafts = @import("../../speculative_decoding/drafters/metal_drafts.zig");
+    return if (@import("../../hardware/hal.zig").metal) @min(n, drafts.most) else n;
+}
+
 pub fn isStop(self: *const Session, token: u32, stop_id: ?u32) bool {
     return token == self.model.cfg.eos_token_id or token == stop_id;
 }
@@ -403,6 +423,7 @@ pub fn sampleFirst(self: *Session, alloc: std.mem.Allocator, logits: []f32, para
         } else try sampler.sampleC(alloc, logits, params, self.counts, self.prng.random());
         const id = if (self.output) |o| o.ids[index] else index;
         if (self.counts) |ct| try ct.add(self.gpa, id);
+        if (debug_env.topOut()) |f| if (self.output == null) @import("../../text_generation/choosing_words/likely.zig").note(f, logits, id);
         return id;
     };
     const row = try alloc.dupe(f32, logits);

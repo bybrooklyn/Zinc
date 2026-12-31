@@ -2,6 +2,7 @@
 const std = @import("std");
 const libc = @import("../../../../operating_systems/pc.zig").c;
 const term = @import("../term.zig");
+const logo = @import("../../permissions/logo.zig");
 const screen = @import("../screen.zig");
 pub const Style = @import("../cells.zig").Style;
 const dock = @import("../dock.zig");
@@ -174,13 +175,19 @@ pub fn paint(d: *Dock) void {
 }
 
 pub fn flows(d: *const Dock) bool {
-    return if (d.over) |s| s.scr.lit != null else if (d.scr) |*x| x.lit != null else false;
+    return if (d.over) |s| s.scr.lit != null else if (d.scr) |*x| x.lit != null or x.wipe != screen.Screen.filled else false;
 }
 
 /// The letters of the model's words that are due.
 pub fn flow(d: *Dock) void {
     const x = d.front() orelse return;
-    if (x.lit == null or d.held) return;
+    if (d.held) return;
+    if (x.wipe != screen.Screen.filled) {
+        if (d.wipe_at == 0) d.wipe_at = term.nowMs();
+        x.wipe = logo.shown(term.nowMs() - d.wipe_at);
+        d.stale = true;
+    }
+    if (x.lit == null) return;
     x.light(d.stream.due(term.nowMs(), x.dark()));
     d.stale = true;
 }

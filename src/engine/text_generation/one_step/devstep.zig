@@ -231,6 +231,7 @@ pub const Dev = struct {
     }
 
     pub const Kernels = struct { rms: hal.Func, rank: hal.Func, mix: hal.Func, inj_act: hal.Func, inject: hal.Func, inject_raw: hal.Func, conv: hal.Func, l2: hal.Func, head: hal.Func, head1: hal.Func, head1n: hal.Func, conv_head: hal.Func, rms_q: hal.Func, add_rms_q: hal.Func, rank_q: hal.Func, mix_q: hal.Func, silu_q: hal.Func, silu_mul: hal.Func, add_sig: hal.Func, moe_out: hal.Func };
+
     /// An MTP head's input: its normed embedding [H] and normed hidden streams [hc * H],
     /// fused on the GPU as fc_e(emb) + fc_h(each stream) instead of the token's embedding.
     /// hid_dev: the hidden streams are already in d.streams and are normed there (hid unused).

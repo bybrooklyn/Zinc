@@ -10,6 +10,7 @@ const Scheduler = scheduler.Scheduler;
 pub const now = scheduler.now;
 const Chunk = Scheduler.Chunk;
 pub const chunkDone = Scheduler.chunkDone;
+const chunkStop = Scheduler.chunkStop;
 pub const firstImage = Scheduler.firstImage;
 
 /// Prefill t's next slice: opts.chunk tokens beside decoding streams, else a few of
@@ -48,7 +49,7 @@ pub fn prefillChunk(s: *Scheduler, t: *Ticket, alone: bool) void {
     if (s.bd) |*b| b.quiesce() catch |e| return s.fail(t, e);
     const pos0 = ss.st.pos;
     var hk: Chunk = .{ .s = s, .t = t };
-    ss.st.chunk_hook = .{ .ctx = &hk, .f = chunkDone };
+    ss.st.chunk_hook = .{ .ctx = &hk, .f = chunkDone, .stop = chunkStop };
     defer ss.st.chunk_hook = null;
     const opts = t.rd.?.opts;
     var sink: ?@import("../../../prompt_processing/prefill.zig").Sink = null;

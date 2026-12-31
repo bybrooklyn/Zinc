@@ -6,6 +6,7 @@ pub const Gpu = @import("../../../hardware/gpu.zig").Gpu;
 const hal = @import("../../../hardware/hal.zig");
 pub const Taps = @import("../taps.zig").Taps;
 const designs = @import("../dspine2_design.zig");
+const diag = @import("../../../hardware/diag.zig");
 const mv_spec = @import("../../../hardware/nvidia/mv_spec.zig");
 const dspine2 = @import("../dspine2.zig");
 const Ptr = dspine2.Ptr;
@@ -26,6 +27,12 @@ const at_dice = dspine2.at_dice;
 const DSpine2 = dspine2.DSpine2;
 pub const toBf = DSpine2.toBf;
 
+/// The kernels of the first design alone (CUDA's; the second runs on Vulkan too).
+fn firstOnly(comptime k: []const u8) bool {
+    for ([_][]const u8{ "ds2_lat", "ds2_gate", "ds2_top2", "ds2_softmax", "ds2_spine", "ds2_tail_in", "ds2_tail_attn" }) |x| if (std.mem.eql(u8, x, k)) return true;
+    return false;
+}
+
 pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embed: Mat, lm_head: Mat, target_layers: usize) !*DSpine2 {
     if (embed.cols != H or lm_head.cols != H or target_layers != 40 or embed.rows < lm_head.rows) return error.DFlashTargetMismatch;
     if (!(gpu.residentQ8(lm_head) orelse return error.NotResident)) return error.UnsupportedDFlash; // (ds2_gather reads int8 rows)
@@ -36,13 +43,19 @@ pub fn load(io: std.Io, gpa: std.mem.Allocator, gpu: *Gpu, dir: []const u8, embe
         defer gpa.free(json);
         break :d try designs.of(gpa, json);
     };
+    if (hal.vulkan() and design == .clusters) {
+        diag.set("this DSpine2 is Tencent's first design, which runs on NVIDIA only", .{});
+        return error.UnsupportedDFlash;
+    }
     const d = try gpa.create(DSpine2);
     d.* = .{ .gpa = gpa, .arena = .init(gpa), .ckpt = Checkpoint.init(gpa), .gpu = gpu, .design = design, .kn = undefined, .taps = Taps.init(gpa, &tap_layers, H), .lm_head = lm_head };
     errdefer d.deinit();
     d.q4 = DSpine2.fourBit();
     d.taps.tail = 3;
     d.taps.stay = true;
-    inline for (kernel_names) |n| @field(d.kn, n[0]) = try gpu.func(n[1]);
+    inline for (kernel_names) |n| if (!firstOnly(n[1]) or !hal.vulkan()) {
+        @field(d.kn, n[0]) = try gpu.func(n[1]);
+    };
     try d.ckpt.addFile(io, try std.fs.path.join(d.arena.allocator(), &.{ dir, "model.safetensors" }));
     const was = gpu.weights;
     gpu.weights = .mtp; // the ledger's account for drafters, as the plan counts it
@@ -143,11 +156,29 @@ pub fn rawOf(d: *DSpine2, n: []const u8) !Ptr {
     return d.raw((d.ckpt.get(n) orelse return error.MissingTensor).data);
 }
 
+/// ZINC_DS2_Q4 (measuring): 0 all int8, 1 the corrector's matrices in 4-bit, 2 those and the
+/// layers' matrices too. Unset: 2, so fourBit alone decides, as before this knob. Only the
+/// widths the 4-bit kernels are built for go 4-bit.
+fn q4Level() u8 {
+    const v = std.c.getenv("ZINC_DS2_Q4") orelse return 2;
+    return std.fmt.parseInt(u8, std.mem.span(v), 10) catch 0;
+}
+
+/// The ZINC_DS2_Q4 level a matrix needs: 1 the corrector, 2 the layers, 3 never (bridge, core, ...).
+fn tierOf(n: []const u8) u8 {
+    if (std.mem.startsWith(u8, n, "tail_corrector.")) return 1;
+    if (std.mem.startsWith(u8, n, "layers.")) return 2;
+    return 3;
+}
+
+fn q4Ok(d: *const DSpine2, tier: u8, cols: usize) bool {
+    return d.q4 and tier <= q4Level() and mv_spec.choices(.q4q8, cols).len != 0;
+}
+
 /// With fourBit: the layers' and the corrector's matrices of the widths the 4-bit kernels are built
 /// for (2048, 4096) as q4g64; all others stay int8. Other drafts than int8 gives (the target checks each).
 pub fn four(d: *const DSpine2, n: []const u8, cols: usize) bool {
-    return d.q4 and (std.mem.startsWith(u8, n, "layers.") or std.mem.startsWith(u8, n, "tail_corrector.")) and
-        mv_spec.choices(.q4q8, cols).len != 0;
+    return q4Ok(d, tierOf(n), cols);
 }
 
 pub fn up(d: *DSpine2, m: Mat, q4: bool) !Mat {
@@ -160,9 +191,13 @@ pub fn up(d: *DSpine2, m: Mat, q4: bool) !Mat {
 /// Matrices of one input, back to back: neighbours run as one.
 pub fn group(d: *DSpine2, ns: []const []const u8) ![]const Mat {
     const ms = try d.arena.allocator().alloc(Mat, ns.len);
-    for (ms, ns) |*m, n| m.* = try d.matOf(n);
+    var tier: u8 = 0;
+    for (ms, ns) |*m, n| {
+        m.* = try d.matOf(n);
+        tier = @max(tier, tierOf(n));
+    }
     try d.mats.ensureUnusedCapacity(d.gpa, ns.len);
-    if (d.four(ns[0], ms[0].cols)) try d.gpu.uploadQ4Many(ms) else try d.gpu.uploadQ8Many(ms);
+    if (q4Ok(d, tier, ms[0].cols)) try d.gpu.uploadQ4Many(ms) else try d.gpu.uploadQ8Many(ms);
     d.mats.appendSliceAssumeCapacity(ms);
     return ms;
 }

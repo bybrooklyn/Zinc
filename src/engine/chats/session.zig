@@ -147,6 +147,8 @@ pub const Session = struct {
     runner: ?Runner = null,
     /// A cap on thinking tokens (think_budget.zig), set and cleared by the caller.
     think: ?*think_budget.Budget = null,
+    /// Tokens of thinking still to come before the cap: no round feeds more (think_budget).
+    think_room: usize = std.math.maxInt(usize),
     /// The same cap on its way through the runner, which keeps it inside the reply; set by think_budget.
     cap: ?@import("../text_generation/thinking/think_cap.zig").Cap = null,
     /// Token counts of the reply being generated (sampler penalties), set by streamPlain.
@@ -161,10 +163,11 @@ pub const Session = struct {
     /// The request says that nobody goes on with its chat once it is answered ("zinc_once":
     /// a subagent, a check). The scheduler's slot sessions hold `aside` instead.
     once: bool = false,
-    /// Held while any other request is answered ("zinc_background"): the scheduler's lane reads it.
-    background: bool = false,
+    background: bool = false, // "zinc_background": lane.Ticket.background
     /// And of which chat it is (conv_store.chatKey; 0: not known). A slot has it in its State.
     chat: u32 = 0,
+    /// Whose tokens this state holds (tenant.zig), since its last reuse.
+    tenant: u64 = 0,
     /// The chat held was asked so: `going` between its tool calls, `over` once it has its
     /// answer. Then its state is in no one's way and is never filed.
     aside: enum { no, going, over } = .no,
@@ -252,7 +255,7 @@ pub const Session = struct {
             const x: *Inside = @ptrCast(@alignCast(p));
             const pc = x.ss.prefixes.?;
             x.ss.say(pc, x.prompt, snap.pos);
-            defer pc.aside, pc.base = .{ false, false };
+            defer pc.aside, pc.base, pc.tenant = .{ false, false, 0 };
             pc.adopt(snap, x.prompt[0..snap.pos], if (isFixed(x.fixed, snap.pos)) .marked else .periodic) catch {};
         }
     };
@@ -374,6 +377,11 @@ pub const Session = struct {
     const dumpLogits = writing.dumpLogits;
     pub const specOptions = writing.specOptions;
     pub const longCopy = writing.longCopy;
+    /// Tests: ZINC_COPY_SHORT, whatever the environment says.
+    pub var copy_short_test: ?bool = null;
+    pub const copyShortOn = writing.copyShortOn;
+    pub const copyFill = writing.copyFill;
+    pub const fillRows = writing.fillRows;
     pub const isStop = writing.isStop;
     pub const sampleFirst = writing.sampleFirst;
     pub const usageNow = writing.usageNow;

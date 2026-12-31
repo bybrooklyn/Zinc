@@ -110,7 +110,7 @@ pub fn generateSpeculative(
         const round_start = self.st.decodeNow();
         const start_ns = Gpu.now();
         if (copy) |c| if (self.constraint == null or self.constraint.?.forced().len == 0) {
-            if (try self.longRound(alloc, params, stop_id, last, budget - produced - 1, c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
+            if (try self.longRound(alloc, params, stop_id, last, @min(budget - produced - 1, self.think_room), c, &run, logits, if (rows.len > 0) &run_rows else null)) |consumed| {
                 if (d.accept) |accept| accept(d.ctx, run.items[0..consumed], run_rows.items);
                 if (self.st.decode_profile) |profile| {
                     profile.device_calls += 1;
@@ -123,7 +123,7 @@ pub fn generateSpeculative(
                 continue;
             }
         };
-        const out = tokens[1..][0..@min(cap, budget - produced - 1)];
+        const out = tokens[1..][0..@min(cap, budget - produced - 1, self.think_room)];
         const history_len = self.history.items.len;
         try self.history.ensureUnusedCapacity(self.gpa, out.len + 1);
         self.history.appendAssumeCapacity(last);
@@ -132,7 +132,9 @@ pub fn generateSpeculative(
         var draft_ns: u64 = 0; // (always timed: Depth reads it)
         if (options.mix) |mx| mx.skip(); // (plan sets it when the mix drafts)
         const forced = if (self.constraint) |c| c.forced() else &.{};
-        const proposed = if (forced.len > 0 and out.len > 0) blk: {
+        // where no long round runs, copied text fills this one: not the drafter's to price or score
+        const copied = d.long and (self.st.dev == null or @import("../../hardware/hal.zig").metal) and self.constraint == null and gate.paused == 0 and self.copyFill(self.history.items, out[0..Session.fillRows(@min(out.len, options.max_draft))]);
+        const proposed = if (copied) Session.fillRows(@min(out.len, options.max_draft)) else if (forced.len > 0 and out.len > 0) blk: {
             const n = @min(forced.len, out.len); // the grammar's forced run: drafts that hold
             @memcpy(out[0..n], forced[0..n]);
             break :blk n;
@@ -158,10 +160,10 @@ pub fn generateSpeculative(
             break :blk count;
         } else 0;
         var conf_buf: [32]f32 = undefined; // the drafts' confidences, if the drafter has them
-        const conf: []const f32 = if (proposed > 0 and forced.len == 0 and d.confidence != null) conf_buf[0..d.confidence.?(d.ctx, conf_buf[0..@min(conf_buf.len, proposed)])] else &.{};
+        const conf: []const f32 = if (proposed > 0 and forced.len == 0 and !copied and d.confidence != null) conf_buf[0..d.confidence.?(d.ctx, conf_buf[0..@min(conf_buf.len, proposed)])] else &.{};
         gate.paused -|= 1;
         var alt_n: usize = 0;
-        if (tree and out.len > 0) {
+        if (tree and out.len > 0 and !copied) {
             const a = options.alt.?;
             const got = @min(a.propose(a.ctx, self.history.items, alt_out[0..out.len]), out.len);
             while (alt_n < got and alt_out[alt_n] < V) alt_n += 1; // up to an invalid ID
@@ -187,8 +189,8 @@ pub fn generateSpeculative(
         // Adaptive rounds already ran it; fixed-depth and mix rounds opt in through
         // ZINC_SPEC_EVICT (on by default, =0 off) on a second Sel that also learns
         // routing for Depth's calibration (its rows end below).
-        var drafted = proposed; // the first drafter's drafts verified (its score's count)
-        const sel = if (forced.len == 0 and self.constraint == null) blk: {
+        var drafted = if (copied) 0 else proposed; // the first drafter's drafts verified (its score's count)
+        const sel = if (forced.len == 0 and !copied and self.constraint == null) blk: {
             if (options.adapt and options.mix == null) break :blk self.specSel();
             if (spec_sel.Sel.onSetup()) break :blk self.selFixed(); // fixed-depth and mix rounds
             break :blk null;
@@ -197,7 +199,7 @@ pub fn generateSpeculative(
         if (sel) |s| {
             const was_k = k;
             const was_kb = alt.len;
-            const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf);
+            const a = s.apply(&self.spec_depth, &self.st, prev, last, out, k, alt, own, conf, if (dice) |x| x.made > 0 else false);
             const cut = a.k < was_k or a.kb < was_kb;
             if (cut) self.spec_stats.sel_trimmed += 1;
             k = a.k;
@@ -247,7 +249,7 @@ pub fn generateSpeculative(
         }
         // the head's feed is part of a round's time (plain rounds feed it too)
         const feed_ns = Gpu.now() - feed_start;
-        if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, proposed, distinct);
+        if (options.adapt) self.spec_depth.timed(rows_n, verify_ns + feed_ns, draft_ns, if (copied) 0 else proposed, distinct);
         if (self.st.decode_profile) |profile| {
             const timing = if (round.verified_draft) &self.spec_stats.draft else &self.spec_stats.no_draft;
             timing.total_ns += self.decodeElapsed(round_start);
@@ -387,7 +389,7 @@ pub fn leading(drafts: []const u32, emitted: []const u32) usize {
 /// (nothing else reads them then); ZINC_ROUND_ROWS=1 keeps the rows (A/B).
 pub fn greedyRounds(self: *const Session, params: sampler.SampleParams) bool {
     // no penalty active: argmax fast paths ignore penalties and skip counts
-    return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows();
+    return params.temperature <= 0 and !params.hasPenalties() and self.constraint == null and self.output == null and !debug_env.roundRows() and debug_env.topOut() == null;
 }
 
 /// Plain greedy decode here can likewise bring back only the argmax: at
@@ -412,6 +414,7 @@ pub fn walk(self: *Session, alloc: std.mem.Allocator, params: sampler.SamplePara
         const row: []f32 = if (long) |r| (if (r.buf.len > 0) r.row(w.position) else &.{}) else lg[w.position * V ..][0..V];
         if (self.constraint) |c| if (c.apply(row, null) == 0) break stop_id orelse self.model.cfg.eos_token_id;
         const chosen = top orelse try self.sampleVerified(alloc, row, params, draft, if (dice) |x| x.at(w.position) else null);
+        if (debug_env.topOut()) |f| if (row.len > 0) @import("../../text_generation/choosing_words/likely.zig").note(f, row, chosen);
         if (self.counts) |ct| try ct.add(self.gpa, chosen);
         if (self.constraint) |c| c.advance(chosen);
         w.ns += self.decodeElapsed(start);
@@ -438,6 +441,7 @@ pub fn walkTree(self: *Session, alloc: std.mem.Allocator, params: sampler.Sample
         const r = if (on[0]) p else la + p;
         const start = self.st.decodeNow();
         const chosen = if (ids) |g| g[r] else try self.sampleVerified(alloc, lg[r * V ..][0..V], params, da orelse db, if (dice) |x| x.at(p) else null);
+        if (debug_env.topOut()) |f| @import("../../text_generation/choosing_words/likely.zig").note(f, lg[r * V ..][0..V], chosen);
         if (self.counts) |ct| try ct.add(self.gpa, chosen);
         w.ns += self.decodeElapsed(start);
         const next = [2]bool{ da != null and da.? == chosen, db != null and db.? == chosen };

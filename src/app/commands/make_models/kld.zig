@@ -1,6 +1,5 @@
 const debug_env = @import("debug_env");
 const std = @import("std");
-const libc = @import("../../../operating_systems/pc.zig").c;
 const shutdown = @import("../../../operating_systems/shutdown.zig");
 const engine = @import("../../../engine/models/qwen4/model.zig");
 const load = @import("../server/load.zig");

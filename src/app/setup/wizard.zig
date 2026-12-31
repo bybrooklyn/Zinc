@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const libc = @import("../../operating_systems/pc.zig").c;
 const config = @import("../../config.zig");
 const pool = @import("../../engine/hardware/pool.zig");
 const preflight = @import("preflight.zig");

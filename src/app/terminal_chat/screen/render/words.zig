@@ -114,7 +114,7 @@ pub fn letGo(r: *Renderer) std.Io.Writer.Error!void {
     r.sn = 0;
 }
 
-/// The code word is whole: blue when a click opens it, bold when it is there to be run.
+/// The code word is whole: blue when a click opens it, bold when it is there to be run, else warm.
 pub fn named(r: *Renderer) std.Io.Writer.Error!void {
     if (!r.held) return;
     const s = r.span[0..r.sn];
@@ -125,12 +125,15 @@ pub fn named(r: *Renderer) std.Io.Writer.Error!void {
     };
     r.st.cmd = !r.cell and !r.st.file and @import("../../coding/meant.zig").toRun(r.before[0..r.bn], r.cmd_at, s);
     const cmd = r.st.cmd;
-    if (!cmd and !r.st.file) return r.letGo();
+    const word = !cmd and !r.st.file and r.th.code_word.n > 0;
+    if (!cmd and !r.st.file and !word) return r.letGo();
+    r.st.code = word;
     if (r.wn == 0) r.wst = r.st;
     try r.styleToWord();
     try r.letGo();
     r.st.cmd = false;
     r.st.file = false;
+    r.st.code = false;
     if (r.wn == 0) r.wst = r.st;
     try r.styleToWord();
     if (cmd) r.cmd_at = r.bn;
@@ -243,10 +246,11 @@ pub fn put(r: *Renderer, s: []const u8) std.Io.Writer.Error!void {
 }
 
 pub fn seq(r: *const Renderer, st: Style, buf: []u8) []const u8 {
-    return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
+    return std.fmt.bufPrint(buf, "{s}{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
         reset,                                     r.base,                            r.line_style,
         if (st.bold or st.cmd) theme.bold else "", if (st.ital) theme.italic else "", if (st.strike) theme.struck else "",
         if (st.link) theme.link else "",           if (st.url) dim else "",           if (st.file) theme.code else "",
+        if (st.code) r.th.code_word.seq() else "",
     }) catch reset;
 }
 

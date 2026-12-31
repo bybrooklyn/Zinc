@@ -34,12 +34,13 @@ pub fn setTools(c: *Chat) void {
     const k = c.coder.?;
     k.own = c.eng.remote.far() == null;
     if (k.symbol == null) k.symbol = @import("../coding/servers.zig").offered(k, std.heap.page_allocator) catch false;
-    var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.? });
+    var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.?, .screen = @import("../../../agent_tools/permissions/settings.zig").screen(), .whole = k.whole });
     c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
     if (c.memory.offered) zincs = @import("../memory/memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
     // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
     const own_ = if (k.cache != null) k.plugins.json(std.heap.page_allocator, zincs) catch zincs else zincs;
     c.eng.remote.project = own_;
+    c.eng.remote.around = k;
     defer if (k.only) |l| c.eng.remote.offer(l);
     const w = c.eng.remote.who orelse return;
     k.who = w;

@@ -47,11 +47,11 @@ pub fn hcUpMix(self: *Gpu, up: Mat, rank: hal.DevPtr, normed: hal.DevPtr, out: h
     const w = self.findHit(up) orelse return false;
     if (!w.q8 or w.q4 or w.fact or w.gl != 6) return false;
     const H = up.rows / 4;
-    if (!hal.vulkan()) {
-        const fmt: spec.Fmt = if (w.q6) .q6q8 else .q8q8;
-        const pk = (try self.specFor(fmt, up.rows, 256)) orelse return false;
-        if (pk.t != 16) return false; // (its sums are T = 16's, bit-identical across RW)
-    }
+    // Only where the plain up matvec is mv_spec's T = 16 one (the same sums, at every RW): on
+    // Vulkan there is none, and its sum order gave a step other bits than a round's.
+    const fmt: spec.Fmt = if (w.q6) .q6q8 else .q8q8;
+    const pk = (try self.specFor(fmt, up.rows, 256)) orelse return false;
+    if (pk.t != 16) return false;
     const sl = (try self.slotFor(out, H)) orelse return false;
     const ng = H / 64;
     const kf_pair: struct { hal.Func, u32, u32 } = if (w.q6) blk: {

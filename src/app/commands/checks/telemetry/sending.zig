@@ -147,7 +147,8 @@ fn statusLine(r: *std.Io.Reader) !u16 {
     const got = try r.readSliceShort(&line);
     var it = std.mem.tokenizeScalar(u8, line[0..got], ' ');
     _ = it.next();
-    const code_s = it.next() orelse return error.BadResponse;
+    const raw = it.next() orelse return error.BadResponse;
+    const code_s = std.mem.trim(u8, raw, "\r\n"); // a bare "204\r" status line
     return std.fmt.parseInt(u16, code_s, 10) catch return error.BadResponse;
 }
 

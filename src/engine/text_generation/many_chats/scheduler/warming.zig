@@ -1,5 +1,6 @@
 //! The start of every chat, read before anybody asks.
 const std = @import("std");
+const caller = @import("../../../tenant.zig");
 const kv_share = @import("../kv_share.zig");
 const scheduler = @import("../scheduler.zig");
 const Scheduler = scheduler.Scheduler;
@@ -46,6 +47,7 @@ pub fn runWarm(s: *Scheduler) bool {
         s.setWarmed(r);
         return true;
     }
+    caller.current = 0; // the owner's own
     const slot = s.slots.pickIndex(ids, &.{}) catch |e| {
         if (e == error.AllBusy) return s.putBack(ids);
         r.err = e;

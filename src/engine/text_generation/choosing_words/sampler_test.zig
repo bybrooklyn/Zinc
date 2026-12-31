@@ -9,7 +9,6 @@ const effective = sampler.effective;
 const effectiveOver = sampler.effectiveOver;
 const effectiveClient = sampler.effectiveClient;
 const Counts = sampler.Counts;
-const applyPenalty = sampler.applyPenalty;
 const penaliseRow = sampler.penaliseRow;
 const restoreRow = sampler.restoreRow;
 const applyPenaltyIds = sampler.applyPenaltyIds;
@@ -248,12 +247,12 @@ test "penalties: presence once, frequency per count, repetition multiplicative" 
     try c.add(a, 0);
     try c.add(a, 1);
     var lg = [_]f32{ 4, -2, 10 };
-    applyPenalty(&lg, .{ .presence_penalty = 1.5, .frequency_penalty = 0.25 }, &c);
+    a.free(try penaliseRow(a, &lg, .{ .presence_penalty = 1.5, .frequency_penalty = 0.25 }, &c));
     try std.testing.expectEqual(@as(f32, 4 - 1.5 - 0.5), lg[0]);
     try std.testing.expectEqual(@as(f32, -2 - 1.5 - 0.25), lg[1]);
     try std.testing.expectEqual(@as(f32, 10), lg[2]);
     var lg2 = [_]f32{ 4, -2, 10 };
-    applyPenalty(&lg2, .{ .repetition_penalty = 2.0, .presence_penalty = 0 }, &c);
+    a.free(try penaliseRow(a, &lg2, .{ .repetition_penalty = 2.0, .presence_penalty = 0 }, &c));
     try std.testing.expectEqual(@as(f32, 2), lg2[0]);
     try std.testing.expectEqual(@as(f32, -4), lg2[1]);
     // greedy: a strong presence penalty dethrones the seen token

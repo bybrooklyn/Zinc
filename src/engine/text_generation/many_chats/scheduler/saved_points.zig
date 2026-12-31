@@ -13,10 +13,10 @@ pub fn heldWhole(ctx: *anyopaque, e: *const prefix_cache.Entry) bool {
     const s: *Scheduler = @ptrCast(@alignCast(ctx));
     const store = s.slots.settings.conv orelse return false;
     for (s.slots.sessions) |*x| if (x.*) |*ss| {
-        if (ss.aside == .no and ss.st.spans.items.len == 0 and s.within(e, ss.history.items, store.min_tokens)) return true;
+        if (ss.tenant == e.tenant and ss.aside == .no and ss.st.spans.items.len == 0 and s.within(e, ss.history.items, store.min_tokens)) return true;
     };
     for (s.active.items) |t| {
-        if (!t.once and !t.spec and t.images.len == 0 and s.within(e, t.prompt, store.min_tokens)) return true;
+        if (t.tenant == e.tenant and !t.once and !t.spec and t.images.len == 0 and s.within(e, t.prompt, store.min_tokens)) return true;
     }
     return false;
 }
@@ -32,11 +32,12 @@ pub fn within(s: *const Scheduler, e: *const prefix_cache.Entry, chat: []const u
 pub fn worthIdle(ctx: *anyopaque, e: *const prefix_cache.Entry) bool {
     const s: *Scheduler = @ptrCast(@alignCast(ctx));
     const turn = s.slots.settings.turn orelse return true;
+    if (e.tenant != 0) return false;
     if (e.base) return true;
     if (e.aside) return false;
     for (s.slots.sessions) |*x| if (x.*) |*ss| {
         const chat = ss.history.items;
-        if (ss.aside != .no or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) continue;
+        if (ss.tenant != 0 or ss.aside != .no or e.len > chat.len or !std.mem.eql(u32, e.tokens, chat[0..e.len])) continue;
         if (ss.st.spans.items.len > 0) return !s.cache.extended(e);
         const said = prefix_cache.lastSaid(chat, turn);
         if (e.len > said) continue;

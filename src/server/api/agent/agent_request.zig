@@ -6,6 +6,7 @@ const bpe = @import("../../../engine/tokenizer/bpe.zig");
 pub const tools = @import("../../../agent_tools/tools.zig");
 pub const chat = @import("../../../engine/tokenizer/chat.zig");
 const turn_mode = @import("turn_mode.zig");
+const Groups = @import("../../../agent_tools/web/groups.zig").Groups;
 const agent = @import("agent.zig");
 pub const Value = agent.Value;
 
@@ -26,6 +27,8 @@ pub const Request = struct {
     foreign: bool = false,
     /// The stored history `body` came from: its replies' own ids go in (conv_ids.zig).
     msgs: []const Value = &.{},
+    /// A turn of a conversation (the web chat): the tools that are only there are offered.
+    chat: bool = false,
     /// Put tools.guard first; false: the body's system prompt has it (Zinc's chats).
     guard: bool = true,
     /// Turn kind (turn_mode.zig): harness turns prefetch pasted URLs; API turns never do.
@@ -33,8 +36,6 @@ pub const Request = struct {
     /// API opt-in to built-ins: none (client tools only, no guard), search_only, all.
     /// A harness turn ignores this (the conversation's tools switch decides).
     tools_opt: turn_mode.ApiTools = .none,
-    /// API opt-in to Zinc Auto thinking (X-Zinc-Think: auto); harness turns always may.
-    think_auto: bool = false,
     /// AGENTS.md/CLAUDE.md project instructions are in the prompt: the turn
     /// starts tainted (the injection gate in loop.zig).
     project_instructions: bool = false,
@@ -60,13 +61,6 @@ pub fn optIn(alloc: std.mem.Allocator, req: []const u8) turn_mode.ApiTools {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     return turn_mode.classify(arena.allocator(), req).tools;
-}
-
-/// This API request's Auto-thinking opt-in (X-Zinc-Think: auto), for chatTurn.
-pub fn thinkOptIn(alloc: std.mem.Allocator, req: []const u8) bool {
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    return turn_mode.classify(arena.allocator(), req).think_auto;
 }
 
 /// This request's turn mode (turn_mode.zig), for chatTurn's gating.
@@ -122,20 +116,25 @@ pub fn beforeWords(alloc: std.mem.Allocator, tok: *const bpe.Tokenizer, ids: *[]
 /// of the same name wins); a server-tool entry ({"type":"web_search"}) brings web_search and
 /// fetch_url only. Returns the merged list, also put in `root`; `added` gets the built-ins in it.
 pub fn withTools(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.ObjectMap, added: ?*tools.tool.Registry, guard: bool) ![]Value {
-    return withToolsOpt(a, rt, root, added, guard, bodyOptIn(root.*));
+    return withToolsOpt(a, rt, root, added, guard, bodyOptIn(root.*), false);
 }
 
-pub fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.ObjectMap, added: ?*tools.tool.Registry, guard: bool, opt: turn_mode.ApiTools) ![]Value {
+pub fn withToolsOpt(a: std.mem.Allocator, rt: *const tools.Runtime, root: *std.json.ObjectMap, added: ?*tools.tool.Registry, guard: bool, opt: turn_mode.ApiTools, chat_turn: bool) ![]Value {
     const do_guard = guard and opt != .none;
     if (do_guard) try tools.guard.inject(a, root, if (root.get("zinc_tools_only") != null) tools.guard.short else tools.guard.text);
     var list: std.ArrayList(Value) = .empty;
     if (root.get("tools")) |t| if (t == .array) for (t.array.items) |x| if (!turn_mode.isServerToolEntry(x)) try list.append(a, x);
     const all = rt.tools();
+    const groups = Groups.fromOff(root.get("zinc_groups_off"));
     if (opt != .none) for (try all.values(a), all.list.items) |b, t| {
         const name = t.name;
         if (opt == .search_only and !webOnlyTool(name)) continue;
-        if (root.get("zinc_tools_only")) |only| if (!named(only, name)) continue;
+        const only = root.get("zinc_tools_only");
+        if (only) |x| if (!named(x, name)) continue;
+        // a chat's own tool: an API client gets it only by naming it
+        if (t.chat and !chat_turn and (only == null or only.? != .array)) continue;
         if (hasTool(list.items, name)) continue;
+        if (!groups.allows(name)) continue;
         if (!t.unlisted) try list.append(a, b);
         if (added) |r| {
             try r.add(t);
@@ -180,7 +179,7 @@ pub fn toolBody(a: std.mem.Allocator, cfg: http.ServerConfig, body: []const u8) 
     const v = try std.json.parseFromSliceLeaky(Value, a, body, .{});
     if (v != .object) return error.InvalidRequest;
     var root = v.object;
-    _ = try withToolsOpt(a, rt, &root, null, false, .all);
+    _ = try withToolsOpt(a, rt, &root, null, false, .all, true);
     return std.json.Stringify.valueAlloc(a, Value{ .object = root }, .{});
 }
 

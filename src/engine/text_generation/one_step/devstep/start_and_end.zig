@@ -49,6 +49,7 @@ pub fn init(gpa: std.mem.Allocator, gpu: *Gpu, model: *const Model) !*Dev {
     d.kc = null;
     d.kt = null;
     d.gdn_regs = false;
+    d.step_rows = false;
     d.scr = 0;
     d.scr_cap = 0;
     d.ad = null;

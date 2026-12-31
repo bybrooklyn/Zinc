@@ -3,6 +3,7 @@ const std = @import("std");
 pub const Result = @import("../../../../agent_tools/tool.zig").Result;
 const tool = @import("../../../../agent_tools/tool.zig");
 const shell_zig = @import("../../../../agent_tools/shell/shell.zig");
+const screen_zig = @import("../../../../agent_tools/web/screen.zig");
 const untail = @import("../../../../agent_tools/shell/untail.zig");
 pub const Job = @import("../../../../agent_tools/shell/jobs.zig").Job;
 pub const Sink = @import("../../turn.zig").Sink;
@@ -20,6 +21,8 @@ const places = @import("../../permissions/places.zig");
 const exit_line = @import("../../screen/exit_line.zig");
 const settings = @import("../../../../agent_tools/permissions/settings.zig");
 const plainly = @import("../../permissions/plainly.zig");
+const github = @import("../../permissions/github.zig");
+const pr_wish = @import("../../permissions/pr_wish.zig");
 const allowed = @import("../../permissions/allowed.zig");
 const undo_watch = @import("../../../../agent_tools/undo/undo_watch.zig");
 const apart = @import("../../subagents/apart.zig");
@@ -72,6 +75,8 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     const cmd = if (win) typed else try ground_zig.straight(a, typed, c.home);
     const bare_ = c.bare();
     const asked_out = tool.yes(o, "outside");
+    const screen = c.screenOf(a, o) catch return bad(a, "run_command", "keys has too many words");
+    if (screen != null and (asked_out or tool.yes(o, "background"))) return bad(a, "run_command", "screen works in a command that you wait for, inside the sandbox: leave out outside and background");
     // `sudo`: whether this kind of call can have it, and what stands in the command
     if (c.sudo.broken()) c.sudo.end();
     var root: sudo_zig.Seen = .{ .a = a, .on = c.sudo.on != null, .web = c.web };
@@ -166,7 +171,8 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
         if (v != .run) return .{ .ok = false, .text = "Plan mode is on: with outside only commands that just read run now. Put this one into the plan.", .summary = try std.mem.concat(a, u8, &.{ "Did not run while planning: ", first }) };
     }
     // (in the sandbox the project is read-only then: nothing to ask about)
-    const q = if (look) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
+    const wished = if (look or !outside or screen != null or tool.yes(o, "background")) null else try c.coveredByWish(a, cmd, first, sink);
+    const q = if (look or wished != null) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
     if (root.never.len > 0 or (once_root and q == null)) return .{ .ok = false, .text = if (root.never.len > 0) root.never else nobody, .summary = try std.mem.concat(a, u8, &.{ "Not run: ", first }) };
     if (q) |x| {
         if (sink.approve == null) {
@@ -191,16 +197,17 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
         if (auto and kind.len > 0 and c.quiet.refused(kind)) return .{ .ok = false, .text = no_again, .summary = "Not run" };
         const more = if (auto and outside and !agreed and kind.len > 0) try quiet.alike(c, a, h.title, if (h.title.len == 0) kind else "") else &.{};
         const title = if (auto and (more.len > 0 or h.title.len == 0)) try quiet.many(a, h.title, if (h.title.len == 0) kind else "", more.len + 1) else h.title;
+        const gh: github.Note = if (!agreed) try github.note(a, &hot_at, try std.mem.concat(a, []const u8, &.{ &.{cmd}, more })) else .{};
         const every = if (more.len > 0) try plainly.of(a, try std.mem.join(a, "\n", try std.mem.concat(a, []const u8, &.{ &.{cmd}, more }))) else shown;
         switch (if (agreed) .yes else try c.question(a, "run_command", .{
             .ask = if (root.any) "Run this as root?" else title,
-            .why = if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason,
+            .why = try gh.after(a, if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason),
             .yes = if (root.any) "Yes" else "",
             .no = if (root.any) "No" else "",
             .then = if (once_root) "sudo asks for your password then" else "",
             .always = try std.mem.join(a, ", ", x.keys),
             .logins = outside and !root.any,
-            .cmd = every,
+            .cmd = if (gh.files.len > 0) try std.mem.concat(a, u8, &.{ every, try plainly.of(a, gh.files) }) else every,
             .hot = h.words,
         }, sink)) {
             .yes => if (auto) try c.quiet.agree(c.project.gpa, kind, c.web),
@@ -209,6 +216,7 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
                 if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch |e| if (e == error.Damaged) try c.folders.tell(c.project.gpa, "{s}", .{allowed.damaged_text});
             },
             .no => |w| {
+                c.wish = .{};
                 if (more.len > 0) c.quiet.refuse(kind, more.len);
                 return .{ .ok = false, .text = w orelse no_again, .summary = "Not run" };
             },
@@ -251,6 +259,8 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     if (looks.told) if (sink.tool_start) |f| try f(sink.ctx, gate.doing);
     // its own `| tail -20` hides what failed: all of it is kept beside the pipe
     const cut = if (win or outside or c.tmp == null) null else try untail.of(a, cmd, try std.fmt.allocPrint(a, "all-{d}.txt", .{shell_zig.spills.fetchAdd(1, .monotonic) + 1}));
+    // (approved to run outside by what it is: a screen is made only inside)
+    if (screen != null and outside) return bad(a, "run_command", "this command runs outside the sandbox, where there is no screen");
     const asked = tool.yes(o, "background");
     // (whoever sits there waits no longer: after this it goes on in the background)
     const limit_s = c.limit(@min(count(o, "timeout", c.waits_s), if (c.jobs != null and c.tmp != null) c.waits_s else 1800));
@@ -258,7 +268,7 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     var opts: shell_zig.Options = .{
         .root = c.stands(),
         .ground = bare_,
-        .command = try c.withTmp(a, if (cut) |x| x.command else cmd, outside),
+        .command = try pinned(a, wished, try c.withTmp(a, if (cut) |x| x.command else cmd, outside)),
         .cut = cut,
         .outside = outside,
         .path = if (outside) try @import("../../permissions/own_path.zig").of(a, &c.where(false), cmd, reads or known or (root.any and q == null)) else null,
@@ -272,13 +282,16 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
         .may = Gate.may,
         .may_ctx = &gate,
         .out = if (settings.errors()) .errors else .usual,
-        .terse = settings.terse(),
+        .terse = settings.terse() or github.isLog(cmd),
         .timeout_s = limit_s,
         .stop = sink.stop,
         .stop_ctx = sink.ctx,
         .held = c.held,
         .peek = peek,
         .peek_n = peek.begin(),
+        .screen = screen,
+        // (one meant to stay is left alone)
+        .stall = if (settings.stall() and !asked and !outside and screen == null) .{ .hint = if (settings.screen()) ": run it with screen and keys" else "" } else null,
     };
     // the way to sudo, for this command and what it starts. It is waited for: its questions come
     // here, and a package manager is not cut off after two minutes
@@ -305,7 +318,7 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     if (installs) opts.timeout_s = @max(limit_s, c.limit(600)); // it does not go on in the background
     const began = std.Io.Clock.real.now(c.project.io).nanoseconds;
     var late = false;
-    const ran = if (if (installs or rooting) null else c.jobs) |s| blk: {
+    const ran = if (if (installs or rooting or screen != null) null else c.jobs) |s| blk: {
         const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
         // (one meant for the background still gets a moment: most mistakes show at once)
         apart.wait(sink, true);
@@ -350,6 +363,10 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     if (c.tmp) |t| r.text = try scratch.here(a, r.text, t);
     const no_hit = r.end == .exited and try exit_line.noHit(a, cmd, r.code);
     const good = r.end == .exited and (r.code == 0 or no_hit);
+    // one pull request: made, or there already
+    if (wished) |x| if (x.creates and (good or std.mem.indexOf(u8, r.text, "/pull/") != null)) {
+        c.wish = .{};
+    };
     const end = switch (r.end) {
         .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
         .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
@@ -358,7 +375,7 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     const astray = if (outside or look or (bare_ and r.code != 0)) "" else try @import("../../permissions/own_home.zig").tell(a, c.project.io, cmd, cache, c.home, shown, began);
     // (a note only where it failed for that: beside a result that is right it is taken for a fault in it)
     const veil = if (outside or win or c.fenced or good or !quiet.missed(r.text)) "" else try ground_zig.veil(a, &c.where(false), cmd);
-    if (!outside and quiet.on(c, sink)) {
+    if (!outside and screen == null and quiet.on(c, sink)) {
         c.quiet.note(cmd);
         const changed = for (c.project.undo.steps.items[own..]) |s| {
             if (s.changes.len + s.stays.len > 0) break true;
@@ -370,20 +387,87 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     try c.project.printed(r.text);
     if (!outside and r.end == .exited) c.checks.saw(cmd, r.ms);
     if (outside or r.connected) c.web = c.web or try rules.foreign(a, cmd, outside);
+    const hub = github.told(all, r.text, !good, outside);
     return .{
         .ok = good,
-        .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]{s}{s}{s}{s}{s}{s}", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root }),
+        .text = try std.fmt.allocPrint(a, "{s}{s}{s}[{s}]{s}{s}{s}{s}{s}{s}{s}", .{ hub.head, r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, no_hit) else end, if (look and r.code != 0 and std.ascii.findIgnoreCase(r.text, "read-only file system") != null) "\n[Plan mode is on: the project is read-only.]" else "", if (gate.shut) npm.hint else if (installs and r.code == 0) npm.left_out else if (bare_ and !outside and r.code != 0 and veil.len == 0) ground_zig.hint else "", astray, veil, lost.model, after_root, hub.tail }),
         .summary = try std.mem.concat(a, u8, &.{ "Ran ", first }),
         .preview = try std.mem.concat(a, u8, &.{ try ending(a, try went(a, r.text, end, good), r.text, 4), if (lost.user.len > 0) "\n" else "", lost.user }),
     };
+}
+
+/// A command under --whole-machine: as the user, in any folder, and with no way back by /undo.
+pub fn anywhere(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
+    const cache = c.cache orelse return bad(a, "run_command", "there are no commands on this system");
+    const cmd = std.mem.trim(u8, tool.str(o, "command") orelse "", " \t\r\n");
+    if (cmd.len == 0) return bad(a, "run_command", "command is missing");
+    const first = try plainly.of(a, std.mem.sliceTo(cmd, '\n'));
+    if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Run ", first }));
+    const asked = tool.yes(o, "background");
+    const limit_s = c.limit(count(o, "timeout", c.waits_s));
+    const peek = sink.peek orelse &c.peek;
+    const opts: shell_zig.Options = .{ .root = c.project.root, .command = cmd, .outside = true, .leave = true, .cache = cache, .tmp = c.tmp, .net = .open, .timeout_s = limit_s, .stop = sink.stop, .stop_ctx = sink.ctx, .peek = peek, .peek_n = peek.begin() };
+    apart.wait(sink, true);
+    defer apart.wait(sink, false);
+    const r = if (c.jobs) |s| blk: {
+        const j = s.start(first, opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+        if (!(s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true)) return c.goesOn(a, j, asked);
+        defer j.drop();
+        var r = j.got catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+        r.text = try a.dupe(u8, r.text);
+        break :blk r;
+    } else shell_zig.run(a, c.project.io, opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+    const good = r.end == .exited and (r.code == 0 or try exit_line.noHit(a, cmd, r.code));
+    const end = switch (r.end) {
+        .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
+        .timeout => try std.fmt.allocPrint(a, "stopped after {d} s: time ran out", .{r.ms / 1000}),
+        .stopped => "stopped by the user",
+    };
+    if (sink.ran) |f| try f(sink.ctx, first, end, if (r.end == .exited) r.code else null);
+    try c.project.printed(r.text);
+    c.web = true; // (nobody looked at where it goes)
+    return .{
+        .ok = good,
+        .text = try std.fmt.allocPrint(a, "{s}{s}[{s}]", .{ r.text, if (r.text.len == 0 or r.text[r.text.len - 1] == '\n') "" else "\n", if (r.end == .exited) try exit_line.silent(a, end, r.text, good and r.code != 0) else end }),
+        .summary = try std.mem.concat(a, u8, &.{ "Ran ", first }),
+        .preview = try ending(a, try went(a, r.text, end, good), r.text, 4),
+    };
+}
+
+/// What `screen` and `keys` ask for; null: an ordinary command.
+pub fn screenOf(_: *const Coder, a: Allocator, o: std.json.ObjectMap) !?screen_zig.Run {
+    if (!settings.screen()) return null;
+    const size: ?[]const u8 = tool.str(o, "screen") orelse if (tool.yes(o, "screen")) "" else null;
+    const keys = tool.str(o, "keys") orelse "";
+    if (keys.len == 0 and (size == null or std.mem.eql(u8, size.?, "false"))) return null;
+    return try screen_zig.parse(a, size orelse "", keys);
+}
+
+/// Null: the user's wish for a pull request does not cover `cmd`, and it is weighed as usual.
+pub fn coveredByWish(c: *Coder, a: Allocator, cmd: []const u8, first: []const u8, sink: Sink) !?pr_wish.Cover {
+    const x = c.chat orelse return null;
+    if (!c.user or c.helper or c.by_plugin or c.bare() or !quiet.on(c, sink) or (c.web and c.private)) return null;
+    if (!try c.wish.stands(a, x.convo.msgs.items, x.pasted)) return null;
+    const got = try pr_wish.covers(a, &c.where(false), cmd) orelse return null;
+    if (c.web and (try @import("../../../../agent_tools/git/gitbox.zig").plan(a, c.project.io, c.project.root, &.{})).hooks_inside) return null;
+    // (words that pr_words cannot read: the judge may, and can only say no)
+    if (c.wish.later and (try c.judged(a, cmd, null, first, sink)).told) return null;
+    return got;
+}
+
+/// gh is told the repository: it would else take a fork's parent.
+fn pinned(a: Allocator, wished: ?pr_wish.Cover, cmd: []const u8) ![]const u8 {
+    return if (wished) |x| std.fmt.allocPrint(a, "export GH_REPO={s}\n{s}", .{ x.repo, cmd }) else cmd;
 }
 
 /// What the model hears of a command that goes on without it.
 pub fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result {
     return .{
         .ok = true,
-        .text = try std.fmt.allocPrint(a, "{s} as job {d}. What it prints: read_file /tmp/{s}. {s}{s}", .{
-            if (asked) "It runs in the background" else "It is still running and goes on in the background",
+        .text = try std.fmt.allocPrint(a, "{s}{s}{s} as job {d}. What it prints: read_file /tmp/{s}. {s}{s}", .{
+            if (j.quiet.text().len > 0) "It does nothing: " else "",
+            j.quiet.text(),
+            if (j.quiet.text().len > 0) ". It goes on in the background" else if (asked) "It runs in the background" else "It is still running and goes on in the background",
             j.id,
             if (j.o.cut) |x| x.name else try std.fmt.allocPrint(a, "job-{d}.txt", .{j.id}),
             if (c.helper) "If you need its result, wait for it with the tool background: nobody tells you when it ends." else if (c.user) "You will be told when it ends, so do something else meanwhile, or end your turn." else "If you need its result, wait for it with the tool background: what still runs when you finish is ended.",

@@ -1,5 +1,8 @@
 //! Tests of access.zig.
 const std = @import("std");
+const builtin = @import("builtin");
+const libc = @import("../../operating_systems/pc.zig").c;
+const peer_uid = @import("peer_uid.zig");
 const access = @import("access.zig");
 const Peer = access.Peer;
 const Verdict = access.Verdict;
@@ -10,6 +13,9 @@ const check = access.check;
 const caller = access.caller;
 const owner = access.owner;
 const toolsVerdict = access.toolsVerdict;
+const tenantOf = access.tenantOf;
+const hereOverTailscale = access.hereOverTailscale;
+const fromHere = access.fromHere;
 const tailnetFree = access.tailnetFree;
 const hostOk = access.hostOk;
 const parse4 = access.parse4;
@@ -31,6 +37,35 @@ fn ownForTest() void {
 fn ownReset() void {
     access.test_addr = null;
     access.own_name = "";
+}
+
+test "the owner's own peer counts as this computer: everything, the same Host and Origin checks, no header" {
+    ownForTest();
+    defer ownReset();
+    const h = "Host: box.tail1234.ts.net:8080\r\n\r\n";
+    for ([_][]const u8{ "GET /zinc/settings", "GET /zinc/conversations", "PUT /zinc/settings", "POST /v1/chat/completions" }) |r| {
+        const req = try std.fmt.allocPrint(std.testing.allocator, "{s} HTTP/1.1\r\n{s}", .{ r, h });
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(Verdict.ok, check("k", .owner, req));
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .owner, req));
+        try std.testing.expect(check("k", .tailscale, req) == .ok or std.mem.indexOf(u8, r, "/zinc/") != null);
+    }
+    // what loopback itself may not do without the key
+    for ([_][]const u8{ "PUT /zinc/mcp", "POST /zinc/admin/restart" }) |r| {
+        const req = try std.fmt.allocPrint(std.testing.allocator, "{s} HTTP/1.1\r\n{s}", .{ r, h });
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(Verdict.unauthorized, check("k", .owner, req));
+        try std.testing.expectEqual(Verdict.no_key, check(null, .owner, req));
+    }
+    try std.testing.expectEqual(Verdict.forbidden, check("k", .owner, "GET /zinc/settings HTTP/1.1\r\nHost: evil.example\r\n\r\n"));
+    try std.testing.expectEqual(Verdict.forbidden, check("k", .owner, "GET /zinc/settings HTTP/1.1\r\nOrigin: https://other.ts.net\r\n" ++ h));
+    // through `tailscale serve` or Funnel: a proxy's request, key or nothing
+    for ([_][]const u8{ "X-Forwarded-For: 100.64.0.3", "Tailscale-User-Login: a@b", "Tailscale-Funnel-Request: ?1" }) |x| {
+        const req = try std.fmt.allocPrint(std.testing.allocator, "GET /zinc/settings HTTP/1.1\r\n{s}\r\nHost: 127.0.0.1\r\n\r\n", .{x});
+        defer std.testing.allocator.free(req);
+        try std.testing.expectEqual(Verdict.unauthorized, check("k", .loopback, req));
+        try std.testing.expectEqual(Verdict.unauthorized, check("k", .owner, req));
+    }
 }
 
 test "MCP edits and restarts need the key from every peer" {
@@ -231,4 +266,63 @@ test "a proxied request needs the key, whatever its peer or Host" {
             try std.testing.expectEqual(Peer.other, caller("k", p, req).peer);
         };
     }
+}
+
+test "toolsVerdict: a keyless Tailscale peer may chat plain but not run Zinc tools or harness mode" {
+    ownForTest();
+    defer ownReset();
+    const plain = "POST /v1/chat/completions HTTP/1.1\r\n\r\n{}";
+    const zinc = "POST /v1/chat/completions HTTP/1.1\r\n\r\n{\"zinc_tools\":true}";
+    const harness = "POST /v1/chat/completions HTTP/1.1\r\nX-Zinc-Mode: harness\r\n\r\n{}";
+    for ([_][]const u8{ plain, zinc, harness }) |r| {
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .loopback, r));
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict(null, .loopback, r));
+        try std.testing.expectEqual(Verdict.ok, toolsVerdict(null, .other, r));
+    }
+    // http.zig only consults toolsVerdict for harness/all turns; its contract
+    // here: a Tailscale peer is allowed only when keyed.
+    try std.testing.expectEqual(Verdict.no_key, toolsVerdict(null, .tailscale, plain));
+    try std.testing.expectEqual(Verdict.unauthorized, toolsVerdict("k", .tailscale, plain));
+    const keyed = "POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer k\r\n\r\n{}";
+    try std.testing.expectEqual(Verdict.ok, toolsVerdict("k", .tailscale, keyed));
+    // a forwarded Tailscale request counts as .other: ordinary check() applies the key
+    const fwd = "POST /v1/chat/completions HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n{}";
+    try std.testing.expectEqual(Verdict.ok, toolsVerdict(null, .tailscale, fwd));
+}
+
+test "tenantOf: the owner is 0, each guest its own number" {
+    const t = std.testing;
+    try t.expectEqual(0, tenantOf(.{}, 5));
+    try t.expectEqual(0, tenantOf(.{ .peer = .other, .keyed = true }, 0));
+    const a = tenantOf(.{ .peer = .neighbour }, 1001);
+    try t.expect(a != 0 and a != tenantOf(.{ .peer = .neighbour }, 1002));
+    try t.expect(tenantOf(.{ .peer = .tailscale, .addr = @splat(1) }, 0) != tenantOf(.{ .peer = .tailscale, .addr = @splat(2) }, 0));
+}
+
+test "another user of this computer is no owner by the way of its own Tailscale address" {
+    const t = std.testing;
+    try t.expectEqual(Peer.owner, hereOverTailscale(.me, true));
+    try t.expectEqual(Peer.tailscale, hereOverTailscale(.me, false));
+    for ([_]bool{ true, false }) |on| {
+        try t.expectEqual(Peer.neighbour, hereOverTailscale(.stranger, on));
+        try t.expectEqual(Peer.tailscale, hereOverTailscale(.unknown, on));
+    }
+    for ([_]Peer{ .neighbour, .tailscale }) |p| try t.expect(check("k", p, "GET /zinc/conversations HTTP/1.1\r\nHost: localhost\r\n\r\n") != .ok);
+    // both ends of a real connection from this computer have one address
+    if (comptime builtin.os.tag != .linux) return;
+    const l = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(l);
+    var sa: libc.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    try t.expect(libc.bind(l, @ptrCast(&sa), len) == 0 and libc.listen(l, 1) == 0 and libc.getsockname(l, @ptrCast(&sa), &len) == 0);
+    const c = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    defer _ = libc.close(c);
+    try t.expect(!fromHere(c));
+    try t.expect(libc.connect(c, @ptrCast(&sa), len) == 0);
+    const s = libc.accept(l, null, null);
+    defer _ = libc.close(s);
+    try t.expect(fromHere(s));
+    const who = peer_uid.of(s);
+    if (who == .unknown) return error.SkipZigTest; // this kernel does not say (peer_uid.zig's test skips too)
+    try t.expectEqual(peer_uid.Owner.me, who);
 }

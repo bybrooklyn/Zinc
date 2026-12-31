@@ -124,6 +124,10 @@ test {
     _ = @import("../../terminal_chat/screen/dock.zig");
     _ = @import("../../terminal_chat/loop.zig");
     _ = @import("../../terminal_chat/screen/theme.zig");
+    _ = @import("../../terminal_chat/permissions/logo.zig");
+    _ = @import("../../terminal_chat/permissions/status.zig");
+    _ = @import("../../terminal_chat/permissions/own_status.zig");
+    _ = @import("../../terminal_chat/permissions/arg_names.zig");
     _ = @import("../../terminal_chat/screen/highlight.zig");
     _ = @import("../../terminal_chat/screen/render.zig");
     _ = @import("../../terminal_chat/screen/wrap.zig");
@@ -184,6 +188,7 @@ test {
     _ = @import("../../terminal_chat/saved_chats/cached.zig");
     _ = @import("../../setup/first_start.zig");
     _ = @import("../../terminal_chat/coding/web_here.zig");
+    _ = @import("../../terminal_chat/permissions/side_web.zig");
     _ = @import("../../terminal_chat/who_answers/providers.zig");
 }
 
@@ -394,32 +399,10 @@ test "a chat begins with what /config has set, and a settings file that cannot b
 }
 
 /// A signal ends the wait for a provider's list.
-const asked_stop: @import("../../other_ai_providers/connection/wire.zig").Stop = .{ .ctx = @constCast(@as(*const anyopaque, "")), .f = struct {
-    fn f(_: *anyopaque) bool {
-        return @import("../../../operating_systems/shutdown.zig").requested();
-    }
-}.f };
+const asked_stop = chat_zig.asked_stop;
 
 /// --use: `main` becomes the model called `want`, for this run alone. What is wrong with it, or null.
-fn useThis(a: std.mem.Allocator, w: *Who, want: []const u8, main: *?[]const u8) !?[]const u8 {
-    const sub_model = @import("../../terminal_chat/subagents/sub_model.zig");
-    if (try sub_model.isOwn(a, w, want)) {
-        main.* = null;
-        return if (w.installed or w.fallback() == null) null else "Zinc's own model is not on this computer (zn setup brings it)";
-    }
-    if (w.s.d.pick(want) != null) {
-        main.* = want;
-        return null;
-    }
-    if (try sub_model.find(w, a, want, asked_stop)) |x| {
-        try w.s.know(x.provider, x.model); // (not saved: the user did not choose it)
-        main.* = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.provider, x.model.id });
-        return null;
-    }
-    var l: std.ArrayList(u8) = .empty;
-    for (w.s.d.providers) |*p| try l.print(a, "{s}{s}", .{ if (l.items.len > 0) ", " else "", p.id });
-    return try std.fmt.allocPrint(a, "no connected model is called \"{s}\". Connected: {s}. /providers in the chat adds one, /model lists the models.", .{ want, if (l.items.len > 0) l.items else "nobody" });
-}
+const useThis = chat_zig.useThis;
 
 test "--use: a model for this run alone; Zinc's own by name; what is not there is said" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;

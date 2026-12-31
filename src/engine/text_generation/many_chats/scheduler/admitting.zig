@@ -5,6 +5,7 @@ const engine = @import("../../../models/qwen4/model.zig");
 const ttft = @import("../../../prompt_processing/ttft.zig");
 pub const Snapshot = @import("../../../chats/snapshot.zig").Snapshot;
 pub const decode = @import("../decode.zig");
+const caller = @import("../../../tenant.zig");
 const kv_share = @import("../kv_share.zig");
 const shutdown = @import("../../../../operating_systems/shutdown.zig");
 const attn_dev = @import("../../../attention/sparse/attn_dev.zig");
@@ -91,6 +92,7 @@ pub fn admitSpec(s: *Scheduler, t: *Ticket, list: []const *Ticket) void {
     if (t.cancel.load(.acquire)) return s.done(t, error.ClientDisconnected);
     var real = s.realActive();
     for (list) |x| real = real or !x.spec;
+    caller.current = t.tenant;
     const slot = (if (real) error.Busy else s.slots.pickSpecImages(t.prompt, t.images)) catch |e| {
         s.spec_skipped += 1;
         return s.done(t, e);
@@ -149,6 +151,7 @@ pub fn admit(s: *Scheduler) void {
             n += 1;
             continue;
         }
+        caller.current = t.tenant;
         const slot = s.slots.pickIndex(t.prompt, t.images) catch |e| {
             if (e == error.AllBusy) { // a seat frees one soon
                 list.items[n] = t;
@@ -234,6 +237,20 @@ pub fn chunkDone(ctx: *anyopaque) anyerror!void {
     t.lock.unlock();
 }
 
+/// Inside a chunk, on the processor (pf_stop.zig). (The tick that sees a shutdown waits for us.)
+pub fn chunkStop(ctx: *anyopaque) anyerror!void {
+    const c: *Chunk = @ptrCast(@alignCast(ctx));
+    if (shutdown.requested()) c.t.cancel.store(true, .release);
+    if (c.t.cancel.load(.acquire)) return error.ClientDisconnected;
+    if (c.t.preempt) |p| if (p.load(.acquire)) return error.ClientDisconnected;
+}
+
+pub fn claim(s: *Scheduler, t: *const Ticket) void {
+    s.cache.tenant = t.tenant;
+    defer s.cache.tenant = 0;
+    s.cache.claim(t.prompt, t.chat);
+}
+
 pub fn begin(s: *Scheduler, t: *Ticket, slot: usize) !void {
     const ss = s.sessionOf(slot);
     // asked once, in a slot of its own (one that goes on in another chat's slot is that chat's)
@@ -244,12 +261,14 @@ pub fn begin(s: *Scheduler, t: *Ticket, slot: usize) !void {
     ss.prefixes = &s.cache;
     ss.images = t.images;
     defer ss.images = &.{};
+    caller.current = t.tenant;
+    defer caller.current = 0;
     ttft.ensure();
     const t_look = ttft.now();
     const part = s.near(t.prompt); // before reuse replaces this slot's state
     const r = try ss.reuse(t.prompt);
     ttft.add(.lookup, t_look);
-    s.cache.claim(t.prompt, t.chat);
+    s.claim(t);
     s.cache.trim(); // the slot may have held another chat
     ttft.note(t.prompt.len - r.start, r.start, 0, "");
     var grant = @min(t.max_tokens, ss.max_context - t.prompt.len);

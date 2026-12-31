@@ -200,33 +200,8 @@ pub fn runMany(self: *Gpu, ws: []const Hit, ms: []const Mat, n: usize, x: []cons
             off += y.len;
             continue;
         }
-        var pw = w.dev;
-        var px = self.dx;
-        var py = self.dy + off * 4;
-        var rows: u32 = @intCast(m.rows);
-        var cols: u32 = @intCast(m.cols);
-        var nn: u32 = @intCast(n);
-        var gl: u32 = w.gl;
-        var params = [_]?*anyopaque{ &pw, &px, &py, &rows, &cols, &nn, &gl };
-        const use_warp = switch (self.kind) {
-            .auto => m.rows >= warp_rows_min,
-            .warp => true,
-            .block => false,
-        };
-        const f = self.funcs(w, m.enc);
-        const g = w.q8 and w.gl != 6; // the q8g kernels take gl last
-        // (float weights one row at a time on the rows' kernel too: the matvecs add in another order,
-        // and the n-gram layers would tell a round of drafts from steps)
-        if (n > 1 or (!w.q8 and self.kind == .auto)) {
-            try B.launch(f[2], .{ (rows + 7) / 8, (nn + 7) / 8, 1 }, .{ 256, 1, 1 }, 0, self.stream, params[0..if (g) 7 else 6]);
-        } else {
-            var p1 = [_]?*anyopaque{ &pw, &px, &py, &rows, &cols, &gl };
-            const k = if (use_warp) f[0] else f[1];
-            const grid: [3]u32 = if (use_warp) .{ (rows + 7) / 8, 1, 1 } else .{ rows, 1, 1 };
-            try B.launch(k, grid, .{ 256, 1, 1 }, 0, self.stream, p1[0..if (g) 6 else 5]);
-        }
+        try self.floatRows(false, w, m, n, self.dx, self.dy + off * 4);
         off += y.len;
-        self.launches += 1;
     }
     try B.download(std.mem.sliceAsBytes(hy[0..total]), self.dy, self.stream);
     try B.syncStream(self.stream);
@@ -234,6 +209,49 @@ pub fn runMany(self: *Gpu, ws: []const Hit, ms: []const Mat, n: usize, x: []cons
     for (ys) |y| {
         @memcpy(y, hy[off..][0..y.len]);
         off += y.len;
+    }
+}
+
+/// Y = W X on a float x, for weights that are not q6 or q4: a host call's kernels (runMany),
+/// launched now or, in_seg, as part of the open segment.
+pub fn floatRows(self: *Gpu, comptime in_seg: bool, w: Hit, m: Mat, n: usize, x: hal.DevPtr, y: hal.DevPtr) !void {
+    var pw = w.dev;
+    var px = x;
+    var py = y;
+    var rows: u32 = @intCast(m.rows);
+    var cols: u32 = @intCast(m.cols);
+    var nn: u32 = @intCast(n);
+    var gl: u32 = w.gl;
+    var params = [_]?*anyopaque{ &pw, &px, &py, &rows, &cols, &nn, &gl };
+    var p1 = [_]?*anyopaque{ &pw, &px, &py, &rows, &cols, &gl };
+    const use_warp = switch (self.kind) {
+        .auto => m.rows >= warp_rows_min,
+        .warp => true,
+        .block => false,
+    };
+    const fs = self.funcs(w, m.enc);
+    const g = w.q8 and w.gl != 6; // the q8g kernels take gl last
+    // (float weights one row at a time on the rows' kernel too: the matvecs add in another order,
+    // and the n-gram layers would tell a round of drafts from steps)
+    const many = n > 1 or (!w.q8 and self.kind == .auto);
+    const f = if (many) fs[2] else if (use_warp) fs[0] else fs[1];
+    const grid: [3]u32 = if (many) .{ (rows + 7) / 8, (nn + 7) / 8, 1 } else if (use_warp) .{ (rows + 7) / 8, 1, 1 } else .{ rows, 1, 1 };
+    const args: []?*anyopaque = if (many) params[0..if (g) 7 else 6] else p1[0..if (g) 6 else 5];
+    if (in_seg) return self.launch(f, grid, .{ 256, 1, 1 }, 0, args);
+    try B.launch(f, grid, .{ 256, 1, 1 }, 0, self.stream, args);
+    self.launches += 1;
+}
+
+/// matmats on device rows, with its bits (mmDevEach quantizes x for int8 weights, which
+/// rounds otherwise).
+pub fn mmDevAsHost(self: *Gpu, ms: []const Mat, n: usize, x: hal.DevPtr, ys: []const hal.DevPtr) !void {
+    for (ms, ys) |m, y| {
+        const w = self.findHit(m) orelse return error.NotResident;
+        if (!w.q6 and !w.q4) {
+            try self.floatRows(true, w, m, n, x, y);
+        } else if (n > 1) {
+            try self.mmHit(w, m.enc, m.rows, m.cols, n, x, y);
+        } else try self.mvHit(w, m.enc, m.rows, m.cols, x, y);
     }
 }
 

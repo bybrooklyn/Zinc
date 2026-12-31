@@ -114,9 +114,11 @@ pub const Ctx = struct {
         c.own_always = std.mem.eql(u8, s.chat.own, "always");
         c.home = x.home;
         c.remote_want = repl.RemoteMode.of(s.chat.remote);
+        c.aside_note = s.chat.note;
         c.memory = .{ .gpa = x.gpa, .io = x.io, .on = s.chat.memory, .base = std.fmt.allocPrint(x.arena, "{s}/{s}/memory", .{ x.home, config.dataDirName(x.io, x.home) }) catch return c };
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;
+        c.audit.model = s.superverify.model;
         c.skills = skills_zig.find(x.arena, x.io, config.userHome(x.home), x.o.cwd orelse ".") catch .{};
         // saved with the server's conversations (not plain one-shot replies)
         if (!x.one_shot or x.o.resume_id != null or x.o.go_on or (x.o.via_dash_p and b == .remote)) if (x.arena.create(Store)) |st| {
@@ -138,13 +140,13 @@ pub const Ctx = struct {
         if (!headless_zig.useSavedTools(x.io, x.home) and !(x.o.via_dash_p and x.o.allowed_tools != null)) return false;
         k.* = .{ .project = Project.onHeap(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
         k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, config.userHome(x.home), x.arena) catch config.userHome(x.home);
-        const stand = if (x.grounds) try @import("../../terminal_chat/permissions/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("../../terminal_chat/permissions/near.zig").Stand{ .ground = false };
+        const stand = if (x.grounds and !x.o.whole_machine) try @import("../../terminal_chat/permissions/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("../../terminal_chat/permissions/near.zig").Stand{ .ground = false };
         if (stand.ground) {
             k.ground = try x.arena.create(@import("../../terminal_chat/permissions/ground.zig").Ground);
             k.ground.?.* = .init(x.gpa, k.project.root, stand);
         }
-        if (stand.ground or coder_zig.isProject(k.project.root, config.userHome(x.home))) {
-            if (!stand.ground) @import("../../../agent_tools/shell/on_path.zig").guard(k.project.root);
+        if (stand.ground or x.o.whole_machine or coder_zig.isProject(k.project.root, config.userHome(x.home))) {
+            if (!stand.ground and !x.o.whole_machine) @import("../../../agent_tools/shell/on_path.zig").guard(k.project.root);
             if (!stand.ground) k.held = @import("../../../agent_tools/files/held.zig").Held.from(x.io, k.project.dir, k.project.root); // a chat in a folder above can put a link in its place
             const undo = &k.project.undo;
             undo.base = try std.fmt.allocPrint(x.arena, "{s}/{s}/undo", .{ x.home, config.dataDirName(x.io, x.home) });
@@ -152,7 +154,11 @@ pub const Ctx = struct {
             @import("../../../agent_tools/undo/undo.zig").sweep(x.gpa, x.io, undo.base, Store.defaultDir(x.arena, x.io, x.home) catch "", std.Io.Clock.real.now(x.io).nanoseconds) catch {};
             k.allow_file = try std.fmt.allocPrint(x.arena, "{s}/{s}/allowed.json", .{ x.home, config.dataDirName(x.io, x.home) });
             // commands only in the sandbox; their HOME (build caches) is kept beside zn's own data
-            const why = @import("../../../agent_tools/shell/shell.zig").check(x.gpa, x.io);
+            k.whole = x.o.whole_machine and @import("builtin").os.tag != .windows;
+            if (k.whole) k.mode = .auto;
+            // in a container none of the user's own logins stand, and a file that a task is about can look like one
+            if (k.whole and coder_zig.contained(x.io)) @import("../../other_ai_providers/keep_private/hold.zig").off = true;
+            const why = if (k.whole) null else @import("../../../agent_tools/shell/shell.zig").check(x.gpa, x.io);
             if (why) |w| k.no_run = if (@import("builtin").os.tag != .linux) w else try std.fmt.allocPrint(x.arena, "Commands are off: they cannot be kept to the project here ({s}). `zn doctor` says what to do", .{w});
             if (why == null) {
                 const dir = try std.fmt.allocPrint(x.arena, "{s}/{s}/cache", .{ x.home, config.dataDirName(x.io, x.home) });
@@ -179,7 +185,7 @@ pub const Ctx = struct {
         const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(x.io).nanoseconds, std.time.ns_per_s));
         var tm = std.mem.zeroes(pc.Tm);
         const known = pc.localtime_r(&now, &tm) != null;
-        var w: prompt.With = .{ .run = k.runs(), .why = if (k.cache != null) "This run was started with --allowed-tools, and run_command is not among them" else k.no_run, .place = if (k.ground) |g| try g.about(x.arena, k.home, k.runs()) else null, .user = k.user, .far = true, .day = if (known) .{ .weekday = @intCast(tm.wday), .day = @intCast(tm.mday), .month = @intCast(tm.mon), .year = @intCast(tm.year + 1900) } else null };
+        var w: prompt.With = .{ .whole = k.whole and k.runs(), .run = k.runs(), .why = if (k.cache != null) "This run was started with --allowed-tools, and run_command is not among them" else k.no_run, .place = if (k.ground) |g| try g.about(x.arena, k.home, k.runs()) else null, .user = k.user, .far = true, .day = if (known) .{ .weekday = @intCast(tm.wday), .day = @intCast(tm.mday), .month = @intCast(tm.mon), .year = @intCast(tm.year + 1900) } else null };
         c.coder_far = try prompt.system(x.arena, w);
         w.far = false;
         c.coder_here = try prompt.place(x.arena, w);

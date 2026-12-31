@@ -9,9 +9,7 @@ const zinc_model = launch.zinc_model;
 const pi_model = launch.pi_model;
 const Agent = launch.Agent;
 const agentEnv = launch.agentEnv;
-const envHint = launch.envHint;
 const piModelArgs = launch.piModelArgs;
-const hasOwnModel = launch.hasOwnModel;
 const serveSpawnArgv = launch.serveSpawnArgv;
 const serveSpawn = launch.serveSpawn;
 const ServerDecision = launch.ServerDecision;
@@ -317,27 +315,24 @@ test "pi gets --model zinc/<model> unless the user gave one; claude env is compl
     try t.expectEqualStrings(pi_model, piModelArgs(&.{})[1]);
     try t.expectEqual(@as(usize, 0), piModelArgs(&.{ "--model", "x/y" }).len);
     try t.expectEqual(@as(usize, 0), piModelArgs(&.{"--model=x/y"}).len);
-    try t.expect(hasOwnModel(&.{ "--provider", "zinc", "--model", "m" }));
-    try t.expect(!hasOwnModel(&.{ "--", "--model" }));
+    try t.expectEqual(@as(usize, 0), piModelArgs(&.{ "--provider", "zinc", "--model", "m" }).len);
+    try t.expectEqual(@as(usize, 2), piModelArgs(&.{ "--", "--model" }).len);
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const env = try agentEnv(a, .claude, 8080, null);
-    const want = [_][]const u8{ "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "ANTHROPIC_CUSTOM_HEADERS" };
+    const want = [_][]const u8{ "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" };
     try t.expectEqual(want.len, env.len);
     for (want, env) |w, kv| try t.expectEqualStrings(w, kv[0]);
     try t.expectEqualStrings("http://127.0.0.1:8080", env[0][1]);
     for (env[2..7]) |kv| try t.expectEqualStrings(zinc_model, kv[1]);
     try t.expectEqualStrings("1", env[7][1]);
-    // the Auto opt-in ride: Claude Code sends X-Zinc-Think: auto on every request
-    try t.expectEqualStrings("X-Zinc-Think: auto", env[8][1]);
-    try t.expect(std.mem.indexOf(u8, envHint(a, .claude, 8080, null) catch "", "ANTHROPIC_CUSTOM_HEADERS=X-Zinc-Think: auto") != null);
     // the running server's context: its own size, at most 200K
     for ([_][2]usize{ .{ 40000, 40000 }, .{ 1 << 20, 200_000 } }) |c| {
         const e = try agentEnv(a, .claude, 8080, c[0]);
         try t.expectEqual(want.len + 1, e.len);
-        try t.expectEqualStrings("CLAUDE_CODE_MAX_CONTEXT_TOKENS", e[9][0]);
-        try t.expectEqual(c[1], try std.fmt.parseInt(usize, e[9][1], 10));
+        try t.expectEqualStrings("CLAUDE_CODE_MAX_CONTEXT_TOKENS", e[8][0]);
+        try t.expectEqual(c[1], try std.fmt.parseInt(usize, e[8][1], 10));
     }
 }
 

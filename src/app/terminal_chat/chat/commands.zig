@@ -15,6 +15,7 @@ const Chat = repl.Chat;
 pub fn line(c: *Chat, text: []const u8) !bool {
     const t = std.mem.trim(u8, text, " \t\r\n");
     if (t.len == 0) return true;
+    if (c.tee) |tee| try tee.user(t);
     const cmd = cmds.parse(text);
     const theirs = c.asSkill(t);
     if (cmd) |x| if (x != .unknown and (theirs == null or cmds.taken(c.skills.all[theirs.?].name))) return c.run(x);
@@ -119,6 +120,7 @@ pub fn stats(c: *Chat) !void {
     var tb: [96]u8 = undefined;
     if (c.times.n > 0) try c.note("time          {s}", .{c.times.words(&tb)});
     if (c.eng == .remote) try info.cost(c.eng.remote, c);
+    if (c.eng == .remote) try info.quota(c.eng.remote, c);
     if (s.tokens > 0) {
         const first = @as(f64, @floatFromInt(if (s.ttft_ns > 0) s.ttft_ns else s.prefill_ns)) / 1e9;
         if (far == null) {

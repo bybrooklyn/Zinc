@@ -396,21 +396,3 @@ fn adminView(a: std.mem.Allocator, io: std.Io, home: []const u8, c: wizard.Saved
 test {
     _ = @import("settings_api_test.zig");
 }
-
-test "a saved tools off stays off through other saves, until enabled is named" {
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    defer tools_now = .{};
-    const who: access.Caller = .{ .peer = .loopback, .keyed = true };
-    try std.testing.expect(load(a, io, home).tools.enabled); // a fresh install
-    _ = try handle(a, io, home, "PUT", "/zinc/settings", "{\"tools\":{\"enabled\":false}}", null, who);
-    _ = try handle(a, io, home, "PUT", "/zinc/settings", "{\"theme\":\"dark\",\"thinking\":\"high\",\"tools\":{\"mode\":\"manual\"}}", null, who);
-    try std.testing.expect(!load(a, io, home).tools.enabled and !toolSettings().enabled);
-    _ = try handle(a, io, home, "PUT", "/zinc/settings", "{\"tools\":{\"enabled\":true}}", null, who);
-    try std.testing.expect(load(a, io, home).tools.enabled and std.mem.eql(u8, load(a, io, home).tools.mode, "manual"));
-}

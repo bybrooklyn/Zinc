@@ -121,19 +121,27 @@ test "chat dock: text and what goes on change in one picture, which the terminal
     try std.testing.expect(std.mem.indexOf(u8, d.o.items, "model") != null and std.mem.indexOf(u8, d.o.items, "command") != null and d.due() == null);
 }
 
-test "chat dock: one row says the mode and who answers; what does not fit goes, the speed first, and the mode never" {
+test "in a narrower window parts go from the end of the status line" {
+    var b: [96]u8 = undefined;
+    const all = "Qwen4   17K of 1M   branch main   RAM 22 GB free";
+    try std.testing.expectEqualStrings(all, fitting(&b, all, all.len));
+    try std.testing.expectEqualStrings("Qwen4   17K of 1M   branch main", fitting(&b, all, all.len - 1));
+    try std.testing.expectEqualStrings("Qwen4", fitting(&b, all, 10));
+}
+
+test "chat dock: one row says the mode and who answers; what does not fit goes from the end, and the mode never" {
     const a = std.testing.allocator;
     const all = "Claude Sonnet 5.6   88 tok/s   17K of 1M   $0.42";
     for ([_]struct { usize, View_, []const u8 }{
         .{ 148, .{ .mode = "auto", .right = all }, "  auto mode   " ++ all },
         .{ 66, .{ .mode = "auto", .right = all }, "  auto mode   " ++ all },
         .{ 62, .{ .mode = "auto", .right = all }, "  auto   " ++ all },
-        .{ 58, .{ .mode = "auto", .right = all }, "  auto   Claude Sonnet 5.6   17K of 1M   $0.42" },
-        .{ 40, .{ .mode = "auto", .right = all }, "  auto   17K of 1M   $0.42" },
-        .{ 16, .{ .mode = "auto", .right = all }, "  auto   $0.42" },
+        .{ 58, .{ .mode = "auto", .right = all }, "  auto   Claude Sonnet 5.6   88 tok/s   17K of 1M" },
+        .{ 40, .{ .mode = "auto", .right = all }, "  auto   Claude Sonnet 5.6   88 tok/s" },
+        .{ 16, .{ .mode = "auto", .right = all }, "  auto" },
         .{ 148, .{ .mode = "plan", .loose = true, .right = "Qwen4", .left = "Copied" }, "  plan mode   Qwen4   Copied" },
         .{ 148, .{ .mode = "auto", .root = "sudo", .right = "Qwen4" }, "  auto mode   sudo   Qwen4" },
-        .{ 40, .{ .mode = "auto", .right = all, .left = "ctrl+c again quits" }, "  auto   $0.42   ctrl+c again quits" },
+        .{ 40, .{ .mode = "auto", .right = all, .left = "ctrl+c again quits" }, "  auto   ctrl+c again quits" },
         .{ 30, .{ .mode = "auto", .right = all, .left = "enter opens it   esc goes back" }, "  auto   enter opens it…" },
         .{ 148, .{ .right = "Qwen4" }, "  Qwen4" },
     }) |x| for ([_]bool{ true, false }) |color| {
@@ -167,6 +175,28 @@ test "chat dock: # stands before the line while Zinc has root" {
     d.show(v);
     try std.testing.expectEqualStrings("  " ++ theme.live ++ theme.bold ++ "auto mode" ++ theme.reset ++ "   " ++ theme.live ++ "sudo" ++ theme.reset, d.was.get(d.was.n - 1));
     try std.testing.expectEqualStrings(theme.live ++ theme.bold ++ "#" ++ theme.reset ++ " make", d.was.get(d.was.n - 3));
+}
+
+test "chat dock: what is typed has a command and files in blue and code in sand, over the end of a row too; plain without colour" {
+    const a = std.testing.allocator;
+    const th = theme.from(.{ 0, 0, 0 }, true);
+    const live = @import("live.zig");
+    for ([_]bool{ true, false }) |color| {
+        var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 23, .rows = 20, .color = color, .scr = .{ .gpa = a, .width = 23 } };
+        defer d.free();
+        d.th = &th;
+        const line = "/help @a/b.zig `zig build test` ok";
+        d.show(.{ .line = line, .cur = line.len, .mode = "auto" });
+        var all: std.ArrayList(u8) = .empty;
+        defer all.deinit(a);
+        for (d.was.n - 4..d.was.n - 2) |i| try all.appendSlice(a, d.was.get(i));
+        const named = "\x1b[38;2;157;188;245m";
+        for ([_][]const u8{ named ++ theme.bold ++ "/help" ++ theme.reset, named ++ "@a/b.zig" ++ theme.reset, "\x1b[38;2;214;188;150mbuild test" }) |w|
+            try std.testing.expectEqual(color, std.mem.indexOf(u8, all.items, w) != null);
+        var b: [200]u8 = undefined;
+        errdefer std.debug.print("{s}\n", .{live.strip(&b, all.items)});
+        try std.testing.expect(std.mem.indexOf(u8, live.strip(&b, all.items), "build test` ok") != null);
+    }
 }
 
 test "chat dock: at the start the text and what is known of other chats stand right over the line, and move nothing in it" {

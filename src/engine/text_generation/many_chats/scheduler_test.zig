@@ -62,6 +62,7 @@ pub const Client = struct {
     watch: @import("../choosing_words/stops.zig").Watch = .{},
     guard_repeat: bool = false,
     once: bool = false, // zinc_once
+    background: bool = false, // zinc_background
     calls: ?u32 = null, // the token that opens a tool call
     stop_id: ?u32 = null,
     // results
@@ -92,6 +93,7 @@ pub const Client = struct {
         f.stops = c.stops;
         f.guard_repeat = c.guard_repeat;
         f.once = c.once;
+        f.background = c.background;
         if (c.calls) |o| f.guard_skip = .{ .open = o, .close = o };
         c.watch = .{ .tok = c.stops.tok, .filt = .{ .stops = c.stops.list } };
         defer c.watch.deinit(testing.allocator);

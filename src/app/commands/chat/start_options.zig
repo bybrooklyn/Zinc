@@ -15,6 +15,8 @@ pub const usage_text =
     \\  zinc -c                   go on with the last chat here (--continue)
     \\  zinc --resume [ID]        go on with the latest chat anywhere, or with ID
     \\  zinc -p "TEXT"            do one task and print the answer (-p -: the task comes from the input)
+    \\  zinc --use NAME           this once with that model: PROVIDER/MODEL, a word of its name, or zinc for its own
+    \\  zinc --helper NAME        a stronger model it may ask when stuck; --helper-calls N (3)
     \\
     \\  In the chat, /help has the commands and keys, and /model connects other models (Claude, ChatGPT,
     \\  OpenRouter, Ollama, any compatible server). Zinc's own model answers when none was chosen; its
@@ -24,6 +26,8 @@ pub const usage_text =
     \\  --output-format text|json|stream-json   the answer, one JSON object, or an event a line
     \\  --allowed-tools a,b                     only these tools, without a question; commands stay in the project
     \\  --no-tools   --cwd DIR                  without any; in another folder
+    \\  --whole-machine                         commands run as you, anywhere on this computer, without a question
+    \\                                          and without /undo: for a container or a machine to throw away
     \\  --timeout SEC   --max-turns N           an end after so long, or so many steps
     \\  The exit code is 0 when it answered. What nobody could allow is named at the end.
     \\
@@ -65,6 +69,7 @@ pub const Opts = struct {
     seed: ?[]const u8 = null,
     max: ?[]const u8 = null,
     show_thinking: bool = false,
+    whole_machine: bool = false, // commands run as the user, anywhere, without a question
     no_color: bool = false,
     ascii_only: bool = false,
     /// --local or an engine flag: load the model in this process
@@ -74,6 +79,9 @@ pub const Opts = struct {
     /// --resume [ID]: continue a saved conversation ("": the latest)
     resume_id: ?[]const u8 = null,
     go_on: bool = false, // -c: this folder's last conversation
+    use: ?[]const u8 = null, // --use NAME: who answers this time; what the user chose stays
+    helper: ?[]const u8 = null, // --helper NAME: a stronger one to ask when stuck
+    helper_calls: usize = 3,
     /// Headless (harness-only): --output-format text|json|stream-json.
     out_format: headless_zig.Format = .text,
     /// --max-turns N (0: the loop default, 8 steps)
@@ -103,7 +111,7 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
     while (i < args.len) : (i += 1) {
         const a = args[i];
         fault = .{ .flag = a, .v = if (i + 1 < args.len) args[i + 1] else null };
-        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" } };
+        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" }, .{ "--whole-machine", "whole_machine" } };
         var hit = false;
         inline for (flags) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = true;
@@ -150,6 +158,10 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             o.max_turns = std.fmt.parseInt(usize, v, 10) catch return null;
             continue;
         }
+        if (std.mem.eql(u8, a, "--helper-calls")) {
+            o.helper_calls = std.fmt.parseInt(usize, v, 10) catch return null;
+            continue;
+        }
         if (std.mem.eql(u8, a, "--allowed-tools")) {
             o.allowed_tools = v;
             continue;
@@ -167,7 +179,8 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             .{ "--model", "dir" },             .{ "--experts", "experts" }, .{ "--mtp", "mtp" },           .{ "--prompt", "prompt" },
             .{ "--image", "image" },           .{ "--system", "system" },   .{ "--think", "think" },       .{ "--temp", "temp" },
             .{ "--top-p", "top_p" },           .{ "--top-k", "top_k" },     .{ "--presence", "presence" }, .{ "--frequency", "frequency" },
-            .{ "--repetition", "repetition" }, .{ "--seed", "seed" },       .{ "--max-tokens", "max" },
+            .{ "--repetition", "repetition" }, .{ "--seed", "seed" },       .{ "--max-tokens", "max" },    .{ "--use", "use" },
+            .{ "--helper", "helper" },
         };
         inline for (strs) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = v;
@@ -183,6 +196,7 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             o.ctx_given = true;
         } else if (std.mem.eql(u8, a, "--kv-nvfp4-after")) engine.kv_room.nvfp4_after = engine.kv_room.parseAfter(v) orelse return null else if (std.mem.eql(u8, a, "--kv")) engine.kv_room.start_codec = engine.kv_room.codecOf(v) orelse return null else if (std.mem.eql(u8, a, "--spec")) o.spec = std.fmt.parseInt(usize, v, 10) catch return null else return null;
     }
+    if (o.via_dash_p and o.first != null) return null; // two messages: one is likely a mistyped ID
     return o;
 }
 

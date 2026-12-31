@@ -5,6 +5,8 @@ const tool = @import("../tool.zig");
 const hosts = @import("../permissions/hosts.zig");
 const url_out = @import("../permissions/url_out.zig");
 const approvals = @import("../permissions/approvals.zig");
+const link_gate = @import("../web/link_gate.zig");
+const live_call = @import("../../server/live_call.zig");
 const loop = @import("../loop.zig");
 const streamed_calls = @import("streamed_calls.zig");
 const check_calls = @import("check_calls.zig");
@@ -26,6 +28,7 @@ pub const availableNames = check_calls.availableNames;
 const nowMs = loop.nowMs;
 pub const Called = loop.Called;
 pub const Cut = written.Cut;
+pub const hook_wait_ms = loop.hook_wait_ms;
 
 /// Serialises a sink (and its JSON payloads) for parallel rounds: workers only emit
 /// progress lines, the main thread everything else. The lock is atomic, not Io, so
@@ -73,6 +76,7 @@ const Exec = struct {
     /// Normalized web_search query (phase 1, turn arena); dup_of: earlier call in this round.
     search_norm: ?[]const u8 = null,
     dup_of: ?usize = null,
+    output: ?[]const u8 = null,
     prog: Prog = undefined,
     // the call's own numbering snapshot: read-only turn searches, local table filled by the call
     ctx: tool.Ctx = undefined,
@@ -102,16 +106,32 @@ fn hostOf(url: []const u8) []const u8 {
     return after[0 .. std.mem.indexOfAny(u8, after, "/:?#") orelse after.len];
 }
 
+/// Why the gate asks: `text` is what the model reads on a no, `reason` what a page shows.
+/// `closed`: nobody is asked, it does not run.
+const Gate = struct { text: []u8, reason: []const u8, closed: bool = false };
+
 /// The injection gate (owner: ENFORCE): a fetch_url that hosts.zig wants asked about, a search
 /// with a key in it, and once the turn read untrusted content any mcp__* call, need approval in
 /// every mode (auto/manual alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
 /// for its host in this conversation. Returns the refusal reason when gated; else `obj` has the
 /// address as the page wrote it that gave it.
-fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?[]u8 {
+fn gateReason(a: std.mem.Allocator, o: *Outcome, env: Env, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?Gate {
+    const decides = env.decides and env.mode != .manual;
     if (std.mem.eql(u8, name, "fetch_url")) {
         const url = tool.str(obj.*, "url") orelse "";
         if (o.urlAllowed(url)) return null;
-        const why = switch (try hosts.weigh(a, url, .{ .chat = try o.chat(conversation), .foreign = o.foreign and !o.pages_free, .said = o.said })) {
+        const look: hosts.Look = .{ .chat = try o.chat(conversation), .foreign = o.foreign and !o.pages_free, .said = o.said };
+        if (decides) switch (try link_gate.decide(a, url, look, conversation, env.judge)) {
+            .no => |n| return .{ .text = try a.dupe(u8, n.text()), .reason = @tagName(n), .closed = true },
+            .open => |u| {
+                if (u.judged) try o.judged.append(a, try a.dupe(u8, u.url));
+                if (std.mem.eql(u8, u.url, url)) return null;
+                obj.* = try obj.clone(a); // the call itself stays as the model wrote it
+                try obj.put(a, "url", .{ .string = u.url });
+                return null;
+            },
+        };
+        const why = switch (try hosts.weigh(a, url, look)) {
             .ask => |why| why,
             .open => |u| {
                 if (std.mem.eql(u8, u, url)) return null;
@@ -121,24 +141,84 @@ fn gateReason(a: std.mem.Allocator, o: *Outcome, conversation: []const u8, name:
             },
         };
         const host = hostOf(url);
-        return try std.fmt.allocPrint(a, "blocked: {s}; fetch_url to {s} needs approval", .{ why.text(), if (host.len > 0) host else url });
+        const text = try std.fmt.allocPrint(a, "blocked: {s}; fetch_url to {s} needs approval", .{ why.text(), if (host.len > 0) host else url });
+        return .{ .text = text, .reason = if (why == .secret) "holds_key" else "untrusted_text" };
     }
     if (std.mem.eql(u8, name, "web_search")) {
         if (!url_out.wordsCarry(tool.str(obj.*, "query") orelse "", o.said)) return null;
-        return try a.dupe(u8, "blocked: the search looks like it holds a key; web_search needs approval");
+        if (decides) return .{ .text = try a.dupe(u8, "not sent: the search looks like it holds a key. Search without it."), .reason = "holds_key", .closed = true };
+        return .{ .text = try a.dupe(u8, "blocked: the search looks like it holds a key; web_search needs approval"), .reason = "holds_key" };
     }
     if (!o.tainted) return null;
-    if (std.mem.startsWith(u8, name, "mcp__")) return try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; {s} needs approval", .{name});
+    if (std.mem.startsWith(u8, name, "mcp__")) return .{ .text = try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; {s} needs approval", .{name}), .reason = "untrusted_text" };
     return null;
+}
+
+/// What the client's hooks see: not the server's own tools for a sandbox or a look at the list.
+fn hooked(name: []const u8) bool {
+    return std.mem.eql(u8, name, "web_search") or std.mem.eql(u8, name, "fetch_url") or std.mem.startsWith(u8, name, "mcp__");
+}
+
+/// Ask the client's hooks (`tool_hook` out, the answer on /zinc/tools/approve). Before a call
+/// (`done` null): why it must not run, or null. After one: what to put under its result. A call
+/// whose hooks cannot be asked, or give no answer in time, does not run.
+fn askHook(env: Env, o: *Outcome, sink: Sink, conversation: []const u8, id: []const u8, name: []const u8, args: Value, done: ?struct { ok: bool, text: []const u8 }) !?[]const u8 {
+    const a = o.arena.allocator();
+    const unasked = "a hook of the user's could not be asked.";
+    if (!sink.can_ask) return if (done == null) "Not run: " ++ unasked else null;
+    var idb: [approvals.id_len]u8 = undefined;
+    const ask = try a.dupe(u8, approvals.nextId(&idb));
+    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_hook", .id = ask, .call = id, .name = name, .args = args, .stage = if (done == null) "before" else "after", .ok = if (done) |d| d.ok else true, .text = if (done) |d| try @import("../../app/terminal_chat/screen/text.zig").utf8Clean(a, d.text) else "", .conversation = conversation }, .{});
+    const pend = try approvals.register(ask, conversation, name);
+    sink.send(.{ .zinc = ev }) catch |e| {
+        approvals.drop(ask, pend);
+        return e;
+    };
+    var note: []const u8 = "";
+    const d = try approvals.waitNote(pend, ask, env.hooks.wait_ms, .{ .ctx = sink.ctx, .tick = sink.tick, .cancel = sink.answer_now, .stop = sink.stopped }, a, &note);
+    if (done != null) return if (note.len > 0) note else null;
+    if (d != .deny) return null;
+    if (note.len > 0) return note;
+    return if (cutNow(sink) != null) null else "Not run: " ++ unasked; // (cut: the caller cancels)
+}
+
+/// The turn was stopped, or told to answer now: a wait that ended for that is no yes.
+fn cutNow(sink: Sink) ?Cut {
+    if (sink.isStopped()) return .stop;
+    return if (sink.answer_now != null and sink.answer_now.?.load(.acquire)) .answer_now else null;
+}
+
+/// A call that a hook of the client's stopped.
+fn hookStop(o: *const Outcome, sink: Sink, a: std.mem.Allocator, id: []const u8, name: []const u8, args: Value, why: []const u8) !Called {
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "Stopped by a hook", .ms = 0, .preview = try tool.clip(a, why, 300), .text = why };
+    try sendEnd(a, sink, step);
+    return .{ .step = step, .text = why };
+}
+
+/// What Zinc itself decided not to do: the model reads why, nobody is asked.
+fn closedStep(o: *const Outcome, sink: Sink, a: std.mem.Allocator, id: []const u8, name: []const u8, args: Value, obj: std.json.ObjectMap, gate: Gate) !Called {
+    const summary = if (std.mem.eql(u8, name, "fetch_url")) "Not opened" else "Not sent";
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = summary, .ms = 0, .preview = "", .reason = gate.reason, .text = gate.text, .description = tool.str(obj, "description") orelse "" };
+    try sendEnd(a, sink, step);
+    return .{ .step = step, .text = gate.text };
+}
+
+/// How far the widest yes to this question goes, as the code below holds it: a gated page
+/// opens its site for the chat, any other gated call runs once, and in manual mode "always"
+/// covers the tool for the chat (a plain "allow" is once).
+fn yesCovers(gated: bool, name: []const u8) []const u8 {
+    if (!gated) return "tool_in_chat";
+    return if (std.mem.eql(u8, name, "fetch_url")) "site_in_chat" else "once";
 }
 
 /// The approval round trip (`tool_approval` out, wait, deny/always back), shared by
 /// the manual ask and the injection gate. `gated_reason` (non-null: gate) or null
 /// (manual): decides the no-ask refusal text and whether "always" is remembered.
 /// Returns .allow to run, or the finished blocked/denied call (step returned).
-fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: []const u8, name: []const u8, args: Value, obj: std.json.ObjectMap, gated_reason: ?[]u8) !union(enum) { allow, blocked: Step } {
+fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: []const u8, name: []const u8, args: Value, obj: std.json.ObjectMap, gate: ?Gate) !union(enum) { allow, blocked: Step } {
     const a = o.arena.allocator();
-    var step: Step = .{ .id = id, .name = name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
+    const gated_reason: ?[]u8 = if (gate) |g| g.text else null;
+    var step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
     if (!sink.can_ask) {
         if (gated_reason) |r| {
             step.summary = "Blocked (tainted turn)";
@@ -150,7 +230,7 @@ fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: 
         try sendEnd(a, sink, step);
         return .{ .blocked = step };
     }
-    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .id = id, .name = name, .args = args, .description = step.description, .conversation = conversation }, .{});
+    const ev = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_approval", .id = id, .after = o.after, .name = name, .args = args, .description = step.description, .conversation = conversation, .reason = if (gate) |g| g.reason else "manual_mode", .scope = yesCovers(gate != null, name) }, .{});
     // registered before it is announced: a decision sent the instant it arrives finds it
     const pend = try approvals.register(id, conversation, name);
     sink.send(.{ .zinc = ev }) catch |e| {
@@ -173,7 +253,7 @@ fn askApproval(o: *Outcome, env: Env, conversation: []const u8, sink: Sink, id: 
 /// Run one step's calls. Serial (today's path) unless env.parallel and more than one call:
 /// approvals are still asked one by one on this thread, in call order; the approved calls
 /// then run together, at most parallel_max at a time, except the serial ones (run_code,
-/// MCP) which run alone in order. Results are merged into the turn in call order, so
+/// MCP tools that do not say they only read) which run alone in order. Results are merged into the turn in call order, so
 /// source numbers and the model-facing text are exactly as if run one by one.
 pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const tool_call.Parsed, sink: Sink, cut_in: ?Cut) ![]Called {
     const a = o.arena.allocator();
@@ -183,7 +263,7 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
         const out = try a.alloc(Called, calls.len);
         for (calls, out) |p, *c| {
             if (cut == null and sink.isStopped()) cut = .stop;
-            c.* = try callOneFlag(o, env, conversation, p.name, p.arguments, true, sink, cut, null);
+            c.* = try callOneFlag(o, env, conversation, p.name, p.arguments, shownId(p), true, sink, cut, null);
         }
         return out;
     }
@@ -200,22 +280,32 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
     for (calls, exs, skip, approved, 0..) |p, *e, *sk, *ap, i| {
         if (cut == null and sink.isStopped()) cut = .stop;
         if (cut) |why| {
-            sk.* = try cancelledStep(o, sink, null, p.name, p.arguments, why);
+            sk.* = try cancelledStep(o, sink, shownId(p), p.name, p.arguments, why);
             continue;
         }
         const t = env.reg.find(p.name) orelse return error.NoSuchTool;
         const args0: Value = std.json.parseFromSliceLeaky(Value, a, p.arguments, .{}) catch .{ .object = .empty };
         if (env.harness) if (try schemaProblem(a, env, p.name, args0)) |problem| {
             const names = try availableNames(a, env, null);
-            sk.* = try schemaStep(o, sink, p.name, p.arguments, problem, names);
+            sk.* = try schemaStep(o, sink, shownId(p), p.name, p.arguments, problem, names);
             continue;
         };
         var idb: [approvals.id_len]u8 = undefined;
-        const id = try a.dupe(u8, approvals.nextId(&idb));
+        const id = shownId(p) orelse try a.dupe(u8, approvals.nextId(&idb));
         const args: Value = args0;
         const obj = if (args == .object) args.object else std.json.ObjectMap.empty;
         e.t = t;
         e.obj = obj; // (the gate can change it)
+        if (env.hooks.before and hooked(t.name)) {
+            if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| {
+                sk.* = try hookStop(o, sink, a, id, t.name, args, why);
+                continue;
+            }
+            if (cutNow(sink)) |why| {
+                sk.* = try cancelledStep(o, sink, id, p.name, p.arguments, why);
+                continue;
+            }
+        }
         // Same round, same search twice: the later call is answered from the earlier one's
         // merged results (phase 3), never run twice. Near-duplicates count (cites.normQuery).
         if (std.mem.eql(u8, t.name, "web_search")) {
@@ -229,7 +319,11 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
                 };
             }
         }
-        const gated = try gateReason(a, o, conversation, t.name, &e.obj);
+        const gated = try gateReason(a, o, env, conversation, t.name, &e.obj);
+        if (gated) |g| if (g.closed) {
+            sk.* = try closedStep(o, sink, a, id, t.name, args, obj, g);
+            continue;
+        };
         const manual = gated == null and env.mode == .manual and !t.free and !approvals.alwaysAllowed(conversation, t.name);
         if (gated != null or manual) {
             switch (try askApproval(o, env, conversation, sink, id, t.name, args, obj, gated)) {
@@ -242,7 +336,7 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
         }
         const subject = tool.str(obj, t.subject) orelse "";
         const start = if (subject.len > 0) try std.fmt.allocPrint(a, "{s} \u{201c}{s}\u{201d}", .{ t.verb, subject }) else t.verb;
-        try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .name = t.name, .args = args, .description = tool.str(obj, "description") orelse "", .summary = start }, .{}) });
+        try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .after = o.after, .name = t.name, .args = args, .description = tool.str(obj, "description") orelse "", .summary = start }, .{}) });
         std.debug.print("zn: tool {s} (conversation {s})\n", .{ t.name, conversation });
         e.arena = .init(o.arena.child_allocator);
         const ea = e.arena.allocator();
@@ -273,7 +367,12 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
             continue;
         }
         if (exs[i].t.serial) {
+            const output = try Output.listen(env, exs[i].arena.allocator(), guard.sink, exs[i].id, exs[i].t.name, &exs[i].ctx);
             exs[i].run();
+            if (output) |x| {
+                x.flush(true) catch {};
+                exs[i].output = x.kept() catch null;
+            }
             i += 1;
             continue;
         }
@@ -286,10 +385,12 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
             var threads: [8]?std.Thread = @splat(null);
             // only the threads we spawn; the rest run here if spawning fails
             for (exs[i..j], 0..) |*e, k| {
+                e.ctx.in_order = true;
                 threads[k] = std.Thread.spawn(.{}, Exec.run, .{e}) catch null;
                 if (threads[k] == null) e.run();
             }
             for (threads[0 .. j - i]) |t| if (t) |th| th.join();
+            for (exs[i..j]) |*e| if (e.ctx.spill) |w| if (env.tenv.store) |st| st.writeWorkspace(e.arena.allocator(), conversation, w.name, w.data) catch {};
         }
         i = j;
     }
@@ -308,7 +409,7 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
             try out2.appendSlice(a, "Already searched this turn; its results were");
             for (out[d].step.sources) |src| try out2.print(a, " [{d}]", .{src.n});
             try out2.appendSlice(a, ". Open one with fetch_url, or search with different words.");
-            const step: Step = .{ .id = e.id, .name = e.t.name, .args = e.args, .ok = true, .summary = "Same search again", .ms = e.ms, .preview = try tool.clip(a, out2.items, 300), .text = out2.items, .description = tool.str(e.obj, "description") orelse "" };
+            const step: Step = .{ .after = o.after, .id = e.id, .name = e.t.name, .args = e.args, .ok = true, .summary = "Same search again", .ms = e.ms, .preview = try tool.clip(a, out2.items, 300), .text = out2.items, .description = tool.str(e.obj, "description") orelse "" };
             try sendEnd(a, sink, step);
             c.* = .{ .step = step, .text = out2.items };
             e.release();
@@ -321,17 +422,25 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
         const res = try tool.intoTurn(&o.cites, a, raw);
         // intoTurn may hand back slices into the worker's arena (no renumbering): copy
         // everything the turn keeps into the turn arena before freeing that arena.
-        const text = try a.dupe(u8, try tool.clip(a, res.text, env.tenv.max_result));
+        var text: []const u8 = try a.dupe(u8, try tool.clip(a, res.text, env.tenv.max_result));
+        if (env.hooks.after and sink.can_ask and hooked(e.t.name)) if (try askHook(env, o, sink, conversation, e.id, e.t.name, e.args, .{ .ok = res.ok, .text = text })) |more| {
+            text = try std.mem.concat(a, u8, &.{ text, more });
+        };
         const srcs = try a.alloc(tool.Source, res.sources.len);
         for (res.sources, srcs) |s, *d| {
             d.* = .{ .n = s.n, .title = try a.dupe(u8, s.title), .url = try a.dupe(u8, s.url), .domain = try a.dupe(u8, s.domain), .date = try a.dupe(u8, s.date), .icon = if (s.icon) |ic| try a.dupe(u8, ic) else null };
         }
         const files = try a.alloc(tool.FileOut, res.files.len);
         for (res.files, files) |s, *d| d.* = .{ .name = try a.dupe(u8, s.name), .url = try a.dupe(u8, s.url) };
-        var step: Step = .{ .id = e.id, .name = e.t.name, .args = e.args, .ok = res.ok, .summary = try a.dupe(u8, res.summary), .ms = e.ms, .preview = try a.dupe(u8, try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300)), .description = tool.str(e.obj, "description") orelse "" };
+        var step: Step = .{ .after = o.after, .id = e.id, .name = e.t.name, .args = e.args, .ok = res.ok, .summary = try a.dupe(u8, res.summary), .ms = e.ms, .preview = try a.dupe(u8, try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300)), .description = tool.str(e.obj, "description") orelse "" };
         step.text = text;
+        if (e.output) |x| step.output = try a.dupe(u8, x);
         step.sources = srcs;
         step.files = files;
+        if (res.file) |x| {
+            step.file = .{ .path = try a.dupe(u8, x.path), .added = x.added, .removed = x.removed, .lines = x.lines };
+            step.diff = try a.dupe(u8, res.diff);
+        }
         o.next_source = o.cites.next();
         try been(o, conversation, e.t, e.obj, srcs, res.links);
         try sendPaid(a, sink, res);
@@ -342,6 +451,98 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
     return out;
 }
 
+pub fn shownId(p: tool_call.Parsed) ?[]const u8 {
+    return if (p.live_id.len > 0) p.live_id else null;
+}
+
+/// A call the page saw written and that becomes no step.
+pub fn dropShown(a: std.mem.Allocator, sink: Sink, id: []const u8, reason: []const u8) !void {
+    if (id.len > 0) try live_call.sendDrop(a, sink, id, reason);
+}
+
+test "a stored step keeps the end of a long output, marked" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var o: Output = .{ .a = arena.allocator(), .sink = undefined, .id = "t" };
+    for (0..5000) |i| {
+        var line: [16]u8 = undefined;
+        try o.remember(try std.fmt.bufPrint(&line, "line {d}\n", .{i}));
+    }
+    const s = (try o.kept()).?;
+    try std.testing.expect(std.mem.startsWith(u8, s, "[... earlier output cut]\nline "));
+    try std.testing.expect(std.mem.endsWith(u8, s, "line 4999\n") and s.len <= Output.keep + 32);
+}
+
+/// run_code's output for the page while it runs (`tool_progress` with `output`): whole lines,
+/// at most 4 KB an event.
+const Output = struct {
+    a: std.mem.Allocator,
+    sink: Sink,
+    id: []const u8,
+    under: ?tool.Ctx.Emit = null, // the prefill of the result
+    buf: std.ArrayList(u8) = .empty,
+    last: u64 = 0,
+    all: std.ArrayList(u8) = .empty,
+    cut: bool = false,
+
+    const most = 4096;
+    const keep = 16 * 1024;
+
+    fn put(ctx: *anyopaque, bytes: []const u8) void {
+        const o: *Output = @ptrCast(@alignCast(ctx));
+        if (o.under) |u| u.put(bytes);
+        o.remember(bytes) catch {};
+        o.buf.appendSlice(o.a, bytes) catch return;
+        if (o.buf.items.len >= most or nowMs() -| o.last >= 100) o.flush(false) catch {};
+    }
+
+    fn remember(o: *Output, bytes: []const u8) !void {
+        try o.all.appendSlice(o.a, bytes);
+        if (o.all.items.len <= 2 * keep) return;
+        std.mem.copyForwards(u8, o.all.items, o.all.items[o.all.items.len - keep ..]);
+        o.all.items.len = keep;
+        o.cut = true;
+    }
+
+    /// What the stored step keeps: the end, from a line's start, marked when cut.
+    fn kept(o: *const Output) !?[]const u8 {
+        var s = o.all.items;
+        if (s.len == 0) return null;
+        const cut = o.cut or s.len > keep;
+        if (s.len > keep) s = s[s.len - keep ..];
+        if (!cut) return try live_call.clean(o.a, s);
+        if (std.mem.indexOfScalar(u8, s, '\n')) |at| if (at + 1 < s.len) {
+            s = s[at + 1 ..];
+        };
+        return try std.mem.concat(o.a, u8, &.{ "[... earlier output cut]\n", try live_call.clean(o.a, s) });
+    }
+
+    /// `all`: the unended last line too.
+    fn flush(o: *Output, all: bool) !void {
+        var done: usize = 0;
+        while (done < o.buf.items.len) {
+            const left = o.buf.items[done..];
+            const head = left[0..@min(left.len, most)];
+            var n = if (std.mem.lastIndexOfScalar(u8, head, '\n')) |at| at + 1 else 0;
+            if (n == 0) n = if (left.len >= most) live_call.wholeChars(head) else if (all) left.len else break;
+            try o.sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(o.a, .{ .type = "tool_progress", .id = o.id, .output = try live_call.clean(o.a, left[0..n]) }, .{}) });
+            done += n;
+            o.last = nowMs();
+        }
+        std.mem.copyForwards(u8, o.buf.items, o.buf.items[done..]);
+        o.buf.items.len -= done;
+    }
+
+    /// The call's emit with the page listening to it, for run_code in a web chat.
+    fn listen(env: Env, a: std.mem.Allocator, sink: Sink, id: []const u8, name: []const u8, ctx: *tool.Ctx) !?*Output {
+        if (!env.live or !std.mem.eql(u8, name, "run_code")) return null;
+        const o = try a.create(Output);
+        o.* = .{ .a = a, .sink = sink, .id = id, .under = ctx.emit };
+        ctx.emit = .{ .ctx = o, .f = put };
+        return o;
+    }
+};
+
 /// A call that is not run, as a step (its tool turn tells the model so). `id_in`: the id
 /// its tool_start already carried, else a new one.
 pub fn cancelledStep(o: *Outcome, sink: Sink, id_in: ?[]const u8, name: []const u8, arguments: []const u8, why: Cut) !Called {
@@ -349,31 +550,36 @@ pub fn cancelledStep(o: *Outcome, sink: Sink, id_in: ?[]const u8, name: []const 
     var idb: [approvals.id_len]u8 = undefined;
     const id = id_in orelse try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = std.json.parseFromSliceLeaky(Value, a, arguments, .{}) catch .{ .object = .empty };
-    const step: Step = .{ .id = id, .name = name, .args = args, .ok = false, .summary = why.summary(), .ms = 0, .preview = "", .text = why.text() };
+    const step: Step = .{ .after = o.after, .id = id, .name = name, .args = args, .ok = false, .summary = why.summary(), .ms = 0, .preview = "", .text = why.text() };
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = step.text };
 }
 
 pub fn callOne(o: *Outcome, env: Env, conversation: []const u8, name: []const u8, arguments: []const u8, ask: bool, sink: Sink) !Called {
-    return callOneFlag(o, env, conversation, name, arguments, ask, sink, null, null);
+    return callOneFlag(o, env, conversation, name, arguments, null, ask, sink, null, null);
 }
 
-pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8, arguments: []const u8, ask: bool, sink: Sink, cut: ?Cut, stream: ?StreamCtx) !Called {
-    if (cut) |why| return cancelledStep(o, sink, null, name, arguments, why);
+pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []const u8, arguments: []const u8, id_in: ?[]const u8, ask: bool, sink: Sink, cut: ?Cut, stream: ?StreamCtx) !Called {
+    if (cut) |why| return cancelledStep(o, sink, id_in, name, arguments, why);
     const a = o.arena.allocator();
     const t = env.reg.find(name) orelse return error.NoSuchTool;
     const args0: Value = std.json.parseFromSliceLeaky(Value, a, arguments, .{}) catch .{ .object = .empty };
     if (env.harness) if (try schemaProblem(a, env, name, args0)) |problem| {
         const names = try availableNames(a, env, null);
-        return schemaStep(o, sink, name, arguments, problem, names);
+        return schemaStep(o, sink, id_in, name, arguments, problem, names);
     };
     var idb: [approvals.id_len]u8 = undefined;
-    const id = try a.dupe(u8, approvals.nextId(&idb));
+    const id = id_in orelse try a.dupe(u8, approvals.nextId(&idb));
     const args: Value = args0;
     var obj = if (args == .object) args.object else std.json.ObjectMap.empty;
-    var step: Step = .{ .id = id, .name = t.name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
+    var step: Step = .{ .after = o.after, .id = id, .name = t.name, .args = args, .ok = false, .summary = "", .ms = 0, .preview = "", .description = tool.str(obj, "description") orelse "" };
 
-    const gated = try gateReason(a, o, conversation, t.name, &obj);
+    if (env.hooks.before and hooked(t.name)) {
+        if (try askHook(env, o, sink, conversation, id, t.name, args, null)) |why| return hookStop(o, sink, a, id, t.name, args, why);
+        if (cutNow(sink)) |why| return cancelledStep(o, sink, id, name, arguments, why); // no hook said yes
+    }
+    const gated = try gateReason(a, o, env, conversation, t.name, &obj);
+    if (gated) |g| if (g.closed) return closedStep(o, sink, a, id, t.name, args, obj, g);
     const manual = gated == null and env.mode == .manual and !t.free and !approvals.alwaysAllowed(conversation, t.name);
     if (ask and (gated != null or manual)) {
         switch (try askApproval(o, env, conversation, sink, id, t.name, args, obj, gated)) {
@@ -383,7 +589,7 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
     }
     const subject = tool.str(obj, t.subject) orelse "";
     const start = if (subject.len > 0) try std.fmt.allocPrint(a, "{s} \u{201c}{s}\u{201d}", .{ t.verb, subject }) else t.verb;
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .name = t.name, .args = args, .description = step.description, .summary = start }, .{}) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_start", .id = id, .after = o.after, .name = t.name, .args = args, .description = step.description, .summary = start }, .{}) });
     std.debug.print("zn: tool {s} (conversation {s})\n", .{ t.name, conversation });
     const t0 = nowMs();
     var ctx: tool.Ctx = .{ .arena = a, .env = env.tenv, .conversation = conversation, .first_source = o.next_source, .turn = &o.cites, .reg = env.reg, .harness_warm = o.harness_warm, .prefetch = if (std.mem.eql(u8, t.name, "web_search")) env.tenv.prefetch else null };
@@ -399,7 +605,8 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
     // on the worker at the first emitted byte. run_code emits its result's
     // prefix live on both paths (one-shot and warm shells).
     var streamer: ?*Streamer = null;
-    if (env.prefill != null and stream != null) {
+    const after = env.hooks.after and sink.can_ask and hooked(t.name); // (it may add to the result)
+    if (env.prefill != null and stream != null and !after) {
         const sc = stream.?;
         const pp: *?*Streamer = sc.pending;
         const first = pp.* == null;
@@ -414,6 +621,7 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
             pp.* = s;
         }
     }
+    const output = try Output.listen(env, a, sink, id, t.name, &ctx);
     // the grow ticket's slot is free while the tool runs
     if (env.prefill) |pf| if (pf.release_for_tool) |rel| rel(pf.ctx);
     // Worker started: failure to merge/clip must join it and roll back, never
@@ -423,8 +631,12 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
         if (s.began()) env.prefill.?.rollback(env.prefill.?.ctx);
     };
     const raw: tool.Result = t.call(t, &ctx, obj) catch |e| .{ .ok = false, .text = try std.fmt.allocPrint(a, "error: {s}", .{@errorName(e)}), .summary = @errorName(e) };
+    if (output) |x| x.flush(true) catch {};
     const res = try tool.intoTurn(&o.cites, a, raw); // one number per page across the turn
-    const text = try tool.clip(a, res.text, env.tenv.max_result);
+    var text = try tool.clip(a, res.text, env.tenv.max_result);
+    if (after) if (try askHook(env, o, sink, conversation, id, t.name, args, .{ .ok = res.ok, .text = text })) |more| {
+        text = try std.mem.concat(a, u8, &.{ text, more });
+    };
     if (streamer) |s| {
         s.finish(text, env.tenv.max_result);
         if (s.isBad()) {
@@ -437,8 +649,11 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
     step.ms = nowMs() - t0;
     step.preview = try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300);
     step.text = text;
+    if (output) |x| step.output = try x.kept();
     step.sources = res.sources;
     step.files = res.files;
+    step.file = res.file;
+    if (res.file != null) step.diff = res.diff;
     o.next_source = o.cites.next();
     try been(o, conversation, t, obj, res.sources, res.links);
     try sendPaid(a, sink, res);
@@ -450,7 +665,10 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
 fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.json.ObjectMap, sources: []const tool.Source, links: []const []const u8) !void {
     if (std.mem.eql(u8, t.name, "web_search")) for (sources) |src| hosts.found(try o.chat(conversation), src.url);
     if (std.mem.eql(u8, t.name, "fetch_url")) {
-        hosts.visited(try o.chat(conversation), tool.str(obj, "url") orelse "");
+        const opened = tool.str(obj, "url") orelse "";
+        for (o.judged.items) |u| {
+            if (std.mem.eql(u8, u, opened)) break;
+        } else hosts.visited(try o.chat(conversation), opened);
         hosts.offer(try o.chat(conversation), links);
     }
     if (!t.untrusted) return;
@@ -473,6 +691,29 @@ fn sendPaid(a: std.mem.Allocator, sink: Sink, r: tool.Result) !void {
     try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "paid", .by = r.by, .dollars = r.dollars, .trouble = r.trouble }, .{}) });
 }
 
+/// A finished step in words, for a page's list of steps: "Searched “x”", "Ran code".
+/// (The model's own `description` is beside it, when it wrote one.)
+pub fn doneLabel(a: std.mem.Allocator, name: []const u8, args: Value, ok: bool) ![]const u8 {
+    const Words = struct { name: []const u8, did: []const u8, not: []const u8, arg: []const u8 = "" };
+    const w: Words = for ([_]Words{
+        .{ .name = "web_search", .did = "Searched", .not = "search", .arg = "query" },
+        .{ .name = "fetch_url", .did = "Read", .not = "read", .arg = "url" },
+        .{ .name = "read_file", .did = "Read", .not = "read", .arg = "name" },
+        .{ .name = "search_files", .did = "Searched files for", .not = "search files for", .arg = "query" },
+        .{ .name = "write_file", .did = "Wrote", .not = "write", .arg = "path" },
+        .{ .name = "edit_file", .did = "Edited", .not = "edit", .arg = "path" },
+        .{ .name = "run_code", .did = "Ran code", .not = "run code" },
+    }) |x| {
+        if (std.mem.eql(u8, x.name, name)) break x;
+    } else return std.fmt.allocPrint(a, "{s} {s}", .{ if (ok) "Used" else "Could not use", name });
+    // (a program that ran and failed still ran; `ok` says it failed)
+    const ran = ok or std.mem.eql(u8, name, "run_code");
+    const head = if (ran) w.did else try std.fmt.allocPrint(a, "Could not {s}", .{w.not});
+    const v: ?Value = if (args == .object) args.object.get(w.arg) else null;
+    const subject = if (v) |x| if (x == .string) x.string else "" else "";
+    return if (subject.len == 0) head else std.fmt.allocPrint(a, "{s} \u{201c}{s}\u{201d}", .{ head, subject });
+}
+
 pub fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .description = s.description }, .{}) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .done = try doneLabel(a, s.name, s.args, s.ok), .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description, .reason = if (s.reason.len > 0) s.reason else null }, .{ .emit_null_optional_fields = false }) });
 }

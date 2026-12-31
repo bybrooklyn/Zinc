@@ -21,13 +21,16 @@ const nobody = coder.nobody;
 const Coder = coder.Coder;
 const changes = coder.changes;
 const couldNot = coder.couldNot;
+const answerTo = @import("questions.zig").answerTo;
 pub const bad = coder.bad;
 pub const Answer = Coder.Answer;
 const agent_file = Coder.agent_file;
 
 /// Run one call and show it. `stop`: the model is stuck, so the exchange ends.
 pub fn call(c: *Coder, a: Allocator, x: Call, sink: Sink) !Answer {
-    return if (c.ground) |g| g.call(c, a, x, sink) else c.callHere(a, x, sink);
+    var y = x;
+    y.args = try @import("../../permissions/arg_names.zig").right(a, x.name, x.args);
+    return if (c.ground) |g| g.call(c, a, y, sink) else c.callHere(a, y, sink);
 }
 
 pub fn callHere(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
@@ -119,6 +122,17 @@ pub fn ofPlugin(a: Allocator, t: *const plugins_zig.Tool, o: std.json.ObjectMap)
 
 /// The user's PreToolUse hooks. An answer: the call does not run. They may change a command.
 pub fn before(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+    return c.vet(a, x, sink, true);
+}
+
+/// `before` for a call that the server runs. It comes while a reply streams, outside the
+/// subagents' lock: `waited` is then another call's, and is left alone.
+pub fn beforeTheirs(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
+    x.args = try @import("../../permissions/arg_names.zig").right(a, x.name, x.args);
+    return c.vet(a, x, sink, false);
+}
+
+pub fn vet(c: *Coder, a: Allocator, x: *Call, sink: Sink, ours: bool) !?Answer {
     const h = c.hooks orelse return null;
     if (!h.any(.PreToolUse)) return null;
     const y = try c.asCommand(a, x.*);
@@ -129,7 +143,7 @@ pub fn before(c: *Coder, a: Allocator, x: *Call, sink: Sink) !?Answer {
     try more.put(a, "tool_use_id", .{ .string = x.id });
     const s = h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName(), sink) catch |e| return if (e == error.Interrupted) .{ .text = "Not run: the user broke in.", .stop = true } else e;
     var no = s.deny;
-    if (no == null) if (s.ask) |why| switch (try c.question(a, x.name, .{ .why = why, .always = "" }, sink)) {
+    if (no == null) if (s.ask) |why| switch (try if (ours) c.question(a, x.name, .{ .why = why, .always = "" }, sink) else answerTo(a, x.name, .{ .why = why, .always = "" }, sink)) {
         .no => |w| no = w orelse if (sink.approve == null) try std.fmt.allocPrint(a, "it wants the user asked first, and nobody is here ({s})", .{why}) else "The user said no.",
         else => {},
     };
@@ -181,14 +195,14 @@ pub fn run(c: *Coder, a: Allocator, x: Call, sink: Sink, shown: *bool) !Result {
     const o = v.object;
     if (std.mem.eql(u8, x.name, "run_command")) {
         if (try c.plugins.refuses(a, tool.str(o, "command") orelse "")) |why| return .{ .ok = false, .text = why, .summary = "Not run", .preview = why };
-        return c.shell(a, o, sink);
+        return if (c.whole and !c.planning) c.anywhere(a, o, sink) else c.shell(a, o, sink);
     }
     if (std.mem.eql(u8, x.name, "background")) return c.background(a, o, sink);
     if (std.mem.eql(u8, x.name, ask_zig.name)) {
         const f = sink.questions orelse return bad(a, x.name, "nobody is here to answer: decide yourself and say what you chose");
         const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
         defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
-        return ask_zig.run(a, o, sink.ctx, f);
+        return ask_zig.run(a, o, sink.ctx, f, &c.wish);
     }
     if (std.mem.eql(u8, x.name, "skill")) return c.skill(a, o);
     if (std.mem.eql(u8, x.name, "memory")) return @import("../../memory/memory_tool.zig").call(c, a, o, sink);

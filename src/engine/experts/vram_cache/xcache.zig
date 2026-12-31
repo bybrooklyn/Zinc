@@ -94,6 +94,7 @@ pub fn envOpts() xslots.Opts {
         o.empty_fills = o.fills;
     }
     if (libc.getenv("ZINC_XCACHE_EMPTY_FILLS")) |v| o.empty_fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.empty_fills);
+    if (libc.getenv("ZINC_XCACHE_PER_TOKEN")) |v| o.per_token = v[0] != '0';
     o.rebal = 128;
     if (libc.getenv("ZINC_XCACHE_FLOOR")) |v| xshares.floor = std.fmt.parseInt(usize, std.mem.span(v), 10) catch xshares.floor;
     if (libc.getenv("ZINC_XCACHE_REBAL_MARGIN")) |v| {
@@ -424,6 +425,7 @@ pub const XCache = struct {
     pub const waitFills = quotas_zig.waitFills;
     pub const heldBytes = quotas_zig.heldBytes;
     pub const setQuota = quotas_zig.setQuota;
+    pub const rebuild = quotas_zig.rebuild;
     pub const setQuotas = quotas_zig.setQuotas;
     pub const setTwo = quotas_zig.setTwo;
     pub const rebalanceTwo = quotas_zig.rebalanceTwo;

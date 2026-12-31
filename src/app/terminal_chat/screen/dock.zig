@@ -345,6 +345,7 @@ pub const Dock = struct {
     pub const show = box_zig.show;
     pub const draw = box_zig.draw;
     pub const box = box_zig.box;
+    pub const typed = box_zig.typed;
     pub const lines = box_zig.lines;
     pub const asking = box_zig.asking;
     pub const button = box_zig.button;
@@ -385,23 +386,13 @@ pub const Dock = struct {
     pub const send = mouse_rows.send;
 };
 
-/// As many of the parts of `s` as fit in `width`: the speed goes first, then those from the left on,
-/// so that how full the chat is and what it cost stay the longest.
+/// As many of the parts of `s` as fit in `width`: they go from the end.
 pub fn fitting(b: []u8, s: []const u8, width: usize) []const u8 {
     if (s.len > b.len) return "";
     var r = b[0..s.len];
     @memcpy(r, s);
-    if (text.width(r) > width) if (std.mem.indexOf(u8, r, "tok/s")) |at| {
-        const from = if (std.mem.lastIndexOf(u8, r[0..at], text.sep)) |i| i else at;
-        const to = std.mem.indexOfPos(u8, r, at, text.sep) orelse r.len;
-        const drop_end = if (to < r.len) to + text.sep.len else to;
-        if (from > 0 or drop_end < r.len) {
-            std.mem.copyForwards(u8, r[from..], r[drop_end..]);
-            r = r[0 .. r.len - (drop_end - from)];
-        }
-    };
-    while (text.width(r) > width) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else r[0..0];
-    return r;
+    while (text.width(r) > width) r = if (std.mem.lastIndexOf(u8, r, text.sep)) |i| r[0..i] else r[0..0];
+    return std.mem.trimEnd(u8, r, " ");
 }
 
 /// `s` without the spaces that stand past `width`.

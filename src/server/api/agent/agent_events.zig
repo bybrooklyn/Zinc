@@ -13,6 +13,7 @@ pub const stops = @import("../../../engine/text_generation/choosing_words/stops.
 const shutdown = @import("../../../operating_systems/shutdown.zig");
 const agent = @import("agent.zig");
 pub const loop = agent.loop;
+const live_call = @import("../../live_call.zig");
 
 /// Between the layers that read a picture: a keep-alive, and the end when the client left.
 pub const Looking = struct {
@@ -31,6 +32,14 @@ pub const Reading = struct {
     lm: *const engine.Session,
     total: usize,
     said: usize = 0,
+    fd: ?libc.fd_t = null,
+
+    /// /stop, or the client gone, inside a chunk.
+    pub fn look(ctx: *anyopaque) anyerror!void {
+        const r: *Reading = @ptrCast(@alignCast(ctx));
+        if (r.sink.isStopped()) return error.ClientDisconnected;
+        if (r.fd) |f| try http.checkConnection(f);
+    }
 
     pub fn chunk(ctx: *anyopaque) anyerror!void {
         const r: *Reading = @ptrCast(@alignCast(ctx));
@@ -56,6 +65,8 @@ pub const Live = struct {
     end_think: ?u32 = null,
     reasoning: usize = 0,
     call_n: usize = 0, // tokens of the call being written
+    writing: ?*live_call.Writing = null, // the web chat's view of it
+    call_ids: std.ArrayList([]const u8) = .empty, // per call of `calls`, "" when not shown
 
     fn ping(ctx: *anyopaque) anyerror!void {
         const s: *loop.Sink = @ptrCast(@alignCast(ctx));
@@ -76,6 +87,7 @@ pub const Live = struct {
         try l.filt.push(l.a, l.text.items, &l.safe);
         try l.dec.feed(l.safe.items, l, onEvent);
         if (l.dec.mode == .tool_call) {
+            if (l.writing) |w| try w.feed(l.dec.tool_buf.items);
             if (l.call_n % 8 == 0) try l.sink.send(.{ .writing = .{ .tokens = l.call_n, .body = l.dec.tool_buf.items } });
             l.call_n += 1;
         } else l.call_n = 0;
@@ -89,7 +101,10 @@ pub const Live = struct {
         switch (ev.kind) {
             .thinking => try l.sink.send(.{ .reasoning = ev.data }),
             .text => try l.sink.send(.{ .content = ev.data }),
-            .tool_call => try l.calls.append(l.a, try l.a.dupe(u8, ev.data)),
+            .tool_call => {
+                try l.calls.append(l.a, try l.a.dupe(u8, ev.data));
+                try l.call_ids.append(l.a, if (l.writing) |w| try w.done(ev.data) else "");
+            },
             .stop => {},
         }
     }

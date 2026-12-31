@@ -1,5 +1,6 @@
 //! Prompts that still grow while a tool runs, and their slots.
 const std = @import("std");
+const caller = @import("../../../tenant.zig");
 pub const Snapshot = @import("../../../chats/snapshot.zig").Snapshot;
 pub const decode = @import("../decode.zig");
 const scheduler = @import("../scheduler.zig");
@@ -115,6 +116,7 @@ pub fn unparkGrows(s: *Scheduler) void {
             s.done(t, error.ClientDisconnected);
             continue; // active shrank
         }
+        caller.current = t.tenant;
         const slot = s.slots.pickIndex(t.prompt, t.images) catch |e| {
             if (e != error.AllBusy) { // only AllBusy retries: any other error ends it
                 s.retireReleased(t); // its slot is free: finish() would touch another request's session
@@ -141,9 +143,11 @@ pub fn beginParked(s: *Scheduler, t: *Ticket, slot: usize) !void {
     ss.prefixes = &s.cache;
     ss.images = t.images;
     defer ss.images = &.{};
+    caller.current = t.tenant;
+    defer caller.current = 0;
     const part = s.near(t.prompt);
     const r = try ss.reuse(t.prompt);
-    s.cache.claim(t.prompt, t.chat);
+    s.claim(t);
     s.cache.trim(); // as at begin
     // the parked prefix was fed on the old slot: this slot's state is what reuse left
     // (below the reused end it is refed from there, past it nothing is fed twice)

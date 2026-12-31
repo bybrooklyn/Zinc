@@ -423,9 +423,3 @@ pub fn choose(ordinal: c_int) void {
 test {
     _ = @import("hal_test.zig");
 }
-
-test "Cuda.loadSource refuses more headers than its tables hold" {
-    // 9 headers overflowed the [8] name/text tables before the guard.
-    const hs: [9]Header = @splat(.{ .name = "h", .text = "t" });
-    try std.testing.expectError(error.PtxLoadFailed, Cuda.loadSource("x", &hs));
-}

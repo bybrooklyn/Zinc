@@ -1,6 +1,7 @@
 //! `zn chat` as a client of a running `zn serve`: each turn is one streamed OpenAI chat
 //! request with the whole conversation, so the server's slots and prefix cache apply.
 const std = @import("std");
+const step_prof = @import("../permissions/step_prof.zig");
 const steps = @import("../coding/tools.zig");
 const libc = @import("../../../operating_systems/pc.zig").c;
 const sys_pc = @import("../../../operating_systems/pc.zig");
@@ -532,6 +533,8 @@ pub const Remote = struct {
             error.WriteFailed => _ = libc.shutdown(fd, libc.SHUT.WR), // it stopped reading: it may have said why
             else => return e,
         };
+        step_prof.sent();
+        defer step_prof.over();
         defer s.ev.deinit();
         errdefer s.out.deinit(r.gpa);
         errdefer s.think.deinit(r.gpa);
@@ -771,6 +774,7 @@ pub const Stream = struct {
             };
             const delta = c.get("delta") orelse continue;
             if (delta != .object) continue;
+            if (!s.r.begun) step_prof.words();
             if (str(delta.object.get("reasoning_content"))) |t| {
                 s.r.begun = true;
                 try s.think.appendSlice(s.r.gpa, t);

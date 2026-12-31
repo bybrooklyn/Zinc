@@ -13,6 +13,7 @@ const Flow = screen.Flow;
 const Spot = screen.Spot;
 const Shown = screen.Shown;
 const Screen = screen.Screen;
+const filled = Screen.filled;
 pub const seq = screen.seq;
 
 /// Rows, with an empty one behind them, also while the last line is still being written: what
@@ -195,7 +196,9 @@ pub fn put(s: *Screen, i: usize) !void {
     col = lead;
     const own = if (r.from == r.line) f.own else 0;
     var on = false;
+    const end = if (s.wipe != filled and std.mem.indexOf(u8, b[r.from..r.to], "█") != null) s.wipe else filled;
     while (k < to) {
+        if (b[k] != 0x1b and col >= end) break;
         const want = col >= m[0] and col < m[1] and col >= own;
         const j = k + if (b[k] == 0x1b) seq(b[k..to]) else text.next(b, k) - k;
         if (b[k] == 0x1b) {

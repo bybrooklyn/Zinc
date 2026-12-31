@@ -54,6 +54,19 @@ pub fn setQuota(x: *XCache, nres: usize, quota: usize) !void {
     try x.setQuotas(q, quota);
 }
 
+/// A region that cannot shrink (Vulkan), made anew at `bytes` with `quota` slots a layer past
+/// `nres`: every slot's expert is given up, and the rest of the memory goes back. Refused: none.
+pub fn rebuild(x: *XCache, nres: usize, bytes: usize, quota: usize) !void {
+    try x.setQuota(nres, 0); // fills done, every entry out
+    try hal.Backend.syncStream(x.gpu.stream);
+    if (x.fstream != null) try hal.Backend.syncStream(x.fstream);
+    x.gpu.dropGraphs(); // (they hold the old address)
+    x.pool = 0;
+    try x.region.rebuild(bytes);
+    x.pool = x.region.base;
+    try x.setQuota(nres, quota);
+}
+
 /// setQuota with each layer's own quota (xshares); `quota` is the nominal one a layer.
 pub fn setQuotas(x: *XCache, q: []const usize, quota: usize) !void {
     if (x.two != null) return x.setTwo(q, quota);

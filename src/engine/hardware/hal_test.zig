@@ -23,6 +23,8 @@ const Api = hal.Api;
 const displayOn = hal.displayOn;
 const vulkan = hal.vulkan;
 const choose = hal.choose;
+const Cuda = hal.Cuda;
+const Header = hal.Header;
 
 test "the driver's cache: off or too small, the kernels are compiled at each start" {
     const t = std.testing;
@@ -277,6 +279,12 @@ test "ptxTargetCc and isPtx" {
     try std.testing.expect(isPtx(".target sm_86"));
     try std.testing.expect(!isPtx("no target here"));
     try std.testing.expect(!isPtx(".target sm_x"));
+    // Edges: empty input, digits to the end, and a run too long for u32
+    // (saturates instead of overflowing: that overflowed/panicked before).
+    try std.testing.expectEqual(@as(?u32, null), ptxTargetCc(""));
+    try std.testing.expectEqual(@as(?u32, 120), ptxTargetCc(".target sm_120"));
+    try std.testing.expectEqual(@as(?u32, std.math.maxInt(u32)), ptxTargetCc(".target sm_99999999999999999999999"));
+    try std.testing.expect(!isPtx(""));
 }
 
 test {
@@ -286,4 +294,10 @@ test {
     if (!metal) _ = @import("amd/hip_test.zig");
     if (!metal) _ = @import("vulkan/vulkan.zig");
     _ = @import("vulkan/smem_test.zig");
+}
+
+test "Cuda.loadSource refuses more headers than its tables hold" {
+    // 9 headers overflowed the [8] name/text tables before the guard.
+    const hs: [9]Header = @splat(.{ .name = "h", .text = "t" });
+    try std.testing.expectError(error.PtxLoadFailed, Cuda.loadSource("x", &hs));
 }

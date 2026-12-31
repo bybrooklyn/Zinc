@@ -7,6 +7,7 @@ const prefix_cache = @import("../prefix_cache.zig");
 const pf_cut = @import("../../prompt_processing/pf_cut.zig");
 const kv_room = @import("../../kv_cache/kv_room.zig");
 const session_zig = @import("../session.zig");
+const caller = @import("../../tenant.zig");
 const Session = session_zig.Session;
 pub const lcp = Session.lcp;
 pub const Inside = Session.Inside;
@@ -80,6 +81,7 @@ pub fn nextMark(self: *const Session, prompt: []const u32, from: usize, fixed: [
 
 /// How much of `prompt` this state's last prompt or history shares (before reuse).
 pub fn near(self: *const Session, prompt: []const u32) usize {
+    if (self.tenant != caller.current) return 0;
     return @max(lcp(self.history.items, prompt), lcp(self.snap_tokens.items, prompt));
 }
 
@@ -108,7 +110,7 @@ pub fn share(self: *Session, prompt: []const u32, kind: prefix_cache.Kind) void 
     if (self.st.kv_codec != self.kv_base) return;
     const pc = self.prefixes.?;
     self.say(pc, prompt, self.st.pos);
-    defer pc.aside, pc.base = .{ false, false };
+    defer pc.aside, pc.base, pc.tenant = .{ false, false, 0 };
     pc.putKind(&self.st, prompt[0..self.st.pos], kind) catch {};
 }
 
@@ -120,6 +122,7 @@ pub fn say(self: *const Session, pc: *prefix_cache.Cache, prompt: []const u32, p
     const short = ends[1] > 0 and ends[0] - ends[1] < 80;
     pc.base = pos > 0 and (pos == ends[1] or (pos == ends[0] and !short));
     pc.aside = self.aside != .no and pos > ends[0];
+    pc.tenant = self.tenant;
 }
 
 /// Prefill `prefix[start..]` for warm(), switching to NVFP4 first if BF16 would
@@ -157,7 +160,7 @@ pub fn warm(self: *Session, prefix: []const u32) !Warmed {
         try self.roomForWarm(prefix.len, start);
         const hook = self.st.chunk_hook;
         defer self.st.chunk_hook = hook;
-        self.st.chunk_hook = .{ .ctx = self, .f = stopped };
+        self.st.chunk_hook = .{ .ctx = self, .f = stopped, .stop = stopped };
         _ = try self.model.prefillFed(&self.st, prefix[start..], false, self.output, null);
     }
     self.history.shrinkRetainingCapacity(start);
@@ -248,7 +251,7 @@ pub fn endPrompt(self: *Session, prompt: []const u32, start: usize) !void {
     try self.snap_tokens.appendSlice(self.gpa, prompt);
     self.unfile();
     // only after real work: a routine turn that added a little should not rewrite 300 MB
-    if (self.disk) |d| if (prompt.len - start >= 1024) {
+    if (self.disk) |d| if (self.tenant == 0 and prompt.len - start >= 1024) {
         if (d.saver) |sv| sv.offer(&self.st, prompt, d.dir, d.variant) else disk_cache.save(d.io, self.gpa, d.dir, &self.st, prompt, d.variant) catch {};
     };
 }

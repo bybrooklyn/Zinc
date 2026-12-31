@@ -104,6 +104,7 @@ test "config: current format round trip" {
     try std.testing.expectEqual(@as(usize, 131072), back.ctx);
     cfg.host = .{ 0, 0, 0, 0 };
     cfg.tailscale = true;
+    cfg.tailscale_owner = false;
     cfg.telemetry = .on;
     cfg.telemetry_asked = true;
     try std.testing.expect(cfg.setExperts("/x/\"e\".q4x"));
@@ -111,7 +112,7 @@ test "config: current format round trip" {
     cfg.ram_mib = 24576;
     const more = parseConfig(try formatConfig(&buf, cfg));
     try std.testing.expectEqual([4]u8{ 0, 0, 0, 0 }, more.host);
-    try std.testing.expect(more.tailscale and more.mtp == .off and more.ram_mib == 24576 and more.vram_mib == 0);
+    try std.testing.expect(more.tailscale and !more.tailscale_owner and back.tailscale_owner and more.mtp == .off and more.ram_mib == 24576 and more.vram_mib == 0);
     try std.testing.expect(more.vram_keep_mib == null and more.expert_cache_max_mib == null);
     cfg.vram_keep_mib = 3072;
     cfg.expert_cache_max_mib = 0; // no VRAM expert cache at all: a value, not unset

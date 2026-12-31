@@ -84,6 +84,10 @@ pub fn noted(s: *Screen, t: []const u8) !void {
         return;
     }
     if (std.mem.eql(u8, t, "f")) return;
+    if (std.mem.eql(u8, t, "w")) {
+        s.wipe = 0;
+        return;
+    }
     if (std.mem.startsWith(u8, t, "u;")) {
         s.anew = .{ .id = std.fmt.parseInt(u32, t[2..], 10) catch 0, .at = s.b.items.len };
         return;

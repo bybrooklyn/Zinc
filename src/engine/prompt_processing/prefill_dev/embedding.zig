@@ -21,9 +21,53 @@ pub fn pleOnDev(c: anytype, d: *Dev, p: anytype, ps: anytype, li: usize) bool {
     return true;
 }
 
+/// The kernels of a drafted round's PLE step with the processor's bits (CUDA), looked up once.
+pub fn pleExact(c: anytype, d: *Dev) bool {
+    if (c.hidden_size > 2048) return false; // (k_ple_norms_x's shared memory)
+    if (d.k_ple_x == null) {
+        var k: [3]hal.Func = undefined;
+        for (&k, [_][:0]const u8{ "k_ple_norms_x", "k_ple_conv_x", "k_ple_ring_x" }) |*f, name| f.* = d.gpu.func(name) catch return false;
+        d.k_ple_x = k;
+    }
+    return true;
+}
+
+/// n rows' PLE step on the device from key and value: streams and pd.ring take what n calls of
+/// ple.zig's core would give them, bit for bit. next0 is the VRAM word with the ring position
+/// before the rows; cin ([n][hc*H]) takes the rows' conv inputs.
+pub fn pleRows(gpu: anytype, k: [3]hal.Func, pd: anytype, next0: Ptr, streams: Ptr, key: Ptr, value: Ptr, cin: Ptr, H: usize, hc: usize, eps: f32, K: usize, dil: usize, n: usize) !void {
+    var p_st = streams;
+    var p_key = key;
+    var p_val = value;
+    var p_k1p = pd.key1p;
+    var p_q1p = pd.query1p;
+    var p_c1p = pd.conv1p;
+    var p_cin = cin;
+    var Hu: u32 = @intCast(H);
+    var hcu: u32 = @intCast(hc);
+    var e = eps;
+    var pn = [_]?*anyopaque{ &p_st, &p_key, &p_val, &p_k1p, &p_q1p, &p_c1p, &p_cin, &Hu, &hcu, &e };
+    try gpu.launch(k[0], .{ @intCast(n), hcu, 1 }, .{ 256, 1, 1 }, 0, &pn);
+
+    const H4 = H * hc;
+    var p_cw = pd.convw;
+    var p_ring = pd.ring;
+    var p_next = next0;
+    var frames: u32 = @intCast(pd.frames);
+    var H4u: u32 = @intCast(H4);
+    var Ku: u32 = @intCast(K);
+    var du: u32 = @intCast(dil);
+    var nu: u32 = @intCast(n);
+    var pc = [_]?*anyopaque{ &p_st, &p_key, &p_cin, &p_cw, &p_ring, &p_next, &frames, &H4u, &Ku, &du, &nu };
+    try gpu.launch(k[1], .{ @intCast((H4 + 255) / 256), @intCast((n + 7) / 8), 1 }, .{ 256, 1, 1 }, 0, &pc);
+
+    var pr = [_]?*anyopaque{ &p_cin, &p_ring, &p_next, &frames, &H4u, &nu };
+    try gpu.launch(k[2], .{ @intCast((H4 + 255) / 256), @intCast(@min(n, pd.frames)), 1 }, .{ 256, 1, 1 }, 0, &pr);
+}
+
 /// prefill.plePart on the GPU: streams stay in VRAM (no 434 MB/chunk PCIe roundtrip);
 /// only the gathered embeddings and the tiny conv ring cross PCIe. Falls back to CPU if needed.
-pub fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytype, li: usize, ch: *prefill.Chunk, chunk: []const u32, mk: *pf_marks.Chunk) !void {
+pub fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytype, li: usize, ch: *prefill.Chunk, chunk: []const u32, mk: *pf_marks.Chunk, same_bits: bool) !void {
     const H = c.hidden_size;
     const H4 = H * c.hc_count;
     const E = c.ple_embed_dim;
@@ -48,8 +92,17 @@ pub fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytyp
     const t0 = @import("../../hardware/gpu.zig").Gpu.now();
     defer st.prof.ple += @import("../../hardware/gpu.zig").Gpu.now() - t0;
     @import("../../engram/ple.zig").gatherChunk(c, st, p, ps, chunk, ch.emb[0 .. n * E]);
+    // (same_bits: pleExact and pleOnDev said yes, so pledev[li] is there; the position goes up here,
+    // not as a parameter: a graph replays only for the same parameters)
+    var next0_at: Ptr = undefined;
+    if (same_bits) {
+        next0_at = Dev.off(d.pledev[li].?.emb, E);
+        d.ple_next0[0] = @bitCast(@as(u32, @intCast(ps.next)));
+        try gpu.put(next0_at, &d.ple_next0);
+    }
     try gpu.put(b.x, ch.emb[0 .. n * E]);
-    try gpu.mmDevEach(&.{ p.key, p.value }, n, b.x, &.{ b.normed, b.y });
+    // (same_bits: key and value as the host step's matmats, too)
+    if (same_bits) try gpu.mmDevAsHost(&.{ p.key, p.value }, n, b.x, &.{ b.normed, b.y }) else try gpu.mmDevEach(&.{ p.key, p.value }, n, b.x, &.{ b.normed, b.y });
     if (!hal.metal and p.kernel <= 16 and !d.k_ple_pf_off) {
         const fresh = d.pledev[li] == null;
         if (d.pleLayer(c, p, ps, li)) |pd| {
@@ -62,6 +115,12 @@ pub fn plePart(c: anytype, st: *State, d: *Dev, b: *Bufs, p: anytype, ps: anytyp
             if (d.k_ple_pf) |kp| {
                 try d.pleClaim(st, pd, ps, fresh);
                 try mk.pleBefore(li, .{ .dev = .{ .gpu = gpu, .p = pd.ring } }, nf);
+                if (same_bits) {
+                    try pleRows(gpu, d.k_ple_x.?, pd, next0_at, b.streams, b.normed, b.y, b.gate, H, c.hc_count, c.rms_norm_eps, p.kernel, p.dilation, n);
+                    ps.next = (ps.next + n) % pd.frames;
+                    try mk.pleAfter(li, before, chunk, next0_, .{ .dev = .{ .gpu = gpu, .p = b.gate } }, nf, H4);
+                    return;
+                }
                 var p_st = b.streams;
                 var p_key = b.normed;
                 var p_val = b.y;

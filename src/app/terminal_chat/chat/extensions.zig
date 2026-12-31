@@ -7,12 +7,17 @@ const hooks_zig = @import("../extensions/hooks.zig");
 const repl = @import("../repl.zig");
 const Chat = repl.Chat;
 
-/// The user's hooks for an event of the chat itself. What they have to tell the user shows.
-pub fn hook(c: *Chat, a: std.mem.Allocator, e: hooks_zig.Event, key: []const u8, value: std.json.Value) !hooks_zig.Said {
-    if (!c.hooks.any(e)) return .{};
+/// The hooks are told where this conversation's file is.
+pub fn hookLog(c: *Chat) void {
     if (c.store) |s| if (c.conv_id) |id| {
         c.hooks.log = std.fmt.bufPrint(&c.hook_log, "{s}/{s}.jsonl", .{ s.dir, id }) catch "";
     };
+}
+
+/// The user's hooks for an event of the chat itself. What they have to tell the user shows.
+pub fn hook(c: *Chat, a: std.mem.Allocator, e: hooks_zig.Event, key: []const u8, value: std.json.Value) !hooks_zig.Said {
+    if (!c.hooks.any(e)) return .{};
+    c.hookLog();
     var more: std.json.ObjectMap = .empty;
     if (key.len > 0) try more.put(a, key, value);
     if (e == .Stop) try more.put(a, "stop_hook_active", .{ .bool = c.nags > 0 });
