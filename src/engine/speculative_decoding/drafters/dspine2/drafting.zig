@@ -2,6 +2,7 @@
 pub const AttnDev = @import("../../../attention/sparse/attn_dev.zig").AttnDev;
 const sampler = @import("../../../text_generation/choosing_words/sampler.zig");
 const dspine2 = @import("../dspine2.zig");
+const ple = @import("../../../engram/ple.zig");
 const Ptr = dspine2.Ptr;
 const H = dspine2.H;
 const B = dspine2.B;
@@ -106,9 +107,11 @@ pub fn draft(d: *DSpine2, in: Input, wide: bool, out: *[B]u32, conf: *[B]f32) !u
     for (got[1 + B ..][0..early]) |c| p *= c;
     const n: usize = if (p < d.min_p) early else B;
     if (n > early) {
+        d.readAhead(in.anchor, got[1..][0..early]);
         for (early..B) |s| try d.tail(s);
         try gpu.get(got, b.out);
     }
+    d.readAhead(in.anchor, got[1..][0..n]);
     for (out, conf, 0..) |*o, *c, i| {
         o.* = @bitCast(got[1 + i]);
         c.* = got[1 + B + i];
@@ -126,6 +129,16 @@ pub fn draft(d: *DSpine2, in: Input, wide: bool, out: *[B]u32, conf: *[B]f32) !u
         d.dice.made = n;
     }
     return n;
+}
+
+/// The n-gram rows of the round these guesses go into: read from the drive while the pass and the
+/// round's first layers run.
+pub fn readAhead(d: *DSpine2, anchor: u32, guesses: []const f32) void {
+    const m = d.model orelse return;
+    var next: [1 + B]u32 = undefined;
+    next[0] = anchor;
+    for (next[1..][0..guesses.len], guesses) |*t, g| t.* = @bitCast(g);
+    ple.prefetchNext(m, d.st.?, next[0 .. 1 + guesses.len], &.{1 + guesses.len});
 }
 
 /// Each layer's context matrix on its own row, five matvecs in one launch.

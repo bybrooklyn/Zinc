@@ -49,6 +49,7 @@ pub const hip_headers = [_]hal.Header{
     .{ .name = "matvec/prompt_attention.cuh", .text = @embedFile("nvidia/kernels/matvec/prompt_attention.cuh") },
     .{ .name = "matvec/dflash.cuh", .text = @embedFile("nvidia/kernels/matvec/dflash.cuh") },
     .{ .name = "matvec/round_routing.cuh", .text = @embedFile("nvidia/kernels/matvec/round_routing.cuh") },
+    .{ .name = "matvec/gdn_keep.cuh", .text = @embedFile("nvidia/kernels/matvec/gdn_keep.cuh") },
     .{ .name = "dspine2.cuh", .text = "// DSpine2 drafts on CUDA only (dspine2.zig)\n" },
 };
 /// tcq4.cuh for AMD: prmt.b32 is NVIDIA's, so its byte picks are written out (a selector's bit 3: the byte's sign).

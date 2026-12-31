@@ -191,6 +191,7 @@ pub const DSpine2 = struct {
     kn: Kernels,
     taps: Taps,
     st: ?*State = null, // the target's, set once it exists
+    model: ?*const @import("../../models/qwen4/model.zig").Model = null, // and its model: n-gram rows are read while the pass runs
     dev: ?*Dev = null, // its device step, when the State does not name it (the server's)
     base: ?*DSpine2 = null, // a view: base's weights and scratch, a conversation of its own
     bank: usize = @import("../checking/round_dev.zig").draft_bank,
@@ -311,6 +312,7 @@ pub const DSpine2 = struct {
 
     // A draft: from the last word to the next few (dspine2/drafting.zig)
     pub const draft = drafting.draft;
+    pub const readAhead = drafting.readAhead;
     pub const contexts = drafting.contexts;
     pub const layer = drafting.layer;
     pub const bridge = drafting.bridge;

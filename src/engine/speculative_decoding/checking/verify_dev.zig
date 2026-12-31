@@ -9,7 +9,8 @@ const std = @import("std");
 const hal = @import("../../hardware/hal.zig");
 const Model = @import("../../models/qwen4/model.zig").Model;
 const State = @import("../../models/qwen4/state.zig").State;
-const Dev = @import("../../text_generation/one_step/devstep.zig").Dev;
+const devstep = @import("../../text_generation/one_step/devstep.zig");
+const Dev = devstep.Dev;
 const prefill = @import("../../prompt_processing/prefill.zig");
 const round_dev = @import("round_dev.zig");
 const round_x = @import("round_x.zig");
@@ -69,6 +70,8 @@ pub const Verify = struct {
     slen: usize = 0, // floats of a GDN layer's state and conv history
     hlen: usize = 0,
     ple_dev: bool = false, // this round's PLE rows are in the device rings (pleLand)
+    keep_tab: Ptr = 0, // keepLayers' table of the GDN layers, then its counters
+    keep_sent: [][8]Ptr = &.{}, // what the table holds
     scratch: bool = false, // the pass needs scratch state (gdn_tree.scratchFloats)
     long: bool = false, // the set of runLong: logits by head, GdnSave.x
     head_lo: usize = 0, // the row logits starts at
@@ -223,30 +226,36 @@ pub const Verify = struct {
         st.pos = v.p0;
     }
 
-    /// Branch si's PLE part from the round's starting PLE state (the rows of ch past the
-    /// branch's offset); the ring slot each node writes is kept for keep.
-    pub fn plePath(v: *Verify, c: anytype, st: *State, p: anytype, li: usize, si: usize, tokens: []const u32) !void {
+    /// What layer li's PLE part needs only the tokens for: every branch's rows, keys and values.
+    pub fn pleRows(v: *Verify, c: anytype, st: *State, p: anytype, li: usize, tokens: []const u32) void {
         const x = v.ple[li].?;
         const ps = &st.layers[li].ple.?;
-        if (si > 0) {
-            @memcpy(ps.hist, x.hist);
-            @memcpy(ps.ring, x.ring);
-            ps.next = x.next;
-        }
-        const o = v.seg_off[si];
-        const len = v.seg_len[si];
-        const H4 = st.streams.len;
         const E = c.ple_embed_dim;
-        var sub = v.ch;
-        sub.streams = v.ch.streams[o * H4 ..];
-        sub.emb = v.ch.emb[o * E ..];
-        sub.pkey = v.ch.pkey[o * H4 ..];
-        sub.pval = v.ch.pval[o * c.hidden_size ..];
-        prefill.plePart(c, st, p, ps, &sub, tokens[o..][0..len]);
-        @memcpy(x.nodes[o * H4 ..][0 .. len * H4], sub.gate[0 .. len * H4]); // (coreChunk's cin: the ring holds the last ones only)
+        if (p.ahead) |a| if (a.p == p) a.wait(); // (or the gather reads what the helpers are reading)
+        for (v.seg_off[0..v.n_segs], v.seg_len[0..v.n_segs]) |o, len| {
+            @memcpy(ps.hist, x.hist);
+            const emb = v.ch.emb[o * E ..][0 .. len * E];
+            ple.gatherChunk(c, st, p, ps, tokens[o..][0..len], emb);
+            st.matmats(&.{ p.key, p.value }, len, emb, &.{ v.ch.pkey[o * st.streams.len ..][0 .. len * st.streams.len], v.ch.pval[o * c.hidden_size ..][0 .. len * c.hidden_size] });
+        }
     }
 
-    /// plePath for a one-path round on the device (prefill_dev.plePart); false when it cannot
+    /// The rest of it, once the round's streams are in ch: each branch from the round's starting PLE state
+    /// (the ring slot each node writes is kept for keep).
+    pub fn plePaths(v: *Verify, c: anytype, st: *State, p: anytype, li: usize) void {
+        const x = v.ple[li].?;
+        const ps = &st.layers[li].ple.?;
+        const H4 = st.streams.len;
+        for (v.seg_off[0..v.n_segs], v.seg_len[0..v.n_segs], 0..) |o, len, si| {
+            if (si > 0) {
+                @memcpy(ps.ring, x.ring);
+                ps.next = x.next;
+            }
+            ple.coreChunk(c, p, ps, st.pool, v.ch.streams[o * H4 ..][0 .. len * H4], v.ch.pkey[o * H4 ..][0 .. len * H4], v.ch.pval[o * c.hidden_size ..][0 .. len * c.hidden_size], len, x.nodes[o * H4 ..][0 .. len * H4]);
+        }
+    }
+
+    /// The PLE part of a one-path round on the device (prefill_dev.plePart); false when it cannot
     /// run there. The host's ring stays the round's start until pleLand has the new rows, so
     /// a round that fails part way leaves the host state as it was.
     pub fn plePathDev(v: *Verify, c: anytype, st: *State, d: *Dev, b: anytype, p: anytype, li: usize, tokens: []const u32) !bool {
@@ -263,7 +272,7 @@ pub const Verify = struct {
     }
 
     /// The rings a device PLE step wrote this round, once the round's launches are done:
-    /// each node's row into nodes, where plePath leaves it for keep.
+    /// each node's row into nodes, where plePaths leaves it for keep.
     pub fn pleLand(v: *Verify, d: *Dev, st: *State, n: usize) !void {
         if (!v.ple_dev) return;
         v.ple_dev = false;
@@ -304,6 +313,45 @@ pub const Verify = struct {
         const cd = 2 * c.num_k_heads * c.k_head_dim + vd;
         const r = v.seg_off[si];
         try d.gdnKeep(c, li, &ls.gdn.?, n, off(x.raw, r * cd), off(x.z, r * vd), off(x.a, r * nv), off(x.b, r * nv), off(o, r * vd), off(qkv, r * cd));
+    }
+
+    /// The first n rows of path 0 into every GDN layer's state, in one launch with gdnKeep's bits (CUDA; the
+    /// model's shape); false: layer by layer.
+    fn keepLayers(v: *Verify, d: *Dev, c: anytype, n: usize) !bool {
+        if (hal.metal or v.tree == null or v.long or !devstep.gdnRowsShape(c)) return false;
+        var tab: [64][8]Ptr = undefined;
+        var L: usize = 0;
+        for (v.gdn, d.gdn) |g, gd| if (g) |x| {
+            if (L == tab.len) return false;
+            tab[L] = .{ gd.?.s, x.raw, gd.?.conv, gd.?.hist, x.a, x.b, gd.?.a_exp, gd.?.dt_bias };
+            L += 1;
+        };
+        if (L == 0) return false;
+        const floats = L * @sizeOf([8]Ptr) / 4;
+        if (v.keep_tab == 0) {
+            if (d.k_keep_layers == null) d.k_keep_layers = try d.gpu.func("k_gdn_keep_layers");
+            const a = v.arena.allocator();
+            const zero = try a.alloc(f32, L * c.num_k_heads);
+            @memset(zero, 0);
+            const sent = try a.alloc([8]Ptr, L);
+            @memset(sent, @splat(0));
+            const p = try v.alloc(d, floats + zero.len);
+            try d.gpu.put(off(p, floats), zero);
+            v.keep_sent = sent;
+            v.keep_tab = p;
+        }
+        if (!std.mem.eql(u8, std.mem.sliceAsBytes(v.keep_sent), std.mem.sliceAsBytes(tab[0..L]))) { // (another chat's states)
+            @memcpy(v.keep_sent, tab[0..L]);
+            try d.gpu.put(v.keep_tab, @ptrCast(v.keep_sent));
+        }
+        var t = v.keep_tab;
+        var cnt = off(v.keep_tab, floats);
+        var K: u32 = @intCast(c.conv_kernel);
+        var rep: u32 = @intCast(c.num_v_heads / c.num_k_heads);
+        var nn: u32 = @intCast(n);
+        var p = [_]?*anyopaque{ &t, &cnt, &K, &rep, &nn };
+        try d.gpu.launch(d.k_keep_layers.?, .{ @intCast(c.num_v_heads), @intCast(L), 1 }, .{ devstep.gdn_rows_threads, 1, 1 }, 0, &p);
+        return true;
     }
 
     fn gdnRows(v: *Verify, d: *Dev, c: anytype, ls: anytype, li: usize, si: usize, n: usize, o: Ptr, qkv: Ptr) !void {
@@ -585,8 +633,9 @@ pub fn keep(m: *const Model, st: *State, d: *Dev, si: usize, tokens: []const u32
     errdefer d.gpu.segAbort();
     d.gdn_on_dev = true;
     defer d.gdn_on_dev = false;
+    const kept = si == 0 and try v.keepLayers(d, c, n);
     for (st.layers, v.gdn, v.attn, v.ple, 0..) |*ls, g, at, p, li| {
-        if (g != null and rerun) {
+        if (g != null and rerun and !kept) {
             if (v.tree == null) {
                 try v.restartGdn(d, ls, li);
                 if (st.decode_profile) |profile| profile.device_restore_bytes += (ls.gdn.?.s.len + ls.gdn.?.hist.len) * @sizeOf(f32);

@@ -153,9 +153,7 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
         }
     }
     try gpu.put(b.streams, ch.streams[0 .. n * H4]);
-    for (m.layers, st.layers) |*layer, *ls| { // n-gram rows: read ahead (ple.round_ahead)
-        if (layer.ple) |*p| @import("../../engram/ple.zig").prefetchRound(c, p, &ls.ple.?, tokens, segs);
-    }
+    @import("../../engram/ple.zig").prefetchNext(m, st, tokens, segs); // n-gram rows: read ahead (ple.round_ahead)
     if (st.taps) |tp| try tp.ensureRound(gpu, n);
     if (ga) |a| try a.beginRound(st, segs);
     const q_dim = c.num_heads * c.head_dim;
@@ -175,11 +173,15 @@ pub fn run(d: *Dev, m: *const Model, st: *State, tokens: []const u32, segs: []co
             }
             // one path: the projections and core on the device, no stream round trip and no wait
             if (!(segs.len == 1 and pleRoundGpu() and !v.long and st.trace == null and st.weight_probe == null and try v.plePathDev(c, st, d, b, p, li, tokens))) {
+                try gpu.segEnd(); // the card runs the layers before this one meanwhile
+                const ahead = xr == null or @import("../../engram/ple.zig").aheadReady(p); // else the CPU's experts first
+                if (ahead) v.pleRows(c, st, p, li, tokens);
                 if (xr) |r| try r.drain();
+                if (!ahead) v.pleRows(c, st, p, li, tokens);
                 try gpu.getWithPinned(ch.streams[0 .. n * H4], b.streams, v.pinned[0].host_ptr != null);
                 const t0 = now();
                 defer if (hal.metal) @import("round_log.zig").since(.ngrams, if (@import("round_log.zig").wanted()) t0 else 0);
-                for (0..segs.len) |si| try v.plePath(c, st, p, li, si, tokens);
+                v.plePaths(c, st, p, li);
                 st.step_prof.ple += now() - t0;
                 try gpu.put(b.streams, ch.streams[0 .. n * H4]);
             }
