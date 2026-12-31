@@ -118,7 +118,7 @@ Reproduce:
 
 ## Task quality (`zn eval`)
 
-Not run on the real model at all yet.
+Run once on the real model, the quick public suite (`zn eval --suite quick`, `docs/40`; build v1.1.1-373, 22 December 2026, the original Qwen4-35B-A3B with compressed experts, thinking off, 102 items, 5 minutes): GSM8K 30 of 30, HumanEval+ 19 of 20, LiveCodeBench 6 of 10 (two answers cut at the token limit), BFCL simple 8 of 10, multiple 9 of 10, parallel 5 of 10, RULER at 4K and 16K 12 of 12. So few items show a broken model and no more. The record does not name the experts file, and the original weights did not run beside it. The full suites and the rows below have not run.
 
 | Category | Score | State |
 |---|---|---|
