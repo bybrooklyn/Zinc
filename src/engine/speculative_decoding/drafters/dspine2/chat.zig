@@ -102,6 +102,7 @@ pub fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
         return d.lookup(history, out);
     };
     d.misses = 0;
+    d.readAhead(in.anchor, &.{});
     const wide = for (history[history.len -| recent..]) |t| {
         if (t >= common and t < special) break true;
     } else false;

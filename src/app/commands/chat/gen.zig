@@ -188,6 +188,7 @@ pub fn runWith(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out
         };
         if (dflash.ds) |ds| {
             ds.st = st;
+            ds.model = &model;
             st.taps = &ds.taps;
         } else st.taps = &dflash.df.?.taps;
     }

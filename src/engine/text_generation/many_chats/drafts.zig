@@ -82,6 +82,7 @@ pub const Drafts = struct {
             if (d.views[i] == null) d.views[i] = b.view(i) catch return null;
             const v = d.views[i].?;
             v.st = &ss.st;
+            v.model = ss.model;
             ss.st.taps = &v.taps;
             o.drafter = v.drafter();
             return o; // (one path: its taps follow a chain)

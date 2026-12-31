@@ -223,30 +223,36 @@ pub const Verify = struct {
         st.pos = v.p0;
     }
 
-    /// Branch si's PLE part from the round's starting PLE state (the rows of ch past the
-    /// branch's offset); the ring slot each node writes is kept for keep.
-    pub fn plePath(v: *Verify, c: anytype, st: *State, p: anytype, li: usize, si: usize, tokens: []const u32) !void {
+    /// What layer li's PLE part needs only the tokens for: every branch's rows, keys and values.
+    pub fn pleRows(v: *Verify, c: anytype, st: *State, p: anytype, li: usize, tokens: []const u32) void {
         const x = v.ple[li].?;
         const ps = &st.layers[li].ple.?;
-        if (si > 0) {
-            @memcpy(ps.hist, x.hist);
-            @memcpy(ps.ring, x.ring);
-            ps.next = x.next;
-        }
-        const o = v.seg_off[si];
-        const len = v.seg_len[si];
-        const H4 = st.streams.len;
         const E = c.ple_embed_dim;
-        var sub = v.ch;
-        sub.streams = v.ch.streams[o * H4 ..];
-        sub.emb = v.ch.emb[o * E ..];
-        sub.pkey = v.ch.pkey[o * H4 ..];
-        sub.pval = v.ch.pval[o * c.hidden_size ..];
-        prefill.plePart(c, st, p, ps, &sub, tokens[o..][0..len]);
-        @memcpy(x.nodes[o * H4 ..][0 .. len * H4], sub.gate[0 .. len * H4]); // (coreChunk's cin: the ring holds the last ones only)
+        if (p.ahead) |a| if (a.p == p) a.wait(); // (or the gather reads what the helpers are reading)
+        for (v.seg_off[0..v.n_segs], v.seg_len[0..v.n_segs]) |o, len| {
+            @memcpy(ps.hist, x.hist);
+            const emb = v.ch.emb[o * E ..][0 .. len * E];
+            ple.gatherChunk(c, st, p, ps, tokens[o..][0..len], emb);
+            st.matmats(&.{ p.key, p.value }, len, emb, &.{ v.ch.pkey[o * st.streams.len ..][0 .. len * st.streams.len], v.ch.pval[o * c.hidden_size ..][0 .. len * c.hidden_size] });
+        }
     }
 
-    /// plePath for a one-path round on the device (prefill_dev.plePart); false when it cannot
+    /// The rest of it, once the round's streams are in ch: each branch from the round's starting PLE state
+    /// (the ring slot each node writes is kept for keep).
+    pub fn plePaths(v: *Verify, c: anytype, st: *State, p: anytype, li: usize) void {
+        const x = v.ple[li].?;
+        const ps = &st.layers[li].ple.?;
+        const H4 = st.streams.len;
+        for (v.seg_off[0..v.n_segs], v.seg_len[0..v.n_segs], 0..) |o, len, si| {
+            if (si > 0) {
+                @memcpy(ps.ring, x.ring);
+                ps.next = x.next;
+            }
+            ple.coreChunk(c, p, ps, st.pool, v.ch.streams[o * H4 ..][0 .. len * H4], v.ch.pkey[o * H4 ..][0 .. len * H4], v.ch.pval[o * c.hidden_size ..][0 .. len * c.hidden_size], len, x.nodes[o * H4 ..][0 .. len * H4]);
+        }
+    }
+
+    /// The PLE part of a one-path round on the device (prefill_dev.plePart); false when it cannot
     /// run there. The host's ring stays the round's start until pleLand has the new rows, so
     /// a round that fails part way leaves the host state as it was.
     pub fn plePathDev(v: *Verify, c: anytype, st: *State, d: *Dev, b: anytype, p: anytype, li: usize, tokens: []const u32) !bool {
@@ -263,7 +269,7 @@ pub const Verify = struct {
     }
 
     /// The rings a device PLE step wrote this round, once the round's launches are done:
-    /// each node's row into nodes, where plePath leaves it for keep.
+    /// each node's row into nodes, where plePaths leaves it for keep.
     pub fn pleLand(v: *Verify, d: *Dev, st: *State, n: usize) !void {
         if (!v.ple_dev) return;
         v.ple_dev = false;
