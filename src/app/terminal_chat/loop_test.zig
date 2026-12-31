@@ -55,7 +55,7 @@ test "the box sleeps long only on a picture that a second look found true" {
     try std.testing.expectEqual(@as(i32, 80), s.wait(at_rest, 10_000, 80));
 }
 
-test "chat composer: while Qwen4 loads the bar stands in the last row; a message stands as sent and waits, Esc has it back, a command runs" {
+test "chat composer: while Qwen4 loads the bar stands in the last row; a message stands labelled queued and waits, Esc has it back, a command runs" {
     const a = std.testing.allocator;
     var none: std.Io.Writer.Discarding = .init(&.{});
     var r: @import("who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0 };
@@ -91,7 +91,9 @@ test "chat composer: while Qwen4 loads the bar stands in the last row; a message
     for ("fix the cart\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
     const at = try T.row(&b, "› fix the cart");
     try std.testing.expect(at < try T.row(&b, "Qwen4 is still loading, 6.0 of 13 GB"));
-    try std.testing.expectError(error.TestNotThere, T.row(&b, "queued"));
+    _ = try T.row(&b, "queued"); // it waits, labelled, until the model stands: not sent yet
+    _ = try T.row(&b, "up edits what waits");
+    _ = try T.row(&b, "esc takes it back");
     try std.testing.expect(b.waiting.popBut(begin.holds(&c)) == null);
     // Esc: it is in the line again, and the loading goes on
     b.esc_at = 0;

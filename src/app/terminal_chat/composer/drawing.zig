@@ -127,18 +127,13 @@ pub fn coming(b: *Composer, v: *Dock.View, now: i64, buf: *[96]u8) void {
     v.stage = std.fmt.bufPrint(buf, "Reading its instructions, {s} of {s}", .{ count(&x, r.at), count(&y, r.of) }) catch "";
 }
 
-/// The messages that wait for the model, as they will stand in the text. False: there are none.
-pub fn heldBack(b: *Composer, w: *std.Io.Writer, v: *Dock.View) bool {
+/// Messages wait for the model to stand. False: there are none, or one is being changed.
+/// They stand over the line as the other waiting messages do, labelled queued, until the
+/// model takes them: only then do they stand in the text as sent.
+pub fn heldBack(b: *Composer) bool {
     if (!begin.holds(b.c) or b.waiting.open != null) return false;
     var mb: [Waiting.shown][]const u8 = undefined;
-    const all = b.waiting.messages(&mb);
-    if (all.len == 0) return false;
-    for (all, 0..) |s, i| {
-        if (i > 0) w.writeAll("\n") catch return false;
-        b.c.disp.asSaid(w, s, b.dock.wide()) catch return false;
-    }
-    v.waiting = &.{};
-    return true;
+    return b.waiting.messages(&mb).len > 0;
 }
 
 pub fn draw(b: *Composer, sb: *info.Bar) void {
@@ -167,15 +162,12 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
     var rb: [128]u8 = undefined;
     var pb: std.Io.Writer.Allocating = .init(b.c.gpa);
     defer pb.deinit();
-    var hw: std.Io.Writer.Allocating = .init(b.c.gpa);
-    defer hw.deinit();
     var gb: [96]u8 = undefined;
     var mb: [96]u8 = undefined;
     var cbuf: [48]u8 = undefined;
     const checking = b.c.audit.progress(b.c.io, &cbuf); // /superverify's thread is at work
     b.coming(&v, now, &mb);
-    const held = b.heldBack(&hw.writer, &v);
-    v.sent = hw.written();
+    const held = b.heldBack();
     if (b.panel) |p| {
         v.own = p.own;
         if (now >= b.typing) {
@@ -211,6 +203,8 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
         if (sb.read[1] > 0) w.print("{s} of {s}" ++ text.sep, .{ count(&ca, sb.read[0]), count(&cb, sb.read[1]) }) catch {};
         if (left(now - sb.since, sb.read)) |secs| w.print("about {d}s left" ++ text.sep, .{secs}) catch {};
         if (stops and !waits and !b.eof) w.writeAll("esc stops it") catch {};
+        // with a draft in the line the empty line's word is not there: say it here instead
+        if (waits and b.ed.line().len > 0 and b.waiting.open == null) w.writeAll(if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") catch {};
         if (sb.read[1] == 0 and !b.c.disp.crew.live) if (b.jobs()) |s| if (s.waits.load(.acquire) and now - b.lit_at > 2000) {
             w.writeAll(text.sep ++ "ctrl+b to the background") catch {};
         };
@@ -222,7 +216,9 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
         v.spin = b.turn(now);
         v.now = "Shortening the chat";
         b.warm(&v, now, now - b.tidy_at);
-        v.empty = if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
+        const waits = b.waiting.lines() > 0 and b.waiting.open == null;
+        if (waits and b.ed.line().len > 0) v.hint = "up edits what waits";
+        v.empty = if (waits and b.ed.line().len == 0) "up edits what waits" else if (b.planning()) "Say what to plan, or / for commands" else "Ask for a change, or / for commands";
     } else {
         b.was_busy = false;
         // a message that is not taken up at once never stands there without a word
@@ -234,13 +230,14 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
             v.now = b.glide.words(&gb, begin.name);
             b.warm(&v, now, now - b.held_at);
             v.figures = figures(&nb, now - b.held_at, 0);
-            v.hint = "esc takes it back";
+            v.hint = "up edits what waits" ++ text.sep ++ "esc takes it back";
             v.empty = "Add a message";
         } else if (!b.waiting.any()) b.held_at = 0 else if (b.held_at == 0) b.held_at = now else if (now - b.held_at > 700) {
             v.spin = b.turn(now);
             v.now = "Getting ready";
             b.warm(&v, now, now - b.held_at);
             v.figures = figures(&nb, now - b.held_at, 0);
+            if (b.waiting.open == null) v.hint = "up edits what waits";
         }
         if (!held and !b.waiting.any()) if (checking) |p| {
             v.spin = b.turn(now);

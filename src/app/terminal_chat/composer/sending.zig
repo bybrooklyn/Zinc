@@ -97,8 +97,9 @@ pub fn atOnce(b: *Composer, t: []const u8) !bool {
 }
 
 /// A message that waits for the model is in the line again, and what stood there is put away.
+/// At rest that is Esc and Ctrl+C, while the model comes up or before the next one is taken.
 pub fn takeBack(b: *Composer) bool {
-    if (!begin.holds(b.c) or b.waiting.open != null) return false;
+    if (b.waiting.open != null) return false;
     var mb: [Waiting.shown][]const u8 = undefined;
     if (b.waiting.messages(&mb).len == 0) return false;
     if (b.ed.line().len > 0) {

@@ -124,12 +124,22 @@ pub const Waiting = struct {
         return false;
     }
 
-    /// The messages, the first one first.
+    /// The messages, the first one first; the last ones, as `rows` shows them, when there are
+    /// more than fit.
     pub fn messages(w: *const Waiting, buf: *[shown][]const u8) []const []const u8 {
+        var total: usize = 0;
+        for (w.items.items) |x| total += @intFromBool(message(x.what));
+        var skip = total -| buf.len;
         var n: usize = 0;
-        for (w.items.items) |x| if (n < buf.len and message(x.what)) {
-            buf[n] = x.what.line.shown;
-            n += 1;
+        for (w.items.items) |x| if (message(x.what)) {
+            if (skip > 0) {
+                skip -= 1;
+                continue;
+            }
+            if (n < buf.len) {
+                buf[n] = x.what.line.shown;
+                n += 1;
+            }
         };
         return buf[0..n];
     }
@@ -219,7 +229,7 @@ pub const Waiting = struct {
         w.draft = null;
     }
 
-    pub const shown = 5;
+    pub const shown = 16; // as many rows over the line as a queue shows: each one in it stands there
 
     /// The last ones, for the rows over the line; `on`: in the line now.
     pub fn rows(w: *const Waiting, buf: *[shown]Row) []const Row {
@@ -299,6 +309,22 @@ test "waiting: Up goes back through them, Enter keeps a change, an emptied one i
     try eq("one|", t.all(&b));
     try eq("half a th", t.ed.line());
     try std.testing.expect(!try t.w.keep(&t.ed) and !t.w.undo(&t.ed));
+}
+
+test "waiting: more than five stand in the rows, each one, in order" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    var b: [256]u8 = undefined;
+    for (0..8) |i| {
+        var s: [4]u8 = undefined;
+        try t.add(try std.fmt.bufPrint(&s, "m{d}", .{i + 1}));
+    }
+    try std.testing.expectEqualStrings("m1|m2|m3|m4|m5|m6|m7|m8|", t.all(&b));
+    var mb: [Waiting.shown][]const u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 8), t.w.messages(&mb).len);
+    try std.testing.expectEqualStrings("m1", mb[0]);
+    try std.testing.expectEqualStrings("m8", mb[7]);
 }
 
 test "waiting: the one being changed is not sent, the others are; a command holds what follows" {
