@@ -25,6 +25,8 @@ pub const Reply = struct {
     prompt_tokens: usize = 0,
     cached: usize = 0, // prompt tokens the server reused (timings.cache_n)
     tokens: usize = 0,
+    prompt_ms: f64 = 0, // the server's own times: reading the prompt, writing the reply
+    predicted_ms: f64 = 0,
 };
 
 pub const Opts = struct { think: bool = false, max_tokens: usize = 1024, tools: ?Value = null };
@@ -86,6 +88,14 @@ fn int(v: ?Value) usize {
     return if (x == .integer and x.integer > 0) @intCast(x.integer) else 0;
 }
 
+fn float(v: ?Value) f64 {
+    return switch (v orelse return 0) {
+        .float => |x| x,
+        .integer => |x| @floatFromInt(x),
+        else => 0,
+    };
+}
+
 pub fn parse(a: std.mem.Allocator, body: []const u8) !Reply {
     const v = std.json.parseFromSliceLeaky(Value, a, body, .{ .allocate = .alloc_always }) catch return error.BadReply;
     const ch = field(v, "choices") orelse return error.BadReply;
@@ -107,6 +117,8 @@ pub fn parse(a: std.mem.Allocator, body: []const u8) !Reply {
         .prompt_tokens = if (u) |x| int(field(x, "prompt_tokens")) else 0,
         .cached = if (tm) |x| int(field(x, "cache_n")) else 0,
         .tokens = if (u) |x| int(field(x, "completion_tokens")) else 0,
+        .prompt_ms = if (tm) |x| float(field(x, "prompt_ms")) else 0,
+        .predicted_ms = if (tm) |x| float(field(x, "predicted_ms")) else 0,
     };
 }
 

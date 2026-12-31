@@ -61,6 +61,18 @@ pub fn attnBench() bool {
     return read("ZINC_ATTN_BENCH", bool, present);
 }
 
+pub fn benchProf() bool {
+    return read("ZINC_BENCH_PROF", bool, present);
+}
+
+pub fn benchCtx() ?[:0]const u8 {
+    return read("ZINC_BENCH_CTX", ?[:0]const u8, ownedString);
+}
+
+pub fn benchSteps() ?usize {
+    return read("ZINC_BENCH_STEPS", ?usize, optionalInt(usize));
+}
+
 pub fn benchBatch() bool {
     return read("ZINC_BENCH_BATCH", bool, present);
 }
@@ -75,14 +87,6 @@ pub fn benchEach() bool {
 
 pub fn benchGpuOnly() bool {
     return read("ZINC_BENCH_GPU_ONLY", bool, present);
-}
-
-pub fn benchMtpSmall() bool {
-    return read("ZINC_BENCH_MTP_SMALL", bool, present);
-}
-
-pub fn benchProf() bool {
-    return read("ZINC_BENCH_PROF", bool, present);
 }
 
 pub fn benchRoomy() bool {
@@ -154,18 +158,6 @@ pub fn benchCold() ?[:0]const u8 {
     return read("ZINC_BENCH_COLD", ?[:0]const u8, ownedString);
 }
 
-pub fn benchCtx() ?[:0]const u8 {
-    return read("ZINC_BENCH_CTX", ?[:0]const u8, ownedString);
-}
-
-pub fn benchDisk() ?[:0]const u8 {
-    return read("ZINC_BENCH_DISK", ?[:0]const u8, ownedString);
-}
-
-pub fn benchDraftUs() usize {
-    return read("ZINC_BENCH_DRAFT_US", usize, integer(usize, 0));
-}
-
 pub fn benchHits() ?[:0]const u8 {
     return read("ZINC_BENCH_HITS", ?[:0]const u8, ownedString);
 }
@@ -186,10 +178,6 @@ pub fn benchShapes() ?[:0]const u8 {
     return read("ZINC_BENCH_SHAPES", ?[:0]const u8, ownedString);
 }
 
-pub fn benchSteps() ?usize {
-    return read("ZINC_BENCH_STEPS", ?usize, optionalInt(usize));
-}
-
 pub fn benchThreads() usize {
     return read("ZINC_BENCH_THREADS", usize, integer(usize, 8));
 }
@@ -200,10 +188,6 @@ pub fn benchTokens() ?[:0]const u8 {
 
 pub fn benchVocab() ?usize {
     return read("ZINC_BENCH_VOCAB", ?usize, optionalInt(usize));
-}
-
-pub fn benchVram() usize {
-    return read("ZINC_BENCH_VRAM", usize, integer(usize, 20));
 }
 
 pub fn benchXcopies() usize {

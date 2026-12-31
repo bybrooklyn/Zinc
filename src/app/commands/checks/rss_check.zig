@@ -1,5 +1,4 @@
-//! `zn bench rss` and the planned-vs-measured RSS check: after a load (and after a short
-//! generation) RssAnon/VmRSS from /proc/<pid>/status against the plan's RAM split
+//! The planned-vs-measured RSS check: after a load RssAnon/VmRSS from /proc/<pid>/status against the plan's RAM split
 //! (ram_budget.Budget when --ram is in force, else placement's planned figures).
 //! The plan is a ceiling, not a prediction: held accounts may lag it (a cold tier, an
 //! empty KV), so the check is one-sided -- measured must not pass planned by more than
@@ -97,71 +96,6 @@ pub fn serveLine(out: *std.Io.Writer) !void {
     try out.flush();
 }
 
-/// `zn bench rss [--model DIR] [--experts FILE|none] [--gpu auto|off|N] [--prompt TEXT] [--max-tokens N] [--threads N]`:
-/// load with a RAM budget, print RSS vs plan after load and after a short greedy generation.
-pub fn runBenchRss(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, out: *std.Io.Writer) !u8 {
-    const usage = "usage: zn bench rss [--model DIR] [--experts FILE|none] [--gpu auto|off|N] [--prompt TEXT] [--max-tokens N] [--threads N]\n";
-    if (!builtin_linux) {
-        try out.writeAll("zn bench rss: Linux only (/proc/<pid>/status)\n");
-        try out.flush();
-        return 1;
-    }
-    var dir: ?[]const u8 = null;
-    var experts: ?[]const u8 = null;
-    var prompt: []const u8 = "hello";
-    var max_tokens: usize = 8;
-    var threads: usize = @import("../../../operating_systems/os.zig").defaultThreads();
-    var gpu_spec: @import("gpu_opt.zig").Spec = .{};
-    var i: usize = 0;
-    while (i < args.len) {
-        const a = args[i];
-        if (i + 1 >= args.len) return @import("../cli_io.zig").badFlag(out, "bench rss", a, usage);
-        const v = args[i + 1];
-        if (std.mem.eql(u8, a, "--model")) dir = v else if (std.mem.eql(u8, a, "--experts")) experts = v else if (std.mem.eql(u8, a, "--prompt")) prompt = v else if (std.mem.eql(u8, a, "--gpu")) gpu_spec = @import("gpu_opt.zig").Spec.parse(v) orelse return @import("../cli_io.zig").badFlag(out, "bench rss", a, usage) else if (std.mem.eql(u8, a, "--max-tokens")) max_tokens = std.fmt.parseInt(usize, v, 10) catch return @import("../cli_io.zig").badFlag(out, "bench rss", a, usage) else if (std.mem.eql(u8, a, "--threads")) threads = std.fmt.parseInt(usize, v, 10) catch return @import("../cli_io.zig").badFlag(out, "bench rss", a, usage) else return @import("../cli_io.zig").badFlag(out, "bench rss", a, usage);
-        i += 2;
-    }
-    const load = @import("../server/load.zig");
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const home = @import("../../../config.zig").homeDir();
-    const model_dir = dir orelse try load.defaultModelDir(io, arena, home);
-    var ckpt: engine.Checkpoint = undefined;
-    var model = load.model(io, gpa, arena, model_dir, &ckpt, out) catch return 4;
-    defer ckpt.deinit();
-    defer model.deinit();
-    defer @import("../../../engine/experts/loading/small_ram/xtier.zig").stop();
-    _ = load.useExperts(io, arena, &ckpt, &model, experts, out) catch return 4;
-    var plan = ceiling();
-    try report(out, "after load", plan, selfMeasured());
-    const pool = try engine.Pool.create(gpa, io, threads);
-    defer pool.destroy();
-    var session = try engine.Session.init(gpa, &model, pool);
-    defer session.deinit();
-    const gpu = @import("gpu_opt.zig").setup(gpa, &model, gpu_spec, out) catch return 4;
-    defer if (gpu) |g| g.deinit();
-    session.st.gpu = gpu;
-    model.preload(gpu);
-    plan = ceiling(); // the GPU setup is what makes the startup plan; before it there may be none
-    const dev = @import("gpu_opt.zig").devstep(gpa, gpu, &model, out);
-    defer if (dev) |d| d.deinit();
-    session.st.dev = dev;
-    session.st.trunk = dev;
-    const tok_json = load.modelFile(io, arena, model_dir, &ckpt, &.{ "tokenizer.json", "tokenizer-compat/tokenizer.json" }) orelse return 4;
-    var tok = try @import("../../../engine/tokenizer/bpe.zig").Tokenizer.loadHuggingFaceJson(arena, tok_json);
-    const ids = try tok.encode(arena, prompt);
-    const Sink = struct {
-        fn onToken(_: *@This(), _: u32) !void {}
-    };
-    var sink: Sink = .{};
-    _ = try session.generateStream(arena, ids, max_tokens, null, .{}, &sink, Sink.onToken);
-    const after = selfMeasured();
-    try report(out, "after generation", plan, after);
-    try out.flush();
-    if (plan == null) return 2; // nothing to compare with: not an OVER PLAN (3)
-    return if (withinPlan(plan, after)) 0 else 3;
-}
-
 test "withinPlan: at, over and under the ceiling, nulls fail closed" {
     const M = Measured{ .rss_anon = 100 << 20, .vm_swap = 0 };
     try std.testing.expect(withinPlan(100 << 20, M));
@@ -187,15 +121,4 @@ test "report names planned vs measured and the verdict" {
     var w2: std.Io.Writer = .fixed(&buf2);
     try report(&w2, "after generation", null, .{ .rss_anon = 1 << 20 });
     try std.testing.expect(std.mem.indexOf(u8, w2.buffered(), "no RAM plan") != null);
-}
-
-test "bench rss: an unknown flag names the flag, shows usage, exits nonzero" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    const t = std.testing;
-    var out: std.Io.Writer.Allocating = .init(t.allocator);
-    defer out.deinit();
-    const code = try runBenchRss(t.io, t.allocator, &.{"--bogus"}, &out.writer);
-    try t.expectEqual(@as(u8, 1), code);
-    try t.expect(std.mem.indexOf(u8, out.written(), "zn bench rss: unknown flag '--bogus'\n") != null);
-    try t.expect(std.mem.indexOf(u8, out.written(), "usage: zn bench rss ") != null);
 }

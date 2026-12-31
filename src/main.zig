@@ -322,6 +322,7 @@ fn run(init: std.process.Init) !u8 {
 
     if (std.mem.eql(u8, cmd, "vision-check")) return zinc.vision_check.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "perf")) return zinc.perf.run(io, init.gpa, rest, stdout);
+    if (std.mem.eql(u8, cmd, "test")) return zinc.test_cmd.run(io, init.gpa, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "eval")) return zinc.eval_cmd.run(io, init.gpa, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "bench")) {
         // zn bench --share: one Markdown block on stdout, progress on stderr.
@@ -333,57 +334,20 @@ fn run(init: std.process.Init) !u8 {
             return zinc.gpu_bench.run(arena, stdout);
         }
         if (args.len > 2 and std.mem.eql(u8, args[2], "step")) return zinc.step_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "round")) {
-            if (try zinc.cli_io.badBenchNoArgs("round", args[3..], stdout)) |c| return c;
-            return zinc.round_bench.run(io, init.gpa, stdout);
-        }
         if (args.len > 2 and std.mem.eql(u8, args[2], "rows")) {
             if (try zinc.cli_io.badBenchNoArgs("rows", args[3..], stdout)) |c| return c;
             return zinc.rows_bench.run(init.gpa, stdout);
         }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "prompt")) {
-            if (try zinc.cli_io.badBenchNoArgs("prompt", args[3..], stdout)) |c| return c;
-            return zinc.prompt_bench.run(io, init.gpa, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "mix")) {
-            if (try zinc.cli_io.badBenchNoArgs("mix", args[3..], stdout)) |c| return c;
-            return zinc.mix_bench.run(stdout);
-        }
         if (args.len > 2 and std.mem.eql(u8, args[2], "prefill")) {
             if (try zinc.cli_io.badBenchNoArgs("prefill", args[3..], stdout)) |c| return c;
             return zinc.pf_bench.run(io, arena, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "long")) {
-            if (try zinc.cli_io.badBenchNoArgs("long", args[3..], stdout)) |c| return c;
-            return zinc.long_bench.run(io, arena, stdout);
         }
         if (args.len > 2 and std.mem.eql(u8, args[2], "experts")) {
             const o = zinc.cli_io.parseBenchExperts(args[3..]) orelse return zinc.cli_io.badBenchExperts(args[3..], stdout);
             if (o.prefill_gpu) return zinc.xpf_bench.run(io, arena, o.threads, stdout);
             return zinc.expert_bench.run(io, arena, o.threads, stdout);
         }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "defer")) return zinc.defer_bench.run(io, arena, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "prefetch")) return zinc.prefetch_bench.main(io, arena, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "pick")) return zinc.pick_bench.main(arena, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "recycle")) return zinc.recycle_bench.run(io, arena, args[3..], stdout);
         if (args.len > 2 and std.mem.eql(u8, args[2], "xcache")) return zinc.xcache_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "xtier")) return zinc.xtier_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "xtier-kl")) {
-            if (try zinc.cli_io.badBenchNoArgs("xtier-kl", args[3..], stdout)) |c| return c;
-            return zinc.xtier_kl.run(init.gpa, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "dma")) return zinc.dma_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "xhot")) return zinc.xhot_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "coldread")) return zinc.coldread_bench.run(io, init.gpa, args[3..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "rss")) return zinc.rss_check.runBenchRss(io, init.gpa, rest[1..], stdout);
-        if (args.len > 2 and std.mem.eql(u8, args[2], "mtp")) {
-            if (try zinc.cli_io.badBenchNoArgs("mtp", args[3..], stdout)) |c| return c;
-            return zinc.mtp_bench.run(io, init.gpa, stdout);
-        }
-        if (args.len > 2 and std.mem.eql(u8, args[2], "vram")) {
-            if (try zinc.cli_io.badBenchNoArgs("vram", args[3..], stdout)) |c| return c;
-            return zinc.vram_bench.run(init.gpa, stdout);
-        }
         if (try zinc.cli_io.badBenchNoArgs("", args[2..], stdout)) |c| return c;
         if (@import("builtin").cpu.arch == .aarch64 or zinc.debug_env.isa() != null) try zinc.kern_bench.run(arena, stdout) else { // the x86 kernels' benches
             try zinc.bp2.runBench(arena, stdout);

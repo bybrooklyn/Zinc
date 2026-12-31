@@ -24,6 +24,7 @@ pub const help_text =
     \\  doctor              check this computer, and say what to fix
     \\  devices             the graphics cards it sees
     \\  plan                where the model's parts would go
+    \\  test speed          how fast it answers here, and how many answers are right
     \\  bench model         measure speed and quality here (bench --share: a table to paste)
     \\
     \\more
@@ -212,7 +213,7 @@ test "badFlag --help writes only usage and returns 0; help lists every command" 
 
 test "bench subcommands: extra args name the flag, show usage, exit nonzero" {
     const testing = std.testing;
-    for ([_][]const u8{ "gpu", "round", "rows", "mix", "prefill", "long", "mtp", "vram", "xtier-kl" }) |sub| {
+    for ([_][]const u8{ "gpu", "rows", "prefill" }) |sub| {
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
         const code = try badBenchNoArgs(sub, &.{"--bogus"}, &out.writer);

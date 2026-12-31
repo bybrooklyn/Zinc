@@ -1,7 +1,6 @@
 # 35 — Long context: cost model, what runs where, 1M on a 30 GB box (2026-12-07)
 
-Synthetic, no model: `zn bench long` (`ZINC_BENCH_CTX=128,512,1024` in K tokens,
-`ZINC_BENCH_DISK=DIR` adds spilled-KV reads). The model: `src/engine/kv_cache/long_cost.zig`.
+Synthetic, no model: measured with `zn bench long`, a command until 31 December 2026. The model: `src/engine/kv_cache/long_cost.zig`.
 RTX 3070 Ti beside a desktop and another zn using 5 GB of it, Ryzen 9700X at load 7-12:
 GPU figures moved 2x between runs; best of 3 below.
 
@@ -164,7 +163,6 @@ the GPU (4G tokens), row offsets size_t.
 
 ## Owner's checks (real model; not run here)
 
-    zn bench long                                          # this table on your box
     zn eval --long --only recall --recall 131072,524288    # through a running zn serve
     ZINC_IDX_FP8=1 zn serve ... ; zn eval --long --only recall --compare   # FP8 keys
     ZINC_KV=nvfp4 zn serve ... ; zn eval --long --only recall --compare    # NVFP4 KV

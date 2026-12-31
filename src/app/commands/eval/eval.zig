@@ -260,15 +260,23 @@ pub const Local = struct {
     port: u16,
 
     pub fn start(io: std.Io, a: std.mem.Allocator, model: []const u8, extra: []const u8, dir: []const u8, out: *std.Io.Writer) !Local {
+        var args: std.ArrayList([]const u8) = .empty;
+        try args.appendSlice(a, &.{ "--model", model });
+        var it = std.mem.tokenizeScalar(u8, extra, ' ');
+        while (it.next()) |x| try args.append(a, x);
+        return startWith(io, a, "zn eval", args.items, dir, out);
+    }
+
+    /// `zn serve ARGS` for the command `who`.
+    pub fn startWith(io: std.Io, a: std.mem.Allocator, who: []const u8, args: []const []const u8, dir: []const u8, out: *std.Io.Writer) !Local {
         const port = try freePort();
         var argv: std.ArrayList([]const u8) = .empty;
-        try argv.appendSlice(a, &.{ try std.process.executablePathAlloc(io, a), "serve", "--model", model, "--port", try std.fmt.allocPrint(a, "{d}", .{port}) });
-        var it = std.mem.tokenizeScalar(u8, extra, ' ');
-        while (it.next()) |x| try argv.append(a, x);
+        try argv.appendSlice(a, &.{ try std.process.executablePathAlloc(io, a), "serve", "--port", try std.fmt.allocPrint(a, "{d}", .{port}) });
+        try argv.appendSlice(a, args);
         try std.Io.Dir.cwd().createDirPath(io, dir);
         const log = try std.Io.Dir.cwd().createFile(io, try std.fmt.allocPrint(a, "{s}/serve.log", .{dir}), .{});
         defer log.close(io);
-        try out.print("zn eval: starting zn serve on port {d} (log {s}/serve.log)\n", .{ port, dir });
+        try out.print("{s}: starting zn serve on port {d} (log {s}/serve.log)\n", .{ who, port, dir });
         try out.flush();
         // Windows: pc.c.environ is empty there, so no environ_map (the child
         // inherits ours); ZINC_PARENT_PID is unused (dieWithParent is Linux).
