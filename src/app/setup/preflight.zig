@@ -93,6 +93,18 @@ pub const CpuFlags = extern struct {
     has_avx512bf16: bool,
     has_gfni: bool,
     has_f16c: bool,
+    // the rest of the x86_64-v3 set (hw_probe.c), so a Windows updater can tell
+    // the v3 build from the any build this CPU cannot run at v3
+    has_avx: bool = false,
+    has_avx2: bool = false,
+    has_bmi1: bool = false,
+    has_bmi2: bool = false,
+    has_fma: bool = false,
+    has_abm: bool = false,
+    has_movbe: bool = false,
+    has_xsave: bool = false,
+    has_sse4_2: bool = false,
+    has_popcnt: bool = false,
 };
 
 const StorageProbe = extern struct {

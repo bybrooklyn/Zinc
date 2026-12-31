@@ -69,16 +69,18 @@ test "other pc: connected in one step, it answers in the chat, and what is this 
     try has(s.g.out.written(), "that one is on pc.");
     s.asked.clearRetainingCapacity();
     try t.expect(try c.line("/model"));
-    try has(s.asked.items, "› 1  Qwen4-35B-A3B      pc\n");
+    try has(s.asked.items, "›    Qwen4-35B-A3B");
+    try has(s.asked.items, "answering now");
     // it is there the next time, with the port it had
     const again: @import("../../other_ai_providers/models/store.zig").Store = .load(s.g.ar.allocator(), io, s.w.s.file);
     try t.expect(std.mem.eql(u8, again.d.ssh, "me@pc") and again.d.ssh_port == s.f.port and again.d.main == null);
     // and gone when it is removed
     const pid = r.pc.pid();
     s.asked.clearRetainingCapacity();
-    s.press = &.{ "\r", "3" };
+    s.press = &.{ "\x1b[B\r", "3" };
     try t.expect(try c.line("/providers"));
-    try has(s.asked.items, "› Your other PC     connected, pc\n");
+    try has(s.asked.items, "Your other PC");
+    try has(s.asked.items, "ready · pc");
     try has(s.asked.items, "pc is removed. Nobody answers now: /model picks one.");
     try t.expect(libc.kill(pid, @fromBackingInt(0)) != 0 and s.w.tunnel == null and s.w.s.d.ssh.len == 0 and s.g.r.port == 0);
 }
@@ -90,7 +92,7 @@ test "other pc: a server that does not run is started after a question, and not 
     defer r.deinit();
     const s = &r.s;
     try r.pc.put("state", "stopped");
-    s.press = &.{ "qwen4\r", "\x1b[200~ssh me@pc\x1b[201~\r", "2" };
+    s.press = &.{ "\x01qwen4\r", "\x1b[200~ssh me@pc\x1b[201~\r", "2" };
     try t.expect(try s.g.c.line("/providers"));
     try has(s.asked.items, "Which computer has Qwen4?");
     try has(s.asked.items, "does not run on pc. Start it there?");
@@ -129,10 +131,11 @@ test "other pc: what is wrong stands over the list, and nothing has changed" {
     defer r.deinit();
     const s = &r.s;
     try r.pc.put("says", "me@pc: Permission denied (publickey,password).");
-    s.press = &.{ "qwen4\r", "\x1b[200~-oProxyCommand=x\x1b[201~\r", "\x1b[200~me@pc\x1b[201~\r" };
+    s.press = &.{ "\x01qwen4\r", "\x1b[200~-oProxyCommand=x\x1b[201~\r", "\x1b[200~me@pc\x1b[201~\r" };
     try t.expect(try s.g.c.line("/providers"));
     try has(s.asked.items, "That is not a name ssh can use.");
-    try has(s.asked.items, "  Providers\n  pc lets nobody in without a key or a password, and Zinc takes no password.");
+    try has(s.asked.items, "type to search\n  pc lets nobody in without a key or a password, and Zinc takes no password.");
+    try has(s.asked.items, "pc lets nobody in without a key or a password, and Zinc takes no password.");
     try has(s.asked.items, "ssh-copy-id");
     try t.expect(s.w.s.d.ssh.len == 0 and s.w.tunnel == null and r.pc.times() == 1);
     try t.expect(s.w.zinc and s.g.r.port != 0); // who answered before still does

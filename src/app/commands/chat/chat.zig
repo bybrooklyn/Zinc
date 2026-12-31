@@ -140,6 +140,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     }
+    // an interactive chat start: swap in a staged update, and maybe start the daily check in the background
+    if (!one_shot) @import("../update.zig").startup(io, arena, home, stderr);
     // one-shot: only the reply on stdout; loading chatter and the status line on stderr
     ui.force_ascii = o.ascii_only;
     ui.no_color = o.no_color;

@@ -21,6 +21,8 @@ typedef struct {
 
 typedef struct {
     bool has_avx512f, has_avx512bw, has_avx512vnni, has_avx512vbmi, has_avx512vbmi2, has_avx512bf16, has_gfni, has_f16c;
+    /* the rest of the x86_64-v3 set, in preflight.zig's order */
+    bool has_avx, has_avx2, has_bmi1, has_bmi2, has_fma, has_abm, has_movbe, has_xsave, has_sse4_2, has_popcnt;
 } ZincCpuFlags;
 
 typedef struct {

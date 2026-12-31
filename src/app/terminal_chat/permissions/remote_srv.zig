@@ -1,14 +1,16 @@
-//! A small HTTP server inside the chat process, on its own thread, so another screen (a web
-//! page, later) can follow and steer a running chat. It listens on loopback, this machine's
-//! Tailscale IPv4 and its private LAN IPv4s only: never 0.0.0.0, never a public address.
+//! A small HTTP server inside the chat process, on its own thread, so another screen (the
+//! web page at /remote) can follow and steer a running chat. It listens on loopback, this
+//! machine's Tailscale IPv4 and its private LAN IPv4s only: never 0.0.0.0, never a public address.
 //! Sign-in is an authenticator code (remote_auth.zig); after it the token travels as a cookie.
 //! The chat itself is behind `Chat`, so this file knows no terminal: tests drive a double.
 //!
-//! Routes: POST /remote/login {code}; GET /remote/state; GET /remote/events?after=N (SSE);
+//! Routes: GET / and /remote (the web page, from the embedded UI bundle; its assets too),
+//! POST /remote/login {code}; GET /remote/state; GET /remote/snapshot (the state, plus the
+//! events still kept, for a screen that joins late); GET /remote/events?after=N (SSE);
 //! POST /remote/message {text}; POST /remote/stop; POST /remote/answer {gen,answers};
-//! POST /remote/logout. Everything but login needs the cookie. Nothing here may block or
-//! crash the chat: every thread is detached and capped, every error is caught, and stop()
-//! revokes all tokens and closes all connections before returning (bounded).
+//! POST /remote/logout. Everything but login and the page itself needs the cookie. Nothing
+//! here may block or crash the chat: every thread is detached and capped, every error is
+//! caught, and stop() revokes all tokens and closes all connections before returning (bounded).
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../../../operating_systems/pc.zig").c;
@@ -17,6 +19,9 @@ const access = @import("../../../server/access/access.zig");
 const events = @import("../events.zig");
 const remote_auth = @import("remote_auth.zig");
 const panel = @import("../screen/panel.zig");
+const files = @import("../typing/files.zig");
+const static_ui = @import("../../../server/web_page/static_ui.zig");
+const ui_embed = @import("../../../server/web_page/ui_embed.zig");
 const loop = @import("../loop.zig");
 const Auth = remote_auth.Auth;
 const Allocator = std.mem.Allocator;
@@ -41,7 +46,8 @@ pub const Chat = struct {
 };
 
 pub const Standing = struct { gen: u64, questions: []const panel.Question };
-pub const State = struct { busy: bool, standing: ?Standing = null };
+/// `project` is the project folder's name (not its path), `branch` the branch standing on it.
+pub const State = struct { busy: bool, standing: ?Standing = null, project: []const u8 = "", branch: []const u8 = "" };
 
 /// The real chat (loop.zig) behind `Chat`; its standing questions are a copy that holds no
 /// typed words, secret or not (loop.zig `standing`).
@@ -67,11 +73,19 @@ fn answerComposer(ctx: *anyopaque, gen: u64, answers: []const []const u8) anyerr
 
 fn stateComposer(ctx: *anyopaque, arena: Allocator) anyerror!State {
     const b = composer(ctx);
+    var root: []const u8 = "";
     b.dock.lock();
     const busy = b.busy;
+    if (b.c.coder) |k| root = arena.dupe(u8, k.project.root) catch ""; // copied under the lock; the branch is read below, outside it
     b.dock.unlock();
     const st = try b.standing(arena); // locks the dock itself
-    return .{ .busy = busy, .standing = if (st) |s| .{ .gen = s.gen, .questions = s.questions } else null };
+    var bb: [256]u8 = undefined;
+    return .{
+        .busy = busy,
+        .standing = if (st) |s| .{ .gen = s.gen, .questions = s.questions } else null,
+        .project = if (root.len > 0) std.fs.path.basename(root) else "",
+        .branch = if (root.len > 0) arena.dupe(u8, files.branch(b.c.io, root, &bb)) catch "" else "",
+    };
 }
 
 pub const Config = struct {
@@ -82,6 +96,7 @@ pub const Config = struct {
     chat: Chat,
     port: u16 = 0, // 0: an ephemeral port, read back into Server.port
     addrs: ?[]const [4]u8 = null, // null: loopback, Tailscale, private LAN (tests pass loopback)
+    ui: *const ui_embed.Bundle = &ui_embed.embedded, // the page at / and /remote (tests pass the test bundle)
 };
 
 pub const Server = struct {
@@ -318,11 +333,14 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     const cl = parseContentLength(head) catch |e| return respond(fd, if (e == error.TooLarge) "413 Content Too Large" else "400 Bad Request", "", if (e == error.TooLarge) "{\"error\":\"body too large\"}" else "{\"error\":\"invalid Content-Length\"}");
     if (cl > max_body) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
 
+    // the page and its assets: no cookie yet (sign-in happens in it), but the gate above stands
+    if (std.mem.eql(u8, method, "GET")) if (pageEntry(s, target)) |e| return servePage(fd, a, head, e);
+
     const is_login = std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/remote/login");
     if (!is_login and !s.tokenOk(head)) return respond(fd, "401 Unauthorized", "", "{\"error\":\"unauthorized\"}");
 
     const routed = (std.mem.eql(u8, method, "POST") and (std.mem.eql(u8, path, "/remote/login") or std.mem.eql(u8, path, "/remote/message") or std.mem.eql(u8, path, "/remote/stop") or std.mem.eql(u8, path, "/remote/answer") or std.mem.eql(u8, path, "/remote/logout"))) or
-        (std.mem.eql(u8, method, "GET") and (std.mem.eql(u8, path, "/remote/state") or std.mem.eql(u8, path, "/remote/events")));
+        (std.mem.eql(u8, method, "GET") and (std.mem.eql(u8, path, "/remote/state") or std.mem.eql(u8, path, "/remote/snapshot") or std.mem.eql(u8, path, "/remote/events")));
     if (!routed) return respond(fd, "404 Not Found", "", "{\"error\":\"not found\"}");
 
     const post = std.mem.eql(u8, method, "POST");
@@ -343,6 +361,7 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
         return respond(fd, "200 OK", clear, "{\"ok\":true}");
     }
     if (std.mem.eql(u8, path, "/remote/state")) return stateRoute(s, fd, a);
+    if (std.mem.eql(u8, path, "/remote/snapshot")) return snapshotRoute(s, fd, a);
     if (std.mem.eql(u8, path, "/remote/events")) return eventsRoute(s, fd, head, query);
     if (std.mem.eql(u8, path, "/remote/message")) {
         const Msg = struct { text: []const u8 };
@@ -381,17 +400,83 @@ fn login(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8) void {
 fn stateRoute(s: *Server, fd: libc.fd_t, a: Allocator) void {
     const st = s.cfg.chat.state(s.cfg.chat.ctx, a) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     var w: std.Io.Writer.Allocating = .init(a);
-    w.writer.print("{{\"seq\":{d},\"busy\":{s},\"standing\":", .{ s.seqNow(), if (st.busy) "true" else "false" }) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
-    if (st.standing) |stand| {
-        w.writer.print("{{\"gen\":{d},\"questions\":", .{stand.gen}) catch return;
-        std.json.Stringify.value(stand.questions, .{}, &w.writer) catch return;
-        w.writer.writeAll("}}") catch return;
-    } else {
-        w.writer.writeAll("null") catch return;
-    }
+    w.writer.print("{{\"seq\":{d},", .{s.seqNow()}) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
+    writeState(&w.writer, st) catch return;
     w.writer.writeAll("}") catch return;
     const body = w.toOwnedSlice() catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     respond(fd, "200 OK", "", body);
+}
+
+/// `busy`, `project`, `branch`, `standing` as JSON fields (no braces): state and snapshot share them.
+fn writeState(w: *std.Io.Writer, st: State) !void {
+    try w.print("\"busy\":{s},\"project\":", .{if (st.busy) "true" else "false"});
+    try std.json.Stringify.value(st.project, .{}, w);
+    try w.writeAll(",\"branch\":");
+    try std.json.Stringify.value(st.branch, .{}, w);
+    try w.writeAll(",\"standing\":");
+    if (st.standing) |stand| {
+        try w.print("{{\"gen\":{d},\"questions\":", .{stand.gen});
+        try std.json.Stringify.value(stand.questions, .{}, w);
+        try w.writeAll("}");
+    } else try w.writeAll("null");
+}
+
+/// The state, plus the events still kept (each a whole event object): a screen that joins
+/// late, or missed some, renders these, then follows `/remote/events?after=seq`.
+fn snapshotRoute(s: *Server, fd: libc.fd_t, a: Allocator) void {
+    const st = s.cfg.chat.state(s.cfg.chat.ctx, a) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
+    const kept = s.cfg.log.snapshot(a) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
+    var w: std.Io.Writer.Allocating = .init(a);
+    w.writer.print("{{\"seq\":{d},", .{kept.seq}) catch return;
+    writeState(&w.writer, st) catch return;
+    w.writer.writeAll(",\"events\":[") catch return;
+    for (kept.events, 0..) |e, i| {
+        if (i > 0) w.writer.writeByte(',') catch return;
+        w.writer.writeAll(e.data) catch return;
+    }
+    w.writer.writeAll("]}") catch return;
+    const body = w.toOwnedSlice() catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
+    respond(fd, "200 OK", "", body);
+}
+
+/// The bundle entry a GET target names: an asset, the index at `/`, or the index at `/remote`.
+/// Null: no such entry (the API routes and unknown assets fall through to the cookie check).
+fn pageEntry(s: *Server, target: []const u8) ?*const ui_embed.Entry {
+    var buf: [4096]u8 = undefined;
+    const rel = static_ui.path(target, &buf) catch return null;
+    if (s.cfg.ui.get(rel)) |e| return e;
+    if (std.mem.eql(u8, std.mem.trimEnd(u8, rel, "/"), "remote")) return s.cfg.ui.get("index.html");
+    return null;
+}
+
+/// One bundle file, as serve_files.zig sends embedded ones: stored gzip when the client takes
+/// it, else inflated; the index whole, so its Content-Security-Policy can hash its own scripts.
+fn servePage(fd: libc.fd_t, a: Allocator, head: []const u8, e: *const ui_embed.Entry) void {
+    const gz = e.gzipped and ui_embed.acceptsGzip(head);
+    const html: ?[]u8 = if (std.mem.eql(u8, e.path, "index.html")) ui_embed.plain(e, a) catch return else null;
+    var guard_buf: [static_ui.headers_max]u8 = undefined;
+    var hb: [static_ui.headers_max + 1024]u8 = undefined;
+    const h = std.fmt.bufPrint(&hb, "HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}{s}{s}{s}Connection: close\r\n\r\n", .{
+        e.mime,
+        if (gz) e.bytes.len else e.size,
+        if (gz) "Content-Encoding: gzip\r\n" else "",
+        if (e.gzipped) "Vary: Accept-Encoding\r\n" else "",
+        static_ui.headersFor(&guard_buf, e.path, html),
+        static_ui.cacheControl(e.path),
+    }) catch return;
+    if (!put(fd, h)) return;
+    if (gz or !e.gzipped) {
+        _ = put(fd, e.bytes);
+        return;
+    }
+    var z: ui_embed.Inflater = undefined;
+    z.init(e.bytes);
+    var buf: [16 << 10]u8 = undefined;
+    while (true) {
+        const n = z.read(&buf) catch return;
+        if (n == 0) return;
+        if (!put(fd, buf[0..n])) return;
+    }
 }
 
 fn eventsRoute(s: *Server, fd: libc.fd_t, head: []const u8, query: []const u8) void {

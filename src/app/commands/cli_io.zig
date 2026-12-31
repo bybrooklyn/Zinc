@@ -22,6 +22,7 @@ pub const help_text =
     \\this computer
     \\  setup               get a working model, step by step (setup --web: in the browser)
     \\  pull                download the model (Qwen4-35B-A3B)
+    \\  update              get a newer zn now, or roll it back (update rollback)
     \\  doctor              check this computer, and say what to fix
     \\  devices             the graphics cards it sees
     \\  plan                where the model's parts would go
@@ -206,7 +207,7 @@ test "badFlag --help writes only usage and returns 0; help lists every command" 
     defer out.deinit();
     try testing.expectEqual(@as(u8, 0), try badFlag(&out.writer, "x", "--help", "usage: x\n"));
     try testing.expectEqualStrings("usage: x\n", out.written());
-    for ([_][]const u8{ "setup", "wizard", "devices", "doctor", "service", "mcp", "pull", "pack", "pause", "resume", "telemetry", "tokenize", "tune", "vision-check", "version", "serve", "chat", "gen", "plan", "bench" }) |c|
+    for ([_][]const u8{ "setup", "wizard", "devices", "doctor", "service", "mcp", "pull", "update", "pack", "pause", "resume", "telemetry", "tokenize", "tune", "vision-check", "version", "serve", "chat", "gen", "plan", "bench" }) |c|
         try testing.expect(std.mem.indexOf(u8, help_text, c) != null);
     try testing.expect(std.mem.indexOf(u8, help_text, "--ram N") != null);
     try testing.expect(std.mem.indexOf(u8, help_text, "--lite") != null);

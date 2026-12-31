@@ -1,14 +1,12 @@
-//! The list of providers, behind /providers and the last row of the Models screen (models.zig):
-//! connect one, change its key, remove it.
+//! Connecting a provider, behind /providers and the Models screen (models.zig, one screen for
+//! both): connect one, change its key, remove it.
 //! Connecting one is the user's yes to send it their code. Nothing here ends in a dead end: what
 //! goes wrong is said, and the step can be done again.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Chat = @import("../repl.zig").Chat;
 const panel = @import("../screen/panel.zig");
-const board = @import("../screen/board.zig");
 const pick = @import("../slash_commands/prefs.zig").pick;
-const lists = @import("lists.zig");
 const models = @import("models.zig");
 const signin = @import("signin.zig");
 const other_pc = @import("other_pc.zig");
@@ -23,8 +21,8 @@ const keys = @import("../../other_ai_providers/sign_in/keys.zig");
 const oauth = @import("../../other_ai_providers/sign_in/oauth.zig");
 const term = @import("../screen/term.zig");
 
-/// "/providers": the list; "/providers groq", "/providers box:8000", "/providers me@pc" (over ssh):
-/// connect that one. Then its models.
+/// "/providers": the Models screen; "/providers groq", "/providers box:8000", "/providers me@pc"
+/// (over ssh): connect that one. Then its models, on the same screen.
 pub fn run(c: *Chat, arg: []const u8) !void {
     const w = (if (c.eng == .remote) c.eng.remote.who else null) orelse return c.note("/providers works in zinc's own chat, not with --local.", .{});
     const show = c.disp.panel orelse return c.note("/providers needs a terminal it can draw in.", .{});
@@ -42,14 +40,17 @@ pub fn run(c: *Chat, arg: []const u8) !void {
         if (std.mem.indexOfAny(u8, arg, ":/") != null) if (try table.address(a, arg)) |u| break :id try own(c, w, a, show, u);
         try c.note("Zinc does not know {s}. Any address works, too.", .{arg});
         break :id null;
-    } orelse try screen(c, w, show, &say) orelse return;
+    } orelse null;
     c.notes_to = null;
-    if (std.mem.eql(u8, id, other_pc.id)) return models.run(c, "zinc"); // (one model, and nothing to pick)
-    return models.screen(c, w, "", id, say.items);
+    if (id) |x| {
+        if (std.mem.eql(u8, x, other_pc.id)) return models.run(c, "zinc"); // (one model, and nothing to pick)
+        return models.screen(c, w, "", x, say.items);
+    }
+    return models.screen(c, w, "", "", say.items);
 }
 
 /// One that is connected: its key, and what it cost. Its id when it was connected anew.
-fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8) !?[]const u8 {
+pub fn one(c: *Chat, w: *Who, a: Allocator, show: anytype, id: []const u8) !?[]const u8 {
     const p = w.s.d.provider(id) orelse return null;
     const e = p.entry();
     const day = spend.today();
@@ -93,95 +94,6 @@ fn remove(c: *Chat, w: *Who, a: Allocator, id_: []const u8, name: []const u8) !v
         if (told) "" else " OpenAI could not be told: end it in ChatGPT's settings, too.",
         if (!answered) "" else if (w.zinc) " Zinc's own model answers again." else " Nobody answers now: /model picks one.",
     });
-}
-
-/// The list: what is connected, then what can be.
-const Live = struct {
-    w: *Who,
-    a: Allocator,
-    rows: std.ArrayList(board.Row) = .empty,
-    of: std.ArrayList(table.Entry) = .empty,
-
-    fn look(ctx: *anyopaque, b: *board.Board) anyerror!void {
-        const l: *Live = @ptrCast(@alignCast(ctx));
-        if (!try lists.settle(l.w)) return;
-        const was = if (b.moved and b.cur < l.of.items.len) l.of.items[b.cur].id else ""; // (the marked one stays marked)
-        try l.fill(b, b.cur);
-        for (l.of.items, 0..) |e, i| if (std.mem.eql(u8, e.id, was)) {
-            b.cur = i;
-        };
-    }
-
-    fn fill(l: *Live, b: *board.Board, cur: usize) !void {
-        l.rows = .empty;
-        l.of = .empty;
-        const gs = try lists.groups(l.w, l.a, "");
-        for (l.w.s.d.providers) |*p| {
-            const e = p.entry();
-            const g = for (gs) |*g| {
-                if (std.mem.eql(u8, g.id, p.id)) break g;
-            } else continue;
-            const is = switch (g.state) {
-                .failed => models.short(g.wrong),
-                .late => "no answer yet",
-                else => "connected",
-            };
-            var m: [24]u8 = undefined;
-            try l.put(e, if (g.spent.today > 0) try std.fmt.allocPrint(l.a, "{s}, {s} today", .{ is, who_zig.money(&m, g.spent.today) }) else is);
-        }
-        const pc = l.w.s.d.ssh.len > 0;
-        if (pc) try l.put(table.find(other_pc.id).?.*, try std.fmt.allocPrint(l.a, "connected, {s}", .{other_pc.which(l.w)}));
-        // what this computer has already stands first
-        for ([_]bool{ true, false }) |first| for (table.all) |*e| if (l.w.s.d.provider(e.id) == null and !(pc and e.sign_in == .ssh)) {
-            const got = try l.had(e);
-            if ((got.len > 0) == first) try l.put(e.*, if (first) got else e.note);
-        };
-        b.hint = try std.fmt.allocPrint(l.a, "type a name, {d} in all", .{l.rows.items.len});
-        try b.renew(l.rows.items, cur);
-    }
-
-    /// "key found in GROQ_API_KEY", "running on this computer"; "": neither. Nothing is sent for it.
-    fn had(l: *Live, e: *const table.Entry) ![]const u8 {
-        if ((e.sign_in == .key or e.sign_in == .openrouter) and l.w.found_keys and who_zig.envKey(e) != null) return std.fmt.allocPrint(l.a, "key found in {s}", .{e.env});
-        const near = std.mem.eql(u8, e.id, "ollama") or std.mem.eql(u8, e.id, "lmstudio");
-        return if (near and lists.answers(l.w, e.id)) "running on this computer" else "";
-    }
-
-    fn put(l: *Live, e: table.Entry, note: []const u8) !void {
-        try l.rows.append(l.a, .{ .name = e.name, .note = note, .words = if (e.sign_in == .ssh) "ssh qwen4 zinc computer mac" else e.id });
-        try l.of.append(l.a, e);
-    }
-
-    fn below(ctx: *anyopaque, b: *board.Board, i: usize, _: usize) anyerror![]const []const board.Word {
-        const l: *Live = @ptrCast(@alignCast(ctx));
-        const e = &l.of.items[i];
-        const on = l.w.s.d.provider(e.id) != null or (e.sign_in == .ssh and l.w.s.d.ssh.len > 0);
-        b.enter = if (on) "enter changes it" else "enter connects it";
-        if (e.sign_in == .ssh) return if (on) &.{} else &.{&.{.{ .s = "Zinc goes on working here, on these files. What the model reads goes there, through ssh." }}};
-        return if (on or e.sign_in == .local) &.{} else &.{&.{.{ .s = "Connecting it lets Zinc send it this chat and the code it reads." }}};
-    }
-};
-
-/// All providers. The one that was connected now; null: the user went back.
-pub fn screen(c: *Chat, w: *Who, show: anytype, say: *std.ArrayList(u8)) !?[]const u8 {
-    var cur: usize = 0;
-    while (true) {
-        var arena = std.heap.ArenaAllocator.init(c.gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        try lists.begin(w);
-        var l: Live = .{ .w = w, .a = a };
-        var b: board.Board = .{ .gpa = c.gpa, .title = "Providers", .say = std.mem.trim(u8, say.items, " "), .leave = "esc back" };
-        defer b.deinit();
-        b.live = .{ .ctx = &l, .f = Live.look };
-        b.more = .{ .ctx = &l, .below = Live.below };
-        try l.fill(&b, cur);
-        const got = board.show(&b, show);
-        say.clearRetainingCapacity();
-        cur = got orelse return null;
-        const e = l.of.items[cur];
-        if (try if (w.s.d.provider(e.id) != null) one(c, w, a, show, e.id) else connect(c, w, a, show, e, true)) |id| return try w.ar.allocator().dupe(u8, id);
-    }
 }
 
 /// "OpenRouter, ChatGPT, Ollama and 35 more": what is not connected.

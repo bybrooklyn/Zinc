@@ -53,6 +53,10 @@ const prefs = [_]Pref{
         break :blk &l_;
     } },
     memory,
+    .{ .name = "Automatic updates", .text = "Check once a day for a newer zn, stage the signed release, and swap it in at the next chat start?", .get = updates, .put = "{\"chat\":{\"update\":$}}", .values = &.{
+        .{ .is = "true", .label = "Yes", .note = "A signed release, checked before it is staged; the old zn is kept for `zn update rollback`. ZINC_NO_UPDATE=1 also stops it." },
+        .{ .is = "false", .label = "No", .note = "Nothing is checked or swapped in by itself. `zn update` still works when you ask." },
+    } },
     .{ .name = "Language servers", .text = "Should your language servers look at each change?", .get = lsp, .put = "{\"chat\":{\"lsp\":$}}", .values = &.{
         .{ .is = "false", .label = "No" },
         .{ .is = "true", .label = "Yes", .note = "The model hears at once what it broke, in other files too." },
@@ -78,6 +82,9 @@ pub const memory: Pref = .{ .name = "Memory", .text = "Should Zinc note for late
     .{ .is = "false", .label = "No", .note = "From now on nothing is noted, and no new chat reads what is there." },
 } };
 
+fn updates(s: settings.Settings) []const u8 {
+    return if (s.chat.update) "true" else "false";
+}
 fn remembers(s: settings.Settings) []const u8 {
     return if (s.chat.memory) "true" else "false";
 }

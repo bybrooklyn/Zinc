@@ -423,3 +423,25 @@ test "zn --version prints build_info.version, the field check-version parses" {
     try expectHas(F.verify_sh, "NR==1{print $2}");
     try expectHas(F.release_yml, "check-version");
 }
+
+test "update: the compiled-in release keys mirror install.sh and install.ps1, and the asset names agree" {
+    const io = t.io;
+    var ar = arena();
+    defer ar.deinit();
+    const a = ar.allocator();
+    const F = try load(io, a);
+    const sh_keys = assignment(F.install_sh, "RELEASE_KEYS=") orelse return error.NoReleaseKeys;
+    const ps_keys = assignment(F.install_ps1, "$ReleaseKeys") orelse return error.NoReleaseKeys;
+    try t.expectEqualStrings(sh_keys, ps_keys);
+    const upd = @import("../../app/commands/update.zig");
+    for (upd.release_keys) |k| try t.expect(has(sh_keys, k));
+    // an empty installer list means update must hold none either (fail closed, both sides)
+    try t.expectEqual(sh_keys.len == 0, upd.release_keys.len == 0);
+    const src = @embedFile("../../app/commands/update.zig");
+    for ([_][]const u8{
+        "zn-x86_64-linux-avx512", "zn-x86_64-linux-v3", "zn-x86_64-linux-any", "zn-aarch64-linux", "zn-aarch64-macos",
+        "zn-x86_64-windows-avx512.exe", "zn-x86_64-windows-v3.exe", "zn-x86_64-windows-any.exe",
+    }) |n| try expectHas(src, n);
+    try expectHas(src, "zinc-release");
+    try expectHas(src, "-Y");
+}

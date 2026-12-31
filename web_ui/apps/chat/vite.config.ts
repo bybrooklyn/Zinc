@@ -5,8 +5,23 @@ import tailwindcss from '@tailwindcss/vite';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { defineConfig, type Plugin, searchForWorkspaceRoot } from 'vite';
 
-// `bun run dev` proxies the API to ZN (default: the mock, `bun mock/server.ts`)
+// `bun run dev` proxies the API to ZN (default: the mock, `bun mock/server.ts`);
+// the remote page's API goes to ZINC_REMOTE when set (a running chat's /remote server)
 const zn = process.env.ZN ?? 'http://127.0.0.1:9932';
+const remote = process.env.ZINC_REMOTE;
+// a running chat's /remote server, when set: the remote page's API in `bun run dev`
+const proxy = Object.fromEntries(
+	['/zinc', '/v1', '/props', '/health'].map((p) => [
+		p,
+		{
+			changeOrigin: true,
+			// changeOrigin rewrites Host only; the server wants an Origin on its own port, so send none
+			configure: (proxied) => proxied.on('proxyReq', (req) => req.removeHeader('origin')),
+			target: zn
+		}
+	])
+) as Record<string, unknown>;
+if (remote) (proxy as Record<string, unknown>)['/remote'] = { target: remote };
 // scripts/build.ts builds into builds/<time> and swaps the dist link to it
 const outDir = process.env.ZINC_OUT ?? './dist';
 
@@ -51,16 +66,6 @@ export default defineConfig({
 	],
 	server: {
 		fs: { allow: [searchForWorkspaceRoot(process.cwd())] },
-		proxy: Object.fromEntries(
-			['/zinc', '/v1', '/props', '/health'].map((p) => [
-				p,
-				{
-					changeOrigin: true,
-					// changeOrigin rewrites Host only; the server wants an Origin on its own port, so send none
-					configure: (proxy) => proxy.on('proxyReq', (req) => req.removeHeader('origin')),
-					target: zn
-				}
-			])
-		)
+		proxy
 	}
 });

@@ -36,12 +36,13 @@ test "models: an address that wants a key, a wrong one first; the key shows nowh
     try has(s.f.seen.items[3].head, "Bearer sk-SECRET-77");
     const a = s.g.ar.allocator();
     for ([_][]const u8{ s.g.out.written(), s.asked.items, try std.Io.Dir.cwd().readFileAlloc(io, s.w.s.file, a, .limited(1 << 20)), try s.g.c.convo.toJson(a), s.f.seen.items[3].body }) |x| try t.expect(std.mem.indexOf(u8, x, "SECRET") == null);
-    // its row in the list of providers leads to its key: gone, and back in the list with a word about it
+    // its row in YOUR PROVIDERS leads, with Tab, to its key: gone, and back in the list with a word about it
     s.asked.clearRetainingCapacity();
-    s.press = &.{ "\r", "2" };
+    s.press = &.{ "\x1b[B\x1b[B\t", "2" };
     try t.expect(try s.g.c.line("/providers"));
-    try has(s.asked.items, "  Providers\n  Search  type a name, ");
-    try has(s.asked.items, "connected\n");
+    try has(s.asked.items, "type to search");
+    try has(s.asked.items, "YOUR PROVIDERS");
+    try has(s.asked.items, "ready");
     try has(s.asked.items, "Its key goes, too.");
     try has(s.asked.items, "Give it another key");
     try has(s.asked.items, "is removed. Zinc's own model answers again.");
@@ -55,8 +56,9 @@ test "models: a bare address finds its /v1, and its models stand first then" {
     try s.init(&.{}, &.{.{ .path = "/v1/models", .kind = "application/json", .body = "{\"data\":[{\"id\":\"only\",\"max_model_len\":9000}]}" }});
     defer s.deinit();
     try t.expect(try s.g.c.line(try std.mem.concat(s.g.ar.allocator(), u8, &.{ "/providers ", s.f.url("") })));
-    try has(s.asked.items, " is connected.\n  Search  type a name, 2 in all\n\n› only ");
-    try has(s.asked.items, "  9K tokens of context\n");
+    try has(s.asked.items, "is connected.");
+    try has(s.asked.items, "› only");
+    try has(s.asked.items, "9K");
     try t.expect(std.mem.endsWith(u8, s.w.s.d.providers[0].url, "/v1") and s.w.helps() == null); // (one on this computer does not help by itself)
 }
 
@@ -67,42 +69,40 @@ const claudes =
     \\{"id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5","created_at":"2025-10-15T00:00:00Z","max_input_tokens":200000}]}
 ;
 
-test "models: at most six with a number, which takes one at once; all of them are one step away" {
+test "models: recent first, typing finds the rest; a model's price and context stand in its row" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
     try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes }});
     defer s.deinit();
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
     try t.expect(try s.g.c.line("/model"));
-    try t.expectEqualStrings(
-        \\  Models
-        \\
-        \\› 1  Qwen4              this computer
-        \\  2  Claude Opus 5.6    Anthropic
-        \\  3  Claude Haiku 5.5   Anthropic
-        \\     More models
-        \\     Subagents          the same as the chat
-        \\
-        \\  Thinking   auto  off  low  medium  high  xhigh  max
-        \\  64K tokens of context, free
-        \\
-        \\  enter takes it   ←→ thinking   tab favorite   esc closes
-        \\
-    , s.asked.items);
-    // the old ones are behind the last row, and one is found by its name from the first letter on
+    try has(s.asked.items, "type to search");
+    try has(s.asked.items, "RECENT");
+    try has(s.asked.items, "›    Qwen4");
+    try has(s.asked.items, "YOUR PROVIDERS");
+    try has(s.asked.items, "NOT SET UP (");
+    try has(s.asked.items, "Anthropic");
+    try has(s.asked.items, "  Thinking   auto  off  low  medium  high  xhigh  max\n");
+    try has(s.asked.items, "  64K tokens of context, free\n");
+    try has(s.asked.items, "tab details");
+    // one that is not recent is found by typing its name
     s.press = &.{"opus 4\r"};
     try t.expect(try s.g.c.line("/model"));
     try has(s.g.out.written(), "Claude Opus 4.8 from Anthropic answers now.");
-    s.asked.clearRetainingCapacity();
-    s.press = &.{"2"};
+    s.press = &.{"opus 5\r"};
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "› 1  Claude Opus 4.8    Anthropic\n  2  Claude Opus 5.6    Anthropic\n  3  Claude Haiku 5.5   Anthropic\n  4  Qwen4              this computer\n     More models\n");
-    try has(s.asked.items, "  1M tokens of context, $5 in and $25 out for a million\n");
     try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
+    s.asked.clearRetainingCapacity();
+    try t.expect(try s.g.c.line("/model"));
+    try has(s.asked.items, "›    Claude Opus 5.6");
+    try has(s.asked.items, "$5/$25");
+    try has(s.asked.items, "$4/$20");
+    try has(s.asked.items, "1M");
+    try has(s.asked.items, "  1M tokens of context, $4 in and $20 out for a million\n");
     try t.expectEqual(@as(usize, 1), s.f.seen.items.len); // asked once
 }
 
-test "models: each provider has its place among the six, and who answers is always there" {
+test "models: favorites stand in RECENT and who answers is marked; a gone one is not offered" {
     if (win) return error.SkipZigTest;
     const many = "{\"data\":[{\"id\":\"a-1\"},{\"id\":\"b-1\"},{\"id\":\"c-1\"},{\"id\":\"d-1\"},{\"id\":\"e-1\"},{\"id\":\"f-1\"},{\"id\":\"g-1\"}]}";
     var s: Two = undefined;
@@ -111,11 +111,15 @@ test "models: each provider has its place among the six, and who answers is alwa
     try s.w.s.connect(.{ .id = "at-a", .name = "A", .url = s.f.url("/a/v1") });
     try s.w.s.connect(.{ .id = "at-b", .name = "B", .url = s.f.url("/b/v1") });
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "\n› 1  Qwen4         this computer\n  2  a-1           A\n  3  b-1           A\n  4  c-1           A\n  5  d-1           A\n  6  z-1           B\n     More models\n");
+    try has(s.asked.items, "›    Qwen4"); // (who answers stands marked, before any stranger's model)
+    try has(s.asked.items, "YOUR PROVIDERS");
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "a-1") == null); // (not recent: not on the first screen)
     for ("abcdef") |x| _ = try s.w.s.favor("at-a", .{ .id = &.{ x, '-', '1' } }); // (the store keeps a copy)
     s.asked.clearRetainingCapacity();
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "\n  1  a-1           A\n  2  b-1           A\n  3  c-1           A\n  4  d-1           A\n  5  e-1           A\n› 6  Qwen4         this computer\n");
+    try has(s.asked.items, "a-1");
+    try has(s.asked.items, "›    Qwen4"); // (still there, at the end of the favorites)
+    try t.expect(std.mem.indexOf(u8, s.asked.items, "f-1") == null); // (six is six)
     // one that its provider has no more is not offered
     _ = try s.w.s.use("at-b", .{ .id = "old" });
     s.asked.clearRetainingCapacity();
@@ -146,7 +150,8 @@ test "models: what is known stands at once, a slow provider says so and nobody w
     s.asked.clearRetainingCapacity();
     const t0 = wire.ms(io);
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "Claude Opus 5.6    Anthropic\n");
+    try has(s.asked.items, "YOUR PROVIDERS");
+    try has(s.asked.items, "Anthropic");
     lists.patience_ms = 0;
     defer lists.patience_ms = 3000;
     s.press = &.{"opus 5\r"}; // and it can be picked all the same
@@ -154,27 +159,31 @@ test "models: what is known stands at once, a slow provider says so and nobody w
     try t.expect(wire.ms(io) - t0 < 2000);
     try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
     try t.expect(try s.g.c.line("/providers"));
-    try has(s.asked.items, "› Anthropic         no answer yet\n");
+    try has(s.asked.items, "YOUR PROVIDERS");
+    try has(s.asked.items, "no answer yet");
 }
 
-test "models: Tab puts a model on top, also Zinc's own, and takes it down again" {
+test "models: Tab opens the details, where a favorite is made and taken away" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;
     try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes, .stays = true }});
     defer s.deinit();
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
-    s.press = &.{"haiku 4\t"};
+    s.press = &.{ "haiku 4\t", "1" }; // Tab on it: its details, and Favorite in them
     try t.expect(try s.g.c.line("/model"));
     try t.expectEqualStrings("claude-haiku-4-5", s.w.s.d.favorites[0].model.id);
     s.asked.clearRetainingCapacity();
-    s.press = &.{"\t"}; // (the mark is at who answers)
+    s.press = &.{ "\t", "1" }; // (the mark is at who answers: Zinc's own)
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "  1  Claude Haiku 4.5   Anthropic\n› 2  Qwen4              this computer\n  3  Claude Opus 5.6    Anthropic\n  4  Claude Haiku 5.5   Anthropic\n");
+    try has(s.asked.items, "Claude Haiku 4.5");
+    try t.expect(s.w.s.d.favorites.len == 2);
+    var zinc_fav = false;
+    for (s.w.s.d.favorites) |*p| zinc_fav = zinc_fav or std.mem.eql(u8, p.provider, "zinc");
+    try t.expect(zinc_fav);
     s.asked.clearRetainingCapacity();
-    s.press = &.{"\x1b[A\t"};
+    s.press = &.{"\x1b[A\t"}; // up to the favorite: its details say Unfavorite now
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "tab unfavorite   esc closes");
-    try t.expect(s.w.s.d.favorites.len == 1 and std.mem.eql(u8, s.w.s.d.favorites[0].provider, "zinc"));
+    try has(s.asked.items, "Unfavorite");
 }
 
 test "/config: who helps Qwen when it gets stuck" {
@@ -188,7 +197,7 @@ test "/config: who helps Qwen when it gets stuck" {
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
     const row = comptime blk: { // the first behind the settings themselves
         var keys: []const u8 = "";
-        for (0..10 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
+        for (0..11 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
         break :blk keys ++ "\r";
     };
     s.press = &.{ row, "3", "haiku 5\r" };
@@ -209,18 +218,19 @@ test "models: what cannot be is said where it was asked for, and the list stays"
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(s.g.ar.allocator(), &.{ s.w.data, "config.json" }), .data = "{\"port\":1}" }); // no server of somebody else's
     s.w.zinc = false;
     s.w.home.name = "";
-    s.press = &.{ "kimi\x1b", "zz\r" };
+    s.press = &.{"\x1b[B\r"}; // down to the not-set-up row, and enter browses it
     try t.expect(try s.g.c.line("/providers nowhere"));
     try has(s.asked.items, "Zinc does not know nowhere.");
-    try has(s.asked.items, "› OpenRouter        Nearly every maker, one key\n");
-    try has(s.asked.items, "  Connecting it lets Zinc send it this chat and the code it reads.\n\n  enter connects it   esc back\n");
-    // nobody can answer: the mark is at what helps, and Zinc's own is a download away
+    try has(s.asked.items, "Add a provider");
+    try has(s.asked.items, "DeepSeek");
+    try has(s.asked.items, "  Connecting it lets Zinc send it this chat and the code it reads.\n");
+    try has(s.asked.items, "enter connects it");
+    // nobody can answer: Zinc's own is a download away, and Enter on it says so over the list
     s.asked.clearRetainingCapacity();
-    s.press = &.{ "1", "\r" };
+    s.press = &.{ "\r", "\x1b" };
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "  1  Qwen4 35B          this computer, 42 GB to load first\n›    Another provider   OpenRouter, ChatGPT, Anthropic and ");
+    try has(s.asked.items, "RECENT");
     try has(s.asked.items, "Qwen4 35B is not on this computer yet. To get it leave zinc and run zn setup");
-    try has(s.asked.items, "  Providers\n");
 }
 
 test "providers: the browser brings OpenRouter's key without a paste" {
@@ -271,10 +281,9 @@ test "providers: a key that is in the environment stands first, is taken at one 
     _ = setenv("GROQ_API_KEY", "gsk-SECRET-55", 1);
     defer _ = unsetenv("GROQ_API_KEY");
     s.w.found_keys = true;
-    s.press = &.{"\x1b"};
+    s.press = &.{ "groq\t", "\x1b" }; // Tab on Groq: its details say where its key was found
     try t.expect(try s.g.c.line("/providers"));
-    const at = std.mem.indexOf(u8, s.asked.items, "key found in GROQ_API_KEY").?;
-    try t.expect(at < std.mem.indexOf(u8, s.asked.items, "Nearly every maker").?);
+    try has(s.asked.items, "key found in GROQ_API_KEY");
     try t.expectEqual(@as(usize, 0), s.f.seen.items.len); // (nothing was sent for that)
     s.asked.clearRetainingCapacity();
     var e = table.find("groq").?.*;

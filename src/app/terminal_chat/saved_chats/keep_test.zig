@@ -118,6 +118,7 @@ test "keep: /think says what comes of it, and what it costs where it costs" {
     try s.connect();
     for ([_][]const u8{ "anthropic/big", "other" }) |id| {
         _ = try s.w.s.use("at-x", .{ .id = id, .name = "Big One", .ctx = 100_000, .efforts = &.{ .low, .high }, .price = .{ .in = 4, .out = 20, .read = 0.2, .write = 5 } });
+        if (id[0] != 'a') s.press = &.{"2"}; // (just switch: the long chat is offered compacting first)
         try t.expect(try s.g.c.line(if (id[0] == 'a') "/model at-x/anthropic/big" else "/model at-x/other"));
         @constCast(s.w.now.load(.acquire).?).away = true; // (the test's provider is on this computer)
         const n = s.g.out.written().len;

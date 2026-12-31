@@ -32,9 +32,16 @@ test "ollama: what runs in its cloud stands apart, is asked about once, and gets
     try s.init(&.{}, &(lists ++ .{fake.Answer{ .path = "/chat/completions", .body = comptime rig.says("Hi."), .stays = true }}));
     defer s.deinit();
     try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1") });
+    // (the one-screen Models list: searching by name draws each model with where it runs)
+    for ([_][]const u8{ "gemma", "glm", "mine" }) |q| {
+        var buf: [32]u8 = undefined;
+        try t.expect(try s.g.c.line(try std.fmt.bufPrint(&buf, "/model {s}", .{q})));
+    }
+    try has(s.asked.items, "› gemma4:31b   this computer");
+    try has(s.asked.items, "› glm-5.2      Ollama Cloud");
+    try has(s.asked.items, "› mine:latest   Ollama Cloud");
     s.press = &.{ "glm\r", "\x1b[B\r" }; // No
     try t.expect(try s.g.c.line("/model"));
-    for ([_][]const u8{ "gemma4:31b         this computer\n", "glm-5.2            Ollama Cloud\n", "mine:latest        Ollama Cloud\n" }) |x| try has(s.asked.items, x);
     try has(s.asked.items, "glm-5.2 runs at Ollama, not on this computer. Use it?");
     try has(s.asked.items, "Zinc sends it this chat and the code it reads.");
     try t.expect(s.w.s.d.main == null and !s.w.s.d.providers[0].passes);
@@ -71,11 +78,10 @@ test "ollama: how long a context is comes from Ollama itself, and too little of 
     defer s.deinit();
     try s.w.s.connect(.{ .id = "ollama", .url = s.f.url("/v1"), .passes = true });
     try t.expect(try s.g.c.line("/model"));
-    s.w.zinc = false; // nobody answers: the mark is at the first model that can
-    s.asked.clearRetainingCapacity();
+    s.w.zinc = false; // nobody answers: typing finds the first model that can, and says its size
+    s.press = &.{"gemma4:31b\r"};
     try t.expect(try s.g.c.line("/model"));
-    try has(s.asked.items, "› 1  gemma4:31b         this computer\n");
-    try has(s.asked.items, "  Ollama gives gemma4:31b 4K tokens, too few for work on files.");
+    try has(s.g.out.written(), "Ollama gives gemma4:31b 4K tokens, too few for work on files.");
     s.w.zinc = true;
     // the chat counts with what the model really has here, which is less, and in the cloud with all of it
     try t.expect(try s.g.c.line("/model gemma4:31b"));
@@ -133,7 +139,8 @@ test "ollama: the mark stands at the model that answers from the first moment, a
         try s.w.use(&s.g.r, "ollama/gemma4:31b");
         s.slow = slow;
         try t.expect(try s.g.c.line("/model"));
-        try has(s.asked.items, if (slow) "› 1  gemma4:31b    this computer\n" else "› 1  gemma4:31b         this computer, does not say what it has\n");
+        try has(s.asked.items, "›    gemma4:31b");
+        try has(s.asked.items, if (slow) "ready" else "does not say what it has");
     }
 }
 
