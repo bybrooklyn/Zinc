@@ -188,7 +188,7 @@ test "the bitplane line names the kernels in use, not always AVX-512" {
     try std.testing.expect(std.mem.indexOf(u8, w2.buffered(), "AVX-512") == null);
 }
 
-test "--ram: trunk on GPU re-splits (experts up by the freed trunk, line follows)" {
+test "--ram: trunk on GPU keeps the split (the runtime floor covers what it gave back)" {
     if (!builtinLinux()) return error.SkipZigTest; // trunkReleased: dontNeed frees pages on Linux only
     const rb = engine.ram_budget;
     const saved = .{ rb.request, rb.current, load_zig.experts_mode };
@@ -201,7 +201,6 @@ test "--ram: trunk on GPU re-splits (experts up by the freed trunk, line follows
     load_zig.experts_mode = "mapped";
     try ramBudget(null, engine.placement.qwen4.experts_file, &w, false);
     const old = rb.current.?;
-    // a mapped tier at the old budget: it must come up by the trunk bytes
     const tier_budget = old.experts;
     const gpa = std.testing.allocator;
     var ckpt = engine.Checkpoint.init(gpa);
@@ -211,13 +210,12 @@ test "--ram: trunk on GPU re-splits (experts up by the freed trunk, line follows
     defer mdl.deinit();
     try trunkReleased(&w, &mdl);
     const b = rb.current.?;
-    // the trunk leaves `fixed`, down to the runtime floor (ram_budget.runtime_floor)
+    // Linux's runtime floor is what the default budget books as fixed, so what the trunk's host pages
+    // give back stays booked (measured: a smaller floor overshot the budget): same split, no new line
     try std.testing.expectEqual(rb.runtime_floor, b.fixed);
-    const freed = old.fixed - b.fixed;
-    try std.testing.expectEqual(old.experts + freed, b.experts);
-    try std.testing.expectEqual(tier_budget, old.experts); // tier raised below when present
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "RAM budget") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "fixed 1.00 GB") != null);
+    try std.testing.expectEqual(old.fixed, b.fixed);
+    try std.testing.expectEqual(tier_budget, b.experts);
+    try std.testing.expectEqualStrings("", w.buffered());
     // second call is a no-op (already re-split)
     const again = rb.current.?;
     try trunkReleased(&w, &mdl);
