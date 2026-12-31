@@ -1,4 +1,4 @@
-import { answerFor, answersFor, applyEvent, argsHint, isCode, replay, type Item, type Pick } from '../src/lib/components/app/remote/remote.ts';
+import { answerFor, answersFor, applyEvent, argsHint, isCode, remoteBase, replay, type Item, type Pick } from '../src/lib/components/app/remote/remote.ts';
 import { expect, test } from 'bun:test';
 
 const evs = [
@@ -79,6 +79,15 @@ test('answers are the panel\'s own words, and an open question answers nothing',
 	expect(answerFor(blank, pick({ blank: true }))).toBe('');
 	expect(answersFor([one, many], [pick({ choices: [1] }), pick({ choices: [0] })])).toEqual(['No', 'Tests']);
 	expect(answersFor([one], [pick({})])).toBeNull();
+});
+
+test('the API base is /remote, or the host chat page\'s own prefix', () => {
+	expect(remoteBase('/remote')).toBe('/remote');
+	expect(remoteBase('/remote/')).toBe('/remote');
+	expect(remoteBase('/s/abc123/remote')).toBe('/s/abc123/remote');
+	expect(remoteBase('/s/abc123/remote/')).toBe('/s/abc123/remote');
+	expect(remoteBase('/chat/abc')).toBe('/remote');
+	expect(remoteBase('/')).toBe('/remote');
 });
 
 test('the sign-in code is six digits and nothing else', () => {

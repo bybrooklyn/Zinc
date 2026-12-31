@@ -6,6 +6,7 @@
 		argsHint,
 		isCode,
 		msText,
+		remoteBase,
 		replay,
 		type Item,
 		type Pick,
@@ -15,6 +16,12 @@
 	} from './remote.ts';
 	import { ArrowUp, Check, Folder, GitBranch, Key, LogOut, Square, Terminal, X } from '@lucide/svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
+
+	// /remote (a terminal chat of its own) or a `zn host` chat at /s/<id>/remote: the
+	// API lives under this page's own prefix either way (host_srv passes it through).
+	// Set in onMount, not at init: the build prerenders without a window.
+	let base = '/remote';
+	let hosted = false;
 
 	let phase = $state<'checking' | 'signin' | 'live' | 'down'>('checking');
 	let code = $state('');
@@ -73,7 +80,7 @@
 	}
 
 	async function loadSnapshot(): Promise<boolean> {
-		const r = await api('/remote/snapshot');
+		const r = await api(`${base}/snapshot`);
 		if (r.status === 401) return false;
 		if (!r.ok) throw new Error('snapshot');
 		const snap = (await r.json()) as Snapshot;
@@ -91,7 +98,7 @@
 
 	function connect() {
 		closeSource();
-		const es = new EventSource(`/remote/events?after=${lastSeq}`, { withCredentials: true });
+		const es = new EventSource(`${base}/events?after=${lastSeq}`, { withCredentials: true });
 		source = es;
 		es.onopen = () => (connected = true);
 		es.onerror = () => (connected = false);
@@ -127,7 +134,7 @@
 			if (document.hidden || phase !== 'live') return;
 			void (async () => {
 				try {
-					const r = await api('/remote/state');
+					const r = await api(`${base}/state`);
 					if (r.status === 401) return toSignin();
 					if (r.ok) applyState((await r.json()) as RemoteState);
 				} catch { /* the event stream says more; the next poll tries again */ }
@@ -162,7 +169,7 @@
 	async function checkSession() {
 		phase = 'checking';
 		try {
-			const r = await api('/remote/state');
+			const r = await api(`${base}/state`);
 			if (r.status === 401) return toSignin();
 			if (!r.ok) throw new Error('state');
 			applyState((await r.json()) as RemoteState);
@@ -178,7 +185,7 @@
 		signing = true;
 		codeError = '';
 		try {
-			const r = await post('/remote/login', { code });
+			const r = await post(`${base}/login`, { code });
 			if (r.status === 401) {
 				codeError = 'That code did not work. Open the authenticator app’s Zinc code and try again. Five wrong codes lock sign-in for a while.';
 				code = '';
@@ -201,7 +208,7 @@
 		sending = true;
 		sendError = '';
 		try {
-			const r = await post('/remote/message', { text });
+			const r = await post(`${base}/message`, { text });
 			if (r.status === 401) return toSignin();
 			if (!r.ok) {
 				const b = (await r.json().catch(() => null)) as { message?: string; error?: string } | null;
@@ -221,7 +228,7 @@
 
 	async function stopChat() {
 		try {
-			const r = await post('/remote/stop');
+			const r = await post(`${base}/stop`);
 			if (r.status === 401) toSignin();
 		} catch { /* the poll and the stream take it from here */ }
 	}
@@ -244,11 +251,11 @@
 		answering = true;
 		answerError = '';
 		try {
-			const r = await post('/remote/answer', { gen: standing.gen, answers });
+			const r = await post(`${base}/answer`, { gen: standing.gen, answers });
 			if (r.status === 401) return toSignin();
 			if (r.status === 409) answerError = 'That question is no longer standing. The page has re-read the terminal chat.';
 			else if (!r.ok) answerError = 'The terminal chat did not take that answer.';
-			const s = await api('/remote/state');
+			const s = await api(`${base}/state`);
 			if (s.ok) applyState((await s.json()) as RemoteState);
 		} catch {
 			answerError = 'Could not reach the terminal chat.';
@@ -258,7 +265,7 @@
 
 	async function signOutAll() {
 		try {
-			await post('/remote/logout');
+			await post(`${base}/logout`);
 		} catch { /* going to the sign-in either way */ }
 		toSignin();
 	}
@@ -269,6 +276,8 @@
 	};
 
 	onMount(() => {
+		base = remoteBase(window.location.pathname);
+		hosted = base !== '/remote';
 		window.addEventListener('scroll', onScroll, { passive: true });
 		void checkSession();
 	});
@@ -286,7 +295,11 @@
 		<div class="centrewrap">
 			<div class="card">
 				<h1>The terminal chat did not answer</h1>
-				<p>Is <code>/remote</code> still on in its terminal?</p>
+				{#if hosted}
+					<p>The chat may have ended. Open the host page to start another.</p>
+				{:else}
+					<p>Is <code>/remote</code> still on in its terminal?</p>
+			{/if}
 				<button class="primary" onclick={() => void checkSession()}>Try again</button>
 			</div>
 		</div>
@@ -299,10 +312,14 @@
 					The chat keeps running in a terminal on another computer. This page follows it live: what you send, stop or answer
 					goes there, in the project it stands in.
 				</p>
-				<p class="how">
-					In that terminal, <code>/remote</code> shows a QR code and a secret. Scan it once with an authenticator app, then enter
-					its 6-digit Zinc code here.
-				</p>
+				{#if hosted}
+					<p class="how">This chat was started by <code>zn host</code> on that computer. Enter the 6-digit code from its authenticator app.</p>
+				{:else}
+					<p class="how">
+						In that terminal, <code>/remote</code> shows a QR code and a secret. Scan it once with an authenticator app, then enter
+						its 6-digit Zinc code here.
+					</p>
+				{/if}
 				<form onsubmit={signin}>
 					<label for="remote-code"><Key size={15} /> Authenticator code</label>
 					<input
@@ -318,7 +335,11 @@
 					{#if codeError}<p class="errtext" id="remote-code-err" role="alert">{codeError}</p>{/if}
 					<button class="primary wide" disabled={signing || code.length === 0}>{signing ? 'Signing in…' : 'Sign in'}</button>
 				</form>
-				<p class="fine">Five wrong codes lock sign-in for a while. <code>/remote reset</code> in the terminal makes a new secret and QR code.</p>
+				{#if hosted}
+					<p class="fine">Five wrong codes lock sign-in for a while.</p>
+				{:else}
+					<p class="fine">Five wrong codes lock sign-in for a while. <code>/remote reset</code> in the terminal makes a new secret and QR code.</p>
+				{/if}
 			</div>
 		</div>
 	{:else}
@@ -327,7 +348,7 @@
 				<span class="hicon"><Terminal size={20} /></span>
 				<div class="htitle">
 					<strong>Terminal session</strong>
-					<span>This page steers the chat running in a terminal.</span>
+					<span>{hosted ? 'This chat runs on this computer, started by zn host.' : 'This page steers the chat running in a terminal.'}</span>
 				</div>
 			</div>
 			<div class="chips">

@@ -97,6 +97,9 @@ pub const Opts = struct {
     /// `-p` (not `--prompt`): the headless tool-loop task; `--prompt` stays a
     /// plain one-shot.
     via_dash_p: bool = false,
+    /// `zn host`'s child: a lasting chat with no terminal, driven through the
+    /// loopback remote server (`zn host` passes requests through to it).
+    host_child: bool = false,
 };
 
 /// The flag parseArgs stopped at, and its value.
@@ -111,7 +114,7 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
     while (i < args.len) : (i += 1) {
         const a = args[i];
         fault = .{ .flag = a, .v = if (i + 1 < args.len) args[i + 1] else null };
-        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" }, .{ "--whole-machine", "whole_machine" } };
+        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" }, .{ "--whole-machine", "whole_machine" }, .{ "--host-child", "host_child" } };
         var hit = false;
         inline for (flags) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = true;

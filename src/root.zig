@@ -101,6 +101,7 @@ pub const init_watch = @import("engine/hardware/init_watch.zig");
 pub const vram_users = @import("app/commands/server/vram_users.zig");
 pub const metal_check = @import("engine/hardware/apple/metal_check.zig");
 pub const service = @import("app/setup/service.zig");
+pub const host_cmd = @import("app/commands/host/host.zig");
 pub const update_cmd = @import("app/commands/update.zig");
 pub const mcp_cmd = @import("app/commands/server/mcp.zig");
 pub const mcp_server = @import("app/mcp_server/run.zig");
@@ -253,4 +254,5 @@ test {
     _ = @import("app/terminal_chat/slash_commands/recon.zig");
     _ = @import("app/terminal_chat/permissions/remote_ctl.zig");
     _ = @import("app/terminal_chat/permissions/remote_srv_test.zig"); // /remote snapshot and page
+    _ = @import("app/commands/host/host_test.zig"); // zn host: folders, models, unit, proxy
 }

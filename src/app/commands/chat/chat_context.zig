@@ -113,6 +113,7 @@ pub const Ctx = struct {
         c.own_screen = !std.mem.eql(u8, s.chat.screen, "terminal");
         c.own_always = std.mem.eql(u8, s.chat.own, "always");
         c.home = x.home;
+        c.host_child = x.o.host_child;
         c.remote_want = repl.RemoteMode.of(s.chat.remote);
         c.aside_note = s.chat.note;
         c.memory = .{ .gpa = x.gpa, .io = x.io, .on = s.chat.memory, .base = std.fmt.allocPrint(x.arena, "{s}/{s}/memory", .{ x.home, config.dataDirName(x.io, x.home) }) catch return c };

@@ -9,6 +9,7 @@ import { defineConfig, type Plugin, searchForWorkspaceRoot } from 'vite';
 // the remote page's API goes to ZINC_REMOTE when set (a running chat's /remote server)
 const zn = process.env.ZN ?? 'http://127.0.0.1:9932';
 const remote = process.env.ZINC_REMOTE;
+const host = process.env.ZINC_HOST;
 // a running chat's /remote server, when set: the remote page's API in `bun run dev`
 const proxy = Object.fromEntries(
 	['/zinc', '/v1', '/props', '/health'].map((p) => [
@@ -22,6 +23,13 @@ const proxy = Object.fromEntries(
 	])
 ) as Record<string, unknown>;
 if (remote) (proxy as Record<string, unknown>)['/remote'] = { target: remote };
+// a running `zn host`, when set: the host page's API and its chats' proxied API
+if (host) {
+	(proxy as Record<string, unknown>)['/host-api'] = { target: host };
+	(proxy as Record<string, unknown>)['/host/login'] = { target: host };
+	(proxy as Record<string, unknown>)['/host/logout'] = { target: host };
+	(proxy as Record<string, unknown>)['/s'] = { target: host };
+}
 // scripts/build.ts builds into builds/<time> and swaps the dist link to it
 const outDir = process.env.ZINC_OUT ?? './dist';
 
