@@ -24,15 +24,13 @@ test "chat dock: the text begins at the top, and what stands under the free rows
             return error.TestUnexpectedResult;
         }
     };
-    var top: isize = 0;
     for (0..30) |i| { // from an empty chat to one that is longer than the window
         try d.scr.?.add("words\n", &past);
         d.stale = true;
         d.show(.{ .line = "typed", .cur = 5, .now = "Running", .tail = "out\n", .mode = "auto" });
         const text_rows = d.rows - d.h;
         if (i < 8) try std.testing.expectEqual(i + 2, text_rows); // the words, and the empty row under them
-        try std.testing.expect(text_rows <= 20 - 7 and d.scr.?.at >= top); // no row of it ever comes down again
-        top = d.scr.?.at;
+        try std.testing.expect(text_rows <= 20 - 7);
         try std.testing.expectEqual(d.h - 6, try T.at(&d, "Running")); // always the same row, over the composer
         try std.testing.expectEqual(d.h - 7, try T.at(&d, "out"));
         try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto")); // and the mode in the last row
@@ -77,6 +75,51 @@ test "chat dock: the text begins at the top, and what stands under the free rows
     try std.testing.expect(d.was.free == free - 2 and d.h == h - 2 and d.inPlace(d.h - 1));
     try std.testing.expectEqual(d.h - 1, try T.at(&d, "auto"));
     try std.testing.expectEqual(@as(usize, 0), past.items.len);
+}
+
+test "chat dock: following the newest, a shorter box lets the text down at once and earlier rows come back; scrolled up it stays, and a short chat starts at the top" {
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 40, .rows = 20, .scr = .{ .gpa = a, .width = 40 } };
+    defer d.free();
+    var past: std.ArrayList(u8) = .empty;
+    var buf: [32]u8 = undefined;
+    for (0..25) |i| try d.scr.?.add(try std.fmt.bufPrint(&buf, "line {d}\n", .{i}), &past);
+    const tall: Dock.View = .{ .line = "typed", .cur = 5, .now = "Running", .thought = "why\n", .tail = "out\n", .mode = "auto" };
+    const short: Dock.View = .{ .line = "typed", .cur = 5, .mode = "auto" };
+    d.stale = true;
+    d.drawn_at = 0;
+    d.show(tall);
+    try std.testing.expectEqual(@as(usize, 0), d.was.free);
+    const at_tall = d.scr.?.at;
+    d.stale = true;
+    d.drawn_at = 0;
+    d.show(short); // the thinking and the output are gone: no empty rows under the text
+    try std.testing.expectEqual(@as(usize, 0), d.was.free);
+    try std.testing.expect(d.scr.?.at < at_tall); // earlier rows are back in view
+    try std.testing.expectEqual(@as(isize, @intCast(d.scr.?.total())) - @as(isize, @intCast(d.rows - d.h)), d.scr.?.at); // the newest sits right over the box
+    // scrolled up, a shorter box moves nothing
+    d.scroll(-5);
+    d.stale = true;
+    d.drawn_at = 0;
+    d.show(tall);
+    const at_up = d.scr.?.at;
+    d.stale = true;
+    d.drawn_at = 0;
+    d.show(short);
+    try std.testing.expectEqual(at_up, d.scr.?.at);
+    // a chat that does not fill the window still starts at the top, with its empty rows under it
+    var e: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 40, .rows = 20, .scr = .{ .gpa = a, .width = 40 } };
+    defer e.free();
+    for (0..3) |i| try e.scr.?.add(try std.fmt.bufPrint(&buf, "line {d}\n", .{i}), &past);
+    e.stale = true;
+    e.drawn_at = 0;
+    e.show(tall);
+    try std.testing.expectEqual(@as(isize, 0), e.scr.?.at);
+    e.stale = true;
+    e.drawn_at = 0;
+    e.show(short);
+    try std.testing.expectEqual(@as(isize, 0), e.scr.?.at);
+    try std.testing.expect(e.was.free > 0);
 }
 
 test "chat dock: text and what goes on change in one picture, which the terminal shows once it is whole" {

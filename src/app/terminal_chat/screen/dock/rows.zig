@@ -33,15 +33,17 @@ pub fn quiet(d: *Dock, rows: []const u8, look: []const u8) void {
     };
 }
 
-/// The text begins at the top of the window, and what went up stays there. The rows it does not
-/// need stand empty over the line, from row `at` on. How many those are. `soft` rows down here are
-/// there for as long as the user wants them, and give their place back; `loose` ones do so one by one.
+/// The text begins at the top of the window. The rows it does not need stand empty over the
+/// line, from row `at` on. How many those are. `soft` rows down here are there for as long as
+/// the user wants them, and give their place back; `loose` ones do so one by one. While the
+/// newest text is followed, fewer rows here let it down at once (earlier rows come back);
+/// text that is scrolled up stays where it is.
 pub fn fill(d: *Dock, at: usize, soft: usize, loose: usize) usize {
     const r = &d.new;
     const x = d.front() orelse return 0;
     const room = d.rows -| r.n;
     x.floor = 0;
-    if (x.top == null) x.base = x.topmost(room + soft + loose);
+    if (x.top == null) x.base = x.total() -| (room + soft + loose); // (not topmost: that reads the base it would forget)
     if ((d.still_till > 0 or (d.kept and soft > 0)) and x.top == null) x.floor = @intCast(@max(x.at, 0));
     d.kept = soft > 0; // (a list that gets shorter while one types in it leaves the text where it is)
     const n = @min(room -| (x.total() - x.topmost(room)), r.ends.len - r.n);

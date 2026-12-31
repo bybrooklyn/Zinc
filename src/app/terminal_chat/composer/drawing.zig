@@ -69,11 +69,12 @@ pub fn jobs(b: *const Composer) ?*jobs_zig.Jobs {
 /// The live line's colour, for a step that has been running for `ms`.
 pub fn warm(b: *Composer, v: *Dock.View, now: i64, ms: i64) void {
     v.heat = theme.heat(ms);
-    if (b.theme.full and b.theme.bg != null and !b.dock.mono) v.shine = b.shine.go(now, ms, text.width(v.now));
+    // (not far away: there the light moves with every picture and rewrites the whole line)
+    if (!b.far and b.theme.full and b.theme.bg != null and !b.dock.mono) v.shine = b.shine.go(now, ms, text.width(v.now));
 }
 
 pub fn turn(b: *const Composer, now: i64) []const u8 {
-    return theme.spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 125 else 100)), theme.spin.len))];
+    return theme.spin[@intCast(@mod(@divTrunc(now, @as(i64, if (b.far) 250 else 100)), theme.spin.len))];
 }
 
 /// A subagent or a job in the chat's place: what goes on there, whose it is, and the way back.

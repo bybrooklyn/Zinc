@@ -14,7 +14,9 @@ const long = Composer.long;
 /// In how many ms scrolling goes on. (Far away fewer pictures, not a longer way.)
 pub fn slideIn(b: *const Composer) i32 {
     if (b.slide.left == 0) return long;
-    return @intCast(std.math.clamp(b.slid_at + @as(i64, if (b.far) 33 else 8) - term.nowMs(), 0, 33));
+    const step: i64 = if (b.far) 125 else 8;
+    const cap: i64 = if (b.far) 125 else 33;
+    return @intCast(std.math.clamp(b.slid_at + step - term.nowMs(), 0, cap));
 }
 
 /// The rows of it that are due. False: nothing moved.
