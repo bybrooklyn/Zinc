@@ -209,7 +209,7 @@ pub const Chat = struct {
     mates: @import("mates.zig").Mates = .{}, // subagents that are over and can go on
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
-    tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends
+    tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends, and the user's lines and notes
     /// Hears where a turn begins, and how it ends, with its answer (loop.zig: the window's title, a
     /// word on the desktop). Null: there is no box.
     told: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, Title.State, []const u8) void } = null,
@@ -432,6 +432,11 @@ pub const Chat = struct {
     }
 
     pub fn note(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
+        if (c.tee) |tee| {
+            const s = try std.fmt.allocPrint(c.gpa, fmt, args);
+            defer c.gpa.free(s);
+            try tee.note(s);
+        }
         if (c.notes_to) |l| return l.print(c.gpa, " " ++ fmt, args);
         const w = c.log;
         if (c.disp.docked) try c.disp.gap(.note);
@@ -464,6 +469,11 @@ pub const Chat = struct {
             while (i > 0 and c.convo.msgs.items[i - 1].role != .assistant) : (i -= 1) c.convo.msgs.items[i - 1].no_to = by;
             one = try std.mem.concat(a, u8, &.{ one, " ", try c.filesNow(a), "Say it another way, or pick another model with /model, then /retry." });
         };
+        if (c.tee) |tee| {
+            try tee.fail(one);
+            const more = r.wrong.more();
+            if (more.len > 0) try tee.fail(more);
+        }
         const w = c.log;
         if (c.disp.docked) try c.disp.gap(.note);
         const margin = c.disp.margin();
@@ -503,6 +513,11 @@ pub const Chat = struct {
     }
 
     pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
+        if (c.tee) |tee| {
+            const s = try std.fmt.allocPrint(c.gpa, fmt, args);
+            defer c.gpa.free(s);
+            try tee.fail(s);
+        }
         if (c.notes_to) |l| return l.print(c.gpa, " " ++ fmt, args);
         const w = c.log;
         if (c.disp.docked) try c.disp.gap(.note);
@@ -1044,6 +1059,7 @@ pub const Chat = struct {
             defer c.gpa.free(t);
             try c.pasted.note(c.gpa, l.pastes);
             try c.disp.said(l.shown);
+            if (c.tee) |tee| try tee.user(t);
             var ar: std.heap.ArenaAllocator = .init(c.gpa);
             defer ar.deinit();
             const said = c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t }) catch |e| {
@@ -1155,7 +1171,10 @@ pub const Chat = struct {
         if (c.step_level) |l| if (c.eng != .remote or c.eng.remote.far() == null) {
             c.convo.think = l;
         };
-        if (c.tee) |t| try t.begin(c.info.model);
+        if (c.tee) |t| {
+            t.cols = c.disp.width;
+            try t.begin(c.info.model);
+        }
         if (c.coder) |k| k.time.asks = true;
         const got = if (more) c.eng.local.cont(c.sink()) else if (c.eng == .remote) trim.reply(c, c.sink()) else c.eng.reply(&c.convo, c.sink());
         c.convo.think = level;
@@ -1330,6 +1349,7 @@ pub const Chat = struct {
     pub fn line(c: *Chat, text: []const u8) !bool {
         const t = std.mem.trim(u8, text, " \t\r\n");
         if (t.len == 0) return true;
+        if (c.tee) |tee| try tee.user(t);
         const cmd = cmds.parse(text);
         const theirs = c.asSkill(t);
         if (cmd) |x| if (x != .unknown and (theirs == null or cmds.taken(c.skills.all[theirs.?].name))) return c.run(x);

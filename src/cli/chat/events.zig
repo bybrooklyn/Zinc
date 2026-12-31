@@ -4,6 +4,7 @@
 //! in events of our own (`zinc.*`). No network here, and no chat uses it yet.
 const std = @import("std");
 const turn = @import("turn.zig");
+const asks = @import("asks.zig");
 const convo = @import("convo.zig");
 const Picture = @import("../../tools/picture.zig").Picture;
 const Question = @import("panel.zig").Question;
@@ -96,9 +97,13 @@ pub const Reader = struct {
 pub const Tee = struct {
     log: *Log,
     to: turn.Sink,
+    cols: usize = 80, // the terminal's width, for the permission question (asks.zig)
     block: enum { none, thinking, text } = .none,
     index: usize = 0, // of the block in its message
     asked: u64 = 0, // questions so far: their ids
+    last_what: []u8 = &.{}, // the last diff shown, with the question that follows it (cleared then)
+    last_diff: []u8 = &.{},
+    stopped: std.atomic.Value(bool) = .init(false), // a stop already logged, until one is not (stop is polled)
 
     pub fn sink(t: *Tee) turn.Sink {
         const s = t.to;
@@ -107,16 +112,22 @@ pub const Tee = struct {
             .thinking = thinking,
             .text = text,
             .stop = stop,
+            .again = if (s.again != null) again else null,
             .answer_now = if (s.answer_now != null) answerNow else null,
             .progress = if (s.progress != null) progress else null,
             .writing = if (s.writing != null) writing else null,
             .wrote = if (s.wrote != null) wrote else null,
+            .waits = if (s.waits != null) waits else null,
             .tool_start = toolStart,
             .tool = tool,
             .tool_all = if (s.tool_all != null) toolAll else null,
             .pictures = if (s.pictures != null) pictures else null,
             .diff = diff,
             .approve = if (s.approve != null) approve else null,
+            .denied = if (s.denied != null) denied else null,
+            .ran = if (s.ran != null) ran else null,
+            .apart = if (s.apart != null) apart else null,
+            .peek = s.peek,
             .questions = if (s.questions != null) questions else null,
         };
     }
@@ -125,10 +136,34 @@ pub const Tee = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
+    fn clearShown(t: *Tee) void {
+        t.log.gpa.free(t.last_what);
+        t.log.gpa.free(t.last_diff);
+        t.last_what = &.{};
+        t.last_diff = &.{};
+    }
+
+    /// The user's own line, as typed.
+    pub fn user(t: *Tee, line: []const u8) !void {
+        _ = try t.log.add("zinc.user", .{ .line = line });
+    }
+
+    /// A note the chat prints.
+    pub fn note(t: *Tee, line: []const u8) !void {
+        _ = try t.log.add("zinc.note", .{ .line = line });
+    }
+
+    /// An error the chat prints.
+    pub fn fail(t: *Tee, line: []const u8) !void {
+        _ = try t.log.add("zinc.error", .{ .line = line });
+    }
+
     /// A reply begins, and (`end`) is there with its calls.
     pub fn begin(t: *Tee, model: []const u8) !void {
         t.block = .none;
         t.index = 0;
+        t.stopped.store(false, .release);
+        t.clearShown();
         _ = try t.log.add("message_start", .{ .message = .{ .type = "message", .role = "assistant", .model = model, .content = [0]u8{}, .stop_reason = null } });
     }
 
@@ -174,7 +209,15 @@ pub const Tee = struct {
 
     fn stop(ctx: *anyopaque) bool {
         const t = of(ctx);
-        return t.to.stop(t.to.ctx);
+        const s = t.to.stop(t.to.ctx);
+        if (s and !t.stopped.swap(true, .acq_rel)) _ = t.log.add("zinc.stop", .{}) catch {};
+        if (!s) t.stopped.store(false, .release);
+        return s;
+    }
+
+    fn again(ctx: *anyopaque, why: []const u8) anyerror!void {
+        const t = of(ctx);
+        return t.to.again.?(t.to.ctx, why);
     }
 
     fn answerNow(ctx: *anyopaque) bool {
@@ -190,6 +233,11 @@ pub const Tee = struct {
     fn wrote(ctx: *anyopaque, tokens: usize) void {
         const t = of(ctx);
         t.to.wrote.?(t.to.ctx, tokens);
+    }
+
+    fn waits(ctx: *anyopaque, who: []const u8) void {
+        const t = of(ctx);
+        t.to.waits.?(t.to.ctx, who);
     }
 
     fn writing(ctx: *anyopaque, name: []const u8, what: []const u8, lines: usize, tokens: usize) void {
@@ -221,6 +269,9 @@ pub const Tee = struct {
 
     fn diff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
         const t = of(ctx);
+        t.clearShown();
+        t.last_what = try t.log.gpa.dupe(u8, what);
+        t.last_diff = try t.log.gpa.dupe(u8, d);
         _ = try t.log.add("zinc.diff", .{ .what = what, .diff = d });
         if (t.to.diff) |f| try f(t.to.ctx, what, d);
     }
@@ -229,9 +280,16 @@ pub const Tee = struct {
         const t = of(ctx);
         t.asked += 1;
         const id = t.asked;
-        _ = try t.log.add("zinc.ask", .{ .id = id, .kind = "permission", .tool = name, .about = args });
+        // the question as the panel shows it (asks.zig, as display.zig builds it): a diff with
+        // no diff text of its own stands in it as `about`, an unempty one above it, in `diff`
+        var ar: std.heap.ArenaAllocator = .init(t.log.gpa);
+        defer ar.deinit();
+        const x = try asks.of(ar.allocator(), name, args, std.mem.eql(u8, conv, turn.ours), if (t.last_diff.len == 0) t.last_what else "", t.cols);
+        _ = try t.log.add("zinc.ask", .{ .id = id, .kind = "permission", .tool = name, .about = args, .question = x.q, .diff = .{ .what = t.last_what, .diff = t.last_diff } });
+        const secret = x.q.secret;
+        t.clearShown();
         const a = try t.to.approve.?(t.to.ctx, name, args, conv);
-        _ = try t.log.add("zinc.answered", .{ .id = id, .answer = a });
+        _ = try t.log.add("zinc.answered", .{ .id = id, .answer = if (secret) "" else a });
         return a;
     }
 
@@ -239,12 +297,33 @@ pub const Tee = struct {
         const t = of(ctx);
         t.asked += 1;
         const id = t.asked;
-        const texts = try a.alloc([]const u8, qs.len);
-        for (qs, texts) |q, *x| x.* = q.text;
-        _ = try t.log.add("zinc.ask", .{ .id = id, .kind = "questions", .questions = texts });
+        _ = try t.log.add("zinc.ask", .{ .id = id, .kind = "questions", .questions = qs });
+        t.clearShown();
         const got = try t.to.questions.?(t.to.ctx, a, qs);
-        _ = try t.log.add("zinc.answered", .{ .id = id, .answers = got });
+        // what was typed for a secret question is not logged; the caller still gets it
+        var logged: ?[]const []const u8 = got;
+        if (got) |g| {
+            const copy = try a.alloc([]const u8, g.len);
+            for (g, 0..) |ans, i| copy[i] = if (i < qs.len and qs[i].secret) "" else ans;
+            logged = copy;
+        }
+        _ = try t.log.add("zinc.answered", .{ .id = id, .answers = logged });
         return got;
+    }
+
+    fn denied(ctx: *anyopaque, what: []const u8, why: []const u8) anyerror!void {
+        const t = of(ctx);
+        return t.to.denied.?(t.to.ctx, what, why);
+    }
+
+    fn ran(ctx: *anyopaque, what: []const u8, how: []const u8, code: ?i32) anyerror!void {
+        const t = of(ctx);
+        return t.to.ran.?(t.to.ctx, what, how, code);
+    }
+
+    fn apart(ctx: *anyopaque, wait: bool) void {
+        const t = of(ctx);
+        t.to.apart.?(t.to.ctx, wait);
     }
 };
 
@@ -293,11 +372,177 @@ test "events: a whole exchange, read by another thread while it runs" {
     const th = try std.Thread.spawn(.{}, T.read, .{ &l, ar.allocator(), &kinds });
     g.c.to = t.sink();
     g.c.tee = &t;
-    const went = g.c.send("make a.txt");
+    const went = g.c.line("make a.txt");
     l.close();
     th.join();
-    try went;
-    try std.testing.expectEqualStrings("message_start content_block_start content_block_delta content_block_stop message_delta message_stop " ++
+    _ = try went;
+    try std.testing.expectEqualStrings("zinc.user message_start content_block_start content_block_delta content_block_stop message_delta message_stop " ++
         "zinc.diff zinc.ask zinc.answered zinc.tool_end " ++
-        "message_start content_block_start content_block_delta content_block_stop message_delta message_stop ", kinds.items);
+        "message_start content_block_start content_block_delta content_block_stop message_delta message_stop zinc.note ", kinds.items);
+}
+
+test "events: an ask logs the panel question whole, a secret answer is not logged, and nothing the sink had is dropped" {
+    const a = std.testing.allocator;
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const Fake = struct {
+        stop_now: bool = false,
+        again_why: []const u8 = "",
+        waits_who: []const u8 = "",
+        diff_what: []const u8 = "",
+        diff_text: []const u8 = "",
+        approve_tool: []const u8 = "",
+        approve_args: []const u8 = "",
+        denied_what: []const u8 = "",
+        denied_why: []const u8 = "",
+        ran_what: []const u8 = "",
+        ran_how: []const u8 = "",
+        ran_code: ?i32 = null,
+        apart_wait: ?bool = null,
+        answers: []const []const u8 = &.{},
+
+        fn cast(ctx: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(ctx));
+        }
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+        fn onStop(ctx: *anyopaque) bool {
+            return cast(ctx).stop_now;
+        }
+        fn onAgain(ctx: *anyopaque, why: []const u8) anyerror!void {
+            cast(ctx).again_why = why;
+        }
+        fn onWaits(ctx: *anyopaque, who: []const u8) void {
+            cast(ctx).waits_who = who;
+        }
+        fn onDiff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
+            const f = cast(ctx);
+            f.diff_what = what;
+            f.diff_text = d;
+        }
+        fn onApprove(ctx: *anyopaque, name: []const u8, args: []const u8, _: []const u8) anyerror![]const u8 {
+            const f = cast(ctx);
+            f.approve_tool = name;
+            f.approve_args = args;
+            return "allow";
+        }
+        fn onDenied(ctx: *anyopaque, what: []const u8, why: []const u8) anyerror!void {
+            const f = cast(ctx);
+            f.denied_what = what;
+            f.denied_why = why;
+        }
+        fn onRan(ctx: *anyopaque, what: []const u8, how: []const u8, code: ?i32) anyerror!void {
+            const f = cast(ctx);
+            f.ran_what = what;
+            f.ran_how = how;
+            f.ran_code = code;
+        }
+        fn onApart(ctx: *anyopaque, wait: bool) void {
+            cast(ctx).apart_wait = wait;
+        }
+        fn onQuestions(ctx: *anyopaque, _: Allocator, _: []const Question) anyerror!?[]const []const u8 {
+            return cast(ctx).answers;
+        }
+    };
+    var fake: Fake = .{};
+    var pk: @import("../../tools/shell.zig").Peek = .{};
+    const wrapped: turn.Sink = .{ .ctx = &fake, .thinking = Fake.put, .text = Fake.put, .stop = Fake.onStop, .again = Fake.onAgain, .waits = Fake.onWaits, .diff = Fake.onDiff, .approve = Fake.onApprove, .denied = Fake.onDenied, .ran = Fake.onRan, .apart = Fake.onApart, .peek = &pk, .questions = Fake.onQuestions };
+    var l: Log = .{ .gpa = a, .io = std.testing.io };
+    defer l.deinit();
+    var t: Tee = .{ .log = &l, .to = wrapped };
+    const s = t.sink();
+    try std.testing.expect(s.again != null and s.waits != null and s.denied != null and s.ran != null and s.apart != null and s.questions != null);
+    try std.testing.expect(s.peek.? == &pk);
+    // a sink with none of them: the Tee adds none either (its own logging fields aside)
+    const Bare = struct {
+        fn put(_: *anyopaque, _: []const u8) anyerror!void {}
+        fn no(_: *anyopaque) bool {
+            return false;
+        }
+    };
+    var bare: Bare = .{};
+    var l2: Log = .{ .gpa = a, .io = std.testing.io };
+    defer l2.deinit();
+    var t2: Tee = .{ .log = &l2, .to = .{ .ctx = &bare, .thinking = Bare.put, .text = Bare.put, .stop = Bare.no } };
+    const bs = t2.sink();
+    try std.testing.expect(bs.again == null and bs.waits == null and bs.denied == null and bs.ran == null and bs.apart == null and bs.approve == null and bs.questions == null and bs.peek == null);
+
+    try t.user("make a.txt");
+    try t.note("a note");
+    try t.fail("bad");
+    fake.stop_now = true;
+    try std.testing.expect(s.stop(s.ctx));
+    try std.testing.expect(s.stop(s.ctx)); // polled again: no second event
+    fake.stop_now = false;
+    try std.testing.expect(!s.stop(s.ctx));
+    fake.stop_now = true;
+    try std.testing.expect(s.stop(s.ctx));
+
+    try s.again.?(s.ctx, "broke off");
+    s.waits.?(s.ctx, "the server");
+    try s.denied.?(s.ctx, "rm x", "nobody there");
+    try s.ran.?(s.ctx, "make", "exit 2", 2);
+    s.apart.?(s.ctx, true);
+    try std.testing.expectEqualStrings("broke off", fake.again_why);
+    try std.testing.expectEqualStrings("the server", fake.waits_who);
+    try std.testing.expectEqualStrings("rm x", fake.denied_what);
+    try std.testing.expectEqualStrings("nobody there", fake.denied_why);
+    try std.testing.expectEqualStrings("make", fake.ran_what);
+    try std.testing.expectEqualStrings("exit 2", fake.ran_how);
+    try std.testing.expectEqual(@as(?i32, 2), fake.ran_code);
+    try std.testing.expectEqual(@as(?bool, true), fake.apart_wait);
+
+    try s.diff.?(s.ctx, "Run rm x", "");
+    try std.testing.expectEqualStrings("Run rm x", fake.diff_what);
+    const args = "{\"ask\":\"Run this?\",\"why\":\"It deletes.\",\"yes\":\"Do it\",\"no\":\"Leave it\",\"then\":\"Then it is gone.\",\"always\":\"git push\",\"logins\":true,\"cmd\":\"rm x\"}";
+    try std.testing.expectEqualStrings("allow", try s.approve.?(s.ctx, "run_command", args, turn.ours));
+    try std.testing.expectEqualStrings("run_command", fake.approve_tool);
+    try std.testing.expectEqualStrings(args, fake.approve_args);
+
+    const qs = [_]Question{
+        .{ .head = "Mode", .text = "Which mode?", .note = "It decides the rest.", .block = "some block", .many = true, .other = "Say something else", .choices = &.{ .{ .label = "Auto", .note = "It just works.", .first = true }, .{ .label = "Manual", .note = "Asks first" } } },
+        .{ .text = "The key?", .other = "Paste it here", .secret = true, .choices = &.{} },
+    };
+    fake.answers = &.{ "Auto, Manual", "sk-secret-123" };
+    const got = try s.questions.?(s.ctx, aa, &qs);
+    try std.testing.expectEqualStrings("Auto, Manual", got.?[0]);
+    try std.testing.expectEqualStrings("sk-secret-123", got.?[1]); // the caller still gets what was typed
+
+    var events: std.ArrayList(Event) = .empty;
+    var r: Reader = .{ .log = &l };
+    while (try r.next(aa, false)) |e| try events.append(aa, e);
+    var kinds: std.ArrayList(u8) = .empty;
+    for (events.items) |e| try kinds.print(aa, "{s} ", .{e.kind});
+    try std.testing.expectEqualStrings("zinc.user zinc.note zinc.error zinc.stop zinc.stop zinc.diff zinc.ask zinc.answered zinc.ask zinc.answered ", kinds.items);
+    for (events.items) |e| try std.testing.expect(std.mem.indexOf(u8, e.data, "sk-secret-123") == null);
+
+    const ask = events.items[6].data; // the permission question, as the panel shows it
+    for ([_][]const u8{
+        "\"text\":\"Run this?\"",
+        "\"note\":\"It deletes.\"",
+        "\"label\":\"Do it\"",
+        "\"note\":\"Then it is gone.\"",
+        "\"label\":\"Run it, and always allow git push\"",
+        "\"label\":\"Leave it\"",
+        "\"block\":\"rm x\"",
+        "\"many\":false",
+        "\"other\":\"Say what to do instead\"",
+        "\"diff\":{\"what\":\"Run rm x\",\"diff\":\"\"}",
+    }) |sub| try std.testing.expect(std.mem.indexOf(u8, ask, sub) != null);
+
+    const asked = events.items[8].data;
+    for ([_][]const u8{
+        "\"text\":\"Which mode?\"",
+        "\"note\":\"It decides the rest.\"",
+        "\"block\":\"some block\"",
+        "\"label\":\"Auto\"",
+        "\"note\":\"It just works.\"",
+        "\"label\":\"Manual\"",
+        "\"note\":\"Asks first\"",
+        "\"many\":true",
+        "\"other\":\"Say something else\"",
+        "\"secret\":true",
+        "\"text\":\"The key?\"",
+    }) |sub| try std.testing.expect(std.mem.indexOf(u8, asked, sub) != null);
+    try std.testing.expect(std.mem.indexOf(u8, events.items[9].data, "\"answers\":[\"Auto, Manual\",\"\"]") != null);
 }
