@@ -88,7 +88,7 @@ pub var side: ?*Side = null; // set around one multi-row experts call by its cal
 
 /// ZINC_XCACHE_FILLS (a token).
 pub fn envOpts() xslots.Opts {
-    var o: xslots.Opts = .{ .empty_fills = 32 };
+    var o: xslots.Opts = .{ .fills = 8, .empty_fills = 32 };
     if (libc.getenv("ZINC_XCACHE_FILLS")) |v| {
         o.fills = @min(64, std.fmt.parseInt(usize, std.mem.span(v), 10) catch o.fills);
         o.empty_fills = o.fills;

@@ -195,7 +195,7 @@ Those named `ZINC_NO_*` and a few others are on as soon as they are set, also to
 | `ZINC_NO_DEVPREFILL` | Prefill on the host path. |
 | `ZINC_NO_GRAPHS` | No CUDA graphs. |
 | `ZINC_XCACHE_MB` | VRAM expert cache size; `0` off. Default: the plan's (what is left after the trunk, the attention mirror and the MTP head, 700 MB kept; none under 8 experts a layer). |
-| `ZINC_XCACHE_FILLS`, `ZINC_XCACHE_FLOOR` | The expert cache keeps what is used most (counts halve every 64 tokens); the token's best 3 misses (`ZINC_XCACHE_FILLS`) are filled after it, up to 32 more into empty slots. Per-layer quotas follow the counts every 128 tokens, with at least 2 slots a layer (`ZINC_XCACHE_FLOOR`). |
+| `ZINC_XCACHE_FILLS`, `ZINC_XCACHE_FLOOR` | The expert cache keeps what is used most (counts halve every 64 tokens); the best 8 misses (`ZINC_XCACHE_FILLS`) are filled after each token or speculative round, up to 32 more into empty slots. Per-layer quotas follow the counts every 128 tokens, with at least 2 slots a layer (`ZINC_XCACHE_FLOOR`). |
 | `ZINC_XRES_LAYERS` | Layers whose 256 experts all sit in VRAM (the file's tiles: ~332 MiB a layer at BP3/Q4, 396 at Q4), run there with no CPU experts. Default: the plan's (only past 96 cache slots a layer; a layer if there is no room for 8). |
 | `ZINC_VRAM_ADAPT` | `0`: serve sizes the expert cache and resident layers once at startup. Default on: they follow free VRAM (docs/26 §11); `ZINC_XCACHE_MB` / `ZINC_XRES_LAYERS` pin their part. |
 | `ZINC_NO_VMM` | The cache's slots in one plain allocation (no CUDA virtual memory): it cannot resize. |
