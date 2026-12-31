@@ -71,6 +71,33 @@ pub fn budgetFor(root: Obj) ?usize {
     return budget(fromRequest(root));
 }
 
+/// Auto's budget for a typed message: a short chatty one gets `low`, a longer ask
+/// `high`. Zinc's own bracketed notes ([...]) are not the user's words and do not count.
+pub fn adaptive(s: []const u8) usize {
+    var words: usize = 0;
+    var note = false;
+    var it = std.mem.tokenizeAny(u8, s, " \t\r\n");
+    while (it.next()) |w| {
+        if (note) {
+            if (std.mem.indexOfScalar(u8, w, ']') != null) note = false;
+            continue;
+        }
+        if (std.mem.startsWith(u8, w, "[")) {
+            if (std.mem.indexOfScalar(u8, w[1..], ']') == null) note = true;
+            continue;
+        }
+        words += 1;
+    }
+    return if (words <= 3) low else if (words <= 12) high / 2 else high;
+}
+
+test "adaptive: short chat gets low, an ask gets more, bracketed notes do not count" {
+    try std.testing.expectEqual(@as(usize, low), adaptive("hi"));
+    try std.testing.expectEqual(@as(usize, high / 2), adaptive("write a game in rust"));
+    try std.testing.expectEqual(@as(usize, high), adaptive("write a game in rust that runs in the browser without any build step at all please"));
+    try std.testing.expectEqual(@as(usize, low), adaptive("[Another agent asks this over MCP, not the user, and nobody can answer a question.]\nOver MCP: x"));
+}
+
 /// What a chat request asks for: an explicit count (thinking_budget, Anthropic
 /// budget_tokens), an effort (reasoning_effort, reasoning.effort, output_config.effort),
 /// thinking off (enable_thinking false, thinking disabled), else auto.
@@ -89,6 +116,32 @@ pub fn fromRequest(root: Obj) Level {
         (if (obj(root, "output_config")) |o| str(o, "effort") else null) orelse return .auto;
     const l = parse(effort) orelse .auto;
     return if (l == .tokens and l.tokens == max) .{ .tokens = xhigh } else l; // (over the API both have always been one)
+}
+
+/// The last user message as sent: its string content, or the text of its first
+/// text part; "" when there is no user message or it carries no text (a
+/// tool_result turn). Unlike typedUser, it does not look back to an earlier
+/// turn, and it strips nothing.
+pub fn lastUser(root: Obj) []const u8 {
+    if (root.get("input")) |in| if (in == .string) return in.string;
+    const list = root.get("messages") orelse root.get("input") orelse return "";
+    if (list != .array) return "";
+    var i = list.array.items.len;
+    while (i > 0) {
+        i -= 1;
+        const m = list.array.items[i];
+        if (m != .object or !std.mem.eql(u8, str(m.object, "role") orelse "", "user")) continue;
+        const c = m.object.get("content") orelse return "";
+        if (c == .string) return c.string;
+        if (c != .array) return "";
+        for (c.array.items) |p| {
+            if (p == .string) return p.string;
+            if (p != .object) continue;
+            if (str(p.object, "text")) |t| return t;
+        }
+        return "";
+    }
+    return "";
 }
 
 /// Only the user's typed words of the last user message: documents-first parts
@@ -238,4 +291,10 @@ test "API fields map to levels" {
     const cc = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>ctx</system-reminder>write a game in rust\"}]},{\"role\":\"assistant\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"body\"}]}]}", .{});
     defer cc.deinit();
     try std.testing.expectEqualStrings("write a game in rust", try typedUser(tarena.allocator(), cc.value.object));
+    // lastUser: the last user turn as sent, no stripping, no looking back
+    try std.testing.expectEqualStrings("[Attached file secret.txt]\nSECRETFILE\n\n", lastUser(typed.value.object));
+    try std.testing.expectEqual(@as(usize, 0), lastUser(cc.value.object).len);
+    const plain = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", .{});
+    defer plain.deinit();
+    try std.testing.expectEqualStrings("hi", lastUser(plain.value.object));
 }

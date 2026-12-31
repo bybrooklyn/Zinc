@@ -460,6 +460,11 @@ pub const MtpDrafter = struct {
     min_p: f32 = 0,
     conf: [32]f32 = undefined, // the last proposal's top probabilities
     n_conf: usize = 0,
+    /// The sibling branch (sibling()): how many drafts it proposes. 0: off.
+    sib_len: usize = 0,
+    sib_ready: bool = false, // the last main proposal's sibling not yet taken
+    sib_pending: u32 = 0, // its pending token (its history's last)
+    sib_hist_len: usize = 0, // and its history's length: seen grown since is another round
     /// A prompt's entries wait here for the first draft (flush), only the newest `window`:
     /// the head reads them on the CPU at ~0.4 ms each (12 s of a 29K prompt's 26).
     late_h: std.ArrayList(f32) = .empty,
@@ -492,6 +497,12 @@ pub const MtpDrafter = struct {
 
     pub fn drafter(self: *MtpDrafter) Drafter {
         return .{ .ctx = self, .propose = propose, .prompt = prompt, .accept = accept, .mark = mark, .confidence = confidence, .tail = if (self.window > 0) @max(self.window + 1, self.late_min) else 0, .long = true };
+    }
+
+    /// The sibling branch, for use as a round's second drafter (Options.alt): off until
+    /// sib_len is set, then once per main proposal and for its history only.
+    pub fn sibling(self: *MtpDrafter) Drafter {
+        return .{ .ctx = self, .propose = sibPropose };
     }
 
     fn confidence(ctx: *anyopaque, out: []f32) usize {
@@ -533,6 +544,7 @@ pub const MtpDrafter = struct {
         const n = prefix.len;
         if (self.ready and self.fed) m.truncate(m.state.pos - 1) catch @panic("mtp truncate: invalid position");
         self.fed = false;
+        self.sib_ready = false;
         const same = kept and self.ready and n <= self.seen.items.len and std.mem.eql(u32, prefix, self.seen.items[0..n]);
         if (same and n == self.seen.items.len) return;
         if (same and n == self.mark_len and n > self.base and self.flush()) {
@@ -562,6 +574,7 @@ pub const MtpDrafter = struct {
     fn propose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
         const self: *MtpDrafter = @ptrCast(@alignCast(ctx));
         const m = self.mtp;
+        self.sib_ready = false; // re-armed below, on a proposal
         // history ends with the pending sample; anything else means the cache fell behind
         if (!self.ready or out.len == 0 or self.seen.items.len <= self.base or history.len != self.seen.items.len + 1) return 0;
         const joined = self.joins() and self.late_t.items.len > 0 and self.late_t.items.len <= join_most;
@@ -588,7 +601,64 @@ pub const MtpDrafter = struct {
         if (!self.fed) return 0;
         m.truncate(pos + 1) catch @panic("mtp truncate: invalid position"); // keep only the teacher-forced entry
         self.drafted = true;
+        self.sib_pending = history[history.len - 1];
+        self.sib_hist_len = history.len;
+        self.sib_ready = true;
         return n;
+    }
+
+    /// sibling().propose: the first draft's runner-up, then its own chain on, sib_len
+    /// drafts at most, once for the last main proposal's history (a wrong history, or
+    /// sib_len 0, leaves it standing). The first entry is re-made (the main proposal's
+    /// chained entries are gone, and with them the streams to chain the runner-up from);
+    /// the main proposal's confidences stay (next past conf records none).
+    fn sibPropose(ctx: *anyopaque, history: []const u32, out: []u32) usize {
+        const self: *MtpDrafter = @ptrCast(@alignCast(ctx));
+        const m = self.mtp;
+        if (!self.ready or self.sib_len == 0 or !self.sib_ready or out.len == 0 or history.len != self.seen.items.len + 1 or history.len != self.sib_hist_len) return 0;
+        if (history[history.len - 1] != self.sib_pending) return 0;
+        self.sib_ready = false; // once, win or lose from here
+        if (!self.flush()) return 0;
+        if (self.fed) {
+            m.truncate(m.state.pos - 1) catch @panic("mtp truncate: invalid position"); // the main proposal's teacher entry, re-made below
+            self.fed = false;
+        }
+        const pos = m.state.pos;
+        const pending = history[history.len - 1];
+        var n: usize = 0;
+        while (n < @min(out.len, self.sib_len)) : (n += 1) {
+            var tok: u32 = undefined;
+            if (n == 0) {
+                tok = self.runnerUp(pending, pos) catch break;
+            } else {
+                const h: ?[]const f32 = if (m.chainOn()) null else m.hidden() catch break;
+                tok = self.next(h, out[n - 1], pos + n, self.conf.len) catch break;
+            }
+            self.fed = true;
+            out[n] = tok;
+        }
+        if (!self.fed) return 0;
+        m.truncate(pos + 1) catch @panic("mtp truncate: invalid position"); // keep only the teacher-forced entry
+        self.drafted = true;
+        return n;
+    }
+
+    /// The runner-up of the first entry's logits (pending at pos, as propose made it),
+    /// over the draft vocabulary when there is one. NaN never wins, as in sampler.argmax.
+    fn runnerUp(self: *MtpDrafter, pending: u32, pos: usize) !u32 {
+        const lg = try self.mtp.draftLogits(self.hidden, pending, pos);
+        const top: usize = sampler.argmax(lg);
+        var second: ?usize = null;
+        var val: f32 = -std.math.inf(f32);
+        for (lg, 0..) |v, i| {
+            if (i == top or std.math.isNan(v)) continue;
+            if (second == null or v > val) {
+                second = i;
+                val = v;
+            }
+        }
+        const j = second orelse return error.NoRunnerUp;
+        return if (self.mtp.vocab) |v| v[j] else @intCast(j);
     }
 
     /// The head's entries, those that wait included.
@@ -696,6 +766,7 @@ pub const MtpDrafter = struct {
 
     fn stop(self: *MtpDrafter) void {
         self.ready = false; // out of memory: no drafts until the next prompt rebuilds
+        self.sib_ready = false;
     }
 };
 
