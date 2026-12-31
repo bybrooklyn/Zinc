@@ -521,7 +521,7 @@ const Live = struct {
         _ = l.tmp.reset(.retain_capacity);
         const a = l.tmp.allocator();
         const ai = l.actAt(i) orelse return &.{};
-        const x = &l.acts.items[ai];
+        const x = &ai;
         const end = if (b.short) "esc closes" else "esc back";
         b.leave = end;
         if (x.* == .subs) return a.dupe([]const board.Word, &.{&.{.{ .s = "Which model does their work. For one time say it in a message: \"use haiku for that\"." }}});
@@ -589,21 +589,21 @@ const Live = struct {
             return out.items;
         }
         if (set_up) {
-            try out.append(a, try a.dupe([]const board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "{s}: {s}.", .{ e.name, try l.providerState(id) }) }}));
+            try out.append(a, try a.dupe(board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "{s}: {s}.", .{ e.name, try l.providerState(id) }) }}));
             if (l.groupOf(id)) |g| if (g.spent.month > 0) {
                 var b1: [24]u8 = undefined;
                 var b2: [24]u8 = undefined;
-                try out.append(a, try a.dupe([]const board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "It has cost {s} today and {s} this month.", .{ who_zig.money(&b1, g.spent.today), who_zig.money(&b2, g.spent.month) }) }}));
+                try out.append(a, try a.dupe(board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "It has cost {s} today and {s} this month.", .{ who_zig.money(&b1, g.spent.today), who_zig.money(&b2, g.spent.month) }) }}));
             };
             if (l.w.s.d.provider(id)) |p| switch (p.key) {
-                .none => if (e.sign_in != .local) try out.append(a, try a.dupe([]const board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "It is at {s}, without a key.", .{table.host(e.url)}) }})) else if (e.sign_in == .local) try out.append(a, &.{.{ .s = "A server on this computer: nothing leaves it." }}),
-                .env => try out.append(a, try a.dupe([]const board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "Its key comes from {s}.", .{e.env}) }})),
+                .none => if (e.sign_in != .local) try out.append(a, try a.dupe(board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "It is at {s}, without a key.", .{table.host(e.url)}) }})) else if (e.sign_in == .local) try out.append(a, &.{.{ .s = "A server on this computer: nothing leaves it." }}),
+                .env => try out.append(a, try a.dupe(board.Word, &.{.{ .s = try std.fmt.allocPrint(a, "Its key comes from {s}.", .{e.env}) }})),
                 .stored, .sign_in => {},
             };
             return out.items;
         }
         const had = try l.hadOf(&e);
-        if (had.len > 0) try out.append(a, try a.dupe([]const board.Word, &.{.{ .s = had }})) else if (e.note.len > 0) try out.append(a, try a.dupe([]const board.Word, &.{.{ .s = e.note }}));
+        if (had.len > 0) try out.append(a, try a.dupe(board.Word, &.{.{ .s = had }})) else if (e.note.len > 0) try out.append(a, try a.dupe(board.Word, &.{.{ .s = e.note }}));
         if (e.sign_in != .local) try out.append(a, &.{.{ .s = "Connecting it lets Zinc send it this chat and the code it reads." }});
         return out.items;
     }
@@ -636,7 +636,7 @@ const Live = struct {
         const ai = l.actAt(i) orelse return;
         var ar: std.heap.ArenaAllocator = .init(l.c.gpa);
         defer ar.deinit();
-        const m = try l.mind(ar.allocator(), &l.acts.items[ai]) orelse return;
+        const m = try l.mind(ar.allocator(), &ai) orelse return;
         try thinks.turn(l.w, &l.c.convo, m.by, m.of, up);
     }
 
@@ -646,7 +646,7 @@ const Live = struct {
         const l: *Live = @ptrCast(@alignCast(ctx));
         if (l.helps or l.subs) return favTab(ctx, b, i);
         const ai = l.actAt(i) orelse return;
-        l.tab_act = l.acts.items[ai];
+        l.tab_act = ai;
         b.tabbed = true;
     }
 
@@ -654,8 +654,8 @@ const Live = struct {
     fn favTab(ctx: *anyopaque, b: *board.Board, i: usize) anyerror!void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         const ai = l.actAt(i) orelse return;
-        const p = l.acts.items[ai].pick() orelse return;
-        if (l.acts.items[ai] == .model) try met(l.w, p.provider);
+        const p = ai.pick() orelse return;
+        if (ai == .model) try met(l.w, p.provider);
         _ = try l.w.s.favor(p.provider, p.model);
         try l.fill(b, true);
     }
@@ -726,6 +726,7 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
     defer c.gpa.free(first);
     var typed = query;
     var owned_typed: ?[]u8 = null;
+    defer if (owned_typed) |o| c.gpa.free(o);
     var start_short = query.len == 0 and new.len == 0; // (a provider just connected: straight to its models)
     var start_prov = false;
     var again: ?Act = null;
@@ -840,8 +841,10 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
         again = stay_again;
         start_short = stay_short;
         start_prov = stay_prov;
-        typed = try c.gpa.dupe(u8, stay_typed);
-        owned_typed = typed;
+        const kept = try c.gpa.dupe(u8, stay_typed);
+        if (owned_typed) |old| c.gpa.free(old);
+        owned_typed = kept;
+        typed = kept;
         c.notes_to = null;
     }
 }
@@ -859,7 +862,7 @@ pub fn helper(c: *Chat, w: *Who, show: anytype) !?[]const u8 {
     try l.fill(&b, false);
     const got = board.show(&b, show) orelse return null;
     const ai = l.actAt(got) orelse return null;
-    const x = l.acts.items[ai].model;
+    const x = ai.model;
     return if (try allowed(c, w, x)) try w.s.use(x.provider, x.model) else null;
 }
 
@@ -878,7 +881,7 @@ fn subagents(c: *Chat, w: *Who, show: anytype) !void {
     try l.fill(&b, false);
     const got = board.show(&b, show) orelse return;
     const ai = l.actAt(got) orelse return;
-    const x = l.acts.items[ai];
+    const x = ai;
     const set: ?[]const u8 = switch (x) {
         .model => |m| if (try allowed(c, w, m)) named: {
             try met(w, m.provider);
@@ -1024,7 +1027,7 @@ fn offerCompact(c: *Chat, w: *Who, x: Found) !bool {
         },
         .other = "",
     }) orelse return false;
-    if (i == 0) try @import("../saved_chats/shorten.zig").run(c, "", null, true) catch |err| if (err != error.ReplyFailed) return err;
+    if (i == 0) @import("../saved_chats/shorten.zig").run(c, "", null, true) catch |err| if (err != error.ReplyFailed) return err;
     return true;
 }
 

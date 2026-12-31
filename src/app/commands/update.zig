@@ -98,8 +98,12 @@ fn parseVer(raw: []const u8) ?Ver {
 fn cmpPart(a: []const u8, b: []const u8) i64 {
     const an = std.fmt.parseInt(u64, a, 10) catch null;
     const bn = std.fmt.parseInt(u64, b, 10) catch null;
-    if (an != null and bn != null) return std.math.order(an.?, bn.?);
-    return std.mem.order(u8, a, b);
+    const o = if (an != null and bn != null) std.math.order(an.?, bn.?) else std.mem.order(u8, a, b);
+    return switch (o) {
+        .lt => -1,
+        .eq => 0,
+        .gt => 1,
+    };
 }
 
 fn cmpPre(a: []const u8, b: []const u8) i64 {
@@ -119,11 +123,11 @@ fn cmpPre(a: []const u8, b: []const u8) i64 {
 /// Order like semver: numeric core, then a release outranks its prereleases.
 fn cmpVer(a: Ver, b: Ver) i64 {
     const core = std.math.order(a.a, b.a);
-    if (core != 0) return core;
+    if (core != .eq) return if (core == .lt) -1 else 1;
     const mid = std.math.order(a.b, b.b);
-    if (mid != 0) return mid;
+    if (mid != .eq) return if (mid == .lt) -1 else 1;
     const low = std.math.order(a.c, b.c);
-    if (low != 0) return low;
+    if (low != .eq) return if (low == .lt) -1 else 1;
     if (a.pre.len == 0 and b.pre.len == 0) return 0;
     if (a.pre.len == 0) return 1;
     if (b.pre.len == 0) return -1;

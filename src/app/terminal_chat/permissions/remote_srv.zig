@@ -400,7 +400,7 @@ fn login(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8) void {
 fn stateRoute(s: *Server, fd: libc.fd_t, a: Allocator) void {
     const st = s.cfg.chat.state(s.cfg.chat.ctx, a) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     var w: std.Io.Writer.Allocating = .init(a);
-    w.writer.print("{\"seq\":{d},", .{s.seqNow()}) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
+    w.writer.print("{{\"seq\":{d},", .{s.seqNow()}) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     writeState(&w.writer, st) catch return;
     w.writer.writeAll("}") catch return;
     const body = w.toOwnedSlice() catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
@@ -415,7 +415,7 @@ fn writeState(w: *std.Io.Writer, st: State) !void {
     try std.json.Stringify.value(st.branch, .{}, w);
     try w.writeAll(",\"standing\":");
     if (st.standing) |stand| {
-        try w.print("{\"gen\":{d},\"questions\":", .{stand.gen});
+        try w.print("{{\"gen\":{d},\"questions\":", .{stand.gen});
         try std.json.Stringify.value(stand.questions, .{}, w);
         try w.writeAll("}");
     } else try w.writeAll("null");
@@ -427,7 +427,7 @@ fn snapshotRoute(s: *Server, fd: libc.fd_t, a: Allocator) void {
     const st = s.cfg.chat.state(s.cfg.chat.ctx, a) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     const kept = s.cfg.log.snapshot(a) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     var w: std.Io.Writer.Allocating = .init(a);
-    w.writer.print("{\"seq\":{d},", .{kept.seq}) catch return;
+    w.writer.print("{{\"seq\":{d},", .{kept.seq}) catch return;
     writeState(&w.writer, st) catch return;
     w.writer.writeAll(",\"events\":[") catch return;
     for (kept.events, 0..) |e, i| {
