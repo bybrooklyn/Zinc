@@ -129,10 +129,17 @@ pub fn create(a: Allocator, io: std.Io, roots: []const []const u8, root_given: [
     const real = try canonicalDir(a, io, candidate);
     const parent = std.fs.path.dirname(real) orelse return error.NotAllowed;
     if (!std.mem.eql(u8, parent, inside)) {
-        std.Io.Dir.cwd().deleteDir(io, real) catch {};
+        discardMade(io, candidate);
         return error.NotAllowed;
     }
     return real;
+}
+
+/// Remove the folder create() just made, by the name it was made with, never by the
+/// path it resolved to: rmdir on a link fails instead of deleting the folder the link
+/// names (what was there when the check above failed may be a link put in its place).
+fn discardMade(io: std.Io, candidate: []const u8) void {
+    std.Io.Dir.cwd().deleteDir(io, candidate) catch {};
 }
 
 pub const Project = struct {
@@ -169,4 +176,25 @@ pub fn projects(a: Allocator, io: std.Io, roots: []const []const u8) ![]Project 
         try out.appendSlice(a, kids.items);
     }
     return out.items;
+}
+
+test "host folders: discarding a made folder never deletes through a link" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    try tmp.dir.createDirPath(io, "target");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", aa);
+    try tmp.dir.symLink(io, try std.fmt.allocPrint(aa, "{s}/target", .{base}), "link", .{});
+    // discarding by the candidate name: the link goes nowhere, the folder it names stands
+    discardMade(io, try std.fmt.allocPrint(aa, "{s}/link", .{base}));
+    try std.testing.expect((try tmp.dir.statFile(io, "target", .{})).kind == .directory);
+    // and a folder that was made is removed as before
+    try tmp.dir.createDir(io, "made", .default_dir);
+    discardMade(io, try std.fmt.allocPrint(aa, "{s}/made", .{base}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "made", .{}));
 }

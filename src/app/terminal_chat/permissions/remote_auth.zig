@@ -25,7 +25,13 @@ pub const token_ttl_s: i64 = 12 * 60 * 60;
 const max_sessions = 16;
 const file_name = "remote-auth.json";
 
-const Disk = struct { secret: []const u8 }; // the secret in base32, as otpauth carries it
+const Disk = struct { // the secret in base32, as otpauth carries it, and the lockout state
+    secret: []const u8,
+    wrong: u32 = 0,
+    locked_until: i64 = 0,
+    next_lock_s: i64 = first_lock_s,
+    last_step: ?u64 = null,
+};
 
 pub const Auth = struct {
     secret: [secret_len]u8,
@@ -34,6 +40,7 @@ pub const Auth = struct {
     locked_until: i64 = 0, // unix s; 0: not locked
     next_lock_s: i64 = first_lock_s, // the next lock's length; doubles per lock, to max_lock_s
     sessions: [max_sessions]Session = @splat(.{}),
+    dirty: bool = false, // wrong, the lock or last_step changed since the file was last saved (saveState)
 
     pub const Session = struct {
         token: [64]u8 = @splat(0), // the token in hex, as issued
@@ -59,7 +66,10 @@ pub const Auth = struct {
         var secret: [secret_len]u8 = undefined;
         const got = base32Decode(&secret, disk.secret) orelse return error.Damaged;
         if (got.len != secret_len) return error.Damaged;
-        return Auth{ .secret = secret };
+        var next_lock = disk.next_lock_s;
+        if (next_lock < first_lock_s) next_lock = first_lock_s;
+        if (next_lock > max_lock_s) next_lock = max_lock_s;
+        return Auth{ .secret = secret, .wrong = @min(disk.wrong, max_wrong), .locked_until = disk.locked_until, .next_lock_s = next_lock, .last_step = disk.last_step };
     }
 
     /// A new secret in place of this one: the file is rewritten, and sessions, the lock and
@@ -86,17 +96,37 @@ pub const Auth = struct {
         if (self.last_step) |last| if (at <= last) return null;
         self.last_step = at;
         self.wrong = 0;
+        self.dirty = true;
         return self.issue(io, now_s);
     }
 
     fn wrongNow(self: *Auth, now_s: i64) !?[64]u8 {
         self.wrong += 1;
+        self.dirty = true;
         if (self.wrong >= max_wrong) {
             self.wrong = 0;
             self.locked_until = now_s + self.next_lock_s;
             self.next_lock_s = @min(self.next_lock_s * 2, max_lock_s);
         }
         return null;
+    }
+
+    /// The lockout and used-step state beside the secret, so a restart keeps them: a lock
+    /// cannot be waited out by restarting the server, and a code accepted before the
+    /// restart stays used after it. Sessions are not saved: a restart signs every screen
+    /// out, as it did. The caller holds whatever lock serialises verify() and calls this
+    /// (while dirty) before letting go of it.
+    pub fn saveState(self: *Auth, a: Allocator, io: std.Io, home: []const u8) !void {
+        const file = try path(a, io, home);
+        defer a.free(file);
+        if (std.fs.path.dirname(file)) |d| try private.dirPath(io, d);
+        var enc: [32]u8 = undefined;
+        const stored = base32Encode(&enc, &self.secret);
+        const disk = Disk{ .secret = stored, .wrong = self.wrong, .locked_until = self.locked_until, .next_lock_s = self.next_lock_s, .last_step = self.last_step };
+        const data = try std.json.Stringify.valueAlloc(a, disk, .{ .whitespace = .indent_2 });
+        defer a.free(data);
+        try private.replace(io, file, data);
+        self.dirty = false;
     }
 
     fn issue(self: *Auth, io: std.Io, now_s: i64) !?[64]u8 {
@@ -429,4 +459,58 @@ test "remote_auth: made in the data folder, 0600, loaded back, and reset" {
     try std.testing.expectError(error.Damaged, Auth.load(a, io, home));
     try t.dir.writeFile(io, .{ .sub_path = sub, .data = "not json" });
     try std.testing.expectError(error.Damaged, Auth.load(a, io, home));
+}
+
+test "remote_auth: the wrong count, the lock and a used step survive a reload" {
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const home = try t.dir.realPathFileAlloc(io, ".", a);
+    const dn = config.dataDirName(io, home);
+    const sub = try std.fmt.allocPrint(a, "{s}/{s}", .{ dn, file_name });
+    // a file with only a secret (as older versions wrote) loads with no lock standing
+    try t.dir.createDirPath(io, dn);
+    try t.dir.writeFile(io, .{ .sub_path = sub, .data = "{\"secret\":\"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\"}" });
+    var auth = (try Auth.load(a, io, home)).?;
+    try std.testing.expectEqual(@as(u32, 0), auth.wrong);
+    try std.testing.expectEqual(@as(i64, 0), auth.locked_until);
+    try std.testing.expectEqual(@as(i64, first_lock_s), auth.next_lock_s);
+    try std.testing.expect(auth.last_step == null);
+
+    const T = struct {
+        fn badCode(secret: []const u8, now_s: i64) [6]u8 {
+            const near = [_][6]u8{ totp(secret, now_s - 30), totp(secret, now_s), totp(secret, now_s + 30) };
+            for ([_][]const u8{ "000000", "111111", "222222", "333333", "444444", "555555" }) |x| {
+                var clash = false;
+                for (near) |n| {
+                    if (std.mem.eql(u8, &n, x)) clash = true;
+                }
+                if (!clash) return x[0..6].*;
+            }
+            unreachable;
+        }
+    };
+    const t0: i64 = 2_000_000_000;
+    for (0..3) |_| try std.testing.expect((try auth.verify(io, &T.badCode(&auth.secret, t0), t0)) == null);
+    try std.testing.expect(auth.dirty);
+    try auth.saveState(a, io, home);
+    try std.testing.expect(!auth.dirty);
+    var loaded = (try Auth.load(a, io, home)).?;
+    try std.testing.expectEqual(@as(u32, 3), loaded.wrong); // a restart kept the count
+    for (0..2) |_| try std.testing.expect((try loaded.verify(io, &T.badCode(&loaded.secret, t0), t0)) == null);
+    try std.testing.expectEqual(t0 + first_lock_s, loaded.locked_until);
+    try loaded.saveState(a, io, home);
+    var locked = (try Auth.load(a, io, home)).?;
+    const right = totp(&locked.secret, t0 + first_lock_s - 1);
+    try std.testing.expect((try locked.verify(io, &right, t0 + first_lock_s - 1)) == null); // still locked after the reload
+    const open = totp(&locked.secret, t0 + first_lock_s);
+    try std.testing.expect((try locked.verify(io, &open, t0 + first_lock_s)) != null);
+    try locked.saveState(a, io, home);
+    var used = (try Auth.load(a, io, home)).?;
+    try std.testing.expect((try used.verify(io, &open, t0 + first_lock_s)) == null); // the step stayed used
+    try std.testing.expectEqual(@as(u32, 0), used.wrong);
+    try std.testing.expectEqual(@as(i64, 2 * first_lock_s), used.next_lock_s); // and the ladder kept its rung
 }

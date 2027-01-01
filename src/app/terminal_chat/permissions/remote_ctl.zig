@@ -145,7 +145,7 @@ pub const Ctl = struct {
         c.tee = tee;
 
         if (made or replace) showSecret(c, ctl.auth.?);
-        const srv = remote_srv.Server.start(.{ .gpa = c.gpa, .io = c.io, .auth = ctl.auth.?, .log = log, .chat = ctl.chat.?, .addrs = ctl.addrs }) catch |e| {
+        const srv = remote_srv.Server.start(.{ .gpa = c.gpa, .io = c.io, .auth = ctl.auth.?, .log = log, .chat = ctl.chat.?, .home = home, .addrs = ctl.addrs }) catch |e| {
             ctl.stopAll(c);
             return e;
         };
