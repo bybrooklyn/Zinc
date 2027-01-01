@@ -74,7 +74,8 @@ pub fn draw(gpa: Allocator, src_: []const u8, wide: usize, th: *const theme.Them
             break :blk sequence.draw(gpa, &s, wide, th);
         },
         .xy => blk: {
-            var c = xy.parse(gpa, rest) catch |e| break :blk e;
+            // the whole source: its head line says vertical or horizontal
+            var c = xy.parse(gpa, src) catch |e| break :blk e;
             break :blk xy.draw(gpa, &c, wide, th);
         },
         .pie => blk: {

@@ -472,6 +472,8 @@ terminal's process, not in the server.
 - **A ```mermaid block is a picture** (`charts/`): Zinc draws it itself, in line and block characters, for
   every model writes Mermaid already. Known are flowchart and graph with their groups, stateDiagram,
   sequenceDiagram, xychart, pie, gantt, timeline and mindmap; any other stays the code that it is.
+  `xychart-beta horizontal` is drawn with its names on the left, bars to the right and each number
+  at the end of its bar, never colour alone.
   graph.zig reads a flowchart forgivingly (a bracket or quote without its end, arrows that Mermaid does
   not know), layout.zig puts it in layers (places.zig, ways.zig: every line has its own way), frames.zig
   draws the groups.
@@ -1792,8 +1794,9 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   tool_choice, groups (`{"web":bool,"code":bool,"files":bool,"apps":bool}`, the composer's
   switches, all on by default: web_search and fetch_url (and fetching pasted URLs), run_code,
   write_file and edit_file, MCP tools; read_file and search_files are always there; the same
-  switches give the same prompt bytes), rich (bool: the web UI's opt-in rich answers add `src/server/web_page/rich.zig` as a system
-  message; docs/research/openui-2026-12.md). 409 while a turn runs in that conversation.
+  switches give the same prompt bytes), rich (bool: the web UI's rich answers, on by default and
+  off only when turned off, add `src/server/web_page/rich.zig` as a system message;
+  docs/research/openui-2026-12.md). 409 while a turn runs in that conversation.
 - A turn runs through the tool loop when serve has tools and the settings have them on. The
   client leaving does not stop it (reload and reattach); `POST …/stop` or a server stop ends it at
   the next token, the reply so far stored with `stopped:true` (no `error`). In a tool turn the

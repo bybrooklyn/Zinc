@@ -19,6 +19,7 @@ import {
 import { BooleanString } from '#lib/enums/index.ts';
 import { sanitizeSvg } from '#lib/utils/sanitize-svg.ts';
 import { mountSvgShadow } from '#lib/utils/svg-shadow.ts';
+import { asVertical } from './mermaid-horizontal.ts';
 
 export type DiagramAction = { copy: string } | { previewSvg: string };
 
@@ -64,12 +65,26 @@ export async function renderMermaidDiagrams(container: HTMLElement) {
 		const source = node.getAttribute(MERMAID_SYNTAX_ATTR) ?? node.textContent ?? '';
 		const id = node.getAttribute(MERMAID_ID_ATTR);
 		try {
-			const { svg } = render(source, {
+			const draw = {
 				fontFamily: getComputedStyle(node).fontFamily,
 				idPrefix: id ? id.replace(/[^\w-]/g, '_') : undefined,
 				// narrow blocks (phones) may turn a left-to-right diagram top-to-bottom
 				maxWidth: diagramWidth(node)
-			});
+			};
+			let svg = '';
+			try {
+				({ svg } = render(source, draw));
+			} catch (e) {
+				// ZInC: pele need not draw a horizontal xychart sideways; the same numbers as a
+				// vertical chart (axes swapped) still show. The first error stands if that fails too.
+				const turned = asVertical(source);
+				if (!turned) throw e;
+				try {
+					({ svg } = render(turned, draw));
+				} catch {
+					throw e;
+				}
+			}
 			node.innerHTML = sanitizeSvg(svg);
 			unwrapLinks(node);
 		} catch (error) {

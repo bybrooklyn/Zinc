@@ -106,9 +106,9 @@ class ChatStore {
 		const sampling = Object.fromEntries(
 			['temperature', 'top_p', 'top_k', 'max_tokens', 'presence_penalty', 'frequency_penalty', 'repetition_penalty'].flatMap((k) => (String(c[k] ?? '').trim() !== '' && Number.isFinite(Number(c[k])) ? [[k, Number(c[k])]] : []))
 		);
-		// ZInC: rich answers only when on, so a turn without them is sent as before
+		// ZInC: rich answers on unless turned off, so a turn with them off is sent as before
 		// every tool, always: what a guest may do is the server's say
-		return { thinking: c.zincThinking ?? 'auto', tools: true, ...sampling, ...(c.zincRich === true ? { rich: true } : {}) };
+		return { thinking: c.zincThinking ?? 'auto', tools: true, ...sampling, ...(c.zincRich !== false ? { rich: true } : {}) };
 	}
 
 	/** false: it was not sent, and belongs back in the field */
