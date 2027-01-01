@@ -171,7 +171,7 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
         if (v != .run) return .{ .ok = false, .text = "Plan mode is on: with outside only commands that just read run now. Put this one into the plan.", .summary = try std.mem.concat(a, u8, &.{ "Did not run while planning: ", first }) };
     }
     // (in the sandbox the project is read-only then: nothing to ask about)
-    const wished = if (look or !outside or screen != null or tool.yes(o, "background")) null else try c.coveredByWish(a, cmd, first, sink);
+    const wished = if (look or !outside or screen != null or tool.yes(o, "background") or c.yolo) null else try c.coveredByWish(a, cmd, first, sink); // (/yolo needs no wish read, and no judge for it)
     const q = if (look or wished != null) null else try c.weigh(a, cmd, outside, first, sink, if (outside) &out_at else null);
     if (root.never.len > 0 or (once_root and q == null)) return .{ .ok = false, .text = if (root.never.len > 0) root.never else nobody, .summary = try std.mem.concat(a, u8, &.{ "Not run: ", first }) };
     if (q) |x| {

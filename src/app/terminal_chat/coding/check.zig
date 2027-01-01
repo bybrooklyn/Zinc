@@ -373,7 +373,7 @@ pub fn mayRun(c: *Coder, a: Allocator, cmd: []const u8, pure: bool, sink: Sink) 
     try more.put(a, "tool_name", .{ .string = as });
     try more.put(a, "tool_input", in);
     const s = h.fire(a, c.project.io, .PreToolUse, as, more, c.modeName(), sink) catch |e| return if (e == error.Interrupted) false else e;
-    return s.deny == null and s.ask == null and s.command == null;
+    return s.deny == null and (s.ask == null or c.yolo) and s.command == null;
 }
 
 fn keys(a: Allocator, all: []const errors.Block) ![]const []const u8 {

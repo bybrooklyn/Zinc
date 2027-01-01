@@ -107,6 +107,118 @@ test "coder: Shift+Tab goes Auto, Plan, Manual" {
     try testing.expectEqualStrings("auto", k.modeShown());
 }
 
+test "coder: /yolo typed at the terminal shows in the mode, says what it means, ends usually, and is never saved" {
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.tmp.dir.createDirPath(io, ".zinc");
+    try g.tmp.dir.writeFile(io, .{ .sub_path = ".zinc/settings.json", .data = "{\"tools\":{\"mode\":\"manual\"}}" });
+    // not typed here: a flag, -p and `zn host` arrive like this, and none of them turns it on
+    _ = try g.c.run(.{ .yolo = "" });
+    try testing.expect(!g.k.yolo);
+    try testing.expect(try g.c.line("/yolo"));
+    try testing.expect(!g.k.yolo);
+    try has(g.out.written(), "can only be turned on by typing it at this terminal");
+    g.out.clearRetainingCapacity();
+    g.c.typed = true;
+    try testing.expect(try g.c.line("/yolo"));
+    try testing.expect(g.k.yolo and g.k.mode == .manual and !g.k.planning);
+    try has(g.out.written(), "YOLO is on for this chat: nothing will ask before a command, a change or a connection and the auto check is skipped, but sudo still asks for your password");
+    try testing.expectEqualStrings("YOLO", g.k.modeShown()); // in words, under the line
+    try testing.expect(g.k.modeOdd() and g.k.sudo.on == null); // sudo did not turn on with it
+    try testing.expect(try g.c.line("/yolo on"));
+    try has(g.out.written(), "YOLO is on already.");
+    try testing.expect(try g.c.line("/yolo"));
+    try testing.expect(!g.k.yolo);
+    try testing.expectEqualStrings("manual", g.k.modeShown());
+    // Shift+Tab and /plan are the usual ways, and end it too
+    try testing.expect(try g.c.line("/yolo"));
+    _ = g.k.nextMode();
+    try testing.expect(!g.k.yolo);
+    try testing.expect(try g.c.line("/yolo"));
+    try testing.expect(try g.c.line("/plan"));
+    try testing.expect(!g.k.yolo and g.k.planning);
+    // nothing saved, nothing in the chat: a resumed chat starts without it
+    try testing.expectEqualStrings("{\"tools\":{\"mode\":\"manual\"}}", try g.file(".zinc/settings.json"));
+    const json = try g.c.convo.toJson(a);
+    defer a.free(json);
+    try testing.expect(std.mem.indexOf(u8, json, "yolo") == null);
+    try testing.expect(try g.c.line("/yolo on"));
+    g.c.newConversation();
+    try testing.expect(!g.k.yolo);
+}
+
+test "coder: under /yolo a Manual edit and a subagent's edit are not asked about" {
+    var g: Rig = undefined;
+    try g.init(&.{
+        comptime calls(&.{.{ "edit_file", "{\\\"path\\\":\\\"a.txt\\\",\\\"old\\\":\\\"one\\\",\\\"new\\\":\\\"1\\\"}" }}),
+        says("done"),
+        comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"again\\\",\\\"prompt\\\":\\\"change it back\\\"}" }}),
+        comptime calls(&.{.{ "edit_file", "{\\\"path\\\":\\\"a.txt\\\",\\\"old\\\":\\\"1\\\",\\\"new\\\":\\\"one\\\"}" }}),
+        says("back"),
+        says("ok"),
+    });
+    defer g.deinit();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "one\n" });
+    g.c.typed = true;
+    try testing.expect(try g.c.line("/yolo")); // Manual (the Rig's mode) would ask twice below
+    try g.c.send("fix it");
+    try testing.expectEqualStrings("1\n", try g.file("a.txt"));
+    try g.c.send("again");
+    try testing.expectEqualStrings("one\n", try g.file("a.txt")); // the subagent put it back, also unasked
+    try testing.expectEqual(@as(usize, 0), g.answers.len);
+}
+
+test "coder: under /yolo weigh asks nothing out, sudo still does, and the question is a yes" {
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .manual;
+    try testing.expect(try g.k.weigh(a, "touch ../outside.txt", true, "", g.c.sink(), null) != null);
+    g.k.yolo = true;
+    try testing.expect(try g.k.weigh(a, "touch ../outside.txt", true, "", g.c.sink(), null) == null);
+    try testing.expect(try g.k.weigh(a, "echo hi > made.txt", false, "", g.c.sink(), null) == null);
+    switch (try g.k.question(a, "run_command", .{ .why = "x", .always = "" }, g.c.sink())) {
+        .yes => {},
+        else => return error.TestUnexpectedResult,
+    }
+    // sudo keeps its question (commands.zig then asks sudo for the password): /yolo does not take it away
+    var seen: @import("../permissions/rules_sudo.zig").Seen = .{ .a = a, .on = false };
+    g.k.root = &seen;
+    defer g.k.root = null;
+    seen.any = true;
+    const q = (try g.k.weigh(a, "sudo -n true", true, "", g.c.sink(), null)).?;
+    try has(q.why, "for this one command");
+}
+
+test "coder: under /yolo a hook that says no and a plugin's never rule still stop the call" {
+    if (win) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.yolo = true;
+    const top = try std.mem.concat(a, u8, &.{ g.undo_dir, "/hooks" });
+    var h: @import("../extensions/hooks.zig").Hooks = .{ .root = g.k.project.root, .dir = top, .all = &.{
+        .{ .event = .PreToolUse, .matcher = "Write", .command = "echo 'not that' >&2; exit 2" },
+    } };
+    g.k.hooks = &h;
+    try has((try g.k.call(a, .{ .id = "1", .name = "write_file", .args = "{\"path\":\"a.txt\",\"content\":\"x\"}" }, g.c.sink())).text, "a hook of the user's stopped it: not that");
+    g.k.plugins.rules = &.{.{ .start = &.{"cargo"}, .say = "This project never runs cargo clean: use just clean" }};
+    try has((try g.k.call(a, .{ .id = "2", .name = "run_command", .args = "{\"command\":\"cargo clean -p x\"}" }, g.c.sink())).text, "never runs cargo clean");
+}
+
+test "coder: -p sends /yolo as a message, and the model cannot turn it on" {
+    var g: Rig = undefined;
+    try g.init(&.{says("I read /yolo in your message.")});
+    defer g.deinit();
+    try g.c.send("/yolo"); // typed is false here, as it is for -p
+    try testing.expect(!g.k.yolo);
+    try has(g.s.seen.items[0], "/yolo");
+}
+
 test "coder: a subagent works in a conversation of its own, and only its answer comes back" {
     var g: Rig = undefined;
     try g.init(&.{

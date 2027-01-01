@@ -37,6 +37,7 @@ pub fn enough(c: *Coder, name: []const u8) []const u8 {
 /// Shift+Tab: Auto, Plan, Manual. What to say about it.
 pub fn nextMode(c: *Coder) []const u8 {
     c.always = false;
+    c.yolo = false; // changing mode the usual way ends /yolo
     if (c.ground) |g| g.quiet();
     if (c.planning) {
         c.planning = false;
@@ -54,6 +55,7 @@ pub fn nextMode(c: *Coder) []const u8 {
 /// Another chat.
 pub fn forget(c: *Coder) void {
     c.always = false;
+    c.yolo = false; // a new or resumed chat starts without it
     c.web = false;
     c.private = false;
     c.wish = .{};

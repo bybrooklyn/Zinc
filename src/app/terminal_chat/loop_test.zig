@@ -315,7 +315,7 @@ test "chat composer remote: a pushed line waits in the same queue and steers; on
     const one = Composer.take(b).?;
     defer one.deinit(a);
     try std.testing.expectEqualStrings("and the tests", one.shown);
-    for ([_][]const u8{ "/exit", "  !rm -rf x", "\t/model zinc", "", "   " }) |s| {
+    for ([_][]const u8{ "/exit", "/yolo", "  !rm -rf x", "\t/model zinc", "", "   " }) |s| {
         try std.testing.expect(!try b.remotePush(s));
     }
     try std.testing.expectEqual(@as(usize, 0), b.waiting.lines());

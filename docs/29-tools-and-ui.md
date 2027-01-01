@@ -324,6 +324,11 @@ terminal's process, not in the server.
   `read_file`, `write_file` and subagents, on Linux and macOS. It is the chat's own; a file that only the
   system's `/tmp` has is found there too.
 - **Manual** shows each change or command in full and asks. Shift+Tab switches for this chat.
+- **YOLO** (`/yolo`, typed at the terminal only) asks nothing in this chat: no question, no rules, no judge,
+  for commands inside or outside, changes, new folders, new network hosts or the server's own tools.
+  The mode line says YOLO until `/yolo` again, Shift+Tab, `/plan` or a mode in `/config` ends it; a new
+  or resumed chat starts without it, and nothing about it is saved. sudo still asks for the password
+  (a hook that says no, a plugin's never rule and sudo options Zinc never passes still stop a call).
 - A question stands in place of the line (panel.zig): arrows or a number choose, Enter takes it,
   `y`, `n` and `a` work too, and the last answer is yours to type. Keys of a word being typed are
   for the line: the question waits for a pause. The title is short, the grey line under it says why. What

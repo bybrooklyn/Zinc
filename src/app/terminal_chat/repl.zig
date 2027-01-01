@@ -228,6 +228,9 @@ pub const Chat = struct {
     /// loopback with an ephemeral secret for the host process, and lines/answers come
     /// through the web page only.
     host_child: bool = false,
+    /// A line comes from a person at this terminal (loop.zig `interactive`/`cooked`):
+    /// only then may /yolo turn on. False for -p, `zn host` and every other way a line arrives.
+    typed: bool = false,
     remote_want: RemoteMode = .ask, // chat.remote, until /config or the first-start question settles it
     home: []const u8 = "", // the data home (chat.zig sets it): settings and remote-auth.json live under it
     /// Hears where a turn begins, and how it ends, with its answer (loop.zig: the window's title, a
@@ -388,6 +391,28 @@ pub const Chat = struct {
         return if (std.mem.eql(u8, x.effort(was), x.effort(c.convo.think))) 0 else x.again(c.eng.last().context, c.eng.remote.hour);
     }
 
+    /// /yolo, typed at the terminal: for this chat nothing asks and no check runs, until
+    /// /yolo again, Shift+Tab, /plan or /config's mode ends it. Nothing is saved: the flag
+    /// lives on the Coder alone, forget() (a new or resumed chat) drops it, and no other
+    /// way a line arrives here (typed is false) may turn it on.
+    pub fn yolo(c: *Chat, arg: []const u8) !void {
+        const p = c.coder orelse return c.note("/yolo needs Zinc's tools, and they are off in this chat.", .{});
+        if (!c.typed) return c.note("/yolo can only be turned on by typing it at this terminal.", .{});
+        const word = std.mem.trim(u8, arg, " \t");
+        const on = if (word.len == 0) !p.yolo else if (std.mem.eql(u8, word, "on")) true else if (std.mem.eql(u8, word, "off")) false else {
+            try c.note("/yolo, /yolo on or /yolo off", .{});
+            return;
+        };
+        if (on == p.yolo) return c.note("{s}", .{if (on) "YOLO is on already." else "YOLO is off."});
+        p.yolo = on;
+        if (on) {
+            p.planning = false; // (plan changes nothing; /yolo the opposite)
+            try c.note("YOLO is on for this chat: nothing will ask before a command, a change or a connection and the auto check is skipped, but sudo still asks for your password and a hook that says no still stops the call, until you type /yolo again or change mode.", .{});
+        } else {
+            try c.note("YOLO is off.", .{});
+        }
+    }
+
     pub fn run(c: *Chat, cmd: cmds.Cmd) !bool {
         const k = c.eng.knobs();
         switch (cmd) {
@@ -526,6 +551,7 @@ pub const Chat = struct {
                     try c.note("/plan needs a project.", .{});
                     return true;
                 };
+                p.yolo = false; // changing mode the usual way ends /yolo
                 if (what.len == 0) {
                     p.planning = !p.planning;
                     try c.note("{s}", .{if (p.planning) "Plan mode is on: it looks, asks and plans, and changes nothing. /plan or Shift+Tab ends it." else "Plan mode is off."});
@@ -535,6 +561,7 @@ pub const Chat = struct {
                 c.send(what) catch |e| if (e != error.ReplyFailed) return e;
             },
             .sudo => |arg| try @import("permissions/sudo_panel.zig").run(c, arg),
+            .yolo => |arg| try c.yolo(arg),
             .undo => try takeback.undo(c),
             .rewind => try takeback.rewind(c),
             .diff => |name| try @import("slash_commands/diff.zig").run(c, name),

@@ -20,6 +20,9 @@ const Said = Coder.Said;
 /// Null: it runs. What always asks has no keys, so "always" is not offered for it, and a
 /// saved one does not help it.
 pub fn weigh(c: *Coder, a: Allocator, cmd: []const u8, outside: bool, first: []const u8, sink: Sink, at: ?*const places.Places) !?Question {
+    // /yolo: no rules, no judge, no saved yes to look for. A command with sudo keeps its
+    // question: it is what lets commands.zig ask sudo for the password then.
+    if (c.yolo and !(c.root != null and c.root.?.any)) return null;
     if (comptime win) { // (/undo does not see there what a command did)
         const v = (try rules.outside(a, &c.where(false), cmd)).v;
         return if (v == .run and !outside and c.mode != .manual) null else .{ .why = if (v == .ask) v.ask else "On Windows Zinc asks before each command that may change something: /undo cannot take that back." };
@@ -119,6 +122,7 @@ pub fn limit(c: *const Coder, asked: usize) u32 {
 
 /// `args`: an asks.zig `Say`: why, what "always" covers ("": it is not offered), the command, ...
 pub fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
+    if (c.yolo) return .yes; // typed /yolo at the terminal: nothing asks in this chat
     const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
     defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
     return answerTo(a, name, args, sink);
