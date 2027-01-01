@@ -155,7 +155,7 @@
 			</div>
 		</div>
 	{:else if phase === 'signin'}
-		<div class="centrewrap">
+		<div class="centrewrap signinwrap">
 			<div class="signin">
 				<h1>Sign in</h1>
 				<form onsubmit={signin}>
@@ -334,4 +334,16 @@
 	@media (max-width: 640px) {
 		.signout span { display: none; }
 	}
+
+	/* a normal sign-in, centred, in the chat page's colours and type */
+	/* this page is always dark: the dark values of notebook.css */
+	.signinwrap { --nb-sheet: #211e1b; --nb-field: #312c27; --nb-press: #3b352f; --nb-margin: #5a5148; --nb-text: #ece6dc; --nb-dim: #aaa195; background: var(--nb-sheet); color: var(--nb-text); font-family: var(--nb-font); }
+	.signinwrap .signin { max-width: 20rem; text-align: center; }
+	.signinwrap h1 { font: 500 28px/1.2 var(--nb-font); color: var(--nb-text); margin-bottom: 28px; }
+	.signinwrap label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	.signinwrap input { height: 52px; margin-bottom: 12px; background: var(--nb-field); border: 1px solid var(--nb-margin); border-radius: 12px; color: var(--nb-text); font: 20px var(--nb-mono); letter-spacing: 0.3em; }
+	.signinwrap input:focus, .signinwrap input:focus-visible { outline: none; box-shadow: none; border-color: var(--nb-orange); }
+	.signinwrap .primary { justify-content: center; width: 100%; height: 48px; border-radius: 12px; background: var(--nb-orange); color: #1a1816; }
+	.signinwrap .primary:disabled { opacity: 1; background: var(--nb-press); color: var(--nb-dim); }
+	.signinwrap p { font-size: 14px; color: var(--nb-dim); margin-top: 16px; }
 </style>
