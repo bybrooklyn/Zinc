@@ -1,7 +1,7 @@
 // What a step says on its line: the model's own words, else plain words for the kind.
 import type { ToolStep } from '#lib/types/database.d.ts';
 
-export type Kind = 'read' | 'search' | 'fetch' | 'write' | 'edit' | 'run' | 'other';
+export type Kind = 'read' | 'search' | 'fetch' | 'write' | 'edit' | 'run' | 'show' | 'other';
 export type State = 'writing' | 'waiting' | 'running' | 'ok' | 'failed' | 'skipped';
 
 export const kindOf = (name: string): Kind =>
@@ -11,6 +11,7 @@ export const kindOf = (name: string): Kind =>
 	: name === 'write_file' ? 'write'
 	: name === 'edit_file' ? 'edit'
 	: name === 'run_code' || name === 'shell' || name === 'bash' ? 'run'
+	: name === 'show' ? 'show'
 	: 'other';
 
 /** an argument as text, from the finished call or from what is written so far */
@@ -57,6 +58,8 @@ function plain(t: ToolStep, done: boolean): string {
 			return `${done ? 'Searched for' : 'Searching for'} “${arg(t, 'query')}”`;
 		case 'fetch':
 			return `${done ? 'Read' : 'Reading'} ${host(arg(t, 'url')) || 'a page'}`;
+		case 'show':
+			return done ? 'Showed pictures' : 'Showing pictures';
 		default:
 			return toolName(t.name || 'tool');
 	}

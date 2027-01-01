@@ -60,6 +60,29 @@ const Prog = struct {
     }
 };
 
+/// `show` choose asked through the approvals channel: the show_ask event goes out, the
+/// person's answer (their choice's label, as words) comes back on /zinc/tools/approve.
+/// Only a client that can be asked (sink.can_ask) gets one; otherwise null, at once.
+const AskState = struct {
+    g: *SinkGuard,
+    conversation: []const u8,
+    timeout_ms: u64,
+};
+
+fn askChoice(ctx: *anyopaque, arena: std.mem.Allocator, id: []const u8, event: []const u8) anyerror!?[]const u8 {
+    const s: *AskState = @ptrCast(@alignCast(ctx));
+    const sink = s.g.sink;
+    if (!sink.can_ask or id.len == 0) return null;
+    const pend = try approvals.register(id, s.conversation, "show");
+    sink.send(.{ .zinc = event }) catch |e| {
+        approvals.drop(id, pend);
+        return e;
+    };
+    var note: []const u8 = "";
+    const d = try approvals.waitNote(pend, id, s.timeout_ms, .{ .ctx = sink.ctx, .tick = sink.tick, .cancel = sink.answer_now, .stop = sink.stopped }, arena, &note);
+    return if (d == .allow or d == .always) note else null;
+}
+
 /// One call's execution, off the main thread: its own arena (today's calls may write
 /// concurrently; the turn arena is only touched on the main thread when merging), the
 /// tool pointer, and what came back.
@@ -78,6 +101,7 @@ const Exec = struct {
     dup_of: ?usize = null,
     output: ?[]const u8 = null,
     prog: Prog = undefined,
+    asker: AskState = undefined,
     // the call's own numbering snapshot: read-only turn searches, local table filled by the call
     ctx: tool.Ctx = undefined,
 
@@ -353,6 +377,9 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
         e.id = id;
         e.args = args;
         e.ctx = .{ .arena = ea, .env = env.tenv, .conversation = conversation, .first_source = o.cites.next(), .turn = &o.cites, .reg = env.reg, .harness_warm = o.harness_warm, .prefetch = if (std.mem.eql(u8, t.name, "web_search")) env.tenv.prefetch else null };
+        e.ctx.call_id = id;
+        e.asker = .{ .g = guard, .conversation = conversation, .timeout_ms = env.approval_timeout_ms };
+        e.ctx.ask = .{ .ctx = &e.asker, .f = askChoice };
         if (env.parallel) {
             e.prog = .{ .g = guard, .id = id };
             e.ctx.progress = Prog.progress;
@@ -442,17 +469,25 @@ pub fn runRound(o: *Outcome, env: Env, conversation: []const u8, calls: []const 
         }
         const files = try a.alloc(tool.FileOut, res.files.len);
         for (res.files, files) |s, *d| d.* = .{ .name = try a.dupe(u8, s.name), .url = try a.dupe(u8, s.url) };
+        const shown = try a.alloc(tool.Shown, res.shown.len);
+        for (res.shown, shown) |s, *d| {
+            d.* = .{ .name = try a.dupe(u8, s.name), .caption = try a.dupe(u8, s.caption), .label = try a.dupe(u8, s.label), .source = try a.dupe(u8, s.source), .mime = try a.dupe(u8, s.mime), .title = try a.dupe(u8, s.title) };
+            if (s.url) |u| d.url = try a.dupe(u8, u);
+            if (s.chart) |u| d.chart = try a.dupe(u8, u);
+            if (s.mermaid) |u| d.mermaid = try a.dupe(u8, u);
+        }
         var step: Step = .{ .after = o.after, .id = e.id, .name = e.t.name, .args = e.args, .ok = res.ok, .summary = try a.dupe(u8, res.summary), .ms = e.ms, .preview = try a.dupe(u8, try tool.clip(a, if (res.preview.len > 0) res.preview else text, 300)), .description = tool.str(e.obj, "description") orelse "" };
         step.text = text;
         if (e.output) |x| step.output = try a.dupe(u8, x);
         step.sources = srcs;
         step.files = files;
+        step.shown = shown;
         if (res.file) |x| {
             step.file = .{ .path = try a.dupe(u8, x.path), .added = x.added, .removed = x.removed, .lines = x.lines };
             step.diff = try a.dupe(u8, res.diff);
         }
         o.next_source = o.cites.next();
-        try been(o, conversation, e.t, e.obj, srcs, res.links);
+        try been(o, conversation, e.t, e.obj, srcs, res.links, res.images);
         try sendPaid(a, sink, res);
         try sendEnd(a, sink, step);
         c.* = .{ .step = step, .text = text };
@@ -607,6 +642,9 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
     // (a block-local would dangle once the tool runs).
     var g: SinkGuard = .{ .sink = sink };
     var prog: Prog = .{ .g = &g, .id = id };
+    var asker: AskState = .{ .g = &g, .conversation = conversation, .timeout_ms = env.approval_timeout_ms };
+    ctx.call_id = id;
+    ctx.ask = .{ .ctx = &asker, .f = askChoice };
     if (env.parallel) { // harness only (agent sets parallel from turn mode): progress lines + first-byte retry in the tool
         ctx.progress = Prog.progress;
         ctx.progress_ctx = &prog;
@@ -662,24 +700,33 @@ pub fn callOneFlag(o: *Outcome, env: Env, conversation: []const u8, name: []cons
     if (output) |x| step.output = try x.kept();
     step.sources = res.sources;
     step.files = res.files;
+    step.shown = res.shown;
     step.file = res.file;
     if (res.file != null) step.diff = res.diff;
     o.next_source = o.cites.next();
-    try been(o, conversation, t, obj, res.sources, res.links);
+    try been(o, conversation, t, obj, res.sources, res.links, res.images);
     try sendPaid(a, sink, res);
     try sendEnd(a, sink, step);
     return .{ .step = step, .text = text };
 }
 
 /// What a call that ran changes for those after it: whose text is in the chat, where it has been.
-fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.json.ObjectMap, sources: []const tool.Source, links: []const []const u8) !void {
-    if (std.mem.eql(u8, t.name, "web_search")) for (sources) |src| hosts.found(try o.chat(conversation), src.url);
+fn been(o: *Outcome, conversation: []const u8, t: *const tool.Tool, obj: std.json.ObjectMap, sources: []const tool.Source, links: []const []const u8, images: []const []const u8) !void {
+    const a = o.arena.allocator();
+    if (std.mem.eql(u8, t.name, "web_search")) {
+        for (sources) |src| hosts.found(try o.chat(conversation), src.url);
+        // a hit that is itself a picture may be shown: it stood in the search's results
+        const urls = try a.alloc([]const u8, sources.len);
+        for (sources, urls) |src, *u| u.* = src.url;
+        hosts.offerImages(try o.chat(conversation), urls);
+    }
     if (std.mem.eql(u8, t.name, "fetch_url")) {
         const opened = tool.str(obj, "url") orelse "";
         for (o.judged.items) |u| {
             if (std.mem.eql(u8, u, opened)) break;
         } else hosts.visited(try o.chat(conversation), opened);
         hosts.offer(try o.chat(conversation), links);
+        hosts.offerImages(try o.chat(conversation), images);
     }
     if (!t.untrusted) return;
     o.tainted = true;
@@ -713,6 +760,7 @@ pub fn doneLabel(a: std.mem.Allocator, name: []const u8, args: Value, ok: bool) 
         .{ .name = "write_file", .did = "Wrote", .not = "write", .arg = "path" },
         .{ .name = "edit_file", .did = "Edited", .not = "edit", .arg = "path" },
         .{ .name = "run_code", .did = "Ran code", .not = "run code" },
+        .{ .name = "show", .did = "Showed pictures", .not = "show pictures" },
     }) |x| {
         if (std.mem.eql(u8, x.name, name)) break x;
     } else return std.fmt.allocPrint(a, "{s} {s}", .{ if (ok) "Used" else "Could not use", name });
@@ -725,5 +773,5 @@ pub fn doneLabel(a: std.mem.Allocator, name: []const u8, args: Value, ok: bool) 
 }
 
 pub fn sendEnd(a: std.mem.Allocator, sink: Sink, s: Step) !void {
-    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .done = try doneLabel(a, s.name, s.args, s.ok), .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .file = s.file, .diff = s.diff, .description = s.description, .reason = if (s.reason.len > 0) s.reason else null }, .{ .emit_null_optional_fields = false }) });
+    try sink.send(.{ .zinc = try std.json.Stringify.valueAlloc(a, .{ .type = "tool_end", .id = s.id, .done = try doneLabel(a, s.name, s.args, s.ok), .after = s.after, .ok = s.ok, .summary = s.summary, .ms = s.ms, .preview = s.preview, .sources = s.sources, .files = s.files, .shown = s.shown, .file = s.file, .diff = s.diff, .description = s.description, .reason = if (s.reason.len > 0) s.reason else null }, .{ .emit_null_optional_fields = false }) });
 }

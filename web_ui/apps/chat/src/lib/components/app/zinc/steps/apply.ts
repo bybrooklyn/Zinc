@@ -1,5 +1,5 @@
 // The server's `event: zinc` tool records onto a reply's steps.
-import type { ToolStep } from '#lib/types/database.d.ts';
+import type { ShowAsk, ToolStep } from '#lib/types/database.d.ts';
 
 export type ToolEvent = { type: string; id?: string; name?: string; field?: string; delta?: string; reason?: string; output?: string } & Record<string, unknown>;
 
@@ -41,6 +41,10 @@ export function applyTool(tools: ToolStep[], ev: ToolEvent, at: number, now: num
 		return;
 	}
 	Object.assign(step, fields, output !== undefined ? { output } : {});
-	step.waiting = type === 'tool_approval';
+	if (type === 'show_ask') {
+		// ZInC: `show` choose — the options stand on the step, and it waits like an approval
+		step.showAsk = { question: String(fields.question ?? ''), options: (fields.options as ShowAsk['options']) ?? [] };
+	}
+	step.waiting = type === 'tool_approval' || type === 'show_ask';
 	if (type === 'tool_start') step.startedAt = now;
 }

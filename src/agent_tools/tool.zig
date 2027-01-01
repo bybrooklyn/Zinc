@@ -10,6 +10,20 @@ pub const Cites = cites.Cites;
 /// Normalized search query (cites.normQuery): near-duplicates fold together.
 pub const normQuery = cites.normQuery;
 pub const FileOut = struct { name: []const u8, url: []const u8 };
+/// One picture `show` put in front of the person: served by Zinc (url), what it is (name,
+/// caption, label), where it came from (source: a workspace path or the page's address),
+/// and, for draw, the chart block or mermaid source instead of a picture.
+pub const Shown = struct {
+    url: ?[]const u8 = null,
+    name: []const u8 = "",
+    caption: []const u8 = "",
+    label: []const u8 = "",
+    source: []const u8 = "",
+    mime: []const u8 = "",
+    chart: ?[]const u8 = null,
+    mermaid: ?[]const u8 = null,
+    title: []const u8 = "",
+};
 /// What write_file and edit_file did to a file: lines added, taken out, and now in it.
 pub const FileChange = struct { path: []const u8, added: usize, removed: usize, lines: usize };
 
@@ -35,6 +49,13 @@ pub const Result = struct {
     search: []const u8 = "",
     /// A picture that was read: the model gets it with the text, the user sees it.
     picture: ?@import("files/picture.zig").Picture = null,
+    /// Pictures `show` put in front of the person (gallery, compare, choose, draw): the
+    /// page and the terminal read these, the model reads `text`.
+    shown: []const Shown = &.{},
+    /// fetch_url: the page's image addresses, for hosts.zig (show's web pictures).
+    images: []const []const u8 = &.{},
+    /// Pictures for the terminal to draw (kitty), beside the list in `text`.
+    pics: []const @import("files/picture.zig").Picture = &.{},
 };
 
 /// What every call can reach.
@@ -94,6 +115,12 @@ pub const Ctx = struct {
     /// The run_code half of this call came from a warm shell (its output did
     /// not stream): the loop must not begin a stream for it.
     warm: bool = false,
+    /// This call's id as the page sees it ("": none, as in tests calling a tool bare).
+    call_id: []const u8 = "",
+    /// `show` choose on the web chat: put `event` (a show_ask JSON) to the person and
+    /// wait; the answer is their choice's label (or number, or their words), null when
+    /// nobody answered. Set by the loop only where a client can be asked (can_ask).
+    ask: ?Ask = null,
 
     pub const Emit = struct {
         ctx: *anyopaque,
@@ -101,6 +128,11 @@ pub const Ctx = struct {
         pub fn put(e: Emit, bytes: []const u8) void {
             e.f(e.ctx, bytes);
         }
+    };
+
+    pub const Ask = struct {
+        ctx: *anyopaque,
+        f: *const fn (ctx: *anyopaque, arena: std.mem.Allocator, id: []const u8, event: []const u8) anyerror!?[]const u8,
     };
 
     pub fn send(c: *Ctx, bytes: []const u8) void {

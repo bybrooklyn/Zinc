@@ -33,10 +33,23 @@ test "coder: the tools are valid JSON and name what run() knows" {
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ar.deinit();
     const v = try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{ .run = true, .user = true, .skill = true }), .{});
-    const names = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user" };
+    const names = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "show" };
     try testing.expectEqual(names.len - 4, (try std.json.parseFromSliceLeaky(std.json.Value, ar.allocator(), coder.toolsJson(.{}), .{})).array.items.len);
     try testing.expectEqual(names.len, v.array.items.len);
     for (v.array.items, names) |t, n| try testing.expectEqualStrings(n, t.object.get("function").?.object.get("name").?.string);
+}
+
+test "coder: show has the one description and schema, in the terminal's list too" {
+    const show_core = @import("../../../agent_tools/show/show.zig");
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, coder.toolsJson(.{}), .{});
+    const last = v.array.items[v.array.items.len - 1];
+    const f = last.object.get("function").?.object;
+    try testing.expectEqualStrings("show", f.get("name").?.string);
+    try testing.expectEqualStrings(show_core.description, f.get("description").?.string);
+    try testing.expect(std.mem.indexOf(u8, coder.toolsJson(.{}), show_core.schema) != null);
 }
 
 /// One canned SSE reply per request; the requests' bodies are kept.

@@ -56,6 +56,8 @@ export interface Question {
 	/** only where zn can remember it */
 	always?: string;
 	no: string;
+	/** `show` choose: the pictures to pick from, each with its number and label */
+	pictures?: { n: number; label: string; caption?: string; url?: string }[];
 }
 
 /** why it asks; nothing where the person chose to be asked */
@@ -67,6 +69,9 @@ function why(t: ToolStep): string | undefined {
 
 /** the card: zn's `scope` says which longer yes there is; without it, as before */
 export function question(t: ToolStep): Question {
+	if (t.showAsk) {
+		return { title: plainly(t.showAsk.question), detail: [], yes: '', no: 'None of these', pictures: t.showAsk.options };
+	}
 	const q = card(t);
 	const reason = why(t);
 	if (t.scope) {

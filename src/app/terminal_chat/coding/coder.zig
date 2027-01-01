@@ -17,6 +17,8 @@ const Picture = @import("../../../agent_tools/files/picture.zig").Picture;
 pub const Call = @import("../convo.zig").Call;
 pub const Sink = @import("../turn.zig").Sink;
 const ask_zig = @import("../permissions/ask.zig");
+const show_core = @import("../../../agent_tools/show/show.zig");
+const showing = @import("coder/showing.zig");
 const github = @import("../permissions/github.zig");
 pub const Skills = @import("../extensions/skills.zig").Skills;
 pub const once = @import("../turn.zig").once;
@@ -59,11 +61,11 @@ pub const Allocator = std.mem.Allocator;
 /// language server for this project (servers.zig).
 pub fn toolsJson(with: packed struct { run: bool = false, user: bool = false, skill: bool = false, far: bool = false, symbol: bool = false, screen: bool = false, whole: bool = false }) []const u8 {
     const all = comptime blk: {
-        @setEvalBranchQuota(80_000);
+        @setEvalBranchQuota(160_000);
         var out: [128][]const u8 = undefined;
         for (&out, 0..) |*o, i| {
             const w: @TypeOf(with) = @bitCast(@as(u7, i));
-            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("../subagents/subagent.zig").json_far else @import("../subagents/subagent.zig").json) ++ (if (w.run) "," ++ (if (w.whole) whole_json else if (w.screen and !win) run_screen_json else run_json) ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "]";
+            o.* = files_json ++ "," ++ search_json ++ "," ++ (if (w.far) @import("../subagents/subagent.zig").json_far else @import("../subagents/subagent.zig").json) ++ (if (w.run) "," ++ (if (w.whole) whole_json else if (w.screen and !win) run_screen_json else run_json) ++ "," ++ background_json else "") ++ (if (w.skill) "," ++ skill_json else "") ++ (if (w.symbol) "," ++ servers.json else "") ++ (if (w.user) "," ++ ask_zig.json else "") ++ "," ++ show_core.json ++ "]";
         }
         break :blk out;
     };
@@ -78,7 +80,7 @@ pub const whole_text = "--whole-machine: commands run as you on all of this comp
 pub const nobody = "Nobody is here to allow this. Do without it, and say what the user has to run.";
 
 /// Names a plugin's tool cannot have.
-pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "web_search", "fetch_url", "tool_search", "advice", "memory", "symbol" };
+pub const taken = [_][]const u8{ "read_file", "edit_file", "write_file", "search", "task", "run_command", "background", "skill", "ask_user", "show", "web_search", "fetch_url", "tool_search", "advice", "memory", "symbol" };
 
 const skill_json =
     \\{"type":"function","function":{"name":"skill","description":"Load a skill: its instructions, and leave to read its folder.","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}
@@ -184,7 +186,7 @@ pub const Coder = struct {
 
     var no_skills: Skills = .{};
 
-    pub const Answer = struct { text: []const u8, stop: bool = false, picture: ?Picture = null, step: ?@import("../convo.zig").Step = null };
+    pub const Answer = struct { text: []const u8, stop: bool = false, picture: ?Picture = null, pics: []const Picture = &.{}, step: ?@import("../convo.zig").Step = null };
 
     pub fn deinit(c: *Coder) void {
         c.sudo.end();
@@ -311,6 +313,7 @@ pub const Coder = struct {
 
     // Files that the model reads (coder/reading.zig)
     pub const readFiles = reading.readFiles;
+    pub const show = showing.show;
     pub const readOne = reading.readOne;
     pub const special = reading.special;
     pub const ofTmp = reading.ofTmp;

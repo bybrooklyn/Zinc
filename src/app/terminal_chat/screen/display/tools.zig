@@ -9,6 +9,8 @@ pub const Screen = @import("../screen.zig").Screen;
 const js = @import("../../../../server/api/formats/json_fast.zig");
 const panel_zig = @import("../panel.zig");
 pub const Pictures = @import("../pictures.zig");
+const mermaid = @import("../../charts/mermaid.zig");
+const show_core = @import("../../../../agent_tools/show/show.zig");
 pub const Picture = @import("../../../../agent_tools/files/picture.zig").Picture;
 const deeds_zig = @import("../deeds.zig");
 pub const cap = @import("../screen.zig").cap;
@@ -176,6 +178,11 @@ pub fn onTool(ctx: *anyopaque, call_json: []const u8, sum: []const u8, output: [
         d.keepStep(.{ .ok = ok, .call = call_json, .what = what, .out = output });
         try d.gap(.answer);
         try d.answered(call.arguments, output);
+    } else if (ok and std.mem.eql(u8, call.name, "show")) {
+        // the numbered list, whichever way the pictures themselves were drawn (kitty or
+        // not): a number and a name, never colour alone. Draw: the chart's own rows.
+        d.keepStep(.{ .ok = ok, .call = call_json, .what = what, .out = output });
+        try d.showShone(a, args);
     } else if (d.docked and std.mem.eql(u8, call.name, @import("../../subagents/subagent.zig").name)) {
         const title = titleOf(call.arguments, sum);
         var id = d.crew.lineOf(title); // (it stands there since that one was over)
@@ -287,6 +294,68 @@ pub fn answered(d: *Display, args: std.json.Value, output: []const u8) !void {
     }
 }
 
+/// show's numbered lines from its arguments (gallery, compare, choose): a number and a
+/// name each, the source beside it where the name is not the source. Empty otherwise.
+fn shownLines(a: std.mem.Allocator, args: std.json.Value) ![]const []const u8 {
+    if (args != .object) return &.{};
+    const req = switch (try show_core.parse(a, args.object)) {
+        .ok => |r| r,
+        .no => return &.{} ,
+    };
+    if (req.mode == .draw) return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    for (req.items, 0..) |it, i| {
+        const nm = try it.shownName(a);
+        const src = it.source();
+        try out.append(a, if (std.mem.eql(u8, nm, src)) try std.fmt.allocPrint(a, "{d}. {s}", .{ i + 1, nm }) else try std.fmt.allocPrint(a, "{d}. {s} ({s})", .{ i + 1, nm, src }));
+    }
+    return out.items;
+}
+
+/// show draw as mermaid source (the model's own, or its chart data turned into one).
+fn drawSource(a: std.mem.Allocator, args: std.json.Value) !?[]const u8 {
+    if (args != .object) return null;
+    const req = switch (try show_core.parse(a, args.object)) {
+        .ok => |r| r,
+        .no => return null,
+    };
+    if (req.mode != .draw) return null;
+    return if (req.mermaid.len > 0) req.mermaid else try show_core.chartMermaid(a, req.chart.?, req.title);
+}
+
+/// What a show call puts under its step line: the numbered pictures (the kitty drawing of
+/// them, where the terminal has one, comes through the pictures sink), or the chart drawn
+/// by charts/mermaid.zig, its source where a picture does not fit.
+pub fn showShone(d: *Display, a: std.mem.Allocator, args: std.json.Value) !void {
+    if (drawSource(a, args) catch null) |src| {
+        try d.gap(.answer);
+        const room = d.width -| (d.margin() + 2);
+        if (try mermaid.draw(a, src, room, d.th)) |rows| {
+            for (rows) |row| {
+                try d.flow(0, false);
+                try d.indent();
+                try d.out.print("{s}\n", .{row});
+            }
+            return;
+        }
+        var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, src, "\n"), '\n');
+        while (lines.next()) |l| {
+            try d.flow(0, false);
+            try d.indent();
+            try d.out.print("{f}\n", .{text.safe(std.mem.trimEnd(u8, l, "\r"))});
+        }
+        return;
+    }
+    const lines = try shownLines(a, args);
+    if (lines.len == 0) return;
+    try d.gap(.answer);
+    for (lines) |l| {
+        try d.flow(0, false);
+        try d.indent();
+        try d.out.print("{s}{f}{s}\n", .{ if (d.color) theme.dim else "", text.safe(l), if (d.color) theme.reset else "" });
+    }
+}
+
 /// Where a row of `free` columns ends in `s`: after a space, or in a word that is too long.
 pub fn breakAt(s: []const u8, free: usize) usize {
     var i: usize = 0;
@@ -364,4 +433,24 @@ pub fn onDiff(ctx: *anyopaque, what: []const u8, diff: []const u8) !void {
     }
     try d.askEnds();
     try d.out.flush();
+}
+
+test "show in the terminal: numbered lines from the arguments, and a chart as mermaid" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"mode\":\"compare\",\"items\":[{\"path\":\"a.png\",\"label\":\"Red\"},{\"url\":\"https://x.example/b.jpg\",\"caption\":\"Blue\"}]}", .{});
+    const lines = try shownLines(a, v);
+    try std.testing.expectEqual(@as(usize, 2), lines.len);
+    try std.testing.expectEqualStrings("1. Red (a.png)", lines[0]);
+    try std.testing.expectEqualStrings("2. Blue (https://x.example/b.jpg)", lines[1]);
+    const draw = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"mode\":\"draw\",\"chart\":{\"kind\":\"bar\",\"labels\":[\"a\"],\"series\":[{\"values\":[2]}]}}", .{});
+    try std.testing.expectEqual(@as(usize, 0), (try shownLines(a, draw)).len);
+    const src = (try drawSource(a, draw)).?;
+    try std.testing.expect(std.mem.indexOf(u8, src, "xychart-beta") != null and std.mem.indexOf(u8, src, "bar [2]") != null);
+    const given = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"mode\":\"draw\",\"mermaid\":\"graph TD\\n A-->B\"}", .{});
+    try std.testing.expectEqualStrings("graph TD\n A-->B", (try drawSource(a, given)).?);
+    const junk = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"mode\":\"nope\"}", .{});
+    try std.testing.expectEqual(@as(usize, 0), (try shownLines(a, junk)).len);
+    try std.testing.expect((try drawSource(a, junk)) == null);
 }

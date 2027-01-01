@@ -372,3 +372,80 @@ test "search_files indexes unpacked zip attachments with file:line citations" {
     try testing.expect(std.mem.indexOf(u8, r.text, "[bundle/docs/spec.md:1-3]") != null);
     try testing.expect(std.mem.indexOf(u8, r.text, "speculative verification uses tree attention") != null);
 }
+
+test "show: workspace pictures served, bad ones refused, web only from a fetched page, choose asks" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = try files_test.tmpStore(a, &tmp);
+    const picture = @import("files/picture.zig");
+    try store.writeWorkspace(a, "b1", "a.png", try picture.sample(a, 8, 8));
+    try store.writeWorkspace(a, "b1", "b.png", try picture.sample(a, 8, 8));
+    try store.writeWorkspace(a, "b1", "anim.gif", "GIF89a\x40\x01\xc8\x00\xf0\x00\x00\x3b");
+    try store.writeWorkspace(a, "b1", "vec.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>x</script></svg>");
+    try store.writeWorkspace(a, "b1", "notes.txt", "just words");
+    const env: tool.Env = .{ .io = testing.io, .store = &store };
+    var reg: tool.Registry = .{ .gpa = testing.allocator };
+    defer reg.deinit();
+    try builtins.addAll(&reg);
+    const t = reg.find("show").?;
+    try testing.expect(t.chat); // Zinc's own chats, as write_file
+
+    const g = try call(&reg, &env, a, "show", "{\"mode\":\"gallery\",\"items\":[{\"path\":\"a.png\",\"caption\":\"First\"},{\"path\":\"anim.gif\"}]}");
+    try testing.expect(g.ok);
+    try testing.expectEqual(@as(usize, 2), g.shown.len);
+    try testing.expectEqualStrings("/zinc/files/w/b1/a.png", g.shown[0].url.?);
+    try testing.expectEqualStrings("image/png", g.shown[0].mime);
+    try testing.expectEqualStrings("image/gif", g.shown[1].mime);
+    try testing.expect(std.mem.indexOf(u8, g.text, "1. First (a.png)") != null);
+    try testing.expectEqualStrings("Showed 2 pictures", g.summary);
+
+    for ([_][]const u8{
+        "{\"mode\":\"compare\",\"items\":[{\"path\":\"a.png\"}]}",
+        "{\"mode\":\"gallery\",\"items\":[{\"path\":\"vec.svg\"}]}",
+        "{\"mode\":\"gallery\",\"items\":[{\"path\":\"notes.txt\"}]}",
+        "{\"mode\":\"gallery\",\"items\":[{\"path\":\"missing.png\"}]}",
+        "{\"mode\":\"gallery\",\"items\":[{\"path\":\"../a.png\"}]}",
+        "{\"mode\":\"gallery\",\"items\":[{\"url\":\"https://x.example/never-fetched.png\"}]}",
+    }) |args| {
+        const r = try call(&reg, &env, a, "show", args);
+        try testing.expect(!r.ok and r.shown.len == 0);
+    }
+    const svg = try call(&reg, &env, a, "show", "{\"mode\":\"gallery\",\"items\":[{\"path\":\"vec.svg\"}]}");
+    try testing.expect(std.mem.indexOf(u8, svg.text, "SVG") != null);
+    const web = try call(&reg, &env, a, "show", "{\"mode\":\"gallery\",\"items\":[{\"url\":\"https://x.example/never-fetched.png\"}]}");
+    try testing.expect(std.mem.indexOf(u8, web.text, "not on a page this chat fetched") != null); // refused before any download
+
+    const draw = try call(&reg, &env, a, "show", "{\"mode\":\"draw\",\"title\":\"Speed\",\"chart\":{\"kind\":\"line\",\"unit\":\"tok/s\",\"labels\":[\"a\",\"b\"],\"series\":[{\"name\":\"raw\",\"values\":[1,2]}]}}");
+    try testing.expect(draw.ok and draw.shown.len == 1 and draw.shown[0].chart != null);
+    try testing.expect(std.mem.indexOf(u8, draw.shown[0].chart.?, "\"type\":\"chart\"") != null);
+
+    // choose with somebody there to answer (a fake Ask, as the loop's is): the label comes back
+    const Fake = struct {
+        answer: ?[]const u8,
+        seen: []const u8 = "",
+        fn ask(ctx: *anyopaque, aa: std.mem.Allocator, id: []const u8, event: []const u8) anyerror!?[]const u8 {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            _ = aa;
+            _ = id;
+            f.seen = event;
+            return f.answer;
+        }
+    };
+    var fake: Fake = .{ .answer = "Blue" };
+    const ask: tool.Ctx.Ask = .{ .ctx = &fake, .f = Fake.ask };
+    var c: tool.Ctx = .{ .arena = a, .env = &env, .conversation = "b1", .call_id = "t-choice", .ask = ask };
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"mode\":\"choose\",\"question\":\"Which door?\",\"items\":[{\"path\":\"a.png\",\"label\":\"Red\"},{\"path\":\"b.png\",\"label\":\"Blue\"}]}", .{});
+    const picked = try t.call(t, &c, v.object);
+    try testing.expect(picked.ok);
+    try testing.expect(std.mem.indexOf(u8, picked.text, "chose: 2. Blue (b.png)") != null);
+    try testing.expect(std.mem.indexOf(u8, fake.seen, "show_ask") != null and std.mem.indexOf(u8, fake.seen, "Which door?") != null);
+    fake.answer = null;
+    const none = try t.call(t, &c, v.object);
+    try testing.expect(none.ok and std.mem.indexOf(u8, none.text, "did not choose") != null);
+    // and with nobody there at all, the plain call says so
+    const alone = try call(&reg, &env, a, "show", "{\"mode\":\"choose\",\"question\":\"Which door?\",\"items\":[{\"path\":\"a.png\",\"label\":\"Red\"},{\"path\":\"b.png\",\"label\":\"Blue\"}]}");
+    try testing.expect(!alone.ok and std.mem.indexOf(u8, alone.text, "nobody is here") != null);
+}

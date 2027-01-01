@@ -7,6 +7,7 @@ const url_out = @import("../permissions/url_out.zig");
 const Allocator = std.mem.Allocator;
 
 const per_page = 500; // more of them only give a page more to choose from
+const per_page_images = 100;
 
 /// The form two addresses are compared in: "&amp;" is "&", no fragment, no punctuation or slash
 /// at the end, percent-encoding only where it is needed, the host in lower case, http as https.
@@ -97,6 +98,9 @@ pub const Page = struct {
     asked: []const u8,
     host: []const u8,
     out: std.ArrayList([]const u8) = .empty,
+    /// The page's image addresses (`<img>`/`<source>` src and srcset, markdown images in
+    /// text), as written: what `show` may download, and what fetch_url shows the model.
+    images: std.ArrayList([]const u8) = .empty,
 
     pub fn init(a: Allocator, url: []const u8) !Page {
         var b: [260]u8 = undefined;
@@ -113,7 +117,15 @@ pub const Page = struct {
     }
 
     fn add(p: *Page, url: []const u8) !void {
-        if (p.out.items.len >= per_page or url.len > 1024) return;
+        try p.addTo(&p.out, per_page, url);
+    }
+
+    fn addImage(p: *Page, url: []const u8) !void {
+        try p.addTo(&p.images, per_page_images, url);
+    }
+
+    fn addTo(p: *Page, list: *std.ArrayList([]const u8), cap: usize, url: []const u8) !void {
+        if (list.items.len >= cap or url.len > 1024) return;
         const from = scheme(url) orelse return;
         const place = url[from .. std.mem.indexOfAnyPos(u8, url, from, "/?#") orelse url.len];
         if (std.mem.indexOfAny(u8, place, "@\\") != null) return;
@@ -130,12 +142,22 @@ pub const Page = struct {
             if (c == '&') i += entity(url[i..]);
             try s.append(p.a, c);
         }
-        try p.out.append(p.a, s.items);
+        try list.append(p.a, s.items);
     }
 
     pub fn text(p: *Page, t: []const u8) !void {
         var f: Finder = .{ .t = t };
         while (f.next()) |u| try p.add(u);
+        // markdown pictures: ![alt](address "title")
+        var i: usize = 0;
+        while (std.mem.indexOfPos(u8, t, i, "![")) |at| {
+            const close = std.mem.indexOfPos(u8, t, at + 2, "](") orelse break;
+            const inner = std.mem.trimStart(u8, t[close + 2 ..], " ");
+            i = close + 2;
+            const u = inner[0 .. std.mem.indexOfAny(u8, inner, ") \t\r\n\"") orelse inner.len];
+            if (u.len == 0 or u[0] == '<' or scheme(u) == null) continue; // text has no page to resolve against
+            try p.addImage(u);
+        }
     }
 
     /// The links the reader leaves out. `at`: where the page was in the end.
@@ -155,6 +177,40 @@ pub const Page = struct {
             const head = u[0 .. std.mem.indexOfAny(u8, u, "/?#") orelse u.len];
             if (scheme(u) == null and std.mem.indexOfScalar(u8, head, ':') != null) continue; // mailto:
             try p.add(web.join(p.a, at, uri, u) catch continue);
+        }
+    }
+
+    /// The pictures the reader leaves out: `<img>` and `<source>` src (a srcset's first
+    /// address too), resolved against where the page was in the end.
+    pub fn htmlImages(p: *Page, t: []const u8, at: []const u8) !void {
+        const uri = std.Uri.parse(at) catch return;
+        for ([_][]const u8{ "src", "srcset" }) |attr| {
+            var i: usize = 0;
+            while (p.images.items.len < per_page_images) {
+                const found = std.ascii.findIgnoreCasePos(t, i, attr) orelse break;
+                i = found + attr.len;
+                // an attribute name stands after a blank: not in data-src, a word, or a URL
+                if (found == 0 or !std.ascii.isWhitespace(t[found - 1])) continue;
+                // and on an <img> or <source>: a script's src is no picture
+                const lt = std.mem.lastIndexOfScalar(u8, t[0..found], '<') orelse continue;
+                const tag_src = t[lt + 1 .. found];
+                const tag = tag_src[0 .. std.mem.indexOfAny(u8, tag_src, " \t\r\n/>") orelse tag_src.len];
+                if (!std.ascii.eqlIgnoreCase(tag, "img") and !std.ascii.eqlIgnoreCase(tag, "source")) continue;
+                var s = std.mem.trimStart(u8, t[i..], " \t\r\n");
+                if (s.len == 0 or s[0] != '=') continue;
+                s = std.mem.trimStart(u8, s[1..], " \t\r\n");
+                if (s.len == 0) break;
+                const quoted = s[0] == '"' or s[0] == '\'';
+                var v = if (quoted) s[1 .. std.mem.indexOfScalarPos(u8, s, 1, s[0]) orelse continue] else s[0 .. std.mem.indexOfAny(u8, s, " \t\r\n>") orelse s.len];
+                if (std.mem.eql(u8, attr, "srcset")) {
+                    v = std.mem.trim(u8, v[0 .. std.mem.indexOfAny(u8, v, ", \t") orelse v.len], " \t");
+                }
+                if (v.len == 0 or v.len > 1024 or v[0] == '#') continue;
+                const u = std.mem.trim(u8, try reader.decode(p.a, v), " \t\r\n");
+                const head = u[0 .. std.mem.indexOfAny(u8, u, "/?#") orelse u.len];
+                if (scheme(u) == null and std.mem.indexOfScalar(u8, head, ':') != null) continue; // data:, javascript:
+                try p.addImage(web.join(p.a, at, uri, u) catch continue);
+            }
         }
     }
 };
@@ -179,4 +235,23 @@ test "links: those of a page, and not what it prints of the request" {
     const want = [_][]const u8{ "https://here.example/up", "https://b.example/a_(b)", "https://c.example/?x=1&y=2", "https://d.example", "https://docs.example/rel?a=1&b=2", "https://docs.example/a/up", "https://f.example/z" };
     try t.expectEqual(want.len, p.out.items.len);
     for (want, p.out.items) |w, g| try t.expectEqualStrings(w, g);
+}
+
+test "links: a page's pictures, by src, srcset and markdown; data: and fakes left out" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    var p: Page = try .init(ar.allocator(), "https://docs.example/a/page");
+    try p.htmlImages("<img src=\"/img/one.png?a=1&amp;b=2\"> <IMG SRC='two.jpg'> <img data-src=\"skip.png\" srcset=\"three.webp 2x, four.webp 3x\"> <source src=pic.gif> <script src=\"app.js\"></script> <img src=\"data:image/png;base64,AAAA\"> <a href=\"hrefpic.png\">x</a>", "https://docs.example/a/page");
+    try p.text("words ![alt](https://cdn.example/md.png \"a title\") and ![x](rel.webp) and [link](https://cdn.example/not-an-image)");
+    const want = [_][]const u8{ "https://docs.example/img/one.png?a=1&b=2", "https://docs.example/a/two.jpg", "https://docs.example/a/pic.gif", "https://docs.example/a/three.webp", "https://cdn.example/md.png" };
+    // src pass first, then srcset: order in the list follows the passes
+    try t.expectEqual(@as(usize, 5), p.images.items.len);
+    for (want) |w| {
+        var hit = false;
+        for (p.images.items) |g| hit = hit or std.mem.eql(u8, w, g);
+        if (!hit) std.debug.print("missing image {s} in {any}\n", .{ w, p.images.items });
+        try t.expect(hit);
+    }
+    for (p.images.items) |g| try t.expect(std.mem.indexOf(u8, g, "skip.png") == null and std.mem.indexOf(u8, g, "data:") == null and std.mem.indexOf(u8, g, "app.js") == null and std.mem.indexOf(u8, g, "not-an-image") == null);
 }
