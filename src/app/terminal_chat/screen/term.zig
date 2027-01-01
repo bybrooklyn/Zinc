@@ -258,6 +258,7 @@ test "raw mode is undone by leave and by the exit path (signal, panic)" {
     for (0..2) |i| {
         var r = try Raw.enter(p.s, &sink.writer);
         try std.testing.expect(!(try shutdown.tcget(p.s)).lflag.ECHO);
+        try std.testing.expect(!(try shutdown.tcget(p.s)).iflag.IXON); // (Ctrl+S arrives as a key, it does not stop the terminal)
         r.lend(true);
         try std.testing.expect((try shutdown.tcget(p.s)).lflag.ECHO);
         r.lend(false);

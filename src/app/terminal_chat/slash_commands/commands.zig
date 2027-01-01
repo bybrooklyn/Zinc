@@ -270,6 +270,7 @@ pub const help =
     \\    Esc                      stop the work; twice at rest: back to an earlier message
     \\    Shift+Enter              a new line
     \\    Ctrl+O                   open the last line of work, or fold it; a click does it too
+    \\    Ctrl+S                   put away what is typed until the next message is sent, or bring it back
     \\    @file  !command          name a file; run a command yourself
     \\
     \\  / shows all commands, ? all keys, and /help all explains the rest.

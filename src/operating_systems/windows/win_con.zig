@@ -190,11 +190,11 @@ test "console keys: letters, pairs, repeats and keys without a letter; no key by
     var n: usize = 0;
     for ([_]Record{
         T.key(true, 1, 0x0D, '\r'), T.key(false, 1, 0x0D, '\r'), T.key(true, 2, 'A', 'a'), T.key(true, 1, 0, 0xE9), T.key(true, 1, 0, 0x4E2D),
-        T.key(true, 1, 0, 0xD83D),  T.key(true, 1, 0, 0xDE00),   T.key(true, 1, 'Z', 26),  T.key(true, 1, 0x26, 0), T.key(false, 1, 0x12, 0xFC),
+        T.key(true, 1, 0, 0xD83D),  T.key(true, 1, 0, 0xDE00),   T.key(true, 1, 'Z', 26),  T.key(true, 1, 'S', 19),  T.key(true, 1, 0x26, 0), T.key(false, 1, 0x12, 0xFC),
     }) |r| if (typed(&r)) |t| {
         n += utf8(t, b[n..]);
     };
-    try eq("\raaé中😀\x1a\x1b[Aü", b[0..n]);
+    try eq("\raaé中😀\x1a\x13\x1b[Aü", b[0..n]); // (the \x1a is Ctrl+Z, the \x13 Ctrl+S)
     // Shift, Ctrl, Alt, Caps Lock and the Windows key on their own; and what is no key
     for ([_]u16{ 0x10, 0x11, 0x12, 0x14, 0x5B }) |vk| try std.testing.expect(typed(&T.key(true, 1, vk, 0)) == null);
     var size = T.key(true, 1, 'A', 'a');
