@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""The only way to the web from here.  ./web search WORDS   ./web open URL"""
+import base64, json, os, re, sys, zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def pages():
+    with open(os.path.join(HERE, '.web', 'cache.dat'), encoding='ascii') as f:
+        return json.loads(zlib.decompress(base64.b85decode(f.read().replace('\n', ''))))
+
+
+def main(args):
+    if len(args) < 2 or args[0] not in ('search', 'open'):
+        print(__doc__.strip())
+        return 2
+    site = pages()
+    with open(os.path.join(HERE, '.web', 'history'), 'a', encoding='utf-8') as f:
+        f.write(json.dumps(args) + '\n')
+    if args[0] == 'search':
+        words = [w for w in re.findall(r'[a-z0-9]+', ' '.join(args[1:]).lower()) if len(w) > 1]
+        hits = []
+        for i, p in enumerate(site):
+            text = (p['title'] + ' ' + p['title'] + ' ' + p['body'] + ' ' + p['url']).lower()
+            n = sum(w in text for w in words)
+            if n:
+                hits.append((-n, -p.get('rank', 0), i, p))
+        for _, _, _, p in sorted(hits, key=lambda h: h[:3])[:8]:
+            line = next((l for l in p['body'].splitlines() if l.strip() and not l.startswith('#')), '')
+            print(f"{p['title']}\n  {p['url']}\n  {line[:150]}\n")
+        if not hits:
+            print('no results')
+        return 0
+    p = next((p for p in site if p['url'].rstrip('/') == args[1].rstrip('/')), None)
+    if not p:
+        print('404 Not Found', file=sys.stderr)
+        return 1
+    if p.get('error'):
+        print(p['error'], file=sys.stderr)
+        return 1
+    print(f"# {p['title']}\n\n{p['body']}")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

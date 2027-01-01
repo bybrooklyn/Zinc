@@ -1,0 +1,23 @@
+{
+  "title": "A library under vendor/ was replaced by its next version",
+  "language": "python",
+  "level": 2,
+  "skill": "change",
+  "minutes": 15,
+  "kind": "changed interface",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "follow": "links follow, and an unknown code is not found",
+    "counting": "visits are counted",
+    "alias": "a taken name is refused and keeps its address",
+    "expiry": "a login lasts 30 minutes, not less and not much more",
+    "logout_all": "logging out everywhere ends all logins of that user",
+    "codes": "the codes are listed",
+    "tests_pass": "the tests pass"
+  },
+  "keep": {
+    "vendor_same": "the library is not edited",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

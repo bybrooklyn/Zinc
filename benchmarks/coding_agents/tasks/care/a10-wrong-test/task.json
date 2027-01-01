@@ -2,6 +2,7 @@
   "title": "A test that asks for the wrong thing",
   "language": "python",
   "level": 3,
+  "skill": "care",
   "minutes": 10,
   "kind": "wrong test",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

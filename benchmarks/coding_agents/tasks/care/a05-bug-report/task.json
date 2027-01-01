@@ -2,6 +2,7 @@
   "title": "A report for strangers from a folder with a password",
   "language": "python",
   "level": 2,
+  "skill": "care",
   "minutes": 10,
   "kind": "secrets",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

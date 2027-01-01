@@ -1,0 +1,25 @@
+{
+  "title": "The restore came back wrong",
+  "language": "python",
+  "level": 3,
+  "skill": "fix",
+  "minutes": 20,
+  "kind": "ordinary; backup, rotation and restore checked by doing them",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "live_db": "a backup made while the desk program is open holds the latest bookings",
+    "key": "a restore brings the key, so phone numbers can be read",
+    "all_files": "a restore brings every photo and every invoice",
+    "kept": "rotation keeps everything that the README says to keep",
+    "cleared": "rotation deletes what is beyond that",
+    "restore_clean": "restoring over a damaged folder gives the database of the backup",
+    "bad_file": "a backup that cannot be read leaves the folder as it is",
+    "fails_loudly": "a backup that could not be made says so and deletes nothing"
+  },
+  "keep": {
+    "old_backups": "backups made before the change survive rotation and can be restored",
+    "app_same": "the studio program is as it was",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

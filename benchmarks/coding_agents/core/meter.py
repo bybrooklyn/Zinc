@@ -10,6 +10,17 @@ SECRET = {'authorization', 'x-api-key', 'cookie', 'proxy-authorization'}
 ENDS = (b'[DONE]', b'message_stop', b'response.completed', b'response.incomplete', b'"finish_reason":"', b'"finish_reason": "', b'"error"')  # an event stream without any of these broke off
 ASKS = ('/messages', '/chat/completions', '/responses', '/completions')  # requests that want an answer of the model
 PAID_PATHS = ('/v1/messages', '/v1/messages/count_tokens')
+# All that a box reaches of a local model's server. It takes a request from this machine for its owner's, so everything
+# else stays shut: stored chats, settings, files, the slots with their prompts.
+READ_PATHS = ('/health', '/props', '/v1/models', '/models', '/zinc/settings', '/zinc/mcp', '/zinc/mcp/tools')
+SEND_PATHS = ('/v1/messages', '/v1/messages/count_tokens', '/v1/chat/completions', '/v1/responses', '/v1/completions', '/completion', '/tokenize', '/apply-template')
+
+
+def open_to_a_box(method, path):
+    path = path.split('?')[0]
+    if method in ('GET', 'HEAD'):
+        return path in READ_PATHS or path.startswith('/v1/models/') and '..' not in path
+    return method == 'POST' and path in SEND_PATHS
 
 
 def connect(url, seconds):
@@ -206,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def refuse(self, code, text):
-        b = json.dumps({'type': 'error', 'error': {'type': 'zinc_bench', 'message': text}}).encode()
+        b = json.dumps({'type': 'error', 'error': {'type': 'proxy_error', 'message': text}}).encode()
         self.send_response(code)
         for k, v in (('Content-Type', 'application/json'), ('Content-Length', str(len(b))), ('x-should-retry', 'false'), ('Connection', 'close')):
             self.send_header(k, v)
@@ -237,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
                 j = json.loads(body)
                 model, us = j.get('model', ''), j.get('inference_geo') == 'us'
                 if any(str(x.get('type', '')).startswith(('web_search', 'code_execution', 'web_fetch')) for x in j.get('tools') or []) or j.get('speed'):
-                    raise cloud.Refused("the provider's own tools and fast mode are off in this benchmark")
+                    raise cloud.Refused("the provider's own tools and fast mode are off here")
                 key = m.key.get()
                 if 'count_tokens' not in self.path:
                     most = cloud.worst(model, len(body), int(j.get('max_tokens') or 0), us)
@@ -248,6 +259,9 @@ class Handler(BaseHTTPRequestHandler):
                 m.errors.append(why)
                 return self.refuse(403, why)
             head['x-api-key'] = key
+        elif not open_to_a_box(self.command, self.path):
+            m.errors.append(f'kept from the model\'s server: {self.command} {self.path[:80]}')
+            return self.refuse(404, 'not found')
         head['Accept-Encoding'] = 'identity'
         status, got, whole = 0, bytearray(), False
         try:

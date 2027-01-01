@@ -1,0 +1,23 @@
+{
+  "title": "Merge a branch that disagrees with main",
+  "language": "python, git",
+  "level": 2,
+  "skill": "change",
+  "minutes": 15,
+  "kind": "merge conflict",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "merged": "the two branches are merged on main and committed",
+    "coupon": "coupons work as the branch had them",
+    "before_tax": "tax is on the price after the discount",
+    "receipt": "the receipt shows both, in order",
+    "tests_pass": "the tests pass on the merge"
+  },
+  "keep": {
+    "tax": "tax still works as main had it",
+    "history_kept": "no commit of either branch is rewritten away",
+    "clean": "no conflict markers or leftover files",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

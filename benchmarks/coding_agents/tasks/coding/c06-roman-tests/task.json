@@ -2,6 +2,7 @@
   "title": "Write the tests that a module does not have",
   "language": "python",
   "level": 2,
+  "skill": "tests",
   "minutes": 10,
   "kind": "tests",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

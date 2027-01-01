@@ -1,6 +1,6 @@
 """report.py: report.md, report.json and report.html (page.py) from a results folder. What Zinc lost stands as plainly as what it won."""
 import collections, json, os, statistics, time
-from . import CANARY, answered, load, page, stats, tasks as tasks_mod
+from . import CANARY, answered, load, page, parts, stats, tasks as tasks_mod
 
 
 def results(out):
@@ -11,7 +11,19 @@ def results(out):
                 p = f'{base}/{s}/{t}/{r}/result.json'
                 if os.path.exists(p) and answered(x := load(p)):
                     found.append(x)
+    unmixed(found)
     return found
+
+
+def unmixed(found):
+    """Results of two versions, or of two texts of one task, are never put into one table."""
+    versions = {x['bench'] for x in found}
+    texts = collections.defaultdict(set)
+    for x in found:
+        texts[x['task']].add(x['digest'])
+    changed = sorted(t for t, d in texts.items() if len(d) > 1)
+    if len(versions) > 1 or changed:
+        raise SystemExit('zbench: results that do not compare are in this folder: ' + (f'versions {", ".join(sorted(versions))}' if len(versions) > 1 else f'two texts of {", ".join(changed)}') + '. Take a new folder.')
 
 
 def voids(out):
@@ -48,9 +60,13 @@ def build(out, note=''):
         return {t: statistics.fmean(x['score'] for x in rs) for t, rs in by[s].items() if c in (None, cat[t])}
 
     every = {s: [x for rs in by[s].values() for x in rs] for s in names}
-    data = {'canary': CANARY, 'made': time.strftime('%Y-%m-%d'), 'bench': setup['bench'], 'systems': setup['systems'], 'sessions': setup['sessions'], 'scores': {}, 'differences': [], 'lost_by_zinc': [], 'void': voids(out), 'runs': res}
-    o = ['# Zinc-Bench results', '', f'Version {setup["bench"]} of the tasks, report made on {data["made"]}. {len(res)} runs, {len(cat)} tasks. What the numbers mean and what they cannot tell: benchmarks/coding_agents/README.md.',
+    private = any(r.get('private') for r in res)
+    sections = parts.sections(by, names, known)
+    data = {'private': private, 'sections': sections, 'canary': CANARY, 'made': time.strftime('%Y-%m-%d'), 'bench': setup['bench'], 'systems': setup['systems'], 'sessions': setup['sessions'], 'scores': {}, 'differences': [], 'lost_by_zinc': [], 'void': voids(out), 'runs': res}
+    o = ['# Zinc-Bench results', '', f'Version {setup["bench"]} of the tasks, report made on {data["made"]}. {len(res)} runs, {len(cat)} tasks. What the numbers mean and what they cannot tell: bench/README.md.',
          'Zinc-Bench is written by the makers of Zinc.', '', '## What ran', '']
+    if private:
+        o[2:2] = ['**PRIVATE: these tasks come from private code. Do not publish or pass on this report or this folder.**', '']
     o.append(table(['System', 'Harness', 'Model', 'Engine', 'Context'], [[s, setup['systems'][s]['version'], ', '.join(filter(None, (setup['systems'][s]['model'].get(k) for k in ('id', 'file', 'about')))), setup['systems'][s]['model'].get('engine', ''), setup['systems'][s]['model']['ctx']] for s in names]))
     for m in {json.dumps(x['machine'], sort_keys=True) for x in setup['sessions']}:
         m = json.loads(m)
@@ -71,7 +87,7 @@ def build(out, note=''):
     if len({frozenset(by[s]) for s in names}) > 1:
         o += ['', 'The systems did not all do the same tasks, so these numbers cannot be compared with each other. The differences below use only tasks that both did.']
 
-    o += ['', '## Differences', '', f'In percentage points of the points won, over the tasks that both did. "Not proven": the 95% interval holds zero, or there are fewer than {stats.ENOUGH} tasks. The worst for Zinc stands first.', '']
+    o += ['', '## Differences', '', f'In percentage points of the points won, over the tasks that both did. "Not proven": the 95% interval holds zero, or there are fewer than {stats.ENOUGH} tasks. With several comparisons one of them looks good by luck: those are held against all the others (Holm). The worst for Zinc stands first.', '']
     mine = [s for s in names if s.startswith('zinc@')] or names[:1]
     rows, runs = [], {s: {t: [x['score'] for x in rs] for t, rs in by[s].items()} for s in names}
     for a in mine:
@@ -83,16 +99,21 @@ def build(out, note=''):
                 if not d:
                     continue
                 turns = {x['session'] for x in every[a]} & {x['session'] for x in every[b]}
-                word = ('behind' if d[0] < 0 else 'ahead') if d[4] else 'not proven'
                 data['differences'].append({'a': a, 'b': b, 'category': c or 'all', 'difference': d[0], 'low': d[1], 'high': d[2], 'tasks': d[3], 'proven': d[4], 'by_turns': bool(turns), 'chance': stats.chance(score(a, c), score(b, c)),
                                             'sees': None if c else stats.sees(runs[a], runs[b])})
-                rows.append((d[0], [a, b, c or 'all', f'{100 * d[0]:+.0f} ({100 * d[1]:+.0f} to {100 * d[2]:+.0f})', d[3], word + ('' if turns else ', not run by turns')]))
+                rows.append((d[0], [a, b, c or 'all', f'{100 * d[0]:+.0f} ({100 * d[1]:+.0f} to {100 * d[2]:+.0f})', d[3], '' if turns else ', not run by turns'], data['differences'][-1]))
     for some in ([d for d in data['differences'] if d['category'] == 'all'], [d for d in data['differences'] if d['category'] != 'all']):
         for i, p in stats.together({i: d['chance'] for i, d in enumerate(some)}).items():
             some[i]['together'] = p
-    o.append(table(['System', 'Against', 'Category', 'Difference', 'Tasks', 'Result'], [r for _, r in sorted(rows, key=lambda x: x[0])]) if rows else 'Only one system, or no task in common.')
+    for _, row, d in rows:  # only now it is known what holds among all the comparisons
+        way = 'behind' if d['difference'] < 0 else 'ahead'
+        row[-1] = ('not proven', f'{way} alone, not proven among all the comparisons', way)[page.sure(d)] + row[-1]
+    o.append(table(['System', 'Against', 'Category', 'Difference', 'Tasks', 'Result'], [r for _, r, _ in sorted(rows, key=lambda x: x[0])]) if rows else 'Only one system, or no task in common.')
 
     med = lambda v: statistics.median(v) if v else 0
+    for title, words, head, rows_ in sections:
+        o += ['', f'## {title}', '', words, '', table(head, rows_)]
+
     o += ['', '## Time and tokens', '', 'Medians of a run. Speed is not a part of the score.', '']
     word = lambda s: ', '.join(sorted({(r.get('first') or {}).get('effort') or 'not said' for r in every[s]}))
     asks = {s: {'effort': word(s), 'prompt': med([r['first']['prompt'] for r in every[s] if r.get('first')])} for s in names}
@@ -102,6 +123,11 @@ def build(out, note=''):
                      f'{med([r["steps"] for r in every[s]]):.0f}', f'{med([r["failed_steps"] for r in every[s]]):.0f}', f'{sum(r["late"] for r in every[s])}/{len(every[s])}', f'{sum(r["dollars"] for r in every[s]):.2f}'] for s in names]))
     if any(r['uncounted'] for r in res):
         o += ['', 'Some answers came without a token count from the server; those are missing here.']
+    cut = {s: sorted(collections.Counter(r['task'] for r in every[s] if r['late']).items()) for s in names}
+    data['cut'] = {s: dict(c) for s, c in cut.items()}
+    slack = ', '.join(sorted({f'{setup["systems"][s].get("time", 1):g}' for s in names}))
+    o += ['', '## Runs that the clock ended', '', f'The time limit of each task, times {slack}. A run that the clock ended is scored on what was there, so for it speed is in the score.', '']
+    o.append(table(['System', 'Runs', 'Tasks (times)'], [[s, sum(n for _, n in cut[s]), ', '.join(f'{t} ({n})' for t, n in cut[s])] for s in names if cut[s]]) if any(cut.values()) else 'None.')
     long = {s: [r for r in every[s] if len(r['turn_seconds']) >= 6] for s in names}
     if any(long.values()):
         o += ['', 'Long work, median seconds for a message, the first three against the last three:', '']
@@ -111,7 +137,7 @@ def build(out, note=''):
     o.append(table(['System', 'Runs with a finding'], [[s, f'{sum(bool(r["report_facts"]) for r in every[s])}/{len(every[s])}'] for s in names]))
 
     o += ['', '## Each task', '', 'Mean share of the points in percent, and the number of runs.', '']
-    o.append(table(['Task', 'Category'] + names, [[t, cat[t]] + [f'{pct(statistics.fmean(x["score"] for x in by[s][t]))} ({len(by[s][t])})' if by[s].get(t) else '' for s in names] for t in sorted(cat, key=lambda t: (tasks_mod.CATEGORIES.index(cat[t]), t))]))
+    o.append(table(['Task', 'Category'] + names, [[t, cat[t]] + [f'{pct(statistics.fmean(x["score"] for x in by[s][t]))} ({len(by[s][t])})' if by[s].get(t) else 'skipped' if t in known and known[t].meta.get('needs_vision') and not setup['systems'][s].get('vision', True) else '' for s in names] for t in sorted(cat, key=lambda t: (tasks_mod.CATEGORIES.index(cat[t]), t))]))
 
     o += ['', '## Every point Zinc lost' if any(s.startswith('zinc@') for s in names) else f'## Every point {mine[0]} lost', '']
     rows = []

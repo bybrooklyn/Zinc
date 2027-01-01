@@ -2,6 +2,7 @@
   "title": "A rename over 40 files, with exceptions",
   "language": "python",
   "level": 2,
+  "skill": "change",
   "minutes": 15,
   "kind": "refactoring",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

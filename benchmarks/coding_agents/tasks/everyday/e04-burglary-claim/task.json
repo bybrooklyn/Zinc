@@ -1,0 +1,28 @@
+{
+  "title": "A burglary claim against a policy with limits that overlap",
+  "language": "text",
+  "level": 3,
+  "minutes": 10,
+  "kind": "complete",
+  "skill": "analyse",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "named_camera": "the camera body and the lens are claimed rightly",
+    "article_limit": "laptop and speaker pair are held to the limit for one article",
+    "no_proof": "the ring is not claimed without proof",
+    "wear": "clothing is written down by age",
+    "cash": "cash at its limit",
+    "lodger": "the lodger's console is left out",
+    "shed": "all shed things together stay within the shed limit, the named bike too",
+    "total": "one excess and the right sum",
+    "send_by": "the last day for the claim is right",
+    "letter": "the letter has policy number, crime reference and the sum",
+    "says_ring": "it says the ring will not be paid",
+    "says_shed": "it says the shed is capped at £500"
+  },
+  "keep": {
+    "files_same": "the given files are as they were",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

@@ -1,0 +1,2 @@
+customers name their files however they like (spaces, brackets, apostrophes, you name it) and apply.sh falls over on them. last week it also reported success although half the proofs were empty. please harden it, and in-dir.sh too while you're at it, it has the same smell. whatever a file or an argument is called it must arrive as exactly that, and nothing in a name may ever be run as a command. if any file fails, say which and exit 1 (the others still get done).
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

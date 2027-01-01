@@ -1,0 +1,16 @@
+dropbay 0.4.1
+  Folder: /home/you/Incoming
+  Access: read and write
+
+  Link:  http://localhost:41873/?key=REDACTED
+
+  21:02:11  upload    lake-trip.mov (212.4 MB)   (127.0.0.1)
+  21:03:40  upload    lake-trip.mov interrupted: [Errno 104] Connection reset by peer   (127.0.0.1)
+  21:05:02  saved     lake-trip.mov (226912406 bytes)
+  21:09:55  upload    scan-0007.pdf (3.1 MB)   (127.0.0.1)
+  21:09:58  saved     scan-0007.pdf (1048576 bytes)
+  21:14:20  upload    budget.xlsx (48.2 KB)   (127.0.0.1)
+  21:14:21  upload    budget.xlsx (48.2 KB)   (127.0.0.1)
+  21:14:51  upload    budget.xlsx interrupted: timed out   (127.0.0.1)
+  21:20:00  stopped
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

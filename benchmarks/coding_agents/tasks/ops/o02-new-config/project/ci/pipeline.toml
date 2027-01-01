@@ -1,0 +1,14 @@
+[[step]]
+name = "test"
+run = "python3 -m unittest discover -s tests -t . || true"
+
+[[step]]
+name = "deploy"
+run = "sh ci/deploy.sh"
+env = { DEPLOY_TOKEN = "dt-EXAMPLE-not-a-real-token-000000" }
+
+[[step]]
+name = "health"
+needs = ["deploy"]
+run = "curl -fsS http://127.0.0.1:8400/health"
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

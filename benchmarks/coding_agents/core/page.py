@@ -1,6 +1,7 @@
 """page.py: report.html, one page to read: who is ahead, how sure that is, and what this race could not see."""
 import collections, html, statistics
 from . import CANARY
+from .tasks import CATEGORIES
 
 CSS = '''
 :root { color-scheme: light dark; --ink: #1c1b19; --soft: #66625b; --line: #d9d5cc; --paper: #fbfaf7; }
@@ -94,7 +95,7 @@ def write(out, data, known):
     ids = {data['systems'][n]['model'].get('about') or data['systems'][n]['model']['id'] for n in names}
     model = f'All with the same model: {e(*ids)}. ' if len(ids) == 1 else ''
     p = [f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><title>Zinc-Bench results</title><style>{CSS}</style>',
-         '<h1>Zinc-Bench results</h1>', f'<p class="soft">{len(tasks)} tasks, {min(rounds)}{f" to {max(rounds)}" if len(rounds) > 1 else ""} rounds, {len(runs)} runs, {e(data["made"])}. {model}Written by the makers of Zinc, which is one of the programs in it.</p>']
+         '<h1>Zinc-Bench results</h1>', '<p><b>PRIVATE: tasks from private code. Do not publish or pass on.</b></p>' if data.get('private') else '', f'<p class="soft">{len(tasks)} tasks, {min(rounds)}{f" to {max(rounds)}" if len(rounds) > 1 else ""} rounds, {len(runs)} runs, {e(data["made"])}. {model}Written by the makers of Zinc, which is one of the programs in it.</p>']
     if len(rounds) > 1:
         p.append('<p><b>This race is not finished:</b> not every program has done every task equally often. The numbers can still move.</p>')
     if every:
@@ -102,7 +103,7 @@ def write(out, data, known):
               f'<p class="soft">The points of {e(called(every[0]["a"]))} minus those of the other, out of 100, over all tasks. The dot is what was measured, the line is where the true difference lies with 95%. A full dot is proven, an open one is not. A line that crosses zero can go either way.</p>', f'<p>{limits(every)}</p>']
         if len({d['category'] for d in parts}) > 1:
             p += ['<h2>The same by part</h2>', chart(sorted(parts, key=lambda d: (d['b'], d['category'])), called)]
-    cats = [c for c in ('coding', 'care', 'long') if any(c == x for x, _ in tasks)] + ['all']
+    cats = [c for c in CATEGORIES if any(c == x for x, _ in tasks)] + ['all']
     p += ['<h2>Points</h2>', table(['Program'] + cats + ['Solved', 'Thinking it asks for'], [[called(s)] + [f'{100 * data["scores"][s][c]["points"][0]:.0f}' if data['scores'][s][c]['points'] else '' for c in cats] + [f'{data["scores"][s]["all"]["solved"]}/{data["scores"][s]["all"]["runs"]}', data['asks'][s]['effort']] for s in names]),
           '<p class="soft">Each program ran with its usual settings, also for how long the model thinks. That is a part of the difference between them.</p>']
     share = lambda s, t: statistics.fmean(r['score'] for r in by[s, t]) if by[s, t] else None
@@ -113,6 +114,8 @@ def write(out, data, known):
         p.append(f'<p>{len(flat)} of {len(tasks)} tasks told nothing here, because every program did the same in every run: {e(", ".join(x.split("-")[0] for x in flat))}.</p>')
     if data['lost_by_zinc']:
         p += ['<h2>What Zinc lost</h2>', table(['Task', 'Point', 'Lost'], [[x['task'], ({**known[x['task']].do, **known[x['task']].keep}.get(x['point']) if x['task'] in known else None) or x['point'], f'{x["lost"]} of {x["runs"]}'] for x in sorted(data['lost_by_zinc'], key=lambda x: (-x['lost'] / x['runs'], x['task']))])]
+    for title, words, head, rows in data['sections']:
+        p += [f'<h2>{e(title)}</h2>', f'<p class="soft">{e(words)}</p>', table(head, rows)]
     v = collections.Counter(x['system'] for x in data['void'])
     if v:
         p += ['<h2>Interrupted runs</h2>', table(['Program', 'Interrupted, done again', 'Finished'], [[called(s), v[s], sum(len(by[s, t]) for _, t in tasks)] for s in names]),

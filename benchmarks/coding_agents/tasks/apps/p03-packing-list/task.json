@@ -1,0 +1,24 @@
+{
+  "title": "A phone list that forgets things when the phone is turned",
+  "language": "javascript",
+  "level": 2,
+  "skill": "fix",
+  "minutes": 15,
+  "kind": "short and vague; view model with undo and rotation",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "turn_keeps": "turning the phone keeps the typed text, the filter and an open rename",
+    "undo_place": "undo puts the item back where it was",
+    "undo_after_turn": "undo still works after the phone was turned",
+    "bar_once": "a message that is gone does not come back after turning",
+    "right_item": "ticking and removing act on the row that was tapped",
+    "rename_right": "renaming changes the item that was opened"
+  },
+  "keep": {
+    "disk_wins": "what another part of the app wrote to the list is shown after turning",
+    "saved_small": "the saved screen state stays small",
+    "file_format": "the list on disk keeps its form, and old lists open",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

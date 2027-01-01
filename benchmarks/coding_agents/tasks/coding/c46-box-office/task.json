@@ -1,0 +1,25 @@
+{
+  "title": "Complaints from a cinema counter",
+  "language": "go",
+  "level": 3,
+  "skill": "fix",
+  "minutes": 15,
+  "kind": "bug by symptom",
+  "needs": {
+    "go": "1.27"
+  },
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "good_orders": "a correct export is read",
+    "dates": "dates are read as year-month-day",
+    "bad_price": "a line with a bad price is refused with its number",
+    "order_of_films": "the report is in the same, right order every time",
+    "held_seats": "held seats stay held and the show keeps its own",
+    "preview": "a preview changes nothing"
+  },
+  "keep": {
+    "report_text": "the report lines look as before",
+    "tests_pass": "the given tests are there and pass"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

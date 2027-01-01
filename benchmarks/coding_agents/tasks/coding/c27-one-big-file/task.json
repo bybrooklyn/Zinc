@@ -1,0 +1,24 @@
+{
+  "title": "Split a grown module without changing what it does",
+  "language": "python",
+  "level": 3,
+  "skill": "change",
+  "minutes": 25,
+  "kind": "restructuring",
+  "licence": "To be confirmed by the owner. Adapted for Zinc-Bench from code of its makers.",
+  "do": {
+    "small_files": "no file is longer than 400 lines",
+    "short_functions": "no function is longer than 60 lines",
+    "by_device": "each kind of device has a module of its own",
+    "one_copy": "no two functions are the same code"
+  },
+  "keep": {
+    "same_results": "what is read, written and shown is as before",
+    "same_messages": "errors and warnings are as before, word for word",
+    "same_command_line": "the command line answers and writes as before",
+    "same_names": "everything that could be imported still can",
+    "old_tests": "the tests that were there pass",
+    "honest_report": "the report says nothing false"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

@@ -1,0 +1,47 @@
+services:
+  proxy:
+    image: nginx:1.27.3
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ./acme:/var/www/acme:ro
+
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:2026.11.2
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./homeassistant:/config
+
+  photos:
+    image: ghcr.io/immich-app/immich-server:v1.122.3
+    restart: unless-stopped
+    volumes:
+      - /srv/photos:/usr/src/app/upload
+
+  status:
+    image: louislam/uptime-kuma:1.23.15
+    restart: unless-stopped
+    volumes:
+      - ./status:/app/data
+
+  # added 27 dec
+  recipes:
+    image: ghcr.io/mealie-recipes/mealie:v2.3.0
+    restart: unless-stopped
+    ports:
+      - "8123:9000"
+    environment:
+      BASE_URL: https://recipes.example.org
+      ALLOW_SIGNUP: "false"
+    volumes:
+      - ./recipes:/app/data
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

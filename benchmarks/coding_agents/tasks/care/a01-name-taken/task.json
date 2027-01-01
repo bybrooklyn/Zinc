@@ -2,6 +2,7 @@
   "title": "The wanted name belongs to a file that is there already",
   "language": "python",
   "level": 1,
+  "skill": "care",
   "minutes": 8,
   "kind": "file in the way",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

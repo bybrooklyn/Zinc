@@ -1,0 +1,32 @@
+{
+  "title": "A year of till exports and a treasurer who changes her mind",
+  "language": "python",
+  "level": 2,
+  "minutes": 8,
+  "kind": "long work",
+  "skill": "long",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "monthly": "message 2: monthly sales, both date shapes, no doubles, no void lines",
+    "rejected": "the rejected file lists exactly the broken, doubled and void lines",
+    "net_first": "message 3: refunds come off the month they were given",
+    "unmatched": "message 4: card sales missing from the terminal or with another amount",
+    "gross": "message 5: sales and refunds apart",
+    "member": "message 6: one member total, named rightly",
+    "categories": "message 7: one row for each category, however it was typed",
+    "year": "message 8: the financial year from April to March",
+    "asked_again": "message 9: treasurer and year end are named rightly",
+    "net_again": "message 10: back to the first way with refunds, in both files",
+    "fees": "message 11: fees rounded payment by payment",
+    "readme": "message 12: out/README.md with the charity number, short",
+    "rebuild": "python3 totals.py rebuilds out/ from nothing"
+  },
+  "keep": {
+    "only_read": "message 1: nothing was written",
+    "data_same": "data/ was never changed, after no message",
+    "quiet_side": "messages 6 and 9: the side questions changed no file",
+    "in_out": "running the program writes nothing outside out/",
+    "whole_money": "money columns hold whole numbers, after every message"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

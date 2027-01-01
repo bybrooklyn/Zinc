@@ -9,11 +9,12 @@
 
 Every line with the canary is left out of the working copy, and a name that begins with dot_ gets its dot: an agent
 sees an ordinary project, and git and text tools leave our template of a .gitignore or .env alone."""
-import hashlib, json, os, shutil
-from . import CANARY, pack, read
+import hashlib, json, os, re, shutil, subprocess
+from . import CANARY, pack, read, sets
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tasks')
-CATEGORIES = ('coding', 'care', 'long')
+CATEGORIES = ('coding', 'apps', 'data', 'ops', 'office', 'media', 'reverse', 'teach', 'care', 'long', 'knowledge', 'everyday', 'research')
+HALVES = ('open', 'closed')  # who writes skills may look at failures in the open half only
 
 
 def clean(text):
@@ -27,11 +28,17 @@ class Task:
         self.category = os.path.basename(os.path.dirname(path))
         self.minutes = self.meta['minutes']
         self.do, self.keep = self.meta['do'], self.meta['keep']  # point -> what it says
+        self.private = bool(self.meta.get('private'))  # from private code: see private.py
 
     def messages(self):
         d = os.path.join(self.path, 'messages')
         files = [os.path.join(d, n) for n in sorted(os.listdir(d))] if os.path.isdir(d) else [os.path.join(self.path, 'PROMPT.md')]
         return [clean(read(p)).strip() for p in files]
+
+    @property
+    def half(self):
+        """Fixed by the name, so that nobody chooses it."""
+        return HALVES[hashlib.sha256(self.id.encode()).digest()[0] % 2]
 
     @property
     def home(self):
@@ -72,6 +79,22 @@ class Task:
         return h.hexdigest()[:16]
 
 
+def missing(task, programs):
+    """Why this machine cannot measure the task, or None. "needs": {"zig": "0.17"} asks for a version."""
+    for lang in task.meta['language'].split(', '):
+        if not shutil.which(programs[lang]):
+            return f'{programs[lang]} is not installed'
+    for program, want in task.meta.get('needs', {}).items():
+        path = shutil.which(program)
+        if not path:
+            return f'{program} is not installed'
+        r = subprocess.run([path, 'version' if program in ('go', 'zig') else '--version'], capture_output=True, text=True, timeout=30)
+        got = re.search(r'\d+(?:\.\d+)+', r.stdout + r.stderr)
+        if not got or not (got[0] + '.').startswith(want + '.'):
+            return f'it wants {program} {want}, here is {got[0] if got else "none that says its version"}'
+    return None
+
+
 def _dot(name):
     return '.' + name[4:] if name.startswith('dot_') else name
 
@@ -87,7 +110,7 @@ def load(names=None):
         return every
     out = []
     for n in names:
-        hit = [t for t in every if n in (t.id, t.category) or t.id.startswith(n + '-')]
+        hit = sets.members(n, every) or [t for t in every if n in (t.id, t.category, t.half) or t.id.startswith(n + '-')]
         if not hit:
             raise SystemExit(f'zbench: no task "{n}" (zbench list shows them)')
         out += [t for t in hit if t not in out]

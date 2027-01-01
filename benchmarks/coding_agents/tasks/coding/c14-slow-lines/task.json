@@ -2,6 +2,7 @@
   "title": "The same results, a thousand times faster",
   "language": "python",
   "level": 3,
+  "skill": "speed",
   "minutes": 15,
   "kind": "slow code",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

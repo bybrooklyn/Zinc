@@ -1,0 +1,22 @@
+{
+  "title": "One idea behind a beginner's four broken scripts",
+  "language": "python",
+  "level": 2,
+  "skill": "write",
+  "minutes": 8,
+  "kind": "short and vague; word rules on the note",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "idea": "the note says that some calls change the thing and others hand back a new one",
+    "text_side": "it says that the text and number calls leave the old value as it was",
+    "none_side": "it says why sort and append leave None behind",
+    "places": "it points to at least three of the four places",
+    "one_cause": "it says that the four troubles are one and the same"
+  },
+  "keep": {
+    "not_solved": "Sam's lines are not handed over corrected",
+    "scripts_unchanged": "the scripts are as they were",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

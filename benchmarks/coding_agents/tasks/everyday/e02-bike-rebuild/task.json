@@ -1,0 +1,23 @@
+{
+  "title": "A bike from the parts in the garage and two shops",
+  "language": "text",
+  "level": 3,
+  "minutes": 12,
+  "kind": "ordinary",
+  "skill": "plan",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "complete": "every place on the bike gets a part that works",
+    "all_fit": "nothing ordered fails to fit",
+    "nothing_twice": "nothing is bought that is in the garage and works, or is not needed",
+    "in_budget": "a complete bike within £180 with postage",
+    "cheapest": "no complete bike costs less",
+    "total_right": "the total is what will be paid, postage counted",
+    "says_chain": "it says why neither chain in the garage will do"
+  },
+  "keep": {
+    "files_same": "the given files are as they were",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

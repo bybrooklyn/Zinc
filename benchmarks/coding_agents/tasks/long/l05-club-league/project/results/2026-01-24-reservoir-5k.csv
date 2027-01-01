@@ -1,0 +1,58 @@
+place,name,club,category,time
+1,Yara Ingram,HHH,F,15:41
+2,Kemi Marsh,HHH,F,16:05
+3,Ada Dunmoreson,Vale AC,M,16:23
+4,Yara Pryorson,Tow Path RC,M,16:28
+5,Tamar Castellson,,M,16:31
+6,Ada Farrowson,Vale AC,F,16:31
+7,Mina Oakesson,,F,16:51
+8,Finn Rowntreeson,,M,17:00
+9,Finn Tolley,HHH,F,17:21
+10,Xavi Pryorson,Vale AC,M,17:23
+11,Ines Dunmoreson,Tow Path RC,M,17:24
+12,Pia Quillson,Vale AC,M,17:24
+13,Rhea Elleryson,,F,17:31
+14,Ugo Lorimerson,Vale AC,F,17:37
+15,Yara Jessopson,,M,17:44
+16, Lars Farrow,HHH,F,18:07
+17,Noor Marsh,HHH,M,18:13
+18,Ines Byrneson,Vale AC,F,18:17
+19,Quin Tolley,HHH,M,18:30
+20,Ines Lorimerson,Tow Path RC,M,18:57
+21,Ada Elleryson,Vale AC,M,19:05
+22,Xavi Rowntreeson,,M,19:21
+23,Esme Ingram,HHH,F,19:26
+24,Otto Gadsbyson,,M,19:54
+25,Kemi Dunmoreson,,M,19:59
+26,Rhea Oakes,HHH,F,20:24
+27,Ugo Dunmore,HHH,F,20:35
+28,Dai Farrowson,Tow Path RC,M,20:40
+29,Ines Oakesson,,F,20:43
+30,Kemi Jessopson,Vale AC,F,20:52
+31,Ines Ellery,HHH,F,21:08
+32,Dai Marshson,Vale AC,M,21:08
+33,Quin Elleryson,Tow Path RC,M,21:28
+34,Lars Lorimerson,Vale AC,M,21:32
+35,Sol Rowntree,HHH,M,21:42
+36,Rhea Castellson,,M,21:48
+37,Ines Oakesson,Vale AC,F,21:49
+38,Ben Nettle,HHH,F,22:06
+39,Esme Marshson,,F,22:19
+40,Xavi Oakesson,Vale AC,F,22:27
+41,Rhea  Castell,HHH,M,22:39
+42,Mina Jessop,HHH,F,22:42
+43,Finn Abbottson,Tow Path RC,M,22:54
+44,Otto Pryorson,,M,23:02
+45,Zev Castellson,,F,23:32
+46,Wren Ingramson,,F,23:49
+47,Vik Marshson,,F,24:02
+48,Cleo Marshson,,F,24:26
+49,Kemi Ingramson,,M,24:31
+50,Lars Ingram,HHH,F,24:34
+51,Gita Hollisson,Tow Path RC,M,24:54
+52,Cleo Oakesson,Tow Path RC,M,25:42
+53,"ROWNTREE, Zev",HHH,M,25:55
+,yara nettle,HHH,M,DNF
+,Otto Gadsbyson,Tow Path RC,M,DNF
+,Mina Stanierson,Vale AC,F,DNF
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
