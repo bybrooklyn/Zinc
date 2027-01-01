@@ -52,8 +52,13 @@ fn one(a: Allocator, o: Obj, facts: ?Obj) !?Model {
     if (m.made == 0) m.made = since(got.int(o, "created") orelse 0);
     const cap = got.obj(o, "capabilities") orelse Obj.empty;
     m.eyes = yes(o, "supports_vision") or yes(cap, "vision") or on(cap, "image_input") or has(o, "input_modalities", "image");
+    // a video or hearing is only believed where a list says so: no name proves it
+    m.video = yes(o, "supports_video") or yes(cap, "video") or on(cap, "video_input") or has(o, "input_modalities", "video");
+    m.audio = yes(o, "supports_audio") or yes(cap, "audio") or on(cap, "audio_input") or has(o, "input_modalities", "audio");
     for ([_][]const u8{ "architecture", "modalities" }) |k| if (got.obj(o, k)) |x| {
         m.eyes = m.eyes or has(x, "input_modalities", "image") or has(x, "input", "image");
+        m.video = m.video or has(x, "input_modalities", "video") or has(x, "input", "video");
+        m.audio = m.audio or has(x, "input_modalities", "audio") or has(x, "input", "audio");
     };
     if (got.obj(cap, "server_tools")) |t| m.search = on(t, "web_search");
     if (got.obj(cap, "code_execution") != null) m.sorts = on(cap, "code_execution");
@@ -91,7 +96,11 @@ fn learn(a: Allocator, m: *Model, k: Obj, es: *std.ArrayList(Effort), told: bool
         if (m.ctx == 0) m.ctx = got.int(x, "context") orelse 0;
         if (m.out == 0) m.out = got.int(x, "output") orelse 0;
     }
-    if (got.obj(k, "modalities")) |x| m.eyes = m.eyes or has(x, "input", "image");
+    if (got.obj(k, "modalities")) |x| {
+        m.eyes = m.eyes or has(x, "input", "image");
+        m.video = m.video or has(x, "input", "video");
+        m.audio = m.audio or has(x, "input", "audio");
+    }
     if (m.price == null) if (got.obj(k, "cost")) |c| {
         m.price = cost(c);
         for (got.list(c, "tiers")) |t| if (t == .object) if (got.obj(t.object, "tier")) |w| {
@@ -411,11 +420,13 @@ test "a provider's list in the shapes they come in" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.2), o[0].price.?.read, 1e-9);
     // OpenAI says no more than the names: the catalogue knows the rest
     const dev = (try part(a,
-        \\{"aa":{"models":{"gpt-9":{"name":"wrong"}}},"openai":{"id":"openai","models":{"gpt-9":{"id":"gpt-9","name":"GPT-9","tool_call":true,"reasoning_options":[{"type":"effort","values":["none","low"]}],"modalities":{"input":["text","image"]},"limit":{"context":400000,"output":128000},"cost":{"input":2,"output":8,"cache_read":0.2,"tiers":[{"input":4,"output":16,"tier":{"type":"context","size":272000}}]}},"gpt-image":{"tool_call":false}}},"zz":{}}
+        \\{"aa":{"models":{"gpt-9":{"name":"wrong"}}},"openai":{"id":"openai","models":{"gpt-9":{"id":"gpt-9","name":"GPT-9","tool_call":true,"reasoning_options":[{"type":"effort","values":["none","low"]}],"modalities":{"input":["text","image","audio"]},"limit":{"context":400000,"output":128000},"cost":{"input":2,"output":8,"cache_read":0.2,"tiers":[{"input":4,"output":16,"tier":{"type":"context","size":272000}}]}},"gpt-image":{"tool_call":false}}},"zz":{}}
     , "openai")).?;
     const f = got.parse(a, dev).?;
     const g = try read(a, "{\"object\":\"list\",\"data\":[{\"id\":\"gpt-9\"},{\"id\":\"gpt-image\"},{\"id\":\"whisper-1\"},{\"id\":\"gpt-new\"}]}", f);
     try std.testing.expect(g.len == 2 and g[0].ctx == 400_000 and g[0].eyes and g[0].efforts.len == 2 and g[0].over.?.at == 272_000 and g[0].price.?.out == 8);
+    try std.testing.expect(o[0].video == false and o[0].audio == false); // (its list says image, no more)
+    try std.testing.expect(g[0].audio and !g[0].video); // the catalogue's word, for audio
     try std.testing.expectEqualStrings("gpt-new", g[1].label());
     // Anthropic
     const c = try read(a,
@@ -428,6 +439,10 @@ test "a provider's list in the shapes they come in" {
     try std.testing.expectEqual(@as(usize, 32768), (try read(a, "{\"data\":[{\"id\":\"q\",\"max_model_len\":32768}]}", null))[0].ctx);
     try std.testing.expectEqual(@as(usize, 8192), (try read(a, "[{\"id\":\"q\",\"type\":\"chat\",\"context_length\":8192},{\"id\":\"i\",\"type\":\"image\"}]", null))[0].ctx);
     try std.testing.expect((try read(a, "{\"data\":[{\"id\":\"qwen3-VL:8b\"}]}", null))[0].eyes);
+    const vl = (try read(a, "{\"data\":[{\"id\":\"qwen3-VL:8b\"}]}", null))[0];
+    try std.testing.expect(!vl.video and !vl.audio); // a name is no word of a list: no video, no hearing believed
+    const va = try read(a, "{\"data\":[{\"id\":\"x/va\",\"architecture\":{\"input_modalities\":[\"text\",\"image\",\"video\",\"audio\"]},\"supported_parameters\":[\"tools\"]},{\"id\":\"x/a\",\"capabilities\":{\"audio_input\":{\"supported\":true}},\"supported_parameters\":[\"tools\"]}]}", null);
+    try std.testing.expect(va.len == 2 and va[0].video and va[0].audio and va[1].audio and !va[1].video);
     try std.testing.expectEqualStrings("gemini-4", (try read(a, "{\"data\":[{\"id\":\"models/gemini-4\"}]}", null))[0].id);
     try std.testing.expectError(error.BadList, read(a, "<html>", null));
 }

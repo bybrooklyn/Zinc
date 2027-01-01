@@ -5,6 +5,8 @@ const want = @import("want.zig");
 const got = @import("got.zig");
 const Got = got.Got;
 const Image = @import("../../terminal_chat/convo.zig").Image;
+const Media = @import("../../terminal_chat/convo.zig").Media;
+const convo_zig = @import("../../terminal_chat/convo.zig");
 const Allocator = std.mem.Allocator;
 const fast = @import("../../../server/api/formats/json_fast.zig");
 
@@ -46,7 +48,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         if (!first) try w.writeByte(',');
         first = false;
         switch (it.*) {
-            .user => |u| try user(w, u.text, u.images),
+            .user => |u| try user(w, u.text, u.images, u.videos, u.audios),
             .model => |*m| try reply(a, w, x, m),
             .results => |rs| {
                 for (rs, 0..) |r, i| {
@@ -67,7 +69,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
                     n += 1;
                 };
                 try w.writeByte(',');
-                try user(w, "[What the tool showed]", all);
+                try user(w, "[What the tool showed]", all, &.{}, &.{});
             },
         }
     }
@@ -79,14 +81,25 @@ fn text(w: *std.Io.Writer, key: []const u8, s: []const u8) !void {
     try fast.string(w, s);
 }
 
-fn user(w: *std.Io.Writer, s: []const u8, images: []const Image) !void {
+fn user(w: *std.Io.Writer, s: []const u8, images: []const Image, videos: []const Media, audios: []const Media) !void {
     try w.writeAll("{\"role\":\"user\",");
-    if (images.len == 0) try text(w, "content", s) else {
+    if (images.len + videos.len + audios.len == 0) try text(w, "content", s) else {
         try w.writeAll("\"content\":[");
         for (images) |p| {
             try w.writeAll("{\"type\":\"image_url\",\"image_url\":{\"url\":");
             try want.picture(w, p.mime, p.b64);
             try w.writeAll("}},");
+        }
+        for (videos) |p| {
+            try w.writeAll("{\"type\":\"video_url\",\"video_url\":{\"url\":");
+            try want.picture(w, p.mime, p.b64);
+            try w.writeAll("}},");
+        }
+        for (audios) |p| {
+            const fmt = convo_zig.audioNativeFormat(p.mime) orelse continue;
+            try w.writeAll("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"");
+            try want.plain(w, p.b64);
+            try w.print("\",\"format\":\"{s}\"}},", .{fmt});
         }
         try w.writeAll("{\"type\":\"text\",");
         try text(w, "text", s);

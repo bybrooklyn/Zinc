@@ -1,9 +1,11 @@
-//! Pictures the user puts into a message: a pasted or dropped path, @file.png, /image, or the
-//! clipboard's (Ctrl+V). In the line such a picture is a word, [file.png]; it is sent if that
-//! word is still there.
+//! Pictures, videos and audio the user puts into a message: a pasted or dropped path,
+//! @file.png, /image (also /video and /audio), or the clipboard's picture (Ctrl+V). In the
+//! line such a file is a word, [file.png]; it is sent if that word is still there. Whether
+//! a kind is taken at all is the model's (Caps); what a video becomes is sending.zig's.
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
 const picture = @import("../../../agent_tools/files/picture.zig");
+pub const media = @import("media.zig");
 const text = @import("../screen/text.zig");
 const Picture = picture.Picture;
 const Allocator = std.mem.Allocator;
@@ -14,11 +16,30 @@ const max_items = 32;
 const clip_mark = ".clip-";
 
 pub const blind = "this model cannot look at pictures";
+pub const no_video = "this model cannot take a video; it was not attached";
+pub const no_audio = "this model cannot hear audio; it was not attached";
 
-/// Whether a line can name a picture at all.
+/// What the model answering now takes: pictures, a video as a video, sound as sound.
+/// A video with `eyes` but no `video` goes as frames (sending.zig).
+pub const Caps = struct { eyes: bool = false, video: bool = false, audio: bool = false };
+
+/// Why a file of this name is refused now; null: it may be attached.
+pub fn refusedFor(path: []const u8, caps: Caps) ?[]const u8 {
+    if (picture.named(path)) return if (caps.eyes) null else blind;
+    return switch (media.kindByName(path) orelse return null) {
+        .video => if (caps.eyes or caps.video) null else no_video,
+        .audio => if (caps.audio) null else no_audio,
+    };
+}
+
+/// Whether a line can name a picture, video or audio file at all.
 pub fn maybe(s: []const u8) bool {
     var i: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, s, i, '.')) |d| : (i = d + 1) for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".webp" }) |x| if (std.ascii.startsWithIgnoreCase(s[d..], x)) return true;
+    while (std.mem.indexOfScalarPos(u8, s, i, '.')) |d| : (i = d + 1) {
+        for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".webp" }) |x| if (std.ascii.startsWithIgnoreCase(s[d..], x)) return true;
+        for (media.video_exts) |x| if (std.ascii.startsWithIgnoreCase(s[d..], x)) return true;
+        for (media.audio_exts) |x| if (std.ascii.startsWithIgnoreCase(s[d..], x)) return true;
+    }
     return false;
 }
 
@@ -32,13 +53,31 @@ pub const Attached = struct {
 
     const Item = struct {
         word: []u8, // [name.png]
-        pic: Picture, // path "": the clipboard's
+        doc: Doc,
         loose: bool, // /image: sent with the next message, whatever its text
+
+        const Doc = union(enum) { pic: Picture, media: MediaFile }; // pic path "": the clipboard's
+        pub const MediaFile = struct { path: []u8, bytes: []u8, kind: media.Kind, mime: []const u8 };
+
+        fn path(i: *const Item) []const u8 {
+            return switch (i.doc) {
+                .pic => |p| p.path,
+                .media => |m| m.path,
+            };
+        }
 
         fn deinit(x: Item, gpa: Allocator) void {
             gpa.free(x.word);
-            gpa.free(x.pic.path);
-            gpa.free(x.pic.bytes);
+            switch (x.doc) {
+                .pic => |p| {
+                    gpa.free(p.path);
+                    gpa.free(p.bytes);
+                },
+                .media => |m| {
+                    gpa.free(m.path);
+                    gpa.free(m.bytes);
+                },
+            }
         }
     };
 
@@ -55,10 +94,23 @@ pub const Attached = struct {
             .ok => |p| p,
             .no => |why| return .{ .no = try std.fmt.allocPrint(a, "{s} {s}", .{ if (path.len > 0) std.fs.path.basename(path) else "the clipboard's picture", why }) },
         };
+        return x.store(a, path, bytes, loose, .{ .pic = pic });
+    }
+
+    /// Keep a video or audio file; its word, or why not.
+    pub fn addMedia(x: *Attached, a: Allocator, path: []const u8, bytes: []const u8, loose: bool) !Added {
+        const f = switch (media.open(path, bytes)) {
+            .ok => |f| f,
+            .no => |why| return .{ .no = try std.fmt.allocPrint(a, "{s} {s}", .{ std.fs.path.basename(path), why }) },
+        };
+        return x.store(a, path, bytes, loose, .{ .media = .{ .path = path, .bytes = bytes, .kind = f.kind, .mime = f.mime } });
+    }
+
+    fn store(x: *Attached, a: Allocator, path: []const u8, bytes: []const u8, loose: bool, doc: Item.Doc) !Added {
         x.mu.lockUncancelable(x.io);
         defer x.mu.unlock(x.io);
         const gpa = x.gpa;
-        for (x.items.items, 0..) |i, n| if (path.len > 0 and std.mem.eql(u8, i.pic.path, path)) {
+        for (x.items.items, 0..) |i, n| if (path.len > 0 and std.mem.eql(u8, i.path(), path)) {
             x.items.orderedRemove(n).deinit(gpa); // the same file again, as it is now
             break;
         };
@@ -66,14 +118,23 @@ pub const Attached = struct {
         try x.items.ensureUnusedCapacity(gpa, 1);
         const word = try x.newWord(if (path.len > 0) std.fs.path.basename(path) else "clipboard.png");
         errdefer gpa.free(word);
-        const own_path = try gpa.dupe(u8, path);
-        errdefer gpa.free(own_path);
-        var own = pic;
-        own.path = own_path;
-        own.bytes = try gpa.dupe(u8, bytes);
-        x.items.appendAssumeCapacity(.{ .word = word, .pic = own, .loose = loose });
+        var own = doc;
+        if (own == .pic) {
+            own.pic.path = try gpa.dupe(u8, path);
+            errdefer gpa.free(own.pic.path);
+            own.pic.bytes = try gpa.dupe(u8, bytes);
+        } else {
+            own.media.path = try gpa.dupe(u8, path);
+            errdefer gpa.free(own.media.path);
+            own.media.bytes = try gpa.dupe(u8, bytes);
+        }
+        x.items.appendAssumeCapacity(.{ .word = word, .doc = own, .loose = loose });
         var b: [64]u8 = undefined;
-        return .{ .ok = .{ .word = try a.dupe(u8, word), .facts = try a.dupe(u8, pic.facts(&b)) } };
+        const facts = switch (doc) {
+            .pic => |p| p.facts(&b),
+            .media => |m| media.facts(m.kind, bytes.len, &b),
+        };
+        return .{ .ok = .{ .word = try a.dupe(u8, word), .facts = try a.dupe(u8, facts) } };
     }
 
     /// "[name.png]", or "[name-2.png]" where that is taken.
@@ -94,22 +155,29 @@ pub const Attached = struct {
         }
     }
 
-    /// Read the file and keep it. Null: it is no file that can be read.
+    /// Read the file and keep it, a picture or a video or audio file by its first bytes.
+    /// Null: it is no file that can be read.
     pub fn file(x: *Attached, a: Allocator, path: []const u8, loose: bool) !?Added {
-        const bytes = std.Io.Dir.cwd().readFileAlloc(x.io, path, a, .limited(picture.max_file + 1)) catch |e| return switch (e) {
+        const pic = picture.named(path);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(x.io, path, a, .limited((if (pic) picture.max_file else media.max_file) + 1)) catch |e| return switch (e) {
             error.OutOfMemory => e,
-            error.StreamTooLong => .{ .no = try std.fmt.allocPrint(a, "{s} {s}", .{ std.fs.path.basename(path), picture.too_big }) },
+            error.StreamTooLong => .{ .no = try std.fmt.allocPrint(a, "{s} {s}", .{ std.fs.path.basename(path), if (pic) picture.too_big else media.too_big }) },
             else => null,
         };
         defer a.free(bytes);
-        return try x.add(a, path, bytes, loose);
+        if (pic) return try x.add(a, path, bytes, loose);
+        if (media.named(path)) return try x.addMedia(a, path, bytes, loose);
+        // no name to go by (/image with a file called anything): its first bytes say
+        if (picture.kindOf(bytes) != null) return try x.add(a, path, bytes, loose);
+        if (media.kindOf(path, bytes) != null) return try x.addMedia(a, path, bytes, loose);
+        return .{ .no = try std.fmt.allocPrint(a, "{s} is not a picture, video or audio file", .{std.fs.path.basename(path)}) };
     }
 
     /// `text`: the line with its pictures as words, null when it names none.
     pub const Changed = struct { text: ?[]const u8 = null, no: ?[]const u8 = null };
 
-    /// What was pasted: paths of pictures and nothing else become words.
-    pub fn pasted(x: *Attached, a: Allocator, s: []const u8, vision: bool) !Changed {
+    /// What was pasted: paths of pictures, videos and audio and nothing else become words.
+    pub fn pasted(x: *Attached, a: Allocator, s: []const u8, caps: Caps) !Changed {
         const t = std.mem.trim(u8, s, " \t\r\n");
         if (t.len == 0 or t.len > 16 << 10) return .{};
         // a path with spaces in it, as it is, or one or more as a shell would have them
@@ -117,7 +185,7 @@ pub const Attached = struct {
         const paths = if (x.is(whole[0])) &whole else try split(a, t);
         if (paths.len == 0) return .{};
         for (paths) |p| if (!x.is(p)) return .{};
-        if (!vision) return .{ .no = blind };
+        for (paths) |p| if (refusedFor(p, caps)) |why| return .{ .no = why };
         var o: std.ArrayList(u8) = .empty;
         for (paths) |p| switch (try x.file(a, p, false) orelse return .{}) {
             .ok => |k| try o.print(a, "{s} ", .{k.word}),
@@ -126,15 +194,15 @@ pub const Attached = struct {
         return .{ .text = o.items };
     }
 
-    /// The @paths of pictures in a line become words.
-    pub fn mentioned(x: *Attached, a: Allocator, s: []const u8, vision: bool) !Changed {
+    /// The @paths of pictures, videos and audio in a line become words.
+    pub fn mentioned(x: *Attached, a: Allocator, s: []const u8, caps: Caps) !Changed {
         var r: Changed = .{};
         if (x.off) return r;
         var o: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < s.len) {
             if (s[i] == '@' and (i == 0 or std.mem.indexOfScalar(u8, " \t\n(", s[i - 1]) != null)) if (try at(a, s[i + 1 ..])) |m| if (x.is(m.path)) {
-                const got: Added = if (vision) try x.file(a, m.path, false) orelse .{ .no = "" } else .{ .no = blind };
+                const got: Added = if (refusedFor(m.path, caps)) |why| .{ .no = why } else try x.file(a, m.path, false) orelse .{ .no = "" };
                 switch (got) {
                     .ok => |k| {
                         try o.appendSlice(a, k.word);
@@ -154,9 +222,9 @@ pub const Attached = struct {
         return r;
     }
 
-    /// Named like a picture, and there.
+    /// Named like a picture, a video or a sound, and there.
     fn is(x: *Attached, path: []const u8) bool {
-        if (!picture.named(path)) return false;
+        if (!picture.named(path) and !media.named(path)) return false;
         const st = std.Io.Dir.cwd().statFile(x.io, path, .{}) catch return false;
         return st.kind == .file;
     }
@@ -174,9 +242,9 @@ pub const Attached = struct {
         x.mu.lockUncancelable(x.io);
         defer x.mu.unlock(x.io);
         var t = s;
-        for (x.items.items) |i| if (i.pic.path.len > 0) {
-            const quote = if (std.mem.indexOfAny(u8, i.pic.path, " \t(),;!?") != null) "\"" else "";
-            t = try std.mem.replaceOwned(u8, a, t, i.word, try std.mem.concat(a, u8, &.{ "@", quote, i.pic.path, quote }));
+        for (x.items.items) |i| if (i.path().len > 0) {
+            const quote = if (std.mem.indexOfAny(u8, i.path(), " \t(),;!?") != null) "\"" else "";
+            t = try std.mem.replaceOwned(u8, a, t, i.word, try std.mem.concat(a, u8, &.{ "@", quote, i.path(), quote }));
         };
         return t;
     }
@@ -189,11 +257,11 @@ pub const Attached = struct {
         defer x.mu.unlock(x.io);
         for (x.items.items, 0..) |i, n| {
             const there = std.mem.indexOf(u8, t, i.word) != null;
-            if (i.pic.path.len > 0 and !i.loose or i.pic.path.len == 0 and !there) continue;
-            var path = i.pic.path;
-            if (path.len == 0) {
+            if (i.path().len > 0 and !i.loose or i.path().len == 0 and !there) continue;
+            var path = i.path();
+            if (path.len == 0 and i.doc == .pic) { // the clipboard's picture of the unsent line
                 path = try std.fmt.allocPrint(a, "{s}{s}{d}.png", .{ stem, clip_mark, n });
-                @import("../../../operating_systems/private.zig").write(x.io, path, i.pic.bytes) catch continue;
+                @import("../../../operating_systems/private.zig").write(x.io, path, i.doc.pic.bytes) catch continue;
             }
             const m = try std.fmt.allocPrint(a, "@\"{s}\"", .{path});
             if (there) t = try std.mem.replaceOwned(u8, a, t, i.word, m) else if (std.mem.indexOf(u8, t, path) == null) t = try std.mem.concat(a, u8, &.{ t, if (t.len > 0) " " else "", m });
@@ -202,31 +270,37 @@ pub const Attached = struct {
     }
 
     /// What `later` made is a line with its pictures again; their files go.
-    pub fn restored(x: *Attached, a: Allocator, s: []const u8, vision: bool) ![]const u8 {
-        var t = (try x.mentioned(a, s, vision)).text orelse return s;
+    pub fn restored(x: *Attached, a: Allocator, s: []const u8, caps: Caps) ![]const u8 {
+        var t = (try x.mentioned(a, s, caps)).text orelse return s;
         x.mu.lockUncancelable(x.io);
         defer x.mu.unlock(x.io);
-        for (x.items.items) |*i| if (std.mem.indexOf(u8, i.pic.path, clip_mark) != null) {
+        for (x.items.items) |*i| if (i.doc == .pic and std.mem.indexOf(u8, i.doc.pic.path, clip_mark) != null) {
             const word = try x.newWord("clipboard.png");
             t = try std.mem.replaceOwned(u8, a, t, i.word, word);
             x.gpa.free(i.word);
             i.word = word;
-            std.Io.Dir.cwd().deleteFile(x.io, i.pic.path) catch {};
-            x.gpa.free(i.pic.path);
-            i.pic.path = "";
+            std.Io.Dir.cwd().deleteFile(x.io, i.doc.pic.path) catch {};
+            x.gpa.free(i.doc.pic.path);
+            i.doc.pic.path = "";
         };
         return t;
     }
 
-    pub const Taken = struct { text: []const u8, pics: []const Picture, noted: usize };
+    /// `path` as the tools name it; `src` as it was attached, for ffmpeg (a relative
+    /// `path` may not reach the file from here).
+    pub const TakenMedia = struct { path: []const u8, src: []const u8, bytes: []const u8, mime: []const u8, kind: media.Kind, loose: bool };
+    pub const Taken = struct { text: []const u8, pics: []const Picture, videos: []const TakenMedia = &.{}, audios: []const TakenMedia = &.{}, noted: usize };
 
-    /// The message for the model, and its pictures. `root`: the project; the words then say
-    /// where each file is, so that the tools can use it. `noted`: how many /image told of.
+    /// The message for the model, and its files. `root`: the project; the words then say
+    /// where each file is, so that the tools can use it. `noted`: how many loose pictures
+    /// /image told of (sending.zig skips their facts, its own notes for the rest).
     pub fn take(x: *Attached, a: Allocator, s: []const u8, root: ?[]const u8) !Taken {
         x.mu.lockUncancelable(x.io);
         defer x.mu.unlock(x.io);
         var t = s;
         var pics: std.ArrayList(Picture) = .empty;
+        var videos: std.ArrayList(TakenMedia) = .empty;
+        var audios: std.ArrayList(TakenMedia) = .empty;
         var noted: usize = 0;
         for ([_]bool{ true, false }) |loose| {
             var n: usize = 0;
@@ -237,22 +311,32 @@ pub const Attached = struct {
                     n += 1;
                     continue;
                 }
-                var pic = i.pic;
-                pic.bytes = try a.dupe(u8, pic.bytes);
-                pic.path = try a.dupe(u8, if (pic.path.len > 0) under(pic.path, root orelse "") else i.word[1 .. i.word.len - 1]);
-                try pics.append(a, pic);
+                const src = i.path();
+                const tpath = try a.dupe(u8, if (src.len > 0) under(src, root orelse "") else i.word[1 .. i.word.len - 1]);
+                switch (i.doc) {
+                    .pic => |p| {
+                        var pic = p;
+                        pic.bytes = try a.dupe(u8, p.bytes);
+                        pic.path = tpath;
+                        try pics.append(a, pic);
+                    },
+                    .media => |m| {
+                        const got: TakenMedia = .{ .path = tpath, .src = try a.dupe(u8, src), .bytes = try a.dupe(u8, m.bytes), .mime = try a.dupe(u8, m.mime), .kind = m.kind, .loose = loose };
+                        try (if (m.kind == .video) &videos else &audios).append(a, got);
+                    },
+                }
                 if (root != null) {
-                    const w = try std.fmt.allocPrint(a, "[{s}]", .{pic.path});
+                    const w = try std.fmt.allocPrint(a, "[{s}]", .{tpath});
                     for (w) |*c| if (c.* < 0x20) {
                         c.* = ' ';
                     };
                     t = if (there) try std.mem.replaceOwned(u8, a, t, i.word, w) else try std.fmt.allocPrint(a, "{s}\n{s}", .{ t, w });
                 }
-                noted += @intFromBool(loose);
+                noted += @intFromBool(loose and i.doc == .pic);
                 x.items.orderedRemove(n).deinit(x.gpa);
             }
         }
-        return .{ .text = t, .pics = pics.items, .noted = noted };
+        return .{ .text = t, .pics = pics.items, .videos = videos.items, .audios = audios.items, .noted = noted };
     }
 };
 
@@ -348,6 +432,7 @@ fn said(a: Allocator, io: std.Io, argv: []const []const u8) ![]const u8 {
 
 test {
     _ = @import("attach_test.zig");
+    _ = @import("media.zig");
     _ = @import("mac_clip.zig");
     _ = @import("win_clip.zig");
 }

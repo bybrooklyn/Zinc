@@ -45,7 +45,7 @@ const eye = 1500; // tokens of a picture, about
 fn size(m: *const convo.Msg, far: bool) usize {
     var bytes = m.sentTo(far).len + if (m.muteTo(far)) 0 else m.reasoning.len;
     for (m.calls) |x| bytes += x.args.len;
-    return tokens(bytes) + m.images.len * eye;
+    return tokens(bytes) + (m.images.len + m.videos.len + m.audios.len) * eye;
 }
 
 /// A conversation that grows, the chat's own or a subagent's: `r.last.context` tokens are

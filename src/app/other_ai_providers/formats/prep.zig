@@ -6,6 +6,7 @@ const convo_zig = @import("../../terminal_chat/convo.zig");
 const Convo = convo_zig.Convo;
 const Msg = convo_zig.Msg;
 const Image = convo_zig.Image;
+const Media = convo_zig.Media;
 const hold_zig = @import("../keep_private/hold.zig");
 const Hold = hold_zig.Hold;
 const Allocator = std.mem.Allocator;
@@ -13,7 +14,7 @@ const Allocator = std.mem.Allocator;
 pub const Call = struct { id: []const u8, name: []const u8, args: []const u8 };
 pub const Res = struct { id: []const u8, text: []const u8, images: []const Image = &.{}, failed: bool = false };
 pub const Item = union(enum) {
-    user: struct { text: []const u8, images: []const Image = &.{}, effort: []const u8 = "" },
+    user: struct { text: []const u8, images: []const Image = &.{}, videos: []const Media = &.{}, audios: []const Media = &.{}, effort: []const u8 = "" },
     model: struct { text: []const u8, think: []const u8 = "", proof: []const u8 = "", calls: []const Call = &.{} },
     results: []const Res,
 };
@@ -24,9 +25,13 @@ pub const How = struct {
     hold: ?*const Hold = null, // null: it runs on this computer
     held: ?@import("../connection/conn.zig").Held = null, // a message that went out before a login was known stays as it was
     eyes: bool = false,
+    video: bool = false, // as a video (the caller has found its format takes one)
+    audio: bool = false, // as sound, likewise
 };
 
 const unseen = "\n[A picture was here. This model cannot see pictures.]";
+const unseen_video = "\n[A video was here. This model cannot take a video.]";
+const unseen_audio = "\n[An audio file was here. This model cannot hear audio.]";
 const shed = "\n[Its picture is no longer in this chat.]";
 /// In place of what a safety system stopped at: while it stands in the chat, every later request
 /// is stopped, too.
@@ -117,7 +122,31 @@ fn user(a: Allocator, m: *const Msg, said: []const u8, how: How) !Item {
     s = try clean(a, how.hold, s);
     if (m.shed) s = try std.mem.concat(a, u8, &.{ s, shed });
     if (m.images.len > 0 and !how.eyes) s = try std.mem.concat(a, u8, &.{ s, unseen });
-    return .{ .user = .{ .text = if (std.mem.trim(u8, s, " \r\n\t").len == 0) "(empty)" else s, .images = if (how.eyes) m.images else &.{}, .effort = m.effort } };
+    const videos = try kept(a, m.videos, how.video, convo_zig.videoNative);
+    if (m.videos.len > videos.len) s = try std.mem.concat(a, u8, &.{ s, unseen_video });
+    const audios = try kept(a, m.audios, how.audio, struct {
+        fn f(mime: []const u8) bool {
+            return convo_zig.audioNativeFormat(mime) != null;
+        }
+    }.f);
+    if (m.audios.len > audios.len) s = try std.mem.concat(a, u8, &.{ s, unseen_audio });
+    return .{ .user = .{ .text = if (std.mem.trim(u8, s, " \r\n\t").len == 0) "(empty)" else s, .images = if (how.eyes) m.images else &.{}, .videos = videos, .audios = audios, .effort = m.effort } };
+}
+
+/// The media of `list` that go native: all of them where `take` is off and every kind is
+/// refused, else those whose kind is taken. What is left out is said in the text (user).
+fn kept(a: Allocator, list: []const Media, take: bool, native: *const fn ([]const u8) bool) ![]const Media {
+    if (!take) return &.{};
+    var n: usize = 0;
+    for (list) |x| n += @intFromBool(native(x.mime));
+    if (n == list.len) return list;
+    const out = try a.alloc(Media, n);
+    n = 0;
+    for (list) |x| if (native(x.mime)) {
+        out[n] = x;
+        n += 1;
+    };
+    return out;
 }
 
 fn notSent(a: Allocator, file: []const u8) ![]const u8 {
@@ -208,4 +237,20 @@ test "prep: each call has its result, ids are made anew for others, logins stay 
     const u = try talk(a, &c, .{ .by = "p", .bare = 99, .eyes = true });
     try std.testing.expectEqualStrings("KEY=abc", u.items[2].results[0].text);
     try std.testing.expect(u.items[4].model.proof.len == 0 and u.items[0].user.images.len == 1);
+}
+
+test "prep: a video and sound go only to a model that takes them, in a kind it takes" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c: Convo = .init(a);
+    try c.setSystem("Be brief.");
+    try c.add(.{ .role = .user, .content = "watch and listen", .videos = &.{ .{ .b64 = "QUJD", .mime = "video/mp4" }, .{ .b64 = "REVG", .mime = "video/x-matroska" } }, .audios = &.{ .{ .b64 = "R0hJ", .mime = "audio/mpeg" }, .{ .b64 = "SktM", .mime = "audio/ogg" } } });
+    const takes = try talk(a, &c, .{ .by = "p", .video = true, .audio = true });
+    try std.testing.expectEqual(@as(usize, 1), takes.items[0].user.videos.len);
+    try std.testing.expectEqual(@as(usize, 1), takes.items[0].user.audios.len);
+    try std.testing.expect(std.mem.indexOf(u8, takes.items[0].user.text, "cannot take a video") != null and std.mem.indexOf(u8, takes.items[0].user.text, "cannot hear audio") != null); // the kinds left out are said
+    const takes_none = try talk(a, &c, .{ .by = "p" });
+    try std.testing.expect(takes_none.items[0].user.videos.len == 0 and takes_none.items[0].user.audios.len == 0);
+    try std.testing.expect(std.mem.endsWith(u8, takes_none.items[0].user.text, "cannot hear audio.]"));
 }

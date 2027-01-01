@@ -60,6 +60,22 @@ pub const look_on = plan_mark ++ "n for this question. Read, search, look things
 
 pub const Image = struct { b64: []const u8, mime: []const u8 = "image/png" };
 
+/// A video or an audio file as it goes native to a provider (formats/as_chat.zig).
+pub const Media = struct { b64: []const u8, mime: []const u8 };
+
+/// Whether a video of this kind goes as a video: the kinds the OpenAI-shaped servers take.
+pub fn videoNative(mime: []const u8) bool {
+    for ([_][]const u8{ "video/mp4", "video/webm", "video/quicktime" }) |x| if (std.mem.eql(u8, mime, x)) return true;
+    return false;
+}
+
+/// The format name an `input_audio` part takes for this kind; null: it takes none.
+pub fn audioNativeFormat(mime: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, mime, "audio/wav") or std.mem.eql(u8, mime, "audio/x-wav")) return "wav";
+    if (std.mem.eql(u8, mime, "audio/mpeg")) return "mp3";
+    return null;
+}
+
 /// A step on screen: its line, and what stood under it.
 pub const Step = struct { sum: []const u8, show: []const u8, ok: bool, ms: i64 };
 
@@ -68,6 +84,8 @@ pub const Msg = struct {
     content: []const u8,
     reasoning: []const u8 = "",
     images: []const Image = &.{},
+    videos: []const Media = &.{},
+    audios: []const Media = &.{},
     shed: bool = false, // it had pictures (shedImages)
     calls: []const Call = &.{}, // an assistant's
     call_id: []const u8 = "", // the call a tool's result answers
@@ -331,6 +349,12 @@ pub const Convo = struct {
         const images_ = try c.a().alloc(Image, m.images.len);
         for (m.images, images_) |x, *y| y.* = .{ .b64 = try c.a().dupe(u8, x.b64), .mime = try c.a().dupe(u8, x.mime) };
         copy.images = images_;
+        const videos_ = try c.a().alloc(Media, m.videos.len);
+        for (m.videos, videos_) |x, *y| y.* = .{ .b64 = try c.a().dupe(u8, x.b64), .mime = try c.a().dupe(u8, x.mime) };
+        copy.videos = videos_;
+        const audios_ = try c.a().alloc(Media, m.audios.len);
+        for (m.audios, audios_) |x, *y| y.* = .{ .b64 = try c.a().dupe(u8, x.b64), .mime = try c.a().dupe(u8, x.mime) };
+        copy.audios = audios_;
         copy.call_id = try c.a().dupe(u8, m.call_id);
         inline for (@typeInfo(Msg).@"struct".field_names) |f| if (comptime named(f)) {
             if (@TypeOf(@field(m, f)) == []const u8) @field(copy, f) = try c.a().dupe(u8, @field(m, f));
@@ -376,15 +400,21 @@ pub const Convo = struct {
     /// read anew each time, so it is done rarely. The newest message keeps its own.
     pub fn shedImages(c: *Convo, max: usize) void {
         var all: usize = 0;
-        for (c.msgs.items) |m| for (m.images) |x| {
-            all += x.b64.len;
-        };
+        for (c.msgs.items) |m| {
+            for (m.images) |x| all += x.b64.len;
+            for (m.videos) |x| all += x.b64.len;
+            for (m.audios) |x| all += x.b64.len;
+        }
         if (all <= max) return;
         for (c.msgs.items[0 .. c.msgs.items.len - 1]) |*m| {
             if (all <= max / 2) return;
-            if (m.images.len == 0) continue;
+            if (m.images.len == 0 and m.videos.len == 0 and m.audios.len == 0) continue;
             for (m.images) |x| all -= x.b64.len;
+            for (m.videos) |x| all -= x.b64.len;
+            for (m.audios) |x| all -= x.b64.len;
             m.images = &.{};
+            m.videos = &.{};
+            m.audios = &.{};
             m.shed = true;
         }
     }
@@ -507,8 +537,27 @@ pub const Convo = struct {
             // every text part, in order (a saved file may carry several)
             m.content = try msgs_zig.flattenText(na, cv);
             var images_: std.ArrayList(Image) = .empty;
+            var videos_: std.ArrayList(Media) = .empty;
+            var audios_: std.ArrayList(Media) = .empty;
             if (cv == .array) for (cv.array.items) |p| {
                 if (p != .object) continue;
+                const kind = str(p.object, "type") orelse "";
+                if (std.mem.eql(u8, kind, "video_url")) {
+                    const vu = p.object.get("video_url") orelse continue;
+                    const url = if (vu == .object) str(vu.object, "url") orelse continue else if (vu == .string) vu.string else continue;
+                    const comma = std.mem.indexOfScalar(u8, url, ',') orelse continue;
+                    if (!std.mem.startsWith(u8, url, "data:")) continue;
+                    try videos_.append(na, .{ .b64 = url[comma + 1 ..], .mime = url[5 .. std.mem.indexOfScalar(u8, url, ';') orelse comma] });
+                    continue;
+                }
+                if (std.mem.eql(u8, kind, "input_audio")) {
+                    const ia = p.object.get("input_audio") orelse continue;
+                    if (ia != .object) continue;
+                    const fmt = str(ia.object, "format") orelse continue;
+                    const mime: []const u8 = if (std.mem.eql(u8, fmt, "wav")) "audio/wav" else if (std.mem.eql(u8, fmt, "mp3")) "audio/mpeg" else continue;
+                    try audios_.append(na, .{ .b64 = str(ia.object, "data") orelse continue, .mime = mime });
+                    continue;
+                }
                 const iu = p.object.get("image_url") orelse continue;
                 const url = if (iu == .object) str(iu.object, "url") orelse continue else if (iu == .string) iu.string else continue;
                 const comma = std.mem.indexOfScalar(u8, url, ',') orelse continue;
@@ -516,6 +565,8 @@ pub const Convo = struct {
                 try images_.append(na, .{ .b64 = url[comma + 1 ..], .mime = url[5 .. std.mem.indexOfScalar(u8, url, ';') orelse comma] });
             };
             m.images = images_.items;
+            m.videos = videos_.items;
+            m.audios = audios_.items;
         }
         m.reasoning = str(o, "reasoning_content") orelse "";
         m.call_id = str(o, "tool_call_id") orelse "";
@@ -566,6 +617,15 @@ fn quoted(j: *std.json.Stringify, s: []const u8, sure: bool) !void {
     j.endWriteRaw();
 }
 
+fn textPart(j: *std.json.Stringify, s: []const u8) !void {
+    try j.beginObject();
+    try j.objectField("type");
+    try j.write("text");
+    try j.objectField("text");
+    try quoted(j, s, true);
+    try j.endObject();
+}
+
 pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
     const w = j.writer;
     const sure = !whole and @import("who_answers/wire.zig").sure(m);
@@ -574,7 +634,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
     try j.objectField("role");
     try j.write(@tagName(m.role));
     try j.objectField("content");
-    if (m.images.len > 0) {
+    if (m.images.len + m.videos.len + m.audios.len > 0) {
         try j.beginArray();
         for (m.images) |img| {
             try j.beginObject();
@@ -592,6 +652,46 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
             j.endWriteRaw();
             try j.endObject();
             try j.endObject();
+        }
+        if (whole) { // a saved message keeps them; as sent (below) Zinc's own model takes none
+            for (m.videos) |vid| {
+                try j.beginObject();
+                try j.objectField("type");
+                try j.write("video_url");
+                try j.objectField("video_url");
+                try j.beginObject();
+                try j.objectField("url");
+                try j.beginWriteRaw();
+                try w.writeAll("\"data:");
+                for (vid.mime) |ch| try w.writeByte(if (std.ascii.isAlphanumeric(ch) or ch == '/' or ch == '+' or ch == '.' or ch == '-') ch else '_');
+                try w.writeAll(";base64,");
+                for (vid.b64) |ch| if (std.ascii.isAlphanumeric(ch) or ch == '+' or ch == '/' or ch == '=') try w.writeByte(ch);
+                try w.writeByte('"');
+                j.endWriteRaw();
+                try j.endObject();
+                try j.endObject();
+            }
+            for (m.audios) |aud| {
+                const fmt = audioNativeFormat(aud.mime) orelse continue;
+                try j.beginObject();
+                try j.objectField("type");
+                try j.write("input_audio");
+                try j.objectField("input_audio");
+                try j.beginObject();
+                try j.objectField("data");
+                try j.beginWriteRaw();
+                try w.writeByte('"');
+                for (aud.b64) |ch| if (std.ascii.isAlphanumeric(ch) or ch == '+' or ch == '/' or ch == '=') try w.writeByte(ch);
+                try w.writeByte('"');
+                j.endWriteRaw();
+                try j.objectField("format");
+                try j.write(fmt);
+                try j.endObject();
+                try j.endObject();
+            }
+        } else {
+            if (m.videos.len > 0) try textPart(j, "[A video was here.]");
+            if (m.audios.len > 0) try textPart(j, "[An audio file was here.]");
         }
         try j.beginObject();
         try j.objectField("type");
@@ -671,7 +771,7 @@ pub fn writeInto(j: *std.json.Stringify, m: *const Msg, whole: bool) !void {
 /// that has no place of its own in writeInto. So what a chat has to know of its messages later
 /// (sent.zig) is not lost because nobody thought of it here. A number holds for this run only.
 pub fn named(comptime f: []const u8) bool {
-    for ([_][]const u8{ "role", "content", "reasoning", "images", "calls", "call_id", "aside", "step", "wire" }) |x| if (std.mem.eql(u8, x, f)) return false;
+    for ([_][]const u8{ "role", "content", "reasoning", "images", "videos", "audios", "calls", "call_id", "aside", "step", "wire" }) |x| if (std.mem.eql(u8, x, f)) return false;
     const T = @FieldType(Msg, f);
     return T == bool or T == []const u8 or T == ?[]const u8;
 }

@@ -1,5 +1,5 @@
-//! What is known of a provider's model: its sizes, whether it sees, how it can be told to
-//! think, and what it costs.
+//! What is known of a provider's model: its sizes, whether it sees, takes a video or hears,
+//! how it can be told to think, and what it costs.
 const std = @import("std");
 const Level = @import("../../../engine/text_generation/thinking/think_level.zig").Level;
 
@@ -36,6 +36,8 @@ pub const Model = struct {
     ctx: usize = 0, // 0: not known
     out: usize = 0,
     eyes: bool = false,
+    video: bool = false, // as a video, not as frames: only where its list says so
+    audio: bool = false, // it can hear: only where its list says so
     efforts: []const Effort = &.{}, // empty: it is not told how much to think
     can_off: bool = false, // its thinking can be turned off
     adaptive: bool = false, // Claude that decides itself how much to think
