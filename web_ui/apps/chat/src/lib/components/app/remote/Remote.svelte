@@ -296,7 +296,7 @@
 		<p class="quiet centre">Checking this terminal session…</p>
 	{:else if phase === 'down'}
 		<div class="centrewrap">
-			<div class="card">
+			<div class="signin">
 				<h1>The terminal chat did not answer</h1>
 				{#if hosted}
 					<p>The chat may have ended. Open the host page to start another.</p>
@@ -308,23 +308,10 @@
 		</div>
 	{:else if phase === 'signin'}
 		<div class="centrewrap">
-			<div class="card">
-				<div class="bigicon"><Terminal size={26} /></div>
-				<h1>Steer a terminal chat</h1>
-				<p>
-					The chat keeps running in a terminal on another computer. This page follows it live: what you send, stop or answer
-					goes there, in the project it stands in.
-				</p>
-				{#if hosted}
-					<p class="how">This chat was started by <code>zn host</code> on that computer. Enter the 6-digit code from its authenticator app.</p>
-				{:else}
-					<p class="how">
-						In that terminal, <code>/remote</code> shows a QR code and a secret. Scan it once with an authenticator app, then enter
-						its 6-digit Zinc code here.
-					</p>
-				{/if}
+			<div class="signin">
+				<h1>Sign in</h1>
 				<form onsubmit={signin}>
-					<label for="remote-code"><Key size={15} /> Authenticator code</label>
+					<label for="remote-code">Code</label>
 					<input
 						id="remote-code"
 						bind:this={codeInput}
@@ -339,16 +326,15 @@
 					<button class="primary wide" disabled={signing || code.length === 0}>{signing ? 'Signing in…' : 'Sign in'}</button>
 				</form>
 				{#if hosted}
-					<p class="fine">Five wrong codes lock sign-in for a while.</p>
+					<p class="fine">Enter the code from <code>zn host</code> on that computer.</p>
 				{:else}
-					<p class="fine">Five wrong codes lock sign-in for a while. <code>/remote reset</code> in the terminal makes a new secret and QR code.</p>
+					<p class="fine">Enter the code from <code>/remote</code> in the terminal.</p>
 				{/if}
 			</div>
 		</div>
 	{:else}
 		<header class="pt-safe-3">
 			<div class="hrow">
-				<span class="hicon"><Terminal size={20} /></span>
 				<div class="htitle">
 					<strong>Terminal session</strong>
 					<span>{hosted ? 'This chat runs on this computer, started by zn host.' : 'This page steers the chat running in a terminal.'}</span>
@@ -534,7 +520,7 @@
 		--box: #181513;
 		--ink: #ece6dc;
 		--mut: #a79f93;
-		--mut2: #8d8579;
+		--mut2: #ada596;
 		--line: #29241f;
 		--accent: #e8843c;
 		--accentink: #1a1816;
@@ -555,30 +541,25 @@
 	.quiet { color: var(--mut); }
 	.centre { text-align: center; padding: 3rem 1rem; }
 	.centrewrap { flex: 1; display: grid; place-items: center; padding: 1.5rem 1rem; }
-	.card {
-		background: var(--panel); border-radius: 22px; box-shadow: inset 0 0 0 1px var(--line);
-		padding: 34px 30px; max-width: 26rem; width: 100%;
-	}
-	.card h1 { font-size: 23px; line-height: 1.4; color: #fff; font-weight: 600; margin-bottom: 10px; }
-	.card p { color: var(--mut); margin-bottom: 12px; }
-	.card code, .qblock, .box pre { font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 13.5px; }
-	.bigicon {
-		width: 48px; height: 48px; border-radius: 14px; background: #382d23; color: var(--accent);
-		display: grid; place-items: center; margin-bottom: 18px;
-	}
-	.card label { display: flex; align-items: center; gap: 7px; color: var(--mut); font-size: 14px; margin: 16px 0 8px; }
-	.card input {
-		width: 100%; background: var(--box); border: 0; box-shadow: inset 0 0 0 1px #342e29; border-radius: 12px;
+	.signin { max-width: 26rem; width: 100%; }
+	.signin h1 { font-size: 20px; line-height: 1.4; color: #fff; font-weight: 600; margin-bottom: 16px; }
+	.signin p { color: var(--mut); margin-bottom: 12px; }
+	.signin code, .qblock, .box pre { font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 13.5px; }
+	.signin label { display: block; color: var(--mut); font-size: 14px; margin: 0 0 8px; }
+	.signin input {
+		width: 100%; background: var(--box); border: 1px solid #7d7468; border-radius: 4px;
 		color: #fff; font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 24px; letter-spacing: 0.35em;
 		text-align: center; padding: 12px 8px 12px 0.35em; margin-bottom: 14px;
 	}
+	.signin input::placeholder { color: var(--mut); }
+	.signin input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.primary {
-		background: var(--accent); color: var(--accentink); border: 0; border-radius: 10px; font-weight: 600;
+		background: var(--accent); color: var(--accentink); border: 0; border-radius: 4px; font-weight: 600;
 		padding: 10px 20px; font-size: 16px; cursor: pointer;
 	}
 	.primary:disabled { background: #3a332c; color: var(--mut2); cursor: default; }
 	.wide { width: 100%; padding: 12px 20px; }
-	.fine { font-size: 13px; color: var(--mut2); margin-top: 14px; }
+	.fine { font-size: 14px; color: var(--mut); margin-top: 12px; }
 	.errtext { color: var(--bad); font-size: 14px; margin-bottom: 12px; }
 
 	header {
@@ -586,14 +567,13 @@
 		border-bottom: 1px solid var(--line); padding-left: 20px; padding-right: 20px; padding-bottom: 12px;
 	}
 	.hrow { display: flex; align-items: center; gap: 12px; max-width: 56rem; margin: 0 auto; width: 100%; }
-	.hicon { width: 38px; height: 38px; flex: none; border-radius: 11px; background: #382d23; color: var(--accent); display: grid; place-items: center; }
 	.htitle { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
 	.htitle strong { color: #fff; font-size: 16px; }
 	.htitle span { color: var(--mut2); font-size: 13px; }
 	.chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 56rem; margin: 10px auto 0; width: 100%; }
 	.chip {
 		display: inline-flex; align-items: center; gap: 6px; background: var(--card); color: var(--ink);
-		border-radius: 999px; padding: 4px 12px; font-size: 13.5px; box-shadow: inset 0 0 0 1px var(--line);
+		border-radius: 4px; padding: 4px 12px; font-size: 13.5px; box-shadow: inset 0 0 0 1px var(--line);
 	}
 	.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mut2); }
 	.chip[data-live='true'] .dot { background: var(--ok); }
@@ -605,7 +585,7 @@
 	main { flex: 1; width: 100%; max-width: 56rem; margin: 0 auto; padding: 24px 20px 32px; display: flex; flex-direction: column; gap: 18px; }
 	.bub { display: flex; justify-content: flex-end; }
 	.bub span {
-		background: #362c23; color: var(--ink); border-radius: 18px 18px 6px 18px; padding: 10px 18px;
+		background: #362c23; color: var(--ink); border-radius: 6px; padding: 10px 18px;
 		max-width: 70%; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
 	}
 	.note { color: var(--mut); font-size: 14.5px; display: flex; gap: 7px; align-items: baseline; }
@@ -614,7 +594,7 @@
 	.assistant { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 	.thinking { color: var(--mut); font-size: 14.5px; }
 	.thinking summary { cursor: pointer; color: var(--mut2); }
-	.thinking p { white-space: pre-wrap; padding: 8px 0 0 14px; border-left: 2px solid #433b33; margin-top: 8px; }
+	.thinking p { white-space: pre-wrap; padding: 8px 0 0 14px; margin-top: 8px; }
 	.step { display: flex; align-items: center; gap: 9px; color: var(--mut); font-size: 14.5px; flex-wrap: wrap; }
 	.stepwrap { display: flex; flex-direction: column; gap: 8px; }
 	.stateword { color: var(--mut2); font-size: 13px; }
@@ -622,7 +602,7 @@
 	:global(.badic) { color: var(--bad); flex: none; }
 	.livedot { width: 9px; height: 9px; border-radius: 50%; background: var(--live); flex: none; }
 	.boxdetails summary { cursor: pointer; color: var(--mut2); font-size: 13.5px; }
-	.box { background: var(--box); border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+	.box { background: var(--box); border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 	.boxhead { padding: 11px 18px; font-size: 14px; color: var(--mut); border-bottom: 1px solid #231f1b; }
 	.box pre, .qblock {
 		padding: 12px 18px; color: #cfc7ba; line-height: 22px; overflow-x: auto; white-space: pre;
@@ -631,7 +611,7 @@
 	.box pre span.add { color: var(--ok); }
 	.box pre span.del { color: var(--bad); }
 	.askline { display: flex; gap: 9px; align-items: baseline; flex-wrap: wrap; color: var(--mut); font-size: 14.5px; }
-	.askchip { display: inline-flex; align-items: center; gap: 5px; background: var(--card); color: var(--ink); border-radius: 8px; padding: 2px 9px; font-size: 13px; }
+	.askchip { display: inline-flex; align-items: center; gap: 5px; background: var(--card); color: var(--ink); border-radius: 4px; padding: 2px 9px; font-size: 13px; }
 	.answered { color: var(--mut2); }
 
 	.dock {
@@ -641,28 +621,28 @@
 	.dock > * { max-width: 56rem; margin-left: auto; margin-right: auto; }
 	.composerwrap { width: 100%; }
 	.composer {
-		background: var(--card); border-radius: 17px; box-shadow: inset 0 0 0 1px #342e29, 0 8px 24px rgb(0 0 0 / 0.18);
+		background: var(--card); border-radius: 4px; box-shadow: inset 0 0 0 1px #342e29;
 		display: flex; align-items: flex-end; gap: 8px; padding: 8px;
 	}
 	.composer textarea {
 		flex: 1; background: transparent; border: 0; resize: none; color: var(--ink); font: inherit; line-height: 26px;
 		padding: 6px 8px; max-height: 160px; outline: none;
 	}
-	.composer textarea::placeholder { color: #8d8579; }
+	.composer textarea::placeholder { color: var(--mut2); }
 	.composer textarea:disabled { color: var(--mut2); }
 	.sendbtn {
-		width: 38px; height: 38px; flex: none; border-radius: 50%; border: 0; background: var(--accent); color: var(--accentink);
-		display: grid; place-items: center; cursor: pointer; box-shadow: inset 0 1px 0 #f3a064;
+		width: 38px; height: 38px; flex: none; border-radius: 4px; border: 0; background: var(--accent); color: var(--accentink);
+		display: grid; place-items: center; cursor: pointer;
 	}
 	.sendbtn:disabled { background: #3a332c; color: var(--mut2); box-shadow: none; cursor: default; }
 	.stopbtn {
-		display: inline-flex; align-items: center; gap: 7px; flex: none; height: 38px; padding: 0 14px; border-radius: 999px;
+		display: inline-flex; align-items: center; gap: 7px; flex: none; height: 38px; padding: 0 14px; border-radius: 4px;
 		border: 0; background: #3a332c; color: #fff; font-size: 14.5px; cursor: pointer;
 	}
 	.hint { color: var(--mut2); font-size: 12.5px; text-align: center; padding-top: 8px; }
 
 	.panel {
-		background: var(--card); border-radius: 17px; box-shadow: inset 0 0 0 1px #342e29;
+		background: var(--card); border-radius: 4px; box-shadow: inset 0 0 0 1px #342e29;
 		padding: 16px; margin-bottom: 12px; max-height: 58dvh; overflow-y: auto;
 	}
 	.panelkind { color: var(--mut2); font-size: 13px; margin-bottom: 6px; }
@@ -671,12 +651,12 @@
 	.qhead { color: var(--mut2); font-size: 13px; margin-bottom: 4px; }
 	.q h2 { font-size: 21px; line-height: 1.4; color: #fff; font-weight: 500; }
 	.qnote { color: var(--mut); font-size: 14px; margin-top: 6px; }
-	.qblock { background: var(--box); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); margin-top: 10px; }
+	.qblock { background: var(--box); border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); margin-top: 10px; }
 	.choices { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
 	.choice {
 		display: flex; align-items: baseline; gap: 10px; text-align: left; width: 100%;
 		background: var(--panel); color: var(--ink); border: 0; box-shadow: inset 0 0 0 1px var(--line);
-		border-radius: 12px; padding: 11px 14px; font-size: 15.5px; cursor: pointer; flex-wrap: wrap;
+		border-radius: 4px; padding: 11px 14px; font-size: 15.5px; cursor: pointer; flex-wrap: wrap;
 	}
 	.choice[data-picked='true'] { background: #382d23; box-shadow: inset 0 0 0 1px var(--accent); color: #fff; }
 	.cmark { color: var(--accent); font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 13.5px; flex: none; }
@@ -686,7 +666,7 @@
 	.other { margin-top: 4px; }
 	.other label { display: block; color: var(--mut); font-size: 13.5px; margin-bottom: 6px; }
 	.other input {
-		width: 100%; background: var(--box); border: 0; box-shadow: inset 0 0 0 1px #342e29; border-radius: 12px;
+		width: 100%; background: var(--box); border: 1px solid #7d7468; border-radius: 4px;
 		color: var(--ink); font: inherit; padding: 11px 14px;
 	}
 	.panel .fine { margin: 10px 0 0; text-align: center; }
@@ -695,7 +675,6 @@
 		main { padding: 18px 14px 28px; }
 		.bub span { max-width: 85%; }
 		.q h2 { font-size: 19px; }
-		.card { padding: 26px 20px; }
 		.signout span { display: none; }
 	}
 </style>
