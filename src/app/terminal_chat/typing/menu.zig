@@ -315,6 +315,11 @@ pub const Menu = struct {
         return m.open() and m.marked() and m.sel == 0;
     }
 
+    /// Whether the chosen row is the last: Down there leaves the list, instead of wrapping to the first.
+    pub fn atLast(m: *const Menu) bool {
+        return m.open() and m.marked() and m.sel + 1 == m.hits.items.len;
+    }
+
     /// Enter may run it at once: the user chose it, or began its name. Where other names begin so
     /// too, only what changes nothing.
     fn sure(m: *const Menu, h: Hit) bool {

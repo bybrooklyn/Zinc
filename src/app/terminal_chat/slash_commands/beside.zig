@@ -33,9 +33,9 @@ pub fn when(cmd: cmds.Cmd) When {
         .max => |n| if (n == null) .word else .next,
         .system => |s| if (s.len == 0) .word else .next,
         .sudo => |arg| if (std.mem.eql(u8, arg, "off")) .word else .wait, // (on: from the next message)
-        .model, .providers, .config, .memory, .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .diff, .copy, .find, .yolo => .next,
+        .model, .providers, .config, .memory, .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .diff, .copy, .find, .yolo, .remote, .restart => .next,
         .plan => |what| if (what.len == 0) .next else .wait, // (toggle, or a task to plan)
-        .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .remote, .restart, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
+        .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
     };
 }
 
@@ -125,13 +125,13 @@ test "beside: a command that only tells is told now, a setting or panel at the n
     }
     // taken at the next step, on the chat's thread: it only shows or changes a setting, or
     // opens its panel there; a changed model or effort counts from the next request
-    for ([_][]const u8{ "/model", "/model zinc", "/providers", "/providers groq", "/think low", "/think off", "/think show", "/think hide", "/temp 0.7", "/top_p 0.9", "/top_k 40", "/presence 0.1", "/frequency 0.2", "/repetition 1.1", "/seed 3", "/max 100", "/config", "/settings", "/permissions", "/system be brief", "/system -", "/plan", "/memory", "/diff", "/diff a.py", "/copy", "/find needle", "/yolo", "/yolo on", "/yolo off" }) |l| {
+    for ([_][]const u8{ "/model", "/model zinc", "/providers", "/providers groq", "/think low", "/think off", "/think show", "/think hide", "/temp 0.7", "/top_p 0.9", "/top_k 40", "/presence 0.1", "/frequency 0.2", "/repetition 1.1", "/seed 3", "/max 100", "/config", "/settings", "/permissions", "/system be brief", "/system -", "/plan", "/memory", "/diff", "/diff a.py", "/copy", "/find needle", "/yolo", "/yolo on", "/yolo off", "/remote", "/remote on", "/remote off", "/remote reset", "/restart" }) |l| {
         const c = cmds.parse(l).?;
         try eq(When.next, when(c));
         try std.testing.expect(!tells(c));
     }
     // queued for its turn: it starts model work, changes the conversation, or enables code
-    for ([_][]const u8{ "/clear", "/new", "/undo", "/redo", "/rewind", "/retry", "/continue", "/compact", "/load x.json", "/image x.png", "/history", "/resume chair", "/remote", "/remote on", "/restart", "/exit", "/quit", "/subagents", "/superverify", "/recon", "/feedback", "/plan plan it", "/sudo", "/sudo once", "/hooks add", "/plugins add", "/mcp add" }) |l| {
+    for ([_][]const u8{ "/clear", "/new", "/undo", "/redo", "/rewind", "/retry", "/continue", "/compact", "/load x.json", "/image x.png", "/history", "/resume chair", "/exit", "/quit", "/subagents", "/superverify", "/recon", "/feedback", "/plan plan it", "/sudo", "/sudo once", "/hooks add", "/plugins add", "/mcp add" }) |l| {
         const c = cmds.parse(l).?;
         try eq(When.wait, when(c));
         try std.testing.expect(!tells(c));

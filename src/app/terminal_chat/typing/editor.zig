@@ -72,6 +72,9 @@ pub const Editor = struct {
     /// Browsing history: the entry shown (null: the line being typed, kept in `stash`).
     hist_pos: ?usize = null,
     stash: std.ArrayList(u8) = .empty,
+    /// a recalled entry, changed: remembered while Up and Down pass it by
+    hist_edit_pos: ?usize = null,
+    hist_edit: std.ArrayList(u8) = .empty,
     pasting: bool = false,
     searching: bool = false,
     search_query: std.ArrayList(u8) = .empty,
@@ -103,6 +106,7 @@ pub const Editor = struct {
     pub fn deinit(e: *Editor) void {
         e.buf.deinit(e.gpa);
         e.stash.deinit(e.gpa);
+        e.hist_edit.deinit(e.gpa);
         e.search_query.deinit(e.gpa);
         e.search_saved.deinit(e.gpa);
         e.cut.deinit(e.gpa);
@@ -329,6 +333,8 @@ pub const Editor = struct {
         e.buf.clearRetainingCapacity();
         e.cur = 0;
         e.hist_pos = null;
+        e.hist_edit_pos = null;
+        e.hist_edit.clearRetainingCapacity();
         e.pasting = false;
         e.searching = false;
         e.typing = false;
@@ -363,6 +369,8 @@ pub const Editor = struct {
         if (e.buf.items.len > 0) try e.keepWas();
         try e.setLine("");
         e.hist_pos = null;
+        e.hist_edit_pos = null;
+        e.hist_edit.clearRetainingCapacity();
         e.pasting = false;
         e.typing = false;
         e.searching = false;
@@ -628,6 +636,17 @@ pub const Editor = struct {
     fn historyMove(e: *Editor, dir: i2) !void {
         const n = e.hist.items.items.len;
         if (n == 0) return;
+        // a recalled entry that was changed is remembered, so passing it by loses nothing
+        if (e.hist_pos) |p| if (p < n) {
+            if (!std.mem.eql(u8, e.buf.items, e.hist.items.items[p])) {
+                e.hist_edit_pos = p;
+                e.hist_edit.clearRetainingCapacity();
+                try e.hist_edit.appendSlice(e.gpa, e.buf.items);
+            } else if (e.hist_edit_pos == p) {
+                e.hist_edit_pos = null;
+                e.hist_edit.clearRetainingCapacity();
+            }
+        };
         if (dir < 0) {
             const pos = if (e.hist_pos) |p| (if (p == 0) return else p - 1) else blk: {
                 e.stash.clearRetainingCapacity();
@@ -635,17 +654,22 @@ pub const Editor = struct {
                 break :blk n - 1;
             };
             e.hist_pos = pos;
-            try e.setLine(e.hist.items.items[pos]);
+            try e.setLine(e.histAt(pos));
         } else {
             const p = e.hist_pos orelse return;
             if (p + 1 < n) {
                 e.hist_pos = p + 1;
-                try e.setLine(e.hist.items.items[p + 1]);
+                try e.setLine(e.histAt(p + 1));
             } else {
                 e.hist_pos = null;
                 try e.setLine(e.stash.items);
             }
         }
+    }
+
+    /// The entry at `pos`, as changed while it was recalled, if it was.
+    fn histAt(e: *const Editor, pos: usize) []const u8 {
+        return if (e.hist_edit_pos == pos) e.hist_edit.items else e.hist.items.items[pos];
     }
 };
 

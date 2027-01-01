@@ -75,6 +75,26 @@ test "history: Up/Down walk it and restore the typed line" {
     try std.testing.expectEqual(Action.complete, try e.feedAll("\t"));
 }
 
+test "history: a changed entry is not lost when Up and Down pass it by" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    try t.hist.add("first");
+    try t.hist.add("second");
+    const e = &t.ed;
+    _ = try e.feedAll("draft");
+    _ = try e.feedAll("\x1b[A"); // second
+    try e.insert("!");
+    _ = try e.feedAll("\x1b[A"); // first
+    try std.testing.expectEqualStrings("first", e.line());
+    _ = try e.feedAll("\x1b[B"); // back to the changed second, not the sent one
+    try std.testing.expectEqualStrings("second!", e.line());
+    _ = try e.feedAll("\x1b[B");
+    try std.testing.expectEqualStrings("draft", e.line());
+    _ = try e.feedAll("\x1b[A"); // and again from below
+    try std.testing.expectEqualStrings("second!", e.line());
+}
+
 test "Ctrl+J inserts a newline, Esc is its own action, Ctrl+R filters history" {
     var t: T = undefined;
     t.init();

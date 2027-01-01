@@ -258,6 +258,7 @@ pub fn unsent(b: *Composer) void {
     var all: std.ArrayList([]const u8) = .empty;
     _ = b.waiting.keep(&b.ed) catch false; // (one that is being changed: once, as it is now, and the draft it stands over)
     for (b.waiting.items.items) |x| if (x.what == .line) all.append(a, x.what.line.full(a) catch continue) catch return;
+    for (b.now_cmds.items) |s| all.append(a, s) catch return; // (taken at the next step, but not lost when the chat is left)
     if (b.kept) |l| all.append(a, l.full(a) catch "") catch return;
     const s = b.ed.full(a) catch "";
     if (s.len > 0) all.append(a, s) catch return;

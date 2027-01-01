@@ -102,7 +102,9 @@ pub fn key(b: *Composer, k: keys.Key) !void {
         .up => if (b.ed.recalled() or b.menu.atFirst()) {
             b.menu.shut = true; // off the first row, and off a recalled line: Up goes on below
         } else return b.menu.move(-1),
-        .down => return b.menu.move(1),
+        .down => if (b.waiting.open != null and b.menu.atLast()) {
+            b.menu.shut = true; // off the last row, while a waiting one is being changed: Down goes on below
+        } else return b.menu.move(1),
         .escape => {
             if (b.menu.kind == .keys) b.ed.reset() else b.menu.shut = true;
             return b.menu.follow(b.ed.line(), b.ed.cur);
@@ -128,7 +130,9 @@ pub fn key(b: *Composer, k: keys.Key) !void {
         if (b.ed.recalled()) b.menu.follow("", 0) else b.menu.follow(b.ed.line(), b.ed.cur);
     };
     switch (k) {
-        .interrupt => if (b.busy) b.halt() else if (b.spammed(now)) return else if (b.takeBack()) return else {
+        .interrupt => if (b.busy) b.halt() else if (b.spammed(now)) return else if (!b.ed.searching and b.waiting.undo(&b.ed)) {
+            b.cond.signal(b.c.io); // (the change is left as it was, as Esc does; the line is not wiped)
+        } else if (!b.ed.searching and b.takeBack()) return else {
             if (b.ed.line().len == 0 and !b.ed.searching) {
                 if (now < b.quit_by) {
                     b.eof = true;
@@ -146,7 +150,7 @@ pub fn key(b: *Composer, k: keys.Key) !void {
         },
         .escape => if (b.ed.searching) {
             _ = try b.ed.apply(k);
-        } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (!b.busy and b.takeBack()) {} else if (b.busy) b.halt() else if (b.spammed(now)) return else if (b.ed.line().len > 0) try b.wipe() else if (now - b.esc_at < 800) {
+        } else if (b.btw != null and b.btw.?.state != .none) b.btw.?.close() else if (b.waiting.undo(&b.ed)) b.cond.signal(b.c.io) else if (b.busy) b.halt() else if (b.spammed(now)) return else if (b.takeBack()) {} else if (b.ed.line().len > 0) try b.wipe() else if (now - b.esc_at < 800) {
             b.esc_at = 0;
             try b.push(.{ .line = .{ .shown = try b.c.gpa.dupe(u8, "/rewind") } });
             b.handed = true;
