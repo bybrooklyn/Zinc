@@ -572,6 +572,7 @@ fn refillLine(c: *Chat, t: []const u8) void {
 /// one. True: there was one. A failure is said, as a line's is (oneLine in loop.zig), and the
 /// exchange goes on.
 pub fn applyNow(c: *Chat) !bool {
+    if (c.ctl) |ctl| ctl.reap(c); // (/remote stopped beside the turn: its Tee is free only here)
     const p = c.now_cmd orelse return false;
     if (c.leave.now()) return false; // (the chat is going: nothing more is taken up)
     if (c.in_now) return false; // (one of them asks again: it is taken at the next step)
@@ -672,13 +673,14 @@ pub fn reply(c: *Chat, more: bool) !bool {
     if (c.step_level) |l| if (c.eng != .remote or c.eng.remote.far() == null) {
         c.convo.think = l;
     };
+    const stepped = c.convo.think; // (a /think typed at once during the reply stands: not restored over)
     if (c.tee) |t| {
         t.cols = c.disp.width;
         try t.begin(c.info.model);
     }
     if (c.coder) |k| k.time.asks = true;
     const got = if (more) c.eng.local.cont(c.sink()) else if (c.eng == .remote) trim.reply(c, c.sink()) else c.eng.reply(&c.convo, c.sink());
-    c.convo.think = level;
+    if (std.meta.eql(c.convo.think, stepped)) c.convo.think = level; // (unchanged here: undo the step's own level)
     if (c.coder) |k| k.time.asks = false;
     var r = got catch |e| {
         c.disp.end() catch {};

@@ -25,6 +25,9 @@ pub const Ctl = struct {
     auth: ?*remote_auth.Auth = null, // on the heap: the server keeps its address across a reset
     srv: ?*remote_srv.Server = null,
     was_to: ?turn.Sink = null, // what replies went to before the Tee took them
+    retired: std.ArrayList(Retired) = .empty, // stopped beside a running turn: freed at the next step (reap)
+
+    const Retired = struct { tee: ?*events.Tee = null, log: ?*events.Log = null, auth: ?*remote_auth.Auth = null };
 
     /// `/remote`, `/remote on`, `/remote off`, `/remote reset`, from the chat's thread.
     pub fn run(c: *Chat, arg: []const u8) !void {
@@ -44,7 +47,7 @@ pub const Ctl = struct {
         if (std.mem.eql(u8, arg, "off")) {
             if (ctl.srv == null) return c.note("/remote is off.", .{});
             try c.note("/remote is off.", .{}); // through the Tee first: another screen hears it too
-            ctl.stopAll(c);
+            ctl.stopSoon(c);
             return;
         }
         if (std.mem.eql(u8, arg, "reset")) {
@@ -119,7 +122,7 @@ pub const Ctl = struct {
     /// Start the server (and, the first time or on `replace`, show the secret once). What
     /// was here from a failed start goes first.
     fn turnOn(ctl: *Ctl, c: *Chat, replace: bool) !void {
-        ctl.stopAll(c);
+        ctl.stopSoon(c); // (a Tee a running turn still holds goes to reap, not under it)
         const home = homeOf(c) orelse return error.NoHome;
         var ar: std.heap.ArenaAllocator = .init(c.gpa); // what reading and writing the file takes
         defer ar.deinit();
@@ -139,7 +142,7 @@ pub const Ctl = struct {
         ctl.auth = store;
 
         const log = c.gpa.create(events.Log) catch |e| {
-            ctl.stopAll(c);
+            ctl.stopSoon(c);
             return e;
         };
         log.* = .{ .gpa = c.gpa, .io = c.io };
@@ -156,7 +159,7 @@ pub const Ctl = struct {
 
         if (made or replace) showSecret(c, ctl.auth.?);
         const srv = remote_srv.Server.start(.{ .gpa = c.gpa, .io = c.io, .auth = ctl.auth.?, .log = log, .chat = ctl.chat.?, .home = home, .addrs = ctl.addrs }) catch |e| {
-            ctl.stopAll(c);
+            ctl.stopSoon(c);
             return e;
         };
         ctl.srv = srv;
@@ -169,8 +172,12 @@ pub const Ctl = struct {
         for (s.bound) |ad| try c.note("Open http://{d}.{d}.{d}.{d}:{d}/remote on your phone or another computer.", .{ ad[0], ad[1], ad[2], ad[3], s.port });
     }
 
-    /// Stop the server, close the log, and put the chat's own sink back. Safe when already off.
-    pub fn stopAll(ctl: *Ctl, c: *Chat) void {
+    /// Stop the server at once, close the log and put the chat's own sink back, but keep
+    /// the Tee, the log and the secret alive in `retired`: a running turn may still hold
+    /// the Tee's sink (chat/sending.zig captured it for the step), and freeing it under
+    /// that turn is a use after free. reap() frees them at the next step, on the chat's
+    /// thread, where no sink copy is live. Safe when already off.
+    pub fn stopSoon(ctl: *Ctl, c: *Chat) void {
         if (ctl.srv) |s| {
             s.stop();
             s.deinit();
@@ -181,22 +188,47 @@ pub const Ctl = struct {
             c.tee = null;
             ctl.was_to = null;
         }
-        if (ctl.tee) |t| {
+        if (ctl.tee == null and ctl.log == null and ctl.auth == null) return;
+        var r: Retired = .{ .tee = ctl.tee, .log = ctl.log, .auth = ctl.auth };
+        ctl.tee = null;
+        ctl.log = null;
+        ctl.auth = null;
+        ctl.retired.append(c.gpa, r) catch {
+            freeOne(c, r);
+            r = .{};
+        };
+    }
+
+    /// Free what stopSoon retired. On the chat's thread between steps (applyNow), or when
+    /// the chat goes (stopAll): never beside a turn that holds the Tee's sink.
+    pub fn reap(ctl: *Ctl, c: *Chat) void {
+        for (ctl.retired.items) |r| freeOne(c, r);
+        ctl.retired.clearRetainingCapacity();
+    }
+
+    fn freeOne(c: *Chat, r: Retired) void {
+        if (r.tee) |t| {
             t.deinit();
-            ctl.tee = null;
             c.gpa.destroy(t);
         }
-        if (ctl.log) |l| {
+        if (r.log) |l| {
             l.close();
             l.deinit();
-            ctl.log = null;
             c.gpa.destroy(l);
         }
-        if (ctl.auth) |a| {
+        if (r.auth) |a| {
             std.crypto.secureZero(u8, &a.secret);
-            ctl.auth = null;
             c.gpa.destroy(a);
         }
+    }
+
+    /// Stop the server, close the log, put the chat's own sink back and free it all.
+    /// For when no turn runs: the chat goes, or a start failed at rest.
+    pub fn stopAll(ctl: *Ctl, c: *Chat) void {
+        ctl.stopSoon(c);
+        ctl.reap(c);
+        ctl.retired.deinit(c.gpa);
+        ctl.retired = .empty; // (a second stopAll stays safe, as it was)
     }
 };
 
