@@ -248,15 +248,16 @@ const Update = struct {
 const Option = struct { optionId: []const u8, name: []const u8, kind: []const u8 };
 
 fn clean(a: Allocator, s: []const u8) ![]u8 {
-    return text.utf8Clean(a, s);
+    const c = try text.utf8Clean(a, s);
+    if (c.ptr == s.ptr) return try a.dupe(u8, c);
+    return @constCast(c);
 }
 
 fn capClean(a: Allocator, s: []const u8, max: usize) ![]u8 {
-    const c = try text.utf8Clean(a, s);
+    const c = try clean(a, s);
     if (c.len <= max) return c;
-    const cut = try a.dupe(u8, c[0..cs.utf8Cut(c, max)]);
-    a.free(c);
-    return cut;
+    defer a.free(c);
+    return a.dupe(u8, c[0..cs.utf8Cut(c, max)]);
 }
 
 /// `s` as valid UTF-8, owned by `a` either way: a cleaned copy replaces `s` when one
@@ -411,7 +412,7 @@ fn deliver(s: *Serve, r: anytype) void {
         const kind = if (outcome) |o| if (o == .object) wire.str(o.object, "outcome") else null else null;
         const opt = if (outcome) |o| if (o == .object) wire.str(o.object, "optionId") else null else null;
         if (eql(u8, kind orelse "", "selected") and opt != null and !p.failed) {
-            p.option_id = s.pool.allocator().dupe(u8, opt) catch null;
+            p.option_id = s.pool.allocator().dupe(u8, opt.?) catch null;
             if (p.option_id == null) p.failed = true;
         } else {
             p.failed = true; // "cancelled", or an outcome this sink does not take
@@ -584,7 +585,7 @@ fn replay(s: *Serve, a: Allocator, x: *Session, conv: *cs.Conv) void {
                 if (to.get("args")) |av| if (av == .object) if (wire.str(av.object, "path")) |p| {
                     path = absWithin(s, a, x, p);
                 };
-                const locs = if (path) |p| [_]Location{.{ .path = p }} else [_]Location{};
+                const locs: []const Location = if (path) |p| &[_]Location{.{ .path = p }} else &.{};
                 notifyUpdate(s, x.id, .{
                     .sessionUpdate = "tool_call",
                     .toolCallId = call_id,
@@ -592,7 +593,7 @@ fn replay(s: *Serve, a: Allocator, x: *Session, conv: *cs.Conv) void {
                     .kind = kindOf(name),
                     .status = if (ok) "completed" else "failed",
                     .content = &items,
-                    .locations = if (locs.len > 0) &locs else null,
+                    .locations = if (locs.len > 0) locs else null,
                 });
             }
         }
@@ -802,24 +803,23 @@ fn resourceLink(a: Allocator, s: *Serve, x: *Session, uri: []const u8, why: *[]c
     };
     const rel = std.mem.trimStart(u8, real[x.root.len..], "/");
     if (picture.named(rel)) {
-        if (std.mem.indexOfAny(u8, rel, " \t\r\n") == null) return std.fmt.allocPrint(a, "@{s}", .{rel});
-        return std.fmt.allocPrint(a, "[Picture file: {s} (a picture with a space in its name is not attached)]", .{rel});
+        if (std.mem.indexOfAny(u8, rel, " \t\r\n") == null) return try std.fmt.allocPrint(a, "@{s}", .{rel});
+        return try std.fmt.allocPrint(a, "[Picture file: {s} (a picture with a space in its name is not attached)]", .{rel});
     }
     const st = std.Io.Dir.cwd().statFile(s.io, real, .{}) catch {
         why.* = try std.fmt.allocPrint(a, "resource_link {s} cannot be read", .{rel});
         return null;
     };
-    if (st.kind != .file) return std.fmt.allocPrint(a, "[Resource link: {s} (not a file)]", .{rel});
-    if (st.size > 512 << 10) return std.fmt.allocPrint(a, "[File: {s} (too large to include: {d} bytes)]", .{ rel, st.size });
+    if (st.kind != .file) return try std.fmt.allocPrint(a, "[Resource link: {s} (not a file)]", .{rel});
+    if (st.size > 512 << 10) return try std.fmt.allocPrint(a, "[File: {s} (too large to include: {d} bytes)]", .{ rel, st.size });
     const data = std.Io.Dir.cwd().readFileAlloc(s.io, real, a, .limited(512 << 10)) catch {
         why.* = try std.fmt.allocPrint(a, "resource_link {s} cannot be read", .{rel});
         return null;
     };
-    if (!std.unicode.utf8ValidateSlice(data)) return std.fmt.allocPrint(a, "[File: {s} (not text)]", .{rel});
+    if (!std.unicode.utf8ValidateSlice(data)) return try std.fmt.allocPrint(a, "[File: {s} (not text)]", .{rel});
     const body = try text.utf8Clean(a, data);
-    return std.fmt.allocPrint(a, "[File: {s}]\n{s}", .{ rel, body });
+    return try std.fmt.allocPrint(a, "[File: {s}]\n{s}", .{ rel, body });
 }
-
 
 fn kindOf(name: []const u8) []const u8 {
     const n = if (eql(u8, name, turn.once)) "run_command" else name;
@@ -914,7 +914,7 @@ fn onDiff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
     t.pend_new = null;
     const rel = diffPath(what) orelse return;
     const abs = absWithin(t.serve, a, t.session, rel) orelse return;
-    t.pend_path = abs;
+    t.pend_path = a.dupe(u8, abs) catch return;
     // no file there yet: its old text is null in the diff, not ""; a file that cannot be
     // read at all leaves old and new unset, and the unified text stands as the content
     const found = std.Io.Dir.cwd().readFileAlloc(t.serve.io, abs, a, .limited(4 << 20)) catch |e| blk: {
@@ -924,7 +924,7 @@ fn onDiff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
     const base: []const u8 = if (found) |b| b else "";
     const made = if (d.len > 0) applyUnified(a, base, d) catch null else null;
     if (found) |b| t.pend_old = cleanedOwned(a, b) catch return;
-    if (made) |m| t.pend_new = cleanedOwned(a, m) catch {};
+    if (made) |m| t.pend_new = cleanedOwned(a, m) catch null;
 }
 
 fn diffPath(what: []const u8) ?[]const u8 {

@@ -57,7 +57,7 @@ pub const Attached = struct {
         loose: bool, // /image: sent with the next message, whatever its text
 
         const Doc = union(enum) { pic: Picture, media: MediaFile }; // pic path "": the clipboard's
-        pub const MediaFile = struct { path: []u8, bytes: []u8, kind: media.Kind, mime: []const u8 };
+        pub const MediaFile = struct { path: []const u8, bytes: []const u8, kind: media.Kind, mime: []const u8 };
 
         fn path(i: *const Item) []const u8 {
             return switch (i.doc) {
@@ -159,7 +159,7 @@ pub const Attached = struct {
     /// Null: it is no file that can be read.
     pub fn file(x: *Attached, a: Allocator, path: []const u8, loose: bool) !?Added {
         const pic = picture.named(path);
-        const bytes = std.Io.Dir.cwd().readFileAlloc(x.io, path, a, .limited((if (pic) picture.max_file else media.max_file) + 1)) catch |e| return switch (e) {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(x.io, path, a, .limited(@as(usize, if (pic) picture.max_file else media.max_file) + 1)) catch |e| return switch (e) {
             error.OutOfMemory => e,
             error.StreamTooLong => .{ .no = try std.fmt.allocPrint(a, "{s} {s}", .{ std.fs.path.basename(path), if (pic) picture.too_big else media.too_big }) },
             else => null,

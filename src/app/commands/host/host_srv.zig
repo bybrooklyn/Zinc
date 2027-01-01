@@ -723,7 +723,7 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     const cl = parseContentLength(head) catch |e| return respond(fd, if (e == error.TooLarge) "413 Content Too Large" else "400 Bad Request", "", if (e == error.TooLarge) "{\"error\":\"body too large\"}" else "{\"error\":\"invalid Content-Length\"}");
     // a recording to the child's /remote/transcribe is the one large, non-JSON body (asr.zig)
     const is_asr = std.mem.endsWith(u8, path, "/remote/transcribe");
-    if (cl > if (is_asr) asr.max_audio else max_body) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
+    if (cl > @as(usize, if (is_asr) asr.max_audio else max_body)) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
 
     const is_post = std.mem.eql(u8, method, "POST");
     const is_get = std.mem.eql(u8, method, "GET");

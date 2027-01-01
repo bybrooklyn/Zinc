@@ -30,7 +30,7 @@ test "coder: a command runs in the project after a yes; its result has the exit 
 test "coder: under /yolo a command that needs approval outside the sandbox runs, unasked" {
     if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;
-    try g.init(&.{comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"echo hi > ../yolo-out.txt\\\",\\\"outside\\\":true}" }}), says("ok") });
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"echo hi > ../yolo-out.txt\\\",\\\"outside\\\":true}" }}), says("ok") });
     defer g.deinit();
     const a = g.ar.allocator();
     g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});

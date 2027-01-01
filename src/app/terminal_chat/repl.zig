@@ -429,7 +429,7 @@ pub const Chat = struct {
         }
     }
 
-    pub fn run(c: *Chat, cmd: cmds.Cmd) !bool {
+    pub fn run(c: *Chat, cmd: cmds.Cmd) anyerror!bool { // (named: applyNow calls it from inside a reply)
         const k = c.eng.knobs();
         switch (cmd) {
             .help => |what| {

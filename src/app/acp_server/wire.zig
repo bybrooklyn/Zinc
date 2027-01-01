@@ -158,9 +158,12 @@ test "acp wire: requests, notifications, answers and what is not one" {
         .{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"x\",\"params\":[]}", .params },
         .{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"x\",\"params\":{\"protocolVersion\":1}}", null },
     }) |t| {
-        const m = try read(a, t[0], );
+        const m = try read(
+            a,
+            t[0],
+        );
         errdefer std.debug.print("{s}\n", .{t[0]});
-        if (t[2]) |code| try std.testing.expectEqual(code, m.fault.code) else try has(m == .request);
+        if (t[1]) |code| try std.testing.expectEqual(code, m.fault.code) else try has(m == .request);
     }
     const nest: [5000]u8 = @splat('[');
     try std.testing.expectEqual(Code.request, (try read(a, &nest)).fault.code);
@@ -171,7 +174,10 @@ test "acp wire: requests, notifications, answers and what is not one" {
     try std.testing.expectEqual(Code.request, (try read(a, long)).fault.code);
     // a notification with params that are no object is nothing, and a fault whose id could
     // not be read says so with null
-    try has((try read(a, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":[]}", )).notify.method.len == 0);
+    try has((try read(
+        a,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":[]}",
+    )).notify.method.len == 0);
     const f = try fault(a, .{ .code = .parse, .text = "no \"id\" here" });
     try has(std.mem.indexOf(u8, f, "\"id\":null") != null);
     try has((try std.json.parseFromSliceLeaky(Value, a, f, .{})).object.get("id").? == .null);

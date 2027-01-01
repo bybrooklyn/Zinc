@@ -335,7 +335,7 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     const cl = parseContentLength(head) catch |e| return respond(fd, if (e == error.TooLarge) "413 Content Too Large" else "400 Bad Request", "", if (e == error.TooLarge) "{\"error\":\"body too large\"}" else "{\"error\":\"invalid Content-Length\"}");
     // a recording is the one body here that is not a line of JSON (asr.zig's own limit)
     const is_asr = std.mem.eql(u8, path, "/remote/transcribe");
-    if (cl > if (is_asr) asr.max_audio else max_body) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
+    if (cl > @as(usize, if (is_asr) asr.max_audio else max_body)) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
 
     // the page and its assets: no cookie yet (sign-in happens in it), but the gate above stands
     if (std.mem.eql(u8, method, "GET")) if (pageEntry(s, target)) |e| return servePage(fd, a, head, e);

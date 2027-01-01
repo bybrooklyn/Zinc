@@ -130,7 +130,6 @@ pub fn real() Runner {
 fn realRun(_: ?*anyopaque, a: Allocator, io: std.Io, argv: []const []const u8) anyerror!Run {
     const r = try std.process.run(a, io, .{
         .argv = try @import("../../../agent_tools/permissions/apart.zig").argv(a, argv),
-        .stdin = .ignore,
         .stdout_limit = .limited(1 << 20),
         .stderr_limit = .limited(1 << 20),
         .timeout = .{ .duration = .{ .raw = .fromSeconds(120), .clock = .awake } },
@@ -216,12 +215,12 @@ test "media: a video and a sound are known by their first bytes, and only those"
     const mp3frame = "\xff\xfb\x90\x00";
     const aac = "\xff\xf1\x50\x80";
     for ([_]struct { []const u8, []const u8, Kind, []const u8 }{
-        .{ "a.mp4", mp4, .video, "video/mp4" },        .{ "a.mov", mov, .video, "video/quicktime" },
-        .{ "a.m4a", mp4, .audio, "audio/mp4" },        .{ "a.m4a", m4a, .audio, "audio/mp4" },
-        .{ "a.webm", webm, .video, "video/webm" },     .{ "a.mkv", webm, .video, "video/x-matroska" },
-        .{ "a.avi", avi, .video, "video/x-msvideo" },  .{ "a.wav", wav, .audio, "audio/wav" },
-        .{ "a.mp3", mp3id3, .audio, "audio/mpeg" },    .{ "a.mp3", mp3frame, .audio, "audio/mpeg" },
-        .{ "a.aac", aac, .audio, "audio/aac" },        .{ "a.ogg", "OggS\x00\x02", .audio, "audio/ogg" },
+        .{ "a.mp4", mp4, .video, "video/mp4" },              .{ "a.mov", mov, .video, "video/quicktime" },
+        .{ "a.m4a", mp4, .audio, "audio/mp4" },              .{ "a.m4a", m4a, .audio, "audio/mp4" },
+        .{ "a.webm", webm, .video, "video/webm" },           .{ "a.mkv", webm, .video, "video/x-matroska" },
+        .{ "a.avi", avi, .video, "video/x-msvideo" },        .{ "a.wav", wav, .audio, "audio/wav" },
+        .{ "a.mp3", mp3id3, .audio, "audio/mpeg" },          .{ "a.mp3", mp3frame, .audio, "audio/mpeg" },
+        .{ "a.aac", aac, .audio, "audio/aac" },              .{ "a.ogg", "OggS\x00\x02", .audio, "audio/ogg" },
         .{ "a.flac", "fLaC\x00\x00", .audio, "audio/flac" },
     }) |x| {
         const got = open(x[0], x[1]).ok;

@@ -189,8 +189,9 @@ test "console keys: letters, pairs, repeats and keys without a letter; no key by
     var b: [64]u8 = undefined;
     var n: usize = 0;
     for ([_]Record{
-        T.key(true, 1, 0x0D, '\r'), T.key(false, 1, 0x0D, '\r'), T.key(true, 2, 'A', 'a'), T.key(true, 1, 0, 0xE9), T.key(true, 1, 0, 0x4E2D),
-        T.key(true, 1, 0, 0xD83D),  T.key(true, 1, 0, 0xDE00),   T.key(true, 1, 'Z', 26),  T.key(true, 1, 'S', 19),  T.key(true, 1, 0x26, 0), T.key(false, 1, 0x12, 0xFC),
+        T.key(true, 1, 0x0D, '\r'),  T.key(false, 1, 0x0D, '\r'), T.key(true, 2, 'A', 'a'), T.key(true, 1, 0, 0xE9), T.key(true, 1, 0, 0x4E2D),
+        T.key(true, 1, 0, 0xD83D),   T.key(true, 1, 0, 0xDE00),   T.key(true, 1, 'Z', 26),  T.key(true, 1, 'S', 19), T.key(true, 1, 0x26, 0),
+        T.key(false, 1, 0x12, 0xFC),
     }) |r| if (typed(&r)) |t| {
         n += utf8(t, b[n..]);
     };

@@ -420,7 +420,7 @@ test "chat composer: a drag over the typed text marks it as in the chat, the rel
     try b.mouse(.{ .what = .press, .y = y, .x = 5 });
     try b.mouse(.{ .what = .drag, .y = y, .x = 8 });
     try b.mouse(.{ .what = .release, .y = y, .x = 8 });
-    try std.testing.expect(b.ed.selected().? != [2]usize{ 0, 0 });
+    try std.testing.expect(!std.meta.eql(b.ed.selected().?, [2]usize{ 0, 0 }));
     const end = b.ed.selected().?[1];
     try b.key(.left);
     try std.testing.expect(b.ed.selected() == null and b.ed.cur == end - 1);

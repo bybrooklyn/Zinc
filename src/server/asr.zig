@@ -96,12 +96,12 @@ pub fn missingMessage(io: std.Io, s: Setup, m: Missing) []const u8 {
 pub fn extForContentType(ct: ?[]const u8) []const u8 {
     const t = ct orelse return ".bin";
     const base = t[0 .. std.mem.indexOfScalar(u8, t, ';') orelse t.len];
-    if (std.ascii.indexOfIgnoreCase(base, "webm") != null) return ".webm";
-    if (std.ascii.indexOfIgnoreCase(base, "mp4") != null or std.ascii.indexOfIgnoreCase(base, "m4a") != null or std.ascii.indexOfIgnoreCase(base, "x-m4a") != null) return ".m4a";
-    if (std.ascii.indexOfIgnoreCase(base, "ogg") != null) return ".ogg";
-    if (std.ascii.indexOfIgnoreCase(base, "wav") != null) return ".wav";
-    if (std.ascii.indexOfIgnoreCase(base, "mpeg") != null or std.ascii.indexOfIgnoreCase(base, "mp3") != null) return ".mp3";
-    if (std.ascii.indexOfIgnoreCase(base, "flac") != null) return ".flac";
+    if (std.ascii.findIgnoreCase(base, "webm") != null) return ".webm";
+    if (std.ascii.findIgnoreCase(base, "mp4") != null or std.ascii.findIgnoreCase(base, "m4a") != null or std.ascii.findIgnoreCase(base, "x-m4a") != null) return ".m4a";
+    if (std.ascii.findIgnoreCase(base, "ogg") != null) return ".ogg";
+    if (std.ascii.findIgnoreCase(base, "wav") != null) return ".wav";
+    if (std.ascii.findIgnoreCase(base, "mpeg") != null or std.ascii.findIgnoreCase(base, "mp3") != null) return ".mp3";
+    if (std.ascii.findIgnoreCase(base, "flac") != null) return ".flac";
     return ".bin";
 }
 

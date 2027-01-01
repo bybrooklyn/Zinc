@@ -998,7 +998,7 @@ fn ready(c: *Chat, w: *Who, force: bool) !bool {
     }
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
-    if (try begin.pick(c, w, ar.allocator(), force)) |no| try c.note(if (force) "{s}" else "{s} /model qwen force tries again, skipping the memory check.", .{no});
+    if (try begin.pick(c, w, ar.allocator(), force)) |no| try c.note("{s}{s}", .{ no, if (force) "" else " /model qwen force tries again, skipping the memory check." });
     return false;
 }
 

@@ -122,7 +122,7 @@ const Rig = struct {
     }
 
     fn answer(g: *Rig, req: std.json.ObjectMap, option: []const u8) !void {
-        try g.send("{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{{\"outcome\":{{\"outcome\":\"selected\",\"optionId\":\"{s}\"}}}}}}", .{ std.json.fmt(req.get("id").?), option });
+        try g.send("{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{{\"outcome\":{{\"outcome\":\"selected\",\"optionId\":\"{s}\"}}}}}}", .{ std.json.fmt(req.get("id").?, .{}), option });
     }
 
     fn method(m: std.json.ObjectMap, want: []const u8) ?std.json.ObjectMap {
@@ -427,7 +427,7 @@ test "acp: cancel during a permission question answers the prompt cancelled, wha
             .no_answer => {},
             .cancelled_answer => try g.send(
                 \\{{"jsonrpc":"2.0","id":{f},"result":{{"outcome":{{"outcome":"cancelled"}}}}}}
-            , .{std.json.fmt(ask.get("id").?)}),
+            , .{std.json.fmt(ask.get("id").?, .{})}),
             .late_allow => try g.answer(ask, "allow_once"),
         }
         const done = try g.untilResult(3, null);

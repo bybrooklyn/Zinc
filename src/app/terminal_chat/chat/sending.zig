@@ -580,7 +580,7 @@ pub fn applyNow(c: *Chat) !bool {
         const cmd = cmds.parse(t) orelse continue;
         if (cmd == .exit) continue; // (never put here; /exit at once is the box's, in submit)
         any = true;
-        c.run(cmd) catch |e| {
+        _ = c.run(cmd) catch |e| {
             if (e == error.WriteFailed) return e;
             c.fail("{s}", .{@errorName(e)}) catch {};
         };
