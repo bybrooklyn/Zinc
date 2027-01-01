@@ -22,6 +22,7 @@ One program with two names. `zinc` opens the coding agent, `zn` is every other c
 | `zn sandbox-check` | Try to break each rule of the sandbox that `zinc`'s commands run in, and say what held. |
 | `zn mcp` | Add tools from MCP servers ([docs/29](29-tools-and-ui.md)). |
 | `zn mcp-server` | Let Claude Code, Codex and others give Zinc work ([docs/29](29-tools-and-ui.md)). |
+| `zn acp` | Let an editor (Zed) use Zinc as its agent, over stdin and stdout ([below](#zn-acp)). |
 | `zn telemetry` | `on`, `off`, `status`, `preview`. Off unless you turn it on ([telemetry](telemetry.md)). |
 | `zn bench model`, `zn bench --share` | Measure speed and quality here; one table to paste ([benchmarks](benchmarks.md)). |
 | `zn gen` | One answer in this terminal, no server. |
@@ -91,6 +92,16 @@ With a temperature above 0, a fixed seed does not fix the text while drafting is
 ## `zn host`
 
 `zn host [--port N]` (default 8090) listens on 127.0.0.1 and this computer's Tailscale address only, and serves a projects page at `/host`. Sign-in is the `/remote` authenticator code (made the first time, and shown in the terminal then). What may be opened is decided on this computer: `zn host allow DIR` approves a folder (`zn host forget DIR` takes it back, `zn host folders` lists them, in `~/.zinc/host-folders.json`); no web request changes that list. A project is an approved folder or a folder directly inside one, links resolved first. From the page a new project is a name inside an approved folder: the folder is made and `git init` runs there. The model selector holds Zinc's own model and every connected provider model in use, defaulting to the one the settings last chose (`main` in `providers.json`), and is chosen per new chat. Each chat is its own `zn chat` process in its folder, behind the host on loopback; permission questions reach the page as they do with `/remote`, and nothing is auto-approved. `zn host install` (Linux) starts it at login through a systemd user service (`zn-host`); `uninstall` and `status` manage it.
+
+## `zn acp`
+
+`zn acp` (also `zinc acp`) speaks the Agent Client Protocol, version 1, as it is assumed here: JSON-RPC 2.0 over stdin and stdout, one message a line. An editor starts it and gives it each session's folder. Only the protocol goes to stdout; everything else Zinc says goes to stderr, where the editor's log can keep it.
+
+The methods taken are `initialize` (protocol version 1, with Zinc's name and version in `agentInfo`, and `loadSession` on), `session/new`, `session/load`, `session/prompt` and the `session/cancel` notification. A prompt's blocks may be text, a resource with text, or a `resource_link` to a file in the session's folder (a picture link is attached as in a terminal chat); image and audio blocks are off. `mcpServers` in `session/new` and `session/load` are refused plainly: Zinc's own MCP servers are the ones in `mcp.json`, as elsewhere, and an editor's cannot be started here. One prompt runs at a time; a second is refused plainly.
+
+While a prompt runs, `session/update` notifications carry the user's message, thought and answer chunks, each tool call (`tool_call`, then `tool_call_update` when it ends: its kind, where it went, and for a file change the diff as `oldText`/`newText`), and a plan when the reply gives one (its lines after a "Plan" heading, all pending). Every question Zinc would ask in a terminal goes to the editor as `session/request_permission` instead, with the same answers the panel offers (`allow_once`, `allow_always` where Zinc offers always, `reject_once`); the model's own questions (`ask_user`) go there too, one choice an option, except a secret answer, several at once, or one that needs typing, which no answer can carry and which are left unanswered as a closed panel would leave them. Nothing is approved without the editor's answer. The permission rules are the terminal's: the saved mode (Manual asks before a change, Auto goes ahead where its rules say so), the sandbox, and the saved always list. A prompt is a message, not a chat command, so nothing in it can turn on a mode that asks nobody (`/sudo`, manual-to-auto, a whole-machine run), and `allow_always` is only offered where a terminal panel would offer always, and then does only what that always does.
+
+A session is a saved chat: `session/new` makes its place in the conversation store and answers with that id, prompts go into it and are read back from it, and `session/load` with that id (in this run, or after a restart) replays its messages, thoughts and tool steps as `session/update` notifications before answering. The folder is checked at `session/new`, `session/load` and every prompt: a full path that is there, is a folder, is the session's own once named, and is no place where programs keep settings or logins (`~/.ssh` and the like are refused). One prompt may be cancelled with `session/cancel`; its answer then is `cancelled`, and the session goes on.
 
 ## What a request may ask for
 
