@@ -1,12 +1,13 @@
 //! What the project brings, on one page of /config: its instructions, MCP servers, hooks and
 //! plugins, and what of it waits for the user's yes. /mcp, /hooks and /plugins do the same one by one.
+//! And what Claude Code has of the user's own, which also waits for a yes.
 const std = @import("std");
 const Chat = @import("../repl.zig").Chat;
 const pick = @import("../slash_commands/prefs.zig").pick;
 const panel = @import("../screen/panel.zig");
 const Allocator = std.mem.Allocator;
 
-const Kind = enum { instructions, mcp, hooks, plugins };
+const Kind = enum { instructions, mcp, hooks, plugins, claude_mcp };
 
 fn waits(c: *const Chat, k: Kind) usize {
     return switch (k) {
@@ -14,6 +15,7 @@ fn waits(c: *const Chat, k: Kind) usize {
         .mcp => c.mcp.offered.len,
         .hooks => c.hooks.offered.len,
         .plugins => if (c.coder) |x| x.plugins.offered.len else 0,
+        .claude_mcp => c.mcp.claude.len,
     };
 }
 
@@ -37,6 +39,7 @@ fn row(a: Allocator, c: *const Chat, k: Kind) ![]const u8 {
         .mcp => "show them",
         .hooks => try std.fmt.allocPrint(a, "{d} on", .{c.hooks.all.len}),
         .plugins => try std.fmt.allocPrint(a, "{d} on", .{if (c.coder) |x| x.plugins.names.len else 0}),
+        .claude_mcp => "off",
     };
     const w = waits(c, k);
     const name = switch (k) {
@@ -44,6 +47,7 @@ fn row(a: Allocator, c: *const Chat, k: Kind) ![]const u8 {
         .mcp => "MCP servers",
         .hooks => "Hooks",
         .plugins => "Plugins",
+        .claude_mcp => "Claude's MCP servers",
     };
     if (w == 0) return std.fmt.allocPrint(a, "{s: <22}{s}", .{ name, on });
     return std.fmt.allocPrint(a, "{s: <22}{s}, {d} wait{s} for your yes", .{ name, on, w, if (w == 1) "s" else "" });
@@ -54,11 +58,25 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    const kinds = std.enums.values(Kind);
+    // the Claude rows stand there only while there is something to say yes to
+    var kinds: [std.enums.values(Kind).len]Kind = undefined;
     var cs: [kinds.len]panel.Choice = undefined;
-    for (kinds, &cs) |k, *x| x.* = .{ .label = try row(a, c, k) };
-    const i = try pick(c, show, .{ .text = "What this project brings", .note = "It came with the files. Nothing of it runs without your yes.", .choices = &cs, .other = "" }) orelse return false;
+    var n: usize = 0;
+    for (std.enums.values(Kind)) |k| {
+        if (k == .claude_mcp and waits(c, k) == 0) continue;
+        kinds[n] = k;
+        cs[n] = .{ .label = try row(a, c, k) };
+        n += 1;
+    }
+    const i = try pick(c, show, .{ .text = "What this project brings", .note = "Nothing of it runs without your yes.", .choices = cs[0..n], .other = "" }) orelse return false;
     const k = kinds[i];
+    if (k == .claude_mcp) {
+        const mcp = @import("claude_mcp.zig");
+        for (c.mcp.claude) |o| try c.note("{s}: {s}", .{ o.get("name").?.string, try mcp.shown(a, o) });
+        const yes = try pick(c, show, .{ .text = "Start these with Zinc?", .note = "Your own from ~/.claude.json. They are copied into Zinc's mcp.json, env and header values too.", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } }, .other = "", .at = 1 }) orelse return true;
+        if (yes == 0) try mcp.addAll(c);
+        return true;
+    }
     if (waits(c, k) > 0) {
         try list(c, k, ""); // in full, above the question
         const yes = try pick(c, show, .{ .text = "Turn on what waits?", .choices = &.{ .{ .label = "Yes, in this project", .letter = 'y' }, .{ .label = "No", .letter = 'n' } }, .other = "", .at = 1 }) orelse return true;
@@ -71,6 +89,7 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
 
 fn list(c: *Chat, k: Kind, arg: []const u8) anyerror!void {
     switch (k) {
+        .claude_mcp => {},
         .instructions => _ = try c.run(.instructions),
         .mcp => try @import("mcp.zig").run(c, arg),
         .hooks => try c.showHooks(arg),

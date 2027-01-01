@@ -15,6 +15,7 @@ pub const Here = struct {
     file: []const u8 = "", // the user's mcp.json
     root: []const u8 = "", // the project's folder
     offered: []Obj = &.{},
+    claude: []Obj = &.{}, // the user's own from ~/.claude.json (claude_mcp.zig)
 };
 
 const restart = "It is there once the server starts again: leave the chat, then zn stop and zinc --resume.";
@@ -42,7 +43,8 @@ pub fn look(a: Allocator, io: std.Io, home: []const u8, root: []const u8) !Here 
         };
         break;
     }
-    return .{ .file = file, .root = root, .offered = out.items };
+    const theirs_own = @import("claude_mcp.zig").look(a, io, home, root, mine) catch out.items[0..0];
+    return .{ .file = file, .root = root, .offered = out.items, .claude = theirs_own };
 }
 
 fn str(o: Obj, k: []const u8) []const u8 {
@@ -133,5 +135,6 @@ fn add(c: *Chat, a: Allocator, name: []const u8) !void {
 }
 
 test {
+    _ = @import("claude_mcp.zig");
     _ = @import("mcp_test.zig");
 }
