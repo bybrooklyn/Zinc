@@ -8,7 +8,7 @@ pub const Tier = enum { unit, gpu, e2e, all };
 
 /// Unit tests all the same, though a word of the lists below is in their titles.
 const unit = [_][]const u8{
-    "app.setup.wizard", "app.mcp_server.", "server.access.http_limits_test.", "agent_tools.document_search.rag", "agent_tools.files.files_test.", "agent_tools.loop_parallel_test.test.parallel round",
+    "app.setup.wizard", "app.mcp_server.", "app.acp_server.", "server.access.http_limits_test.", "agent_tools.document_search.rag", "agent_tools.files.files_test.", "agent_tools.loop_parallel_test.test.parallel round",
 };
 
 /// Processes: forked servers, signals, sandboxes (bwrap; "in the sandbox": the eval

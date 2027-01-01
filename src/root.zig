@@ -105,6 +105,7 @@ pub const host_cmd = @import("app/commands/host/host.zig");
 pub const update_cmd = @import("app/commands/update.zig");
 pub const mcp_cmd = @import("app/commands/server/mcp.zig");
 pub const mcp_server = @import("app/mcp_server/run.zig");
+pub const acp_server = @import("app/acp_server/run.zig");
 pub const sandbox_check = @import("app/commands/checks/sandbox_check.zig");
 pub const win_spawn = @import("operating_systems/windows/win_spawn.zig");
 pub const pc_check = @import("app/setup/pc_check.zig");
@@ -256,4 +257,5 @@ test {
     _ = @import("app/terminal_chat/permissions/remote_ctl.zig");
     _ = @import("app/terminal_chat/permissions/remote_srv_test.zig"); // /remote snapshot and page
     _ = @import("app/commands/host/host_test.zig"); // zn host: folders, models, unit, proxy
+    _ = @import("app/acp_server/run.zig"); // zn acp: the editor protocol, over scripted lines
 }
