@@ -91,3 +91,60 @@ test "/feedback: the link is encoded, and cut to fit without breaking an escape"
     const cut2 = try fb.issueLink(a, big_title, long, 200);
     try t.expect(cut2.len <= 200);
 }
+
+test "/feedback: scrubbing takes out more shapes: basic auth, quoted values, keys, hashes and cards" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const homes = [_][]const u8{"/home/brook"};
+    // Authorization: Basic ... loses the credential, not just the scheme word
+    const basic = try fb.scrub(a, "Authorization: Basic dXNlcjpoaW50ZXIy", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, basic, "dXNlcjpoaW50ZXIy") == null);
+    try t.expect(std.mem.indexOf(u8, basic, "Authorization: [token]") != null);
+    // `password is ...`, a quoted JSON value with spaces, compound credential names
+    const isv = try fb.scrub(a, "the password is correcthorsebattery now", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, isv, "correcthorsebattery") == null);
+    try t.expect(std.mem.indexOf(u8, isv, "password is [token] now") != null);
+    const js = try fb.scrub(a, "{\"password\":\"correct horse battery\"}", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, js, "correct horse") == null);
+    try t.expect(std.mem.indexOf(u8, js, "\"password\":\"[token]\"") != null);
+    const hdr = try fb.scrub(a, "x-api-key: abcdef123456 and client_secret=zzz999888777", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, hdr, "abcdef123456") == null and std.mem.indexOf(u8, hdr, "zzz999888777") == null);
+    // a private key block goes whole, the text after it stays
+    const pk = try fb.scrub(a, "before -----BEGIN PRIVATE KEY-----\nMIIBdummykeymaterial1234567890\n-----END PRIVATE KEY-----\nafter", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, pk, "MIIBdummykeymaterial1234567890") == null and std.mem.indexOf(u8, pk, "PRIVATE KEY") == null);
+    try t.expect(std.mem.indexOf(u8, pk, "before [token]") != null and std.mem.indexOf(u8, pk, "after") != null);
+    // a bcrypt-shaped hash
+    const bc = try fb.scrub(a, "hash $2b$12$abcdefghijklmnopqrstuvwx1234567890abcd end", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, bc, "abcdefghijklmnopqrstuvwx1234567890abcd") == null);
+    try t.expect(std.mem.indexOf(u8, bc, "hash [token] end") != null);
+    // a grouped card number and an SSN-shaped number
+    const card = try fb.scrub(a, "card 4111 1111 1111 1111 and ssn 123-45-6789 end", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, card, "4111 1111") == null and std.mem.indexOf(u8, card, "123-45-6789") == null);
+    try t.expect(std.mem.indexOf(u8, card, "card [token] and ssn [token] end") != null);
+    // a query token goes, the parameter after it stays
+    const qurl = try std.fmt.allocPrint(a, "see https://example.com/cb?api_key={s}&scope=read done", .{"abc12345secret"});
+    const q = try fb.scrub(a, qurl, &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, q, "abc12345secret") == null);
+    try t.expect(std.mem.indexOf(u8, q, "https://example.com/cb?api_key=[token]&scope=read") != null);
+    // a bare credentialed host, no scheme (built in pieces)
+    const bare = try std.fmt.allocPrint(a, "open {s}:{s}@{s}/x", .{ "user", "hunter2x9", "example.com" });
+    const b2 = try fb.scrub(a, bare, &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, b2, "hunter2x9") == null);
+    try t.expect(std.mem.indexOf(u8, b2, "open [token]@example.com/x") != null);
+    // known prefixes: an AWS-style key and a Stripe-style live key
+    const aws = try fb.scrub(a, "key AKIA1234567890ABCDEF end", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, aws, "AKIA1234567890ABCDEF") == null);
+    const stripe = try fb.scrub(a, "sk_live_1234567890abcdef", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, stripe, "sk_live_1234567890abcdef") == null);
+    // a JWT-shaped run
+    const jwt = try fb.scrub(a, "jwt eyJ1234567890abcdef.eyJ1234567890abcdef.1234567890abcdef end", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, jwt, "eyJ1234567890abcdef.eyJ1234567890abcdef") == null);
+    try t.expect(std.mem.indexOf(u8, jwt, "jwt [token] end") != null);
+    // a Windows home written with forward slashes, and the user name capitalised
+    const whomes = [_][]const u8{"C:\\Users\\brook"};
+    const wp = try fb.scrub(a, "in C:/Users/brook/proj Brook typed", &whomes, "brook");
+    try t.expect(std.mem.indexOf(u8, wp, "[home]/proj [user] typed") != null);
+    try t.expect(std.mem.indexOf(u8, wp, "brook") == null and std.mem.indexOf(u8, wp, "Brook") == null);
+}

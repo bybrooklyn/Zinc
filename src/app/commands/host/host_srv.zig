@@ -44,7 +44,7 @@ pub const Config = struct {
     home: []const u8,
     auth: *Auth,
     port: u16 = 0, // 0: ephemeral (read back into Server.port)
-    addrs: ?[]const [4]u8 = null, // null: loopback and Tailscale; tests pass loopback
+    addrs: ?[]const [4]u8 = null, // null: loopback and Tailscale; tests pass loopback (anything else is skipped)
     ui: *const ui_embed.Bundle = &ui_embed.embedded,
     exe_override: ?[]const u8 = null, // tests: a bogus exe makes a chat fail to start at once
     spawn_timeout_ms: i64 = 30_000,
@@ -93,6 +93,12 @@ pub const Server = struct {
         var n_want: usize = 0;
         if (cfg.addrs) |addrs| {
             for (addrs[0..@min(addrs.len, max_listeners)]) |ad| {
+                if (!bindable(ad)) continue; // bound tighter than the caller asked: loopback and Tailscale only
+                var dup = false;
+                for (want[0..n_want]) |w| {
+                    if (std.meta.eql(w, ad)) dup = true;
+                }
+                if (dup) continue;
                 want[n_want] = ad;
                 n_want += 1;
             }
@@ -169,9 +175,18 @@ pub const Server = struct {
         try s.sessions.append(s.cfg.gpa, sess);
     }
 
+    /// End a session's child and reap it (sess_mu held, or the session not yet published).
+    fn killChild(sess: *Session, io: std.Io) void {
+        if (sess.child) |*c| {
+            c.kill(io);
+            _ = c.wait(io) catch {};
+            sess.child = null;
+        }
+    }
+
     fn freeSession(s: *Server, sess: *Session) void {
         // sess_mu held: no finder can hand this out any more
-        if (sess.child) |*c| c.kill(s.cfg.io);
+        killChild(sess, s.cfg.io);
         const a = s.cfg.gpa;
         a.free(sess.project);
         a.free(sess.model);
@@ -210,6 +225,7 @@ pub const Server = struct {
         for (s.sessions.items) |sess| {
             if (sess.retired or !std.mem.eql(u8, &sess.id, &key)) continue;
             sess.retired = true;
+            killChild(sess, s.cfg.io); // ended now, even under a proxy still holding it: its read ends with the child
             if (sess.refs == 0) {
                 if (std.mem.indexOfScalar(*Session, s.sessions.items, sess)) |i| _ = s.sessions.swapRemove(i);
                 s.freeSession(sess);
@@ -387,9 +403,10 @@ fn spawnSession(s: *Server, project: []const u8, model: []const u8) !*Session {
     };
     logf.close(io);
     sess.child = ch;
+    errdefer Server.killChild(sess, io); // a failed adopt must not leave the child running
     // the child prints its loopback port as one line in its log; wait for that line
     const deadline = monoMs(io) + s.cfg.spawn_timeout_ms;
-    while (monoMs(io) < deadline) {
+    while (monoMs(io) < deadline and !s.stopping.load(.acquire)) {
         const text = std.Io.Dir.cwd().readFileAlloc(io, sess.log_path, a, .limited(1 << 20)) catch "";
         const port = childPort(text);
         a.free(text);
@@ -400,8 +417,7 @@ fn spawnSession(s: *Server, project: []const u8, model: []const u8) !*Session {
         }
         std.Io.sleep(io, .fromMilliseconds(100), .awake) catch break;
     }
-    if (sess.child) |*c| c.kill(io);
-    sess.child = null;
+    Server.killChild(sess, io);
     std.Io.Dir.cwd().deleteFile(io, sess.log_path) catch {};
     return error.ChildDidNotStart;
 }
@@ -420,7 +436,7 @@ fn childPort(log: []const u8) ?u16 {
 // ---- talking to the child: its sign-in, then pass-through ----
 
 fn connectLoopback(port: u16) !libc.fd_t {
-    const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    const fd = sys_os.tcpSocket(); // CLOEXEC, so a spawned chat never inherits it
     if (fd < 0) return error.ConnectFailed;
     var sa: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
     if (libc.connect(fd, @ptrCast(&sa), @sizeOf(libc.sockaddr.in)) != 0) {
@@ -433,33 +449,61 @@ fn connectLoopback(port: u16) !libc.fd_t {
     return fd;
 }
 
-/// One sign-in to the child with a fresh code from its secret. The token is good for
-/// 12 hours; a second try in the same 30 s step waits for the next step, because the
-/// child accepts each step once (remote_auth.zig).
-fn childToken(s: *Server, sess: *Session) !?[64]u8 {
-    const io = s.cfg.io;
-    sess.mu.lockUncancelable(io);
-    defer sess.mu.unlock(io);
-    const now = nowS(io);
-    if (sess.has_token and now - sess.token_at < 11 * 3600) return sess.token;
-    for (0..2) |attempt| {
-        const code = remote_auth.totp(&sess.secret, nowS(io));
-        if (try loginChild(sess.port, &code)) |tok| {
-            sess.token = tok;
-            sess.token_at = nowS(io);
-            sess.has_token = true;
-            return tok;
-        }
-        if (attempt == 0) {
-            const t = nowS(io);
-            const rem = @mod(t, remote_auth.period_s);
-            std.Io.sleep(io, .fromSeconds(@intCast(remote_auth.period_s - rem + 1)), .awake) catch return null;
-        }
-    }
+/// The child's token while it stands (it is good for 12 hours), if a sign-in got one.
+fn cachedChildToken(s: *Server, sess: *Session) ?[64]u8 {
+    sess.mu.lockUncancelable(s.cfg.io);
+    defer sess.mu.unlock(s.cfg.io);
+    if (sess.has_token and nowS(s.cfg.io) - sess.token_at < 11 * 3600) return sess.token;
     return null;
 }
 
-fn loginChild(port: u16, code: *const [6]u8) !?[64]u8 {
+fn storeChildToken(s: *Server, sess: *Session, tok: [64]u8) void {
+    sess.mu.lockUncancelable(s.cfg.io);
+    defer sess.mu.unlock(s.cfg.io);
+    sess.token = tok;
+    sess.token_at = nowS(s.cfg.io);
+    sess.has_token = true;
+}
+
+/// One sign-in to the child with a fresh code from its secret. The session lock is
+/// held only to read the cached token and to store a new one, never across the
+/// socket or the wait for the next code step: a second try in the same 30 s step
+/// waits for the next step (the child accepts each step once, remote_auth.zig),
+/// polling in short sleeps so another thread's sign-in, or stop(), ends the wait
+/// at once instead of being stuck behind a lock held for up to half a minute.
+fn childToken(s: *Server, sess: *Session) !?[64]u8 {
+    const io = s.cfg.io;
+    if (cachedChildToken(s, sess)) |tok| return tok;
+    for (0..2) |attempt| {
+        if (s.stopping.load(.acquire)) return null;
+        if (cachedChildToken(s, sess)) |tok| return tok;
+        sess.mu.lockUncancelable(io);
+        const port = sess.port;
+        const secret = sess.secret;
+        sess.mu.unlock(io);
+        const code = remote_auth.totp(&secret, nowS(io));
+        const tok = loginChild(s, port, &code) catch |e| {
+            if (e == error.ConnectFailed) return null; // not answering: a new step will not change that
+            return e;
+        };
+        if (tok) |t| {
+            storeChildToken(s, sess, t);
+            return t;
+        }
+        if (attempt == 0) {
+            const t0 = nowS(io);
+            const until = t0 + (remote_auth.period_s - @mod(t0, remote_auth.period_s)) + 1;
+            while (nowS(io) < until) {
+                if (cachedChildToken(s, sess)) |t| return t;
+                if (s.stopping.load(.acquire)) return null;
+                std.Io.sleep(io, .fromMilliseconds(50), .awake) catch return null;
+            }
+        }
+    }
+    return cachedChildToken(s, sess);
+}
+
+fn loginChild(s: *Server, port: u16, code: *const [6]u8) !?[64]u8 {
     const fd = try connectLoopback(port);
     defer _ = libc.close(fd);
     var body: [24]u8 = undefined;
@@ -472,13 +516,14 @@ fn loginChild(port: u16, code: *const [6]u8) !?[64]u8 {
     var buf: [4096]u8 = undefined;
     var got: usize = 0;
     while (got < 64 << 10) {
-        const n = libc.read(fd, &buf, buf.len);
-        if (n <= 0) break;
-        got += @intCast(n);
-        try out.appendSlice(std.heap.page_allocator, buf[0..@intCast(n)]);
+        const n = readSome(s, fd, &buf) orelse break;
+        if (n == 0) break;
+        got += n;
+        try out.appendSlice(std.heap.page_allocator, buf[0..n]);
     }
     if (!std.mem.startsWith(u8, out.items, "HTTP/1.1 200")) return null;
-    const cv = cookieValue(out.items, remote_srv.cookie_name) orelse return null;
+    // the token comes back in a Set-Cookie header; a Cookie header is what it is sent as
+    const cv = setCookieValue(out.items, remote_srv.cookie_name) orelse return null;
     if (cv.len != 64) return null;
     return cv[0..64].*;
 }
@@ -497,8 +542,9 @@ fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []cons
             return;
         };
         if (proxyTry(s, fd, a, sess, method, child_target, req_body, &token)) return;
+        // drop the token this try used, if it still stands (another thread may hold a newer one)
         sess.mu.lockUncancelable(s.cfg.io);
-        sess.has_token = false;
+        if (sess.has_token and std.mem.eql(u8, &sess.token, &token)) sess.has_token = false;
         sess.mu.unlock(s.cfg.io);
     }
     respond(fd, "502 Bad Gateway", "", "{\"error\":\"chat refused its sign-in\"}");
@@ -637,6 +683,9 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     const head = buf.items[0..head_end];
     if (head_end > max_head) return respond(fd, "431 Request Header Fields Too Large", "", "{\"error\":\"headers too large\"}");
     const line_end = std.mem.indexOfScalar(u8, head, '\r') orelse return respond(fd, "400 Bad Request", "", "{\"error\":\"bad request line\"}");
+    for (head[0..line_end]) |ch| {
+        if (ch < ' ' or ch == 127) return respond(fd, "400 Bad Request", "", "{\"error\":\"bad request line\"}");
+    }
     var parts = std.mem.splitScalar(u8, head[0..line_end], ' ');
     const method = parts.next() orelse return respond(fd, "400 Bad Request", "", "{\"error\":\"bad request line\"}");
     const target = parts.next() orelse return respond(fd, "400 Bad Request", "", "{\"error\":\"bad request line\"}");
@@ -724,7 +773,7 @@ fn loginHost(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8) void {
     const v = std.json.parseFromSliceLeaky(Login, a, body, .{ .ignore_unknown_fields = true }) catch return respond(fd, "400 Bad Request", "", "{\"error\":\"bad body\"}");
     s.auth_mu.lockUncancelable(s.cfg.io);
     const tok = s.cfg.auth.verify(s.cfg.io, v.code, nowS(s.cfg.io)) catch {
-        s.auth_mu.unlock(s.cfg.io);
+        s.auth_mu.unlock(s.cfg.io); // never held across a socket write
         return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     };
     s.auth_mu.unlock(s.cfg.io);
@@ -1014,6 +1063,13 @@ fn peerKind(fd: libc.fd_t) ?enum { loopback, tailscale } {
     return null;
 }
 
+/// The only addresses this server ever binds: loopback, and this machine's Tailscale address.
+fn bindable(ad: [4]u8) bool {
+    if (std.meta.eql(ad, [4]u8{ 127, 0, 0, 1 })) return true;
+    const ts = access.test_addr orelse access.tailscaleAddr();
+    return if (ts) |t| std.meta.eql(ad, t) else false;
+}
+
 /// Loopback first (the port is chosen there), then this machine's Tailscale address.
 pub fn discover(a: Allocator) ![][4]u8 {
     var out: std.ArrayList([4]u8) = .empty;
@@ -1072,10 +1128,20 @@ fn hdr(head: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Our cookie in a request's Cookie header.
 fn cookieValue(head: []const u8, name: []const u8) ?[]const u8 {
+    return cookieHeader(head, name, "Cookie");
+}
+
+/// Our cookie in a response's Set-Cookie header (as the child signs in).
+fn setCookieValue(head: []const u8, name: []const u8) ?[]const u8 {
+    return cookieHeader(head, name, "Set-Cookie");
+}
+
+fn cookieHeader(head: []const u8, name: []const u8, want: []const u8) ?[]const u8 {
     var it = hdrs(head);
     while (it.next()) |h| {
-        if (!std.ascii.eqlIgnoreCase(h.name, "Cookie")) continue;
+        if (!std.ascii.eqlIgnoreCase(h.name, want)) continue;
         var parts = std.mem.splitScalar(u8, h.val, ';');
         while (parts.next()) |part| {
             const kv = std.mem.trim(u8, part, " \t");

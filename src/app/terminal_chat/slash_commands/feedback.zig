@@ -198,14 +198,23 @@ fn appendEncoded(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8, l
 /// Home folders and the user name become placeholders, and so does anything that looks
 /// like a key or a token.
 pub fn scrub(a: std.mem.Allocator, text: []const u8, homes: []const []const u8, user: []const u8) ![]const u8 {
-    var cur = try a.dupe(u8, text);
+    // secrets first, on the text as written: replacing the user name or the home
+    // folder first would break the shapes the secret rules look for
+    // (`brook@example.com` is an e-mail only until "brook" has become "[user]")
+    var cur = try scrubSecrets(a, text);
     for (homes) |h| {
-        const home = std.mem.trimEnd(u8, h, "/");
+        const home = std.mem.trimEnd(u8, h, "/\\");
         if (home.len <= 1) continue;
         cur = try std.mem.replaceOwned(u8, a, cur, home, "[home]");
+        // the same folder written with the other separator (Windows logs mix them)
+        const swapped = try a.dupe(u8, home);
+        for (swapped) |*ch| {
+            if (ch.* == '/') ch.* = '\\' else if (ch.* == '\\') ch.* = '/';
+        }
+        cur = try std.mem.replaceOwned(u8, a, cur, swapped, "[home]");
     }
     if (user.len >= 2) cur = try replaceWord(a, cur, user, "[user]");
-    return scrubSecrets(a, cur);
+    return cur;
 }
 
 fn wordChar(ch: u8) bool {
@@ -217,7 +226,7 @@ fn replaceWord(a: std.mem.Allocator, s: []const u8, word: []const u8, by: []cons
     errdefer out.deinit(a);
     var i: usize = 0;
     while (i < s.len) {
-        if (std.mem.startsWith(u8, s[i..], word) and (i == 0 or !wordChar(s[i - 1])) and (i + word.len == s.len or !wordChar(s[i + word.len]))) {
+        if (i + word.len <= s.len and std.ascii.eqlIgnoreCase(s[i .. i + word.len], word) and (i == 0 or !wordChar(s[i - 1])) and (i + word.len == s.len or !wordChar(s[i + word.len]))) {
             try out.appendSlice(a, by);
             i += word.len;
             continue;
@@ -232,8 +241,57 @@ fn tok(ch: u8) bool {
     return std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '-' or ch == '+' or ch == '=' or ch == '.';
 }
 
-const secret_prefixes = [_][]const u8{ "github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "sk-", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "glpat-", "hf_", "AKIA", "AIza" };
-const secret_names = [_][]const u8{ "api_key", "apikey", "api-key", "access_token", "auth_token", "token", "secret", "password", "passwd", "authorization" };
+fn isHexCh(ch: u8) bool {
+    return std.ascii.isDigit(ch) or (ch >= 'a' and ch <= 'f') or (ch >= 'A' and ch <= 'F');
+}
+
+fn containsIgnoreCase(s: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > s.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= s.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(s[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+fn endsWithIgnoreCase(s: []const u8, suffix: []const u8) bool {
+    return s.len >= suffix.len and std.ascii.eqlIgnoreCase(s[s.len - suffix.len ..], suffix);
+}
+
+/// A `NAME` whose value is a credential: an exact name below, a `..._key` / `...-key`
+/// name, or a name carrying a credential word (`client_secret`, `x-api-key`, ...).
+fn nameIsSecret(word: []const u8) bool {
+    for (secret_names) |n| if (std.ascii.eqlIgnoreCase(word, n)) return true;
+    if (endsWithIgnoreCase(word, "_key") or endsWithIgnoreCase(word, "-key")) return true;
+    for ([_][]const u8{ "secret", "password", "passwd", "passphrase", "passcode", "token", "credential", "api_key", "api-key", "apikey" }) |n| {
+        if (containsIgnoreCase(word, n)) return true;
+    }
+    return false;
+}
+
+/// The end of the unquoted value at `from`: the first break character, or a
+/// `&name=` query separator (a value may hold `&` itself when no parameter follows).
+fn valueEndAt(s: []const u8, from: usize) usize {
+    var j = from;
+    while (j < s.len) {
+        const ch = s[j];
+        if (std.mem.indexOfScalar(u8, broken, ch) != null) break;
+        if (ch == '&' and looksLikeParam(s, j + 1)) break;
+        j += 1;
+    }
+    return j;
+}
+
+fn looksLikeParam(s: []const u8, from: usize) bool {
+    var k = from;
+    while (k < s.len and wordChar(s[k])) k += 1;
+    if (k == from) return false;
+    return k < s.len and s[k] == '=';
+}
+
+const secret_prefixes = [_][]const u8{ "github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "sk-", "sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "glpat-", "glsoat-", "gldt-", "hf_", "npm_", "pypi-", "dop_v1_", "dckr_pat_", "xai-", "gsk_", "ya29.", "sq0atp-", "sq0csp-", "AKIA", "ASIA", "AIza" };
+const secret_names = [_][]const u8{ "authorization", "auth", "cookie", "set-cookie", "session", "sessionid", "session-id", "pin", "otp", "signature", "key" };
 const broken = " \t\r\n,\"'<>;)]}";
 
 const Span = struct { from: usize, to: usize };
@@ -245,33 +303,58 @@ fn scrubSecrets(a: std.mem.Allocator, s: []const u8) ![]const u8 {
     errdefer out.deinit(a);
     var i: usize = 0;
     while (i < s.len) {
+        const bound = i == 0 or !std.ascii.isAlphanumeric(s[i - 1]);
         const start = i == 0 or !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '-' or s[i - 1] == '.');
-        if (start) if (valueAt(s, i)) |v| {
-            try out.appendSlice(a, s[i..v.from]);
-            try out.appendSlice(a, "[token]");
-            i = v.to;
-            continue;
-        };
-        if (start) if (prefixAt(s, i)) |end| {
+        if (bound) if (privateKeyEndAt(s, i)) |end| {
             try out.appendSlice(a, "[token]");
             i = end;
             continue;
         };
-        if (start) if (secretSpanAt(s, i)) |v| {
+        if (bound) if (valueAt(s, i)) |v| {
             try out.appendSlice(a, s[i..v.from]);
             try out.appendSlice(a, "[token]");
             i = v.to;
+            continue;
+        };
+        if (bound) if (secretSpanAt(s, i)) |v| {
+            try out.appendSlice(a, s[i..v.from]);
+            try out.appendSlice(a, "[token]");
+            i = v.to;
+            continue;
+        };
+        if (bound) if (prefixAt(s, i)) |end| {
+            try out.appendSlice(a, "[token]");
+            i = end;
+            continue;
+        };
+        if (bound) if (hashEndAt(s, i)) |end| {
+            try out.appendSlice(a, "[token]");
+            i = end;
+            continue;
+        };
+        if (bound and std.ascii.isDigit(s[i])) if (cardEndAt(s, i)) |end| {
+            try out.appendSlice(a, "[token]");
+            i = end;
             continue;
         };
         if (start and tok(s[i])) {
             var e = i;
             var digit = false;
             var letter = false;
+            var all_hex = true;
+            var plus_eq: usize = 0;
             while (e < s.len and tok(s[e])) : (e += 1) {
                 digit = digit or std.ascii.isDigit(s[e]);
                 letter = letter or std.ascii.isAlphabetic(s[e]);
+                all_hex = all_hex and isHexCh(s[e]);
+                if (s[e] == '+' or s[e] == '=') plus_eq += 1;
             }
-            if (e - i >= 32 and digit and letter) try out.appendSlice(a, "[token]") else try out.appendSlice(a, s[i..e]);
+            const secret_run = (e - i >= 32 and digit and letter) or
+                (e - i >= 24 and all_hex and digit) or
+                (e - i >= 32 and all_hex) or
+                (e - i >= 48 and letter) or
+                (e - i >= 40 and plus_eq >= 2 and letter);
+            if (secret_run) try out.appendSlice(a, "[token]") else try out.appendSlice(a, s[i..e]);
             i = e;
             continue;
         }
@@ -282,9 +365,14 @@ fn scrubSecrets(a: std.mem.Allocator, s: []const u8) ![]const u8 {
 }
 
 /// The end of the run after a known secret prefix at `i`, when enough of it stands there.
+/// A prefix carrying an upper-case letter (`AKIA`, `AIza`) is matched as written;
+/// the rest match in any case.
 fn prefixAt(s: []const u8, i: usize) ?usize {
     for (secret_prefixes) |p| {
-        if (!std.mem.startsWith(u8, s[i..], p)) continue;
+        var any_upper = false;
+        for (p) |ch| any_upper = any_upper or std.ascii.isUpper(ch);
+        const hit = if (any_upper) std.mem.startsWith(u8, s[i..], p) else std.ascii.startsWithIgnoreCase(s[i..], p);
+        if (!hit) continue;
         var e = i + p.len;
         while (e < s.len and tok(s[e])) e += 1;
         if (e - (i + p.len) >= 8) return e;
@@ -292,8 +380,62 @@ fn prefixAt(s: []const u8, i: usize) ?usize {
     return null;
 }
 
-/// An e-mail address at `i` (the whole span), or the user-and-password part of a
-/// credentialed URL at `i` (only that part: the link itself stays).
+/// The end of a `-----BEGIN ... PRIVATE KEY-----` block at `i`: its END line, or the
+/// end of the text when there is none (the rest is key material either way).
+fn privateKeyEndAt(s: []const u8, i: usize) ?usize {
+    if (!std.mem.startsWith(u8, s[i..], "-----BEGIN ")) return null;
+    const head = s[i..@min(s.len, i + 128)];
+    if (!containsIgnoreCase(head, "PRIVATE KEY")) return null;
+    if (std.mem.indexOfPos(u8, s, i, "-----END ")) |e| {
+        var end = e;
+        while (end < s.len and s[end] != '\n') end += 1;
+        return end;
+    }
+    return s.len;
+}
+
+/// The end of a password hash at `i` (`$2b$...`, `$argon2...` and kin).
+fn hashEndAt(s: []const u8, i: usize) ?usize {
+    for ([_][]const u8{ "$2a$", "$2b$", "$2x$", "$2y$", "$argon2" }) |h| {
+        if (!std.ascii.startsWithIgnoreCase(s[i..], h)) continue;
+        const end = valueEndAt(s, i);
+        return if (end - i >= 20) end else null;
+    }
+    return null;
+}
+
+/// The end of a card number or a social security number at `i`: digit groups joined
+/// by one kind of separator (`4111 1111 1111 1111`, `123-45-6789`), or 15-16 digits plain.
+fn cardEndAt(s: []const u8, i: usize) ?usize {
+    var groups: [4]usize = @splat(0);
+    var ngroups: usize = 0;
+    var total: usize = 0;
+    var sep: u8 = 0;
+    var j = i;
+    while (true) {
+        var n: usize = 0;
+        while (j < s.len and std.ascii.isDigit(s[j])) : (j += 1) n += 1;
+        if (n == 0) return null;
+        groups[ngroups] = n;
+        ngroups += 1;
+        total += n;
+        if (j >= s.len) break;
+        const c = s[j];
+        if (c != '-' and c != ' ') break;
+        if (j + 1 >= s.len or !std.ascii.isDigit(s[j + 1])) break;
+        if (sep == 0) sep = c else if (sep != c) return null;
+        if (ngroups >= 4) return null;
+        j += 1;
+    }
+    if (sep == '-' and ngroups == 3 and groups[0] == 3 and groups[1] == 2 and groups[2] == 4) return j;
+    if (ngroups == 1) return if (total == 15 or total == 16) j else null;
+    if (total < 13 or total > 19 or ngroups < 3) return null;
+    for (groups[0 .. ngroups - 1]) |g| if (g != 4) return null;
+    return if (groups[ngroups - 1] >= 1 and groups[ngroups - 1] <= 4) j else null;
+}
+
+/// An e-mail address at `i` (the whole span), or the credential part of a URL at `i`
+/// (only that part: the link itself stays), with or without a scheme.
 fn secretSpanAt(s: []const u8, i: usize) ?Span {
     var j = i;
     while (j < s.len and (wordChar(s[j]) or s[j] == '.' or s[j] == '+')) j += 1;
@@ -307,45 +449,98 @@ fn secretSpanAt(s: []const u8, i: usize) ?Span {
     }
     if (std.mem.startsWith(u8, s[j..], "://")) { // a URL: a login before the last @ is not kept
         const auth_from = j + 3;
-        const auth_to = std.mem.indexOfAnyPos(u8, s, auth_from, "/?# \t\r\n,\"'<>;)]}") orelse s.len;
-        const at = std.mem.lastIndexOfScalar(u8, s[auth_from..auth_to], '@') orelse return null;
+        var auth_to = auth_from;
+        while (auth_to < s.len and std.mem.indexOfScalar(u8, "/?#\r\n", s[auth_to]) == null) auth_to += 1;
+        const auth = s[auth_from..auth_to];
+        const at = std.mem.lastIndexOfScalar(u8, auth, '@') orelse return null;
         if (at == 0) return null;
+        // a credential holding spaces (a pasted bracketed login) stands only with its `user:`
+        if (std.mem.indexOfAny(u8, auth, " \t") != null and std.mem.indexOfScalar(u8, auth[0..at], ':') == null) return null;
         return .{ .from = auth_from, .to = auth_from + at };
+    }
+    if (j < s.len and s[j] == ':') { // a bare user:password@host, no scheme
+        var k = j + 1;
+        while (k < s.len and std.mem.indexOfScalar(u8, "/?# \t\r\n\"'<>", s[k]) == null) k += 1;
+        const cred = s[j + 1 .. k];
+        const at = std.mem.lastIndexOfScalar(u8, cred, '@') orelse return null;
+        if (at == 0) return null;
+        return .{ .from = i, .to = j + 1 + at };
     }
     return null;
 }
 
-/// The value of a `NAME=value`, `NAME: value` or `Bearer value` at `i`; null: none stands there.
+/// The value of a `NAME=value`, `NAME: value`, `NAME is value`, `Bearer value` or
+/// `Authorization: Bearer/Basic value` at `i`; null: none stands there.
 fn valueAt(s: []const u8, i: usize) ?Span {
     var e = i;
     while (e < s.len and wordChar(s[e])) e += 1;
     if (e == i) return null;
     const word = s[i..e];
-    const bearer = std.ascii.eqlIgnoreCase(word, "bearer");
-    var named = false;
-    for (secret_names) |n| if (std.ascii.eqlIgnoreCase(word, n)) {
-        named = true;
-    };
-    if (!bearer and !named) return null;
+    const scheme = std.ascii.eqlIgnoreCase(word, "bearer") or std.ascii.eqlIgnoreCase(word, "basic");
+    const named = nameIsSecret(word);
+    if (!scheme and !named) return null;
     var j = e;
     while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
-    if (named) {
-        if (j >= s.len or (s[j] != ':' and s[j] != '=')) return null;
+    if (j < s.len and (s[j] == '"' or s[j] == '\'')) { // the closing quote of a quoted name
         j += 1;
         while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
-    } else if (j == e) return null; // a bare "bearer" is a noun, not a login
-    if (j < s.len and (s[j] == '"' or s[j] == '\'')) j += 1;
-    const from = j;
-    while (j < s.len and std.mem.indexOfScalar(u8, broken, s[j]) == null) j += 1;
-    if (j - from < 3 or (bearer and j - from < 6)) return null;
-    if (named and std.ascii.eqlIgnoreCase(s[from..j], "bearer")) { // Authorization: Bearer ...
-        var k = j;
-        while (k < s.len and (s[k] == ' ' or s[k] == '\t')) k += 1;
-        var e2 = k;
-        while (e2 < s.len and std.mem.indexOfScalar(u8, broken, s[e2]) == null) e2 += 1;
-        if (e2 - k >= 6) return .{ .from = from, .to = e2 };
     }
-    return .{ .from = from, .to = j };
+    if (scheme and !named) {
+        if (j < s.len and s[j] == ':') {
+            j += 1;
+            while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
+        } else if (j == e) return null; // a bare "bearer" is a noun, not a login
+    } else if (j < s.len and (s[j] == ':' or s[j] == '=')) {
+        j += 1;
+        while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
+    } else {
+        var w_end = j;
+        while (w_end < s.len and wordChar(s[w_end])) w_end += 1;
+        const verb = s[j..w_end];
+        if (std.ascii.eqlIgnoreCase(verb, "is") or std.ascii.eqlIgnoreCase(verb, "was")) {
+            j = w_end;
+            while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
+            if (j < s.len and s[j] == ':') {
+                j += 1;
+                while (j < s.len and (s[j] == ' ' or s[j] == '\t')) j += 1;
+            }
+        } else {
+            // a bare `password hunter2x9`: only a clearly token-like next word
+            var has_digit = false;
+            var has_letter = false;
+            const cand_end = valueEndAt(s, j);
+            for (s[j..cand_end]) |ch| {
+                has_digit = has_digit or std.ascii.isDigit(ch);
+                has_letter = has_letter or std.ascii.isAlphabetic(ch);
+            }
+            if (!(cand_end - j >= 8 and has_digit and has_letter)) return null;
+        }
+    }
+    var from = j;
+    var to: usize = undefined;
+    if (j < s.len and (s[j] == '"' or s[j] == '\'')) {
+        const q = s[j];
+        var k = j + 1;
+        while (k < s.len and s[k] != q and s[k] != '\n') k += 1;
+        from = j + 1;
+        to = if (k < s.len and s[k] == q) k else valueEndAt(s, from);
+    } else {
+        to = valueEndAt(s, from);
+    }
+    const min_len: usize = if (scheme and !named) 6 else 3;
+    if (to - from < min_len) return null;
+    if (named and !scheme) { // Authorization: Bearer ... / Basic ...
+        const first = s[from..to];
+        if (std.ascii.eqlIgnoreCase(first, "bearer") or std.ascii.eqlIgnoreCase(first, "basic")) {
+            var k = to;
+            while (k < s.len and (s[k] == ' ' or s[k] == '\t')) k += 1;
+            if (k > to) {
+                const e2 = valueEndAt(s, k);
+                if (e2 > k) return .{ .from = from, .to = e2 };
+            }
+        }
+    }
+    return .{ .from = from, .to = to };
 }
 
 /// `gh issue create` with the body on stdin, as arguments only - never a shell. Null:
