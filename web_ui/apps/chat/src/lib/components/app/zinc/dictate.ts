@@ -1,5 +1,5 @@
 // The microphone button's own logic: when a browser may record at all, what a missing
-// whisper-cli or model is called, and where the words land in the box (in the draft,
+// sherpa-onnx-offline or model is called, and where the words land in the box (in the draft,
 // never sent). The recording itself is DictateButton.svelte; speech to text is Zn's
 // (src/server/asr.zig), never the browser's or a cloud service's.
 
@@ -25,9 +25,10 @@ export function micGate(o: { protocol: string; hostname: string; secureContext?:
 }
 
 const MISSING_MESSAGES: Record<string, string> = {
-	'whisper-cli': 'Speech to text is not set up on this computer: install whisper.cpp so whisper-cli is on the PATH, then restart Zinc.',
-	'whisper-model':
-		'Speech to text is not set up on this computer: set ZINC_WHISPER_MODEL to a whisper.cpp model file (ggml-....bin) on this computer, then restart Zinc. Zinc never downloads it.',
+	'sherpa-onnx-offline':
+		'Speech to text is not set up on this computer: install sherpa-onnx so sherpa-onnx-offline is on the PATH, then restart Zinc.',
+	'asr-model':
+		'Speech to text is not set up on this computer: set ZINC_ASR_MODEL to the folder holding a Parakeet model (encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx, tokens.txt) on this computer, then restart Zinc. Zinc never downloads it.',
 	ffmpeg: 'Speech to text is not set up on this computer: install ffmpeg (it turns the recording into 16 kHz WAV), then restart Zinc.'
 };
 

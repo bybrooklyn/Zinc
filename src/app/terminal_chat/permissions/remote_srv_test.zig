@@ -177,7 +177,7 @@ test "remote_srv: /remote and its assets are the page with no cookie; the API st
     }
 }
 
-test "remote_srv: transcribe needs the cookie, and an empty recording is refused without whisper or ffmpeg" {
+test "remote_srv: transcribe needs the cookie, and an empty recording is refused without sherpa-onnx-offline or ffmpeg" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     var auth = testAuth();

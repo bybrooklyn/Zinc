@@ -67,13 +67,16 @@ that talks to the API below. Change this file together with what it describes.
   chat): `GET /zinc/transcribe` answers whether this computer can transcribe and POST answers
   `{"text": ...}` for the raw recording it is sent as the body (its browser `Content-Type`);
   `/remote/transcribe` is the same route on the `/remote` and host-child servers, proxied by
-  `zn host`. It turns recording into text on this computer only: the owner's `whisper-cli`
-  (whisper.cpp) by argv, never a shell string, with the owner's ffmpeg by argv first to make
-  16 kHz WAV when the recording is not already that; the files live in a fresh 0700 folder
-  under `$TMPDIR` and are removed at once. Nothing is downloaded and no cloud service or the
-  browser's speech API is used. The model file is named by `ZINC_WHISPER_MODEL` in this
-  process's environment (`~/.zinc/serve.env` when `zn serve` runs as the service); without `whisper-cli`, that
-  file, or ffmpeg the status and the button say in plain words what to install or set, and a
+  `zn host`. It turns recording into text on this computer only: the owner's
+  `sherpa-onnx-offline` (sherpa-onnx with an NVIDIA Parakeet model, on the CPU) by argv,
+  never a shell string, with the owner's ffmpeg by argv first to make 16 kHz WAV when the
+  recording is not already that; the files live in a fresh 0700 folder under `$TMPDIR` and
+  are removed at once. Nothing is downloaded and no cloud service or the browser's speech
+  API is used. The model folder, holding `encoder.int8.onnx`, `decoder.int8.onnx`,
+  `joiner.int8.onnx` and `tokens.txt`, is named by `ZINC_ASR_MODEL` in this process's
+  environment (`~/.zinc/serve.env` when `zn serve` runs as the service); without
+  `sherpa-onnx-offline`, that folder and its files, or ffmpeg the status and the button say
+  in plain words what to install or set, and a
   recording is refused (503). A recording is at most 8 MiB (413 past that; ffmpeg converts at
   most 300 s) and the text put in the box is at most 16 KiB. The checks are the other routes':
   on `zn serve` the access rules above (Host/Origin included, the JSON-body limits waived for

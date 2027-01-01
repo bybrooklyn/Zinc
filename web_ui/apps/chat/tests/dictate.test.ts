@@ -42,14 +42,14 @@ test('words land in the draft, kept apart, and nothing arrives empty', () => {
 
 test('a status names what to install, in plain words', () => {
 	expect(statusMessage({ available: true })).toBeNull();
-	expect(statusMessage({ available: false, message: 'install whisper.cpp' })).toBe('install whisper.cpp');
-	expect(missingMessage('whisper-cli')).toContain('install whisper.cpp');
-	expect(missingMessage('whisper-cli')).toContain('whisper-cli is on the PATH');
-	expect(missingMessage('whisper-model')).toContain('ZINC_WHISPER_MODEL');
-	expect(missingMessage('whisper-model')).toContain('never downloads');
+	expect(statusMessage({ available: false, message: 'install sherpa-onnx' })).toBe('install sherpa-onnx');
+	expect(missingMessage('sherpa-onnx-offline')).toContain('install sherpa-onnx');
+	expect(missingMessage('sherpa-onnx-offline')).toContain('sherpa-onnx-offline is on the PATH');
+	expect(missingMessage('asr-model')).toContain('ZINC_ASR_MODEL');
+	expect(missingMessage('asr-model')).toContain('never downloads');
 	expect(missingMessage('ffmpeg')).toContain('install ffmpeg');
 	expect(missingMessage('ffmpeg')).toContain('16 kHz WAV');
-	expect(statusMessage({ available: false, missing: 'whisper-model' })).toContain('ZINC_WHISPER_MODEL');
+	expect(statusMessage({ available: false, missing: 'asr-model' })).toContain('ZINC_ASR_MODEL');
 	expect(statusMessage({ available: false })).toContain('not set up');
 });
 
@@ -60,7 +60,7 @@ test('the recording type is the first the browser can make', () => {
 });
 
 test('the server’s own error words are what is shown', () => {
-	expect(errorText({ error: { message: 'no whisper here' } }, 'fallback')).toBe('no whisper here');
+	expect(errorText({ error: { message: 'no speech model here' } }, 'fallback')).toBe('no speech model here');
 	expect(errorText({ error: 'plainly refused' }, 'fallback')).toBe('plainly refused');
 	expect(errorText({ message: 'shown too' }, 'fallback')).toBe('shown too');
 	expect(errorText({ error: { message: '' } }, 'fallback')).toBe('fallback');

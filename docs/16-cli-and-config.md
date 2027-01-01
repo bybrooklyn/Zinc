@@ -109,7 +109,7 @@ Zinc keeps everything in `~/.zinc` (`%LOCALAPPDATA%\zinc` on Windows; an old `~/
 | File | What is in it |
 |---|---|
 | `config.json` | What `zn setup` saved, and the keys below. |
-| `serve.env` | Variables for the service, one `NAME=value` a line. `zn setup` puts `ZINC_API_KEY` here, and `zn serve` and `zinc` read it from here, too. `ZINC_WHISPER_MODEL` here (or in the environment) names the whisper.cpp model file for the web UI microphone button ([docs/29](29-tools-and-ui.md)); Zinc never downloads it. |
+| `serve.env` | Variables for the service, one `NAME=value` a line. `zn setup` puts `ZINC_API_KEY` here, and `zn serve` and `zinc` read it from here, too. `ZINC_ASR_MODEL` here (or in the environment) names the folder holding the Parakeet model files for the web UI microphone button ([docs/29](29-tools-and-ui.md)); Zinc never downloads it. |
 | `settings.json` | What the web page and `/config` change. |
 | `mcp.json`, `search.json` | MCP servers; the search engines you set up in `/config`, Web search ([docs/29](29-tools-and-ui.md)). |
 | `providers.json`, `provider-keys.json` | Connected providers; their keys where the system has no keyring. |

@@ -51,5 +51,6 @@ Added, in upstream's components and style (`components/app/zinc/` unless named):
   `zinc/dictate.ts` in the main and `/remote` composers record in the browser and put Zn's
   words in the box, never sent by themselves; `POST /zinc/transcribe` on `zn serve` and
   `POST /remote/transcribe` on the `/remote` and host-child servers (`src/server/asr.zig`)
-  run the owner's `whisper-cli` (and ffmpeg to 16 kHz WAV) with the model `ZINC_WHISPER_MODEL`
-  names (docs/29). `bun run test` runs `tests/dictate.test.ts`.
+  run the owner's `sherpa-onnx-offline` (NVIDIA Parakeet on the CPU; ffmpeg first to
+  16 kHz WAV) with the model folder `ZINC_ASR_MODEL` names (docs/29). `bun run test` runs
+  `tests/dictate.test.ts`.

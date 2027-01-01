@@ -211,14 +211,14 @@ test "idle remote connections leave loopback 16 slots (its /health still answers
     while (http.open_connections.load(.acquire) != max_connections - 16) std.Thread.yield() catch {};
 }
 
-test "transcribe: status and a recording's refusals need no whisper, ffmpeg or network" {
-    // a model file that is not there: speech to text cannot be available whatever else this machine has
-    const saved = pc.c.getenv("ZINC_WHISPER_MODEL");
-    _ = pc.setenv("ZINC_WHISPER_MODEL", "/nonexistent-zinc-asr/model.bin", 1);
+test "transcribe: status and a recording's refusals need no sherpa-onnx-offline, ffmpeg or network" {
+    // a model folder that is not there: speech to text cannot be available whatever else this machine has
+    const saved = pc.c.getenv("ZINC_ASR_MODEL");
+    _ = pc.setenv("ZINC_ASR_MODEL", "/nonexistent-zinc-asr", 1);
     defer if (saved) |v| {
-        _ = pc.setenv("ZINC_WHISPER_MODEL", v, 1);
+        _ = pc.setenv("ZINC_ASR_MODEL", v, 1);
     } else {
-        _ = pc.unsetenv("ZINC_WHISPER_MODEL");
+        _ = pc.unsetenv("ZINC_ASR_MODEL");
     };
     const cfg: ServerConfig = .{ .io = std.testing.io };
     try expectConnection(cfg, "GET /zinc/transcribe HTTP/1.1\r\nHost: localhost\r\n\r\n", "200 OK");
