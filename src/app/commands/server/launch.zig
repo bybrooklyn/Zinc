@@ -166,7 +166,7 @@ const wp = @import("../../../operating_systems/windows/win_proc.zig");
 /// `loading`: the file it writes how far it is into (engine/memory_planner/loading.zig).
 pub fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8, log_path: []const u8, loading: ?[:0]const u8) !Detached {
     if (win) {
-        var f = std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true }) catch return error.SpawnFailed;
+        var f = std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true }) catch return error.LogOpenFailed;
         defer f.close(io);
         _ = wp.writeLogHeader(io, &f, argv);
         const child = try a.create(std.process.Child); // outlives this frame: pollChild and kill use it
@@ -174,8 +174,24 @@ pub fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8,
         child.* = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .{ .file = f }, .stderr = .{ .file = f }, .create_no_window = true }) catch return error.SpawnFailed;
         return .{ .child = child };
     }
+    // The log is opened here, before the fork: a child that cannot open it
+    // used to _exit(127) in silence, and the parent could only say the exec
+    // failed with an empty log tail. Failing here names the log instead.
+    // mode matters: O_CREAT without one made a 000 file the owner cannot read
+    // back, hiding every failure (the log stayed empty). APPEND: under
+    // `systemd-run --scope` the grandchild writes through a fresh file
+    // description at offset 0, which would overwrite earlier lines.
+    // 0600: the argv may carry an --api-key
+    const logp = try a.dupeSentinel(u8, log_path, 0);
+    defer a.free(logp);
+    const log = std.c.open(logp.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .APPEND = true }, @as(std.c.mode_t, 0o600));
+    if (log < 0) return error.LogOpenFailed;
+    _ = libc.fchmod(log, 0o600); // a log left by an older run keeps its old mode otherwise
     const forked = std.c.fork();
-    if (forked != 0) return if (forked > 0) .{ .pid = forked } else error.SpawnFailed;
+    if (forked != 0) {
+        _ = std.c.close(log);
+        return if (forked > 0) .{ .pid = forked } else error.SpawnFailed;
+    }
     // child: new session, log as stdout+stderr from the first byte, detached
     // from the terminal. No chdir: the owner's cwd may hold relative paths in
     // --serve-args (e.g. --model ./m) and selfExe is absolute anyway.
@@ -184,15 +200,6 @@ pub fn spawnDetached(io: std.Io, a: std.mem.Allocator, argv: []const []const u8,
     // after its io pool starts): the caller's allocator may hold a lock taken
     // at fork, so allocate with the lock-free page allocator instead.
     const pa = std.heap.page_allocator;
-    const logp = pa.dupeSentinel(u8, log_path, 0) catch std.c._exit(127);
-    // mode matters: O_CREAT without one made a 000 file the owner cannot read
-    // back, hiding every failure (the log stayed empty). APPEND: under
-    // `systemd-run --scope` the grandchild writes through a fresh file
-    // description at offset 0, which would overwrite earlier lines.
-    // 0600: the argv below may carry an --api-key
-    const log = std.c.open(logp.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .APPEND = true }, @as(std.c.mode_t, 0o600));
-    if (log < 0) std.c._exit(127);
-    _ = libc.fchmod(log, 0o600); // a log left by an older run keeps its old mode otherwise
     _ = std.c.dup2(log, 1);
     _ = std.c.dup2(log, 2);
     const devnull = std.c.open("/dev/null", .{ .ACCMODE = .RDONLY });
@@ -449,9 +456,14 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         } else try out.print("zn: starting Zinc", .{});
         defer std.Io.Dir.cwd().deleteFile(io, loading) catch {};
         try out.flush();
-        const detached = spawnDetached(io, a, argv, log_path, if (o.load != null) loading else null) catch {
-            o.because(std.fmt.allocPrint(a, "its program could not be run (see {s})", .{log_path}) catch "its program could not be run");
-            try out.print("\nzn: could not start `zn serve` (see {s})\n", .{log_path});
+        const detached = spawnDetached(io, a, argv, log_path, if (o.load != null) loading else null) catch |e| {
+            if (e == error.LogOpenFailed) {
+                o.because(try std.fmt.allocPrint(a, "the serve log {s} cannot be opened", .{log_path}));
+                try out.print("\nzn: cannot open the serve log {s}; `zn serve` was not started. Fix it or remove it, then try again.\n", .{log_path});
+            } else {
+                o.because(std.fmt.allocPrint(a, "its program could not be run (see {s})", .{log_path}) catch "its program could not be run");
+                try out.print("\nzn: could not start `zn serve` (see {s})\n", .{log_path});
+            }
             try out.flush();
             return false;
         };

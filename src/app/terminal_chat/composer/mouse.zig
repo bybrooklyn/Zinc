@@ -114,7 +114,7 @@ pub fn unfold(b: *Composer, id: u32) !void {
 pub fn takes(b: *Composer, y: usize, x: usize) bool {
     const d = &b.dock;
     const s = d.front() orelse return false;
-    const h = d.rows - d.h;
+    const h = d.rows -| d.h;
     if (b.row.at(y, x) != null) return true;
     if (d.inJump(y, x) or (y == 0 and h > 0 and s.asked() != null)) return true;
     if (y >= h) {
@@ -224,7 +224,7 @@ pub fn mouse(b: *Composer, m: keys.Mouse) !void {
         return;
     }
     var s = d.front() orelse return;
-    const h = d.rows - d.h;
+    const h = d.rows -| d.h;
     var anchor_at_press: usize = b.ed.cur; // where a Shift+press here extends from, before this press drops it
     if (m.what == .press) {
         b.said_n = 0;

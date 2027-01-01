@@ -19,7 +19,7 @@ const two = [_]Question{
 test "a panel: one question is answered by its choice, its number, its letter or by typing" {
     const a = std.testing.allocator;
     const q = [_]Question{.{ .text = "Allow this?", .other = "No, do this instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "Always" }, .{ .label = "No", .letter = 'n' } } }};
-    for ([_]struct { []const u8, []const u8 }{ .{ "\r", "Yes" }, .{ "\x1b[B\r", "Always" }, .{ "3", "No" }, .{ "n", "No" }, .{ "Y", "Yes" }, .{ "\x1b[Ause make\x7f\x7fx\r", "use max" }, .{ "4then go\r", "then go" } }) |x| {
+    for ([_]struct { []const u8, []const u8 }{ .{ "\r", "Yes" }, .{ "\x1b[B\r", "Always" }, .{ "3\r", "No" }, .{ "n\r", "No" }, .{ "Y\r", "Yes" }, .{ "\x1b[Ause make\x7f\x7fx\r", "use max" }, .{ "4then go\r", "then go" } }) |x| {
         var p: Panel = .init(a, "Ask", &q);
         defer p.deinit();
         try press(&p, x[0]);
@@ -86,7 +86,7 @@ test "a panel: several questions go tab by tab, some with several answers, and e
     defer p.deinit();
     try press(&p, "\r"); // Auto, and on
     try std.testing.expectEqual(@as(usize, 1), p.tab);
-    try press(&p, "1 \x1b[B\r3"); // Tests on and off, Docs, Types
+    try press(&p, "1 \x1b[B\r3 "); // Tests on, Docs, Types on (a digit moves, space marks)
     try std.testing.expect(!p.chose(1, 0) and p.chose(1, 1) and p.chose(1, 2));
     try press(&p, "\x1b[C");
     try std.testing.expect(p.tab == 2 and p.state == .open);
@@ -136,6 +136,49 @@ test "a panel: what it draws, and that it keeps to the window" {
         for (0..d.cursor.?.row) |_| _ = row.next();
         try std.testing.expect(std.mem.endsWith(u8, row.next().?, "wörld"));
     };
+}
+
+test "a panel: a letter or a digit only moves the mark, Enter takes it; a typed sentence grants no always (audit)" {
+    const a = std.testing.allocator;
+    const q = [_]Question{.{ .text = "Run this?", .other = "Say what to do instead", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "Always in this chat", .letter = 'a' }, .{ .label = "No", .letter = 'n' } } }};
+    var p: Panel = .init(a, "Ask", &q);
+    defer p.deinit();
+    try press(&p, "a");
+    try std.testing.expect(p.state == .open and p.cur[0] == 1 and p.picked[0] == 0); // 'a' alone takes nothing
+    try press(&p, "and only the tests");
+    try std.testing.expect(p.state == .open and p.picked[0] == 0); // its letters only moved the mark
+    try press(&p, "2");
+    try std.testing.expect(p.state == .open and p.cur[0] == 1 and p.picked[0] == 0);
+    try press(&p, "\r");
+    var b: [64]u8 = undefined;
+    try std.testing.expect(p.state == .done);
+    try std.testing.expectEqualStrings("Always in this chat", p.answer(&b, 0));
+    // PageUp/PageDown move the mark a page at a time
+    var r: Panel = .init(a, "", &.{.{ .text = "Which?", .other = "", .choices = &.{ .{ .label = "1" }, .{ .label = "2" }, .{ .label = "3" }, .{ .label = "4" }, .{ .label = "5" }, .{ .label = "6" }, .{ .label = "7" }, .{ .label = "8" } } }});
+    defer r.deinit();
+    try r.key(.page_down);
+    try std.testing.expectEqual(@as(usize, 5), r.cur[0]);
+    try r.key(.page_down);
+    try std.testing.expectEqual(@as(usize, 7), r.cur[0]);
+    try r.key(.page_up);
+    try std.testing.expectEqual(@as(usize, 2), r.cur[0]);
+}
+
+test "a panel: a short window keeps the question's start and the marked answer (audit)" {
+    const a = std.testing.allocator;
+    const q = [_]Question{.{ .text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty", .also = "also also also also also also also also also also also also also also also also also also also also also also", .choices = &.{ .{ .label = "Yes" }, .{ .label = "No" } } }};
+    var p: Panel = .init(a, "", &q);
+    defer p.deinit();
+    try press(&p, "\x1b[B"); // the mark on No
+    for ([_]usize{ 8, 6 }) |high| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        defer out.deinit();
+        const d = try p.draw(&out.writer, 40, high, false);
+        try std.testing.expect(std.mem.count(u8, out.written(), "\n") <= high);
+        try std.testing.expect(d.end <= high);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "one two three") != null); // the question's start
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "2. No") != null); // the marked answer
+    }
 }
 
 test "a panel: a key that is typed does not show, and can be read once it is taken" {
@@ -202,7 +245,7 @@ test "a panel: the last page has a row for each question, Up and Enter change on
     const a = std.testing.allocator;
     var p: Panel = .init(a, "Ask", &three);
     defer p.deinit();
-    try press(&p, "\r\x1b[C2"); // the second one stays open
+    try press(&p, "\r\x1b[C2\r"); // the second one stays open
     const d = try shows(&p, 80, 30,
         \\  Ask  Git ✓  Zshrc    Shell ✓ [ Send ]  
         \\
@@ -233,10 +276,10 @@ test "a panel: the last page has a row for each question, Up and Enter change on
     );
     try press(&p, "\r");
     try std.testing.expect(p.tab == 1 and p.state == .open);
-    try press(&p, "1"); // and back, not on to the third
+    try press(&p, "1\r"); // and back, not on to the third
     try std.testing.expect(p.tab == 3 and p.state == .open and p.answered(1));
     try std.testing.expect(!p.click(&d, 4, 5) and p.tab == 2);
-    try press(&p, "1");
+    try press(&p, "1\r");
     try std.testing.expect(p.tab == 3);
     p.turn(-1);
     p.turn(5);

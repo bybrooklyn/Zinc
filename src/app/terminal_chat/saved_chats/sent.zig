@@ -262,6 +262,16 @@ fn answers(c: *const Chat) []const u8 {
 /// on that is another one now all is written anew. When that fails the chat goes on without it.
 pub fn sync(c: *Chat) void {
     c.sent.write(c) catch |e| {
+        // said here, once: `off` keeps write from trying again for this
+        // conversation, and the chat must know its sent copy is not being kept
+        if (c.store) |st| {
+            if (c.conv_id) |id| {
+                var pb: [std.fs.max_path_bytes]u8 = undefined;
+                if (std.fmt.bufPrint(&pb, "{s}/{s}.sent", .{ st.dir, id })) |p| {
+                    c.note("The sent copy of this chat is not saved in {s}: {s}. The chat goes on, but a restart may lose how its last steps were sent.", .{ p, @errorName(e) }) catch {};
+                } else |_| {}
+            }
+        }
         if (e == error.TooLarge) give(c, gone, c.sent.f, "");
         c.sent.close(c);
         c.sent.off = true;

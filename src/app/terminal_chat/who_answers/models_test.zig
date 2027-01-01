@@ -80,14 +80,14 @@ test "models screen: switching in a long chat offers compacting on the old model
     try anthropic(&s);
     try s.g.c.send("hi");
     // just switch: nothing is compacted
-    s.press = &.{"2"};
+    s.press = &.{"2\r"};
     try t.expect(try s.g.c.line("/model claude-opus-5-6"));
     try has(s.g.out.written(), "Claude Opus 5.6 from Anthropic answers now.");
     try t.expect(std.mem.indexOf(u8, s.g.out.written(), "Shortened:") == null);
     // on the new model the chat is written there, and long there too
     try s.g.c.send("again");
     // compact first, on the model that has the chat, then switch
-    s.press = &.{"1"};
+    s.press = &.{"1\r"};
     try t.expect(try s.g.c.line("/model claude-opus-4-8"));
     try has(s.g.out.written(), "Shortened:");
     try has(s.g.out.written(), "Claude Opus 4.8 from Anthropic answers now.");

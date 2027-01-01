@@ -118,7 +118,7 @@ test "begin: asked once, with the memory; always is kept, no lets the last model
     const s = &r.s;
     const c = &s.g.c;
     try s.connect();
-    s.press = &.{"3"};
+    s.press = &.{"3\r"};
     try begin.first(c, .ask);
     try has(s.asked.items, "Start Qwen4 when you type zn chat?");
     try has(s.asked.items, "of memory, and 20 GB is free now.");
@@ -126,7 +126,7 @@ test "begin: asked once, with the memory; always is kept, no lets the last model
     try t.expect(begin.now.load(.acquire) == null and std.mem.eql(u8, c.info.model, "Big One") and s.w.s.d.main == null);
     s.w.answers(&s.g.r, null);
     s.g.r.port = 0;
-    s.press = &.{"1"};
+    s.press = &.{"1\r"};
     try begin.first(c, .ask);
     try t.expect((try Rig.wait()).always and c.own_always);
     const kept = @import("../../../server/api/settings/settings_api.zig").load(s.g.ar.allocator(), io, std.fs.path.dirname(s.w.data).?);
@@ -164,7 +164,7 @@ test "begin: one that does not start says why; the last model is offered, or the
     const s = &r.s;
     try s.connect();
     try r.tmp.dir.writeFile(io, .{ .sub_path = "fails", .data = "" });
-    for ([_][]const u8{ "2", "1" }, [_]begin.End{ .back, .stands }) |key, want| {
+    for ([_][]const u8{ "2\r", "1\r" }, [_]begin.End{ .back, .stands }) |key, want| {
         try begin.first(&s.g.c, .now);
         try t.expect((try Rig.wait()).state.load(.acquire) == .failed);
         s.press = &.{key};

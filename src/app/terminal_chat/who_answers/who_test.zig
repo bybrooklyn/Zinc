@@ -223,7 +223,7 @@ test "who: a no holds, and nobody is asked again" {
     try s.connect();
     s.w.s.d.helper = "at-x/big";
     try s.g.c.changed();
-    s.press = &.{"2"};
+    s.press = &.{"2\r"};
     try s.g.c.send("go");
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, s.asked.items, "May Zinc ask"));
     try t.expect(s.w.s.d.advice == .no and s.f.seen.items.len == 0);
@@ -284,7 +284,7 @@ test "who: with foreign text in the chat a page of a host nobody named is asked 
     try s.w.use(&s.g.r, "at-x/big");
     try s.g.c.changed();
     s.g.k.web = true;
-    s.press = &.{ "2", "2" };
+    s.press = &.{ "2\r", "2\r" };
     try s.g.c.send("go on");
     try has(s.asked.items, "Open this page?");
     try has(s.asked.items, "You have not named this site.");
@@ -310,7 +310,7 @@ test "who: in auto mode a page is opened whatever is in the chat, but for an add
     try s.g.c.changed();
     s.g.k.mode = .auto;
     s.g.k.web = true;
-    s.press = &.{"2"};
+    s.press = &.{"2\r"};
     try s.g.c.send("go on");
     try t.expect(std.mem.indexOf(u8, s.asked.items, "Open this page?") == null);
     try t.expect(std.mem.indexOf(u8, s.f.seen.items[1].body, "has not allowed this address") == null);
@@ -355,7 +355,7 @@ test "who: two pages of one reply are read side by side: asked in turn, results 
     try s.g.c.changed();
     s.g.k.web = true;
     hosts.offer("here", &.{ "http://127.0.0.1:1/4f9a8b7c6d5e4f3a2b1c0d9e", "http://127.0.0.1:2/4f9a8b7c6d5e4f3a2b1c0d9e" });
-    s.press = &.{"2"};
+    s.press = &.{"2\r"};
     try s.g.c.send("go on");
     try t.expect(s.press.len == 0);
     const body = s.f.seen.items[1].body;

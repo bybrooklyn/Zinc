@@ -77,7 +77,16 @@ pub fn unsaved(c: *Chat) !void {
 }
 
 pub fn save(c: *Chat) !void {
-    saved.persist(c) catch |e| try c.fail("Not saved: {s}", .{@errorName(e)});
+    saved.persist(c) catch |e| {
+        // once an episode, with the folder: a healthy-looking chat whose
+        // replies only live in memory must not hide where they are not saved
+        if (c.unsaved_said) return;
+        c.unsaved_said = true;
+        const dir = if (c.store) |s| s.dir else "(no store)";
+        try c.fail("Not saved in {s}: {s}. This chat goes on here, but a restart resumes the older saved copy. Free space or fix that folder, and it saves again at the next message.", .{ dir, @errorName(e) });
+        return;
+    };
+    c.unsaved_said = false;
 }
 
 /// Persist the conversation as it stands (headless runs use this after the reply).

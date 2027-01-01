@@ -320,6 +320,22 @@ test "spawnDetached: child stderr lands in a readable log from byte one; bad exe
     try std.testing.expect(!scopeBusFailure("zn serve: no tokenizer.json"));
 }
 
+test "spawnDetached: a log path that cannot be opened fails in the parent, before any child starts" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, "logdir"); // a directory where the log file should be
+    const bad = try std.fmt.allocPrint(a, "{s}/logdir", .{root});
+    try std.testing.expectError(error.LogOpenFailed, spawnDetached(io, a, &.{ "/bin/sh", "-c", "true" }, bad, null));
+    // and a log in a folder that is not there fails the same way, not as a child's silent 127
+    const missing = try std.fmt.allocPrint(a, "{s}/no/such/serve.log", .{root});
+    try std.testing.expectError(error.LogOpenFailed, spawnDetached(io, a, &.{"/bin/sh"}, missing, null));
+}
+
 test "pi gets --model zinc/<model> unless the user gave one; claude env is complete" {
     const t = std.testing;
     try t.expectEqualStrings(pi_model, piModelArgs(&.{})[1]);

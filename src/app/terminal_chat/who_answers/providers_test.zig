@@ -38,7 +38,7 @@ test "models: an address that wants a key, a wrong one first; the key shows nowh
     for ([_][]const u8{ s.g.out.written(), s.asked.items, try std.Io.Dir.cwd().readFileAlloc(io, s.w.s.file, a, .limited(1 << 20)), try s.g.c.convo.toJson(a), s.f.seen.items[3].body }) |x| try t.expect(std.mem.indexOf(u8, x, "SECRET") == null);
     // its row in YOUR PROVIDERS leads, with Tab, to its key: gone, and back in the list with a word about it
     s.asked.clearRetainingCapacity();
-    s.press = &.{ "\x1b[B\x1b[B\t", "2" };
+    s.press = &.{ "\x1b[B\x1b[B\t", "2\r" };
     try t.expect(try s.g.c.line("/providers"));
     try has(s.asked.items, "type to search");
     try has(s.asked.items, "YOUR PROVIDERS");
@@ -169,11 +169,11 @@ test "models: Tab opens the details, where a favorite is made and taken away" {
     try s.init(&.{}, &.{.{ .kind = "application/json", .body = claudes, .stays = true }});
     defer s.deinit();
     try s.w.s.connect(.{ .id = "anthropic", .url = s.f.url("/v1"), .format = .messages });
-    s.press = &.{ "haiku 4\t", "1" }; // Tab on it: its details, and Favorite in them
+    s.press = &.{ "haiku 4\t", "1\r" }; // Tab on it: its details, and Favorite in them
     try t.expect(try s.g.c.line("/model"));
     try t.expectEqualStrings("claude-haiku-4-5", s.w.s.d.favorites[0].model.id);
     s.asked.clearRetainingCapacity();
-    s.press = &.{ "\t", "1" }; // (the mark is at who answers: Zinc's own)
+    s.press = &.{ "\t", "1\r" }; // (the mark is at who answers: Zinc's own)
     try t.expect(try s.g.c.line("/model"));
     try has(s.asked.items, "Claude Haiku 4.5");
     try t.expect(s.w.s.d.favorites.len == 2);
@@ -200,7 +200,7 @@ test "/config: who helps Qwen when it gets stuck" {
         for (0..11 + @as(usize, @intFromBool(@import("builtin").os.tag == .macos))) |_| keys = keys ++ "\x1b[B";
         break :blk keys ++ "\r";
     };
-    s.press = &.{ row, "3", "haiku 5\r" };
+    s.press = &.{ row, "3\r", "haiku 5\r" };
     try t.expect(try s.g.c.line("/config"));
     try has(s.asked.items, "When Qwen gets stuck   Nobody helps yet");
     try has(s.asked.items, "It asks another model by itself");

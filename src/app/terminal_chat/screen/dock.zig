@@ -174,6 +174,7 @@ pub const Dock = struct {
     cols: usize = 80,
     rows: usize = 24,
     h: usize = 4, // the rows down here
+    small_said: bool = false, // a window too small for the box was said once
     at_row: usize = 1, // the cursor in the box
     at_col: usize = 0,
     hidden: bool = false, // the cursor
@@ -222,12 +223,25 @@ pub const Dock = struct {
     of: std.ArrayList(u8) = .empty,
     of_width: usize = 0,
 
+    /// The real size of the window, and the box clamped into it. No invented
+    /// minimum: a 10-column pane is 10 wide here too, or every row wraps and
+    /// the cursor math is off by the invented margin.
+    pub fn takeSize(d: *Dock, s: term.Size) void {
+        d.cols = @max(s.cols, 1);
+        d.rows = @max(s.rows, 1);
+        d.h = @min(d.h, d.rows -| 2);
+    }
+
+    /// Too small for the box (the line and its rules want about this).
+    pub fn tooSmall(cols: usize, rows: usize) bool {
+        return cols < 16 or rows < 6;
+    }
+
     /// Make room at the bottom; the text goes on over it.
     pub fn start(d: *Dock) void {
         d.w = .{ .vtable = &.{ .drain = drain, .flush = flush }, .buffer = &d.buf };
         const s = term.size(d.fd);
-        d.cols = @max(s.cols, 16);
-        d.rows = @max(s.rows, 6);
+        d.takeSize(s);
         if (d.far) if (term.reopen(d.fd)) |f| {
             d.own_fd = f;
             d.fd = f;
@@ -243,6 +257,10 @@ pub const Dock = struct {
             d.region();
         }
         if (d.keys) d.print("{s}", .{screen.keys_on});
+        if (tooSmall(d.cols, d.rows) and !d.small_said) {
+            d.small_said = true;
+            d.print("This window is only {d} by {d}: too small for the box, so it stays cramped here. Make the window bigger if you can.\n", .{ d.cols, d.rows });
+        }
         d.send();
     }
 
@@ -267,8 +285,8 @@ pub const Dock = struct {
         } else {
             d.begin();
             d.words();
-            d.print("\x1b[m\x1b[{d};1H", .{d.rows - d.h});
-            if (!d.empty) d.addN('\n', d.rows - d.h); // up into the scrollback, not away
+            d.print("\x1b[m\x1b[{d};1H", .{d.rows -| d.h});
+            if (!d.empty) d.addN('\n', d.rows -| d.h); // up into the scrollback, not away
             d.empty = true;
             d.print("\x1b[2J", .{});
             d.region();

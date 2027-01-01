@@ -184,7 +184,7 @@ fn open(b: anytype, y: usize, x: usize) !void {
     shut(b);
     const d = &b.dock;
     const s = d.front() orelse return;
-    const h = d.rows - d.h;
+    const h = d.rows -| d.h;
     if (y >= h or b.asking() or d.inJump(y, x)) return;
     const i = s.at + @as(isize, @intCast(y));
     if (i < 0 or i >= s.rows.items.len) return;

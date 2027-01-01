@@ -262,6 +262,29 @@ test "chat dock: at the start the text and what is known of other chats stand ri
     try std.testing.expect(d.scr.?.at == 0 and d.h == 17 and d.rows - d.h + d.at_row == row_ and d.inRecent(0) == null);
 }
 
+test "chat dock: the real size is taken, even under 16 by 6, and the box stays inside it (audit)" {
+    const a = std.testing.allocator;
+    try std.testing.expect(Dock.tooSmall(10, 5) and Dock.tooSmall(15, 6) and Dock.tooSmall(16, 5));
+    try std.testing.expect(!Dock.tooSmall(16, 6) and !Dock.tooSmall(80, 24));
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 40, .rows = 20, .scr = .{ .gpa = a, .width = 40 } };
+    defer d.free();
+    var past: std.ArrayList(u8) = .empty;
+    try d.scr.?.add("words\n", &past);
+    d.takeSize(.{ .cols = 10, .rows = 5 });
+    try std.testing.expectEqual(@as(usize, 10), d.cols);
+    try std.testing.expectEqual(@as(usize, 5), d.rows);
+    try std.testing.expect(d.h <= 3); // clamped into the real height, not the old invented 6
+    d.scr.?.resize(10) catch {};
+    d.stale = true;
+    d.show(.{ .line = "typed", .cur = 5, .mode = "auto" });
+    try std.testing.expect(d.h <= d.rows);
+    try std.testing.expect(d.was.n <= d.rows);
+    // and a tiny size clamps the box away instead of underflowing
+    d.takeSize(.{ .cols = 3, .rows = 2 });
+    try std.testing.expectEqual(@as(usize, 0), d.h);
+    try std.testing.expectEqual(@as(usize, 3), d.cols);
+}
+
 test "chat dock: a chunk is written up to its last whole character and sequence" {
     for ([_]struct { []const u8, usize }{
         .{ "abc", 3 },             .{ "ab\x1b", 2 },        .{ "ab\x1b[1", 2 },  .{ "ab\x1b[1m", 6 },
