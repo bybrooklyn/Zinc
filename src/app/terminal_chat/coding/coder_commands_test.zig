@@ -178,6 +178,64 @@ test "coder: a command is waited for two minutes at most, however long the model
     try has(g.s.seen.items[1], "It is still running and goes on in the background as job 1.");
 }
 
+test "coder: a loop in the background is named short, never sleep, and its command only on expand" {
+    if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
+    var g: Rig = undefined;
+    const one = "{\\\"command\\\":\\\"for i in 1 2 3; do sleep 3; echo tick; done\\\",\\\"background\\\":true}";
+    try g.init(&.{ comptime calls(&.{.{ "run_command", one }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.mode = .auto;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    try g.c.send("go");
+    const j = jobs.get(1).?;
+    try testing.expectEqualStrings("tick", j.name); // the same name in the row, the waiting line and the step
+    try testing.expect(std.mem.indexOf(u8, j.o.command, "for i in 1 2 3") != null); // kept for the view that opens it
+    try has(g.out.written(), "Started 1 job");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "for i in") == null);
+    try g.c.disp.expandLast();
+    try has(g.out.written(), "for i in 1 2 3; do sleep 3; echo tick; done");
+}
+
+test "coder: waiting for a job is bounded as a command is, however long the model asks" {
+    var g: Rig = undefined; // (on the whole machine: no sandbox to wait for)
+    try g.init(&.{ comptime calls(&.{ .{ "run_command", "{\\\"command\\\":\\\"sleep 30\\\",\\\"background\\\":true}" }, .{ "background", "{\\\"job\\\":1,\\\"timeout\\\":900}" } }), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.whole = true;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    g.k.waits_s = 1;
+    const t0 = std.Io.Clock.awake.now(io).nanoseconds;
+    try g.c.send("go");
+    try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s);
+    try has(g.s.seen.items[1], "Job 1 is still running,");
+    try testing.expectEqualStrings("Waiting 30 s", jobs.get(1).?.name);
+}
+
+test "coder: on the whole machine a command is waited for as long as in a project, then goes to the background" {
+    var g: Rig = undefined;
+    try g.init(&.{ comptime calls(&.{.{ "run_command", "{\\\"command\\\":\\\"sleep 30\\\",\\\"timeout\\\":900}" }}), says("ok") });
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.k.whole = true;
+    g.k.cache = try std.fmt.allocPrint(a, "{s}/cache", .{g.undo_dir});
+    g.k.tmp = try std.fmt.allocPrint(a, "{s}/tmp", .{g.undo_dir});
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = testing.allocator, .io = io };
+    g.k.jobs = &jobs;
+    g.k.waits_s = 1;
+    const t0 = std.Io.Clock.awake.now(io).nanoseconds;
+    try g.c.send("go");
+    try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s);
+    try has(g.s.seen.items[1], "It is still running and goes on in the background as job 1.");
+    try testing.expectEqualStrings("Waiting 30 s", jobs.get(1).?.name);
+}
+
 test "coder: how a command ended: nothing printed is said, a search without a hit is no failure, a test that failed is" {
     if (@import("../../../agent_tools/sandbox/sandbox.zig").check(testing.allocator, io) != null) return error.SkipZigTest;
     var g: Rig = undefined;

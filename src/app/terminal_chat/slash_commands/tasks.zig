@@ -17,7 +17,7 @@ pub fn list(s: *Jobs, a: std.mem.Allocator, out: *std.ArrayList(Item), after: ?u
         const j = if (old) all[all.len - 1 - i] else all[i];
         if (j.done.load(.acquire) != old or j.id <= after orelse 0) continue;
         const how = if (old) ended(j) else "";
-        const name = @import("../subagents/does.zig").command(j.name);
+        const name = std.mem.trim(u8, j.name[0 .. std.mem.indexOfScalar(u8, j.name, '\n') orelse j.name.len], " \t"); // already the job's short name
         try out.append(a, .{
             .key = .{ .job = true, .id = j.id },
             .name = try std.fmt.allocPrint(a, "Job {d}: {s}", .{ j.id, name[0 .. std.mem.indexOfScalar(u8, name, '\n') orelse name.len] }),
@@ -100,6 +100,7 @@ test "tasks: those that run are in the list, with their time so far" {
         j.id = @intCast(i * 7);
         j.io = std.testing.io;
         j.name = "cargo build --release";
+        if (i == 1) j.name = "Waiting for the test server to come up";
         j.done = .init(i == 2);
         j.from = @intCast(@divTrunc(std.Io.Clock.awake.now(std.testing.io).nanoseconds, std.time.ns_per_ms));
     }
@@ -111,7 +112,7 @@ test "tasks: those that run are in the list, with their time so far" {
     var all: std.ArrayList(Item) = .empty;
     try list(&s, ar.allocator(), &all, null);
     try std.testing.expectEqual(@as(usize, 1), all.items.len);
-    try std.testing.expectEqualStrings("Job 7: cargo build --release", all.items[0].name);
+    try std.testing.expectEqualStrings("Job 7: Waiting for the test server to come up", all.items[0].name);
     try std.testing.expect(all.items[0].key.job and all.items[0].ms.? < 60_000);
     out[1].got = error.Unfinished; // the one that has ended, for who asks
     try list(&s, ar.allocator(), &all, 14); // (it was an earlier chat's)

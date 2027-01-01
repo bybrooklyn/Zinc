@@ -103,10 +103,17 @@ pub fn plainTask(buf: []u8, cmd_: []const u8) []const u8 {
         nt += 1;
     }
     var at: usize = 0;
+    var slept: []const u8 = ""; // a sleep only waits: what comes after it is what the line is about
     while (at < nt) {
         const t = toks[at];
         if (std.mem.eql(u8, t, ";") or does.assigns(t)) {
             at += 1;
+            continue;
+        }
+        if (among(base(t), &.{ "sleep", "wait" })) {
+            if (slept.len == 0 and at + 1 < nt and isDuration(toks[at + 1])) slept = toks[at + 1];
+            at += 1;
+            while (at < nt and !std.mem.eql(u8, toks[at], ";")) at += 1;
             continue;
         }
         if (among(t, &.{ "cd", "pushd", "export", "set", "source", "." })) { // to the next simple command
@@ -126,7 +133,7 @@ pub fn plainTask(buf: []u8, cmd_: []const u8) []const u8 {
             if (at < nt) at += 1;
             continue;
         }
-        if (among(t, &.{ "then", "do", "else", "time" })) {
+        if (among(t, &.{ "then", "do", "else", "time", "done", "fi", "esac" })) {
             at += 1;
             continue;
         }
@@ -156,7 +163,11 @@ pub fn plainTask(buf: []u8, cmd_: []const u8) []const u8 {
         break;
     }
     if (at >= nt) {
-        w.print("Running {s}", .{cmd[0..@min(cmd.len, 80)]}) catch {};
+        if (slept.len > 0) {
+            w.writeAll("Waiting ") catch {};
+            w.writeAll(slept) catch {};
+            if (allDigits(slept)) w.writeAll(" s") catch {};
+        } else w.print("Running {s}", .{cmd[0..@min(cmd.len, 80)]}) catch {};
         return text.completePrefix(w.buffered());
     }
     const prog = toks[at];

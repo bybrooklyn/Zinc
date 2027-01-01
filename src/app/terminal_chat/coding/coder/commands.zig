@@ -26,6 +26,7 @@ const pr_wish = @import("../../permissions/pr_wish.zig");
 const allowed = @import("../../permissions/allowed.zig");
 const undo_watch = @import("../../../../agent_tools/undo/undo_watch.zig");
 const apart = @import("../../subagents/apart.zig");
+const does = @import("../../subagents/does.zig");
 pub const Stay = @import("../../../../agent_tools/undo/undo.zig").Stay;
 const takeback = @import("../../saved_chats/takeback.zig");
 const coder = @import("../coder.zig");
@@ -336,8 +337,9 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     if (installs) opts.timeout_s = @max(limit_s, c.limit(600)); // it does not go on in the background
     const began = std.Io.Clock.real.now(c.project.io).nanoseconds;
     var late = false;
+    const job_name = try does.name(a, cmd); // short, everywhere the job is named; the command itself is in `opts`
     const ran = if (if (installs or rooting or screen != null) null else c.jobs) |s| blk: {
-        const j = s.start(first, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
+        const j = s.start(job_name, opts) catch |e| break :blk @as(anyerror!shell_zig.Out, e);
         // (one meant for the background still gets a moment: most mistakes show at once)
         apart.wait(sink, true);
         const over = s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true;
@@ -422,13 +424,13 @@ pub fn anywhere(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Res
     const first = try plainly.of(a, std.mem.sliceTo(cmd, '\n'));
     if (sink.tool_start) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Run ", first }));
     const asked = tool.yes(o, "background");
-    const limit_s = c.limit(count(o, "timeout", c.waits_s));
+    const limit_s = c.limit(@min(count(o, "timeout", c.waits_s), if (c.jobs != null and c.tmp != null) c.waits_s else 1800)); // past that it goes on in the background, as in a project
     const peek = sink.peek orelse &c.peek;
     const opts: shell_zig.Options = .{ .root = c.project.root, .command = cmd, .outside = true, .leave = true, .cache = cache, .tmp = c.tmp, .net = .open, .timeout_s = limit_s, .stop = sink.stop, .stop_ctx = sink.ctx, .peek = peek, .peek_n = peek.begin() };
     apart.wait(sink, true);
     defer apart.wait(sink, false);
     const r = if (c.jobs) |s| blk: {
-        const j = s.start(first, opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+        const j = s.start(try does.name(a, cmd), opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
         if (!(s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true)) return c.goesOn(a, j, asked);
         defer j.drop();
         var r = j.got catch |e| return bad(a, "run_command", shell_zig.inWords(e));
@@ -503,7 +505,8 @@ pub fn background(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !R
     if (std.mem.eql(u8, tool.str(o, "do") orelse "wait", "stop")) j.halt.store(true, .release);
     if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "Waiting for job {d}: {s}", .{ j.id, j.name }));
     const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
-    const most = @as(i96, c.limit(count(o, "timeout", 600))) * std.time.ns_per_s;
+    // one wait is bounded as a command's is: after that the turn goes on, and the job's end is told
+    const most = @as(i96, c.limit(@min(count(o, "timeout", 600), c.waits_s))) * std.time.ns_per_s;
     while (!j.done.load(.acquire)) {
         apart.nap(c, sink, 30);
         if (sink.stop(sink.ctx)) return .{ .ok = false, .text = "The user stopped the waiting. The job goes on.", .summary = try std.fmt.allocPrint(a, "Stopped waiting for job {d}", .{j.id}) };
