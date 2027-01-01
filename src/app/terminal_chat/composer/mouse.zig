@@ -9,6 +9,9 @@ const clip_zig = @import("../typing/clip.zig");
 const at_mouse = @import("../typing/at_mouse.zig");
 const loop = @import("../loop.zig");
 const Composer = loop.Composer;
+const pictures_zig = @import("../screen/pictures.zig");
+const Sheet = @import("../screen/dock.zig").Sheet;
+const libc = @import("../../../operating_systems/pc.zig").c;
 pub const of = Composer.of;
 
 pub fn hold(ctx: *anyopaque, on: bool) void {
@@ -108,6 +111,70 @@ pub fn unfold(b: *Composer, id: u32) !void {
     if (!try s.open(id, o.items, got == .all)) b.say("that is all of it");
 }
 
+/// A picture clicked in the text: it stands large, in a sheet of its own over the chat, until
+/// a click in the text or Esc. False: nothing to enlarge (no own screen, no copy kept, or it
+/// already stands as large as the window takes). The caller holds the dock's lock, as `mouse` is called.
+pub fn openBig(b: *Composer, id: u24) !bool {
+    const d = &b.dock;
+    if (d.scr == null or b.pane() != null or b.big != null) return false;
+    const text_h = d.rows -| d.h;
+    if (text_h < 6) return false;
+    const look: pictures_zig.Look = .{ .width = d.cols -| 1, .indent = 2, .cell = pictures_zig.cellSize(1), .home = if (libc.getenv("HOME")) |h| std.mem.span(h) else "", .rows = text_h -| 3 };
+    const sheet = try b.c.gpa.create(Sheet);
+    sheet.* = .{ .scr = .{ .gpa = b.c.gpa, .th = d.th, .width = d.cols } };
+    var made = false;
+    defer if (!made) {
+        sheet.deinit();
+        b.c.gpa.destroy(sheet);
+    };
+    var ar: std.heap.ArenaAllocator = .init(b.c.gpa);
+    defer ar.deinit();
+    var w: std.Io.Writer.Allocating = .init(ar.allocator());
+    // (the chat's thread keeps its pictures under its lock, and that lock comes before the dock's:
+    // let the dock's go while the large one is made, as `unfold` does)
+    var g: [2]usize = .{ 0, 0 };
+    var big_id: u24 = 0;
+    {
+        d.unlock();
+        defer d.lock();
+        const disp = &b.c.disp;
+        disp.lock.lockUncancelable(b.c.io);
+        defer disp.lock.unlock(b.c.io);
+        const kept = disp.pics.find(id) orelse return false;
+        const s = kept.*;
+        g = pictures_zig.bigGrid(s.pic.w, s.pic.h, look.cell, look.width -| (look.indent + 2), look.rows);
+        if (g[0] == 0 or (g[0] <= s.cols and g[1] <= s.rows)) return false;
+        big_id = disp.pics.showBig(b.c.gpa, b.c.io, &w.writer, s.pic, look) catch return false;
+    }
+    sheet.keep(w.written());
+    d.takeSheet(sheet, true);
+    at_mouse.shut(b);
+    b.big = .{ .sheet = sheet, .id = big_id, .cols = g[0], .rows = g[1] };
+    made = true;
+    d.turnTo(sheet);
+    b.from = null;
+    b.line_from = null;
+    b.clicked = null;
+    return true;
+}
+
+/// The chat again, and the large picture out of the terminal's memory. No lock is taken:
+/// the caller holds it (a key, a click, or the chat's own thread through `leaf`).
+pub fn closeBig(b: *Composer) void {
+    const x = b.big orelse return;
+    b.big = null;
+    at_mouse.shut(b);
+    b.dock.turnTo(null);
+    var buf: [64]u8 = undefined;
+    if (std.fmt.bufPrint(&buf, "\x1b_Ga=d,d=I,q=2,i={d}\x1b\\", .{x.id})) |s| b.dock.raw(s) else |_| {}
+    x.sheet.deinit();
+    b.c.gpa.destroy(x.sheet);
+    b.from = null;
+    b.line_from = null;
+    b.clicked = null;
+    b.dock.marked();
+}
+
 /// A click down here: the cursor to that letter, a row of the menu into the line, the mark to an
 /// answer, and the marked answer is taken.
 /// Whether it shows that a click there takes something: for the hand.
@@ -121,6 +188,7 @@ pub fn takes(b: *Composer, y: usize, x: usize) bool {
         if (b.asking()) return if (d.inPanel(y - h)) |row| b.panel.?.takes(&b.drawn, row, x) else false;
         return !b.ed.pasting and !b.ed.searching and (d.inRecent(y - h) != null or d.inUnder(y - h) != null or d.inMenu(y - h) != null);
     }
+    if (s.pictureAt(s.spot(@intCast(y), x)) != null) return true; // (a picture takes a click: it stands large)
     var buf: [4096]u8 = undefined; // (a longer line is no link)
     var fba: std.heap.FixedBufferAllocator = .init(&buf);
     return s.takes(fba.allocator(), s.spot(@intCast(y), x));
@@ -216,6 +284,15 @@ fn copySel(b: *Composer) !void {
 /// typed, two presses its word, three its line, and Shift+press extends the mark.
 pub fn mouse(b: *Composer, m: keys.Mouse) !void {
     const d = &b.dock;
+    if (b.big != null) { // a picture stands large: a click in the text (or a right one) puts it back
+        const h = d.rows -| d.h;
+        if ((m.what == .press or m.what == .menu) and m.y < h) {
+            b.closeBig();
+            return;
+        }
+        if ((m.what == .drag or m.what == .release or m.what == .move) and b.line_from == null) return;
+        // (down here, and the wheel, go on as ever: over the sheet, or the line)
+    }
     if (try at_mouse.mouse(b, m)) {
         if (m.what == .press) {
             b.line_from = null;
@@ -244,7 +321,9 @@ pub fn mouse(b: *Composer, m: keys.Mouse) !void {
         b.clicked = null;
         s.mark = null;
         b.from = if (m.y < h) s.spot(m.y, m.x) else null;
-        if (b.from) |p| if (b.clicks > 1) s.grow(p, b.clicks > 2);
+        if (b.from) |p| { // (a picture is one click, however quick the last was: a drag still marks, below)
+            if (s.pictureAt(p) != null) b.clicks = 1 else if (b.clicks > 1) s.grow(p, b.clicks > 2);
+        }
         d.marked();
     }
     if (m.y >= h) switch (m.what) { // down here
@@ -301,6 +380,10 @@ pub fn mouse(b: *Composer, m: keys.Mouse) !void {
             b.from = null;
             if (s.mark == null) { // a click, and nothing was marked
                 if (b.clicks != 1) return;
+                if (s.pictureAt(at)) |pid| { // (on a picture: larger, or nothing when it cannot be; never what stands under it)
+                    _ = try b.openBig(pid);
+                    return;
+                }
                 b.clicked = at;
                 b.open_at = if (s.stepAt(at).more) 0 else b.click_at + 250;
                 return;

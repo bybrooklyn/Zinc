@@ -141,7 +141,7 @@ pub fn heldBack(b: *Composer) bool {
 pub fn draw(b: *Composer, sb: *info.Bar) void {
     const now = term.nowMs();
     if (b.panel != null and now >= b.typing) b.stand(now);
-    b.dock.turnTo(if (b.pane()) |p| &p.sheet else null);
+    b.dock.turnTo(if (b.pane()) |p| &p.sheet else if (b.big) |x| x.sheet else null);
     if (b.pane() != null) return b.drawView(sb, now) catch {};
     b.ed.width = b.dock.cols - 3;
     b.menu.jobs = if (b.jobs()) |s| s.any() else false;

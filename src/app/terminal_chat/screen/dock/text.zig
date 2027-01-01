@@ -141,9 +141,7 @@ pub fn takeSheet(d: *Dock, s: *Sheet, all: bool) void {
     const n = whole(s.pend.items);
     if (n > 0) {
         if (lastShown(s.pend.items[0..n])) |b| s.fresh = b == '\n';
-        var none: std.ArrayList(u8) = .empty; // (it draws no pictures)
-        defer none.deinit(d.gpa);
-        s.scr.add(s.pend.items[0..n], &none) catch {};
+        s.scr.add(s.pend.items[0..n], &s.past) catch {}; // (a picture's data waits in `past`, for when the sheet shows)
         s.pend.replaceRangeAssumeCapacity(0, n, &.{});
         if (d.over != s or !d.rung()) s.scr.lit = null else if (s.scr.lit != null) d.stream.came(term.nowMs(), s.scr.dark());
         if (d.over != s) return;
@@ -235,6 +233,10 @@ pub fn grown(d: *Dock, x: *const screen.Screen) void {
 pub fn passed(d: *Dock) void {
     d.o.appendSlice(d.gpa, d.past.items) catch {};
     d.past.clearRetainingCapacity();
+    if (d.over) |s| { // (the sheet that shows: its pictures go out before its rows)
+        d.o.appendSlice(d.gpa, s.past.items) catch {};
+        s.past.clearRetainingCapacity();
+    }
     d.pen.at = null;
 }
 

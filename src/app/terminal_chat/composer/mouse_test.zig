@@ -505,6 +505,89 @@ test "chat composer: a drag over wrapped rows of the line marks across them" {
     try std.testing.expectEqualStrings("aaaa bbbb dd", b.ed.line()); // (10..17 of it went)
 }
 
+test "chat composer: a click on a picture stands it large; a click or Esc puts it back; a drag still marks" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    const d = &b.dock;
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const picmod = @import("../../../agent_tools/files/picture.zig");
+    const pic = picmod.open("shots/wide.png", try picmod.sample(a, 300, 60)).ok;
+    x.c.disp.dock(&d.w, &b.theme);
+    d.start();
+    x.c.disp.flows = true;
+    x.c.disp.color = true;
+    x.c.disp.width = 100;
+    x.c.disp.pics.first = 0x010203;
+    d.cols = 100;
+    d.rows = 30;
+    d.h = 4;
+    if (d.scr) |*s| s.width = 100;
+    try d.scr.?.add("  words here\n", &d.past);
+    // no pictures in this terminal: nothing stands, and nothing is kept
+    try std.testing.expect(!try x.c.disp.pictures(&.{pic}));
+    try std.testing.expectEqual(@as(usize, 0), x.c.disp.pics.saved.items.len);
+    // pictures drawn: a cell of one is there, and the hand takes it
+    x.c.disp.pics.on = true;
+    try std.testing.expect(try x.c.disp.pictures(&.{pic}));
+    const saved = x.c.disp.pics.find(0x010203).?;
+    const small_cols, const small_rows = .{ saved.cols, saved.rows };
+    _ = x.shows("");
+    const s = d.front().?;
+    const Spot = @import("../screen/screen.zig").Spot;
+    var at: Spot = .{ .row = 0, .col = 0 };
+    var found = false;
+    outer: for (0..s.rows.items.len) |r| for (0..100) |c| if (s.pictureAt(.{ .row = r, .col = c })) |pid| {
+        try std.testing.expectEqual(@as(u24, 0x010203), pid);
+        at = .{ .row = r, .col = c };
+        found = true;
+        break :outer;
+    };
+    try std.testing.expect(found);
+    const y: u16 = @intCast(@as(isize, @intCast(at.row)) - s.at);
+    try std.testing.expect(b.takes(y, @intCast(at.col)));
+    const tap = struct {
+        fn f(c: *Composer, yy: u16, xx: u16) !void {
+            try let(c, .{ .what = .press, .y = yy, .x = xx });
+            try let(c, .{ .what = .release, .y = yy, .x = xx });
+        }
+    };
+    // a drag from it marks, as ever, and stands nothing large
+    try b.mouse(.{ .what = .press, .y = y, .x = @intCast(at.col) });
+    try b.mouse(.{ .what = .drag, .y = y, .x = @intCast(at.col + 2) });
+    try std.testing.expect(d.front().?.mark != null);
+    try let(b, .{ .what = .release, .y = y, .x = @intCast(at.col + 2) });
+    try std.testing.expect(b.big == null);
+    d.front().?.mark = null;
+    // a click: large, over the chat, and wider and taller than the small one, and fitting the window
+    try tap.f(b, y, @intCast(at.col));
+    try std.testing.expect(b.big != null);
+    try std.testing.expect(b.big.?.cols > small_cols and b.big.?.rows > small_rows);
+    try std.testing.expect(d.over == b.big.?.sheet);
+    try std.testing.expect(d.front() == &b.big.?.sheet.scr);
+    try std.testing.expect(b.big.?.rows + 3 <= d.rows - d.h);
+    try std.testing.expect(b.big.?.cols + 4 <= d.cols);
+    // the wheel does not put it back
+    try b.mouse(.{ .what = .up, .y = 3, .x = 3 });
+    try std.testing.expect(b.big != null);
+    // a click in the text puts it back, and the release after it opens nothing under it
+    try b.mouse(.{ .what = .press, .y = y, .x = @intCast(at.col) });
+    try std.testing.expect(b.big == null and d.over == null);
+    try b.mouse(.{ .what = .release, .y = y, .x = @intCast(at.col) });
+    try std.testing.expect(b.big == null and b.clicked == null);
+    // a click stands it large again, however soon after the last; Esc puts it back
+    try tap.f(b, y, @intCast(at.col));
+    try std.testing.expect(b.big != null);
+    try b.key(.escape);
+    try std.testing.expect(b.big == null and d.over == null);
+    // and the text is the chat's own again, picture cells and all
+    _ = x.shows("");
+    try std.testing.expect(d.front().?.pictureAt(at) != null);
+}
+
 test "chat composer: a paste mark in the line is taken whole by two presses, copied in full, and deleted whole" {
     var env: FarEnv = .{};
     env.begin();

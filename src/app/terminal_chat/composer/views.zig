@@ -84,6 +84,7 @@ pub fn pane(b: *const Composer) ?*Pane {
 }
 
 pub fn openView(b: *Composer, key_: under_zig.Key) !void {
+    if (b.big != null) b.closeBig();
     if (b.dock.scr == null) return b.say("to look inside, set Stays after leaving to Nothing in /config");
     var l: Look = undefined;
     if (key_.job) {

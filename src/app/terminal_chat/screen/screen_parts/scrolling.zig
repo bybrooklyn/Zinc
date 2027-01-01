@@ -247,6 +247,50 @@ pub fn spot(s: *const Screen, y: isize, col: usize) Spot {
     return .{ .row = @intCast(i), .col = col };
 }
 
+/// The id of the picture at a spot, from the colour its cells carry (pictures.zig); null: none.
+pub fn pictureAt(s: *const Screen, p: Spot) ?u24 {
+    if (p.row >= s.rows.items.len) return null;
+    const r = s.rows.items[p.row];
+    const b = s.b.items;
+    var col = s.textAt(r);
+    var fg: u24 = 0;
+    var k: usize = r.from;
+    while (k < r.to) {
+        if (b[k] == 0x1b) {
+            const e = b[k..][0..seq(b[k..r.to])];
+            if (e.len > 2 and e[1] == '[' and e[e.len - 1] == 'm') fg = fgOf(e[2 .. e.len - 1], fg);
+            k += e.len;
+            continue;
+        }
+        const j = text.next(b, k);
+        if (std.mem.startsWith(u8, b[k..j], "\u{10eeee}")) {
+            if (col == p.col) return if (fg > 0) fg else null;
+            if (col > p.col) return null;
+        }
+        col += text.seqWidth(b[k..j]);
+        if (col > p.col and !std.mem.startsWith(u8, b[k..j], "\u{10eeee}")) return null;
+        k = j;
+    }
+    return null;
+}
+
+/// The 24-bit colour in an SGR (38;2;r;g;b, or 0/39 for none), starting from `was`.
+fn fgOf(p: []const u8, was: u24) u24 {
+    var fg = was;
+    var it = std.mem.splitScalar(u8, p, ';');
+    while (it.next()) |t| {
+        const n = std.fmt.parseInt(u32, t, 10) catch continue;
+        if (n == 0 or n == 39) fg = 0 else if (n == 38) {
+            if (!std.mem.eql(u8, it.next() orelse continue, "2")) continue;
+            const r = std.fmt.parseInt(u24, it.next() orelse continue, 10) catch continue;
+            const g = std.fmt.parseInt(u24, it.next() orelse continue, 10) catch continue;
+            const bl = std.fmt.parseInt(u24, it.next() orelse continue, 10) catch continue;
+            fg = r << 16 | g << 8 | bl;
+        }
+    }
+    return fg;
+}
+
 /// Mark the word (or, `line`, all of the line) at a spot.
 pub fn grow(s: *Screen, p: Spot, line: bool) void {
     if (p.row >= s.rows.items.len) return;

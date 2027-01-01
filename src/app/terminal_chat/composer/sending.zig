@@ -282,6 +282,7 @@ pub fn leaf(ctx: *anyopaque, x: ?screen.Screen) ?screen.Screen {
     b.dock.lock();
     defer b.dock.unlock();
     at_mouse.shut(b);
+    if (b.big != null) b.closeBig();
     b.clicked = null; // (places in the old one)
     b.from = null;
     return b.dock.swap(x);

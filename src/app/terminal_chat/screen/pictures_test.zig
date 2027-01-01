@@ -168,10 +168,66 @@ test "pictures: one passes the dock in one piece" {
         if (n <= 0) break;
         try got.appendSlice(a, buf[0..@intCast(n)]);
     }
+    p.done(testing.allocator);
     p = .{ .first = 7 };
     const alone = (try drawn(a, &p, &.{x}, .{ .width = 60, .cell = cell })).?;
     try testing.expect(alone.len > 8192); // more than the dock's buffer, and than one piece
     try testing.expect(std.mem.indexOf(u8, got.items, alone) != null);
+}
+
+test "pictures: a big grid fits where it is told and keeps the shape" {
+    for ([_]struct { w: usize, h: usize, room: usize, rows: usize, want: [2]usize }{
+        .{ .w = 300, .h = 60, .room = 96, .rows = 20, .want = .{ 96, 10 } },
+        .{ .w = 60, .h = 300, .room = 96, .rows = 20, .want = .{ 8, 20 } },
+        .{ .w = 16, .h = 16, .room = 20, .rows = 6, .want = .{ 12, 6 } },
+        .{ .w = 4000, .h = 3000, .room = 500, .rows = 200, .want = .{ 297, 111 } }, // (297: every mark there is)
+    }) |c| try testing.expectEqual(c.want, pictures.bigGrid(c.w, c.h, cell, c.room, c.rows));
+    try testing.expectEqual([2]usize{ 0, 0 }, pictures.bigGrid(0, 10, cell, 10, 10));
+    try testing.expectEqual([2]usize{ 0, 0 }, pictures.bigGrid(10, 10, cell, 0, 10));
+    try testing.expectEqual([2]usize{ 0, 0 }, pictures.bigGrid(10, 10, cell, 10, 0));
+}
+
+test "pictures: a kept picture stands large under a new id, and a cell on it names the small one" {
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var p: pictures.Pictures = .{ .first = 0x010203 };
+    defer p.done(a);
+    const x = picture.open("shots/wide.png", try picture.sample(a, 300, 60)).ok;
+    const small = (try drawn(a, &p, &.{x}, .{ .width = 100, .indent = 2, .cell = cell })).?;
+    const saved = p.find(0x010203) orelse return error.NotKept;
+    try testing.expect(saved.cols < 96 and saved.rows < 20);
+    var out: std.Io.Writer.Allocating = .init(a);
+    const big_id = try p.showBig(a, io, &out.writer, saved.pic, .{ .width = 100, .indent = 2, .cell = cell, .rows = 20 });
+    try testing.expect(big_id != 0x010203);
+    const seen_big = try seen(a, out.written());
+    const g = pictures.bigGrid(300, 60, cell, 96, 20);
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, seen_big, "\n"), '\n');
+    var first: ?[]const u8 = null;
+    while (lines.next()) |l| {
+        try testing.expect(@import("text.zig").width(l) <= 100);
+        if (std.mem.indexOf(u8, l, "#") != null) {
+            try testing.expectEqual(g[0], std.mem.count(u8, l, "#"));
+            if (first == null) first = l;
+        }
+    }
+    try testing.expect(first != null);
+    var head: [80]u8 = undefined;
+    const want_head = try std.fmt.bufPrint(&head, "\x1b_Ga=T,U=1,q=2,f=100,i={d},c={d},r={d},m=0;", .{ big_id, g[0], g[1] });
+    try testing.expect(std.mem.indexOf(u8, out.written(), want_head) != null);
+    try testing.expect(p.find(big_id) == null); // (the large one's copy is the small one's, kept once)
+    // a cell of the small one, in a screen: its id, and the frame beside it has none
+    var s: @import("screen.zig").Screen = .{ .gpa = a, .width = 100 };
+    defer s.deinit();
+    var past: std.ArrayList(u8) = .empty;
+    defer past.deinit(a);
+    try s.add(small, &past);
+    try testing.expectEqual(@as(?u24, 0x010203), s.pictureAt(.{ .row = 1, .col = 3 }));
+    try testing.expectEqual(@as(?u24, 0x010203), s.pictureAt(.{ .row = 1, .col = 3 + saved.cols - 1 }));
+    try testing.expect(s.pictureAt(.{ .row = 1, .col = 2 }) == null);
+    try testing.expect(s.pictureAt(.{ .row = 1, .col = 3 + saved.cols }) == null);
+    try testing.expect(s.pictureAt(.{ .row = 0, .col = 3 }) == null);
+    try testing.expect(s.pictureAt(.{ .row = 99, .col = 3 }) == null);
 }
 
 test "pictures: every mark that names a cell takes no room, so two wide pictures keep their rows" {
@@ -184,10 +240,15 @@ test "pictures: every mark that names a cell takes no room, so two wide pictures
     defer line.deinit(a);
     for (0..2) |_| {
         try line.appendSlice(a, " │");
-        for (pictures.marks) |m| try line.print(a, "\u{10eeee}{u}{u}", .{ pictures.marks[0], m });
+        for (pictures.marks[0..40]) |m| try line.print(a, "\u{10eeee}{u}{u}", .{ pictures.marks[0], m });
         try line.appendSlice(a, "│");
     }
-    try testing.expectEqual(2 * (pictures.marks.len + 3), @import("text.zig").width(line.items));
+    try testing.expectEqual(2 * (40 + 3), @import("text.zig").width(line.items));
+    for (pictures.marks) |m| { // every mark, at the last column as at the first: its cell is one column
+        var cell_line: [32]u8 = undefined;
+        const one = try std.fmt.bufPrint(&cell_line, "\u{10eeee}{u}{u}", .{ m, pictures.marks[0] });
+        try testing.expectEqual(@as(usize, 1), @import("text.zig").width(one));
+    }
     try line.append(a, '\n');
     try s.add(line.items, &past);
     try testing.expectEqual(@as(usize, 1), s.rows.items.len);
