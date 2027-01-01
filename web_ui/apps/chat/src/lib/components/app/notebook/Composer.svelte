@@ -3,6 +3,7 @@
 	import { Square, X } from '@lucide/svelte';
 	import { ChatAttachmentsList, ChatFormActionsAdd, ChatFormInputFileInputInvisible, ZincContextGauge } from '#lib/components/app/index.ts';
 	import { offered, takePrompt } from '#lib/components/app/zinc/rich/rich-prompt.svelte.ts';
+	import { placeOffered } from '#lib/components/app/zinc/rich/place-offered.ts';
 	import { OPEN_OVERLAY_SELECTOR, SETTING_CONFIG_DEFAULT } from '#lib/constants/index.ts';
 	import { setChatFormActionsContext } from '#lib/contexts/index.ts';
 	import { KeyboardKey, MimeTypeText } from '#lib/enums/index.ts';
@@ -216,10 +217,12 @@
 	});
 
 	// a rich answer's button puts its prompt in the box, not sent
+	let put = ''; // the line a button last put there
 	$effect(() => {
 		if (!offered.text) return;
 		const t = takePrompt();
-		message = message.trim() ? `${message.trimEnd()}\n${t}` : t;
+		message = placeOffered(untrack(() => message), put, t);
+		put = t;
 		void tick().then(() => box?.focus());
 	});
 
