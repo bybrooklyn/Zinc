@@ -692,6 +692,7 @@ pub fn reply(c: *Chat, more: bool) !bool {
             error.InvalidImage => try c.fail("the image could not be read (PNG, JPEG or WebP only)", .{}),
             error.Interrupted => try c.note("Stopped.", .{}),
         }
+        if (e == error.Interrupted) @import("../extensions/hook_more.zig").interrupted(c) else @import("../extensions/hook_more.zig").failed(c, e);
         return error.ReplyFailed;
     };
     defer r.deinit(c.gpa);
@@ -732,11 +733,15 @@ pub fn reply(c: *Chat, more: bool) !bool {
         try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
     } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, calls) else null });
     c.kept(&r);
+    // (a reply cut short because the time was nearly over is nobody's Esc)
+    if (r.stats.interrupted and !(if (c.coder) |k| k.time.closing(c.io) else false)) @import("../extensions/hook_more.zig").interrupted(c);
     if (calls.len > 0) {
         if (c.still) |s| s.take(c); // (the calls can take long)
         if (try c.runCalls(&r)) return true;
         try c.save();
         try c.note("Stopped.", .{});
+        const sk = c.sink();
+        if (!r.stats.interrupted and sk.stop(sk.ctx)) @import("../extensions/hook_more.zig").interrupted(c);
         return false;
     }
     const cut_off = if (c.coder) |k| r.stats.interrupted and !k.time.last and k.time.closing(c.io) else false; // it still thought when the time for its answer came

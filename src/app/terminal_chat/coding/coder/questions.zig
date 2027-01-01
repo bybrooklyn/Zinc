@@ -203,6 +203,7 @@ pub fn limit(c: *const Coder, asked: usize) u32 {
 /// `args`: an asks.zig `Say`: why, what "always" covers ("": it is not offered), the command, ...
 pub fn question(c: *Coder, a: Allocator, name: []const u8, args: anytype, sink: Sink) !Said {
     if (c.yolo) return .yes; // typed /yolo at the terminal: nothing asks in this chat
+    if (try @import("../../extensions/hook_more.zig").question(c, a, name, args, sink)) |no| return .{ .no = no };
     const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
     defer c.waited += std.Io.Clock.awake.now(c.project.io).nanoseconds - t0;
     return answerTo(a, name, args, sink);

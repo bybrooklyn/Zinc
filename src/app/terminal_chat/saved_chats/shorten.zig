@@ -142,6 +142,8 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until, manual: bool) !void {
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
     try c.note("Shortened: {s} tokens are about {s} now. /undo brings it back.", .{ count(&b1, was), count(&b2, r.last.context) });
+    const trigger = if (manual) "manual" else "auto";
+    @import("hook_more.zig").tell(c, .PostCompact, trigger, &.{ .{ "trigger", trigger }, .{ "compact_summary", sum } });
 }
 
 const tries = 3; // for one that calls a tool all the same

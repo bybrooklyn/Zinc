@@ -83,3 +83,41 @@ test "claude dirs: commands and agents of the user and the project; no link lead
     try testing.expectEqual(@as(usize, 0), s.all.len);
     try testing.expectEqualStrings("", (try project.look(a, io, home, q)).key);
 }
+
+test "claude agents: its role goes out, its tools are all it may use, and the subagent hooks run" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("../coding/coder_test.zig");
+    const calls = rig.calls;
+    const says = rig.says;
+    var g: rig.Rig = undefined;
+    try g.init(&.{
+        comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"look\\\",\\\"agent\\\":\\\"reviewer\\\"}" }}),
+        comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"new.txt\\\",\\\"content\\\":\\\"x\\\"}" }}),
+        comptime says("first report"),
+        comptime says("second report"),
+        comptime calls(&.{.{ "task", "{\\\"title\\\":\\\"t\\\",\\\"prompt\\\":\\\"p\\\",\\\"agent\\\":\\\"nobody\\\"}" }}),
+        comptime says("done"),
+    });
+    defer g.deinit();
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try g.tmp.dir.createDirPath(io, "cfg/.claude");
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "cfg/.claude/settings.json", .data =
+        \\{"hooks":{
+        \\ "SubagentStart":[{"matcher":"reviewer","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"additionalContext\":\"START-WORDS\"}}'"}]}],
+        \\ "SubagentStop":[{"hooks":[{"type":"command","command":"grep -q '\"stop_hook_active\":false' && echo '{\"decision\":\"block\",\"reason\":\"ONCE-MORE\"}'; exit 0"}]}]
+        \\}}
+    });
+    const top = try g.tmp.dir.realPathFileAlloc(io, ".", a);
+    g.c.hooks = try @import("hooks.zig").find(a, io, try std.fs.path.join(a, &.{ top, "cfg" }), top, "", top);
+    g.c.agents = .{ .all = &.{.{ .name = "reviewer", .about = "a", .role = "ROLE-WORDS", .tools = "Read", .project = false }} };
+    try g.c.send("go");
+    const s = g.s.seen.items;
+    for ([_][]const u8{ "START-WORDS", "ROLE-WORDS", "Your task:\\nlook" }) |x| try rig.has(s[1], x);
+    try rig.has(s[2], "does not let it use that tool");
+    try testing.expectError(error.FileNotFound, g.tmp.dir.access(io, "new.txt", .{}));
+    try rig.has(s[3], "ONCE-MORE");
+    try rig.has(s[4], "second report");
+    try rig.has(s[5], "There is no kind of subagent called nobody.");
+}

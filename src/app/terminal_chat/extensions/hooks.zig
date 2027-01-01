@@ -13,7 +13,7 @@ const Value = std.json.Value;
 const Obj = std.json.ObjectMap;
 const win = @import("builtin").os.tag == .windows;
 
-pub const Event = enum { SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, PreCompact, Stop };
+pub const Event = enum { SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, PreCompact, Stop, PostCompact, PermissionRequest, Notification, SubagentStart, SubagentStop, StopFailure, Interrupt };
 
 pub const Hook = struct {
     event: Event,
@@ -252,6 +252,10 @@ fn take(a: Allocator, s: *Said, e: Event, x: Hook, code: u32, out: []const u8, e
             if (str(p, "permissionDecision")) |q| {
                 if (std.mem.eql(u8, q, "deny")) why = reason else if (std.mem.eql(u8, q, "ask")) s.ask = reason;
             }
+            // PermissionRequest: only its no is read
+            if (e == .PermissionRequest) if (p.get("decision")) |q| if (q == .object) if (std.mem.eql(u8, str(q.object, "behavior") orelse "", "deny")) {
+                why = str(q.object, "message") orelse "a hook said no";
+            };
             if (p.get("updatedInput")) |u| if (u == .object) if (str(u.object, "command")) |c| {
                 s.command = c;
             };
@@ -379,6 +383,7 @@ fn read(a: Allocator, v: Value, theirs: bool, out: *std.ArrayList(Hook), other: 
             const usual: u32 = switch (e) {
                 .UserPromptSubmit => 30,
                 .SessionEnd => 2,
+                .Interrupt, .Notification => 30,
                 else => 600,
             };
             try out.append(a, .{ .event = e, .matcher = str(g.object, "matcher") orelse "", .only = str(x.object, "if") orelse "", .command = c.?, .timeout_s = if (t > 0) @intCast(@min(t, 3600)) else usual, .theirs = theirs });
@@ -428,11 +433,15 @@ pub fn call(a: Allocator, name: []const u8, args: []const u8, root: []const u8) 
     if (eql(u8, name, "task")) {
         try n.put(a, "description", .{ .string = str(o, "title") orelse "" });
         try n.put(a, "prompt", .{ .string = str(o, "prompt") orelse "" });
-        try n.put(a, "subagent_type", .{ .string = "general-purpose" });
+        try n.put(a, "subagent_type", .{ .string = str(o, "agent") orelse "general-purpose" });
         return .{ "Agent", .{ .object = n } };
     }
     const theirs: []const u8 = if (eql(u8, name, "web_search")) "WebSearch" else if (eql(u8, name, "fetch_url")) "WebFetch" else if (eql(u8, name, "ask_user")) "AskUserQuestion" else if (eql(u8, name, "skill")) "Skill" else name;
     return .{ theirs, .{ .object = o } };
+}
+
+test {
+    _ = @import("hook_more.zig");
 }
 
 test "hooks: matchers and `if` as Claude Code reads them" {

@@ -4,6 +4,7 @@
 //! the server holds already. Several of one reply work side by side (`side`): their requests
 //! run together, their tools one at a time.
 const std = @import("std");
+const hook_more = @import("../extensions/hook_more.zig");
 const convo = @import("../convo.zig");
 const turn = @import("../turn.zig");
 const coder = @import("../coding/coder.zig");
@@ -248,11 +249,12 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
         try m.cv.setSystem(if (same(c, j.model.as)) c.convo.system else try c.systemFor(a, r.far() != null, self));
         const told = std.mem.eql(u8, self_zig.in(m.cv.system), self);
         const role = if (j.agent) |i| try std.fmt.allocPrint(a, "Your role, from the agent file \"{s}\":\n{s}\n\nYour task:\n", .{ c.agents.all[i].name, c.agents.all[i].role }) else "";
-        try m.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ role, prompt, try behind(c, a), rules, if (told) "" else "\n\n", if (told) "" else self }) });
         m.think = think_all;
         t.mu.lockUncancelable(c.io);
         defer t.mu.unlock(c.io);
         m.id = c.mates.number();
+        const added = try hook_more.subagent(c, a, .SubagentStart, m.id, kindName(c, m), "", false, t.to) orelse "";
+        try m.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ added, if (added.len > 0) "\n\n" else "", role, prompt, try behind(c, a), rules, if (told) "" else "\n\n", if (told) "" else self }) });
     } else try j.mate.?.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, "\n\nThen report as before, what is new first." }) });
     const m = j.mate.?;
     m.as = if (r.far()) |x| .{ .other = x } else .own;
@@ -260,6 +262,17 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     r.pages = &m.pages;
     const from = m.cv.msgs.items.len;
     var got = one(t, j, m, &r) catch |e| Got{ .ok = false, .text = @errorName(e) };
+    // a SubagentStop hook may send it back to work, a few times
+    var again: usize = 0;
+    while (got.ok and again < 3 and !t.to.stop(t.to.ctx)) : (again += 1) {
+        const why = blk: {
+            t.mu.lockUncancelable(c.io);
+            defer t.mu.unlock(c.io);
+            break :blk try hook_more.subagent(c, a, .SubagentStop, m.id, kindName(c, m), got.text, again > 0, t.to) orelse break;
+        };
+        try m.cv.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ @import("convo.zig").hook_mark, why }) });
+        got = one(t, j, m, &r) catch |e| Got{ .ok = false, .text = @errorName(e) };
+    }
     j.dollars = r.paid;
     if (!got.ok) got.text = try mates.unfinished(a, m.cv.msgs.items[from..], m.id, got.text);
     t.mu.lockUncancelable(c.io); // (the others' pages come into the second one)
@@ -269,6 +282,10 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     const more = try m.pages.missing(a, got.text);
     if (more.len > 0) got.text = try std.fmt.allocPrint(a, "{s}\n[Pages it read: {s}]", .{ got.text, more });
     return got;
+}
+
+fn kindName(c: *const Chat, m: *const Mate) []const u8 {
+    return if (m.agent) |i| c.agents.all[i].name else "general-purpose";
 }
 
 /// What the user asked for, under a task: the brief says what the model made of it.
