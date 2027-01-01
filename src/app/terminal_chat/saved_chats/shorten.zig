@@ -115,7 +115,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until, manual: bool) !void {
     const text = try std.mem.concat(a, u8, &.{ convo.sum_mark, sum });
     c.shortened += 1;
     // (what is in the store needs no journal; where that failed the journal stays)
-    if (mid) if (saved.persist(c)) |_| journal.done(c) else |e| try c.fail("Not saved: {s}", .{@errorName(e)});
+    if (mid) if (saved.persist(c)) |_| journal.done(c) else |e| try c.fail("Not saved in {s} ({s}). Free space or fix that folder; it saves again at the next message.", .{ if (c.store) |s| s.dir else "(no store)", @errorName(e) });
     const failed = c.failed;
     try takeback.setAside(c, .compact, from); // the full one stays as it was saved
     for (kept.items[0..before]) |m| try c.convo.add(m);

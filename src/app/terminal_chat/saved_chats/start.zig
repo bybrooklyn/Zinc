@@ -252,6 +252,9 @@ pub const Then = struct {
     folder: [std.fs.max_path_bytes:0]u8 = undefined,
     id: [64:0]u8 = undefined,
     chat: bool = false,
+    mode_buf: [16:0]u8 = @splat(0), // --restart-mode's value, when a restart keeps the mode (restart.zig)
+    mode_n: usize = 0,
+    learn: bool = false, // a restart of a `zinc learn` chat: --restart-learn, in its learning folder (restart.zig)
 
     pub const can = builtin.os.tag != .windows;
 
@@ -265,17 +268,32 @@ pub const Then = struct {
         return t;
     }
 
+    pub fn setMode(t: *Then, m: []const u8) void {
+        if (m.len == 0 or m.len >= t.mode_buf.len) return;
+        @memcpy(t.mode_buf[0..m.len], m);
+        t.mode_n = m.len;
+    }
+
+    pub fn modeText(t: *const Then) []const u8 {
+        return t.mode_buf[0..t.mode_n];
+    }
+
     /// Returns only when it could not. `args` are those the program was started with.
     pub fn go(t: *const Then, gpa: Allocator, args: []const []const u8) void {
         if (!can) return;
-        const os = @import("../../../operating_systems/os.zig");
         var ar: std.heap.ArenaAllocator = .init(gpa);
         defer ar.deinit();
-        const all = t.argv(ar.allocator(), args) catch return;
-        var b: [std.fs.max_path_bytes]u8 = undefined;
-        const exe = os.selfExe(&b) orelse return;
+        const a = ar.allocator();
+        const all = t.argv(a, args) catch return;
+        var b: [std.fs.max_path_bytes:0]u8 = undefined;
+        const exe = @import("../restart.zig").pathOf(&b) orelse return;
+        if (exe.len >= b.len) return;
+        @memcpy(b[0..exe.len], exe);
+        b[exe.len] = 0;
         if (std.c.chdir(&t.folder) != 0) return;
-        _ = pc.c.execve(if (os.darwin) exe.ptr else "/proc/self/exe", all.ptr, @ptrCast(pc.c.environ));
+        // the path, not /proc/self/exe: after an update that one is still the old program
+        _ = pc.c.execve(&b, all.ptr, @ptrCast(pc.c.environ));
+        if (builtin.os.tag == .linux) _ = pc.c.execve("/proc/self/exe", all.ptr, @ptrCast(pc.c.environ));
     }
 
     /// The same options, but for the folder and the chat they named.
@@ -283,15 +301,24 @@ pub const Then = struct {
         var out: std.ArrayList(?[*:0]const u8) = .empty;
         try out.append(a, "zinc");
         var i: usize = 0;
+        var opened: bool = false; // a learn chat's opening message, already sent: not again on a resume
         while (i < args.len) : (i += 1) {
             const x = args[i];
             if (std.mem.eql(u8, x, "--cwd")) {
                 i += 1;
             } else if (std.mem.eql(u8, x, "--resume")) {
                 if (i + 1 < args.len and !std.mem.startsWith(u8, args[i + 1], "--")) i += 1;
+            } else if (std.mem.eql(u8, x, "--restart-mode")) {
+                if (i + 1 < args.len) i += 1;
+            } else if (std.mem.eql(u8, x, "--restart-learn")) {
+                // kept only by the flag below, when this restart is a learn one
+            } else if (t.learn and t.chat and !opened and @import("../../commands/names.zig").sentence(x)) {
+                opened = true;
             } else if (!std.mem.eql(u8, x, "-c") and !std.mem.eql(u8, x, "--continue")) try out.append(a, try a.dupeSentinel(u8, x, 0));
         }
         if (t.chat) try out.appendSlice(a, &.{ "--resume", &t.id });
+        if (t.mode_n > 0) try out.appendSlice(a, &.{ "--restart-mode", t.mode_buf[0..t.mode_n :0] });
+        if (t.learn) try out.append(a, "--restart-learn");
         return out.toOwnedSliceSentinel(a, null);
     }
 };
@@ -426,4 +453,24 @@ test "start: a chat of another folder goes on there with the options of this one
         try std.testing.expectEqualStrings(want, w.written());
         try std.testing.expect(all.ptr[all.len] == null);
     }
+    // a restart keeps the mode it was given, and an old --restart-mode does not survive
+    var t2 = Then.of(&.{ .folder = "/a/site", .id = "c9" }).?;
+    t2.setMode("plan");
+    const all2 = try t2.argv(ar.allocator(), &.{ "--restart-mode", "auto", "--no-color" });
+    var w2: std.Io.Writer.Allocating = .init(ar.allocator());
+    for (all2, 0..) |x, i| try w2.writer.print("{s}{s}", .{ if (i > 0) " " else "", x.? });
+    try std.testing.expectEqualStrings("zinc --no-color --resume c9 --restart-mode plan", w2.written());
+    // a learn restart keeps learn, an old --restart-learn does not survive a plain one, and
+    // the opening message a learn chat was started with is not sent again on the resume
+    var t3 = Then.of(&.{ .folder = "/a/site", .id = "c9" }).?;
+    t3.learn = true;
+    const all3 = try t3.argv(ar.allocator(), &.{ "--cwd", "/a/elsewhere", "Start teaching: say where I am, then stop and wait for me.", "--restart-learn", "--think", "low" });
+    var w3: std.Io.Writer.Allocating = .init(ar.allocator());
+    for (all3, 0..) |x, i| try w3.writer.print("{s}{s}", .{ if (i > 0) " " else "", x.? });
+    try std.testing.expectEqualStrings("zinc --think low --resume c9 --restart-learn", w3.written());
+    const t4 = Then.of(&.{ .folder = "/a/site", .id = "c9" }).?;
+    const all4 = try t4.argv(ar.allocator(), &.{"--restart-learn"});
+    var w4: std.Io.Writer.Allocating = .init(ar.allocator());
+    for (all4, 0..) |x, i| try w4.writer.print("{s}{s}", .{ if (i > 0) " " else "", x.? });
+    try std.testing.expectEqualStrings("zinc --resume c9", w4.written());
 }

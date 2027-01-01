@@ -94,6 +94,7 @@ pub const Ctx = struct {
             c.log = x.stderr;
             c.log_color = false;
         }
+        c.learn_text = x.o.learn_text orelse "";
         c.first = x.o.first orelse "";
         c.then = x.o.then orelse "";
         c.asks = x.asks;
@@ -142,7 +143,10 @@ pub const Ctx = struct {
         if (!headless_zig.useSavedTools(x.io, x.home) and !(x.o.via_dash_p and x.o.allowed_tools != null)) return false;
         k.* = .{ .project = Project.onHeap(x.gpa, x.io, x.o.cwd orelse ".") catch return false, .mode = tools_mod.settings.get().mode };
         k.home = std.Io.Dir.cwd().realPathFileAlloc(x.io, config.userHome(x.home), x.arena) catch config.userHome(x.home);
-        const stand = if (x.grounds and !x.o.whole_machine) try @import("../../terminal_chat/permissions/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("../../terminal_chat/permissions/near.zig").Stand{ .ground = false };
+        // learn: the folder in Zinc's data folder is the project, not shut ground, though
+        // near.zig would call any folder in there a place of Zinc's own things. Nothing
+        // else changes: the folder is the learner's project, as a folder they were given.
+        const stand = if (x.o.learn) @import("../../terminal_chat/permissions/near.zig").Stand{ .ground = false } else if (x.grounds and !x.o.whole_machine) try @import("../../terminal_chat/permissions/near.zig").look(x.arena, x.io, k.project.root, k.home) else @import("../../terminal_chat/permissions/near.zig").Stand{ .ground = false };
         if (stand.ground) {
             k.ground = try x.arena.create(@import("../../terminal_chat/permissions/ground.zig").Ground);
             k.ground.?.* = .init(x.gpa, k.project.root, stand);
@@ -279,8 +283,11 @@ pub const Ctx = struct {
                 if (e == error.NoConversation) return @backingInt(config.ExitCode.usage); // not a fresh chat under another name
                 return e;
             };
-            return x.flags(c, false); // the chat came with its own settings: what was asked for now counts
+            const code = try x.flags(c, false); // the chat came with its own settings: what was asked for now counts
+            x.restartMode(c);
+            return code;
         }
+        x.restartMode(c);
         return null;
     }
 
@@ -352,6 +359,28 @@ pub const Ctx = struct {
         try log.writeAll(said.written());
         try log.flush();
         return code;
+    }
+
+    /// /restart kept this chat's mode: the new program starts in it, after the resumed
+    /// chat's own clearing (coder forget) has had its say.
+    fn restartMode(x: Ctx, c: *repl.Chat) void {
+        const m = x.o.restart_mode orelse return;
+        const k = c.coder orelse return;
+        if (std.mem.eql(u8, m, "yolo")) {
+            k.yolo = true;
+            k.planning = false;
+        } else if (std.mem.eql(u8, m, "plan")) {
+            k.yolo = false;
+            k.planning = true;
+        } else if (std.mem.eql(u8, m, "manual")) {
+            k.yolo = false;
+            k.planning = false;
+            k.mode = .manual;
+        } else if (std.mem.eql(u8, m, "auto")) {
+            k.yolo = false;
+            k.planning = false;
+            k.mode = .auto;
+        }
     }
 
     /// Flags' settings, then one reply or the interactive session.

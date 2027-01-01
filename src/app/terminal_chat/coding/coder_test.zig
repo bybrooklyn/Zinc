@@ -411,6 +411,26 @@ test "coder: which model reads which text; the user's own instructions stand beh
     }
 }
 
+test "learn_text: teaching instructions join the system prompt only when set, for both models" {
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    g.c.coder_far = "SHORT";
+    const plain_own = try g.c.systemFor(a, false, "");
+    const plain_far = try g.c.systemFor(a, true, "");
+    try testing.expect(std.mem.indexOf(u8, plain_own, "TEACH") == null and std.mem.indexOf(u8, plain_far, "TEACH") == null);
+    g.c.learn_text = "TEACH: one idea, then the learner does something.";
+    const own_ = try g.c.systemFor(a, false, "");
+    try testing.expect(std.mem.startsWith(u8, own_, "RULES\n\nTEACH:"));
+    const far = try g.c.systemFor(a, true, "");
+    try testing.expect(std.mem.startsWith(u8, far, "SHORT\n\nTEACH:"));
+    // and with it unset again, both texts are byte for byte as they were
+    g.c.learn_text = "";
+    try testing.expectEqualStrings(plain_own, try g.c.systemFor(a, false, ""));
+    try testing.expectEqualStrings(plain_far, try g.c.systemFor(a, true, ""));
+}
+
 test "coder: no kinds of subagent: the prompt and the tools are as they were; with one, both name it" {
     var g: Rig = undefined;
     try g.init(&.{});

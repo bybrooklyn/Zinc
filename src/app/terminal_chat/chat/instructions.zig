@@ -84,7 +84,7 @@ pub fn systemFor(c: *const Chat, a: std.mem.Allocator, far: bool, self: []const 
     // (last, for it is another one in every chat: all before it has been read)
     const notes = if (k == null or !c.memory.on) "" else if (far) c.memory.far else c.convo.notes orelse c.memory.own;
     const at = if (far) "" else c.coder_here; // (the user's own words are the folder's, or this chat's: behind it)
-    const parts = [_][]const u8{ if (c.bare) bare_rules else "", if (at.len > 0) "" else u, own_, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../../agent_tools/permissions/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (k != null) c.agents.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
+    const parts = [_][]const u8{ if (c.bare) bare_rules else "", if (at.len > 0) "" else u, own_, c.learn_text, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../../agent_tools/permissions/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (k != null) c.agents.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
     var joined: std.ArrayList(u8) = .empty;
     errdefer joined.deinit(a);
     for (parts) |x| if (x.len > 0) {

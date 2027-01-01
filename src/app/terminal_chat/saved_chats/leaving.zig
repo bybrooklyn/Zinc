@@ -264,7 +264,7 @@ pub const Leave = struct {
                 if (c.conv_id) |id| {
                     var pb: [std.fs.max_path_bytes]u8 = undefined;
                     if (std.fmt.bufPrint(&pb, "{s}/{s}.left", .{ st.dir, id })) |p| {
-                        c.note("What this chat leaves behind is not saved in {s}: {s}. Its unsent line and job news may be missing when it goes on.", .{ p, @errorName(e) }) catch {};
+                        c.note("What this chat leaves behind is not saved in {s}: {s}. Free space or fix that folder; its unsent line and job news may be missing when it goes on.", .{ p, @errorName(e) }) catch {};
                     } else |_| {}
                 }
             }

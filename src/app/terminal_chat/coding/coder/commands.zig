@@ -199,12 +199,18 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
         const title = if (auto and (more.len > 0 or h.title.len == 0)) try quiet.many(a, h.title, if (h.title.len == 0) kind else "", more.len + 1) else h.title;
         const gh: github.Note = if (!agreed) try github.note(a, &hot_at, try std.mem.concat(a, []const u8, &.{ &.{cmd}, more })) else .{};
         const every = if (more.len > 0) try plainly.of(a, try std.mem.join(a, "\n", try std.mem.concat(a, []const u8, &.{ &.{cmd}, more }))) else shown;
+        // what a yes also covers in this chat, said plainly (quiet.coversNote): nothing where the next file asks again
+        const also = if (auto and !root.any) blk: {
+            var vat = quiet.look(c, c.where(false));
+            break :blk try quiet.coversNote(a, &vat, cmd);
+        } else "";
+        const then = if (once_root and also.len > 0) try std.mem.concat(a, u8, &.{ "sudo asks for your password then. ", also }) else if (once_root) "sudo asks for your password then" else also;
         switch (if (agreed) .yes else try c.question(a, "run_command", .{
             .ask = if (root.any) "Run this as root?" else title,
             .why = try gh.after(a, if (h.why.len > 0) try std.mem.concat(a, u8, &.{ h.why, " ", x.why }) else reason),
             .yes = if (root.any) "Yes" else "",
             .no = if (root.any) "No" else "",
-            .then = if (once_root) "sudo asks for your password then" else "",
+            .then = then,
             .always = try std.mem.join(a, ", ", x.keys),
             .logins = outside and !root.any,
             .cmd = if (gh.files.len > 0) try std.mem.concat(a, u8, &.{ every, try plainly.of(a, gh.files) }) else every,

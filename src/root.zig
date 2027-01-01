@@ -120,6 +120,7 @@ pub const cli_io = @import("app/commands/cli_io.zig");
 pub const serve_cmd = @import("app/commands/server/serve.zig");
 pub const setup_web_cmd = @import("app/setup/setup_web.zig");
 pub const chat_cmd = @import("app/commands/chat/chat.zig");
+pub const learn_cmd = @import("app/commands/learn/learn.zig");
 pub const names = @import("app/commands/names.zig");
 pub const sudo_door = @import("agent_tools/permissions/sudo_door.zig");
 pub const apart = @import("agent_tools/permissions/apart.zig");
@@ -255,7 +256,9 @@ test {
     _ = @import("app/terminal_chat/slash_commands/recon.zig");
     _ = @import("app/terminal_chat/slash_commands/feedback_test.zig");
     _ = @import("app/terminal_chat/permissions/remote_ctl.zig");
+    _ = @import("app/terminal_chat/restart.zig"); // /restart and its stamp
     _ = @import("app/terminal_chat/permissions/remote_srv_test.zig"); // /remote snapshot and page
     _ = @import("app/commands/host/host_test.zig"); // zn host: folders, models, unit, proxy
     _ = @import("app/acp_server/run.zig"); // zn acp: the editor protocol, over scripted lines
+    _ = @import("app/commands/learn/learn.zig"); // zn learn: folder, lesson, progress
 }

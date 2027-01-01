@@ -21,16 +21,33 @@ test "the matvec instance list is what the descriptors generate" {
     try testing.expectEqualStrings(text.slice(), @embedFile("kernels/mv_spec_instances.inc"));
 }
 
+/// The `.entry` names in a PTX module, collected in one pass: searching the whole text
+/// for each wanted name took ~15 s a test (20 MB against thousands of names).
+fn entryNames(a: std.mem.Allocator, ptx: []const u8) !std.StringHashMapUnmanaged(void) {
+    var set: std.StringHashMapUnmanaged(void) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, ptx, '\n');
+    while (lines.next()) |line| {
+        const i = std.mem.indexOf(u8, line, ".entry ") orelse continue;
+        const rest = line[i + 7 ..];
+        try set.put(a, rest[0 .. std.mem.indexOfScalar(u8, rest, '(') orelse rest.len], {});
+    }
+    return set;
+}
+
 test "every descriptor shape has its kernels in both PTX builds" {
-    inline for (.{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
+        const names = try entryNames(a, ptx);
         inline for (descr.all) |d| {
             inline for (comptime d.shapes()) |s| {
                 for ([_]spec.Fmt{ .q8q8, .q8g, .bf16, .q6q8, .q4q8 }) |f| {
                     for (spec.choices(f, s.cols)) |t| {
                         inline for ([_][]const u8{ "mvs", "mms" }) |kind| {
                             var buf: [64]u8 = undefined;
-                            const name = try std.fmt.bufPrint(&buf, ".entry {s}_{s}_{d}_{d}(", .{ kind, @tagName(f), s.cols, t });
-                            try testing.expect(std.mem.indexOf(u8, ptx, name) != null);
+                            const name = try std.fmt.bufPrint(&buf, "{s}_{s}_{d}_{d}", .{ kind, @tagName(f), s.cols, t });
+                            try testing.expect(names.contains(name));
                         }
                     }
                 }
@@ -40,15 +57,19 @@ test "every descriptor shape has its kernels in both PTX builds" {
 }
 
 test "every (width, T, RW) matvec is in both PTX builds" {
-    inline for (.{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ @embedFile("kernels/matvec.ptx"), @embedFile("kernels/matvec_sm61.ptx") }) |ptx| {
+        const names = try entryNames(a, ptx);
         inline for (descr.all) |d| inline for (comptime d.widths()) |w| {
             for ([_]spec.Fmt{ .q8q8, .q8g, .bf16, .q6q8, .q4q8 }) |f| for (spec.choices(f, w)) |t| for (spec.rwChoices(f, w, t)) |rw| {
                 var buf: [64]u8 = undefined;
                 const name = if (rw > 1)
-                    try std.fmt.bufPrint(&buf, ".entry mvs_{s}_{d}_{d}_r{d}(", .{ @tagName(f), w, t, rw })
+                    try std.fmt.bufPrint(&buf, "mvs_{s}_{d}_{d}_r{d}", .{ @tagName(f), w, t, rw })
                 else
-                    try std.fmt.bufPrint(&buf, ".entry mvs_{s}_{d}_{d}(", .{ @tagName(f), w, t });
-                try testing.expect(std.mem.indexOf(u8, ptx, name) != null);
+                    try std.fmt.bufPrint(&buf, "mvs_{s}_{d}_{d}", .{ @tagName(f), w, t });
+                try testing.expect(names.contains(name));
             };
         };
     }

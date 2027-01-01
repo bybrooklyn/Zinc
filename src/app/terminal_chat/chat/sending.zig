@@ -582,7 +582,7 @@ pub fn applyNow(c: *Chat) !bool {
         any = true;
         _ = c.run(cmd) catch |e| {
             if (e == error.WriteFailed) return e;
-            c.fail("{s}", .{@errorName(e)}) catch {};
+            c.fail("That was not applied ({s}). Type it again once nothing runs, or leave it.", .{@errorName(e)}) catch {};
         };
     }
     return any;
@@ -688,7 +688,7 @@ pub fn reply(c: *Chat, more: bool) !bool {
             },
             error.OutOfMemory => try c.fail("Not enough memory. Close other programs, or start zinc --lite. zn doctor shows what fits.", .{}),
             error.NoVision => try c.fail("this model has no vision encoder; images are refused", .{}),
-            else => try c.fail("{s}", .{@errorName(e)}),
+            else => try c.fail("Zinc did not answer ({s}). /retry tries again; zn doctor shows what to fix.", .{@errorName(e)}),
             error.InvalidImage => try c.fail("the image could not be read (PNG, JPEG or WebP only)", .{}),
             error.Interrupted => try c.note("Stopped.", .{}),
         }
@@ -807,7 +807,7 @@ pub fn own(c: *Chat, cmd: []const u8) !void {
     if (s.tool_start) |f| try f(s.ctx, try std.mem.concat(a, u8, &.{ "Running ", cmd }));
     const ran = shell_zig.run(a, c.io, .{ .root = root, .command = cmd, .cache = "", .outside = true, .timeout_s = 1800, .stop = s.stop, .stop_ctx = s.ctx });
     c.disp.stopLive(); // (without the box its line has a thread, which the next reply waited for without end)
-    const r = ran catch |e| return c.fail("{s} did not start ({s})", .{ cmd, @errorName(e) });
+    const r = ran catch |e| return c.fail("{s} did not start ({s}). Check the command exists on this machine, then send it again.", .{ cmd, @errorName(e) });
     const text = std.mem.trimEnd(u8, r.text, " \r\n");
     try c.disp.printed(text);
     const end = switch (r.end) {

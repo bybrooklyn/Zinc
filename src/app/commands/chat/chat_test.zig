@@ -371,6 +371,40 @@ test "what is said before the chat has its screen is said again on it; a mistake
     try std.testing.expect(std.mem.indexOf(u8, g.out.written(), "error: ") != null);
 }
 
+test "learn: the folder in Zinc's data folder is a project there, where a plain chat sees shut ground" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    try t.dir.createDirPath(io, "h/.zinc/learning/lang/java");
+    const home = try std.fs.path.join(a, &.{ try t.dir.realPathFileAlloc(io, ".", a), "h" });
+    const root = try std.fs.path.join(a, &.{ home, ".zinc/learning/lang/java" });
+    var err: std.Io.Writer.Allocating = .init(a);
+    defer err.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    // a plain chat there: Zinc's own folder is shut ground, with a Ground to keep it so
+    {
+        const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = root }, .one_shot = false, .out_tty = false, .message = "", .stdout = &out.writer, .stderr = &err.writer };
+        var k: coder_zig.Coder = undefined;
+        try std.testing.expect(try x.openProject(&k));
+        defer k.deinit();
+        try std.testing.expect(k.ground != null);
+    }
+    // learn there: the folder is the project, so writing inside it is project writing
+    {
+        const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = root, .learn = true }, .one_shot = false, .out_tty = false, .message = "", .stdout = &out.writer, .stderr = &err.writer };
+        var k: coder_zig.Coder = undefined;
+        try std.testing.expect(try x.openProject(&k));
+        defer k.deinit();
+        try std.testing.expect(k.ground == null);
+        try std.testing.expectEqualStrings(root, k.project.root);
+    }
+}
+
 test "project instructions taint the coder: its network gate and judge see untrusted repo text from the start" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const rig = @import("../../terminal_chat/coding/coder_test.zig");

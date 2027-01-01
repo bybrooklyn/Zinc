@@ -54,6 +54,7 @@ const sending = @import("composer/sending.zig");
 const mouse_zig = @import("composer/mouse.zig");
 const pasting_zig = @import("composer/pasting.zig");
 const drawing = @import("composer/drawing.zig");
+const restart_zig = @import("restart.zig");
 
 pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     // `zn -p "/recon ..."` and `zn -p "/feedback ..."`: typed commands that are tasks of their own
@@ -74,6 +75,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer hist.deinit();
     if (c.host_child) return hosted(c, &hist);
     c.typed = true; // a person at this terminal types here; `hosted` and -p never set it
+    restart_zig.begin(c); // the program as it stands now, for the once-only word later
     if (c.coder) |k| hist.folder = k.project.root;
     hist.open(c.io, hist_path);
     // the box needs cursor movement, not colours
@@ -178,6 +180,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf, .hold = Composer.hold };
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.now_cmd = .{ .ctx = &b, .f = Composer.takeNow };
+    c.held = .{ .ctx = &b, .f = Composer.held };
     c.told = .{ .ctx = &b, .f = Composer.told };
     c.names_skills = true;
     c.still = &still;
@@ -196,6 +199,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.disp.raw = null;
         c.steer = null;
         c.now_cmd = null;
+        c.held = null;
         c.told = null;
         c.names_skills = false;
         c.still = null;
@@ -232,7 +236,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         b.offer();
         break :blk b.next();
     }) |item| switch (item) {
-        .expand => c.disp.expandLast() catch |e| try c.fail("{s}", .{@errorName(e)}),
+        .expand => c.disp.expandLast() catch |e| try c.fail("That could not be opened again ({s}). Press Ctrl+O again, or ask in words.", .{@errorName(e)}),
         .line => |line| {
             defer line.deinit(c.gpa);
             const full = try line.full(c.gpa);
@@ -243,6 +247,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             b.title.heard(line.shown);
             c.broke = false;
             if (!try oneLine(c, full)) break :work;
+            try restart_zig.check(c); // between turns, once
             if (c.broke) try b.giveBack(false);
             b.title.heard(""); // (a command: what begins next is not about it)
             if (c.convo.msgs.items.len == 0) b.cleared();
@@ -445,6 +450,7 @@ pub const Composer = struct {
     pub const stopped = questions.stopped;
     pub const take = questions.take;
     pub const takeNow = questions.takeNow;
+    pub const held = questions.held;
     pub const ask = questions.ask;
     pub const raw = questions.raw;
     pub const told = questions.told;
@@ -588,7 +594,9 @@ pub const Pace = struct {
 pub fn oneLine(c: *Chat, t: []const u8) !bool {
     return c.line(t) catch |e| {
         if (e == error.WriteFailed) return e;
-        try c.fail("{s}", .{if (e == error.ConnectionRefused) "Zinc's server does not answer. !zn status shows its state." else @errorName(e)});
+        var b: [160]u8 = undefined;
+        const msg = if (e == error.ConnectionRefused) "Zinc's server does not answer. !zn status shows its state." else std.fmt.bufPrint(&b, "That did not work ({s}). Say it in other words, or /retry tries again.", .{@errorName(e)}) catch "That did not work. Say it in other words, or /retry tries again.";
+        try c.fail("{s}", .{msg});
         return true;
     };
 }
@@ -739,6 +747,7 @@ fn cooked(c: *Chat, hist: *History) !void {
             return std.mem.trim(u8, t orelse "", " \t\r");
         }
     };
+    restart_zig.begin(c);
     c.typed = std.Io.File.stdin().isTty(c.io) catch false; // (a pipe is not somebody typing)
     var asker: Asker = .{ .r = &r.interface };
     if (std.Io.File.stdin().isTty(c.io) catch false) c.disp.ask = .{ .ctx = &asker, .f = Asker.f }; // (a pipe is nobody to ask)
@@ -786,6 +795,7 @@ fn cooked(c: *Chat, hist: *History) !void {
         defer msg.clearRetainingCapacity();
         try hist.add(msg.items);
         if (!try oneLine(c, msg.items) or shutdown.requested()) return;
+        try restart_zig.check(c);
     }
 }
 

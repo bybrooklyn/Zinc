@@ -40,6 +40,7 @@ pub const picture = @import("../../agent_tools/files/picture.zig");
 const setting = @import("slash_commands/setting.zig");
 const self_zig = @import("who_answers/self.zig");
 const remote_ctl = @import("permissions/remote_ctl.zig");
+pub const restart_zig = @import("restart.zig");
 pub const Attached = @import("typing/attach.zig").Attached;
 const instructions_zig = @import("chat/instructions.zig");
 const keeping = @import("chat/keeping.zig");
@@ -156,6 +157,8 @@ pub const Chat = struct {
     /// The user-set part of the system prompt (--system / /system); the instructions
     /// are appended to it by setSystemText, so /clear keeps both without doubling.
     system_user: []const u8 = "",
+    /// `zinc learn` only: teaching instructions, ahead of the user's own part.
+    learn_text: []const u8 = "",
     /// the pictures of the messages to come
     attached: Attached,
     /// worse.zig's
@@ -263,6 +266,12 @@ pub const Chat = struct {
     /// A command that only shows or sets, finished while the exchange ran, for its next step
     /// (loop.zig; beside.zig `when`): the line as typed, owned by the caller.
     now_cmd: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?[]u8 } = null,
+    /// Text typed or queued stands in the box (loop.zig): /restart asks before it takes
+    /// the chat away, so nothing unsent is lost.
+    held: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
+    /// The executable as this chat began (restart.zig), and whether its replacement was said.
+    exe_stamp: ?restart_zig.Stamp = null,
+    exe_told: bool = false,
     in_now: bool = false, // applyNow runs: one it starts must not call it again
     /// chat.note: a message taken up mid-turn says so to the model (convo.aside_note)
     aside_note: bool = false,
@@ -293,6 +302,7 @@ pub const Chat = struct {
     }
 
     pub fn deinit(c: *Chat) void {
+        if (c.exe_stamp) |s| if (s.path.len > 0) c.gpa.free(s.path);
         c.audit.deinit();
         if (c.live) |l| l.leave(c);
         c.dropOpened();
@@ -543,14 +553,14 @@ pub const Chat = struct {
                 const json = try c.convo.toJson(c.gpa);
                 defer c.gpa.free(json);
                 std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = json }) catch |err| {
-                    try c.fail("cannot write {s} ({s})", .{ path, @errorName(err) });
+                    try c.fail("cannot write {s} ({s}). Check the file's folder exists and can be written, then send the message again.", .{ path, @errorName(err) });
                     return true;
                 };
                 try c.note("Saved {d} messages to {s}.", .{ c.convo.msgs.items.len, path });
             },
             .load => |path| {
                 const json = std.Io.Dir.cwd().readFileAlloc(c.io, path, c.gpa, .limited(256 << 20)) catch |err| {
-                    try c.fail("cannot read {s} ({s})", .{ path, @errorName(err) });
+                    try c.fail("cannot read {s} ({s}). Check the file is still there and can be read, then /load it again.", .{ path, @errorName(err) });
                     return true;
                 };
                 defer c.gpa.free(json);
@@ -598,6 +608,7 @@ pub const Chat = struct {
             .copy => try c.copy(),
             .config => try @import("slash_commands/prefs.zig").run(c),
             .remote => |arg| try remote_ctl.Ctl.run(c, arg),
+            .restart => return restart_zig.run(c),
             .history => |arg| try saved.history(c, arg),
             .instructions => {
                 if (c.instructions.labels.len == 0) {

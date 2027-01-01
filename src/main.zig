@@ -131,6 +131,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "serve")) return zinc.serve_cmd.run(io, init.gpa, arena, rest, stdout, raw_stderr);
     if (std.mem.eql(u8, cmd, "chat")) zinc.chat_cmd.own_first = !zinc.names.isAgent(args[0]);
     if (std.mem.eql(u8, cmd, "chat")) return zinc.chat_cmd.run(io, init.gpa, if (rb.effective() != null and !rb.picked) try withLocal(arena, rest) else rest, stdout, raw_stderr);
+    if (std.mem.eql(u8, cmd, "learn")) return zinc.learn_cmd.run(io, init.gpa, arena, args[2..], stdout, raw_stderr);
 
     if (std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "wizard") or std.mem.eql(u8, cmd, "devices")) {
         if (try zinc.wizard.badSetupArg(cmd, args[2..], stdout)) |c| return c;

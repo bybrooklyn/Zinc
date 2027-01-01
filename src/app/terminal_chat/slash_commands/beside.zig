@@ -35,7 +35,7 @@ pub fn when(cmd: cmds.Cmd) When {
         .sudo => |arg| if (std.mem.eql(u8, arg, "off")) .word else .wait, // (on: from the next message)
         .model, .providers, .config, .memory, .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .diff, .copy, .find, .yolo => .next,
         .plan => |what| if (what.len == 0) .next else .wait, // (toggle, or a task to plan)
-        .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .remote, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
+        .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .remote, .restart, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
     };
 }
 
@@ -131,7 +131,7 @@ test "beside: a command that only tells is told now, a setting or panel at the n
         try std.testing.expect(!tells(c));
     }
     // queued for its turn: it starts model work, changes the conversation, or enables code
-    for ([_][]const u8{ "/clear", "/new", "/undo", "/redo", "/rewind", "/retry", "/continue", "/compact", "/load x.json", "/image x.png", "/history", "/resume chair", "/remote", "/remote on", "/exit", "/quit", "/subagents", "/superverify", "/recon", "/feedback", "/plan plan it", "/sudo", "/sudo once", "/hooks add", "/plugins add", "/mcp add" }) |l| {
+    for ([_][]const u8{ "/clear", "/new", "/undo", "/redo", "/rewind", "/retry", "/continue", "/compact", "/load x.json", "/image x.png", "/history", "/resume chair", "/remote", "/remote on", "/restart", "/exit", "/quit", "/subagents", "/superverify", "/recon", "/feedback", "/plan plan it", "/sudo", "/sudo once", "/hooks add", "/plugins add", "/mcp add" }) |l| {
         const c = cmds.parse(l).?;
         try eq(When.wait, when(c));
         try std.testing.expect(!tells(c));

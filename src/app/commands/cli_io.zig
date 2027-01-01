@@ -10,6 +10,7 @@ pub const help_text =
     \\usage: zn COMMAND [options]      (zn COMMAND --help: what it takes)
     \\
     \\  zinc                the coding agent in this folder; also: zn chat
+    \\  zinc learn [java]   learn to code here, starting with Java (zn learn --help)
     \\  zinc replay [ID]    a chat step by step: where its tokens went
     \\
     \\the server
@@ -209,7 +210,7 @@ test "badFlag --help writes only usage and returns 0; help lists every command" 
     defer out.deinit();
     try testing.expectEqual(@as(u8, 0), try badFlag(&out.writer, "x", "--help", "usage: x\n"));
     try testing.expectEqualStrings("usage: x\n", out.written());
-    for ([_][]const u8{ "setup", "wizard", "devices", "doctor", "service", "mcp", "pull", "update", "pack", "pause", "resume", "telemetry", "tokenize", "tune", "vision-check", "version", "serve", "chat", "gen", "plan", "bench" }) |c|
+    for ([_][]const u8{ "setup", "wizard", "devices", "doctor", "service", "mcp", "pull", "update", "pack", "pause", "resume", "telemetry", "tokenize", "tune", "vision-check", "version", "serve", "chat", "gen", "plan", "bench", "learn" }) |c|
         try testing.expect(std.mem.indexOf(u8, help_text, c) != null);
     try testing.expect(std.mem.indexOf(u8, help_text, "--ram N") != null);
     try testing.expect(std.mem.indexOf(u8, help_text, "--lite") != null);

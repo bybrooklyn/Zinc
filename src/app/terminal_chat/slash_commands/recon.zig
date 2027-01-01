@@ -16,7 +16,7 @@ pub fn run(c: *Chat, arg: []const u8) !void {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    const list = inventory(a, c.io, coder.project.root) catch |e| return c.fail("/recon: git could not be read ({s})", .{@errorName(e)});
+    const list = inventory(a, c.io, coder.project.root) catch |e| return c.fail("/recon: git could not be read in {s} ({s}). Check that folder is a git project, then /recon again.", .{ coder.project.root, @errorName(e) });
     try c.send(try message(a, list, arg));
 }
 

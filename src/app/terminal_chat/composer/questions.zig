@@ -187,6 +187,14 @@ pub fn take(ctx: *anyopaque) ?ed_zig.Line {
     return b.waiting.take();
 }
 
+/// Typed or queued text stands (restart.zig asks, before taking the chat away).
+pub fn held(ctx: *anyopaque) bool {
+    const b = of(ctx);
+    b.dock.lock();
+    defer b.dock.unlock();
+    return b.ed.line().len > 0 or b.kept != null or b.waiting.any() or b.now_cmds.items.len > 0 or b.panel != null;
+}
+
 /// A command that only shows or sets, finished while the exchange ran, for its next step.
 /// Owned by the caller (applyNow in chat/sending.zig).
 pub fn takeNow(ctx: *anyopaque) ?[]u8 {

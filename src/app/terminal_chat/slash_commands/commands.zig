@@ -34,6 +34,7 @@ pub const Cmd = union(enum) {
     memory,
     config,
     remote: []const u8, // empty: on (or show the addresses while on); on, off, reset
+    restart, // the new program on disk takes over this chat (restart.zig)
     copy,
     plan: []const u8, // empty: on or off; else on, and this is what to plan
     compact: []const u8, // what to keep above all
@@ -116,6 +117,7 @@ pub const rest = [_]Named{
     .{ .name = "/system", .desc = "show or set the system prompt", .arg = .optional },
     .{ .name = "/max", .desc = "the longest answer, in tokens", .arg = .optional },
     .{ .name = "/history", .desc = "the same as /resume", .arg = .optional },
+    .{ .name = "/restart", .desc = "start the new Zinc on disk, and go on with this chat", .acts = true },
     .{ .name = "/stats", .desc = "the same as /usage" },
     .{ .name = "/cost", .desc = "the same as /usage" },
     .{ .name = "/status", .desc = "the same as /usage" },
@@ -294,6 +296,7 @@ pub const help_more =
     \\    /sudo  /sudo off         let Zinc run commands as root in this chat; end it
     \\    /yolo                    allow everything in this chat and ask nothing; type again to turn it off
     \\    /remote on|off|reset     follow this chat from your phone or another computer
+    \\    /restart                 start the new Zinc on disk; this chat goes on there
     \\    /superverify             check the work of this chat, until typed again
     \\    /recon                   merge every branch's finished work and clean up
     \\    /feedback [what|send]    talk through a problem; send files its draft on GitHub
@@ -460,6 +463,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "feedback")) return .{ .feedback = arg };
     if (eq(name, "config") or eq(name, "settings") or eq(name, "permissions")) return .config;
     if (eq(name, "remote")) return .{ .remote = arg };
+    if (eq(name, "restart")) return .restart;
     if (eq(name, "skills")) return .skills;
     if (eq(name, "mcp")) return .{ .mcp = arg };
     if (eq(name, "hooks")) return .{ .hooks = arg };

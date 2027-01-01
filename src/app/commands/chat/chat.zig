@@ -53,6 +53,10 @@ pub const RemoteAcc = one_answer.RemoteAcc;
 /// `zn chat` was typed: with Zinc's own model, whichever another chat had last. `zinc` goes on with that one.
 pub var own_first: bool = false;
 
+/// `zinc learn` (commands/learn/learn.zig): teaching instructions for this chat only.
+pub var learn_on: bool = false;
+pub var learn_text: []const u8 = "";
+
 /// Token savings being compared (Zinc-Bench), off unless the variable is set.
 fn onTrial() void {
     const kb = struct {
@@ -121,6 +125,15 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     };
+    if (learn_on) {
+        o.learn = true;
+        o.learn_text = learn_text;
+    } else if (o.restart_learn) {
+        // /restart of a learn chat: the new program is in the learning folder (restart.zig),
+        // and the teaching note is made again from its progress.txt, as `zinc learn` made it.
+        o.learn = true;
+        o.learn_text = @import("../learn/learn.zig").note(arena, io, o.cwd orelse ".") catch @import("../learn/learn.zig").teaching;
+    }
     if (o.cwd) |d| { // (without it -p would work with no project, and say nothing)
         if (std.Io.Dir.cwd().openDir(io, d, .{})) |dir| dir.close(io) else |_| {
             try stderr.print("zinc: no folder {s}\n", .{d});

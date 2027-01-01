@@ -80,6 +80,8 @@ pub const Opts = struct {
     resume_id: ?[]const u8 = null,
     go_on: bool = false, // -c: this folder's last conversation
     use: ?[]const u8 = null, // --use NAME: who answers this time; what the user chose stays
+    restart_mode: ?[]const u8 = null, // --restart-mode: the mode /restart kept, for this program
+    restart_learn: bool = false, // --restart-learn: /restart kept a `zinc learn` chat, for this program
     helper: ?[]const u8 = null, // --helper NAME: a stronger one to ask when stuck
     helper_calls: usize = 3,
     /// Headless (harness-only): --output-format text|json|stream-json.
@@ -100,6 +102,10 @@ pub const Opts = struct {
     /// `zn host`'s child: a lasting chat with no terminal, driven through the
     /// loopback remote server (`zn host` passes requests through to it).
     host_child: bool = false,
+    /// `zinc learn` (commands/learn): teaching instructions in the system prompt,
+    /// and the folder it works in counts as its project (chat_context.openProject).
+    learn: bool = false,
+    learn_text: ?[]const u8 = null,
 };
 
 /// The flag parseArgs stopped at, and its value.
@@ -114,7 +120,7 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
     while (i < args.len) : (i += 1) {
         const a = args[i];
         fault = .{ .flag = a, .v = if (i + 1 < args.len) args[i + 1] else null };
-        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" }, .{ "--whole-machine", "whole_machine" }, .{ "--host-child", "host_child" } };
+        const flags = .{ .{ "--show-thinking", "show_thinking" }, .{ "--no-color", "no_color" }, .{ "--ascii-only", "ascii_only" }, .{ "--local", "local" }, .{ "--no-tools", "no_tools" }, .{ "--whole-machine", "whole_machine" }, .{ "--host-child", "host_child" }, .{ "--restart-learn", "restart_learn" } };
         var hit = false;
         inline for (flags) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = true;
@@ -179,11 +185,11 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
             continue;
         }
         const strs = .{
-            .{ "--model", "dir" },             .{ "--experts", "experts" }, .{ "--mtp", "mtp" },           .{ "--prompt", "prompt" },
-            .{ "--image", "image" },           .{ "--system", "system" },   .{ "--think", "think" },       .{ "--temp", "temp" },
-            .{ "--top-p", "top_p" },           .{ "--top-k", "top_k" },     .{ "--presence", "presence" }, .{ "--frequency", "frequency" },
-            .{ "--repetition", "repetition" }, .{ "--seed", "seed" },       .{ "--max-tokens", "max" },    .{ "--use", "use" },
-            .{ "--helper", "helper" },
+            .{ "--model", "dir" },             .{ "--experts", "experts" },           .{ "--mtp", "mtp" },           .{ "--prompt", "prompt" },
+            .{ "--image", "image" },           .{ "--system", "system" },             .{ "--think", "think" },       .{ "--temp", "temp" },
+            .{ "--top-p", "top_p" },           .{ "--top-k", "top_k" },               .{ "--presence", "presence" }, .{ "--frequency", "frequency" },
+            .{ "--repetition", "repetition" }, .{ "--seed", "seed" },                 .{ "--max-tokens", "max" },    .{ "--use", "use" },
+            .{ "--helper", "helper" },         .{ "--restart-mode", "restart_mode" },
         };
         inline for (strs) |f| if (std.mem.eql(u8, a, f[0])) {
             @field(o, f[1]) = v;
@@ -200,6 +206,12 @@ pub fn parseArgs(io: std.Io, home: []const u8, args: []const []const u8) ?Opts {
         } else if (std.mem.eql(u8, a, "--kv-nvfp4-after")) engine.kv_room.nvfp4_after = engine.kv_room.parseAfter(v) orelse return null else if (std.mem.eql(u8, a, "--kv")) engine.kv_room.start_codec = engine.kv_room.codecOf(v) orelse return null else if (std.mem.eql(u8, a, "--spec")) o.spec = std.fmt.parseInt(usize, v, 10) catch return null else return null;
     }
     if (o.via_dash_p and o.first != null) return null; // two messages: one is likely a mistyped ID
+    if (o.restart_mode) |m| { // /restart's: the mode this chat had, for the new program
+        var known = false;
+        for ([_][]const u8{ "auto", "manual", "plan", "yolo" }) |k| known = known or std.mem.eql(u8, m, k);
+        if (!known) return null;
+    }
+    if (o.restart_learn) o.learn = true; // /restart's: this program goes on as the learn chat it was
     return o;
 }
 

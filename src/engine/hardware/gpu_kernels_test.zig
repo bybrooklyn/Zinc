@@ -139,21 +139,40 @@ test "kernel parameter sizes come from the PTX" {
     try std.testing.expect(ptxParams(".entry k(\n.param .b8 a[16]\n)", "k") == null);
 }
 
+/// Every entry's parameter sizes in one pass: ptxParams rescans from the top for each
+/// name, which took ~25 s over both PTX texts. A slice holding one entry parses the same.
+fn paramsByEntry(a: std.mem.Allocator, src: []const u8) !std.StringHashMapUnmanaged(Params) {
+    var map: std.StringHashMapUnmanaged(Params) = .empty;
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, src, at, ".entry ")) |i| {
+        const name_start = i + ".entry ".len;
+        const open = std.mem.indexOfScalarPos(u8, src, name_start, '(') orelse break;
+        const next = std.mem.indexOfPos(u8, src, open, ".entry ") orelse src.len;
+        if (ptxParams(src[i..next], src[name_start..open])) |p| try map.put(a, src[name_start..open], p);
+        at = next;
+    }
+    return map;
+}
+
 test "the sm_61 PTX has every kernel but the tensor-core ones, with the same parameters" {
     if (hal.metal) return error.SkipZigTest;
-    var it = std.mem.tokenizeSequence(u8, ptx, ".entry ");
-    _ = it.next();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const want = try paramsByEntry(a, ptx);
+    const got = try paramsByEntry(a, ptx61);
     var n: usize = 0;
-    while (it.next()) |rest| {
-        const name = rest[0 .. std.mem.indexOfScalar(u8, rest, '(') orelse continue];
-        const a = ptxParams(ptx, name) orelse continue;
+    var it = want.iterator();
+    while (it.next()) |e| {
+        const name = e.key_ptr.*;
         const mma = std.mem.startsWith(u8, name, "vg_mma_") or std.mem.startsWith(u8, name, "vg_flash_") or std.mem.endsWith(u8, name, "_tc");
-        const b = ptxParams(ptx61, name) orelse {
+        const b = got.get(name) orelse {
             try std.testing.expect(mma);
             continue;
         };
         try std.testing.expect(!mma);
-        try std.testing.expectEqualSlices(u8, a.size[0..a.n], b.size[0..b.n]);
+        const wa = e.value_ptr.*;
+        try std.testing.expectEqualSlices(u8, wa.size[0..wa.n], b.size[0..b.n]);
         n += 1;
     }
     try std.testing.expect(n > 50);

@@ -10,7 +10,7 @@ pub fn run(c: *Chat, text: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const r = search.run(a, k.project.io, k.project.dir, k.project.root, .{ .pattern = text }) catch |e| return c.note("Could not search: {s}", .{@errorName(e)});
+    const r = search.run(a, k.project.io, k.project.dir, k.project.root, .{ .pattern = text }) catch |e| return c.note("Could not search {s} ({s}). Check that folder is still there, then /find again.", .{ k.project.root, @errorName(e) });
     try c.note("{s}", .{try out.summary(a, r)});
     if (r.plain) try c.note("Not a valid pattern: searched as plain text.", .{});
     for (r.hits) |h| try c.note("{s}:{d}  {s}", .{ h.path, h.line, h.text });

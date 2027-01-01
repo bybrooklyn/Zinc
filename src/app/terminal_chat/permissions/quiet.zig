@@ -94,6 +94,36 @@ pub fn look(c: *Coder, at: places.Places) places.Places {
     return p;
 }
 
+/// What a yes to the question `cmd` asks also covers in this chat (Granted, places.zig):
+/// the folders and kinds of `grantsFor`, in words. A folder of real keys is left out:
+/// a yes there covers nothing more, the next such file asks again (grantedReal).
+pub fn coversNote(a: Allocator, at: *const places.Places, cmd: []const u8) ![]const u8 {
+    const T = struct {
+        fn short(b: Allocator, home: []const u8, dir: []const u8) ![]const u8 {
+            if (home.len == 0 or !places.within(dir, home)) return dir;
+            if (dir.len == home.len) return "~";
+            return std.fmt.allocPrint(b, "~{s}", .{dir[home.len..]});
+        }
+    };
+    var parts: std.ArrayList([]const u8) = .empty;
+    for (try rules.grantsFor(a, at, cmd)) |x| {
+        if (places.hardSecret(at.home, x.dir)) continue;
+        const verb: []const u8 = switch (x.kind) {
+            .read => "reading",
+            .write => "changing",
+            .delete => "deleting",
+        };
+        try parts.append(a, try std.fmt.allocPrint(a, "{s} other files in {s}", .{ verb, try T.short(a, at.home, x.dir) }));
+    }
+    if (parts.items.len == 0) return "";
+    var list: std.ArrayList(u8) = .empty;
+    for (parts.items, 0..) |p, i| {
+        if (i > 0) try list.appendSlice(a, if (i + 1 == parts.items.len) " and " else ", ");
+        try list.appendSlice(a, p);
+    }
+    return std.fmt.allocPrint(a, "Yes also covers {s} for this chat.", .{list.items});
+}
+
 /// The same for a look beside the one that counts: what a sudo in it says is not written down (sudo.zig).
 pub fn apart(c: *Coder, a: Allocator) !places.Places {
     var p = look(c, c.where(false));

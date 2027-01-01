@@ -130,13 +130,13 @@ fn one(c: *Chat, a: Allocator, to: anytype, key: []const u8, n: *const Note) !vo
     defer f.close(c.io);
     switch (ds.items[i]) {
         .yes, .edit => {},
-        .delete => return m.drop(a, key, n) catch |e| c.fail("Not deleted: {s}", .{@errorName(e)}),
+        .delete => return m.drop(a, key, n) catch |e| c.fail("Not deleted from {s} ({s}). Check that folder can be written, then /memory and try again.", .{ m.base, @errorName(e) }),
         .wider => new.everywhere = true,
         .narrower => new.everywhere = false,
     }
     const is = try memory.Memory.fileOf(a, key, n);
     if (!std.mem.eql(u8, new.name, n.name) and m.there(a, try memory.Memory.fileOf(a, key, &new))) new.name = n.name; // (that is another one)
-    m.put(a, key, &new) catch |e| return c.fail("Not saved: {s}", .{@errorName(e)});
+    m.put(a, key, &new) catch |e| return c.fail("Not saved in {s} ({s}). Check that folder can be written, then /memory and try again.", .{ m.base, @errorName(e) });
     if (!std.mem.eql(u8, is, try memory.Memory.fileOf(a, key, &new))) m.drop(a, key, n) catch {};
 }
 

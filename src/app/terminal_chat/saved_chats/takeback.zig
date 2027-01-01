@@ -343,7 +343,7 @@ fn files(c: *Chat, a: Allocator, row: usize) ![]const Files {
         for (p.p.undo.steps.items) |s| if (s.row >= row) try steps.append(a, s);
         const t = p.p.takeBack(a, row) catch |e| {
             if (e == error.OutOfMemory) return e;
-            try c.fail("the files could not be put back: {s}", .{@errorName(e)});
+            try c.fail("the files in {s} could not be put back ({s}). Check they can be written, then /undo again.", .{ p.p.root, @errorName(e) });
             continue;
         };
         var r: Report = .{ .c = c, .a = a, .part = p };

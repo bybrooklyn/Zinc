@@ -358,7 +358,9 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "zinc", .module = lib }, .{ .name = "zn_exe", .module = exe_path.createModule() }, .{ .name = "debug_env", .module = debug_env } },
     }) });
-    const parts = @max(1, b.option(usize, "test-parts", "Unit tests in so many processes beside each other, about 0.7 GB of memory each (default 1)") orelse 1);
+    // beside each other by default: the unit tier is one process otherwise, and one test at a time
+    // on one core (a full run was ~20 minutes for ~4,200 tests); capped for memory (~0.7 GB a part)
+    const parts = @max(1, b.option(usize, "test-parts", "Unit tests in so many processes beside each other, about 0.7 GB of memory each (default: CPU count, at most 6)") orelse @min(6, std.Thread.getCpuCount() catch 1));
     const T = Tests{ .b = b, .parts = parts, .lib = tests, .e2e = e2e, .ui = uipack_tests, .vram = &b.addRunArtifact(vram_tests).step, .report = b.addExecutable(.{
         .name = "test-report",
         .root_module = b.createModule(.{

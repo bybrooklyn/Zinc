@@ -3,6 +3,7 @@
 const std = @import("std");
 const rules = @import("rules.zig");
 const Rig = @import("rules_test.zig").Rig;
+const quiet = @import("quiet.zig");
 const testing = std.testing;
 const io = testing.io;
 
@@ -303,6 +304,27 @@ test "auto: a yes covers the same folder and kind again in this chat, and the sa
     g.at.web = true;
     const bad3 = try all(&g, ask, &.{"cat ~/.ssh/id_rsa"});
     try testing.expectEqual(@as(usize, 0), bad + bad2 + bad3);
+}
+
+test "auto: what a yes covers is said in the question, and nothing of it for real keys" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var g: Rig = undefined;
+    try auto(&g);
+    defer g.deinit();
+    const a = g.ar.allocator();
+    const T = struct { []const u8, []const u8 };
+    for ([_]T{
+        .{ "echo x > ~/notes/n.txt", "Yes also covers changing other files in ~/notes for this chat." },
+        .{ "cat ~/.ssh/id_ed25519", "" }, // a real key: the next one asks again
+        .{ "echo x > ~/.ssh/config", "" },
+        .{ "cat ~/.config/gh/hosts.yml", "" },
+        .{ "echo x > ~/notes/n.txt; cat ~/.ssh/id_ed25519", "Yes also covers changing other files in ~/notes for this chat." },
+        .{ "ls", "" },
+    }) |x| {
+        const cmd = try std.mem.replaceOwned(u8, a, x[0], "~", g.at.home);
+        errdefer std.debug.print("{s}\n", .{x[0]});
+        try testing.expectEqualStrings(x[1], try quiet.coversNote(a, &g.at, cmd));
+    }
 }
 
 test "auto: the folders that skills are loaded from are asked about, by any way there" {

@@ -268,7 +268,7 @@ pub fn sync(c: *Chat) void {
             if (c.conv_id) |id| {
                 var pb: [std.fs.max_path_bytes]u8 = undefined;
                 if (std.fmt.bufPrint(&pb, "{s}/{s}.sent", .{ st.dir, id })) |p| {
-                    c.note("The sent copy of this chat is not saved in {s}: {s}. The chat goes on, but a restart may lose how its last steps were sent.", .{ p, @errorName(e) }) catch {};
+                    c.note("The sent copy of this chat is not saved in {s}: {s}. Free space or fix that folder; the chat goes on, but a restart may lose how its last steps were sent.", .{ p, @errorName(e) }) catch {};
                 } else |_| {}
             }
         }

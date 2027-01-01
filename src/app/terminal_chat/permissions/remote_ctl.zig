@@ -58,8 +58,14 @@ pub const Ctl = struct {
     fn startFail(ctl: *Ctl, c: *Chat, e: anyerror) !void {
         _ = ctl;
         if (e == error.Damaged) return c.fail("The saved sign-in secret cannot be read. /remote reset makes a new one.", .{});
-        if (e == error.NoHome) return c.fail("Remote control has no home folder here.", .{});
-        try c.fail("Remote control did not start ({s}).", .{@errorName(e)});
+        if (e == error.NoHome) return c.fail("Remote control has no home folder here. Set HOME, then /remote on again.", .{});
+        var ar: std.heap.ArenaAllocator = .init(c.gpa);
+        defer ar.deinit();
+        const a = ar.allocator();
+        const home = homeOf(c) orelse return c.fail("Remote control did not start ({s}). No home folder is known here; set HOME, then /remote on again.", .{@errorName(e)});
+        const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ home, @import("../../../config.zig").dataDirName(c.io, home) });
+        if (e == error.AddressInUse) return c.fail("Remote control did not start ({s}): its address is already taken, perhaps by a chat that is still open. /remote off, then /remote on again.", .{@errorName(e)});
+        try c.fail("Remote control did not start ({s}). Its sign-in secret is kept in {s}/remote-auth.json; check that {s} is a folder you can write to, then try /remote on again.", .{ @errorName(e), dir, dir });
     }
 
     /// At an interactive start (loop.zig): the setting says whether to start, or to ask once.
@@ -103,7 +109,10 @@ pub const Ctl = struct {
             const got = (@import("../../../server/api/settings/settings_api.zig").handle(a, c.io, home, "PUT", "/zinc/settings", put, null, .{ .peer = .loopback, .keyed = true }) catch break :blk false) orelse break :blk false;
             break :blk std.mem.startsWith(u8, got.status, "200");
         };
-        if (!saved) try c.note("That could not be saved, so it is asked again the next time.", .{});
+        if (!saved) {
+            const where = if (homeOf(c)) |h| try std.fmt.allocPrint(a, " in {s}/{s}", .{ h, @import("../../../config.zig").dataDirName(c.io, h) }) else "";
+            try c.note("That setting could not be saved{s}, so it is asked again the next time. Check that folder can be written, then /config sets it again.", .{where});
+        }
     }
 
     /// Start the server (and, the first time or on `replace`, show the secret once). What
@@ -311,6 +320,35 @@ test "/remote: the secret is on the terminal once and nowhere in the events; off
     const logged2 = try All.of(ctl.log.?, aa);
     try std.testing.expect(std.mem.indexOf(u8, logged2, secret2) == null);
     try std.testing.expect(std.mem.indexOf(u8, logged2, secret) == null);
+}
+
+test "/remote: a home that is no folder is said with its path, and what to do" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "home", .data = "no folder" });
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, "home", aa);
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var r: @import("../who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0 };
+    var c = Chat.init(a, io, .{ .remote = &r }, &out.writer, false);
+    defer c.deinit();
+    c.home = home;
+    var ctl: Ctl = .{ .chat = Fake.chat(), .addrs = &.{.{ 127, 0, 0, 1 }} };
+    c.ctl = &ctl;
+    defer ctl.stopAll(&c);
+    try std.testing.expect(try c.line("/remote on"));
+    try std.testing.expect(ctl.srv == null); // nothing started
+    const said = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, said, "Remote control did not start (NotDir)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, said, home) != null); // the path, named
+    try std.testing.expect(std.mem.indexOf(u8, said, "remote-auth.json") != null);
+    try std.testing.expect(std.mem.indexOf(u8, said, "/remote on again") != null); // and what to do
 }
 
 test "/remote without the interactive box says so, and makes nothing" {
