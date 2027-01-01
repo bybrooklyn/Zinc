@@ -80,7 +80,7 @@
 			// ZInC: zn adds a short system prompt section to this browser's turns (src/server/web_page/rich.zig)
 			help: 'Replies may include tables, charts, cards, checklists and follow-up buttons. Adds a short section to the system prompt.',
 			key: SETTINGS_KEYS.RICH,
-			label: 'Rich answers (experimental)',
+			label: 'Rich answers',
 			type: SettingsFieldType.CHECKBOX
 		}
 	];
@@ -161,7 +161,7 @@
 	];
 
 	// what only an expert needs stands under More
-	const EXPERT = new Set<string>([SETTINGS_KEYS.SHOW_WORK_IN_PROGRESS, SETTINGS_KEYS.READ_AHEAD, SETTINGS_KEYS.RICH, 'zincPromptOn', 'zincThinking', 'zincPrompt', 'zincPromptApi']);
+	const EXPERT = new Set<string>([SETTINGS_KEYS.SHOW_WORK_IN_PROGRESS, SETTINGS_KEYS.READ_AHEAD, 'zincPromptOn', 'zincThinking', 'zincPrompt', 'zincPromptApi']);
 	const prompts = $derived(settingsStore.promptDefault ? promptFields : INSTRUCTIONS);
 
 	const sections = $derived<SettingsSection[]>([

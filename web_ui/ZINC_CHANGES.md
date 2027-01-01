@@ -37,10 +37,11 @@ Added, in upstream's components and style (`components/app/zinc/` unless named):
   for API clients) in upstream's field styles.
 - `ZincStatsPanel` (`/zinc/stats`), `ZincSetupWizard` (`zn setup --web`), `ZincNotifySetting`
   (opt-in "Notify when a reply is ready", key `zincNotify`).
-- `zinc/rich/`: opt-in "Rich answers (experimental)" (key `zincRich`, off by default): a turn
-  sends `settings.rich`, and valid ```` ```zinc-ui ```` JSON blocks in an answer render as a table,
-  chart, card, steps or follow-up buttons; anything else stays markdown
-  (docs/research/openui-2026-12.md). `bun run test` runs its tests.
+- `zinc/rich/`: "Rich answers" (key `zincRich`, on by default in the main settings list, off only
+  when turned off; a turn then sends no `settings.rich`): valid ```` ```zinc-ui ```` JSON blocks
+  in an answer render as a table, chart, card, steps or follow-up buttons; anything else stays
+  markdown (docs/research/openui-2026-12.md). `bun run test` runs its tests. A horizontal mermaid
+  xychart pele will not draw sideways is drawn with its axes swapped (`mermaid-horizontal.ts`).
 - `mock/server.ts`: a dev mock of docs/29; `scripts/dead-files.ts`: the reachability check.
 - `utils/safe-url.ts`: links from model output keep only http(s), mailto, `#` and relative
   hrefs (Markdown links, the image fallback, which also escapes its URL); `bun test`.

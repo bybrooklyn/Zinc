@@ -207,3 +207,21 @@ test('the server prompt (src/server/web_page/rich.zig) names every type and its 
 	const ex = /```zinc-ui\n(.*)\n/.exec(zig.replace(/\n\s*\\\\/g, '\n'))?.[1];
 	expect(ex && parseRichBlock(ex)).toBeTruthy();
 });
+
+test('the server prompt charts comparisons and change over time without being asked', () => {
+	const zig = readFileSync(join(import.meta.dir, '../../../../src/server/web_page/rich.zig'), 'utf8');
+	expect(zig).toContain('without being asked');
+	expect(zig).not.toContain('Use one only when');
+});
+
+test('rich answers are on by default, off only when turned off, and not expert-only', () => {
+	const read = (p: string) => readFileSync(join(import.meta.dir, p), 'utf8');
+	expect(read('../src/lib/constants/settings.constants.ts')).toContain('[SETTINGS_KEYS.RICH]: true');
+	expect(read('../src/lib/components/app/zinc/rich/RichContent.svelte')).toContain('SETTINGS_KEYS.RICH] !== false');
+	expect(read('../src/lib/stores/chat/index.svelte.ts')).toContain('c.zincRich !== false');
+	const settings = read('../src/lib/components/app/settings/SettingsChat/SettingsChat.svelte');
+	expect(settings).toContain("label: 'Rich answers'");
+	expect(settings).not.toContain('Rich answers (experimental)');
+	const expert = /const EXPERT[^\n]*/.exec(settings)?.[0] ?? '';
+	expect(expert).not.toContain('RICH');
+});

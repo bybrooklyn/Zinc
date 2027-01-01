@@ -1,4 +1,4 @@
-//! Numbers: "xychart-beta" and "pie". Bars lie, each with its name before it and its number behind it:
+//! Numbers: "xychart-beta" (either way round) and "pie". Bars lie, each with its name before it and its number behind it:
 //! so they can be read off, and long names have room. Lines are drawn in dots, with their axes grey.
 const std = @import("std");
 const text = @import("../screen/text.zig");
@@ -19,12 +19,14 @@ pub const Chart = struct {
     from: ?f64 = null, // of the y axis
     to: ?f64 = null,
     span: ?[2][]const u8 = null, // of the x axis, where it has no names
+    horizontal: bool = false, // "xychart-beta horizontal": names on y, values on x
     series: std.ArrayList(Series) = .empty,
     parts: bool = false, // a pie: of the whole
 };
 
 const most = 400; // numbers of one series
 
+/// The source may still carry its "xychart-beta" head line, which says whether it is horizontal.
 pub fn parse(a: Allocator, src: []const u8) !Chart {
     var c: Chart = .{ .a = a };
     const say: graph.Reader = .{ .a = a, .s = "" };
@@ -36,20 +38,28 @@ pub fn parse(a: Allocator, src: []const u8) !Chart {
         const rest = std.mem.trim(u8, l[w.len..], " \t");
         const list = if (std.mem.indexOfScalar(u8, rest, '[')) |i| rest[i + 1 .. std.mem.indexOfScalarPos(u8, rest, i, ']') orelse rest.len] else null;
         const label = try say.words(rest[0 .. std.mem.indexOfScalar(u8, rest, '[') orelse rest.len]);
-        if (eql(w, "title")) c.title = try say.words(rest) else if (eql(w, "x-axis")) {
+        if (eql(w, "xychart-beta")) {
+            var tok = std.mem.tokenizeAny(u8, rest, " \t;");
+            while (tok.next()) |t| {
+                if (std.ascii.eqlIgnoreCase(t, "horizontal")) c.horizontal = true;
+            }
+        } else if (eql(w, "title")) c.title = try say.words(rest) else if (eql(w, "x-axis") or eql(w, "y-axis")) {
+            // horizontal swaps the axes (values on x, names on y); a list is the
+            // names on either axis, and a range after them can only be the values
+            const values = if (c.horizontal) eql(w, "x-axis") else eql(w, "y-axis");
             if (list) |x| {
                 c.names = try pieces(a, x);
                 c.x = label;
             } else if (range(rest)) |r| {
-                c.span = .{ r[0], r[1] };
-                c.x = try say.words(r[2]);
-            } else c.x = label;
-        } else if (eql(w, "y-axis")) {
-            if (range(rest)) |r| {
-                c.from = std.fmt.parseFloat(f64, r[0]) catch null;
-                c.to = std.fmt.parseFloat(f64, r[1]) catch null;
-                c.y = try say.words(r[2]);
-            } else c.y = label;
+                if (values or c.names.len > 0) {
+                    c.from = std.fmt.parseFloat(f64, r[0]) catch null;
+                    c.to = std.fmt.parseFloat(f64, r[1]) catch null;
+                    c.y = try say.words(r[2]);
+                } else {
+                    c.span = .{ r[0], r[1] };
+                    c.x = try say.words(r[2]);
+                }
+            } else if (values) c.y = label else c.x = label;
         } else if (eql(w, "bar") or eql(w, "line")) {
             const said = try pieces(a, list orelse rest);
             var at: std.ArrayList(f64) = .empty;

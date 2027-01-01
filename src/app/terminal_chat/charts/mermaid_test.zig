@@ -392,6 +392,39 @@ test "mermaid: bars lie, each with its number" {
     );
 }
 
+test "mermaid: horizontal bars have their names on the left and numbers at the ends" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const show = struct {
+        fn f(gpa: Allocator, src: []const u8) ![]const u8 {
+            const rows = try mermaid.draw(gpa, src, 50, &.{}) orelse return error.NoPicture;
+            var o: std.ArrayList(u8) = .empty;
+            for (rows, 0..) |r, i| {
+                if (i > 0) try o.append(gpa, '\n');
+                try o.appendSlice(gpa, try plain(gpa, r));
+            }
+            return o.items;
+        }
+    }.f;
+    const vertical = try show(a, "xychart-beta\ntitle \"Speed\"\nx-axis [Zinc, \"llama.cpp\"]\ny-axis \"tokens per second\" 0 --> 100\nbar [80, 41.5]\n");
+    // the mermaid way round (values on x, names on y), and the axes as a vertical chart's
+    for ([_][]const u8{
+        "xychart-beta horizontal\ntitle \"Speed\"\nx-axis \"tokens per second\" 0 --> 100\ny-axis [Zinc, \"llama.cpp\"]\nbar [80, 41.5]\n",
+        "xychart-beta horizontal\ntitle \"Speed\"\nx-axis [Zinc, \"llama.cpp\"]\ny-axis \"tokens per second\" 0 --> 100\nbar [80, 41.5]\n",
+    }) |src| {
+        const got = try show(a, src);
+        try std.testing.expectEqualStrings(vertical, got);
+        var it = std.mem.splitScalar(u8, got, '\n');
+        while (it.next()) |line| {
+            const bar = std.mem.indexOf(u8, line, "\u{2501}") orelse continue;
+            try std.testing.expect(std.mem.indexOfAny(u8, line[0..bar], "Zl") != null);
+            const t = std.mem.trimEnd(u8, line, " ");
+            try std.testing.expect(std.mem.endsWith(u8, t, "80") or std.mem.endsWith(u8, t, "41.5"));
+        }
+    }
+}
+
 test "mermaid: lines have their last number and their name at the end" {
     try drawn(50,
         \\xychart-beta
@@ -608,6 +641,7 @@ test "mermaid: a source that is damaged anywhere breaks nothing" {
     const all = [_][]const u8{
         "sequenceDiagram\nparticipant A as Ann\nautonumber\nA->>+B: Hi<br/>there\nalt ok\nB--xA: no\nelse\nB->>B: think\nend\nNote over A,B: yes\n",
         "xychart-beta\ntitle \"T\"\nx-axis [a, \"b c\", d]\ny-axis \"ms\" 0 --> 10\nbar [1, 2.5, 3]\nline \"x\" [3, -2, 1e3]\n",
+        "xychart-beta horizontal\ntitle \"T\"\nx-axis \"ms\" 0 --> 10\ny-axis [a, \"b c\", d]\nbar [1, 2.5, 3]\nline \"x\" [3, -2, 1e3]\n",
         "pie showData title P\n\"a\" : 1\n\"b\" : 2.5\n",
         "gantt\ntitle G\ndateFormat YYYY-MM-DD\nsection S\nA :done, a1, 2025-12-25, 3d\nB :after a1, 12h\nC :milestone, 2026-01-01, 0d\nD :10:30, 11:45\n",
         "timeline\ntitle H\nsection S\n2001 : a : b\n : c\n2002 : d\n",
