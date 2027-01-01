@@ -77,10 +77,11 @@ pub const Screen = struct {
     owed: bool = false, // ... which the new line has not got yet
     top: ?usize = null, // the first row shown; null: the newest rows
     low: bool = false, // few rows stand right above the box, not at the top of the window
-    /// While the newest rows show: the first one of them never lies before this one. What went up does
-    /// not come down again when the box takes fewer rows; the text goes on into those.
+    /// While the newest rows show: the first one of them lies not before this one. `fill`
+    /// (dock/rows.zig) sets it to the newest row for the room there is, rows `soft` and
+    /// `loose` included, so a shorter box lets the text down again at once.
     base: usize = 0,
-    floor: usize = 0, // the same for a moment (dock.zig)
+    floor: usize = 0, // the same, for a moment (dock.zig)
     lit: ?usize = null, // the model's words come up letter by letter: so much of `b` shows (stream.zig)
     cuts: usize = 0, // so often text before the end was changed
     mark: ?[2]Spot = null, // from where the button went down to where it is

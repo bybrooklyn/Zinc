@@ -302,3 +302,29 @@ test "chat composer: the row of a right click goes with the job's text it stands
     x.b.closeView(); // (its text is freed: the row must not write into it afterwards)
     try std.testing.expect(!x.b.row.there() and x.b.row.on == null);
 }
+
+test "chat composer: far away the live line does not shine, the spinner steps half as often, and a slide waits an eighth of a second" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    b.theme = theme.from(.{ 0, 0, 0 }, true);
+    var v: @TypeOf(b.dock).View = .{ .now = "Running" };
+    b.far = true;
+    b.warm(&v, 1000, 0);
+    try std.testing.expect(v.shine == null); // (the heat colour stays; the light that rewrites the line does not come)
+    b.far = false;
+    b.warm(&v, 2000, 0);
+    try std.testing.expect(v.shine != null);
+    try std.testing.expectEqualStrings(theme.spin[0], b.turn(99));
+    try std.testing.expectEqualStrings(theme.spin[1], b.turn(100));
+    b.far = true;
+    try std.testing.expectEqualStrings(theme.spin[0], b.turn(249));
+    try std.testing.expectEqualStrings(theme.spin[1], b.turn(250));
+    b.slide.left = 1;
+    b.slid_at = term.nowMs();
+    try std.testing.expect(b.slideIn() >= 100);
+    b.far = false;
+    b.slid_at = term.nowMs();
+    try std.testing.expect(b.slideIn() <= 33);
+}

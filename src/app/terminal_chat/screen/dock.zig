@@ -3,7 +3,8 @@
 //! into the terminal's own scrollback, or (`scr`) on a screen of its own that is gone when the
 //! chat ends. Text for it goes through `w`; in the terminal's scrollback its place is kept with
 //! ESC 7 while the cursor stands in the line. When this part takes more rows the text moves
-//! up for it; when it takes fewer they stay free, and the text goes on into them.
+//! up for it; when it takes fewer, text that is followed moves down into them at once (rows
+//! scrolled up stay, and in the terminal's own history nothing can move back).
 const std = @import("std");
 const libc = @import("../../../operating_systems/pc.zig").c;
 pub const text = @import("text.zig");
