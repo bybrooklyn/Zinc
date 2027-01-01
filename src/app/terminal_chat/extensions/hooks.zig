@@ -44,6 +44,7 @@ pub const Hooks = struct {
     dir: []const u8 = "", // for the input files
     root: []const u8 = "",
     log: []const u8 = "", // the conversation's file
+    cache_warned: bool = false, // an unwritable cache dir was already said once
 
     pub fn any(h: *const Hooks, e: Event) bool {
         for (h.all) |x| if (x.event == e) return true;
@@ -79,7 +80,16 @@ pub const Hooks = struct {
                 if (e == .PreToolUse) said.ask = why; // it may be a guard, and this is how to get rid of one
                 continue;
             }
-            if (input == null) input = try h.write(a, io, e, more, mode);
+            if (input == null) input = h.write(a, io, e, more, mode) catch |err| {
+                // a cache that cannot be written (a regular file there, a full
+                // drive) must not end the chat or fail every tool: say it once,
+                // with the path, and let things go on without the hooks
+                if (!h.cache_warned) {
+                    h.cache_warned = true;
+                    said.warn = try joined(a, said.warn, try std.fmt.allocPrint(a, "Hooks did not run: zinc cannot write a hook input file in {s} ({s}).", .{ h.dir, @errorName(err) }));
+                }
+                continue;
+            };
             const r = hook_run.run(a, io, .{
                 // (a hook may be what says no: a terminal that goes away does not end it)
                 .argv = &.{ "/bin/sh", "-c", "trap '' HUP; export CLAUDE_PROJECT_DIR=\"$2\"; exec /bin/sh -c \"$1\" < \"$3\"", "hook", x.command, h.root, input.? },
@@ -502,4 +512,36 @@ test "hooks: two chats of one program do not write over each other's input" {
     const x = try one.write(a, io, .PreToolUse, .empty, "auto");
     const y = try two.write(a, io, .PreToolUse, .empty, "auto");
     try std.testing.expect(!std.mem.eql(u8, x, y));
+}
+
+test "hooks: a cache that cannot be written warns once, with its path, and the hooks do not run (audit)" {
+    if (win) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const top = try t.dir.realPathFileAlloc(io, ".", a);
+    try t.dir.createDirPath(io, "home/.claude");
+    try t.dir.createDirPath(io, "p");
+    try t.dir.writeFile(io, .{ .sub_path = "home/.claude/settings.json", .data =
+        \\{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"touch \"$CLAUDE_PROJECT_DIR/ran\""}]}],
+        \\ "SessionStart":[{"hooks":[{"type":"command","command":"touch \"$CLAUDE_PROJECT_DIR/started\""}]}]}}
+    });
+    try t.dir.writeFile(io, .{ .sub_path = "cache", .data = "not a folder" }); // the cache is a regular file
+    const home = try std.fs.path.join(a, &.{ top, "home" });
+    const p = try std.fs.path.join(a, &.{ top, "p" });
+    const cache = try std.fs.path.join(a, &.{ top, "cache" });
+    var h = try find(a, io, home, p, "", cache);
+    try std.testing.expectEqual(@as(usize, 2), h.all.len);
+    // neither the startup hook nor a tool call fails the chat: both warn once, together
+    const s = try h.fire(a, io, .SessionStart, "", .empty, "auto", null);
+    try std.testing.expect(std.mem.indexOf(u8, s.warn, cache) != null);
+    try std.testing.expect(h.cache_warned);
+    const s2 = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto", null);
+    try std.testing.expectEqualStrings("", s2.warn);
+    try std.testing.expect(s2.deny == null and s2.ask == null);
+    try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/ran", .{}));
+    try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/started", .{}));
 }

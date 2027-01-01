@@ -304,6 +304,8 @@ pub const Ctx = struct {
         const code = blk: {
             if (x.unwell.len > 0) try c.note("{s} {s} answers here until then; /model starts it again.", .{ x.unwell, if (x.who) |w| w.label() else "Another model" });
             if (@import("../../../server/api/settings/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../../../server/api/settings/settings_api.zig").damaged_text});
+            var cmb: [1024]u8 = undefined; // a damaged config.json: defaults hold, and it is said which file
+            if (@import("../../setup/wizard.zig").startupProblem(x.io, x.home, &cmb)) |m| try c.fail("{s}", .{m});
             if (x.who) |w| if (w.s.damaged) try c.fail("{s}", .{@import("../../other_ai_providers/models/store.zig").Store.damaged_text});
             try @import("../../terminal_chat/permissions/new_dirs.zig").atStart(c);
             const allowed = @import("../../terminal_chat/permissions/allowed.zig");
@@ -327,6 +329,8 @@ pub const Ctx = struct {
     /// Flags' settings, then one reply or the interactive session.
     pub fn drive(x: Ctx, c: *repl.Chat) !u8 {
         if (x.one_shot) {
+            var cmb: [1024]u8 = undefined; // (as in quietly: a damaged config.json is defaults, said out loud)
+            if (@import("../../setup/wizard.zig").startupProblem(x.io, x.home, &cmb)) |m| try c.fail("{s}", .{m});
             if (try x.applyFlagSettings(c)) |code| return code;
             try x.loadInstructions(c);
             try @import("../../terminal_chat/permissions/new_dirs.zig").atStart(c);

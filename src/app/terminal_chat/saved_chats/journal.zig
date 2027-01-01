@@ -18,6 +18,8 @@ fn path(c: *Chat, a: std.mem.Allocator, id: []const u8) !?[]const u8 {
 pub const Live = struct {
     p: []u8,
     f: ?std.Io.File = null, // open and locked; null: another window has it, or it could not be written
+    bad: std.atomic.Value(bool) = .init(false), // the file could not be written (set on the writing thread)
+    why: []const u8 = "", // its error's name, set before `bad`
 
     fn end(l: *Live, c: *Chat) void {
         c.live = null;
@@ -44,17 +46,27 @@ fn of(name: []const u8) *Live {
 /// The first step of an exchange.
 fn begin(_: std.mem.Allocator, io: std.Io, name: []const u8, bytes: []const u8) !void {
     const l = of(name);
-    if (l.f == null) l.f = mine(io, l.p) catch null;
+    if (l.f == null) l.f = mine(io, l.p) catch |e| {
+        l.why = @errorName(e);
+        l.bad.store(true, .release);
+        return e;
+    };
     if (l.f) |f| f.setLength(io, 0) catch {};
     try more(undefined, io, name, bytes);
 }
 
 fn more(_: std.mem.Allocator, io: std.Io, name: []const u8, bytes: []const u8) !void {
     const l = of(name);
-    const f = l.f orelse return;
-    f.writePositionalAll(io, bytes, f.length(io) catch 0) catch { // no step after one that is missing
+    const f = l.f orelse {
+        if (l.bad.load(.acquire)) return error.NotWritten; // no step after one that is missing
+        return;
+    };
+    f.writePositionalAll(io, bytes, f.length(io) catch 0) catch |e| {
+        l.why = @errorName(e);
+        l.bad.store(true, .release);
         f.close(io);
         l.f = null;
+        return e;
     };
 }
 
@@ -104,8 +116,23 @@ fn knows(c: *Chat, a: std.mem.Allocator, l: []const u8) bool {
 
 /// The messages since the last call. The first of an exchange starts the file anew.
 pub fn step(c: *Chat, from: usize) void {
-    write(c, from) catch {}; // the chat goes on without
+    write(c, from) catch |e| say(c, @errorName(e));
+    if (c.live) |l| if (l.bad.load(.acquire)) say(c, if (l.why.len > 0) l.why else "NotWritten");
     @import("sent.zig").sync(c);
+}
+
+/// Said once an exchange, with the file: steps that only live in memory are
+/// lost for good if the chat is killed now, and that must not be silent.
+fn say(c: *Chat, why: []const u8) void {
+    if (c.journal_said) return;
+    c.journal_said = true;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const p: []const u8 = if (c.live) |l| l.p else blk: {
+        const st = c.store orelse break :blk "(no journal file)";
+        const id = c.conv_id orelse break :blk "(no journal file)";
+        break :blk std.fmt.bufPrint(&pb, "{s}/{s}.live", .{ st.dir, id }) catch "(no journal file)";
+    };
+    c.note("The running exchange is not saved in {s}: {s}. If this chat is killed now, those steps may be missing when it resumes.", .{ p, why }) catch {};
 }
 
 /// The file, locked for this chat; null: another window is in the middle of an exchange.
@@ -145,6 +172,7 @@ fn write(c: *Chat, from: usize) !void {
 /// The exchange is in the store.
 pub fn done(c: *Chat) void {
     c.journaled = 0;
+    c.journal_said = false;
     if (c.live) |l| return l.end(c);
     forget(c); // an exchange without steps: there is at most what a killed chat left
 }

@@ -66,7 +66,7 @@ pub fn fit(d: *Dock, h: usize) void {
         d.h = h;
         if (d.held) return;
         d.passed();
-        x.draw(&d.o, &d.pen, d.rows - h) catch {};
+        x.draw(&d.o, &d.pen, d.rows -| h) catch {};
         d.stale = false;
         return;
     }
@@ -78,21 +78,23 @@ pub fn fit(d: *Dock, h: usize) void {
         for (0..n) |_| d.print("\x1bD", .{}); // down, scrolling at the end: the column stays
         d.print("\x1b[{d}A\x1b7", .{n});
         d.pen.style = null; // (the text's own came back with its place)
-    } else for (d.rows - d.h + 1..d.rows - h + 1) |y| d.print("\x1b[{d};1H\x1b[0m\x1b[K", .{y});
-    d.print("\x1b[1;{d}r", .{d.rows - h});
+    } else {
+        const from = (d.rows -| d.h) + 1;
+        const to = (d.rows -| h) + 1;
+        if (to > from) for (from..to) |y| d.print("\x1b[{d};1H\x1b[0m\x1b[K", .{y});
+    }
+    d.print("\x1b[1;{d}r", .{d.rows -| h});
     d.h = h;
 }
 
 /// The terminal has another size: take the box away, and put it at the new bottom.
 pub fn resize(d: *Dock) bool {
     const s = term.size(d.fd);
-    const cols = @max(s.cols, 16);
-    const rows = @max(s.rows, 6);
+    const cols = @max(s.cols, 1);
+    const rows = @max(s.rows, 1);
     if (cols == d.cols and rows == d.rows) return false;
     if (d.scr) |*x| {
-        d.cols = cols;
-        d.rows = rows;
-        d.h = @min(d.h, rows - 2);
+        d.takeSize(s);
         x.resize(cols) catch {};
         if (d.over) |o| o.scr.resize(cols) catch {};
         d.was.clear();
@@ -101,13 +103,11 @@ pub fn resize(d: *Dock) bool {
         return true;
     }
     // a narrower terminal has wrapped each of the box's rows
-    const each = (d.cols + cols - 1) / cols;
+    const each = (d.cols + cols - 1) / @max(cols, 1);
     d.begin();
     d.print("\x1b[?2026h\x1b[{d}A\r\x1b[J\x1b7\x1b[r\x1b8", .{d.at_row * each + d.at_col / cols});
-    d.cols = cols;
-    d.rows = rows;
-    d.h = @min(d.h, rows - 2);
-    d.addN('\n', d.h - @intFromBool(d.ended));
+    d.takeSize(s);
+    d.addN('\n', d.h -| @intFromBool(d.ended));
     d.region();
     d.print("\x1b[?2026l", .{});
     d.ended = true;
@@ -120,11 +120,11 @@ pub fn resize(d: *Dock) bool {
 
 /// The scroll region over the box; the text's place at its last row.
 pub fn region(d: *Dock) void {
-    d.print("\x1b[1;{d}r\x1b[{d};1H\x1b[0m\x1b7", .{ d.rows - d.h, d.rows - d.h });
+    d.print("\x1b[1;{d}r\x1b[{d};1H\x1b[0m\x1b7", .{ d.rows -| d.h, d.rows -| d.h });
 }
 
 pub fn park(d: *Dock) void {
-    const y = d.rows - d.h + 1 + d.at_row;
+    const y = (d.rows -| d.h) + 1 + d.at_row;
     if (d.pen.at) |p| if (p[0] == y and p[1] == d.at_col + 1) return;
     d.pen.at = .{ y, d.at_col + 1 };
     d.print("\x1b[{d};{d}H", .{ y, d.at_col + 1 });

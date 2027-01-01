@@ -259,7 +259,16 @@ pub const Leave = struct {
     /// The commands in the background end, and what the chat has to say as it goes on is kept.
     /// From here on another terminal can have it.
     pub fn finish(l: *Leave, c: *Chat) void {
-        l.write(c) catch {};
+        l.write(c) catch |e| {
+            if (c.store) |st| {
+                if (c.conv_id) |id| {
+                    var pb: [std.fs.max_path_bytes]u8 = undefined;
+                    if (std.fmt.bufPrint(&pb, "{s}/{s}.left", .{ st.dir, id })) |p| {
+                        c.note("What this chat leaves behind is not saved in {s}: {s}. Its unsent line and job news may be missing when it goes on.", .{ p, @errorName(e) }) catch {};
+                    } else |_| {}
+                }
+            }
+        };
         @import("sent.zig").sync(c);
         c.sent.close(c); // (this file has a lock, too)
         if (c.coder) |k| if (k.jobs) |s| s.stop();

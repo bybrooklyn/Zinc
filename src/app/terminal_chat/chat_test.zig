@@ -982,6 +982,48 @@ test "journal: what a killed chat left comes back once, also when the next one i
     try std.testing.expectEqualStrings("one\na step\ngo on\n", try b.stored(id));
 }
 
+test "saved side files: a journal, sent copy or .left that cannot be written is said, with its path (audit)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const journal = @import("saved_chats/journal.zig");
+    const io = std.testing.io;
+    var b: Bare = undefined;
+    try b.init();
+    defer b.deinit();
+    var c = b.chat();
+    defer c.deinit();
+    try Bare.say(&c, .user, "one");
+    try c.persist();
+    const id = try b.ar.allocator().dupe(u8, c.conv_id.?);
+
+    // the journal: its file is a directory, so nothing of this exchange is kept
+    try Bare.say(&c, .assistant, "a step");
+    const live = try std.fmt.allocPrint(b.ar.allocator(), "{s}/{s}.live", .{ b.store.dir, id });
+    try std.Io.Dir.cwd().createDirPath(io, live);
+    journal.step(&c, 1);
+    try std.testing.expect(std.mem.indexOf(u8, b.out.written(), ".live") != null);
+    journal.done(&c);
+    try std.Io.Dir.cwd().deleteTree(io, live);
+
+    // the sent copy: closed here, then its path is a directory
+    const sent = try std.fmt.allocPrint(b.ar.allocator(), "{s}/{s}.sent", .{ b.store.dir, id });
+    try std.Io.Dir.cwd().deleteFile(io, sent);
+    try std.Io.Dir.cwd().createDirPath(io, sent);
+    c.sent.close(&c);
+    const said_at = b.out.written().len;
+    try Bare.say(&c, .assistant, "another step");
+    try c.persist();
+    try std.testing.expect(std.mem.indexOf(u8, b.out.written()[said_at..], ".sent") != null);
+    try std.Io.Dir.cwd().deleteTree(io, sent);
+
+    // what the chat leaves behind: its .left path is a directory
+    const left = try std.fmt.allocPrint(b.ar.allocator(), "{s}/{s}.left", .{ b.store.dir, id });
+    try std.Io.Dir.cwd().createDirPath(io, left);
+    const left_at = b.out.written().len;
+    c.leave.set(.closed);
+    c.leave.finish(&c);
+    try std.testing.expect(std.mem.indexOf(u8, b.out.written()[left_at..], ".left") != null);
+}
+
 test "text from a pipe beside the task is not the user's wish" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer ar.deinit();

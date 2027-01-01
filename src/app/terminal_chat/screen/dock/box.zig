@@ -128,7 +128,7 @@ pub fn box(d: *Dock, v: View) void {
     }
     if (d.scr) |*x| x.low = v.start;
 
-    const inner = d.cols - 3; // "› ", and the cursor after the last column
+    const inner = d.cols -| 3; // "› ", and the cursor after the last column
     d.wrapped(v.line, inner);
     const all = d.starts.items;
     const at = wrap.rowOf(all, v.cur);
@@ -154,7 +154,7 @@ pub fn box(d: *Dock, v: View) void {
     if (v.menu.len > 0) {
         d.hit.menu = r.n;
         const low_ = d.rows < 14; // no room for an empty row
-        d.list(v.menu, (d.rows - 2) -| (seen + 3 + @as(usize, @intFromBool(!low_))));
+        d.list(v.menu, (d.rows -| 2) -| (seen + 3 + @as(usize, @intFromBool(!low_))));
         // (with each letter fewer commands are left: the line that is typed in stays where it is)
         d.menu_rows = @max(d.menu_rows, r.n - d.hit.menu);
         if (!low_) for (r.n - d.hit.menu..d.menu_rows + 1) |_| r.end();

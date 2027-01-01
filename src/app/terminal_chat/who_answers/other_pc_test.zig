@@ -77,7 +77,7 @@ test "other pc: connected in one step, it answers in the chat, and what is this 
     // and gone when it is removed
     const pid = r.pc.pid();
     s.asked.clearRetainingCapacity();
-    s.press = &.{ "\x1b[B\r", "3" };
+    s.press = &.{ "\x1b[B\r", "3\r" };
     try t.expect(try c.line("/providers"));
     try has(s.asked.items, "Your other PC");
     try has(s.asked.items, "ready · pc");
@@ -92,7 +92,7 @@ test "other pc: a server that does not run is started after a question, and not 
     defer r.deinit();
     const s = &r.s;
     try r.pc.put("state", "stopped");
-    s.press = &.{ "\x01qwen4\r", "\x1b[200~ssh me@pc\x1b[201~\r", "2" };
+    s.press = &.{ "\x01qwen4\r", "\x1b[200~ssh me@pc\x1b[201~\r", "2\r" };
     try t.expect(try s.g.c.line("/providers"));
     try has(s.asked.items, "Which computer has Qwen4?");
     try has(s.asked.items, "does not run on pc. Start it there?");
@@ -100,7 +100,7 @@ test "other pc: a server that does not run is started after a question, and not 
     try Rig.lacks(s.g.out.written(), "answers now");
     try t.expectError(error.ReplyFailed, s.g.c.send("hi")); // and it is said what is missing
     try has(s.g.out.written(), "does not run on pc. /model zinc tries again.");
-    s.press = &.{"1"};
+    s.press = &.{"1\r"};
     try t.expect(try s.g.c.line("/model zinc"));
     try has(s.g.out.written(), "Qwen4-35B-A3B answers now, on pc.");
 }

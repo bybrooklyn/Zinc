@@ -689,7 +689,7 @@ pub fn serve(alloc: std.mem.Allocator, cfg: ServerConfig, out: *std.Io.Writer) !
         } else {
             try out.print("zn serve: cannot listen on port {d} ({s})\n", .{ cfg.port, @errorName(e) });
         }
-        try out.flush();
+        out.flush() catch {};
         return e;
     };
     var sock_open = true;
@@ -713,7 +713,7 @@ pub fn serve(alloc: std.mem.Allocator, cfg: ServerConfig, out: *std.Io.Writer) !
     if (extra != null) try out.print("zn serve: and on http://{d}.{d}.{d}.{d}:{d} (Tailscale)\n", .{ cfg.extra_host.?[0], cfg.extra_host.?[1], cfg.extra_host.?[2], cfg.extra_host.?[3], cfg.port });
     // the memory ledger once at ready: who holds what (/zinc/stats has it live)
     zstats.readyTable(if (engine.placement.current) |p| engine.placement.planned(p) else .{}, out) catch {};
-    try out.flush();
+    out.flush() catch {}; // (the socket and pid file stand: a log that cannot be flushed must not end serve)
 
     var unused: @import("../unused.zig").Unused = .start(cfg.quit_after_ms, nowMs());
     // Ctrl+C wakes the poll through the self-pipe (operating_systems/shutdown.zig)

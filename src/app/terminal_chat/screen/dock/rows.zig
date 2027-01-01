@@ -15,7 +15,7 @@ pub const View = Dock.View;
 /// Where the button came to stand: row `at` of these (from 1), 0: over the text, if at all.
 pub fn jumps(d: *Dock, at: usize) void {
     const x = d.front() orelse return;
-    d.jump = if (at > d.cut) d.rows - d.h + at - d.cut - 1 else if (at == 0 and x.foot_n > 0) d.rows - d.h -| 1 else null;
+    d.jump = if (at > d.cut) (d.rows -| d.h) + at - d.cut - 1 else if (at == 0 and x.foot_n > 0) (d.rows -| d.h) -| 1 else null;
 }
 
 /// Whether a click there means the button.
@@ -28,7 +28,7 @@ pub fn quiet(d: *Dock, rows: []const u8, look: []const u8) void {
     var it = std.mem.splitScalar(u8, rows, '\n');
     while (it.next()) |l| if (l.len > 0) {
         var cut: [600]u8 = undefined;
-        d.put(&d.new.b, "  {s}{f}{s}", .{ if (d.color) look else "", text.safe(wrap.truncate(&cut, l, d.wide() - 4)), if (d.color) theme.reset else "" });
+        d.put(&d.new.b, "  {s}{f}{s}", .{ if (d.color) look else "", text.safe(wrap.truncate(&cut, l, d.wide() -| 4)), if (d.color) theme.reset else "" });
         d.new.end();
     };
 }
@@ -67,7 +67,7 @@ pub fn wide(d: *const Dock) usize {
 /// Write the new rows where they differ, and stand at `cur_row`, `cur_col` of them.
 pub fn put_rows(d: *Dock, cur_row: usize, cur_col: usize, cursor: bool) void {
     const r = &d.new;
-    const h = @min(r.n, d.rows - @as(usize, if (d.scr == null) 2 else 1));
+    const h = @min(r.n, d.rows -| @as(usize, if (d.scr == null) 2 else 1));
     const cut = r.n - h; // a window too low for all of it: the first rows go
     d.cut = cut;
     const moved = h != d.h or cur_row -| cut != d.at_row or cur_col != d.at_col or cursor == d.hidden;
@@ -94,7 +94,7 @@ pub fn working(d: *Dock, v: View) void {
     const dim = if (d.color) theme.dim else "";
     const off = if (d.color) theme.reset else "";
     const live = if (d.color) v.heat else "";
-    const have = d.wide() - 4;
+    const have = d.wide() -| 4;
     var cut: [400]u8 = undefined;
     const now = wrap.truncate(&cut, v.now, have);
     const spin = if (v.spin.len > 0) v.spin else "?";
@@ -149,7 +149,7 @@ pub fn lit(d: *Dock, shine: theme.Shine, spin: []const u8, s: []const u8) void {
 
 /// Figures to the row's end, `w` columns being taken; the first ones go where they do not fit.
 pub fn right(d: *Dock, w: usize, figures: []const u8) void {
-    const have = d.wide() - 4;
+    const have = d.wide() -| 4;
     var r = figures;
     while (r.len > 0 and w + text.width(r) + 2 > have) r = if (std.mem.indexOf(u8, r, text.sep)) |i| r[i + text.sep.len ..] else "";
     if (r.len == 0) return;
@@ -172,7 +172,7 @@ pub fn place(d: *Dock, v: View) void {
     const dim = if (d.color) theme.dim else "";
     const off = if (d.color) theme.reset else "";
     const live = if (d.color) theme.live else "";
-    const have = d.wide() - 4;
+    const have = d.wide() -| 4;
     var lb: [300]u8 = undefined;
     if (v.alone) {
         const name = wrap.truncate(&lb, v.whose, d.wide() * 3 / 5);
@@ -241,7 +241,7 @@ pub fn list(d: *Dock, all: []const Row, room: usize) void {
     const menu = all[d.hit.menu_first..][0..n];
     const dim = if (d.color) theme.dim else "";
     const off = if (d.color) theme.reset else "";
-    const have = d.wide() - 4;
+    const have = d.wide() -| 4;
     var w: usize = 0;
     for (menu) |m| w = @max(w, text.width(m.name));
     d.menu_wide = @max(d.menu_wide, w);

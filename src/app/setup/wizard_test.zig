@@ -13,6 +13,7 @@ const parseOrdinals = wizard.parseOrdinals;
 const parseConfig = wizard.parseConfig;
 const formatConfig = wizard.formatConfig;
 const configProblem = wizard.configProblem;
+const startupProblem = wizard.startupProblem;
 const mergeOld = wizard.mergeOld;
 const mergeJson = wizard.mergeJson;
 const parseChoice = wizard.parseChoice;
@@ -46,6 +47,13 @@ test "configProblem names the path and is null for a good or missing config" {
     try std.testing.expect(std.mem.indexOf(u8, m, file) != null and std.mem.indexOf(u8, m, "newer zn") != null);
     try tmp.dir.writeFile(io, .{ .sub_path = file, .data = "{,}" });
     try std.testing.expect(configProblem(io, home, &mb) != null);
+    // at startup the same damage is said with its path, and that defaults hold (audit)
+    const sm = startupProblem(io, home, &mb) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, sm, file) != null and std.mem.indexOf(u8, sm, "not valid JSON") != null and std.mem.indexOf(u8, sm, "defaults") != null);
+    try tmp.dir.writeFile(io, .{ .sub_path = file, .data = "{\"version\": 2}" });
+    try std.testing.expect(startupProblem(io, home, &mb) == null);
+    try tmp.dir.deleteFile(io, file);
+    try std.testing.expect(startupProblem(io, home, &mb) == null);
 }
 
 test "save: a config we cannot read or from a newer zinc is refused, not replaced" {

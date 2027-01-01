@@ -204,7 +204,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     };
     const q = [_]panel_zig.Question{.{ .text = "Allow this?", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } } }};
     // the last two: a draft was read over once more, and its Enter comes just after the question
-    for ([_]struct { i64, []const u8, []const u8 }{ .{ 2000, "y", "Yes" }, .{ 2000, "n", "No" }, .{ 2000, "3later\r", "later" }, .{ 0, "y\x03", "(no answer)" }, .{ 600, "\r\x03", "(no answer)" }, .{ 600, "y\x03", "(no answer)" } }) |x| {
+    for ([_]struct { i64, []const u8, []const u8 }{ .{ 2000, "y\r", "Yes" }, .{ 2000, "n\r", "No" }, .{ 2000, "3later\r", "later" }, .{ 0, "y\x03", "(no answer)" }, .{ 600, "\r\x03", "(no answer)" }, .{ 600, "y\x03", "(no answer)" } }) |x| {
         b.ed.reset();
         b.stop.store(false, .release);
         try T.type_(&b, "y");
@@ -235,7 +235,7 @@ test "chat composer: a question takes a clear y, not a letter of what is being t
     try std.testing.expect(!b.tooEarly(.enter, b.stood + 300));
     b.typing = 0;
     b.stood = term.nowMs() - 300;
-    try T.type_(&b, "y");
+    try T.type_(&b, "y\r");
     try std.testing.expect(p.state == .done);
     // but the first letters of a message stay, and the question waits for its end
     p.state = .open;
@@ -271,7 +271,7 @@ test "chat composer: a list that the user opened stands at once; the model's que
                 x.dock.lock();
                 defer x.dock.unlock();
                 if (x.panel) |p| {
-                    _ = x.heard("2", 0);
+                    _ = x.heard("2\r", 0);
                     if (p.state == .open) p.state = .closed;
                     return x.cond.signal(x.c.io);
                 }

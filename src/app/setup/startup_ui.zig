@@ -92,7 +92,9 @@ pub const Filter = struct {
         const f: *Filter = @fieldParentPtr("w", w);
         f.feed(w.buffered());
         _ = w.consumeAll();
-        try f.down.flush();
+        // a log that cannot be flushed (a full drive) must not end the run:
+        // `put` already swallows its writes, and a failed flush is no worse
+        f.down.flush() catch {};
     }
 
     fn feed(f: *Filter, bytes: []const u8) void {
@@ -515,4 +517,29 @@ test "feed truncates at the line buffer boundary: bytes past it are dropped, lat
     run(big2.written(), &aw2.writer, false);
     try std.testing.expect(std.mem.count(u8, aw2.written(), "q") == 2048 - "plain line ".len);
     try std.testing.expect(std.mem.endsWith(u8, aw2.written(), "\n"));
+}
+
+test "a downstream writer whose flush fails does not fail this filter's flush (audit)" {
+    const Bad = struct {
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            _ = splat;
+            var n: usize = 0;
+            for (data) |d| n += d.len;
+            w.consumeAll();
+            return n;
+        }
+        fn flush(_: *std.Io.Writer) std.Io.Writer.Error!void {
+            return error.WriteFailed;
+        }
+    };
+    var badbuf: [64]u8 = undefined;
+    var bad: std.Io.Writer = .{ .vtable = &.{ .drain = Bad.drain, .flush = Bad.flush }, .buffer = &badbuf };
+    var f: Filter = undefined;
+    var buf: [256]u8 = undefined;
+    f.init(&bad, -1, &buf);
+    f.verbose = false;
+    f.style = .{};
+    f.facts = .{ .model = "qwen4", .ctx = 1024, .sessions = 1 };
+    try f.w.writeAll("zn serve: listening on http://127.0.0.1:8080 (x)\n");
+    try f.w.flush(); // the log's flush fails: the run goes on
 }

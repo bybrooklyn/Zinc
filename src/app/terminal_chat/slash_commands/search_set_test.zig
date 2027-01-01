@@ -33,7 +33,7 @@ test "web search in /config: a key is tried with one search, kept in the keyring
     const a = s.g.ar.allocator();
     try t.expectEqualStrings("DuckDuckGo, free", try set.short(a, &s.w));
     const show = s.g.c.disp.panel.?;
-    s.press = &.{ "2", "\x1b[200~WRONG-11\x1b[201~\r", "\x1b[200~SECRET-77\x1b[201~\r" };
+    s.press = &.{ "2\r", "\x1b[200~WRONG-11\x1b[201~\r", "\x1b[200~SECRET-77\x1b[201~\r" };
     try set.run(&s.g.c, &s.w, show);
     try has(s.asked.items, "2,500 searches are free, then 0.1 cent each, in packs from $50.");
     try has(s.asked.items, "Serper does not take that key.");
@@ -48,14 +48,14 @@ test "web search in /config: a key is tried with one search, kept in the keyring
     // her own goes before it, also when the engines behind it are blocked at the moment
     s.asked.clearRetainingCapacity();
     const url = s.f.url("");
-    s.press = &.{ "2", try std.mem.concat(a, u8, &.{ url[7..], "/\r" }) };
+    s.press = &.{ "2\r", try std.mem.concat(a, u8, &.{ url[7..], "/\r" }) };
     try set.run(&s.g.c, &s.w, show);
     try has(s.asked.items, "$0.001 this month.");
     try t.expectEqualStrings("Your SearXNG, then Serper", try set.short(a, &s.w));
     try has(try file(&s), try std.mem.concat(a, u8, &.{ "\"url\": \"", url, "\"" }));
 
     // and the paid one goes, with its key
-    s.press = &.{ "2", "2" };
+    s.press = &.{ "2\r", "2\r" };
     try set.run(&s.g.c, &s.w, show);
     try has(s.g.out.written(), "Serper is removed. Zinc searches with your SearXNG, then DuckDuckGo now.");
     try t.expect(s.w.keys.get(a, "search.serper") == null and std.mem.indexOf(u8, try file(&s), "serper") == null);

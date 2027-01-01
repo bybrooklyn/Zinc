@@ -220,22 +220,35 @@ pub fn loadDeviceConfig(io: std.Io, home: []const u8) SavedConfig {
 /// Why a save would be refused (the saved config.json cannot be read as ours), as one
 /// message with the path and what to do; null when a save is fine (no file, or ours).
 pub fn configProblem(io: std.Io, home: []const u8, msg: []u8) ?[]const u8 {
+    return problem(io, home, msg, true);
+}
+
+/// The same, said at startup: the file cannot be read as ours, so the saved
+/// settings in it (port, key, context) are not used and defaults hold instead.
+/// Saying so matters: silently starting on defaults looks like a wrong port
+/// or a loop of refusals, with the file never named.
+pub fn startupProblem(io: std.Io, home: []const u8, msg: []u8) ?[]const u8 {
+    return problem(io, home, msg, false);
+}
+
+fn problem(io: std.Io, home: []const u8, msg: []u8, save: bool) ?[]const u8 {
     var pb: [512]u8 = undefined;
     const path = std.fmt.bufPrint(&pb, "{s}/{s}/config.json", .{ home, config.dataDirName(io, home) }) catch return null;
     var buf: [64 << 10]u8 = undefined;
-    const raw = std.Io.Dir.cwd().readFile(io, path, &buf) catch |e| return if (e == error.FileNotFound) null else why(msg, path, "cannot be read");
-    if (raw.len == buf.len) return why(msg, path, "is over 64 KiB");
+    const raw = std.Io.Dir.cwd().readFile(io, path, &buf) catch |e| return if (e == error.FileNotFound) null else why(msg, path, "cannot be read", save);
+    if (raw.len == buf.len) return why(msg, path, "is over 64 KiB", save);
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     if (std.mem.trim(u8, raw, " \t\r\n").len == 0) return null;
-    const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), raw, .{}) catch return why(msg, path, "is not valid JSON");
-    if (v != .object) return why(msg, path, "is not a JSON object");
-    if (v.object.get("version")) |x| if (x == .integer and x.integer > schema_version) return why(msg, path, "was written by a newer zn");
+    const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), raw, .{}) catch return why(msg, path, "is not valid JSON", save);
+    if (v != .object) return why(msg, path, "is not a JSON object", save);
+    if (v.object.get("version")) |x| if (x == .integer and x.integer > schema_version) return why(msg, path, "was written by a newer zn", save);
     return null;
 }
 
-fn why(msg: []u8, path: []const u8, what: []const u8) ?[]const u8 {
-    return std.fmt.bufPrint(msg, "zn: {s} {s}, so zn will not overwrite it (your settings and API key may be in it). Fix it or move it aside, then run again; nothing was changed.", .{ path, what }) catch null;
+fn why(msg: []u8, path: []const u8, what: []const u8, save: bool) ?[]const u8 {
+    if (save) return std.fmt.bufPrint(msg, "zn: {s} {s}, so zn will not overwrite it (your settings and API key may be in it). Fix it or move it aside, then run again; nothing was changed.", .{ path, what }) catch null;
+    return std.fmt.bufPrint(msg, "{s} {s}, so zn starts with defaults instead of the saved settings in it. Fix it or move it aside.", .{ path, what }) catch null;
 }
 
 pub fn saveDeviceConfig(io: std.Io, home: []const u8, cfg: SavedConfig) !void {

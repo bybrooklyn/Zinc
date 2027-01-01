@@ -323,6 +323,13 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var filt_buf: [1024]u8 = undefined;
     filt.init(stdout, 1, &filt_buf);
     const out = filt.writer();
+    var cmb: [1024]u8 = undefined;
+    if (wizard.startupProblem(io, home, &cmb)) |m| {
+        // a damaged config.json used to become defaults in silence (wrong
+        // port, no key): say which file, and that defaults hold instead
+        out.print("zn serve: {s}\n", .{m}) catch {};
+        out.flush() catch {};
+    }
     filt.facts.cpu = @import("../../../tests/speed/whole_model/perf_env.zig").cpuName(arena, io);
     if (spec_n == 0 or saved.mtp == .off or dflash_dir != null) mtp_path = null;
     if (spec_n == 0) dflash_dir = null;

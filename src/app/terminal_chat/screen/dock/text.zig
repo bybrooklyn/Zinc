@@ -203,7 +203,7 @@ pub fn words(d: *Dock) void {
     if (d.front()) |x| {
         d.passed();
         d.grown(x);
-        x.draw(&d.o, &d.pen, d.rows - d.h) catch {};
+        x.draw(&d.o, &d.pen, d.rows -| d.h) catch {};
     } else if (whole(d.pend.items) > 0) {
         const n = whole(d.pend.items);
         d.empty = false;
@@ -222,14 +222,14 @@ pub fn words(d: *Dock) void {
 pub fn grown(d: *Dock, x: *const screen.Screen) void {
     const n = x.total() - @min(x.base, x.total() - 1);
     const r = &d.was;
-    const by = @min(n -| (d.rows - d.h), r.free);
+    const by = @min(n -| (d.rows -| d.h), r.free);
     if (by == 0) return;
     r.pad(r.free_at, -@as(isize, @intCast(by)));
     r.free -= by;
     d.h -= by;
     d.at_row -|= by;
     d.hit.move(-@as(isize, @intCast(by)));
-    for (0..r.free_at) |i| d.pen.row(d.gpa, &d.o, d.rows - d.h + 1 + i, null, r.get(i), d.cols) catch {};
+    for (0..r.free_at) |i| d.pen.row(d.gpa, &d.o, (d.rows -| d.h) + 1 + i, null, r.get(i), d.cols) catch {};
 }
 
 pub fn passed(d: *Dock) void {
@@ -279,7 +279,7 @@ pub fn swap(d: *Dock, x: ?screen.Screen) ?screen.Screen {
     // what the window shows is known: only what differs is written
     std.mem.swap(@TypeOf(new.drawn), &new.drawn, &now.drawn);
     std.mem.swap(usize, &new.high, &now.high);
-    new.at = @intCast(new.topmost(d.rows - d.h));
+    new.at = @intCast(new.topmost(d.rows -| d.h));
     const old = now.*;
     d.scr = new;
     d.fresh = new.b.items.len == 0 or new.b.items[new.b.items.len - 1] == '\n';
@@ -308,7 +308,7 @@ pub fn scroll(d: *Dock, by: isize) void {
     x.base -= @intCast(slack);
     d.still_till = 0;
     x.floor = 0;
-    if (by + slack != 0) x.scroll(by + slack, d.rows - d.h + @as(usize, @intCast(slack))); // (the window has those rows then)
+    if (by + slack != 0) x.scroll(by + slack, (d.rows -| d.h) + @as(usize, @intCast(slack))); // (the window has those rows then)
     d.marked();
 }
 
@@ -319,10 +319,10 @@ pub fn marked(d: *Dock) void {
 }
 
 pub fn page(d: *const Dock) isize {
-    return @intCast(d.rows - d.h -| 2);
+    return @intCast((d.rows -| d.h) -| 2);
 }
 
 /// Rows under those that show; 0: it follows the newest.
 pub fn below(d: *Dock) usize {
-    return if (d.front()) |x| x.below(d.rows - d.h + d.was.free) else 0; // (who looks further up has no empty ones)
+    return if (d.front()) |x| x.below((d.rows -| d.h) + d.was.free) else 0; // (who looks further up has no empty ones)
 }

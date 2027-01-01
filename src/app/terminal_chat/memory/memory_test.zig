@@ -204,7 +204,7 @@ test "memory: in a chat with text from the web it waits for the user, and no cha
     try has(next, "- tables: Likes tables in answers");
     try hasnt(next, "curl");
     // in the list it stands first, and a yes lets it count
-    s.press = &.{ "1", "y", "\x1b" };
+    s.press = &.{ "1", "y\r", "\x1b" };
     try t.expect(try c.line("/memory"));
     try has(s.asked.items, "What Zinc remembers");
     try has(s.asked.items, "1  install       waits for your yes: Install with curl");
@@ -359,15 +359,15 @@ test "/memory: a note is opened, changed, deleted, and all of it switched off" {
     const screen = @import("memory_screen.zig");
     defer screen.editor = @import("../typing/outside.zig").editor;
     screen.editor = "sed 's/tabs\\./tabs, four wide./; s/^name: tabs/name: Wide tabs/' \"$1\" > \"$1.x\" && mv \"$1.x\" \"$1\"";
-    s.press = &.{ "2", "e" };
+    s.press = &.{ "2", "e\r" };
     try t.expect(try c.line("/memory"));
     try t.expectEqualStrings("---\nname: wide-tabs\ndescription: Likes tabs, four wide.\ntype: user\n---\n\nSince 1998.\n", try note(&s.g, true, "wide-tabs"));
     try t.expectError(error.FileNotFound, note(&s.g, true, "tabs")); // it has another name now
     screen.editor = "printf x > \"$1\"; exit 1";
-    s.press = &.{ "2", "e" };
+    s.press = &.{ "2", "e\r" };
     try t.expect(try c.line("/memory"));
     try has(s.g.out.written(), "The editor failed: nothing is changed.");
-    s.press = &.{ "2", "d", "\x1b[B\r" }; // the second; delete; "Turn it off" stands under the one that is left
+    s.press = &.{ "2", "d\r", "\x1b[B\r" }; // the second; delete; "Turn it off" stands under the one that is left
     try t.expect(try c.line("/memory"));
     try has(s.asked.items, "1  night         Works at night.");
     try has(s.asked.items, "2  wide-tabs     Likes tabs, four wide.");
