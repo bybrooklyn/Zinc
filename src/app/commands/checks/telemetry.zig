@@ -48,7 +48,7 @@ pub const known_commands = [_][]const u8{
     "stop",      "telemetry", "test",    "tokenize", "tune",        "mcp-server", "version",     "vision-check",  "wizard",
     "zir",       "update",    "replay",
     // synthetic (previewBody's sample; never a real argv[1])
-       "preview",
+     "preview",
 };
 
 /// The only command name a report may carry: a known subcommand, else "other"

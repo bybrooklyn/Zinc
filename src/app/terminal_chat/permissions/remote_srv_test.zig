@@ -135,9 +135,8 @@ test "remote_srv: the snapshot carries state, project and branch, and the kept e
     defer a.free(resp);
     try std.testing.expect(hasStatus(resp, "200"));
     for ([_][]const u8{
-        "\"seq\":2", "\"busy\":true", "\"project\":\"proj\"", "\"branch\":\"main\"",
-        "\"gen\":7", "\"label\":\"Yes\"",
-        "\"events\":[{\"type\":\"zinc.user\",\"line\":\"first words\"},{\"type\":\"zinc.note\",\"line\":\"early\"}]",
+        "\"seq\":2", "\"busy\":true",     "\"project\":\"proj\"",                                                                                       "\"branch\":\"main\"",
+        "\"gen\":7", "\"label\":\"Yes\"", "\"events\":[{\"type\":\"zinc.user\",\"line\":\"first words\"},{\"type\":\"zinc.note\",\"line\":\"early\"}]",
     }) |want| try std.testing.expect(std.mem.indexOf(u8, resp, want) != null);
 }
 

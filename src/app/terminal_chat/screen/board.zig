@@ -469,8 +469,7 @@ test "a board: a short list has numbers, a long one a search, and what is said o
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
-    try t.expectEqualStrings(
-        "  Models" ++ @as([48]u8, @splat(' ')) ++ "type a name, 7 in all\n" ++
+    try t.expectEqualStrings("  Models" ++ @as([48]u8, @splat(' ')) ++ "type a name, 7 in all\n" ++
         \\
         \\› 1  Claude Opus 5.6   Anthropic
         \\  2  Qwen4 35B         this computer

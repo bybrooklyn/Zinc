@@ -408,7 +408,7 @@ fn spawnSession(s: *Server, project: []const u8, model: []const u8) !*Session {
 
 fn childPort(log: []const u8) ?u16 {
     const at = std.mem.indexOf(u8, log, "ZN_HOST_PORT ") orelse return null;
-    var rest = log[at + "ZN_HOST_PORT ".len..];
+    var rest = log[at + "ZN_HOST_PORT ".len ..];
     var n: usize = 0;
     while (n < rest.len and std.ascii.isDigit(rest[n])) : (n += 1) {}
     if (n == 0) return null;
@@ -832,8 +832,8 @@ fn openRoute(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8, is_new: 
             });
         };
         const p0 = a.dupeSentinel(u8, project, 0) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
-        const term = std.process.run(a, io, .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .path = p0 } }) catch null;
-        if (term == null or !term.?.success()) {
+        const r = std.process.run(a, io, .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .path = p0 } }) catch null;
+        if (r == null or !r.?.term.success()) {
             var w: std.Io.Writer.Allocating = .init(a);
             w.writer.writeAll("{\"error\":\"folder made, but git init failed\",\"path\":") catch return respond(fd, "502 Bad Gateway", "", "{\"error\":\"folder made, but git init failed\"}");
             std.json.Stringify.value(project, .{}, &w.writer) catch {};
@@ -1021,7 +1021,9 @@ pub fn discover(a: Allocator) ![][4]u8 {
     try out.append(a, .{ 127, 0, 0, 1 });
     if (access.tailscaleAddr()) |ts| {
         var dup = false;
-        for (out.items) |x| if (std.meta.eql(x, ts)) dup = true;
+        for (out.items) |x| if (std.meta.eql(x, ts)) {
+            dup = true;
+        };
         if (!dup) try out.append(a, ts);
     }
     return out.toOwnedSlice(a);
@@ -1124,4 +1126,3 @@ fn monoMs(io: std.Io) i64 {
 fn nowS(io: std.Io) i64 {
     return @intCast(@divTrunc(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
 }
-

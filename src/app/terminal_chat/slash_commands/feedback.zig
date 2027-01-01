@@ -40,7 +40,7 @@ pub fn isSendMsg(msg: []const u8) bool {
 pub fn expand(a: std.mem.Allocator, msg: []const u8) !?[]const u8 {
     const arg = argOf(msg) orelse return null;
     if (isSend(arg)) return null;
-    return message(a, arg);
+    return try message(a, arg);
 }
 
 pub fn run(c: *Chat, arg: []const u8) !void {
@@ -246,12 +246,12 @@ fn scrubSecrets(a: std.mem.Allocator, s: []const u8) ![]const u8 {
     var i: usize = 0;
     while (i < s.len) {
         const start = i == 0 or !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '-' or s[i - 1] == '.');
-        if (start and valueAt(s, i)) |v| {
+        if (start) if (valueAt(s, i)) |v| {
             try out.appendSlice(a, s[i..v.from]);
             try out.appendSlice(a, "[token]");
             i = v.to;
             continue;
-        }
+        };
         if (start) if (prefixAt(s, i)) |end| {
             try out.appendSlice(a, "[token]");
             i = end;
@@ -269,7 +269,7 @@ fn scrubSecrets(a: std.mem.Allocator, s: []const u8) ![]const u8 {
             var letter = false;
             while (e < s.len and tok(s[e])) : (e += 1) {
                 digit = digit or std.ascii.isDigit(s[e]);
-                letter = letter or std.ascii.isLetter(s[e]);
+                letter = letter or std.ascii.isAlphabetic(s[e]);
             }
             if (e - i >= 32 and digit and letter) try out.appendSlice(a, "[token]") else try out.appendSlice(a, s[i..e]);
             i = e;

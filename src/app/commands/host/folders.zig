@@ -18,7 +18,7 @@ pub fn path(a: Allocator, io: std.Io, home: []const u8) ![]u8 {
 
 /// The approved folders, as stored (canonical absolute paths). Missing file: none.
 /// A file that is not that shape is error.Damaged.
-pub fn load(a: Allocator, io: std.Io, home: []const u8) ![][]const u8 {
+pub fn load(a: Allocator, io: std.Io, home: []const u8) ![]const []const u8 {
     const file = try path(a, io, home);
     const text = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(1 << 20)) catch |e| return if (e == error.FileNotFound) &.{} else e;
     const disk = std.json.parseFromSliceLeaky(Disk, a, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return error.Damaged;
@@ -65,7 +65,7 @@ pub fn add(a: Allocator, io: std.Io, home: []const u8, given: []const u8) ![]u8 
 /// Stop approving `given`. True: it was approved. A folder that no longer exists is
 /// matched by its resolved absolute name, so it can still be forgotten.
 pub fn remove(a: Allocator, io: std.Io, home: []const u8, given: []const u8) !bool {
-    const want = try canonicalDir(a, io, given) catch |e| blk: {
+    const want = canonicalDir(a, io, given) catch |e| blk: {
         if (e != error.FileNotFound) return e;
         break :blk try absoluteName(a, io, given);
     };

@@ -74,7 +74,7 @@ test "cpuinfo flags: install.sh's v3 and v4 lists against a flags line" {
     try std.testing.expect(!flagsAll(no_vbmi2, &v4_extra));
     try std.testing.expect(!flagsAll("model name : x\n", &v3_flags));
     // a flag that is only a prefix of another does not count
-    try std.testing.expect(!flagsAll("flags : avx512f16c avx\n", &.{ "avx512f" }));
+    try std.testing.expect(!flagsAll("flags : avx512f16c avx\n", &.{"avx512f"}));
 }
 
 test "windows v3: preflight's flags must hold the whole v3 set, else the any build" {

@@ -194,7 +194,8 @@ pub fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up
         return 0;
     }
     const fb = try @import("../../terminal_chat/slash_commands/feedback.zig").expand(x.arena, msg);
-    const sent = if (fb) |expanded| c.send(expanded) else c.sendSkill(msg);
+    const own = fb orelse try @import("../../terminal_chat/slash_commands/recon.zig").expand(x.arena, x.io, k.project.root, msg);
+    const sent = if (own) |expanded| c.send(expanded) else c.sendSkill(msg);
     sent catch |e| if (e == error.ReplyFailed) {
         failed = true;
     } else return e;

@@ -47,7 +47,7 @@ test "host folders: a project name is one name, never a path" {
     for ([_][]const u8{ "proj", "my-proj", "a.b", ".hidden", "a b", "ünïcode" }) |good| {
         try std.testing.expect(folders.nameOk(good));
     }
-    try std.testing.expect(!folders.nameOk("x" * 256));
+    try std.testing.expect(!folders.nameOk(&@as([256]u8, @splat('x'))));
 }
 
 test "host folders: allow, list, forget, damaged file, against a temporary home" {
