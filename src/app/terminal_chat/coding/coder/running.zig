@@ -72,7 +72,7 @@ pub fn callHere(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
     const more = if (c.helper) "" else try c.news(a);
     if (more.len > 0) r.text = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ r.text, if (r.text.len > 0 and r.text[r.text.len - 1] != '\n') "\n" else "", more });
     if (sink.tool_all) |f| try f(sink.ctx, r.text);
-    return .{ .text = r.text, .picture = r.picture, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
+    return .{ .text = r.text, .picture = r.picture, .pics = r.pics, .step = .{ .sum = r.summary, .show = r.preview, .ok = r.ok, .ms = ms } };
 }
 
 /// Under the line, by the name that /config and Shift+Tab use too.
@@ -214,6 +214,7 @@ pub fn run(c: *Coder, a: Allocator, x: Call, sink: Sink, shown: *bool) !Result {
         break :blk @import("../../../../agent_tools/code_lookup/search_out.zig").call(a, p, o, .{ .f = sink.stop, .ctx = sink.ctx });
     };
     if (std.mem.eql(u8, x.name, "read_file")) return c.readFiles(a, o);
+    if (std.mem.eql(u8, x.name, @import("../../../../agent_tools/show/show.zig").name)) return c.show(a, o, sink);
     if (std.mem.eql(u8, x.name, servers.name)) return servers.ask(c, a, o, sink);
     if (c.plugins.tool(x.name)) |t| {
         return switch (try ofPlugin(a, t, o)) {

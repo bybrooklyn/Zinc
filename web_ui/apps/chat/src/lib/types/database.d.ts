@@ -68,6 +68,28 @@ export interface Source {
 	icon?: string;
 }
 
+/** ZInC: one picture `show` put in front of the person (docs/29); chart/mermaid instead of url for draw */
+export interface ShownItem {
+	url?: string;
+	name?: string;
+	caption?: string;
+	label?: string;
+	/** where it came from: a workspace path or the page's address */
+	source?: string;
+	mime?: string;
+	/** a zinc-ui chart block's JSON source (draw) */
+	chart?: string;
+	/** mermaid source (draw) */
+	mermaid?: string;
+	title?: string;
+}
+
+/** ZInC: a `show` choose waiting for the person's pick */
+export interface ShowAsk {
+	question: string;
+	options: { n: number; label: string; caption?: string; url?: string; source?: string }[];
+}
+
 /** ZInC: one tool call zn ran (docs/29's tool_start / tool_approval / tool_end) */
 export interface ToolStep {
 	id: string;
@@ -79,6 +101,10 @@ export interface ToolStep {
 	preview?: string;
 	sources?: Source[];
 	files?: { name: string; url: string }[];
+	/** `show`: the pictures put in front of the person */
+	shown?: ShownItem[];
+	/** `show` choose: the question waiting for a pick */
+	showAsk?: ShowAsk;
 	/** waiting for Allow / Deny / Always (manual mode) */
 	waiting?: boolean;
 	/** why zn asks: manual_mode, untrusted_text or holds_key */

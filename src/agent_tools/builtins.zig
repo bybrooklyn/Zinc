@@ -6,6 +6,7 @@ const extract = @import("document_search/extract.zig");
 const rag = @import("document_search/rag.zig");
 const files = @import("files/files.zig");
 const webtools = @import("web/webtools.zig");
+const show = @import("show/show.zig");
 pub const sandbox = @import("sandbox/sandbox.zig");
 pub const warm = @import("shell/warm.zig");
 pub const mcp = @import("mcp/mcp.zig");
@@ -17,6 +18,9 @@ const Obj = std.json.ObjectMap;
 pub fn addAll(reg: *tool.Registry) !void {
     try reg.add(.{ .name = "web_search", .description = webtools.search_description, .schema = webtools.search_schema, .verb = "Searching", .subject = "query", .untrusted = true, .free = true, .call = webtools.webSearch });
     try reg.add(.{ .name = "fetch_url", .description = webtools.fetch_description, .schema = webtools.fetch_schema, .verb = "Reading", .subject = "url", .untrusted = true, .free = true, .call = webtools.fetchUrl });
+    // show: the person's pictures (docs/29). In the web chat and for an API client that names
+    // it; the terminal's own show (same name, schema and description) runs in the project.
+    try reg.add(.{ .name = "show", .description = show.description, .schema = show.schema, .verb = "Showing", .subject = "mode", .serial = true, .free = true, .chat = true, .call = show.call });
     try reg.add(.{ .name = "read_file", .description = "Read an attached or workspace file by name, by lines.", .schema =
         \\{"type":"object","properties":{"name":{"type":"string"},"offset":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1},"description":{"type":"string","description":"what this call does, 3-8 words, past tense"}},"required":["name"]}
     , .verb = "Reading", .subject = "name", .untrusted = true, .call = readFile });

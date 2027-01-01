@@ -119,7 +119,31 @@ own tools. Names the model sees (JSON schema args), executed by zn:
   for "q":`, the text between `-----` lines, then `Not shown: §2 Intro, … Call fetch_url with
   section=N to read one.` `section=N` sends from that section on. A listing page (mostly links,
   or a listing URL) says so. PDF and text: paragraphs at blank lines. Pasted URLs in a user
-  message are fetched automatically in auto mode.
+  message are fetched automatically in auto mode. The result also lists the page's image
+  addresses (at most 20 shown; `<img>`/`<source>` src and srcset, markdown images), and the
+  loop remembers them for `show` in this conversation: what else a page gave is unchanged.
+- `show {mode, items?, question?, chart?, mermaid?, title?}` (src/agent_tools/show/show.zig):
+  pictures for the person, in the web chat and in `zn chat` (the terminal's own tool of the
+  same name, schema and description, in coder/showing.zig). `gallery`: the pictures with
+  captions. `compare`: two or more side by side with labels (the web grid and the terminal's
+  picture row lay them so; no layout is made beyond that). `choose`: a question whose
+  options are pictures, each with its number and label; the person picks in ask_user's panel
+  in the terminal, or on the page's card in the web chat (a `show_ask` zinc event answered
+  through /zinc/tools/approve with the pick's label), and the answer ("chose: 2. Blue (b.png)",
+  or the words typed instead) returns to the model as the result. `draw`: a chart from data
+  (kind bar or line, labels, series, optional unit and title) or a mermaid source; the web
+  chat renders the chart as a zinc-ui block and the mermaid as a diagram, the terminal draws
+  the mermaid the charts/ renderer makes of either. Sources: files in the chat's workspace
+  (web) or project (terminal), checked by content (PNG, JPEG, GIF, WebP; SVG never), and
+  image URLs only as a page this conversation fetched or searched actually wrote them
+  (hosts.zig remembers those, from fetch_url's image list and search hits). A web picture is
+  downloaded by Zinc with fetch_url's rules (web.zig: no private addresses, every redirect
+  checked, 4 MB and five redirects), at most 6 in a call and 12 MB together, saved under
+  `.show/` in the workspace and served from there; the browser never contacts the other
+  site. The step carries `shown` (url, name, caption, label, source, mime, or chart/mermaid
+  for draw), stored with the reply and sent in tool_end; the web UI draws it under the
+  answer (steps/Shown.svelte) and the terminal draws kitty pictures where supported, a
+  numbered list with paths either way (labels in words, colour carries nothing alone).
 - Source numbers: one table per turn (`loop.Outcome.cites`: n, title, url, domain, date), keyed
   by canonical URL (no scheme, lower-case host without www., no fragment or `utm_*`/`ref`
   parameters, arXiv /pdf/ and versions folded into /abs/). A page found again, by another search
@@ -289,6 +313,7 @@ terminal's process, not in the server.
 | `edit_file` | `old` becomes `new`; `old` must be there once. Line ends, trailing spaces, curly quotes and dashes may differ, and only the matched bytes change. `until` names a long block by its last lines (once after `old`, at least 8 characters): all between is replaced, and the answer says which lines. `edits` is a list of such changes to one file, each on what the one before left: all or none. When `old` is not found the answer shows the nearest lines of the file (agent_tools/files/edits.zig) |
 | `write_file` | a new file, or all of one whose present content was read to its end (`read_file`, or printed whole by a command); a part of it is not enough. CRLF line ends and a byte order mark stay; a file that is not UTF-8 is refused, `edit_file` changes it |
 | `ask_user` | one to four questions with ready answers, in the panel below; not with `-p` |
+| `show` | pictures for the person: `gallery`/`compare` (project files, or image URLs a fetched page showed), `choose` (ask which picture, by label, in the panel), `draw` (a chart or mermaid diagram, drawn by charts/). Kitty pictures where the terminal draws them, a numbered list with paths either way |
 | `run_command` | bash in the folder, in a sandbox (below), 120 s at most: what takes longer goes on in the background. `outside`: without the sandbox. Linux and macOS; on Windows PowerShell, off unless `ZINC_WIN_COMMANDS=1`. Output is tidied (colours, redrawn lines, blank runs, a line repeated 3 or more times, node's own stack frames, the project's folder in paths: agent_tools/shell/squeeze.zig); over 32 KB its start and end stay and the whole is saved in the chat's `/tmp/out-N.txt`, named in the note |
 
 - What the model is told (chat/prompt.zig) comes in two lengths with the same facts. Zinc's own model gets

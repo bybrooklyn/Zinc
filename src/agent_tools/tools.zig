@@ -38,6 +38,7 @@ pub const warm = @import("shell/warm.zig");
 pub const chain = @import("web/chain.zig");
 pub const favicons = @import("web/favicons.zig");
 pub const diagnose = @import("code_lookup/diagnose.zig");
+pub const show = @import("show/show.zig");
 
 /// What serve hands the HTTP layer: the built-ins (and MCP tools) and what they reach.
 pub const Runtime = struct {

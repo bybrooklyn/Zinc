@@ -7,6 +7,7 @@
 	import { ChatMessageSources } from '#lib/components/app/index.ts';
 	import RichContent from '../zinc/rich/RichContent.svelte';
 	import FileList from '../zinc/steps/FileList.svelte';
+	import Shown from '../zinc/steps/Shown.svelte';
 	import Notice from '../zinc/steps/Notice.svelte';
 	import { words } from '../zinc/steps/activity.ts';
 	import { cited, MARK, mark } from '../zinc/steps/cites.ts';
@@ -176,7 +177,7 @@
 		<Step line={line(e.steps, !isStreaming)} onclick={() => pick(e.key, first)} open={file ? undefined : open} />
 		{#if open && e.thought && news(e.thought, above(e))}<div class="nb-thought">{e.thought}</div>{/if}
 		{#if first.waiting}
-			<Ask onDecision={(d) => chatStore.approve(first, d)} step={first} />
+			<Ask onDecision={(d, note) => chatStore.approve(first, d, note)} step={first} />
 		{:else if open}
 			{#if file}
 				{#if first.ok === false && first.summary}<div class="nb-thought">{first.summary}</div>{/if}
@@ -220,6 +221,9 @@
 
 	{#if answer && begun}{@render prose(answer.text)}{/if}
 
+	{#if steps.some((s) => (s.shown ?? []).length > 0)}
+		<Shown {steps} />
+	{/if}
 	{#if !isStreaming && steps.some((s) => /\.(png|jpe?g|gif|webp)$/i.test(s.file?.path ?? ''))}
 		<FileList {steps} />
 	{/if}

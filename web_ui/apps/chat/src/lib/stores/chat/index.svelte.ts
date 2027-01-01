@@ -187,12 +187,12 @@ class ChatStore {
 			void call(`/zinc/conversations/${encodeURIComponent(id)}/answer-now`, { method: 'POST' }).catch(() => {});
 	}
 
-	/** manual mode: Allow / Deny / Always for a waiting tool call */
-	async approve(step: ToolStep, decision: 'allow' | 'deny' | 'always'): Promise<void> {
+	/** manual mode: Allow / Deny / Always for a waiting tool call; `note` is `show` choose's pick */
+	async approve(step: ToolStep, decision: 'allow' | 'deny' | 'always', note?: string): Promise<void> {
 		step.waiting = false;
 		this.doing('running', label(step));
 		const conversation = conversationsStore.activeConversation?.id;
-		await json('/zinc/tools/approve', 'POST', { conversation, decision, id: step.id }).catch((e) => {
+		await json('/zinc/tools/approve', 'POST', { conversation, decision, id: step.id, ...(note ? { note } : {}) }).catch((e) => {
 			step.waiting = true;
 			notices.say({ text: 'Your answer didn’t reach Zinc.', detail: messageOf(e) });
 		});

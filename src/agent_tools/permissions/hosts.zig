@@ -116,6 +116,47 @@ pub fn offer(chat: []const u8, urls: []const []const u8) void {
     for (urls) |u| give(chat, u, .page);
 }
 
+// The image addresses of a page that was opened, and of a search's hits: `show` may download
+// exactly these (as they were written), in this chat alone. Apart from `given` above: an
+// image address is no page to open with fetch_url, and spends none of its ten free links.
+const max_images = 4096;
+const ImgLink = struct { chat: u64, url: []const u8 };
+var image_links: std.AutoHashMapUnmanaged(Key, ImgLink) = .empty;
+
+fn giveImage(chat: []const u8, url: []const u8) void {
+    if (chat.len == 0) return;
+    const k = linkKey(chat, url) orelse return;
+    take();
+    defer lock.unlock();
+    if (image_links.contains(k)) return;
+    if (image_links.count() >= max_images) {
+        var it = image_links.iterator();
+        if (it.next()) |x| {
+            gpa.free(x.value_ptr.url);
+            image_links.removeByPtr(x.key_ptr);
+        }
+    }
+    const own = gpa.dupe(u8, url) catch return;
+    image_links.put(gpa, k, .{ .chat = chatId(chat), .url = own }) catch gpa.free(own);
+}
+
+/// These image addresses stood on a page this chat fetched (or in its searches).
+pub fn offerImages(chat: []const u8, urls: []const []const u8) void {
+    for (urls) |u| giveImage(chat, u);
+}
+
+/// `url` as the page wrote it, when this chat was given it as an image; null otherwise.
+/// The comparison is links.form's, as for page links: changed in any part, it is not the
+/// address the page showed.
+pub fn imageUrl(a: std.mem.Allocator, chat: []const u8, url: []const u8) ?[]const u8 {
+    if (chat.len == 0) return null;
+    const k = linkKey(chat, url) orelse return null;
+    take();
+    defer lock.unlock();
+    const l = image_links.get(k) orelse return null;
+    return a.dupe(u8, l.url) catch null;
+}
+
 /// `url` was opened. Its host is no stranger from now on, unless only a page's link led there:
 /// else a page could open the way for what it wants to be told.
 pub fn visited(chat: []const u8, url: []const u8) void {
@@ -148,6 +189,14 @@ pub fn forget(chat: []const u8) void {
         } else break;
         gpa.free(x.value_ptr.url);
         given.removeByPtr(x.key_ptr);
+    }
+    while (true) {
+        var it = image_links.iterator();
+        const x = while (it.next()) |x| {
+            if (x.value_ptr.chat == id) break x;
+        } else break;
+        gpa.free(x.value_ptr.url);
+        image_links.removeByPtr(x.key_ptr);
     }
     while (true) {
         var it = all.keyIterator();
@@ -286,4 +335,26 @@ test "hosts: ten links to hosts nobody named are free in a chat" {
     try t.expect(try weigh(a, "https://named.example/x", .{ .chat = "t1", .foreign = true, .said = &.{"see named.example"} }) == .open);
     note("t1", l[0], .allowed); // the question's yes
     try t.expect((try opens(a, "t1", l[free])).len > 0);
+}
+
+test "hosts: an image a page showed is remembered for its chat alone, as written" {
+    const t = std.testing;
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    defer for ([_][]const u8{ "i1", "i2" }) |c| forget(c);
+    const img = "https://cdn.example/a~b/pic.jpg?w=4f9a8b7c6d5e4f3a2b1c0d9e";
+    offerImages("i1", &.{ img, "not a url", "https://cdn.example/b.png" });
+    // as it was written, also reached by another writing of the same address
+    try t.expectEqualStrings(img, imageUrl(a, "i1", img).?);
+    try t.expectEqualStrings(img, imageUrl(a, "i1", "https://CDN.example/%61~b/pic.jpg?w=4f9a8b7c6d5e4f3a2b1c0d9e#x").?);
+    // changed in any part, another chat, or never offered: nothing
+    for ([_][]const u8{ img ++ "&k=secret", "https://cdn.example/a~b/other.jpg?w=4f9a8b7c6d5e4f3a2b1c0d9e", "https://else.example/a.png" }) |u|
+        try t.expect(imageUrl(a, "i1", u) == null);
+    try t.expect(imageUrl(a, "i2", img) == null);
+    try t.expect(imageUrl(a, "", img) == null);
+    // an image address spends none of fetch_url's ten free page links, and opens none
+    try t.expectEqualStrings("", try opens(a, "i1", img));
+    forget("i1");
+    try t.expect(imageUrl(a, "i1", img) == null);
 }

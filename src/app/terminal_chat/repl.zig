@@ -353,6 +353,7 @@ pub const Chat = struct {
             var r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (ask_) team.?[i].? else try k.call(a, x, sk);
             if (!shut and i + 1 == calls.len and k.time.closing(c.io)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[", try k.time.late(a, c.io), "]" });
             if (r.picture) |p| try pics.append(a, p);
+            try pics.appendSlice(a, r.pics);
             if (c.leave.unanswered.swap(false, .acq_rel)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[Nobody could answer: the user's terminal was gone. That is not a no: ask again if it still matters.]" });
             try c.convo.lent(a, c.io, x);
             try c.convo.add(try c.resultOf(a, x.id, r));

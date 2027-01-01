@@ -222,6 +222,8 @@ pub const Step = struct {
     text: []const u8 = "",
     sources: []const tool.Source = &.{},
     files: []const tool.FileOut = &.{},
+    /// `show`: the pictures put in front of the person (tool.Result.shown).
+    shown: []const tool.Shown = &.{},
     /// run_code in a web chat: what it printed, as the live view had it (its end, 16 KB).
     output: ?[]const u8 = null,
     /// write_file, edit_file: what changed (tool.Result).

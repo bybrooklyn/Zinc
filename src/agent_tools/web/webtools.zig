@@ -166,6 +166,22 @@ test "cutAt keeps a word end past the middle; titles are one short line (tools2 
     try std.testing.expectEqualStrings("Title [9] Forged line more", t);
 }
 
+test "fetch_url's image list: twenty at most, the rest counted, none when the page has none" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try imageLines(a, &out, &.{});
+    try std.testing.expectEqualStrings("", out.items);
+    const many = try a.alloc([]const u8, 25);
+    for (many, 0..) |*u, i| u.* = try std.fmt.allocPrint(a, "https://x.example/p{d}.png", .{i});
+    try imageLines(a, &out, many);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "Images on this page") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "https://x.example/p19.png") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "p20.png") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "and 5 more images") != null);
+}
+
 test "newest/latest queries get the year; others do not" {
     try std.testing.expect(isFresh("newest LLM research") and isFresh("What happened THIS WEEK in AI") and isFresh("latest, zig release"));
     try std.testing.expect(!isFresh("new york pizza") and !isFresh("current density"));
@@ -269,7 +285,10 @@ pub fn fetchUrl(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Resu
     };
     var on_page: links.Page = try .init(a, url);
     for (blocks) |b| try on_page.text(b.text);
-    if (html) |h| try on_page.html(h, page.url);
+    if (html) |h| {
+        try on_page.html(h, page.url);
+        try on_page.htmlImages(h, page.url);
+    }
     const t = c.table();
     title = try cleanTitle(a, title);
     var src = try t.add(a, .{ .title = if (title.len > 0) title else url, .url = url, .date = date, .icon = icon });
@@ -296,7 +315,27 @@ pub fn fetchUrl(_: *const tool.Tool, c: *tool.Ctx, args: Obj) anyerror!tool.Resu
         try out.print(a, ":\n-----\n{s}\n-----", .{p.text});
         if (p.rest.len > 0) try out.print(a, "\nNot shown: {s}. Call fetch_url with section=N to read one.", .{p.rest});
     }
-    return .{ .text = out.items, .summary = try std.fmt.allocPrint(a, "Read {s}", .{src.domain}), .sources = try a.dupe(tool.Source, &.{src}), .links = on_page.out.items };
+    try imageLines(a, &out, on_page.images.items);
+    return .{ .text = out.items, .summary = try std.fmt.allocPrint(a, "Read {s}", .{src.domain}), .sources = try a.dupe(tool.Source, &.{src}), .links = on_page.out.items, .images = on_page.images.items };
+}
+
+/// The page's image addresses, for the model: up to twenty, in a short list the loop also
+/// remembers (Result.images, hosts.offerImages) so `show` may download exactly these.
+/// What this changes in fetch_url: its text gains this list when the page has pictures;
+/// nothing else about the page's text, sections or links changes.
+fn imageLines(a: std.mem.Allocator, out: *std.ArrayList(u8), images: []const []const u8) !void {
+    if (images.len == 0) return;
+    try out.appendSlice(a, "\nImages on this page (show one with show: mode gallery, items with its url):\n");
+    var shown: usize = 0;
+    var used: usize = 0;
+    for (images) |u| {
+        if (shown >= 20 or used + u.len + 1 > 1600) break;
+        try out.appendSlice(a, u);
+        try out.append(a, '\n');
+        shown += 1;
+        used += u.len + 1;
+    }
+    if (shown < images.len) try out.print(a, "... and {d} more images on this page, not listed.\n", .{images.len - shown});
 }
 
 test {
