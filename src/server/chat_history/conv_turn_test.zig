@@ -53,6 +53,54 @@ test "conversation progress: a mid-turn snapshot keeps the steps and their taint
     try std.testing.expect(std.mem.indexOf(u8, body, "zebras have stripes") != null);
 }
 
+test "conversation progress: later saves append only the growth, and load back whole" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var store: cs.Store = .{ .io = std.testing.io, .dir = try std.fmt.allocPrint(a, "{s}/.zinc/conversations", .{home}) };
+    const cid = try store.create(a, "");
+    var halt: std.atomic.Value(bool) = .init(false);
+    var sink: Sink = .{ .fd = -1, .gone = true };
+    var prog: Progress = .{ .store = &store, .conv = cid, .reply_id = "r1" };
+    var t: Turn = .{ .a = a, .cfg = .{}, .conv_id = cid, .body = "{}", .sink = &sink, .stop = &halt, .progress = Progress.f, .progress_ctx = &prog };
+    const step = struct {
+        fn mk(al: std.mem.Allocator, id: []const u8, text: []const u8) !Value {
+            var o: std.json.ObjectMap = .empty;
+            try o.put(al, "id", .{ .string = id });
+            try o.put(al, "name", .{ .string = "web_search" });
+            try o.put(al, "args", .{ .object = .empty });
+            try o.put(al, "text", .{ .string = text });
+            try o.put(al, "round", .{ .integer = 0 });
+            return .{ .object = o };
+        }
+    };
+    try t.content_parts.append(a, try a.dupe(u8, "A"));
+    try t.content.appendSlice(a, "A");
+    try t.tools.append(a, try step.mk(a, "t1", "one"));
+    Progress.f(&t); // the first snapshot: whole
+    // growth: more text in the same part, a second step, the taint
+    try extend(&t, &t.content_parts.items[0], "B");
+    try t.content.appendSlice(a, "B");
+    try t.tools.append(a, try step.mk(a, "t2", "two"));
+    t.tainted = true;
+    Progress.f(&t);
+    var c = try store.load(a, cid);
+    const m = c.msgs.items[0].object;
+    try std.testing.expectEqualStrings("AB", cs.str(m, "content").?);
+    try std.testing.expectEqualStrings("AB", m.get("content_parts").?.array.items[0].string);
+    try std.testing.expectEqual(@as(usize, 2), m.get("tools").?.array.items.len);
+    try std.testing.expect(m.get("tainted").?.bool);
+    c.deinit();
+    // a save with no growth appends nothing at all
+    const p = try std.fmt.allocPrint(a, "{s}/{s}.jsonl", .{ store.dir, cid });
+    const before = (try std.Io.Dir.cwd().statFile(std.testing.io, p, .{})).size;
+    Progress.f(&t);
+    try std.testing.expectEqual(before, (try std.Io.Dir.cwd().statFile(std.testing.io, p, .{})).size);
+}
+
 test "titles: cleaned, else the first words" {
     try std.testing.expectEqualStrings("Cats and purring", clean("  \"Cats and purring.\"\nmore").?);
     try std.testing.expect(clean("\n\n") == null);

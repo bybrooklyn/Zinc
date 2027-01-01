@@ -7,15 +7,20 @@ import rehypeStringify from 'rehype-stringify';
 import remarkRehype from 'remark-rehype';
 import { remark } from 'remark';
 import { unified } from 'unified';
-import { rehypeResolveAttachmentImages } from './resolve-attachment-images';
+import { rehypeResolveAttachmentImages, type WorkspaceFile } from './resolve-attachment-images';
 
 const atts: DatabaseMessageExtra[] = [
 	{ type: AttachmentType.IMAGE, name: 'cat.png', base64Url: 'data:image/png;base64,ATT' }
 ];
 
-async function render(md: string, attachments?: DatabaseMessageExtra[]): Promise<{ tree: Root; html: string }> {
+async function render(
+	md: string,
+	attachments?: DatabaseMessageExtra[],
+	files?: WorkspaceFile[],
+	conversation?: string
+): Promise<{ tree: Root; html: string }> {
 	const tree = (await remark().use(remarkRehype).run(remark().parse(md))) as Root;
-	(rehypeResolveAttachmentImages as unknown as (o: { attachments?: DatabaseMessageExtra[] }) => (t: Root) => void)({ attachments })(tree);
+	(rehypeResolveAttachmentImages as unknown as (o: { attachments?: DatabaseMessageExtra[]; files?: WorkspaceFile[]; conversation?: string }) => (t: Root) => void)({ attachments, files, conversation })(tree);
 	const html = unified().use(rehypeStringify).stringify(tree);
 	return { tree, html };
 }
@@ -79,3 +84,58 @@ for (const src of ['data:image/png;base64,AAAA', '/zinc/files/abc', './zinc/file
 		expect(collect(tree, 'a')).toHaveLength(0);
 	});
 }
+
+const chart: WorkspaceFile[] = [{ name: 'chart.png', url: '/zinc/files/w/c1/chart.png' }];
+
+for (const src of ['chart.png', './chart.png']) {
+	test(`a tool file named ${src} resolves to its served url`, async () => {
+		const { tree } = await render(`![plot](${src})`, undefined, chart, 'c1');
+		const [img] = collect(tree, 'img');
+		expect(img.properties.src).toBe('/zinc/files/w/c1/chart.png');
+		expect(img.properties.referrerPolicy).toBe('no-referrer');
+		expect(collect(tree, 'a')).toHaveLength(0);
+	});
+}
+
+test('a tool file in a subfolder, named with a space, resolves encoded', async () => {
+	const files: WorkspaceFile[] = [{ name: 'plots/my chart.png', url: '/zinc/files/w/c1/plots/my chart.png' }];
+	for (const md of ['![x](<plots/my chart.png>)', '![x](plots/my%20chart.png)', '![x](./plots/my%20chart.png)']) {
+		const { tree } = await render(md, undefined, files, 'c1');
+		const [img] = collect(tree, 'img');
+		expect(img).toBeDefined();
+		expect(img.properties.src).toBe('/zinc/files/w/c1/plots/my%20chart.png');
+	}
+});
+
+test('a name no tool produced is not guessed into the workspace', async () => {
+	const { tree } = await render('![x](other.png)', undefined, chart, 'c1');
+	const [img] = collect(tree, 'img');
+	expect(img.properties.src).toBe('other.png');
+});
+
+test('a tool file of another conversation does not resolve', async () => {
+	const files: WorkspaceFile[] = [{ name: 'chart.png', url: '/zinc/files/w/other/chart.png' }];
+	const { tree } = await render('![x](chart.png)', undefined, files, 'c1');
+	const [img] = collect(tree, 'img');
+	expect(img.properties.src).toBe('chart.png');
+});
+
+test('an external src stays blocked even when a tool file shares its basename', async () => {
+	const { tree } = await render('![x](https://evil.example/chart.png)', undefined, chart, 'c1');
+	expect(collect(tree, 'img')).toHaveLength(0);
+	const [a] = collect(tree, 'a');
+	expect(a.properties.href).toBe('https://evil.example/chart.png');
+});
+
+test('a tool file whose url is an outside host never becomes the img src', async () => {
+	const files: WorkspaceFile[] = [{ name: 'chart.png', url: 'https://evil.example/chart.png' }];
+	const { tree } = await render('![x](chart.png)', undefined, files, 'c1');
+	const [img] = collect(tree, 'img');
+	expect(img).toBeDefined();
+	expect(img.properties.src).toBe('chart.png');
+});
+
+test('a protocol-relative src is not resolved against tool files', async () => {
+	const { tree } = await render('![x](//evil.example/chart.png)', undefined, chart, 'c1');
+	expect(collect(tree, 'img')).toHaveLength(0);
+});

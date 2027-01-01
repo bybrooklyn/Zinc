@@ -59,7 +59,11 @@ class ChatStore {
 	}
 
 	retry(m: DatabaseMessage): void {
-		if (!this.loadingConv) void this.retries.get(m.id)?.();
+		if (this.loadingConv) return;
+		const again = this.retries.get(m.id);
+		if (again) return void again();
+		// a failed reply reloaded from zn has no live retry registered: make it again
+		if (m.role === MessageRole.ASSISTANT) void this.regenerateMessageWithBranching(m.id);
 	}
 
 	/** zn reads the message box ahead (src/server/chat_history/draft.zig); a chat with no conversation yet drafts as "new" */
