@@ -130,10 +130,10 @@ test "menu: the first chosen row is where Up leaves the list; no row chosen, Up 
     try std.testing.expect(!m.atFirst());
     m.move(-1);
     try std.testing.expect(m.atFirst());
-    _ = T.names(&m, "/tokens", &b); // only what a description says: no row is chosen
-    try std.testing.expect(m.open() and !m.marked() and !m.atFirst());
-    m.move(-1);
-    try std.testing.expect(m.sel == m.hits.items.len - 1 and !m.atFirst());
+    _ = T.names(&m, "/tokens", &b); // only what a description says: no row is chosen; /usage alone matches
+    try std.testing.expect(m.open() and !m.marked() and !m.atFirst() and m.hits.items.len == 1);
+    m.move(-1); // Up chooses the last row; with one row that is also the first, so the next Up leaves
+    try std.testing.expect(m.sel == m.hits.items.len - 1 and m.atFirst());
     _ = T.names(&m, "", &b);
     try std.testing.expect(!m.atFirst());
 }

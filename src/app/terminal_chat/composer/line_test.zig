@@ -515,6 +515,9 @@ test "chat composer: a waiting message that is being changed is there once when 
 test "chat composer: Ctrl+S keeps a picture with the draft, and search keeps its own Ctrl+S" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
+    var ar: std.heap.ArenaAllocator = .init(a); // add/take hand back theirs for an arena (attach_test.zig)
+    defer ar.deinit();
+    const b = ar.allocator();
     const png = @embedFile("../../../engine/vision/testdata/noise16.png");
     const eq = std.testing.expectEqualStrings;
     var x: Typed = undefined;
@@ -523,8 +526,7 @@ test "chat composer: Ctrl+S keeps a picture with the draft, and search keeps its
     try x.keys_("\x13"); // nothing typed and nothing put away: nothing happens
     try eq("", x.line());
     try std.testing.expect(x.b.kept == null);
-    const word = (try x.c.attached.add(a, "", png, false)).ok.word;
-    defer a.free(word);
+    const word = (try x.c.attached.add(b, "", png, false)).ok.word;
     try x.keys_("see ");
     try x.b.ed.insert(word);
     const restored = try std.mem.concat(a, u8, &.{ "see ", word });
@@ -536,13 +538,9 @@ test "chat composer: Ctrl+S keeps a picture with the draft, and search keeps its
     try eq(restored, x.line());
     const full = try x.b.ed.full(a);
     defer a.free(full);
-    const got = try x.c.attached.take(a, full, null);
+    const got = try x.c.attached.take(b, full, null);
     try std.testing.expectEqual(@as(usize, 1), got.pics.len);
     try std.testing.expectEqualSlices(u8, png, got.pics[0].bytes);
-    for (got.pics) |p| {
-        a.free(p.bytes);
-        a.free(p.path);
-    }
     x.b.ed.reset();
     try x.keys_("draft\x13x\x12");
     try std.testing.expect(x.b.ed.searching);
