@@ -270,7 +270,7 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
             defer t.mu.unlock(c.io);
             break :blk try hook_more.subagent(c, a, .SubagentStop, m.id, kindName(c, m), got.text, again > 0, t.to) orelse break;
         };
-        try m.cv.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ @import("convo.zig").hook_mark, why }) });
+        try m.cv.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo.hook_mark, why }) });
         got = one(t, j, m, &r) catch |e| Got{ .ok = false, .text = @errorName(e) };
     }
     j.dollars = r.paid;

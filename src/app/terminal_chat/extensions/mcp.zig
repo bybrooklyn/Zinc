@@ -7,6 +7,7 @@ const hc = @import("../../commands/server/hclient.zig");
 const instructions = @import("instructions.zig");
 const oneLine = @import("../../../agent_tools/mcp/mcp.zig").manager.oneLine;
 const Chat = @import("../repl.zig").Chat;
+const config = @import("../../../config.zig");
 const other_pc = @import("../who_answers/other_pc.zig");
 const Allocator = std.mem.Allocator;
 const Obj = std.json.ObjectMap;
@@ -43,7 +44,7 @@ pub fn look(a: Allocator, io: std.Io, home: []const u8, root: []const u8) !Here 
         };
         break;
     }
-    const theirs_own = @import("claude_mcp.zig").look(a, io, home, root, mine) catch out.items[0..0];
+    const theirs_own = @import("claude_mcp.zig").look(a, io, config.userHome(home), root, mine) catch out.items[0..0];
     return .{ .file = file, .root = root, .offered = out.items, .claude = theirs_own };
 }
 

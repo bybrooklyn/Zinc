@@ -591,6 +591,8 @@ test "chat composer: while Zinc works /exit ends the chat at once and a skill st
     defer x.deinit();
     const eq = std.testing.expectEqualStrings;
     x.b.busy = true;
+    var open_ = [_]bool{false};
+    x.c.skills.open = &open_;
     x.c.skills.all = &.{.{ .name = "tdd", .about = "tests first", .dir = "", .at = "", .project = false, .model = true, .user = true, .broken = false }};
     x.b.menu.skills = &.{.{ .name = "/tdd", .desc = "tests first", .acts = true }};
     try x.keys_("/tdd\r"); // a skill's name is a message for the model, never a setting

@@ -56,11 +56,11 @@ pub const Agents = struct {
 
     /// With the project's before these, once the user said yes: one of them goes before the
     /// user's own by that name.
-    pub fn under(s: Agents, a: Allocator, theirs: []const Agent) !Agents {
+    pub fn under(s: Agents, a: Allocator, ahead: []const Agent) !Agents {
         var l: std.ArrayList(Agent) = .empty;
-        try l.appendSlice(a, theirs);
+        try l.appendSlice(a, ahead);
         next: for (s.all) |x| {
-            for (theirs) |y| if (std.mem.eql(u8, x.name, y.name)) continue :next;
+            for (ahead) |y| if (std.mem.eql(u8, x.name, y.name)) continue :next;
             try l.append(a, x);
         }
         return .{ .all = l.items };

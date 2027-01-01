@@ -346,7 +346,7 @@ pub fn show(c: *Chat) !void {
         var b: [160]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&b);
         try c.note("/{s}, {s}{s}: {s}", .{ k.name, if (k.project) "this project's" else "yours", how, try cut(fba.allocator(), k.about, 120) });
-    }
+    };
 }
 
 test {
