@@ -541,6 +541,7 @@ pub const Chat = struct {
             .context => try @import("slash_commands/context.zig").run(c),
             .superverify => |arg| try @import("permissions/audit_run.zig").command(c, arg),
             .recon => |arg| try @import("slash_commands/recon.zig").run(c, arg),
+            .feedback => |arg| try @import("slash_commands/feedback.zig").run(c, arg),
             .copy => try c.copy(),
             .config => try @import("slash_commands/prefs.zig").run(c),
             .remote => |arg| try remote_ctl.Ctl.run(c, arg),

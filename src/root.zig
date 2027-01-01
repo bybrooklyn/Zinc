@@ -251,6 +251,7 @@ test {
     _ = @import("app/terminal_chat/permissions/audit_ask.zig");
     _ = @import("app/terminal_chat/permissions/audit_proof.zig");
     _ = @import("app/terminal_chat/slash_commands/recon.zig");
+    _ = @import("app/terminal_chat/slash_commands/feedback_test.zig");
     _ = @import("app/terminal_chat/permissions/remote_ctl.zig");
     _ = @import("app/terminal_chat/permissions/remote_srv_test.zig"); // /remote snapshot and page
 }

@@ -189,7 +189,13 @@ pub fn projectHeadless(x: Ctx, t: running.Target, k: *coder_zig.Coder, server_up
     defer x.endHooks(&c, "other");
     const before = if (x.who) |w| w.spent() else 0; // (a chat that goes on has cost something)
     var failed = false;
-    c.sendSkill(msg) catch |e| if (e == error.ReplyFailed) {
+    if (@import("../../terminal_chat/slash_commands/feedback.zig").isSendMsg(msg)) { // -p: never filed, the link is printed
+        try @import("../../terminal_chat/slash_commands/feedback.zig").sendDraft(&c, x.arena);
+        return 0;
+    }
+    const fb = try @import("../../terminal_chat/slash_commands/feedback.zig").expand(x.arena, msg);
+    const sent = if (fb) |expanded| c.send(expanded) else c.sendSkill(msg);
+    sent catch |e| if (e == error.ReplyFailed) {
         failed = true;
     } else return e;
     const last: @import("../../terminal_chat/convo.zig").Msg = c.convo.last() orelse .{ .role = .assistant, .content = "" };
