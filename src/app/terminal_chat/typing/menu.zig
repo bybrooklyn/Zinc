@@ -310,6 +310,11 @@ pub const Menu = struct {
         return m.moved or (!m.read() and m.hits.items[0].how != .words);
     }
 
+    /// Whether the chosen row is the first: Up there leaves the list, instead of wrapping to the last.
+    pub fn atFirst(m: *const Menu) bool {
+        return m.open() and m.marked() and m.sel == 0;
+    }
+
     /// Enter may run it at once: the user chose it, or began its name. Where other names begin so
     /// too, only what changes nothing.
     fn sure(m: *const Menu, h: Hit) bool {

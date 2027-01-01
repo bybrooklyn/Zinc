@@ -150,6 +150,72 @@ test "chat composer: Up goes on through what was sent, over commands too; one th
     b.ed.reset();
 }
 
+test "chat composer: Up off the list's first row goes on to what was sent; Down and choosing still work" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    try x.hist.add("fix it");
+    try x.hist.add("/undo");
+    try x.keys_("/m");
+    try std.testing.expect(x.b.menu.open() and x.b.menu.atFirst());
+    try x.keys_("\x1b[B"); // Down still moves in the list
+    try std.testing.expectEqual(@as(usize, 1), x.b.menu.sel);
+    try x.keys_("\x1b[A");
+    try std.testing.expect(x.b.menu.atFirst());
+    try x.keys_("\x1b[A"); // off the first row: on to what was sent, not round to the last row
+    try eq("/undo", x.line());
+    try std.testing.expect(!x.b.menu.open());
+    try x.keys_("\x1b[A"); // and on through it
+    try eq("fix it", x.line());
+    try x.keys_("\x1b[B");
+    try eq("/undo", x.line());
+    try x.keys_("\x1b[B"); // the typed line again, with its list
+    try eq("/m", x.line());
+    try std.testing.expect(x.b.menu.open() and x.b.menu.atFirst());
+    // choosing still lands in the line
+    x.b.ed.reset();
+    x.b.menu.follow("", 0);
+    try x.keys_("/");
+    try x.keys_("\x1b[B");
+    try std.testing.expectEqual(@as(usize, 1), x.b.menu.sel);
+    try x.keys_("\t");
+    try eq("/undo", x.line());
+}
+
+test "chat composer: Up takes a command queued while Zinc works back into the line, to edit or empty it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    try x.hist.add("fix it");
+    x.b.busy = true;
+    try x.keys_("/undo\r"); // entered while Zinc works: it waits
+    try eq("", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 1 and !x.b.menu.open());
+    try x.keys_("\x1b[A"); // Up takes it back, like a queued message
+    try eq("/undo", x.line());
+    try std.testing.expect(x.b.waiting.open != null and x.b.menu.open() and x.b.menu.atFirst());
+    try x.keys_("\x1b[A"); // Up again: off the first row, not round the list; it is the first queued one, so it stays
+    try eq("/undo", x.line());
+    try std.testing.expect(!x.b.menu.open() and x.b.menu.sel == 0 and x.b.waiting.open != null);
+    try x.keys_("\x7f\x7f\x7f\x7f\x7f"); // edit it there
+    try x.keys_("/clear\r"); // Enter keeps the edit as the queued command
+    try eq("", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 1 and x.b.waiting.open == null);
+    const kept = x.b.waiting.pop().?.line;
+    defer kept.deinit(a);
+    try eq("/clear", kept.shown);
+    try x.keys_("/undo\r");
+    try x.keys_("\x1b[A");
+    try x.keys_("\x15\r"); // emptied and entered: gone, and not sent
+    try eq("", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.waiting.open == null);
+}
+
 test "chat composer: a message that is taken at once does not wait first, and a command that is over at once is no work" {
     var x: Typed = undefined;
     x.init();
@@ -444,4 +510,49 @@ test "chat composer: a waiting message that is being changed is there once when 
     try std.testing.expectEqualStrings("first changed", x.line());
     x.b.unsent();
     try std.testing.expectEqualStrings("first changed\nhalf a draft", x.c.leave.line);
+}
+
+test "chat composer: Ctrl+S keeps a picture with the draft, and search keeps its own Ctrl+S" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const png = @embedFile("../../../engine/vision/testdata/noise16.png");
+    const eq = std.testing.expectEqualStrings;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    try x.keys_("\x13"); // nothing typed and nothing put away: nothing happens
+    try eq("", x.line());
+    try std.testing.expect(x.b.kept == null);
+    const word = (try x.c.attached.add(a, "", png, false)).ok.word;
+    defer a.free(word);
+    try x.keys_("see ");
+    try x.b.ed.insert(word);
+    const restored = try std.mem.concat(a, u8, &.{ "see ", word });
+    defer a.free(restored);
+    try x.keys_("\x13");
+    try eq("", x.line());
+    try eq(restored, x.b.kept.?.shown);
+    try x.keys_("next\r");
+    try eq(restored, x.line());
+    const full = try x.b.ed.full(a);
+    defer a.free(full);
+    const got = try x.c.attached.take(a, full, null);
+    try std.testing.expectEqual(@as(usize, 1), got.pics.len);
+    try std.testing.expectEqualSlices(u8, png, got.pics[0].bytes);
+    for (got.pics) |p| {
+        a.free(p.bytes);
+        a.free(p.path);
+    }
+    x.b.ed.reset();
+    try x.keys_("draft\x13x\x12");
+    try std.testing.expect(x.b.ed.searching);
+    try x.keys_("\x13"); // (in a search Ctrl+S is not the line's, as it was)
+    try std.testing.expect(x.b.ed.searching);
+    try eq("draft", x.b.kept.?.shown);
+    try x.b.key(.escape);
+    try std.testing.expect(!x.b.ed.searching);
+    try eq("x", x.line());
+    try x.keys_("\x13"); // and now the two change places
+    try eq("draft", x.line());
+    try eq("x", x.b.kept.?.shown);
 }
