@@ -7,7 +7,7 @@ const pick = @import("../slash_commands/prefs.zig").pick;
 const panel = @import("../screen/panel.zig");
 const Allocator = std.mem.Allocator;
 
-const Kind = enum { instructions, mcp, hooks, plugins, claude_mcp, claude_project };
+const Kind = enum { instructions, mcp, hooks, plugins, claude_mcp, claude_project, claude_memory };
 
 fn waits(c: *const Chat, k: Kind) usize {
     return switch (k) {
@@ -17,6 +17,7 @@ fn waits(c: *const Chat, k: Kind) usize {
         .plugins => if (c.coder) |x| x.plugins.offered.len else 0,
         .claude_mcp => c.mcp.claude.len,
         .claude_project => c.claude_waits.commands.len + c.claude_waits.agents.len,
+        .claude_memory => @intFromBool(c.claude_notes.len > 0),
     };
 }
 
@@ -40,7 +41,7 @@ fn row(a: Allocator, c: *const Chat, k: Kind) ![]const u8 {
         .mcp => "show them",
         .hooks => try std.fmt.allocPrint(a, "{d} on", .{c.hooks.all.len}),
         .plugins => try std.fmt.allocPrint(a, "{d} on", .{if (c.coder) |x| x.plugins.names.len else 0}),
-        .claude_mcp, .claude_project => "off",
+        .claude_mcp, .claude_project, .claude_memory => "off",
     };
     const w = waits(c, k);
     const name = switch (k) {
@@ -50,6 +51,7 @@ fn row(a: Allocator, c: *const Chat, k: Kind) ![]const u8 {
         .plugins => "Plugins",
         .claude_mcp => "Claude's MCP servers",
         .claude_project => "Claude's commands",
+        .claude_memory => "Claude's memory",
     };
     if (w == 0) return std.fmt.allocPrint(a, "{s: <22}{s}", .{ name, on });
     return std.fmt.allocPrint(a, "{s: <22}{s}, {d} wait{s} for your yes", .{ name, on, w, if (w == 1) "s" else "" });
@@ -65,7 +67,7 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
     var cs: [kinds.len]panel.Choice = undefined;
     var n: usize = 0;
     for (std.enums.values(Kind)) |k| {
-        if ((k == .claude_mcp or k == .claude_project) and waits(c, k) == 0) continue;
+        if ((k == .claude_mcp or k == .claude_project or k == .claude_memory) and waits(c, k) == 0) continue;
         kinds[n] = k;
         cs[n] = .{ .label = try row(a, c, k) };
         n += 1;
@@ -85,6 +87,16 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
         if (yes == 0) try @import("claude_project.zig").allow(c);
         return true;
     }
+    if (k == .claude_memory) {
+        const notes = @import("claude_memory.zig");
+        const yes = try pick(c, show, .{ .text = "Read Claude Code's memory of this project?", .note = try std.fmt.allocPrint(a, "{s} will be sent to the model in use, at a provider too. Read only.", .{c.claude_notes}), .choices = &.{ .{ .label = "Yes, in this project", .letter = 'y' }, .{ .label = "No", .letter = 'n' } }, .other = "", .at = 1 }) orelse return false;
+        if (yes != 0) return false;
+        const coder = c.coder orelse return false;
+        @import("../permissions/allowed.zig").add(c.gpa, c.io, coder.allow_file, coder.project.root, .{ .text = try notes.rule(a, c.claude_notes), .outside = true }) catch |e| if (e == error.Damaged) try c.note("{s}", .{@import("../permissions/allowed.zig").damaged_text}) else return e;
+        c.claude_notes = "";
+        try c.note("Read from the next time you start zinc. /config, Always allowed here, takes it back.", .{});
+        return true;
+    }
     if (waits(c, k) > 0) {
         try list(c, k, ""); // in full, above the question
         const yes = try pick(c, show, .{ .text = "Turn on what waits?", .choices = &.{ .{ .label = "Yes, in this project", .letter = 'y' }, .{ .label = "No", .letter = 'n' } }, .other = "", .at = 1 }) orelse return true;
@@ -97,7 +109,7 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
 
 fn list(c: *Chat, k: Kind, arg: []const u8) anyerror!void {
     switch (k) {
-        .claude_mcp, .claude_project => {},
+        .claude_mcp, .claude_project, .claude_memory => {},
         .instructions => _ = try c.run(.instructions),
         .mcp => try @import("mcp.zig").run(c, arg),
         .hooks => try c.showHooks(arg),
@@ -115,6 +127,7 @@ test "/config: what the project brings is named, with what waits" {
     c.hooks = .{};
     c.instructions = .{};
     c.claude_waits = .{};
+    c.claude_notes = "";
     try std.testing.expectEqualStrings("instructions, MCP servers, hooks, plugins", try short(a, &c));
     try std.testing.expectEqualStrings("Hooks                 0 on", try row(a, &c, .hooks));
     var h: [1]@import("hooks.zig").Hook = undefined;

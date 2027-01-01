@@ -90,4 +90,5 @@ pub fn read(a: Allocator, io: std.Io, claude: []const u8, repo: ?[]const u8, l: 
 test {
     _ = @import("claude_project.zig");
     _ = @import("claude_dirs_test.zig");
+    _ = @import("claude_memory.zig");
 }

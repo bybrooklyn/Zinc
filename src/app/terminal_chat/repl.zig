@@ -174,6 +174,7 @@ pub const Chat = struct {
     hooks: hooks_zig.Hooks = .{},
     agents: @import("extensions/claude_agents.zig").Agents = .{}, // Claude Code's kinds of subagent
     claude_waits: @import("extensions/claude_project.zig").Found = .{}, // the project's, not allowed
+    claude_notes: []const u8 = "", // Claude Code's for this project, where nobody has said yes to them
     hook_log: [600]u8 = undefined,
     hook_start: []const u8 = "", // what SessionStart added, for the first message
     nags: usize = 0, // how often a Stop hook kept this exchange going

@@ -35,6 +35,8 @@ pub const Skill = struct {
     file: []const u8 = "SKILL.md",
     /// A project's command: its file as the user said yes to it (claude_project.zig).
     sum: [32]u8 = @splat(0),
+    /// Claude Code's notes (claude_memory.zig): a folder to read, not a skill to call.
+    memory: bool = false,
 };
 
 pub const Skills = struct {
@@ -59,7 +61,7 @@ pub const Skills = struct {
 
     /// Another chat: its model has seen none of them.
     pub fn forget(s: *Skills) void {
-        @memset(s.open, false);
+        for (s.all, s.open) |k, *o| o.* = k.memory;
     }
 
     pub fn find(s: *const Skills, name: []const u8) ?usize {
@@ -217,7 +219,7 @@ fn finish(a: Allocator, io: std.Io, home: []const u8, list: *std.ArrayList(Skill
     var menu: std.ArrayList(cmds.Named) = .empty;
     for (list.items) |k| if (k.user and !cmds.taken(k.name)) try menu.append(a, .{ .name = try std.mem.concat(a, u8, &.{ "/", k.name }), .desc = try cut(a, k.about, 100), .arg = .optional, .hint = try cut(a, k.hint, 100) });
     const open = try a.alloc(bool, list.items.len);
-    @memset(open, false);
+    for (list.items, open) |k, *o| o.* = k.memory;
     return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items, try fit.project(a, io, top)), .held = kept };
 }
 
@@ -339,7 +341,7 @@ pub fn show(c: *Chat) !void {
     const all = c.skills.all;
     if (all.len == 0) return c.note("No skills. A skill is a folder with a SKILL.md in .claude/skills, here or in your home folder. New ones count from the next start.", .{});
     try c.note("/name runs one. The model also loads one when it fits.", .{});
-    for (all) |k| {
+    for (all) |k| if (!k.memory) {
         const how: []const u8 = if (k.broken) ", only you can run it: its --- header does not close" else if (cmds.taken(k.name)) ", only the model can load it: the name is a command's here" else if (!k.user) ", only the model can load it" else if (!k.model) ", only you can run it" else "";
         var b: [160]u8 = undefined;
         var fba: std.heap.FixedBufferAllocator = .init(&b);

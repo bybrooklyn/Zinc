@@ -219,6 +219,7 @@ pub const Ctx = struct {
         };
         const got = try instructions_zig.load(x.arena, x.io, config.userHome(x.home), cwd);
         c.instructions = .{ .labels = got.labels, .text = got.text };
+        if (c.coder) |k| try claudeNotes(x, c, k);
         // the project's .claude/commands and agents, where the user said yes (before what is tainted by them)
         if (c.coder) |k| {
             try @import("../../terminal_chat/extensions/claude_project.zig").load(c, x.arena, x.io, config.userHome(x.home), cwd, k.allow_file, k.project.root);
@@ -237,6 +238,19 @@ pub const Ctx = struct {
         }
         try c.setSystemText(c.system_user);
         try c.remember();
+    }
+
+    /// Claude Code's notes for this project: in the prompt after a yes (/config), else offered there.
+    fn claudeNotes(x: Ctx, c: *repl.Chat, k: *coder_zig.Coder) !void {
+        const notes = @import("../../terminal_chat/extensions/claude_memory.zig");
+        const got = (notes.look(x.arena, x.io, config.userHome(x.home), k.project.root) catch null) orelse return;
+        if (!notes.yes(x.arena, x.io, k.allow_file, k.project.root, got.dir)) {
+            c.claude_notes = got.dir;
+            return;
+        }
+        const t = try notes.text(x.arena, got);
+        c.instructions.text = if (c.instructions.text.len == 0) t else try std.mem.concat(x.arena, u8, &.{ c.instructions.text, "\n\n", t });
+        try notes.readable(x.arena, &c.skills, got);
     }
 
     /// Headless (harness-only): one task on the local engine with zn's tools, in the
