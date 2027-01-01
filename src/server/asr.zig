@@ -452,16 +452,23 @@ const Fake = struct {
     sherpa_argv: ?[]const []const u8 = null,
     in_dir: ?[]const u8 = null,
 
+    fn kept(argv: []const []const u8) ![]const []const u8 {
+        const a = std.heap.page_allocator; // a test's copy, never given back
+        const out = try a.alloc([]const u8, argv.len);
+        for (out, argv) |*o, x| o.* = try a.dupe(u8, x);
+        return out;
+    }
+
     fn run(ctx: *anyopaque, a: Allocator, io: std.Io, argv: []const []const u8, _: i64) anyerror!RunResult {
         const f: *Fake = @ptrCast(@alignCast(ctx));
         f.calls += 1;
         if (std.mem.indexOf(u8, argv[0], "ffmpeg") != null) {
-            f.ffmpeg_argv = argv;
-            f.in_dir = std.fs.path.dirname(argv[5]);
+            f.ffmpeg_argv = try kept(argv); // (`argv` is gone with the call)
+            f.in_dir = std.fs.path.dirname(f.ffmpeg_argv.?[5]);
             if (f.ffmpeg_ok) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = argv[argv.len - 1], .data = "converted" });
             return .{ .ok = f.ffmpeg_ok, .stdout = try a.dupe(u8, ""), .stderr = try a.dupe(u8, "") };
         }
-        f.sherpa_argv = argv;
+        f.sherpa_argv = try kept(argv);
         return .{ .ok = f.sherpa_ok, .stdout = try a.dupe(u8, f.sherpa_stdout), .stderr = try a.dupe(u8, f.sherpa_stderr) };
     }
 };

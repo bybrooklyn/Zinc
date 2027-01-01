@@ -913,18 +913,20 @@ fn onDiff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
     t.pend_old = null;
     t.pend_new = null;
     const rel = diffPath(what) orelse return;
-    const abs = absWithin(t.serve, a, t.session, rel) orelse return;
+    var scratch: std.heap.ArenaAllocator = .init(a); // what is read and made here is copied below
+    defer scratch.deinit();
+    const abs = absWithin(t.serve, scratch.allocator(), t.session, rel) orelse return;
     t.pend_path = a.dupe(u8, abs) catch return;
     // no file there yet: its old text is null in the diff, not ""; a file that cannot be
     // read at all leaves old and new unset, and the unified text stands as the content
-    const found = std.Io.Dir.cwd().readFileAlloc(t.serve.io, abs, a, .limited(4 << 20)) catch |e| blk: {
+    const found = std.Io.Dir.cwd().readFileAlloc(t.serve.io, abs, scratch.allocator(), .limited(4 << 20)) catch |e| blk: {
         if (e == error.FileNotFound) break :blk null;
         return;
     };
     const base: []const u8 = if (found) |b| b else "";
-    const made = if (d.len > 0) applyUnified(a, base, d) catch null else null;
-    if (found) |b| t.pend_old = cleanedOwned(a, b) catch return;
-    if (made) |m| t.pend_new = cleanedOwned(a, m) catch null;
+    const made = if (d.len > 0) applyUnified(scratch.allocator(), base, d) catch null else null;
+    if (found) |b| t.pend_old = cleanedOwned(a, a.dupe(u8, b) catch return) catch return; // (it takes what it is given)
+    if (made) |m| t.pend_new = cleanedOwned(a, a.dupe(u8, m) catch return) catch null;
 }
 
 fn diffPath(what: []const u8) ?[]const u8 {
@@ -940,7 +942,9 @@ fn diffPath(what: []const u8) ?[]const u8 {
 
 /// The new text a unified diff (edit.zig's hunks) makes of the old one.
 fn applyUnified(a: Allocator, before: []const u8, hunks: []const u8) error{ OutOfMemory, BadDiff }![]u8 {
-    const old_lines = try @import("../../agent_tools/files/edit.zig").split(a, before);
+    var lines: std.heap.ArenaAllocator = .init(a);
+    defer lines.deinit();
+    const old_lines = try @import("../../agent_tools/files/edit.zig").split(lines.allocator(), before);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
     var at: usize = 0; // in old_lines
@@ -948,9 +952,12 @@ fn applyUnified(a: Allocator, before: []const u8, hunks: []const u8) error{ OutO
     while (it.next()) |line| {
         if (line.len == 0) continue;
         if (std.mem.startsWith(u8, line, "@@ -")) {
-            const comma = std.mem.indexOfScalarPos(u8, line, 4, ',') orelse return error.BadDiff;
-            const start = std.fmt.parseInt(usize, line[4 .. 4 + comma], 10) catch return error.BadDiff;
-            while (at + 1 < start and at < old_lines.len) : (at += 1) {
+            // "@@ -start[,count] +..."; a hunk that takes no old line goes in after `start`
+            const end = std.mem.indexOfAnyPos(u8, line, 4, ", ") orelse return error.BadDiff;
+            const start = std.fmt.parseInt(usize, line[4..end], 10) catch return error.BadDiff;
+            const adds_only = std.mem.startsWith(u8, line[end..], ",0 ");
+            const keep = if (adds_only) start else start -| 1;
+            while (at < keep and at < old_lines.len) : (at += 1) {
                 try out.appendSlice(a, old_lines[at]);
                 try out.append(a, '\n');
             }
@@ -958,12 +965,15 @@ fn applyUnified(a: Allocator, before: []const u8, hunks: []const u8) error{ OutO
         }
         switch (line[0]) {
             ' ' => {
-                if (at >= old_lines.len) return error.BadDiff;
+                if (at >= old_lines.len or !std.mem.eql(u8, old_lines[at], line[1..])) return error.BadDiff;
                 try out.appendSlice(a, old_lines[at]);
                 try out.append(a, '\n');
                 at += 1;
             },
-            '-' => at += 1,
+            '-' => {
+                if (at >= old_lines.len or !std.mem.eql(u8, old_lines[at], line[1..])) return error.BadDiff;
+                at += 1;
+            },
             '+' => {
                 try out.appendSlice(a, line[1..]);
                 try out.append(a, '\n');

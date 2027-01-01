@@ -176,7 +176,7 @@ test "attach: a video and a sound by paste, @path and /image; refused plainly wh
     try testing.expectEqualStrings("clip.mp4", got.videos[0].path);
     try testing.expectEqualStrings("video/mp4", got.videos[0].mime);
     try testing.expectEqualSlices(u8, clip, got.videos[0].bytes);
-    try testing.expectEqual(@as(usize, 0), got.audios.len); // its word is not in the line: not sent (below, loose)
+    try testing.expectEqual(@as(usize, 1), got.audios.len); // restored where audio is heard: its mark is back, so it goes
     // /image's way: a loose sound goes with the next message, whatever its text
     const w = (try b.x.file(a, try b.t("@D/song.mp3"), true)).?;
     try testing.expectEqualStrings("audio, 1 KB", w.ok.facts);

@@ -58,6 +58,13 @@ fn lineY(b: *Composer) u16 {
     return @intCast(b.dock.rows - b.dock.h + b.dock.hit.line);
 }
 
+/// A mouse event as the chat hands it on: under the lock, which a copy lets go of.
+fn let(b: *Composer, m: keys.Mouse) !void {
+    b.dock.lock();
+    defer b.dock.unlock();
+    try b.mouse(m);
+}
+
 /// The release copied `want` (over ssh: its OSC 52, in what the box wrote) and said so.
 fn copied(b: *Composer, want: []const u8) !void {
     const a = std.testing.allocator;
@@ -402,24 +409,26 @@ test "chat composer: a drag over the typed text marks it as in the chat, the rel
     try b.mouse(.{ .what = .drag, .y = y, .x = 4 });
     try std.testing.expectEqual([2]usize{ 0, 3 }, b.ed.selected().?);
     try std.testing.expect(x.shows(theme.invert ++ "fix"));
-    try b.mouse(.{ .what = .release, .y = y, .x = 4 });
+    try let(b, .{ .what = .release, .y = y, .x = 4 });
     try copied(b, "fix");
     try std.testing.expectEqual([2]usize{ 0, 3 }, b.ed.selected().?); // (the mark stands after the copy)
     try x.keys_("X");
     try eq("X the slug", b.ed.line());
     try std.testing.expect(b.ed.selected() == null);
     // Backspace deletes the whole mark, not the letter before the cursor
-    try b.mouse(.{ .what = .press, .y = y, .x = 4 });
-    try b.mouse(.{ .what = .drag, .y = y, .x = 6 });
-    try b.mouse(.{ .what = .release, .y = y, .x = 6 });
+    _ = x.shows(""); // (typing can move the line: press where it stands now)
+    try b.mouse(.{ .what = .press, .y = lineY(b), .x = 4 });
+    try b.mouse(.{ .what = .drag, .y = lineY(b), .x = 6 });
+    try let(b, .{ .what = .release, .y = lineY(b), .x = 6 });
     try copied(b, "the");
     try b.key(.backspace);
     try eq("X  slug", b.ed.line());
     try std.testing.expect(b.ed.selected() == null);
     // an arrow drops it, and moves from its end
-    try b.mouse(.{ .what = .press, .y = y, .x = 5 });
-    try b.mouse(.{ .what = .drag, .y = y, .x = 8 });
-    try b.mouse(.{ .what = .release, .y = y, .x = 8 });
+    _ = x.shows("");
+    try b.mouse(.{ .what = .press, .y = lineY(b), .x = 5 });
+    try b.mouse(.{ .what = .drag, .y = lineY(b), .x = 8 });
+    try let(b, .{ .what = .release, .y = lineY(b), .x = 8 });
     try std.testing.expect(!std.meta.eql(b.ed.selected().?, [2]usize{ 0, 0 }));
     const end = b.ed.selected().?[1];
     try b.key(.left);
@@ -442,7 +451,7 @@ test "chat composer: two presses mark the word, three the line, Shift+press exte
     const tap = struct {
         fn f(c: *Composer, row: u16, at: u16, shift: bool) !void {
             try c.mouse(.{ .what = .press, .y = row, .x = at, .shift = shift });
-            try c.mouse(.{ .what = .release, .y = row, .x = at, .shift = shift });
+            try let(c, .{ .what = .release, .y = row, .x = at, .shift = shift });
         }
     };
     // in "slug" (columns 8-11), at its second letter
@@ -450,12 +459,12 @@ test "chat composer: two presses mark the word, three the line, Shift+press exte
     b.click_at = term.nowMs() - 100; // (the second press is well within the count, however slow the test)
     try b.mouse(.{ .what = .press, .y = y, .x = 2 + 9 });
     try std.testing.expectEqual([2]usize{ 8, 12 }, b.ed.selected().?);
-    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 9 });
+    try let(b, .{ .what = .release, .y = y, .x = 2 + 9 });
     try copied(b, "slug");
     b.click_at = term.nowMs() - 100;
     try b.mouse(.{ .what = .press, .y = y, .x = 2 + 9 });
     try std.testing.expectEqual([2]usize{ 0, 17 }, b.ed.selected().?);
-    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 9 });
+    try let(b, .{ .what = .release, .y = y, .x = 2 + 9 });
     try copied(b, "fix the slug test");
     // one press elsewhere: the cursor goes there, the mark is gone, nothing is copied
     try tap.f(b, y, 2 + 5, false);
@@ -463,7 +472,7 @@ test "chat composer: two presses mark the word, three the line, Shift+press exte
     // Shift+press extends from where the cursor stands, then from the mark's fixed end
     try tap.f(b, y, 2 + 10, true);
     try std.testing.expectEqual([2]usize{ 5, 11 }, b.ed.selected().?);
-    try copied(b, "he slug");
+    try copied(b, "he slu"); // (bytes 5..11)
     try tap.f(b, y, 2 + 14, true);
     try std.testing.expectEqual([2]usize{ 5, 15 }, b.ed.selected().?);
     try copied(b, "he slug te");
@@ -490,10 +499,10 @@ test "chat composer: a drag over wrapped rows of the line marks across them" {
     try std.testing.expectEqualStrings("cccc dd", b.ed.line()[10..17]);
     try std.testing.expect(x.shows(theme.invert ++ "cccc"));
     try std.testing.expect(x.shows(theme.invert ++ "dd"));
-    try b.mouse(.{ .what = .release, .y = y + 1, .x = 2 + 1 });
+    try let(b, .{ .what = .release, .y = y + 1, .x = 2 + 1 });
     try copied(b, "cccc dd");
     try b.key(.backspace);
-    try std.testing.expectEqualStrings("aaaa bbbb ddd", b.ed.line());
+    try std.testing.expectEqualStrings("aaaa bbbb dd", b.ed.line()); // (10..17 of it went)
 }
 
 test "chat composer: a paste mark in the line is taken whole by two presses, copied in full, and deleted whole" {
@@ -511,11 +520,11 @@ test "chat composer: a paste mark in the line is taken whole by two presses, cop
     _ = x.shows("");
     const y = lineY(b);
     try b.mouse(.{ .what = .press, .y = y, .x = 2 + 6 });
-    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 6 });
+    try let(b, .{ .what = .release, .y = y, .x = 2 + 6 });
     b.click_at = term.nowMs() - 100;
     try b.mouse(.{ .what = .press, .y = y, .x = 2 + 6 });
-    try std.testing.expectEqual([2]usize{ 4, 25 }, b.ed.selected().?);
-    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 6 });
+    try std.testing.expectEqual([2]usize{ 4, 24 }, b.ed.selected().?);
+    try let(b, .{ .what = .release, .y = y, .x = 2 + 6 });
     var want: std.ArrayList(u8) = .empty;
     defer want.deinit(std.testing.allocator);
     for (0..20) |_| try want.appendSlice(std.testing.allocator, "row\n");

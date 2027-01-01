@@ -99,7 +99,7 @@ fn user(w: *std.Io.Writer, s: []const u8, images: []const Image, videos: []const
             const fmt = convo_zig.audioNativeFormat(p.mime) orelse continue;
             try w.writeAll("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"");
             try want.plain(w, p.b64);
-            try w.print("\",\"format\":\"{s}\"}},", .{fmt});
+            try w.print("\",\"format\":\"{s}\"}}}},", .{fmt});
         }
         try w.writeAll("{\"type\":\"text\",");
         try text(w, "text", s);

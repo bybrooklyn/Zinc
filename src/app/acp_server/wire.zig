@@ -118,17 +118,22 @@ fn writeFault(w: *std.Io.Writer, f: Fault) !void {
 /// `result`: a whole result value as JSON.
 pub fn result(a: Allocator, id: Value, result_: []const u8) Allocator.Error![]const u8 {
     const id_s = try std.json.Stringify.valueAlloc(a, id, .{});
+    defer a.free(id_s);
     return std.mem.concat(a, u8, &.{ "{\"jsonrpc\":\"2.0\",\"id\":", id_s, ",\"result\":", result_, "}" });
 }
 
 /// `params`: a whole params value as JSON. No id: a notification.
 pub fn notify(a: Allocator, method: []const u8, params: []const u8) Allocator.Error![]const u8 {
-    return std.mem.concat(a, u8, &.{ "{\"jsonrpc\":\"2.0\",\"method\":", try std.json.Stringify.valueAlloc(a, method, .{}), ",\"params\":", params, "}" });
+    const name = try std.json.Stringify.valueAlloc(a, method, .{});
+    defer a.free(name);
+    return std.mem.concat(a, u8, &.{ "{\"jsonrpc\":\"2.0\",\"method\":", name, ",\"params\":", params, "}" });
 }
 
 /// `id_json`: an id as JSON, already made. `params`: a whole params value as JSON.
 pub fn request(a: Allocator, id_json: []const u8, method: []const u8, params: []const u8) Allocator.Error![]const u8 {
-    return std.mem.concat(a, u8, &.{ "{\"jsonrpc\":\"2.0\",\"id\":", id_json, ",\"method\":", try std.json.Stringify.valueAlloc(a, method, .{}), ",\"params\":", params, "}" });
+    const name = try std.json.Stringify.valueAlloc(a, method, .{});
+    defer a.free(name);
+    return std.mem.concat(a, u8, &.{ "{\"jsonrpc\":\"2.0\",\"id\":", id_json, ",\"method\":", name, ",\"params\":", params, "}" });
 }
 
 test "acp wire: requests, notifications, answers and what is not one" {

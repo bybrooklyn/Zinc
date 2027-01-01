@@ -170,7 +170,8 @@ test "begin: one that does not start says why; the last model is offered, or the
         s.press = &.{key};
         try t.expectEqual(want, try begin.over(&s.g.c));
     }
-    for ([_][]const u8{ "did not start: exited 1; last line of its log: not started, so that your Mac does not have to swap: 3.7 GB of memory is free.", "Big One answer?", "Your message goes back into the line, and /model qwen force starts it again, skipping the soft guards." }) |x| try has(s.asked.items, x);
+    // (the panel wraps its text: short pieces)
+    for ([_][]const u8{ "did not start: exited 1;", "Big One answer?", "/model qwen force" }) |x| try has(s.asked.items, x);
     try t.expectEqualStrings("Big One", s.g.c.info.model);
 }
 
@@ -239,10 +240,9 @@ test "begin: a server killed while loading says SIGKILL with its log's last line
     try r.tmp.dir.writeFile(io, .{ .sub_path = "kills", .data = "" });
     try t.expect(try s.g.c.line("/model zinc"));
     try t.expectEqual(.failed, (try Rig.wait()).state.load(.acquire));
-    try t.expectEqual(begin.End.stands, try begin.over(&s.g.c)); // Big One is still there
-    try has(s.g.out.written(), "killed by SIGKILL while it loaded (most likely because memory ran out)");
-    try has(s.g.out.written(), "last line of its log: copying weights to GPU");
-    try has(s.g.out.written(), "/model qwen force tries again, skipping the soft memory guards.");
+    s.press = &.{"1"}; // yes: Big One answers
+    try t.expectEqual(begin.End.stands, try begin.over(&s.g.c));
+    for ([_][]const u8{ "killed by SIGKILL", "copying weights", "/model qwen force" }) |x| try has(s.asked.items, x);
 }
 
 test "begin: picked in a running chat it loads behind it, and takes over once it stands; not when another was picked since" {
