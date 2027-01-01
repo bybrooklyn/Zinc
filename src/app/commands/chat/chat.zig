@@ -131,11 +131,12 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     const in_tty = term.isTty(0);
     const out_tty = term.isTty(1);
     const headless = o.via_dash_p; // -p only: --prompt stays a plain one-shot
-    const one_shot = o.prompt != null or !in_tty;
+    var one_shot = o.prompt != null or !in_tty;
+    if (o.host_child) one_shot = false; // a lasting chat for `zn host`, terminal or none
     // one task with a model named loads it in this process, as ever; a chat has its server
     if (o.named and one_shot) o.local = true;
     if (o.named and !o.local) try absolute(io, arena, &o);
-    if (!one_shot and !out_tty) {
+    if (!one_shot and !out_tty and !o.host_child) {
         try stderr.writeAll("zinc: stdout is not a terminal; give --prompt or pipe the message in\n");
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
@@ -277,7 +278,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         .headless_start, .one_shot_remote_or_local, .interactive => {
             if (!o.local) {
                 if (server_up) return remote(ctx, target, true);
-                if (o.dir == null and !one_shot) switch (try @import("../../setup/first_start.zig").run(io, arena, home, ctx.who, stdout)) {
+                if (o.dir == null and !one_shot and !o.host_child) switch (try @import("../../setup/first_start.zig").run(io, arena, home, ctx.who, stdout)) {
                     .ready => {},
                     .code => |code| return code,
                     .models => {
@@ -287,7 +288,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                     },
                 };
                 if (!one_shot) { // the chat stands at once, and the model comes up behind it
-                    ctx.own_start = if (own_first and !o.named) .ask else .now;
+                    ctx.own_start = if (o.host_child) .now else if (own_first and !o.named) .ask else .now;
                     return remote(ctx, target, false);
                 }
                 const model_dir_auto = o.dir orelse (load.defaultModelDir(io, arena, home) catch null);

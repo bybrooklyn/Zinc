@@ -13,6 +13,7 @@ One program with two names. `zinc` opens the coding agent, `zn` is every other c
 | `zn status`, `zn stop` | Is it running, with which model, speed and memory. End it. |
 | `zn pause`, `zn resume` | Give its RAM and VRAM back for a while; take them again. |
 | `zn service install` | Start it with the computer (systemd, so Linux only). Also `uninstall`, `status`, `print`. |
+| `zn host` | Chats here, from a browser over Tailscale: approve folders with `zn host allow DIR`, then open `http://this-computer:<port>/host` elsewhere and sign in with the `/remote` code. Also `forget`, `folders`, and `install`/`uninstall`/`status` for a systemd user service. |
 | `zn claude`, `codex`, `pi`, `hermes`, `opencode` | Run that agent on the local model. Starts the server when there is none. What stands behind `--serve-args` goes to that server. `--dry-run` only prints what would run. |
 | `zn setup` | Get a working model, step by step. `--web`: in the browser. `--yes`: ask nothing. |
 | `zn pull` | Download the model, Qwen4-35B-A3B (resumable, checked against its signature). A folder keeps the model it has. `zn pull Zinc-Inference-Runtime/Zinc-Qwen4-35B-A3B`: the former default, with its refusals removed; there `--variant lite` is 31 GB instead of 42, with the n-gram table in 4 bits and no vision. `--run`: the raw 112 GB checkpoint. `--mtp`: the MTP head only. `--drafter`: the DSpine2 drafter only. |
@@ -86,6 +87,10 @@ A DSpine2 drafter is not part of the package. It is Tencent's, 1.1 GB, Apache-2.
 What runs worse than it could (the card lost, a picture read on the CPU, a chat gone to 4 bits, experts read from the disk) is said in one line each by `zinc` when it begins and by `zn status`, and stands under `fallbacks` in `/health`. A server that lost the card starts itself again to get it back, when nothing has run for 10 s and the card has room, at most once in 30 minutes (Linux).
 
 With a temperature above 0, a fixed seed does not fix the text while drafting is on: a drafted token and an undrafted one use the random draw differently, DSpine2 draws its guesses from the same generator, and the length of the drafts follows the clock. Each token's chances stay the model's. At temperature 0 drafting left every logit as it was on an NVIDIA card (one prompt, 519 tokens).
+
+## `zn host`
+
+`zn host [--port N]` (default 8090) listens on 127.0.0.1 and this computer's Tailscale address only, and serves a projects page at `/host`. Sign-in is the `/remote` authenticator code (made the first time, and shown in the terminal then). What may be opened is decided on this computer: `zn host allow DIR` approves a folder (`zn host forget DIR` takes it back, `zn host folders` lists them, in `~/.zinc/host-folders.json`); no web request changes that list. A project is an approved folder or a folder directly inside one, links resolved first. From the page a new project is a name inside an approved folder: the folder is made and `git init` runs there. The model selector holds Zinc's own model and every connected provider model in use, defaulting to the one the settings last chose (`main` in `providers.json`), and is chosen per new chat. Each chat is its own `zn chat` process in its folder, behind the host on loopback; permission questions reach the page as they do with `/remote`, and nothing is auto-approved. `zn host install` (Linux) starts it at login through a systemd user service (`zn-host`); `uninstall` and `status` manage it.
 
 ## What a request may ask for
 

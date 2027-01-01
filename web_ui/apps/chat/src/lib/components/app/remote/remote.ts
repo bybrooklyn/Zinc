@@ -8,6 +8,13 @@ export interface Question {
 	choices: Choice[]; many?: boolean; other?: string; secret?: boolean; blank?: boolean;
 }
 export interface Standing { gen: number; questions: Question[] }
+/** The API base for the page at `pathname`: /remote itself, or a `zn host` chat at
+ * /s/<id>/remote, whose API lives under the same suffix. */
+export function remoteBase(pathname: string): string {
+	const p = pathname.replace(/\/+$/, '');
+	return p.endsWith('/remote') ? p : '/remote';
+}
+
 export interface RemoteState { seq: number; busy: boolean; project?: string; branch?: string; standing: Standing | null }
 export interface Snapshot extends RemoteState { events: Record<string, unknown>[] }
 

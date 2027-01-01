@@ -3,6 +3,8 @@
 	import * as Tooltip from '#lib/llama-ui/components/ui/tooltip/index.ts';
 	import Frame from '#lib/components/app/notebook/Frame.svelte';
 	import Remote from '#lib/components/app/remote/Remote.svelte';
+	import Host from '#lib/components/app/remote/Host.svelte';
+	import { remoteBase } from '#lib/components/app/remote/remote.ts';
 	import { ZincImportOld } from '#lib/components/app/index.ts';
 	import { TOOLTIP_DELAY_DURATION } from '#lib/constants/index.ts';
 	import { useKeyboardShortcuts } from '#lib/hooks/use-keyboard-shortcuts.svelte.ts';
@@ -16,11 +18,15 @@
 
 	let { children } = $props();
 
-	// the terminal chat's own server (remote_srv.zig) serves this app at /remote: there the
-	// page is the remote control alone, with none of the Frame around it
+	// the terminal chat's own server (remote_srv.zig) serves this app at /remote, and
+	// `zn host` serves it at /s/<id>/remote (a chat it started) and /host (its projects):
+	// at those paths the page stands alone, with none of the Frame around it
 	let remote = $state(false);
+	let host = $state(false);
 	onMount(() => {
-		remote = window.location.pathname === '/remote' || window.location.pathname === '/remote/';
+		const p = window.location.pathname;
+		remote = p === '/remote' || p === '/remote/' || remoteBase(p) !== '/remote';
+		host = p === '/host' || p === '/host/';
 	});
 
 	// store startup, ordered explicitly instead of import side effects
@@ -72,7 +78,9 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <Tooltip.Provider delayDuration={TOOLTIP_DELAY_DURATION}>
-	{#if remote}
+	{#if host}
+		<Host />
+	{:else if remote}
 		<Remote />
 	{:else}
 		<Frame>{@render children?.()}</Frame>

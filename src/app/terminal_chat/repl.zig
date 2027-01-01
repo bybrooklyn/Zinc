@@ -224,6 +224,10 @@ pub const Chat = struct {
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends, and the user's lines and notes
     /// /remote's box-side control (remote_ctl.zig); null: no interactive input box here.
     ctl: ?*remote_ctl.Ctl = null,
+    /// `zn host`'s child (loop.zig `hosted`): no terminal; the remote server runs on
+    /// loopback with an ephemeral secret for the host process, and lines/answers come
+    /// through the web page only.
+    host_child: bool = false,
     remote_want: RemoteMode = .ask, // chat.remote, until /config or the first-start question settles it
     home: []const u8 = "", // the data home (chat.zig sets it): settings and remote-auth.json live under it
     /// Hears where a turn begins, and how it ends, with its answer (loop.zig: the window's title, a

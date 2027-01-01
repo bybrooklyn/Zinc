@@ -14,6 +14,7 @@ pub const help_text =
     \\
     \\the server
     \\  serve               start it: the web page and the OpenAI and Anthropic APIs
+    \\  host                chats here, from a browser over Tailscale (zn host --help)
     \\  status  stop        how it is; end it
     \\  pause  resume       give its memory back for a while; take it again
     \\  service             start it with the computer

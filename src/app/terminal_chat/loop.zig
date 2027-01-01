@@ -44,6 +44,8 @@ const far_clip = @import("typing/far_clip.zig");
 const at_mouse = @import("typing/at_mouse.zig");
 const remote_ctl = @import("permissions/remote_ctl.zig");
 const remote_srv = @import("permissions/remote_srv.zig");
+const remote_auth = @import("permissions/remote_auth.zig");
+const events = @import("events.zig");
 const questions = @import("composer/questions.zig");
 const reading_zig = @import("composer/reading.zig");
 const views = @import("composer/views.zig");
@@ -70,6 +72,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     defer if (installed) shutdown.uninstall();
     var hist = History.init(c.gpa, 1000);
     defer hist.deinit();
+    if (c.host_child) return hosted(c, &hist);
     if (c.coder) |k| hist.folder = k.project.root;
     hist.open(c.io, hist_path);
     // the box needs cursor movement, not colours
@@ -576,6 +579,124 @@ pub fn oneLine(c: *Chat, t: []const u8) !bool {
 fn saidBefore(c: *Chat) !void {
     var l = std.mem.tokenizeScalar(u8, c.before, '\n');
     while (l.next()) |x| try c.note("{s}", .{x});
+}
+
+/// `zn host`'s child: the same chat, with no terminal. A minimal Composer (no key
+/// thread, a dock that goes nowhere) holds the remote queue and the standing panel;
+/// this thread takes lines from it like `interactive` does. The remote server runs
+/// on loopback only, with an ephemeral secret from the environment (the host made
+/// it, and signs in with it): the stored /remote secret is neither read nor shown.
+/// The chosen model is not asked about again: `ask` becomes `now`.
+pub fn hosted(c: *Chat, hist: *History) !void {
+    const libc = @import("../../operating_systems/pc.zig").c;
+    var b: Composer = .{ .c = c, .dock = .{ .gpa = c.gpa, .io = c.io, .fd = -1, .color = false }, .ed = .init(c.gpa, hist), .menu = .{ .gpa = c.gpa, .io = c.io, .skills = c.skills.menu, .flat = if (c.coder) |k| k.ground != null else false }, .waiting = .{ .gpa = c.gpa } };
+    defer b.deinit();
+    const env_secret = libc.getenv("ZINC_HOST_SECRET") orelse {
+        try c.log.writeAll("zn host child: ZINC_HOST_SECRET is not set; only `zn host` starts this chat\n");
+        return error.AccessDenied;
+    };
+    var secret: [remote_auth.secret_len]u8 = undefined;
+    const decoded = remote_auth.base32Decode(&secret, std.mem.span(env_secret)) orelse {
+        try c.log.writeAll("zn host child: ZINC_HOST_SECRET is not a secret\n");
+        return error.AccessDenied;
+    };
+    if (decoded.len != remote_auth.secret_len) {
+        try c.log.writeAll("zn host child: ZINC_HOST_SECRET is not a secret\n");
+        return error.AccessDenied;
+    }
+    const auth = try c.gpa.create(remote_auth.Auth);
+    auth.* = .{ .secret = secret };
+    const log = try c.gpa.create(events.Log);
+    log.* = .{ .gpa = c.gpa, .io = c.io };
+    const tee = try c.gpa.create(events.Tee);
+    tee.* = .{ .log = log, .to = c.to orelse c.disp.sink() };
+    const was_to = c.to;
+    c.to = tee.sink();
+    c.tee = tee;
+    c.disp.panel = .{ .ctx = &b, .f = Composer.ask }; // questions stand here, for the web page
+    c.disp.poll = .{ .ctx = &b, .f = Composer.stopped };
+    c.steer = .{ .ctx = &b, .f = Composer.take };
+    const srv = remote_srv.Server.start(.{ .gpa = c.gpa, .io = c.io, .auth = auth, .log = log, .chat = remote_srv.forComposer(&b), .addrs = &.{.{ 127, 0, 0, 1 }} }) catch |e| {
+        c.to = was_to;
+        c.tee = null;
+        tee.deinit();
+        c.gpa.destroy(tee);
+        log.close();
+        log.deinit();
+        c.gpa.destroy(log);
+        std.crypto.secureZero(u8, &auth.secret);
+        c.gpa.destroy(auth);
+        return e;
+    };
+    defer {
+        srv.stop();
+        srv.deinit();
+        c.to = was_to;
+        c.tee = null;
+        c.disp.panel = null;
+        c.disp.poll = null;
+        c.steer = null;
+        tee.deinit();
+        c.gpa.destroy(tee);
+        log.close();
+        log.deinit();
+        c.gpa.destroy(log);
+        std.crypto.secureZero(u8, &auth.secret);
+        c.gpa.destroy(auth);
+    }
+    // what quietly() said before the chat stood, as events (no banner here)
+    var before_lines = std.mem.splitScalar(u8, c.before, '\n');
+    while (before_lines.next()) |line| if (line.len > 0) tee.note(line) catch {};
+    try c.log.print("ZN_HOST_PORT {d}\n", .{srv.port});
+    try c.log.flush();
+
+    const Watch = struct {
+        fn run(x: *Composer) void {
+            while (!x.quit.load(.acquire)) {
+                if (shutdown.requested()) {
+                    x.dock.lock();
+                    x.eof = true;
+                    x.cond.signal(x.c.io);
+                    x.dock.unlock();
+                    return;
+                }
+                if (begin.now.load(.acquire)) |g| if (!g.told and g.state.load(.acquire) != .loads) {
+                    g.told = true;
+                    x.dock.lock();
+                    x.push(.stands) catch {};
+                    x.dock.unlock();
+                };
+                x.owed();
+                std.Io.sleep(x.c.io, .fromMilliseconds(50), .awake) catch return;
+            }
+        }
+    };
+    const watch = std.Thread.spawn(.{}, Watch.run, .{&b}) catch null;
+    defer {
+        b.quit.store(true, .release);
+        if (watch) |t| t.join();
+    }
+    if (c.own_start == .ask) c.own_start = .now;
+    if (c.own_start == .now) try begin.first(c, .now);
+    work: while (b.next()) |item| switch (item) {
+        .expand => {},
+        .line => |line| {
+            defer line.deinit(c.gpa);
+            const full = try line.full(c.gpa);
+            defer c.gpa.free(full);
+            c.broke = false;
+            if (!try oneLine(c, full)) break :work;
+            try c.unsaved();
+        },
+        .wake => {},
+        .job => try b.job(),
+        .audit => try b.audit(),
+        .stands => {
+            // back: the model will not come. Lines stay queued (there is no editor
+            // line to put them back into); the next one is tried and says why not.
+            if (try begin.over(c) != .back) b.ahead();
+        },
+    };
 }
 
 /// No line editing (no editable terminal, or raw mode failed): plain lines; a trailing

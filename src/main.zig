@@ -151,6 +151,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "mcp-server")) return zinc.mcp_server.run(io, init.gpa, @ptrCast(args[2..]), stdout, raw_stderr);
     if (std.mem.eql(u8, cmd, "mcp")) return zinc.mcp_cmd.run(io, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "service")) return zinc.service.run(io, arena, args[2..], stdout);
+    if (std.mem.eql(u8, cmd, "host")) return zinc.host_cmd.run(io, init.gpa, arena, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "update")) return zinc.update_cmd.run(io, init.gpa, home, args[2..], stdout);
     if (std.mem.eql(u8, cmd, "replay")) return zinc.replay_cmd.run(io, init.gpa, @ptrCast(args[2..]), stdout, raw_stderr);
     if (std.mem.eql(u8, cmd, "metal-check")) return zinc.metal_check.run(io, arena, args[2..], stdout);
