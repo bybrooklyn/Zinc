@@ -121,6 +121,7 @@ pub const Ctx = struct {
         if (std.mem.eql(u8, s.chat.thinking, "line")) c.disp.rows_shown = 0;
         c.audit.model = s.superverify.model;
         c.skills = skills_zig.find(x.arena, x.io, config.userHome(x.home), x.o.cwd orelse ".") catch .{};
+        c.agents = @import("../../terminal_chat/extensions/claude_agents.zig").find(x.arena, x.io, config.userHome(x.home)) catch .{};
         // saved with the server's conversations (not plain one-shot replies)
         if (!x.one_shot or x.o.resume_id != null or x.o.go_on or (x.o.via_dash_p and b == .remote)) if (x.arena.create(Store)) |st| {
             st.* = .{ .io = x.io, .dir = Store.defaultDir(x.arena, x.io, x.home) catch return c, .sync = false };
@@ -218,8 +219,13 @@ pub const Ctx = struct {
         };
         const got = try instructions_zig.load(x.arena, x.io, config.userHome(x.home), cwd);
         c.instructions = .{ .labels = got.labels, .text = got.text };
+        // the project's .claude/commands and agents, where the user said yes (before what is tainted by them)
+        if (c.coder) |k| {
+            try @import("../../terminal_chat/extensions/claude_project.zig").load(c, x.arena, x.io, config.userHome(x.home), cwd, k.allow_file, k.project.root);
+            if (c.skills.rules.len > 0) c.setTools();
+        }
         // a server cannot tell repo files from the user's own system text: say so
-        const from_project = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
+        const from_project = instructions_zig.fromProject(got.labels) or c.skills.fromProject() or c.agents.fromProject();
         if (c.eng == .remote) c.eng.remote.project_instructions = from_project;
         c.memory.rules = from_project;
         // the terminal's own gates read the coder's flags, not the server's: untrusted

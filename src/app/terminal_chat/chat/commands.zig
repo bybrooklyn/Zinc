@@ -56,7 +56,7 @@ pub fn sendSkill(c: *Chat, t: []const u8) !void {
     defer arena.deinit();
     const args = std.mem.trim(u8, t[1 + c.skills.all[i].name.len ..], " \t\n");
     const body = c.skills.load(arena.allocator(), i, args) catch |e| {
-        try c.fail("{s}/SKILL.md cannot be read ({s})", .{ c.skills.all[i].dir, @errorName(e) });
+        try c.fail("{s}/{s} cannot be read ({s})", .{ c.skills.all[i].dir, c.skills.all[i].file, @errorName(e) });
         return error.ReplyFailed;
     };
     try c.send(try std.mem.concat(arena.allocator(), u8, &.{ t, convo_zig.skill_mark, body }));

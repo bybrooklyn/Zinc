@@ -20,6 +20,7 @@ pub const Mate = struct {
     pages: Pages,
     files: Files,
     as: As = .same,
+    agent: ?usize = null, // the kind it is, of the chat's (claude_agents.zig)
     think: usize = 0, // tokens left to think with, for Zinc's own model
     tried: bool = false, // a broken line was tried once more
 

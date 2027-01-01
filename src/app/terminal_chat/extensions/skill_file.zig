@@ -11,11 +11,13 @@ pub const Skill = struct {
     model: bool = true, // the model may load it
     user: bool = true, // the user may run it as /name
     broken: bool = false, // the header has no end: what it said is not known
+    tools: []const u8 = "", // an agent's: the only ones it may use
+    without: []const u8 = "", // and those it may not
     body: []const u8 = "",
 };
 
-/// The header's name, description, argument-hint, disable-model-invocation and user-invocable; other
-/// keys are passed over. No description: the text's first line.
+/// The header's name, description, argument-hint, disable-model-invocation, user-invocable, tools and
+/// disallowedTools; other keys are passed over. No description: the text's first line.
 pub fn parse(a: Allocator, raw: []const u8) !Skill {
     var s = try text_mod.utf8Clean(a, raw);
     if (std.mem.startsWith(u8, s, "\u{feff}")) s = s[3..];
@@ -48,6 +50,10 @@ pub fn parse(a: Allocator, raw: []const u8) !Skill {
                 k.name = try oneLine(a, beforeComment(try unquoted(a, v.items)));
             } else if (eql(key, "description")) {
                 k.about = try oneLine(a, try unquoted(a, v.items));
+            } else if (eql(key, "tools")) {
+                k.tools = try oneLine(a, v.items);
+            } else if (eql(key, "disallowedTools")) {
+                k.without = try oneLine(a, v.items);
             } else if (eql(key, "argument-hint")) {
                 k.hint = try oneLine(a, beforeComment(try unquoted(a, v.items)));
             } else if (eql(key, "disable-model-invocation")) {

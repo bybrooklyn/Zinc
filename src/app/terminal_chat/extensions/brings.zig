@@ -7,7 +7,7 @@ const pick = @import("../slash_commands/prefs.zig").pick;
 const panel = @import("../screen/panel.zig");
 const Allocator = std.mem.Allocator;
 
-const Kind = enum { instructions, mcp, hooks, plugins, claude_mcp };
+const Kind = enum { instructions, mcp, hooks, plugins, claude_mcp, claude_project };
 
 fn waits(c: *const Chat, k: Kind) usize {
     return switch (k) {
@@ -16,6 +16,7 @@ fn waits(c: *const Chat, k: Kind) usize {
         .hooks => c.hooks.offered.len,
         .plugins => if (c.coder) |x| x.plugins.offered.len else 0,
         .claude_mcp => c.mcp.claude.len,
+        .claude_project => c.claude_waits.commands.len + c.claude_waits.agents.len,
     };
 }
 
@@ -39,7 +40,7 @@ fn row(a: Allocator, c: *const Chat, k: Kind) ![]const u8 {
         .mcp => "show them",
         .hooks => try std.fmt.allocPrint(a, "{d} on", .{c.hooks.all.len}),
         .plugins => try std.fmt.allocPrint(a, "{d} on", .{if (c.coder) |x| x.plugins.names.len else 0}),
-        .claude_mcp => "off",
+        .claude_mcp, .claude_project => "off",
     };
     const w = waits(c, k);
     const name = switch (k) {
@@ -48,6 +49,7 @@ fn row(a: Allocator, c: *const Chat, k: Kind) ![]const u8 {
         .hooks => "Hooks",
         .plugins => "Plugins",
         .claude_mcp => "Claude's MCP servers",
+        .claude_project => "Claude's commands",
     };
     if (w == 0) return std.fmt.allocPrint(a, "{s: <22}{s}", .{ name, on });
     return std.fmt.allocPrint(a, "{s: <22}{s}, {d} wait{s} for your yes", .{ name, on, w, if (w == 1) "s" else "" });
@@ -63,7 +65,7 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
     var cs: [kinds.len]panel.Choice = undefined;
     var n: usize = 0;
     for (std.enums.values(Kind)) |k| {
-        if (k == .claude_mcp and waits(c, k) == 0) continue;
+        if ((k == .claude_mcp or k == .claude_project) and waits(c, k) == 0) continue;
         kinds[n] = k;
         cs[n] = .{ .label = try row(a, c, k) };
         n += 1;
@@ -75,6 +77,12 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
         for (c.mcp.claude) |o| try c.note("{s}: {s}", .{ o.get("name").?.string, try mcp.shown(a, o) });
         const yes = try pick(c, show, .{ .text = "Start these with Zinc?", .note = "Your own from ~/.claude.json. They are copied into Zinc's mcp.json, env and header values too.", .choices = &.{ .{ .label = "Yes", .letter = 'y' }, .{ .label = "No", .letter = 'n' } }, .other = "", .at = 1 }) orelse return true;
         if (yes == 0) try mcp.addAll(c);
+        return true;
+    }
+    if (k == .claude_project) {
+        try @import("claude_project.zig").list(c, a);
+        const yes = try pick(c, show, .{ .text = "Use these from the project?", .note = "The repository wrote them. Their text is sent to the model in use, at a provider too.", .choices = &.{ .{ .label = "Yes, these files in this project", .letter = 'y' }, .{ .label = "No", .letter = 'n' } }, .other = "", .at = 1 }) orelse return true;
+        if (yes == 0) try @import("claude_project.zig").allow(c);
         return true;
     }
     if (waits(c, k) > 0) {
@@ -89,7 +97,7 @@ pub fn run(c: *Chat, show: anytype) anyerror!bool {
 
 fn list(c: *Chat, k: Kind, arg: []const u8) anyerror!void {
     switch (k) {
-        .claude_mcp => {},
+        .claude_mcp, .claude_project => {},
         .instructions => _ = try c.run(.instructions),
         .mcp => try @import("mcp.zig").run(c, arg),
         .hooks => try c.showHooks(arg),
@@ -106,6 +114,7 @@ test "/config: what the project brings is named, with what waits" {
     c.mcp = .{};
     c.hooks = .{};
     c.instructions = .{};
+    c.claude_waits = .{};
     try std.testing.expectEqualStrings("instructions, MCP servers, hooks, plugins", try short(a, &c));
     try std.testing.expectEqualStrings("Hooks                 0 on", try row(a, &c, .hooks));
     var h: [1]@import("hooks.zig").Hook = undefined;

@@ -30,6 +30,11 @@ pub const Skill = struct {
     model: bool,
     user: bool,
     broken: bool,
+    /// One file of .claude/commands, not a folder with a SKILL.md: `file` in `dir`.
+    command: bool = false,
+    file: []const u8 = "SKILL.md",
+    /// A project's command: its file as the user said yes to it (claude_project.zig).
+    sum: [32]u8 = @splat(0),
 };
 
 pub const Skills = struct {
@@ -71,12 +76,14 @@ pub const Skills = struct {
         const k = s.all[i];
         const dir = try std.Io.Dir.cwd().openDir(s.io, k.dir, .{ .iterate = true });
         defer dir.close(s.io);
-        const got = try file.parse(a, try readAll(a, s.io, dir, k.project));
+        const raw = try readAll(a, s.io, dir, k.file, k.project);
+        if (k.command and k.project and !std.mem.eql(u8, &sumOf(raw), &k.sum)) return error.ChangedSinceYourYes;
+        const got = try file.parse(a, raw);
         s.open[i] = true;
         var body = try file.fillIn(a, got.body, args, k.dir, end);
         if (body.len > max_text) body = try std.fmt.allocPrint(a, "{s}\n[cut here: the rest is in {s}/SKILL.md]", .{ text_mod.completePrefix(body[0..max_text]), k.dir });
-        const more = if (hasMore(s.io, dir)) " The files it names are in that folder: give read_file and run_command their full path." else "";
-        return std.fmt.allocPrint(a, "The skill \"{s}\", from {s}.{s}\n\n{s}", .{ k.name, k.dir, more, body });
+        const more = if (!k.command and hasMore(s.io, dir)) " The files it names are in that folder: give read_file and run_command their full path." else "";
+        return std.fmt.allocPrint(a, "The {s} \"{s}\", from {s}.{s}\n\n{s}", .{ if (k.command) "command" else "skill", k.name, k.dir, more, body });
     }
 
     pub const In = struct { i: usize, rel: []const u8 };
@@ -84,17 +91,34 @@ pub const Skills = struct {
     /// The skill whose folder `path` is in, and the path in that folder.
     pub fn holding(s: *const Skills, a: Allocator, path: []const u8) !?In {
         const p = if (std.mem.startsWith(u8, path, "~/")) try std.mem.concat(a, u8, &.{ s.home, path[1..] }) else path;
-        for (s.all, 0..) |k, i| for ([_][]const u8{ k.dir, k.at }) |d| {
+        for (s.all, 0..) |k, i| if (!k.command) for ([_][]const u8{ k.dir, k.at }) |d| {
             if (std.mem.startsWith(u8, p, d) and (p.len == d.len or std.fs.path.isSep(p[d.len])))
                 return .{ .i = i, .rel = if (p.len > d.len + 1) p[d.len + 1 ..] else "." };
         };
         return null;
     }
 
+    /// The project's commands, once the user said yes: in the list, the menu and the prompt's list.
+    /// One of them goes before a command of the user's own by that name; a skill goes before both.
+    pub fn add(s: *Skills, a: Allocator, io: std.Io, more: []const Skill, cwd: []const u8) !void {
+        if (s.unread or more.len == 0) return;
+        var list: std.ArrayList(Skill) = .empty;
+        try list.appendSlice(a, s.all);
+        next: for (more) |k| {
+            for (list.items) |*x| if (std.mem.eql(u8, x.name, k.name)) {
+                if (x.command and !x.project) x.* = k;
+                continue :next;
+            };
+            if (list.items.len < max_skills) try list.append(a, k);
+        }
+        const up = try instructions.chain(a, io, instructions.realDir(a, io, cwd) orelse cwd);
+        s.* = try finish(a, io, s.home, &list, up[0], s.held);
+    }
+
     /// The loaded ones' folders, for the sandbox.
     pub fn dirs(s: *const Skills, a: Allocator) ![]const []const u8 {
         var out: std.ArrayList([]const u8) = .empty;
-        for (s.all, s.open) |k, o| if (o) try out.append(a, k.dir);
+        for (s.all, s.open) |k, o| if (o and !k.command) try out.append(a, k.dir);
         return out.items;
     }
 };
@@ -129,7 +153,7 @@ pub fn named(c: *Chat, a: Allocator, t: []const u8) ![]const u8 {
         n += 1;
         const args = std.mem.trim(u8, try std.mem.concat(a, u8, &.{ t[0..at], std.mem.trimStart(u8, t[e..], " ") }), " \t\n");
         const body = c.skills.loadIn(a, k, args, false) catch |err| {
-            try c.fail("{s}/SKILL.md cannot be read ({s})", .{ c.skills.all[k].dir, @errorName(err) });
+            try c.fail("{s}/{s} cannot be read ({s})", .{ c.skills.all[k].dir, c.skills.all[k].file, @errorName(err) });
             continue;
         };
         try out.print(a, "{s}{s}", .{ if (out.items.len > 0) "\n\n" else "", body });
@@ -170,6 +194,21 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
         i += 1;
     };
     for (places, own) |p, o| if (o != null) try scan(a, io, try std.fs.path.join(a, &.{ home, p }), null, &list);
+    // Claude Code's commands, the user's own: after the skills, which go before one of the same name.
+    // The project's wait for a yes (claude_project.zig); a held folder's is only named.
+    n = up.len;
+    while (n > 0) : (n -= 1) {
+        const at = try std.fs.path.join(a, &.{ up[n - 1], ".claude" });
+        if (std.mem.eql(u8, up[n - 1], home) or !held.holds(held_, at)) continue;
+        for (kept.items) |x| {
+            if (std.mem.eql(u8, x, at)) break;
+        } else if (instructions.realDir(a, io, try std.fs.path.join(a, &.{ at, "commands" })) != null) try kept.append(a, at);
+    }
+    try commands(a, io, try std.fs.path.join(a, &.{ home, ".claude" }), null, &list);
+    return finish(a, io, home, &list, up[0], kept.items);
+}
+
+fn finish(a: Allocator, io: std.Io, home: []const u8, list: *std.ArrayList(Skill), top: []const u8, kept: []const []const u8) !Skills {
     std.mem.sort(Skill, list.items, {}, struct {
         fn lt(_: void, x: Skill, y: Skill) bool {
             return if (x.project != y.project) x.project else std.mem.lessThan(u8, x.name, y.name);
@@ -179,7 +218,7 @@ pub fn find(a: Allocator, io: std.Io, home: []const u8, cwd: []const u8) !Skills
     for (list.items) |k| if (k.user and !cmds.taken(k.name)) try menu.append(a, .{ .name = try std.mem.concat(a, u8, &.{ "/", k.name }), .desc = try cut(a, k.about, 100), .arg = .optional, .hint = try cut(a, k.hint, 100) });
     const open = try a.alloc(bool, list.items.len);
     @memset(open, false);
-    return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items, try fit.project(a, io, up[0])), .held = kept.items };
+    return .{ .io = io, .home = home, .all = list.items, .open = open, .menu = menu.items, .rules = try rules(a, list.items, try fit.project(a, io, top)), .held = kept };
 }
 
 /// The skills in one folder. `root`: a repository's, which must not lead out of it.
@@ -201,7 +240,7 @@ fn scan(a: Allocator, io: std.Io, at: []const u8, root: ?[]const u8, list: *std.
         if (root) |r| if (!instructions.beneath(r, real)) continue;
         const dir = std.Io.Dir.cwd().openDir(io, real, .{}) catch continue;
         defer dir.close(io);
-        const k = try file.parse(a, readAll(a, io, dir, root != null) catch continue);
+        const k = try file.parse(a, readAll(a, io, dir, "SKILL.md", root != null) catch continue);
         const name = try plain(a, if (k.name.len > 0) k.name else n);
         if (name.len == 0) continue;
         for (list.items) |x| if (std.mem.eql(u8, x.name, name) or std.mem.eql(u8, x.dir, real)) continue :next;
@@ -209,11 +248,29 @@ fn scan(a: Allocator, io: std.Io, at: []const u8, root: ?[]const u8, list: *std.
     }
 }
 
-/// SKILL.md. A repository's must be in its folder; the user's own may be a link.
-fn readAll(a: Allocator, io: std.Io, dir: std.Io.Dir, project: bool) ![]const u8 {
-    const f = if (project) try beneath.openRead(io, dir, "SKILL.md") else blk: {
-        if ((try dir.statFile(io, "SKILL.md", .{})).kind != .file) return error.NotAFile; // a FIFO would block the open
-        break :blk try dir.openFile(io, "SKILL.md", .{});
+/// The files of one `.claude/commands`: /name is the file's name. No `!` line of it is run.
+pub fn commands(a: Allocator, io: std.Io, claude: []const u8, repo: ?[]const u8, list: *std.ArrayList(Skill)) !void {
+    next: for (try @import("claude_dirs.zig").files(a, io, claude, "commands", repo)) |f| {
+        if (list.items.len == max_skills) return;
+        const k = try file.parse(a, f.raw);
+        const name = try plain(a, std.fs.path.stem(f.name));
+        if (name.len == 0) continue;
+        for (list.items) |x| if (std.mem.eql(u8, x.name, name)) continue :next;
+        try list.append(a, .{ .name = name, .about = k.about, .hint = k.hint, .dir = f.dir, .at = f.dir, .project = repo != null, .model = k.model, .user = k.user, .broken = k.broken, .command = true, .file = f.name, .sum = sumOf(f.raw) });
+    }
+}
+
+pub fn sumOf(raw: []const u8) [32]u8 {
+    var out: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(raw, &out, .{});
+    return out;
+}
+
+/// SKILL.md or a command's file. A repository's must be in its folder; the user's own may be a link.
+fn readAll(a: Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, project: bool) ![]const u8 {
+    const f = if (project) try beneath.openRead(io, dir, name) else blk: {
+        if ((try dir.statFile(io, name, .{})).kind != .file) return error.NotAFile; // a FIFO would block the open
+        break :blk try dir.openFile(io, name, .{});
     };
     defer f.close(io);
     var buf: [4096]u8 = undefined;

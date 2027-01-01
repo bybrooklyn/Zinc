@@ -60,6 +60,7 @@ const Job = struct {
     model: sub_model.Choice = .{}, // who does it
     mate: ?*Mate = null, // an earlier one that goes on; else what this one came to know, once it is over
     why: []const u8 = "prompt is missing", // where there is no prompt
+    agent: ?usize = null, // the kind of the user's it is
     row: ?*One = null,
     steps: usize = 0,
     ms: i64 = 0,
@@ -107,6 +108,17 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
             if (j.prompt == null) j.prompt = "Go on where you were stopped.";
             continue;
         };
+        const kind = tool.str(v.object, "agent") orelse tool.str(v.object, "subagent_type") orelse "";
+        // (with no kinds at all, such a word is passed over)
+        if (c.agents.all.len > 0 and kind.len > 0 and !std.mem.eql(u8, kind, "general-purpose")) {
+            for (c.agents.all, 0..) |g, i| if (std.mem.eql(u8, g.name, kind)) {
+                j.agent = i;
+            };
+            if (j.agent == null) {
+                j.no(try std.fmt.allocPrint(a, "There is no kind of subagent called {s}. Leave agent out, or name one of the list.", .{kind}));
+                continue;
+            }
+        }
         if (j.prompt != null) j.model = try sub_model.choose(c, a, tool.str(v.object, "model") orelse "", &j.why) orelse {
             j.no(j.why);
             continue;
@@ -218,7 +230,9 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     r.err_msg = "";
     r.paid = 0;
     r.own = .{ .pasted = &c.pasted, .convo = &c.convo }; // its first message is the model's
-    r.foreign = r.foreign or k.web or k.private;
+    const kind = if (j.mate) |m| m.agent else j.agent;
+    // a project's file is text of the repository's, as its skills are
+    r.foreign = r.foreign or k.web or k.private or (if (kind) |i| c.agents.all[i].project else false);
     if (r.who) |w| if (!same(c, j.model.as)) {
         if (j.model.as == .other) r.as = j.model.as.other else r.who = null;
         w.fit(&r, r.as);
@@ -227,12 +241,14 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     const new = j.mate == null;
     if (new) {
         const m = try Mate.create(c.gpa);
+        m.agent = j.agent;
         j.mate = m;
         const self = try self_zig.line(a, self_zig.ownName(c), self_zig.where(c), r.far(), c.convo.think);
         // (else it stands behind its task: what the chat's own model has read already stays as it is)
         try m.cv.setSystem(if (same(c, j.model.as)) c.convo.system else try c.systemFor(a, r.far() != null, self));
         const told = std.mem.eql(u8, self_zig.in(m.cv.system), self);
-        try m.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ prompt, try behind(c, a), rules, if (told) "" else "\n\n", if (told) "" else self }) });
+        const role = if (j.agent) |i| try std.fmt.allocPrint(a, "Your role, from the agent file \"{s}\":\n{s}\n\nYour task:\n", .{ c.agents.all[i].name, c.agents.all[i].role }) else "";
+        try m.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ role, prompt, try behind(c, a), rules, if (told) "" else "\n\n", if (told) "" else self }) });
         m.think = think_all;
         t.mu.lockUncancelable(c.io);
         defer t.mu.unlock(c.io);
@@ -366,8 +382,9 @@ fn one(t: *Team, j: *Job, m: *Mate, r: *@import("../who_answers/remote.zig").Rem
             var arena = std.heap.ArenaAllocator.init(c.gpa);
             defer arena.deinit();
             const s = q.sink();
+            const barred = if (m.agent) |g| !c.agents.all[g].may(y.name) else false;
             // (every call needs its answer, or it could not go on later)
-            const ans: Answer = if (s.stop(s.ctx)) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else ran: {
+            const ans: Answer = if (s.stop(s.ctx)) .{ .text = "Not run: the user broke in." } else if (std.mem.eql(u8, y.name, name)) .{ .text = "A subagent has no subagents: do it yourself." } else if (barred) .{ .text = "Not run: the file of this kind of subagent does not let it use that tool. Do it with those you have, or report it." } else ran: {
                 j.steps += 1;
                 try q.enter(k); // (under the team's lock)
                 defer q.leave(k);
