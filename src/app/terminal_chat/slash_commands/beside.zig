@@ -93,5 +93,5 @@ test "chat composer: beside the work a command reads the chat as it was at the l
     s.drop(io);
     try s.say(io, .context, &said.writer, .{});
     try std.testing.expectEqualStrings("", said.written());
-    for ([_][]const u8{ "/undo", "/hooks add", "/mcp add x", "/think low", "/clear", "/config", "/exit", "/compact" }) |l| try std.testing.expect(!tells(cmds.parse(l).?));
+    for ([_][]const u8{ "/undo", "/hooks add", "/mcp add x", "/think low", "/clear", "/config", "/exit", "/compact", "/yolo" }) |l| try std.testing.expect(!tells(cmds.parse(l).?));
 }

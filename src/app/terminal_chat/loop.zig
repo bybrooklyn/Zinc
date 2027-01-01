@@ -73,6 +73,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     var hist = History.init(c.gpa, 1000);
     defer hist.deinit();
     if (c.host_child) return hosted(c, &hist);
+    c.typed = true; // a person at this terminal types here; `hosted` and -p never set it
     if (c.coder) |k| hist.folder = k.project.root;
     hist.open(c.io, hist_path);
     // the box needs cursor movement, not colours
@@ -718,6 +719,7 @@ fn cooked(c: *Chat, hist: *History) !void {
             return std.mem.trim(u8, t orelse "", " \t\r");
         }
     };
+    c.typed = std.Io.File.stdin().isTty(c.io) catch false; // (a pipe is not somebody typing)
     var asker: Asker = .{ .r = &r.interface };
     if (std.Io.File.stdin().isTty(c.io) catch false) c.disp.ask = .{ .ctx = &asker, .f = Asker.f }; // (a pipe is nobody to ask)
     defer c.disp.ask = null;

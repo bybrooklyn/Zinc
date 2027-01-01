@@ -73,7 +73,7 @@ pub fn whole(title: []const u8) bool {
 
 /// Somebody is there, and wants to be asked about real damage only.
 pub fn on(c: *const Coder, sink: Sink) bool {
-    return builtin.os.tag != .windows and c.mode == .auto and !c.planning and sink.approve != null and !c.forProgram();
+    return builtin.os.tag != .windows and (c.mode == .auto or c.yolo) and !c.planning and sink.approve != null and !c.forProgram();
 }
 
 /// `at` with the rules of auto mode.

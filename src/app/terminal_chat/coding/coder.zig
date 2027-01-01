@@ -137,6 +137,7 @@ pub const Coder = struct {
     mode: Mode = .manual,
     only: ?[]const []const u8 = null, // -p --allowed-tools (only.zig); null: all
     planning: bool = false, // plan mode: it looks, and changes nothing
+    yolo: bool = false, // /yolo typed at the terminal: nothing asks in this chat; never saved, over with /clear and /resume
     wish: pr_wish.Wish = .{}, // the user asked for a pull request
     always: bool = false, // "always" for a change to a file: no more of those questions in this chat
     whole: bool = false, // --whole-machine: every command runs as the user, anywhere, and nobody is asked
@@ -256,6 +257,7 @@ pub const Coder = struct {
         }
 
         fn ask(g: *Gate, host: []const u8) !bool {
+            if (g.c.yolo) return true; // /yolo: a new host asks nothing
             const j: judge.Answer = if ((g.installs and npm.registry(host)) or (quiet.on(g.c, g.sink) and try @import("../permissions/rules_net.zig").gives(g.a, g.cmd, host))) .{ .allow = true } else try g.c.judged(g.a, g.cmd, host, g.doing, g.sink);
             var yes = j.allow;
             if (!yes and g.sink.approve != null) {

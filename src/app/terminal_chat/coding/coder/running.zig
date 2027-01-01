@@ -78,6 +78,7 @@ pub fn callHere(c: *Coder, a: Allocator, x_: Call, sink: Sink) !Answer {
 /// Under the line, by the name that /config and Shift+Tab use too.
 pub fn modeShown(c: *const Coder) []const u8 {
     const root = c.sudo.lit.load(.acquire);
+    if (c.yolo) return if (root) "YOLO   sudo" else "YOLO";
     return if (c.planning) (if (root) "plan   sudo" else "plan") else if (c.mode == .manual) (if (root) "manual   sudo" else "manual") else if (root) "auto   sudo" else "auto";
 }
 
@@ -88,12 +89,12 @@ pub fn runs(c: *const Coder) bool {
 }
 
 pub fn modeName(c: *const Coder) []const u8 {
-    return if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
+    return if (c.yolo) "bypass" else if (c.planning) "plan" else if (c.mode == .manual) "default" else "auto";
 }
 
 /// It is not the usual one: it changes nothing, or it no longer asks about changes.
 pub fn modeOdd(c: *const Coder) bool {
-    return c.planning or (c.mode == .manual and c.always);
+    return c.yolo or c.planning or (c.mode == .manual and c.always);
 }
 
 /// The call as the hooks know it: a plugin's tool is the command that it runs.
@@ -142,8 +143,8 @@ pub fn vet(c: *Coder, a: Allocator, x: *Call, sink: Sink, ours: bool) !?Answer {
     try more.put(a, "tool_input", in);
     try more.put(a, "tool_use_id", .{ .string = x.id });
     const s = h.fire(a, c.project.io, .PreToolUse, name, more, c.modeName(), sink) catch |e| return if (e == error.Interrupted) .{ .text = "Not run: the user broke in.", .stop = true } else e;
-    var no = s.deny;
-    if (no == null) if (s.ask) |why| switch (try if (ours) c.question(a, x.name, .{ .why = why, .always = "" }, sink) else answerTo(a, x.name, .{ .why = why, .always = "" }, sink)) {
+    var no = s.deny; // (a hook that says no still stops the call under /yolo; one that only asks does not)
+    if (no == null and !c.yolo) if (s.ask) |why| switch (try if (ours) c.question(a, x.name, .{ .why = why, .always = "" }, sink) else answerTo(a, x.name, .{ .why = why, .always = "" }, sink)) {
         .no => |w| no = w orelse if (sink.approve == null) try std.fmt.allocPrint(a, "it wants the user asked first, and nobody is here ({s})", .{why}) else "The user said no.",
         else => {},
     };

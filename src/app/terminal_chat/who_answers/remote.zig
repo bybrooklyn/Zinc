@@ -862,6 +862,7 @@ pub const Stream = struct {
             if (mcpOf(a, o)) |m| if (s.sink.diff) |f| try f(s.sink.ctx, try steps.mcpAsk(a, m, o.get("args") orelse .null), "");
             const args = if (o.get("args")) |a2| try std.json.Stringify.valueAlloc(a, a2, .{}) else "{}";
             const decision: []const u8 = blk: { // allow / deny / always, as answered
+                if (s.r.around) |k| if (k.yolo) break :blk "allow"; // /yolo, typed at the terminal: the server's tools ask nothing either
                 if (s.sink.approve) |f| break :blk try f(s.sink.ctx, str(o.get("name")) orelse "tool", args, conv);
                 if (s.sink.denied) |f| try f(s.sink.ctx, try std.fmt.allocPrint(s.a, "{s} {s}", .{ str(o.get("name")) orelse "tool", args[0..@min(args.len, 300)] }), "It could carry something out, and nobody is here to allow it.");
                 break :blk "deny";

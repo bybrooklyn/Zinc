@@ -45,6 +45,7 @@ pub const Cmd = union(enum) {
     hooks: []const u8, // empty: list; add: the project's
     plugins: []const u8, // empty: list; add: the project's
     sudo: []const u8, // empty: for this chat; once, off
+    yolo: []const u8, // empty: on or off; on, off
     tasks: []const u8, // empty: list; N: its output; stop N
     mcp: []const u8, // empty: list; NAME: its tools; add [NAME]: the project's
     find: []const u8, // search the project's files for it
@@ -78,6 +79,7 @@ pub const list = [_]Named{
     .{ .name = "/compact", .desc = "shorten the chat: a summary takes its place", .arg = .optional, .acts = true },
     .{ .name = "/copy", .desc = "copy the last answer, or a code block of it" },
     .{ .name = "/sudo", .desc = "let Zinc run commands as root in this chat", .arg = .optional },
+    .{ .name = "/yolo", .desc = "allow everything in this chat and ask nothing; type again to turn off", .arg = .optional },
     .{ .name = "/config", .desc = "settings, and what this project brings" },
     .{ .name = "/remote", .desc = "follow this chat from your phone or another computer", .arg = .optional },
     .{ .name = "/skills", .desc = "the skills Zinc can load, or you run as /name" },
@@ -195,6 +197,10 @@ pub fn values(name: []const u8) []const Value {
         .{ .name = "once", .note = "for the next message only" },
         .{ .name = "off", .note = "end it now" },
     };
+    if (std.mem.eql(u8, name, "/yolo")) return &.{
+        .{ .name = "on", .note = "allow everything in this chat, ask nothing" },
+        .{ .name = "off", .note = "ask as the mode says again" },
+    };
     if (std.mem.eql(u8, name, "/remote")) return &.{
         .{ .name = "on", .note = "show this chat on your phone or another computer" },
         .{ .name = "off", .note = "stop it" },
@@ -284,6 +290,7 @@ pub const help_more =
     \\    /context                 what fills the chat, and how much room is left
     \\    /copy                    copy the last answer, or a code block of it
     \\    /sudo  /sudo off         let Zinc run commands as root in this chat; end it
+    \\    /yolo                    allow everything in this chat and ask nothing; type again to turn it off
     \\    /remote on|off|reset     follow this chat from your phone or another computer
     \\    /superverify             check the work of this chat, until typed again
     \\    /recon                   merge every branch's finished work and clean up
@@ -434,6 +441,7 @@ pub fn parse(line: []const u8) ?Cmd {
     if (eq(name, "diff")) return .{ .diff = arg };
     if (eq(name, "plan")) return .{ .plan = arg };
     if (eq(name, "sudo")) return .{ .sudo = arg };
+    if (eq(name, "yolo")) return .{ .yolo = arg };
     if (eq(name, "redo")) return .redo;
     if (eq(name, "model") or eq(name, "models")) return .{ .model = arg };
     if (eq(name, "providers") or eq(name, "connect") or eq(name, "login")) return .{ .providers = arg };
@@ -523,6 +531,9 @@ test "parsing commands and messages" {
     try std.testing.expectEqual(@as(?usize, 0), parse("/max auto").?.max);
     try std.testing.expectEqual(@as(?usize, null), parse("/max").?.max);
     try std.testing.expect(parse("/continue").? == .cont);
+    try std.testing.expectEqualStrings("", parse("/yolo").?.yolo);
+    try std.testing.expectEqualStrings("off", parse("/yolo off").?.yolo);
+    try std.testing.expectEqualStrings("on", parse(" /yolo on ").?.yolo);
     try std.testing.expectEqualStrings("be brief", parse("/system   be brief").?.system);
     try std.testing.expectEqual(@as(?u64, 42), parse("/seed 42").?.seed);
     try std.testing.expectEqual(@as(?u64, null), parse("/seed random").?.seed);

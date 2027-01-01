@@ -179,7 +179,7 @@ fn rename(c: *Coder, a: Allocator, k: *lsp.Client, who: []const u8, from: []cons
     }
     const files = plans.items;
     if (files.len == 0) return .{ .ok = false, .text = "Nothing changes.", .summary = "Nothing to rename" };
-    if (c.mode == .manual and !c.always) {
+    if (c.mode == .manual and !c.always and !c.yolo) {
         for (files) |p| if (sink.diff) |f| try f(sink.ctx, try std.mem.concat(a, u8, &.{ "Change ", p.rel }), p.diff);
         switch (try c.question(a, "edit_file", .{ .ask = try std.fmt.allocPrint(a, "Rename {s} to {s} in {d} file{s}?", .{ from, to, files.len, if (files.len == 1) "" else "s" }), .always = "" }, sink)) {
             .yes, .always => {},

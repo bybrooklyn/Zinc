@@ -144,6 +144,7 @@ fn awake(s: settings.Settings) []const u8 {
 pub fn apply(c: *Chat, p: *const Pref, s: settings.Settings) void {
     if (p.get == mode) if (c.coder) |k| {
         k.mode = if (eql(u8, s.tools.mode, "manual")) .manual else .auto;
+        k.yolo = false; // changing mode the usual way ends /yolo; the saved mode is untouched by it
     };
     if (p.get == thinking) if (think_level.parse(s.thinking)) |l| {
         c.convo.think = l;
@@ -345,8 +346,9 @@ test "chat /config: a change sets what it names; what Shift+Tab and /think said 
     }.f;
     apply(&c, at("Notifications"), .{ .chat = .{ .notify = false } });
     try std.testing.expect(!c.notify and k.mode == .manual and c.convo.think == .off and c.disp.show_thinking);
+    k.yolo = true;
     apply(&c, at("Start mode"), .{});
-    try std.testing.expect(k.mode == .auto and c.convo.think == .off);
+    try std.testing.expect(k.mode == .auto and !k.yolo and c.convo.think == .off); // a mode change ends /yolo
     apply(&c, at("Thinking"), .{});
     try std.testing.expect(c.convo.think == .auto and c.disp.show_thinking);
 }
