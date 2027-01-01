@@ -177,7 +177,7 @@ test "learn: progress parsing and the next step" {
 }
 
 test "learn: teaching instructions say the whole method" {
-    for ([_][]const u8{ "warm, encouraging and brief", "one idea at a time", "predict", "run", "change", "write", "hint ladder", "without giving the answer", "then stop and wait", "Never do the learner's exercise" }) |x|
+    for ([_][]const u8{ "warm, encouraging and brief", "one idea at a time", "predict", "run", "change", "write", "hint ladder", "without giving the answer", "then stop and wait", "Never write the lesson's own code" }) |x|
         try std.testing.expect(std.mem.indexOf(u8, teaching, x) != null);
 }
 
