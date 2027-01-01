@@ -103,7 +103,7 @@ pub fn key(b: *Composer, k: keys.Key) !void {
             if (b.menu.kind == .keys) b.ed.reset() else b.menu.shut = true;
             return b.menu.follow(b.ed.line(), b.ed.cur);
         },
-        .tab, .right => if (k == .tab or b.ghost().len > 0) {
+        .tab, .right => if (k == .tab or (b.ed.selected() == null and b.ghost().len > 0)) { // (Right with text marked drops the mark, in the editor below)
             try b.menu.tab(&b.ed);
             try b.pictures(null);
             return b.menu.follow(b.ed.line(), b.ed.cur);
@@ -182,7 +182,7 @@ pub fn key(b: *Composer, k: keys.Key) !void {
         .paste => if (!b.ed.searching) try b.clip(),
         .look => try at_mouse.byKey(b),
         .backspace => {
-            const n = if (b.ed.searching) null else b.c.attached.wordBefore(b.ed.line()[0..b.ed.cur]);
+            const n = if (b.ed.searching or b.ed.selected() != null) null else b.c.attached.wordBefore(b.ed.line()[0..b.ed.cur]); // (marked text goes whole, by the editor)
             if (n) |len| try b.ed.put(b.ed.cur - len, "") else _ = try b.ed.apply(k);
         },
         .paste_end => {

@@ -147,6 +147,7 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
     var v: Dock.View = .{
         .line = b.ed.line(),
         .cur = b.ed.cur,
+        .sel = b.ed.selected(),
         .loose = if (b.c.coder) |k| k.modeOdd() else false,
         .right = sb.right(),
         .who = sb.wn,

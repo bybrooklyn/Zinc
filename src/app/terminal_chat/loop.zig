@@ -340,6 +340,7 @@ pub const Composer = struct {
     drawn: Panel.Drawn = .{}, // the question as it stands
     far: bool = false, // the screen is on another computer
     from: ?screen.Spot = null, // where the mouse button went down
+    line_from: ?usize = null, // ... in the line: the byte it went down on, for a drag over what is typed
     clicks: usize = 0,
     click_x: usize = 0, // twice is twice on the same spot
     click_y: usize = 0,

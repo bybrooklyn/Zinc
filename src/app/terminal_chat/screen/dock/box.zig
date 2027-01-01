@@ -176,22 +176,50 @@ pub fn box(d: *Dock, v: View) void {
     d.jumps(if (place_ > 0) free_ + place_ else 0);
 }
 
-/// A row of what is typed, which begins at `from` in it.
+/// A row of what is typed, which begins at `from` in it. What is marked is inverted,
+/// as marked text is in the conversation (screen_parts/scrolling.zig `put`).
 pub fn typed(d: *Dock, from: usize, s: []const u8, v: View) void {
-    if (!d.color or v.line.len > 16 << 10) return d.put(&d.new.b, "{f}", .{text.safe(s)});
     const end = from + s.len;
+    if (!d.color or v.line.len > 16 << 10) {
+        const sel = v.sel orelse return d.put(&d.new.b, "{f}", .{text.safe(s)});
+        var p = from;
+        while (p < end) {
+            var q = end;
+            var want = false;
+            if (p < sel[0]) q = @min(q, sel[0]) else if (p < sel[1]) {
+                q = @min(q, sel[1]);
+                want = true;
+            }
+            d.put(&d.new.b, "{s}{f}{s}", .{ if (want) theme.invert else "", text.safe(v.line[p..q]), if (want) theme.invert_off else "" });
+            p = q;
+        }
+        return;
+    }
     var at: usize = 0;
     while (at < end) {
         const x = typed_zig.next(v.line, at, v.skills);
-        defer at = x.end;
+        const seg_end = @min(x.end, end);
+        const seg_from = @max(at, from);
+        at = x.end;
         if (x.end <= from) continue;
-        const part = v.line[@max(at, from)..@min(x.end, end)];
         const tone = switch (x.kind) {
             .text => "",
             .command, .file => d.th.named.seq(),
             .code => d.th.code_word.seq(),
         };
-        d.put(&d.new.b, "{s}{s}{f}{s}", .{ tone, if (x.kind == .command) theme.bold else "", text.safe(part), if (tone.len > 0) theme.reset else "" });
+        var p = seg_from;
+        while (p < seg_end) {
+            var q = seg_end;
+            var want = false;
+            if (v.sel) |sel| {
+                if (p < sel[0]) q = @min(q, sel[0]) else if (p < sel[1]) {
+                    q = @min(q, sel[1]);
+                    want = true;
+                }
+            }
+            d.put(&d.new.b, "{s}{s}{s}{f}{s}{s}", .{ tone, if (x.kind == .command) theme.bold else "", if (want) theme.invert else "", text.safe(v.line[p..q]), if (want) theme.invert_off else "", if (tone.len > 0) theme.reset else "" });
+            p = q;
+        }
     }
 }
 
