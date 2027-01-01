@@ -351,6 +351,7 @@ pub const Composer = struct {
     under: under_zig.List = .{}, // the subagents and jobs under the line
     start: start_zig.Start = .{}, // a chat that has not begun: what is over the line
     view: ?Look = null, // the one that shows in the chat's place
+    big: ?Big = null, // a picture shown large in the chat's place, until a click or Esc
     slide: Slide = .{ .each = 3 }, // scrolling on its way,
     slides: enum { text, end, panel, menu } = .text, // and of what: the text (to its end), or the mark in a list
     slid_at: i64 = 0,
@@ -408,7 +409,21 @@ pub const Composer = struct {
         }
     };
 
+    /// A picture shown large (mouse.zig): its own sheet over the chat, under a new id.
+    pub const Big = struct {
+        sheet: *@import("screen/dock.zig").Sheet,
+        id: u24, // the large one's, in the terminal's memory
+        cols: usize,
+        rows: usize,
+    };
+
     pub fn deinit(b: *Composer) void {
+        if (b.big) |x| { // (nothing is drawn any more here: the sheet just goes)
+            if (b.dock.over == x.sheet) b.dock.over = null;
+            x.sheet.deinit();
+            b.c.gpa.destroy(x.sheet);
+            b.big = null;
+        }
         if (b.view) |l| if (l.one == null) l.pane.destroy();
         b.start.deinit(b.c.io);
         b.waiting.deinit();
@@ -526,6 +541,8 @@ pub const Composer = struct {
     pub const link = mouse_zig.link;
     pub const file = mouse_zig.file;
     pub const unfold = mouse_zig.unfold;
+    pub const openBig = mouse_zig.openBig;
+    pub const closeBig = mouse_zig.closeBig;
     pub const takes = mouse_zig.takes;
     pub const click = mouse_zig.click;
     pub const wipe = mouse_zig.wipe;

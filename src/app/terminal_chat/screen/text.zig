@@ -188,6 +188,14 @@ pub fn next(s: []const u8, i: usize) usize {
     if (j >= s.len or s[j] < 0x80 or s[i] < 0x20) return j;
     var was = at(s, i) orelse return j;
     const first = was;
+    if (first == 0x10eeee) { // a picture's cell (pictures.zig): its two diacritics are part of it, marks or not
+        for (0..2) |_| {
+            if (j >= s.len or s[j] < 0x80) break;
+            _ = at(s, j) orelse break;
+            j = cpNext(s, j);
+        }
+        return j;
+    }
     while (j < s.len and s[j] >= 0x80) {
         const c = at(s, j) orelse break;
         const joins = in(&widths.zero, c) or c == 0xad or (c >= 0x1f3fb and c <= 0x1f3ff) or // (the colours of a hand)

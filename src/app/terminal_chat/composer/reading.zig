@@ -17,6 +17,7 @@ const long = Composer.long;
 pub fn cleared(b: *Composer) void {
     b.dock.lock();
     defer b.dock.unlock();
+    if (b.big != null) b.closeBig();
     b.title.over();
     b.titled();
 }

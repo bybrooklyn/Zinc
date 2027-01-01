@@ -29,6 +29,10 @@ pub fn key(b: *Composer, k: keys.Key) !void {
     };
     if (k != .mouse) b.bar.trouble = false; // (the user is there)
     if (k != .mouse and try at_mouse.key(b, k)) return;
+    if (k == .escape and b.big != null) { // a picture stands large: Esc puts it back, before anything else takes it
+        b.closeBig();
+        return;
+    }
     if (b.pasting()) switch (k) { // what is pasted is text, whatever bytes are in it
         .char, .enter, .newline, .newline_ctrl, .tab, .paste_end, .mouse => {},
         else => return,

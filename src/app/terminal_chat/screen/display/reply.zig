@@ -91,6 +91,7 @@ pub fn end(d: *Display) !void {
 
 /// Free the kept last tool call (Ctrl+O copy).
 pub fn deinit(d: *Display) void {
+    d.pics.done(d.gpa);
     d.stopLive();
     d.gpa.free(d.held);
     d.held = &.{};

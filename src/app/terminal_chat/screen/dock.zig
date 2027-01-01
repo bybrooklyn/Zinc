@@ -148,9 +148,11 @@ pub const Sheet = struct {
     scr: screen.Screen,
     fresh: bool = true, // its last line is whole
     pend: std.ArrayList(u8) = .empty,
+    past: std.ArrayList(u8) = .empty, // a picture's data, for when this sheet shows
 
     pub fn deinit(s: *Sheet) void {
         s.pend.deinit(s.scr.gpa);
+        s.past.deinit(s.scr.gpa);
         s.scr.deinit();
     }
 

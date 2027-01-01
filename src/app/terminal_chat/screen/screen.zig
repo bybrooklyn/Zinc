@@ -179,6 +179,7 @@ pub const Screen = struct {
     pub const grow = scrolling.grow;
     pub const marked = scrolling.marked;
     pub const picture = scrolling.picture;
+    pub const pictureAt = scrolling.pictureAt;
     pub const taken = scrolling.taken;
 };
 
