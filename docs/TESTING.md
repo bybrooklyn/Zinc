@@ -13,8 +13,9 @@ Which tests to run, and when. The tiers are one test binary; the runner
 | `just ci` | format, `test-all`, `test-safe`, release build, cross builds for macOS, Windows and aarch64 Linux | before a push (the gate) |
 
 `-Dtest-filter=TEXT` (repeatable) narrows any of them. All use `--release=fast` and `nice`.
-`-Dtest-parts=6` runs the unit tests in six processes beside each other (0.7 GB of memory each); the gate
-does, and with it 3,300 tests take about four minutes instead of eighteen.
+The unit tests run in several processes beside each other by default (CPU count, at most 6;
+0.7 GB of memory each): `-Dtest-parts=N` overrides it, `-Dtest-parts=1` is the old serial run.
+With that, a full unit run here takes minutes instead of about twenty minutes serial.
 
 A plain `zig build test` is a debug build, and `--release=safe` an optimized one with the same
 safety checks: a read past the end stops the test. In `--release=fast`, which is what ships, it goes on.
