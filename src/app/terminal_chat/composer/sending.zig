@@ -74,8 +74,10 @@ pub fn unstash(b: *Composer) void {
     b.kept = null;
 }
 
-/// While Zinc works: what a command has to tell shows now, over the line, and /exit ends the
-/// chat after this step (Ctrl+D at once). The other commands wait.
+/// While Zinc works: what a command has to tell shows now, over the line, what only shows or
+/// sets is taken at the next step instead of queued (beside.zig, `when`), and /exit ends the
+/// chat after this step (Ctrl+D at once). The other commands wait. A skill's name and a task
+/// command are messages, never commands here, whatever they are called (commands.zig `line`).
 pub fn atOnce(b: *Composer, t: []const u8) !bool {
     if (cmds.parse(t)) |x| if (x == .subagents) {
         b.ed.reset();
@@ -88,11 +90,31 @@ pub fn atOnce(b: *Composer, t: []const u8) !bool {
         b.leave(.closed);
         return true;
     }
+    return switch (beside.when(cmd)) {
+        .wait => false,
+        .word => if (b.c.isMessage(t)) false else if (try wordNow(b, t, cmd)) true else nowCmd(b, t), // (no still to tell from: at the next step)
+        .next => if (b.c.isMessage(t)) false else nowCmd(b, t),
+    };
+}
+
+/// What a command has to tell, over the line, from the still. False: there is no beside box,
+/// or no still was taken (Zinc's own model keeps none), so it is taken at the next step.
+fn wordNow(b: *Composer, t: []const u8, cmd: cmds.Cmd) !bool {
     const x = if (b.btw) |*x| x else return false;
     const s = b.c.still orelse return false;
-    if (!beside.tells(cmd) or !s.there.load(.acquire) or b.c.isMessage(t)) return false;
+    if (!beside.tells(cmd) or !s.there.load(.acquire)) return false;
     b.ed.reset();
     try x.tell(t, s, .{ .width = b.dock.cols -| 2, .color = b.dock.color, .th = &b.theme });
+    return true;
+}
+
+/// A command that only shows or sets, while Zinc works: it is not queued behind the work. The
+/// chat's thread takes it at its next step (chat/sending.zig applyNow), so a changed model or
+/// effort counts from the next request and the running one is never broken.
+fn nowCmd(b: *Composer, t: []const u8) !bool {
+    try b.now_cmds.append(b.c.gpa, try b.c.gpa.dupe(u8, t));
+    b.ed.reset();
+    b.cond.signal(b.c.io); // (a panel it opens may be what the chat thread waits for)
     return true;
 }
 
@@ -107,7 +129,9 @@ pub fn takeBack(b: *Composer) bool {
         b.kept = b.ed.lift() catch return false;
     }
     b.held_at = 0;
-    return b.waiting.takeBack(&b.ed);
+    const took = b.waiting.takeBack(&b.ed);
+    if (took) b.cond.signal(b.c.io); // (what is left may go now: the chat thread looks again)
+    return took;
 }
 
 /// What waits is not sent: the message before it got no answer, or (`gone`) the model will not
@@ -120,6 +144,7 @@ pub fn giveBack(b: *Composer, gone: bool) !void {
     if (gone and b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null;
     const there = try b.waiting.giveBack(&b.ed);
     b.held_at = 0;
+    b.cond.signal(b.c.io); // (the keep above may have freed the one that was being changed)
     if (!gone) b.say(if (there) "not sent, the message before it failed" ++ text.sep ++ "enter sends it" ++ text.sep ++ "ctrl+s puts it aside" else "what waits was not sent, the message before it failed: it goes behind your next one");
 }
 

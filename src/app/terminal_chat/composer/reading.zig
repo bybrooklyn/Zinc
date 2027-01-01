@@ -74,6 +74,10 @@ pub fn run(b: *Composer) void {
         const quiet = term.nowMs() - fed;
         if (n > 0) fed = term.nowMs();
         var typed = !eof and b.heard(buf[0..n], quiet);
+        // A key may have freed what waits, by whatever layer it was read at (Enter or Esc on
+        // the one being changed, Up and Down off it, one taken back): the chat thread looks
+        // again, so nothing is left waiting here with nothing running.
+        if (b.waiting.any()) b.cond.signal(b.c.io);
         if (b.clicked) |at| if (term.nowMs() >= b.open_at) {
             b.openAt(at) catch {};
             typed = true; // (it shows, and has something to say)

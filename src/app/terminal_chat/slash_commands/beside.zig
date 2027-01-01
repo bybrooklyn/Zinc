@@ -13,16 +13,35 @@ const Theme = @import("../screen/theme.zig").Theme;
 
 pub const Look = struct { width: usize = 80, color: bool = false, th: *const Theme = &.{} };
 
+/// When a command typed while Zinc works happens. `word`: answered at once over the line, from
+/// the still (say, below): it only tells, or ends sudo or a job. `next`: not queued behind the
+/// work either, but taken by the chat's own thread at its next step (chat/sending.zig applyNow,
+/// composer/sending.zig atOnce): it only shows or changes a setting, or opens its panel there.
+/// A panel cannot open from the box's thread: ask would block the very thread that must feed
+/// its keys, and there is one panel slot (composer/questions.zig ask). On the chat's thread it
+/// stands between two steps, like a question for a tool: the running request is never broken,
+/// what is set counts from the next request, and the generation pauses while a panel stands.
+/// `wait`: queued for its turn: it starts model work, changes the conversation, or enables
+/// project code, so it counts from the next message, not from the middle of this one.
+pub const When = enum { word, next, wait };
+
+pub fn when(cmd: cmds.Cmd) When {
+    return switch (cmd) {
+        .help, .stats, .context, .instructions, .skills, .tasks, .bad, .unknown, .save => .word,
+        .hooks, .plugins, .mcp => |arg| if (std.mem.startsWith(u8, arg, "add")) .wait else .word,
+        .think => |t| if (t == null) .word else .next, // (show the setting, or set it)
+        .max => |n| if (n == null) .word else .next,
+        .system => |s| if (s.len == 0) .word else .next,
+        .sudo => |arg| if (std.mem.eql(u8, arg, "off")) .word else .wait, // (on: from the next message)
+        .model, .providers, .config, .memory, .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .diff, .copy, .find => .next,
+        .plan => |what| if (what.len == 0) .next else .wait, // (toggle, or a task to plan)
+        .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .remote, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
+    };
+}
+
 /// Whether the command only tells something (or stops a job), so that it need not wait.
 pub fn tells(cmd: cmds.Cmd) bool {
-    return switch (cmd) {
-        .help, .stats, .context, .instructions, .skills, .tasks, .bad, .unknown => true,
-        .hooks, .plugins, .mcp => |arg| !std.mem.startsWith(u8, arg, "add"),
-        .think => |t| t == null,
-        .sudo => |arg| std.mem.eql(u8, arg, "off"), // (it can be ended at any time)
-        .max => |n| n == null,
-        else => false,
-    };
+    return when(cmd) == .word;
 }
 
 pub const Still = struct {
@@ -94,4 +113,27 @@ test "chat composer: beside the work a command reads the chat as it was at the l
     try s.say(io, .context, &said.writer, .{});
     try std.testing.expectEqualStrings("", said.written());
     for ([_][]const u8{ "/undo", "/hooks add", "/mcp add x", "/think low", "/clear", "/config", "/exit", "/compact" }) |l| try std.testing.expect(!tells(cmds.parse(l).?));
+}
+
+test "beside: a command that only tells is told now, a setting or panel at the next step, work waits" {
+    const eq = std.testing.expectEqual;
+    // told over the line at once, from the still: it only shows (or stops a job, or ends sudo)
+    for ([_][]const u8{ "/help", "/help all", "/usage", "/status", "/cost", "/stats", "/context", "/instructions", "/skills", "/jobs", "/jobs 2", "/jobs stop 1", "/tasks", "/think", "/max", "/sudo off", "/hooks", "/plugins", "/mcp", "/mcp NAME", "/save chat.txt", "/system", "/theme", "/nope" }) |l| {
+        const c = cmds.parse(l).?;
+        try eq(When.word, when(c));
+        try std.testing.expect(tells(c));
+    }
+    // taken at the next step, on the chat's thread: it only shows or changes a setting, or
+    // opens its panel there; a changed model or effort counts from the next request
+    for ([_][]const u8{ "/model", "/model zinc", "/providers", "/providers groq", "/think low", "/think off", "/think show", "/think hide", "/temp 0.7", "/top_p 0.9", "/top_k 40", "/presence 0.1", "/frequency 0.2", "/repetition 1.1", "/seed 3", "/max 100", "/config", "/settings", "/permissions", "/system be brief", "/system -", "/plan", "/memory", "/diff", "/diff a.py", "/copy", "/find needle" }) |l| {
+        const c = cmds.parse(l).?;
+        try eq(When.next, when(c));
+        try std.testing.expect(!tells(c));
+    }
+    // queued for its turn: it starts model work, changes the conversation, or enables code
+    for ([_][]const u8{ "/clear", "/new", "/undo", "/redo", "/rewind", "/retry", "/continue", "/compact", "/load x.json", "/image x.png", "/history", "/resume chair", "/remote", "/remote on", "/exit", "/quit", "/subagents", "/superverify", "/recon", "/feedback", "/plan plan it", "/sudo", "/sudo once", "/hooks add", "/plugins add", "/mcp add" }) |l| {
+        const c = cmds.parse(l).?;
+        try eq(When.wait, when(c));
+        try std.testing.expect(!tells(c));
+    }
 }
