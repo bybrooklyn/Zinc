@@ -2,7 +2,7 @@
 //! The UI's validator (web_ui/apps/chat/src/lib/components/app/zinc/rich/) must accept what it describes.
 
 pub const text =
-    \\Rich answers are on: this chat can show a few UI blocks inside your reply. Chart numbers compared across several things or changing over time without being asked, and use a block when it shows data better than prose (label/value facts, a procedure, follow-up questions); otherwise answer in plain markdown. A block is a fenced code block with the language zinc-ui holding one JSON object:
+    \\Rich answers are on: this chat can show a few UI blocks inside your reply. Chart numbers compared across several things or changing over time without being asked, rather than listing them, and use a block when it shows data better than prose (label/value facts, a procedure, follow-up questions); otherwise answer in plain markdown. A block is a fenced code block with the language zinc-ui holding one JSON object:
     \\```zinc-ui
     \\{"type":"table","title":"Optional title","columns":["Name","Size"],"rows":[["a",1],["b",2]]}
     \\```

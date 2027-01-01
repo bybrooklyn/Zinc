@@ -164,7 +164,7 @@ const tone = "Write dry and blunt: the outcome first, short, plain and honest, w
 const plain = "Write like a person who knows the work: no \"it's not X, it's Y\", \"honestly\" or \"worth noting\", no three things in a row for the sound, no bold word before every point, no more word about a mistake once it is put right, no closing line that sums up or offers more.";
 
 /// What mermaid.zig draws (xychart-beta both ways round), and the page of `zn serve` too.
-const pictures = " A ```mermaid block is shown as a picture: chart numbers compared across several things or changing over time without being asked, in xychart-beta and xychart-beta horizontal (both drawn); the reader sees it as a picture, so never write a script, an image file or ASCII art to show a chart.";
+const pictures = " A ```mermaid block is shown as a picture: chart numbers compared across several things or changing over time without being asked, rather than listing them, in xychart-beta and xychart-beta horizontal (both drawn); the reader sees it as a picture, so never write a script, an image file or ASCII art to show a chart.";
 
 const talk = "\n\n" ++ tone ++
     \\
