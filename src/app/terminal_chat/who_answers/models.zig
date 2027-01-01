@@ -28,9 +28,32 @@ pub const Found = struct { provider: []const u8, model: Model };
 /// How much of a plan a provider has used, where it says so itself (remote_info.shortUse).
 pub const Use = struct { id: []const u8, line: []const u8 };
 
+/// What /model was asked for, split at its spaces: Zinc's own model, and forced.
+/// "zinc", "qwen" and "qwen4" name it; a last word "force" (or "force" alone) asks
+/// to try again skipping the soft memory guards (begin.zig, launch.zig).
+pub fn ownArg(arg: []const u8) struct { own: bool, force: bool } {
+    var words: [2][]const u8 = .{ "", "" };
+    var n: usize = 0;
+    var it = std.mem.tokenizeAny(u8, arg, " \t");
+    while (it.next()) |x| {
+        if (n == words.len) return .{ .own = false, .force = false };
+        words[n] = x;
+        n += 1;
+    }
+    const named = std.ascii.eqlIgnoreCase(words[0], "zinc") or std.ascii.eqlIgnoreCase(words[0], "qwen") or std.ascii.eqlIgnoreCase(words[0], "qwen4");
+    if (n == 1) {
+        if (named) return .{ .own = true, .force = false };
+        if (std.ascii.eqlIgnoreCase(words[0], "force")) return .{ .own = true, .force = true };
+        return .{ .own = false, .force = false };
+    }
+    if (n == 2 and named and std.ascii.eqlIgnoreCase(words[1], "force")) return .{ .own = true, .force = true };
+    return .{ .own = false, .force = false };
+}
+
 pub fn run(c: *Chat, arg: []const u8) !void {
     const w = (if (c.eng == .remote) c.eng.remote.who else null) orelse return c.model();
-    if (std.ascii.eqlIgnoreCase(arg, "zinc") or std.ascii.eqlIgnoreCase(arg, "qwen4")) return own(c, w);
+    const asked = ownArg(arg);
+    if (asked.own) return own(c, w, asked.force);
     // one that was used before is known by its name, and nobody has to be asked for it
     if (arg.len > 0) for (w.s.d.used) |p| if (w.s.d.provider(p.provider) != null and fits(arg, .{ .provider = p.provider, .model = p.model })) {
         _ = try choose(c, w, .{ .provider = p.provider, .model = p.model });
@@ -784,7 +807,7 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
             if (try details(c, w, show, &l, x)) |id| {
                 if (std.mem.eql(u8, id, other_pc.id)) {
                     c.notes_to = null;
-                    return own(c, w);
+                    return own(c, w, false);
                 }
                 const nx = try c.gpa.dupe(u8, id);
                 c.gpa.free(first);
@@ -801,7 +824,7 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
                 if (try choose(c, w, f)) return;
             },
             .own => {
-                const stands_ = try ready(c, w);
+                const stands_ = try ready(c, w, false);
                 if (stands_ or begin.now.load(.acquire) != null) {
                     c.notes_to = null;
                     return if (stands_) answersNow(c, w) else begin.say(c, w);
@@ -818,7 +841,7 @@ pub fn screen(c: *Chat, w: *Who, query: []const u8, new: []const u8, came: []con
                 } else if (try providers.connect(c, w, a, show, en, true)) |nid| {
                     if (std.mem.eql(u8, nid, other_pc.id)) {
                         c.notes_to = null;
-                        return own(c, w);
+                        return own(c, w, false);
                     }
                     const nx = try c.gpa.dupe(u8, nid);
                     c.gpa.free(first);
@@ -943,8 +966,8 @@ pub fn dollars(a: Allocator, d: f64) ![]const u8 {
 // ---- who answers ----
 
 /// Zinc's own model again, now or as soon as it stands (begin.zig).
-fn own(c: *Chat, w: *Who) !void {
-    if (try ready(c, w)) return answersNow(c, w);
+fn own(c: *Chat, w: *Who, force: bool) !void {
+    if (try ready(c, w, force)) return answersNow(c, w);
     if (begin.now.load(.acquire) != null) try begin.say(c, w);
 }
 
@@ -959,7 +982,7 @@ pub fn answersNow(c: *Chat, w: *Who) !void {
 }
 
 /// Zinc's server runs. False: it is being started behind the chat, or it was said why not.
-fn ready(c: *Chat, w: *Who) !bool {
+fn ready(c: *Chat, w: *Who, force: bool) !bool {
     if (other_pc.on(w)) return other_pc.ready(c, w);
     // (it may have been started meanwhile, when the chat began without it; or have gone while another model answered)
     const had = w.zinc;
@@ -975,7 +998,7 @@ fn ready(c: *Chat, w: *Who) !bool {
     }
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
-    if (try begin.pick(c, w, ar.allocator())) |no| try c.note("{s}", .{no});
+    if (try begin.pick(c, w, ar.allocator(), force)) |no| try c.note(if (force) "{s}" else "{s} /model qwen force tries again, skipping the memory check.", .{no});
     return false;
 }
 

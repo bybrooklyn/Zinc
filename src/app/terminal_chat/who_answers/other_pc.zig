@@ -72,7 +72,7 @@ fn raw(a: Allocator, w: *const Who, t: *Tunnel, e: End) ![]const u8 {
         .up, .left => "",
         .stopped => std.fmt.allocPrint(a, "{s} does not run on {s}.", .{ w.ownName(), pc }),
         .no_model => std.fmt.allocPrint(a, "Zinc has no model on {s} yet. zn setup gets it there.", .{pc}),
-        .failed => std.fmt.allocPrint(a, "{s} did not start on {s}{s}{s}", .{ w.ownName(), pc, if (of.why.len > 0) ": " else ". zn doctor says there what is wrong.", of.why }),
+        .failed => std.fmt.allocPrint(a, "{s} did not start on {s}{s}{s}", .{ w.ownName(), pc, if (of.why.len > 0) ": " else ". Its serve.log there has the last lines.", of.why }),
         .old_server => std.fmt.allocPrint(a, "The server that runs on {s} is from an older Zinc, and cannot work for a chat on another computer. End it there with zn stop, then try again.", .{pc}),
         .old_zinc => std.fmt.allocPrint(a, "The Zinc on {s} is older than this one, and does not know how to work for it. Update it there.", .{pc}),
         .no_zinc => std.fmt.allocPrint(a, "ssh got to {s}, but there is no zn. Zinc has to be on both computers.", .{pc}),

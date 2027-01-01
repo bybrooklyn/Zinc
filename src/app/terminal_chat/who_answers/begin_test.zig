@@ -18,6 +18,8 @@ const script =
     \\d = os.path.dirname(os.path.abspath(sys.argv[0])); T = 13 << 30
     \\open(d + '/pid', 'w').write(str(os.getpid()))
     \\if os.path.exists(d + '/fails'): print('zn: not started, so that your Mac does not have to swap: 3.7 GB of memory is free'); sys.exit(1)
+    \\if os.path.exists(d + '/kills'): print('zn: copying weights to GPU', flush=True); os.kill(os.getpid(), 9)
+    \\if os.path.exists(d + '/needs_force') and '--force' not in sys.argv: print('zn: not started, so that your Mac does not have to swap: 3.7 GB of memory is free'); sys.exit(1)
     \\with open(os.environ['ZINC_LOADING'], 'w') as f:
     \\    for i in range(int(open(d + '/steps').read())):
     \\        f.seek(0); f.write(('0 %d %d .' % (min(i * T // 10, T), T)).ljust(63) + '\n'); f.flush(); time.sleep(0.05)
@@ -147,7 +149,7 @@ test "begin: too little memory is said without a question, and who answers" {
     try begin.first(&s.g.c, .ask);
     try t.expectEqualStrings("", s.asked.items);
     try has(s.g.out.written(), "1.0 GB of memory is free and Qwen4 needs ");
-    try has(s.g.out.written(), "Big One answers here until then; /model starts it again.");
+    try has(s.g.out.written(), "Big One answers here until then; /model qwen force starts it again, without the memory check.");
     try t.expect(begin.now.load(.acquire) == null and r.pid() == 0);
     // picked later: the same, and with room it starts behind the chat
     try t.expect(try s.g.c.line("/model zinc"));
@@ -168,7 +170,7 @@ test "begin: one that does not start says why; the last model is offered, or the
         s.press = &.{key};
         try t.expectEqual(want, try begin.over(&s.g.c));
     }
-    for ([_][]const u8{ "did not start, so that your Mac does not have to swap: 3.7 GB of memory is free.", "Big One answer?", "Your message goes back into the line" }) |x| try has(s.asked.items, x);
+    for ([_][]const u8{ "did not start: exited 1; last line of its log: not started, so that your Mac does not have to swap: 3.7 GB of memory is free.", "Big One answer?", "Your message goes back into the line, and /model qwen force starts it again, skipping the soft guards." }) |x| try has(s.asked.items, x);
     try t.expectEqualStrings("Big One", s.g.c.info.model);
 }
 
@@ -193,6 +195,54 @@ test "begin: a chat that ends while it loads ends it, unless it is to start each
         try t.expect(!Rig.alive(p));
         begin.now.store(null, .release);
     }
+}
+
+test "own_start: a reason is said with its numbers; no reason is never only zn doctor" {
+    const own_start = @import("own_start.zig");
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try t.expectEqualStrings("Qwen4 35B did not start: exited 7; last line of its log: --ram 2.0 GB is below the 4.1 GB the engine needs.", try own_start.sentence(a, "Qwen4 35B", "exited 7; last line of its log: --ram 2.0 GB is below the 4.1 GB the engine needs"));
+    const none = try own_start.sentence(a, "Qwen4 35B", "");
+    try t.expectEqualStrings("Qwen4 35B did not start: no reason was reported. Its server log (serve.log) has the last lines.", none);
+    try t.expect(std.mem.indexOf(u8, none, "zn doctor") == null);
+}
+
+test "begin: /model qwen force skips the memory check here and at the server, and it stands" {
+    if (win) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(&.{});
+    defer r.deinit();
+    const s = &r.s;
+    try s.connect();
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "needs_force", .data = "" });
+    begin.free_now = 1 << 30; // the chat's estimate refuses, and so does the server without --force
+    try t.expect(try s.g.c.line("/model zinc"));
+    try has(s.g.out.written(), "1.0 GB of memory is free and Qwen4 needs ");
+    try has(s.g.out.written(), "/model qwen force tries again, skipping the memory check.");
+    try t.expect(begin.now.load(.acquire) == null and r.pid() == 0);
+    try t.expect(try s.g.c.line("/model qwen force"));
+    try t.expect(begin.now.load(.acquire) != null);
+    try t.expectEqual(.up, (try Rig.wait()).state.load(.acquire));
+    try t.expectEqual(begin.End.stands, try begin.over(&s.g.c));
+    try s.g.c.send("who are you?");
+    try has(s.g.out.written(), "I am Qwen.");
+}
+
+test "begin: a server killed while loading says SIGKILL with its log's last line, and names force" {
+    if (win) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(&.{});
+    defer r.deinit();
+    const s = &r.s;
+    try s.connect();
+    try r.tmp.dir.writeFile(io, .{ .sub_path = "kills", .data = "" });
+    try t.expect(try s.g.c.line("/model zinc"));
+    try t.expectEqual(.failed, (try Rig.wait()).state.load(.acquire));
+    try t.expectEqual(begin.End.stands, try begin.over(&s.g.c)); // Big One is still there
+    try has(s.g.out.written(), "killed by SIGKILL while it loaded (most likely because memory ran out)");
+    try has(s.g.out.written(), "last line of its log: copying weights to GPU");
+    try has(s.g.out.written(), "/model qwen force tries again, skipping the soft memory guards.");
 }
 
 test "begin: picked in a running chat it loads behind it, and takes over once it stands; not when another was picked since" {

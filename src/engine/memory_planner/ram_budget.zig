@@ -169,6 +169,11 @@ pub fn refusal(z: placement.Sizes, n: u64, p: Params, out: *std.Io.Writer) !void
     try out.print("zn: --ram {d:.1} GB is below the {d:.1} GB the engine needs to run (fixed {d:.1}, PLE {d:.2}, KV for {d} tokens, 0.5 GB of experts); use --ram {d:.0} or more\n", .{ gib(n), gib(minimum(z, p)), gib(fixedOf(z, p)), gib(p.ple_min), p.min_ctx, @ceil(gib(minimum(z, p))) });
 }
 
+/// --force (`zn serve --force`, or a chat's /model qwen force): the user asks to try
+/// anyway. Skipped then: automatic lite and a Mac's busy estimate (mac_start.zig).
+/// Kept, because it cannot run at all: a budget below `minimum` still refuses in
+/// `split`, with its numbers (refusal, below).
+pub var force_start: bool = false;
 /// The requested budget (flags), and its plan once the experts file is known (load.zig).
 pub var request: ?u64 = null;
 /// `request` is ours, for a computer with little RAM (autoLite), and not the user's wish.
@@ -207,13 +212,15 @@ pub fn effective() ?u64 {
     return null;
 }
 
-/// Take `--ram N` and `--lite` out of `args`, set `request`. Null: a bad value (said on `err`).
+/// Take `--ram N`, `--lite` and `--force` out of `args`, set `request`/`force_start`. Null: a bad value (said on `err`).
 pub fn strip(a: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writer) !?[]const []const u8 {
     var v: std.ArrayList([]const u8) = .empty;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--lite")) {
             if (request == null) request = lite;
+        } else if (std.mem.eql(u8, args[i], "--force")) {
+            force_start = true;
         } else if (std.mem.eql(u8, args[i], "--ram")) {
             i += 1;
             if (i < args.len and std.mem.eql(u8, args[i], "auto")) {
@@ -233,6 +240,23 @@ pub fn strip(a: std.mem.Allocator, args: []const []const u8, err: *std.Io.Writer
 }
 
 const t = std.testing;
+
+test "strip: --force is taken out and sets force_start, a --ram beside it stays" {
+    const saved = .{ request, auto, force_start };
+    defer request = saved[0];
+    defer auto = saved[1];
+    defer force_start = saved[2];
+    request = null;
+    auto = false;
+    force_start = false;
+    var sink: std.Io.Writer.Allocating = .init(t.allocator);
+    defer sink.deinit();
+    var ar = std.heap.ArenaAllocator.init(t.allocator);
+    defer ar.deinit();
+    _ = (try strip(ar.allocator(), &.{ "--force", "--ram", "8", "x" }, &sink.writer)).?;
+    try t.expect(force_start);
+    try t.expectEqual(@as(?u64, 8 * GiB), request);
+}
 
 test "--ram auto keeps request unset, which main's automatic lite must not override" {
     const saved = .{ request, auto };

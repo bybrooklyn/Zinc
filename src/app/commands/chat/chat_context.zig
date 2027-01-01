@@ -302,7 +302,7 @@ pub const Ctx = struct {
         }
         errdefer log.writeAll(said.written()) catch {};
         const code = blk: {
-            if (x.unwell.len > 0) try c.note("{s} {s} answers here until then; /model starts it again.", .{ x.unwell, if (x.who) |w| w.label() else "Another model" });
+            if (x.unwell.len > 0) try c.note("{s} {s} answers here until then; /model qwen force starts it again.", .{ x.unwell, if (x.who) |w| w.label() else "Another model" });
             if (@import("../../../server/api/settings/settings_api.zig").damaged(x.arena, x.io, x.home)) try c.fail("{s}", .{@import("../../../server/api/settings/settings_api.zig").damaged_text});
             if (x.who) |w| if (w.s.damaged) try c.fail("{s}", .{@import("../../other_ai_providers/models/store.zig").Store.damaged_text});
             try @import("../../terminal_chat/permissions/new_dirs.zig").atStart(c);

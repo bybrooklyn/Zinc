@@ -105,7 +105,7 @@ fn run(init: std.process.Init) !u8 {
     if (takes_ram and @import("builtin").os.tag.isDarwin()) try zinc.mac_start.check(arena, io, cmd, rest, stderr) else
     // automatic lite: on a machine whose RAM cannot hold the experts beside the working set,
     // take the lite budget unless the user already chose one (ZINC_NO_LITE=1 opts out)
-    if (takes_ram and rb.request == null and !rb.auto) {
+    if (takes_ram and rb.request == null and !rb.auto and !rb.force_start) {
         const total_gib = zinc.preflight.probeTotalRamGib(io);
         const total: u64 = @intFromFloat(total_gib * (1 << 30));
         if (rb.autoLite(total)) |n| {

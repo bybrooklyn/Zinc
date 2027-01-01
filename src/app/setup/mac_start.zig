@@ -104,7 +104,10 @@ fn decide(cmd: []const u8, args: []const []const u8, total: u64, avail: u64, ask
     if (asked_ram == null and !rb.auto) rb.picked = true;
     const wish = asked_ram orelse if (rb.auto) avail else null;
     // a plan is for this Mac, not for what is open on it now
-    const s = pm.start(total, if (std.mem.eql(u8, cmd, "plan")) total else avail, wish);
+    const went = pm.start(total, if (std.mem.eql(u8, cmd, "plan")) total else avail, wish);
+    // --force: other programs holding the memory now (busy) is the user's call to
+    // override; a Mac too small for the minimum (small) still refuses, above.
+    const s: pm.Start = if (rb.force_start and went == .busy) .{ .ok = pm.limit(total, wish) } else went;
     rb.request = if (s == .ok) s.ok else 1;
     return s;
 }
@@ -161,9 +164,9 @@ fn gib(b: u64) f64 {
 test "what a Mac starts: 8 GB nothing, 16 GB with room, 24 and 48 GB; a chat there leaves it to its server" {
     const t = std.testing;
     const G: u64 = 1 << 30;
-    const saved = .{ rb.request, rb.picked, rb.auto };
-    defer rb.request, rb.picked, rb.auto = saved;
-    const Case = struct { cmd: []const u8, args: []const []const u8 = &.{}, total: u64, avail: u64, ask: ?u64 = null, want: ?u64, picked: bool = true };
+    const saved = .{ rb.request, rb.picked, rb.auto, rb.force_start };
+    defer rb.request, rb.picked, rb.auto, rb.force_start = saved;
+    const Case = struct { cmd: []const u8, args: []const []const u8 = &.{}, total: u64, avail: u64, ask: ?u64 = null, want: ?u64, picked: bool = true, force: bool = false };
     for ([_]Case{
         .{ .cmd = "serve", .total = 8 * G, .avail = 6 * G, .want = 1 },
         .{ .cmd = "plan", .total = 8 * G, .avail = 6 * G, .want = 1 },
@@ -173,6 +176,8 @@ test "what a Mac starts: 8 GB nothing, 16 GB with room, 24 and 48 GB; a chat the
         .{ .cmd = "gen", .total = 16 * G, .avail = 10 * G, .ask = 14 * G, .want = 11 * G, .picked = false },
         .{ .cmd = "gen", .total = 16 * G, .avail = 10 * G, .ask = 6 * G, .want = 6 * G, .picked = false },
         .{ .cmd = "serve", .total = 16 * G, .avail = 4 * G, .want = 1 }, // others hold it
+        .{ .cmd = "serve", .total = 16 * G, .avail = 4 * G, .want = 11 * G, .force = true }, // forced: busy is skipped
+        .{ .cmd = "serve", .total = 8 * G, .avail = 6 * G, .want = 1, .force = true }, // forced: too small is kept
         .{ .cmd = "plan", .total = 16 * G, .avail = 4 * G, .want = 11 * G },
         .{ .cmd = "bench", .args = &.{"experts"}, .total = 8 * G, .avail = 6 * G, .want = null, .picked = false },
         .{ .cmd = "bench", .args = &.{"model"}, .total = 24 * G, .avail = 18 * G, .want = 19 * G },
@@ -183,6 +188,7 @@ test "what a Mac starts: 8 GB nothing, 16 GB with room, 24 and 48 GB; a chat the
         rb.request = c.ask;
         rb.picked = false;
         rb.auto = false;
+        rb.force_start = c.force;
         _ = decide(c.cmd, c.args, c.total, c.avail, rb.request);
         try t.expectEqual(c.want, rb.request);
         try t.expectEqual(c.picked, rb.picked);
@@ -193,13 +199,15 @@ test "what a Mac starts: 8 GB nothing, 16 GB with room, 24 and 48 GB; a chat the
 
 test "a second look that finds the memory starts with all of it, as the first would have" {
     const t = std.testing;
-    const was = .{ rb.request, rb.picked, rb.auto };
+    const was = .{ rb.request, rb.picked, rb.auto, rb.force_start };
     defer {
         rb.request = was[0];
         rb.picked = was[1];
         rb.auto = was[2];
+        rb.force_start = was[3];
     }
     rb.auto = false;
+    rb.force_start = false;
     const G = 1 << 30;
     for ([_]?u64{ null, 9 * G }) |ram| {
         rb.request = ram;

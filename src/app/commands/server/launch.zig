@@ -256,11 +256,32 @@ pub fn pollChild(d: Detached) ?ChildEnd {
     }
 }
 
-fn childEndText(end: ChildEnd) []const u8 {
+fn signalName(s: u8) []const u8 {
+    return switch (s) {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        6 => "SIGABRT",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        15 => "SIGTERM",
+        else => "signal",
+    };
+}
+
+/// How the child ended, with its number: an exit code, or a signal (9: the system
+/// ended it, most likely because memory ran out).
+fn endText(a: std.mem.Allocator, end: ChildEnd) []const u8 {
     return switch (end) {
         .running => "still running",
-        .exited => |c| if (c == 127) "exited 127 (exec failed, see log)" else if (c == 0) "exited 0 without listening (see log)" else "exited nonzero (see log)",
-        .signaled => |s| if (s == 9) "killed by SIGKILL (OOM?)" else "killed by a signal (see log)",
+        .exited => |c| switch (c) {
+            0 => "exited 0 without listening",
+            127 => "exited 127 (exec failed)",
+            else => std.fmt.allocPrint(a, "exited {d}", .{c}) catch "exited nonzero",
+        },
+        .signaled => |s| if (s == 9)
+            "killed by SIGKILL while it loaded (most likely because memory ran out)"
+        else
+            std.fmt.allocPrint(a, "killed by {s} ({d})", .{ signalName(s), s }) catch "killed by a signal",
     };
 }
 
@@ -338,6 +359,14 @@ pub const EnsureOpts = struct {
     load: ?*@import("../../terminal_chat/screen/loading.zig").Load = null,
     /// Why it did not come up, ready to stand behind "did not start: "; for who tells it himself.
     why: ?*[]const u8 = null,
+    /// /model qwen force: skip the soft guards -- the chat's memory estimate and a Mac's
+    /// busy estimate (begin.zig), the 22G systemd cap here, and in the server auto-lite
+    /// and the Mac busy refusal (ram_budget.zig, mac_start.zig, by --force).
+    /// Kept, because they cannot load a model at all or would corrupt the start: a taken
+    /// port, the start lock, a missing model, and the smallest RAM budget the engine can
+    /// split (its refusal, with numbers, is in the log). VRAM and pressure only degrade
+    /// a run (0 expert slots, experts unlocked); force does not change them.
+    force: bool = false,
 
     fn because(o: EnsureOpts, s: []const u8) void {
         if (o.why) |p| p.* = s;
@@ -345,22 +374,34 @@ pub const EnsureOpts = struct {
 };
 
 /// The server's last word in its log, without its own mark: what to do about it stands indented under it.
+/// A log with only indented lines gives the last of those.
 pub fn lastWord(log: []const u8) []const u8 {
     var last: []const u8 = "";
+    var any: []const u8 = "";
     var it = std.mem.tokenizeAny(u8, log, "\r\n");
     while (it.next()) |l| {
         const s = std.mem.trim(u8, l, " \t");
-        if (s.len > 0 and l[0] != ' ' and l[0] != '\t' and !std.mem.startsWith(u8, s, "zn-serve: starting")) last = s;
+        if (s.len > 0 and !std.mem.startsWith(u8, s, "zn-serve: starting")) {
+            any = s;
+            if (l[0] != ' ' and l[0] != '\t') last = s;
+        }
     }
+    if (last.len == 0) last = any;
     for ([_][]const u8{ "zn serve: ", "zn: ", "error: " }) |x| if (std.mem.startsWith(u8, last, x)) {
         last = last[x.len..];
     };
     return last;
 }
 
-pub fn endWhy(end: ChildEnd, log: []const u8) []const u8 {
-    if (end == .signaled and end.signaled == 9) return "the system ended it while it loaded, most likely because memory ran out";
-    return lastWord(log);
+/// Why it did not come up: how the child ended, and the log's last line (a guard's
+/// refusal, with its numbers, when one spoke). Never empty.
+pub fn endWhy(a: std.mem.Allocator, end: ChildEnd, log: []const u8) []const u8 {
+    const status = endText(a, end);
+    const last = lastWord(log);
+    if (last.len == 0)
+        return std.fmt.allocPrint(a, "{s}; its log has no line past the starting line", .{status}) catch status;
+    const cut = last[0..@min(last.len, 240)];
+    return std.fmt.allocPrint(a, "{s}; last line of its log: {s}{s}", .{ status, cut, if (last.len > cut.len) "…" else "" }) catch last;
 }
 
 pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port: u16, serve_args: []const []const u8, out: *std.Io.Writer, o: EnsureOpts) !bool {
@@ -381,6 +422,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
         return false;
     }
     var attempt: u8 = 0;
+    var last_why: []const u8 = "";
     while (attempt < 2) : (attempt += 1) {
         // attempt 0: as decided (scoped when usable); attempt 1: plain retry
         var eb: [std.fs.max_path_bytes]u8 = undefined;
@@ -388,20 +430,27 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
             const got = os_mod.selfExe(&eb) orelse break :exe_blk try a.dupe(u8, "zn");
             break :exe_blk try a.dupe(u8, got);
         };
-        const scoped = attempt == 0 and systemdWanted(io, a);
-        const mine = if (o.own) try std.mem.concat(a, []const u8, &.{ serve_args, &.{"--own"} }) else serve_args;
+        const scoped = attempt == 0 and !o.force and systemdWanted(io, a);
+        var extra: std.ArrayList([]const u8) = .empty;
+        if (o.own) try extra.append(a, "--own");
+        if (o.force) try extra.append(a, "--force");
+        const mine = if (extra.items.len > 0) try std.mem.concat(a, []const u8, &.{ serve_args, extra.items }) else serve_args;
         const argv = try serveSpawnArgv(a, exe, port, mine, scoped);
         const log_path = try std.fmt.allocPrint(a, "{s}/{s}/serve.log", .{ home, config.dataDirName(io, home) });
         if (attempt > 0) try out.print("\nzn: systemd scope unusable; retrying plain (no 22G cap)\n", .{});
+        if (o.force and attempt == 0) try out.print("\nzn: forced start: no systemd scope (no 22G cap), and --force for the server\n", .{});
         const loading = try std.fmt.allocPrintSentinel(a, "{s}/{s}/serve.loading", .{ home, config.dataDirName(io, home) }, 0);
-        if (o.load) |l| if (l.quit.load(.acquire)) return false;
+        if (o.load) |l| if (l.quit.load(.acquire)) {
+            o.because("stopped before it started");
+            return false;
+        };
         if (o.load != null) {
             std.Io.Dir.cwd().deleteFile(io, loading) catch {};
         } else try out.print("zn: starting Zinc", .{});
         defer std.Io.Dir.cwd().deleteFile(io, loading) catch {};
         try out.flush();
         const detached = spawnDetached(io, a, argv, log_path, if (o.load != null) loading else null) catch {
-            o.because("its program could not be run");
+            o.because(std.fmt.allocPrint(a, "its program could not be run (see {s})", .{log_path}) catch "its program could not be run");
             try out.print("\nzn: could not start `zn serve` (see {s})\n", .{log_path});
             try out.flush();
             return false;
@@ -419,15 +468,18 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
             const elapsed_s: u64 = @intCast(@divTrunc(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds, std.time.ns_per_s));
             if (pollChild(detached)) |end| {
                 const tail = logTail(io, a, log_path, 2048);
-                if (scoped and scopeBusFailure(tail)) break; // -> plain retry
-                o.because(endWhy(end, tail));
-                try out.print("\nzn: Zinc did not come up on 127.0.0.1:{d} ({s}). Last lines of {s}:\n{s}\n", .{ port, childEndText(end), log_path, tail });
+                const why = endWhy(a, end, tail);
+                if (scoped and scopeBusFailure(tail)) { // -> plain retry
+                    last_why = why;
+                    break;
+                }
+                o.because(why);
+                try out.print("\nzn: Zinc did not come up on 127.0.0.1:{d} ({s}). Last lines of {s}:\n{s}\n", .{ port, why, log_path, tail });
                 try out.flush();
                 return false;
             }
             const quit = if (o.load) |l| l.quit.load(.acquire) else false;
             if (quit or elapsed_s >= o.timeout_s) {
-                o.because(try std.fmt.allocPrint(a, "it was not ready after {d} minutes", .{o.timeout_s / 60}));
                 const reaped = pollChild(detached) != null; // reap state is final now either way
                 if (!reaped) switch (detached) { // kill first: a failing write below must not leave it loading
                     // comptime: a Debug Windows build keeps the call, and its CRT has no kill
@@ -436,8 +488,14 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
                     },
                     .child => |c| c.kill(io),
                 };
-                if (quit) return false;
-                try out.print("\nzn: Zinc did not come up on 127.0.0.1:{d} within {d} s (killed it). Last lines of {s}:\n{s}\nRun it by hand to see the full error: zn serve --port {d}\n", .{ port, o.timeout_s, log_path, logTail(io, a, log_path, 2048), port });
+                if (quit) {
+                    o.because("stopped while it was loading");
+                    return false;
+                }
+                const tail = logTail(io, a, log_path, 2048);
+                const last = lastWord(tail);
+                o.because(std.fmt.allocPrint(a, "it was not ready after {d} s and was killed; last line of its log: {s}", .{ o.timeout_s, if (last.len > 0) last else "(none)" }) catch "it was not ready in time and was killed");
+                try out.print("\nzn: Zinc did not come up on 127.0.0.1:{d} within {d} s (killed it). Last lines of {s}:\n{s}\nRun it by hand to see the full error: zn serve --port {d}\n", .{ port, o.timeout_s, log_path, tail, port });
                 try out.flush();
                 return false;
             }
@@ -449,6 +507,7 @@ pub fn ensureServerOpts(io: std.Io, a: std.mem.Allocator, home: []const u8, port
             std.Io.sleep(io, .fromMilliseconds(@intCast(o.poll_ms)), .awake) catch {};
         }
     }
+    o.because(if (last_why.len > 0) last_why else "its server did not come up; its log has no line past the starting line");
     return false;
 }
 
