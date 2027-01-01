@@ -102,7 +102,8 @@ pub fn readFile(c: *Coder, a: Allocator, path: []const u8, offset: usize, lines:
         rel = if (p.len > 5) p[5..] else ".";
         if (!c.fenced and !places.isSecret(p) and try scratch.system(a, c.project.io, std.mem.sliceTo(rel, '/'), dir)) dir = "/tmp"; // (one of the system's)
     } else {
-        const at = c.where(false);
+        var at = c.where(false);
+        at.auto = (c.mode == .auto or c.yolo) and !c.planning;
         const full = if (p[0] == '~') try std.mem.concat(a, u8, &.{ c.home, p[1..] }) else p;
         if (c.bare()) {
             if (try c.ground.?.names(c, a, full, c.sink)) |r| return r;
@@ -135,5 +136,5 @@ pub fn readFile(c: *Coder, a: Allocator, path: []const u8, offset: usize, lines:
 
 pub fn where(c: *Coder, inside: bool) places.Places {
     const bare_ = c.bare();
-    return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo, .tmp = if (inside) &.{} else c.own_dirs, .sudo = if (inside) null else c.root };
+    return .{ .undo = if (inside and !bare_ and c.project.undo.base.len > 0) &c.project.undo else null, .io = c.project.io, .ground = bare_, .root = c.stands(), .home = if (inside) shell_zig.guest_home else c.home, .since = c.since, .chat = &c.project.undo, .tmp = if (inside) &.{} else c.own_dirs, .sudo = if (inside) null else c.root, .grants = &c.quiet.folders, .web = c.web };
 }

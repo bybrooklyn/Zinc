@@ -223,7 +223,7 @@ pub const Ctx = struct {
         // the project's .claude/commands and agents, where the user said yes (before what is tainted by them)
         if (c.coder) |k| {
             try @import("../../terminal_chat/extensions/claude_project.zig").load(c, x.arena, x.io, config.userHome(x.home), cwd, k.allow_file, k.project.root);
-            if (c.skills.rules.len > 0) c.setTools();
+            if (c.skills.rules.len > 0 or c.agents.all.len > 0) c.setTools();
         }
         // a server cannot tell repo files from the user's own system text: say so
         const from_project = instructions_zig.fromProject(got.labels) or c.skills.fromProject() or c.agents.fromProject();

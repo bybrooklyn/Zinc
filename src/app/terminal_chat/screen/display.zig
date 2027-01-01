@@ -260,6 +260,9 @@ pub const Display = struct {
     // What tools do, print and change (display/tools.zig)
     pub const showShone = tools_zig.showShone;
     pub const doing = tools_zig.doing;
+    pub const plainTask = tools_zig.plainTask;
+    pub const pastTask = tools_zig.pastTask;
+    pub const stepsAbove = tools_zig.stepsAbove;
     pub const onToolStart = tools_zig.onToolStart;
     pub const sinkDecision = tools_zig.sinkDecision;
     pub const onToolAll = tools_zig.onToolAll;

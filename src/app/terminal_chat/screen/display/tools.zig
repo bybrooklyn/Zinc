@@ -13,6 +13,8 @@ const mermaid = @import("../../charts/mermaid.zig");
 const show_core = @import("../../../../agent_tools/show/show.zig");
 pub const Picture = @import("../../../../agent_tools/files/picture.zig").Picture;
 const deeds_zig = @import("../deeds.zig");
+const wrap = @import("../wrap.zig");
+const does = @import("../../subagents/does.zig");
 pub const cap = @import("../screen.zig").cap;
 const display = @import("../display.zig");
 pub const Panel = display.Panel;
@@ -49,10 +51,14 @@ pub fn onToolStart(ctx: *anyopaque, line: []const u8) anyerror!void {
     d.st.who_n = who_n;
     d.st.step = step; // (a command that asked for something and goes on is the same step)
     d.st.since = since;
-    const does = "Run ";
-    d.st.command = std.mem.startsWith(u8, line, does);
+    var at: usize = 0; // past "Run " (or a user's own "Running "): the shell line that follows
+    for ([_][]const u8{ "Run as root: ", "Run ", "Running " }) |p| if (std.mem.startsWith(u8, line, p)) {
+        at = p.len;
+        break;
+    };
+    d.st.command = at > 0;
     var b: [192]u8 = undefined;
-    d.st.setTool(if (d.st.command) std.fmt.bufPrint(&b, "Running {s}", .{line[does.len..][0..@min(line.len - does.len, 180)]}) catch line else line);
+    d.st.setTool(if (d.st.command) plainTask(&b, line[at..]) else line);
 }
 
 pub fn sinkDecision(ans: []const u8) []const u8 {
@@ -61,6 +67,306 @@ pub fn sinkDecision(ans: []const u8) []const u8 {
         .always => "always",
         .deny => "deny",
     };
+}
+
+/// A shell line in plain words for the live line: "cat MEMORY.md" is "Reading MEMORY.md".
+/// What only leads to the real program (assignments, a `cd`, the shell words of a loop,
+/// a wrapper like `timeout`) is skipped, and a long path is said by its short name.
+pub fn plainTask(buf: []u8, cmd_: []const u8) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    const cmd = std.mem.trim(u8, cmd_, " \t\r\n");
+    var toks: [32][]const u8 = undefined;
+    var nt: usize = 0;
+    var i: usize = 0;
+    while (i < cmd.len and nt < toks.len) {
+        while (i < cmd.len and (cmd[i] == ' ' or cmd[i] == '\t' or cmd[i] == '\r')) i += 1;
+        if (i >= cmd.len) break;
+        const c = cmd[i];
+        if (c == '\n' or std.mem.indexOfScalar(u8, ";|&<>(){}!", c) != null) {
+            if (nt == 0 or !std.mem.eql(u8, toks[nt - 1], ";")) {
+                toks[nt] = ";";
+                nt += 1;
+            }
+            i += 1;
+            if ((c == '&' or c == '|') and i < cmd.len and cmd[i] == c) i += 1;
+            continue;
+        }
+        if (c == '#') {
+            i = std.mem.indexOfScalarPos(u8, cmd, i, '\n') orelse break;
+            continue;
+        }
+        const t = does.word(cmd[i..]);
+        if (t.len == 0) break;
+        i += t.len;
+        if (allDigits(t) and i < cmd.len and (cmd[i] == '>' or cmd[i] == '<')) continue; // 2>file
+        toks[nt] = unquote(t);
+        nt += 1;
+    }
+    var at: usize = 0;
+    while (at < nt) {
+        const t = toks[at];
+        if (std.mem.eql(u8, t, ";") or does.assigns(t)) {
+            at += 1;
+            continue;
+        }
+        if (among(t, &.{ "cd", "pushd", "export", "set", "source", "." })) { // to the next simple command
+            at += 1;
+            while (at < nt and !std.mem.eql(u8, toks[at], ";")) at += 1;
+            continue;
+        }
+        if (among(t, &.{ "for", "while", "until" })) { // the loop's own words, to its body
+            at += 1;
+            while (at < nt and !std.mem.eql(u8, toks[at], "do")) at += 1;
+            if (at < nt) at += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, t, "if")) {
+            at += 1;
+            while (at < nt and !std.mem.eql(u8, toks[at], "then")) at += 1;
+            if (at < nt) at += 1;
+            continue;
+        }
+        if (among(t, &.{ "then", "do", "else", "time" })) {
+            at += 1;
+            continue;
+        }
+        if (among(t, &.{ "timeout", "sudo", "env", "nice", "nohup", "exec", "command" })) {
+            const timed = std.mem.eql(u8, t, "timeout");
+            at += 1;
+            var took = false;
+            while (at < nt and !std.mem.eql(u8, toks[at], ";")) {
+                const x = toks[at];
+                if (timed and !took and isDuration(x)) {
+                    took = true;
+                    at += 1;
+                    continue;
+                }
+                if (among(x, &.{ "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T" })) {
+                    at += 2;
+                    continue;
+                }
+                if (x.len > 0 and (x[0] == '-' or does.assigns(x))) {
+                    at += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    if (at >= nt) {
+        w.print("Running {s}", .{cmd[0..@min(cmd.len, 80)]}) catch {};
+        return text.completePrefix(w.buffered());
+    }
+    const prog = toks[at];
+    var end = at + 1;
+    while (end < nt and !std.mem.eql(u8, toks[end], ";")) end += 1;
+    const args = toks[at + 1 .. end];
+    const p = base(prog);
+    const wanted = positional(args, &.{ "-n", "-c", "--lines", "--bytes" });
+    if (std.mem.eql(u8, p, "cat") or std.mem.eql(u8, p, "head")) {
+        w.writeAll("Reading ") catch {};
+        if (!writeFiles(&w, args, if (std.mem.eql(u8, p, "head")) &.{ "-n", "-c", "--lines", "--bytes" } else &.{})) w.writeAll("files") catch {};
+    } else if (std.mem.eql(u8, p, "tail")) {
+        if (wanted) |j| {
+            w.writeAll("Running tail on ") catch {};
+            writeShort(&w, args[j]);
+        } else w.writeAll("Running tail") catch {};
+    } else if (among(p, &.{ "grep", "rg", "ag", "ack" })) {
+        if (positional(args, &.{ "-e", "-m", "-A", "-B", "-C", "-g", "-t", "-f", "--max-count", "--regexp", "--after-context", "--before-context", "--context" })) |j| {
+            w.writeAll("Searching for ") catch {};
+            w.writeAll(args[j]) catch {};
+        } else w.writeAll("Searching") catch {};
+    } else if (std.mem.eql(u8, p, "git")) {
+        const sub = if (positional(args, &.{ "-C", "-c", "--git-dir", "--work-tree" })) |j| args[j] else "";
+        if (among(sub, &.{ "status", "log", "diff", "show", "branch", "blame", "rev-parse", "ls-files" })) {
+            w.writeAll("Checking git") catch {};
+        } else if (sub.len > 0) {
+            w.print("Running git {s}", .{sub}) catch {};
+        } else w.writeAll("Running git") catch {};
+    } else if (std.mem.eql(u8, p, "ls")) {
+        w.writeAll("Listing ") catch {};
+        if (positional(args, &.{})) |j| writeShort(&w, args[j]) else w.writeAll(".") catch {};
+    } else if (std.mem.eql(u8, p, "find")) {
+        w.writeAll("Searching ") catch {};
+        if (positional(args, &.{})) |j| writeShort(&w, args[j]) else w.writeAll(".") catch {};
+    } else if (std.mem.eql(u8, p, "curl") or std.mem.eql(u8, p, "wget")) {
+        w.writeAll("Fetching ") catch {};
+        if (positional(args, &.{ "-o", "-H", "-d", "-X", "-e", "-u", "-x", "-K", "-c", "-b", "-F", "-T", "-w", "-O", "-P", "-U", "-t", "--output", "--header", "--data", "--referer", "--user-agent", "--directory-prefix" })) |j| {
+            var u = args[j];
+            if (std.mem.indexOf(u8, u, "://")) |k| u = u[k + 3 ..];
+            if (u.len <= 42) w.writeAll(u) catch {} else {
+                w.writeAll(text.completePrefix(u[0..24])) catch {};
+                w.writeAll("…") catch {};
+                w.writeAll(u[u.len - 12 ..]) catch {};
+            }
+        } else w.writeAll("a page") catch {};
+    } else {
+        w.writeAll("Running ") catch {};
+        w.writeAll(p) catch {};
+        const upto = if (positional(args, &.{})) |j| j + 1 else args.len;
+        for (args[0..upto]) |a| {
+            w.writeAll(" ") catch {};
+            writeShort(&w, a);
+        }
+    }
+    return text.completePrefix(w.buffered());
+}
+
+/// `plainTask` as it is said once the step is over ("Ran make", "Read MEMORY.md"): the
+/// finished and the running differ in their words, never in colour alone.
+pub fn pastTask(buf: []u8, now: []const u8) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    const sp = std.mem.indexOfScalar(u8, now, ' ') orelse now.len;
+    for ([_][2][]const u8{ .{ "Running", "Ran" }, .{ "Reading", "Read" }, .{ "Searching", "Searched" }, .{ "Checking", "Checked" }, .{ "Listing", "Listed" }, .{ "Fetching", "Fetched" }, .{ "Writing", "Wrote" }, .{ "Changing", "Changed" }, .{ "Creating", "Created" }, .{ "Opening", "Opened" } }) |x| {
+        if (std.mem.eql(u8, now[0..sp], x[0])) {
+            w.writeAll(x[1]) catch {};
+            w.writeAll(now[sp..]) catch {};
+            return text.completePrefix(w.buffered());
+        }
+    }
+    w.writeAll(now) catch {};
+    return text.completePrefix(w.buffered());
+}
+
+fn deedText(tmp: []u8, tmp2: []u8, x: *const Display.Done) []const u8 {
+    const line = std.mem.trim(u8, x.deed.line, " ");
+    if (line.len == 0) {
+        if (x.deed.change.len == 0) return "";
+        return std.fmt.bufPrint(tmp, "Changed {s}", .{x.deed.change}) catch "";
+    }
+    const out = "Ran outside the sandbox: ";
+    const cmd = if (std.mem.startsWith(u8, line, out)) line[out.len..] else if (std.mem.startsWith(u8, line, "Ran ")) line[4..] else return line;
+    return pastTask(tmp2, plainTask(tmp, cmd));
+}
+
+/// How many finished steps stand over the live line while a turn runs.
+pub const steps_shown = 3;
+
+/// The last finished steps and the one that runs, short rows over the live line
+/// ('\n' after each). They come from the deeds not settled yet, so they fold into
+/// the usual count when the turn says more or ends (steps.zig `settle`).
+pub fn stepsAbove(d: *Display, buf: []u8, width: usize) []const u8 {
+    d.lock.lockUncancelable(d.io);
+    defer d.lock.unlock(d.io);
+    if (!d.docked or buf.len == 0) return "";
+    var cb: [256]u8 = undefined;
+    if (d.crew.now(&cb).len > 0) return ""; // a subagent's own pane says what goes on there
+    var w: std.Io.Writer = .fixed(buf);
+    var total: usize = 0;
+    if (d.since < d.deeds.items.len) for (d.deeds.items[d.since..]) |*x| {
+        if (x.deed.line.len > 0 or x.deed.change.len > 0) total += 1;
+    };
+    var seen: usize = 0;
+    if (d.since < d.deeds.items.len) for (d.deeds.items[d.since..]) |*x| {
+        if (x.deed.line.len == 0 and x.deed.change.len == 0) continue;
+        seen += 1;
+        if (seen <= total -| steps_shown) continue;
+        var tb: [256]u8 = undefined;
+        var pb: [256]u8 = undefined;
+        const said = deedText(&tb, &pb, x);
+        var lb: [320]u8 = undefined;
+        var lw: std.Io.Writer = .fixed(&lb);
+        lw.writeAll(said) catch {};
+        if (x.deed.bad and std.mem.indexOf(u8, said, "failed") == null) lw.writeAll(" failed") catch {};
+        var cut: [400]u8 = undefined;
+        w.print("{s}\n", .{wrap.truncate(&cut, text.completePrefix(lw.buffered()), width)}) catch {};
+    };
+    if (d.st.phase == .tool and d.st.tool_len > 0) {
+        var cut: [400]u8 = undefined;
+        w.print("{s}\n", .{wrap.truncate(&cut, d.st.tool_line[0..d.st.tool_len], width)}) catch {};
+    }
+    return text.completePrefix(w.buffered());
+}
+
+fn unquote(t: []const u8) []const u8 {
+    if (t.len >= 2 and (t[0] == '"' or t[0] == '\'') and t[t.len - 1] == t[0]) return t[1 .. t.len - 1];
+    return t;
+}
+
+fn base(t: []const u8) []const u8 {
+    var s = t;
+    while (s.len > 1 and s[s.len - 1] == '/') s = s[0 .. s.len - 1];
+    return std.fs.path.basename(s);
+}
+
+fn among(s: []const u8, l: []const []const u8) bool {
+    for (l) |x| if (std.mem.eql(u8, s, x)) return true;
+    return false;
+}
+
+fn allDigits(t: []const u8) bool {
+    if (t.len == 0) return false;
+    for (t) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+fn isDuration(t: []const u8) bool {
+    var s = t;
+    if (s.len > 1 and (s[s.len - 1] == 's' or s[s.len - 1] == 'm' or s[s.len - 1] == 'h')) s = s[0 .. s.len - 1];
+    return allDigits(s);
+}
+
+/// The first argument that is no flag (`-e needle`: the flag's own value is skipped).
+fn positional(args: []const []const u8, value_flags: []const []const u8) ?usize {
+    var j: usize = 0;
+    while (j < args.len) {
+        const t = args[j];
+        if (std.mem.eql(u8, t, "--")) return if (j + 1 < args.len) j + 1 else null;
+        if (t.len > 1 and t[0] == '-') {
+            if (std.mem.indexOfScalar(u8, t, '=') == null and among(t, value_flags)) j += 1;
+            j += 1;
+            continue;
+        }
+        return j;
+    }
+    return null;
+}
+
+/// Every file named, short. False: none was named.
+fn writeFiles(w: *std.Io.Writer, args: []const []const u8, value_flags: []const []const u8) bool {
+    var any = false;
+    var j: usize = 0;
+    while (j < args.len) {
+        const t = args[j];
+        if (std.mem.eql(u8, t, "--")) {
+            j += 1;
+            continue;
+        }
+        if (t.len > 1 and t[0] == '-') {
+            if (std.mem.indexOfScalar(u8, t, '=') == null and among(t, value_flags)) j += 1;
+            j += 1;
+            continue;
+        }
+        if (any) w.writeAll(", ") catch {};
+        writeShort(w, t);
+        any = true;
+        j += 1;
+    }
+    return any;
+}
+
+/// A long path by its short name: "768fb8b1….jsonl".
+fn writeShort(w: *std.Io.Writer, t: []const u8) void {
+    if (t.len <= 40) {
+        w.writeAll(t) catch {};
+        return;
+    }
+    const b = base(t);
+    if (b.len <= 24) {
+        w.writeAll(b) catch {};
+        return;
+    }
+    w.writeAll(text.completePrefix(b[0..8])) catch {};
+    w.writeAll("…") catch {};
+    if (std.mem.lastIndexOfScalar(u8, b, '.')) |dot| {
+        if (dot > 8 and b.len - dot <= 7) {
+            w.writeAll(b[dot..]) catch {};
+            return;
+        }
+    }
+    w.writeAll(b[b.len - 8 ..]) catch {};
 }
 
 pub fn onToolAll(ctx: *anyopaque, all: []const u8) anyerror!void {

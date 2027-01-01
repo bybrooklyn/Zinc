@@ -285,6 +285,31 @@ test "chat dock: the real size is taken, even under 16 by 6, and the box stays i
     try std.testing.expectEqual(@as(usize, 3), d.cols);
 }
 
+test "chat dock: the steps stand in their order over the live line, dim, and go with it" {
+    const a = std.testing.allocator;
+    var d: Dock = .{ .gpa = a, .io = std.testing.io, .fd = -1, .cols = 40, .rows = 20, .scr = .{ .gpa = a, .width = 40 } };
+    defer d.free();
+    var past: std.ArrayList(u8) = .empty;
+    const T = struct {
+        /// The row of the box with `s` in it.
+        fn at(x: *Dock, s: []const u8) !usize {
+            for (0..x.was.n) |i| if (std.mem.indexOf(u8, x.was.get(i), s) != null) return i;
+            return error.TestUnexpectedResult;
+        }
+    };
+    try d.scr.?.add("words\n", &past);
+    d.stale = true;
+    d.show(.{ .line = "typed", .cur = 5, .now = "Running tail on x.jsonl", .steps = "Read MEMORY.md\nRan make\n", .mode = "auto" });
+    const now_row = try T.at(&d, "Running tail on x.jsonl");
+    try std.testing.expectEqual(now_row - 1, try T.at(&d, "Ran make"));
+    try std.testing.expectEqual(now_row - 2, try T.at(&d, "Read MEMORY.md"));
+    try std.testing.expect(std.mem.indexOf(u8, d.was.get(now_row - 1), theme.dim) != null);
+    d.stale = true;
+    d.show(.{ .line = "typed", .cur = 5, .now = "Running tail on x.jsonl", .mode = "auto" });
+    try std.testing.expectEqual(@as(usize, now_row), try T.at(&d, "Running tail on x.jsonl"));
+    try std.testing.expect(std.mem.indexOf(u8, d.was.get(now_row - 1), "Ran make") == null);
+}
+
 test "chat dock: a chunk is written up to its last whole character and sequence" {
     for ([_]struct { []const u8, usize }{
         .{ "abc", 3 },             .{ "ab\x1b", 2 },        .{ "ab\x1b[1", 2 },  .{ "ab\x1b[1m", 6 },

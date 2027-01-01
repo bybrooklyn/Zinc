@@ -80,6 +80,7 @@ pub fn box(d: *Dock, v: View) void {
         if (v.deep > 0) for (@min(std.mem.count(u8, v.tail, "\n"), v.deep)..v.deep) |_| r.end();
         d.quiet(v.tail, theme.dim);
     }
+    if (!up and v.steps.len > 0) d.quiet(v.steps, theme.dim);
     if (v.waiting.len > 0 and r.n > low) r.end();
     // as a message that is sent looks, but dim, and it says that it waits
     for (v.waiting) |m| {

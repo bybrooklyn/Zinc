@@ -40,9 +40,9 @@ pub fn of(a: Allocator, name: []const u8, args: []const u8, own: bool, about_: [
     const w: Words = if (say.ask.len > 0 and say.cmd.len == 0)
         .{ .title = say.ask, .yes = "Yes", .no = "No" }
     else if (command)
-        .{ .title = "Run this?", .yes = "Run it", .always = if (always.len > 0) always else "Run it, always in this chat", .no = "Do not run it" }
+        .{ .title = "Can I run this?", .yes = "Run it", .always = if (always.len > 0) always else "Run it, always in this chat", .no = "Do not run it" }
     else if (change)
-        .{ .title = try std.fmt.allocPrint(a, "Change {s}?", .{if (say.path.len > 0) say.path else "this file"}), .yes = "Change it", .always = "Change it, and all others in this chat", .no = "Leave it as it is" }
+        .{ .title = try changeTitle(a, say.path), .yes = "Change it", .always = "Change it, and all others in this chat", .no = "Leave it as it is" }
     else if (page != null)
         .{ .title = "Open this page?", .yes = "Open it", .no = "Do not open it" }
     else
@@ -75,6 +75,13 @@ pub fn of(a: Allocator, name: []const u8, args: []const u8, own: bool, about_: [
     };
 }
 
+/// "Can I change FILE in FOLDER?"; a path with no folder keeps its whole name.
+fn changeTitle(a: Allocator, path: []const u8) ![]const u8 {
+    if (path.len == 0) return "Can I change this file?";
+    const where = if (std.fs.path.dirnamePosix(path)) |d| if (d.len > 0 and !std.mem.eql(u8, d, ".")) try std.fmt.allocPrint(a, " in {s}", .{d}) else "" else "";
+    return std.fmt.allocPrint(a, "Can I change {s}{s}?", .{ std.fs.path.basenamePosix(path), where });
+}
+
 /// Why it asks; where there is no reason, that it has the user's logins.
 fn why(say: Say) []const u8 {
     const s = if (std.mem.endsWith(u8, say.why, unread)) say.why[0 .. say.why.len - unread.len] else say.why; // (a row of its own)
@@ -101,11 +108,11 @@ test "the question before a command says what it is, why, and shows it whole; wh
     try t.expectEqualStrings("", evil.q.note);
     try t.expectEqualStrings(cmd, evil.q.block);
     const always = try of(a, "run_command", "{\"why\":\"\",\"always\":\"git push\",\"logins\":true,\"cmd\":\"git push\"}", true, "", 100);
-    try t.expectEqualStrings("Run this?", always.q.text);
+    try t.expectEqualStrings("Can I run this?", always.q.text);
     try t.expectEqualStrings("It runs with your logins.", always.q.note);
     try t.expectEqualStrings("Run it, and always allow git push", always.q.choices[always.always.?].label);
     const file = try of(a, "edit_file", "{\"path\":\"a.py\",\"always\":\"x\"}", true, "", 30);
-    try t.expect(eql(u8, file.q.text, "Change a.py?") and file.q.block.len == 0 and file.q.choices.len == 3);
+    try t.expect(eql(u8, file.q.text, "Can I change a.py?") and file.q.block.len == 0 and file.q.choices.len == 3);
     // what the title says is not said twice
     const read = try of(a, @import("../turn.zig").once, "{\"ask\":\"Read ~/.zshrc?\",\"why\":\"w\",\"always\":\"\"}", true, "Read ~/.zshrc", 100);
     try t.expect(read.q.block.len == 0 and eql(u8, read.q.choices[0].label, "Yes"));

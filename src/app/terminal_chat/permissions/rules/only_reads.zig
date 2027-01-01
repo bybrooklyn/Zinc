@@ -16,10 +16,17 @@ const in = rules.in;
 pub fn run(a: Allocator, at: *const places.Places, text: []const u8) !bool {
     // bash's $'..' and $".." quote by other rules than the walk below knows
     if (badSubst(text) or std.mem.indexOf(u8, text, "$'") != null or std.mem.indexOf(u8, text, "$\"") != null) return false;
-    const expanded = (try unroll(a, text)) orelse return false;
-    if (expanded.len > 64 << 10 or badSubst(expanded)) return false;
+    const wide = (try unroll(a, at, text)) orelse return false;
+    if (wide.len > 64 << 10 or badSubst(wide)) return false;
     // what is left once the loops are written out must hold nothing that bash reads a second time
-    return rules.literal(expanded, at.auto) and try validate(a, at, expanded);
+    return rules.literal(wide, at.auto) and try validate(a, at, wide);
+}
+
+/// `text` with its loops written out, when all it does then is read; null: it is not that, or has no loop.
+pub fn written(a: Allocator, at: *const places.Places, text: []const u8) !?[]const u8 {
+    if (!try run(a, at, text)) return null;
+    const wide = (try unroll(a, at, text)) orelse return null;
+    return if (eql(u8, wide, text)) null else wide;
 }
 
 fn validate(a: Allocator, at: *const places.Places, text: []const u8) !bool {
@@ -27,7 +34,25 @@ fn validate(a: Allocator, at: *const places.Places, text: []const u8) !bool {
     if (s.odd != null) return false;
     for (s.cmds) |cmd| {
         if (cmd.texts.len > 0 or cmd.sets.len > 0 or cmd.words.len == 0) return false;
-        for (cmd.files) |f| if (f.write or f.to.unknown) return false;
+        // a redirect writes only to a scratch folder (`> /tmp/x`) or a device that keeps nothing
+        for (cmd.files) |f| {
+            if (f.to.unknown) return false;
+            if (!f.write) {
+                if (try at.real(a, at.root, f.to.text)) |r| if (places.hardSecret(at.home, r)) return false;
+                continue;
+            }
+            const t = f.to.text;
+            var scratch = in("/dev/null /dev/stdin /dev/stdout /dev/stderr /dev/zero", t);
+            if (!scratch and std.fs.path.isAbsolute(t)) {
+                for ([_][]const u8{ "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp" }) |d| if (places.within(t, d)) {
+                    scratch = true;
+                };
+                for (at.tmp) |d| if (places.within(t, d)) {
+                    scratch = true;
+                };
+            }
+            if (!scratch) return false;
+        }
         if (cmd.words[0].unknown or cmd.words[0].glob) return false;
     }
     const eff = try rules.commands(a, at, text);
@@ -38,6 +63,14 @@ fn validate(a: Allocator, at: *const places.Places, text: []const u8) !bool {
         for (w[1..]) |x| if (x.unknown) {
             if (!((eql(u8, n, "echo") or eql(u8, n, "printf")) and isName(x.name))) return false;
         };
+        // a path argument that holds a real key does not run, wherever it lies (a plain word is a message, no path)
+        for (w[1..]) |x| {
+            if (x.unknown or x.text.len == 0 or x.text[0] == '-' or std.mem.indexOfScalar(u8, x.text, '/') == null) continue;
+            var p = x.text;
+            if (std.mem.startsWith(u8, p, "~/")) p = try std.mem.concat(a, u8, &.{ at.home, p[1..] }) else if (std.mem.startsWith(u8, p, "$HOME/")) p = try std.mem.concat(a, u8, &.{ at.home, p[5..] }) else if (std.mem.startsWith(u8, p, "${HOME}/")) p = try std.mem.concat(a, u8, &.{ at.home, p[7..] });
+            const r = (try at.real(a, at.root, p)) orelse continue;
+            if (places.hardSecret(at.home, r)) return false;
+        }
     }
     var c: rules.Ctx = .{ .a = a, .at = at, .outside = true, .text = text };
     try c.bases.append(a, at.root);
@@ -185,15 +218,44 @@ fn badSubst(text: []const u8) bool {
     return false;
 }
 
-/// One `for NAME in words; do body; done` (also after a `|` or `;`), unrolled with those words.
-/// Null: a loop that is not written this plainly. Nested loops are not unrolled.
-fn unroll(a: Allocator, text: []const u8) !?[]const u8 {
+/// The text with plain loops and assignments written out; null: not written so plainly.
+/// For elsewhere() (rules.zig): the files of a loop are shown in the sandbox by these words.
+pub fn expanded(a: Allocator, at: *const places.Places, text: []const u8) !?[]const u8 {
+    if (badSubst(text) or std.mem.indexOf(u8, text, "$'") != null or std.mem.indexOf(u8, text, "$\"") != null) return null;
+    return unroll(a, at, text);
+}
+
+/// Loops and assignments written out one by one; nested loops are not unrolled.
+fn unroll(a: Allocator, at: *const places.Places, text: []const u8) !?[]const u8 {
     var cur = text;
-    for (0..5) |iter| {
+    for (0..8) |iter| {
         const toks = try tokenize(a, cur);
+        if (try expandAssignment(a, cur, toks)) |next| {
+            cur = next;
+            continue;
+        }
         const fi = findFor(toks) orelse return cur;
-        if (iter == 4) return null;
-        cur = (try expandOnce(a, cur, toks, fi)) orelse return null;
+        if (iter == 7) return null;
+        cur = (try expandOnce(a, at, cur, toks, fi)) orelse return null;
+    }
+    return null;
+}
+
+/// One plain `name=value; rest` with `$name` written as the value in what follows; null: none.
+/// A value with a glob in it does not grow in an assignment, so it is not followed here.
+fn expandAssignment(a: Allocator, text: []const u8, toks: []const Tok) !?[]u8 {
+    for (toks, 0..) |t, i| {
+        if (t.sep or !t.at_start or !eql(u8, t.raw, t.text)) continue;
+        const e = std.mem.indexOfScalar(u8, t.text, '=') orelse continue;
+        const name = t.text[0..e];
+        const value = t.text[e + 1 ..];
+        if (!plainName(name) or !valueOk(value) or std.mem.indexOfAny(u8, value, "*?[") != null) continue;
+        if (i + 1 >= toks.len or !toks[i + 1].sep or !(eql(u8, toks[i + 1].text, ";") or eql(u8, toks[i + 1].text, "\n"))) continue;
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, text[0..t.start]);
+        try out.appendSlice(a, try subst(a, text[t.end..], name, value));
+        if (out.items.len > 64 << 10) return null;
+        return out.items;
     }
     return null;
 }
@@ -213,17 +275,24 @@ fn findFor(toks: []const Tok) ?usize {
     return null;
 }
 
-fn expandOnce(a: Allocator, text: []const u8, toks: []const Tok, fi: usize) !?[]u8 {
+fn expandOnce(a: Allocator, at: *const places.Places, text: []const u8, toks: []const Tok, fi: usize) !?[]u8 {
     if (fi + 2 >= toks.len) return null;
     const var_tok = toks[fi + 1];
     if (var_tok.sep or var_tok.dirty or !eql(u8, var_tok.raw, var_tok.text) or !plainName(var_tok.text)) return null;
     const in_tok = toks[fi + 2];
     if (in_tok.sep or in_tok.dirty or !eql(u8, in_tok.raw, in_tok.text) or !eql(u8, in_tok.text, "in")) return null;
-    var values: std.ArrayList(Tok) = .empty;
+    var given: std.ArrayList(Tok) = .empty;
     var j = fi + 3;
-    while (j < toks.len and !toks[j].sep) : (j += 1) try values.append(a, toks[j]);
-    if (values.items.len == 0 or values.items.len > 16) return null;
-    for (values.items) |v| if (v.dirty or !safeValue(v.text)) return null;
+    while (j < toks.len and !toks[j].sep) : (j += 1) try given.append(a, toks[j]);
+    if (given.items.len == 0 or given.items.len > 16) return null;
+    // a word with a glob in it grows to the files there are, as bash grows it
+    var values: std.ArrayList([]const u8) = .empty;
+    for (given.items) |v| {
+        if (!formOk(v) or !valueOk(v.text)) return null;
+        const grown = try grow(a, at, v.text);
+        if (grown.len == 0) try values.append(a, v.text) else try values.appendSlice(a, grown);
+        if (values.items.len > 32) return null;
+    }
     if (j >= toks.len or !(eql(u8, toks[j].text, ";") or eql(u8, toks[j].text, "\n"))) return null;
     while (j < toks.len and toks[j].sep and (eql(u8, toks[j].text, ";") or eql(u8, toks[j].text, "\n"))) j += 1;
     if (j >= toks.len) return null;
@@ -244,7 +313,8 @@ fn expandOnce(a: Allocator, text: []const u8, toks: []const Tok, fi: usize) !?[]
     try out.appendSlice(a, text[0..toks[fi].start]);
     for (values.items, 0..) |v, vi| {
         if (vi > 0) try out.append(a, ';');
-        try out.appendSlice(a, try subst(a, body, var_tok.text, v.text));
+        // (without its own end: what follows the loop, a redirect say, belongs to the last copy)
+        try out.appendSlice(a, std.mem.trimEnd(u8, try subst(a, body, var_tok.text, v), " \t\r\n;"));
     }
     try out.appendSlice(a, text[done.end..]);
     if (out.items.len > 64 << 10) return null;
@@ -262,6 +332,77 @@ fn safeValue(s: []const u8) bool {
     if (s.len == 0 or s[0] == '-') return false;
     for (s) |ch| if (!(std.ascii.isAlphanumeric(ch) or std.mem.indexOfScalar(u8, "._-/:@%+=,", ch) != null)) return false;
     return true;
+}
+
+/// A word whose `$HOME` or `~` really stands for the home: unquoted, or in double quotes for `$HOME`.
+fn formOk(t: Tok) bool {
+    if (std.mem.startsWith(u8, t.text, "~/") or eql(u8, t.text, "~")) return eql(u8, t.raw, t.text);
+    if (std.mem.startsWith(u8, t.text, "$HOME") or std.mem.startsWith(u8, t.text, "${HOME}")) return eql(u8, t.raw, t.text) or t.raw[0] == '"';
+    return true;
+}
+
+/// A plain word, a `~` word, a glob word, or `$HOME` with a plain tail: nothing bash reads twice.
+fn valueOk(s: []const u8) bool {
+    if (s.len == 0 or s[0] == '-') return false;
+    var rest = s;
+    if (std.mem.startsWith(u8, s, "${HOME}")) rest = s[7..] else if (std.mem.startsWith(u8, s, "$HOME")) rest = s[5..];
+    if (rest.ptr != s.ptr) {
+        if (std.mem.indexOfAny(u8, rest, "$`*?[](){};|&<>\"'\\ \t\n") != null) return false;
+        return rest.len == 0 or rest[0] == '/';
+    }
+    for (s) |ch| if (!(std.ascii.isAlphanumeric(ch) or std.mem.indexOfScalar(u8, "._-/:@%+=,~*?[]", ch) != null)) return false;
+    return true;
+}
+
+/// What a glob word grows to in the folders there are, in full; empty: it grows to itself.
+fn grow(a: Allocator, at: *const places.Places, word: []const u8) ![]const []const u8 {
+    if (std.mem.indexOfAny(u8, word, "*?[") == null) {
+        const one = try a.alloc([]const u8, 1);
+        one[0] = word;
+        return one;
+    }
+    var base: []const u8 = at.root;
+    var rest = word;
+    if (std.mem.startsWith(u8, word, "~/")) {
+        base = at.home;
+        rest = word[2..];
+    } else if (std.mem.startsWith(u8, word, "${HOME}/")) {
+        base = at.home;
+        rest = word[8..];
+    } else if (std.mem.startsWith(u8, word, "$HOME/")) {
+        base = at.home;
+        rest = word[6..];
+    } else if (std.fs.path.isAbsolute(word)) {
+        base = "/";
+        rest = word[1..];
+    }
+    var dirs: std.ArrayList([]const u8) = .empty;
+    try dirs.append(a, base);
+    var segs = std.mem.tokenizeScalar(u8, rest, '/');
+    while (segs.next()) |seg| {
+        var next: std.ArrayList([]const u8) = .empty;
+        for (dirs.items) |dir| {
+            if (std.mem.indexOfAny(u8, seg, "*?[") == null) {
+                try next.append(a, if (eql(u8, seg, "..")) try std.fs.path.resolve(a, &.{ dir, ".." }) else try std.fs.path.join(a, &.{ dir, seg }));
+                continue;
+            }
+            var d = std.Io.Dir.cwd().openDir(at.io, dir, .{ .iterate = true }) catch continue;
+            defer d.close(at.io);
+            var it = d.iterate();
+            while (it.next(at.io) catch return &.{}) |e| {
+                if (e.name[0] == '.' and seg[0] != '.') continue;
+                if (@import("../../../../agent_tools/files/ignore.zig").match(seg, e.name)) try next.append(a, try std.fs.path.join(a, &.{ dir, e.name }));
+            }
+        }
+        std.mem.sort([]const u8, next.items, {}, struct {
+            fn before(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.order(u8, x, y) == .lt;
+            }
+        }.before);
+        dirs = next;
+        if (dirs.items.len == 0 or dirs.items.len > 64) return &.{};
+    }
+    return dirs.items;
 }
 
 /// `body` with `$NAME` and `${NAME}` written as `value`, outside single quotes.

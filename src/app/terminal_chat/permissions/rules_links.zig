@@ -44,7 +44,7 @@ fn part(c: *Ctx, dir: []const u8, path: []const u8, left: *usize) Error!Place {
         if (more.len > 0) {
             if (e.kind != .file) worst = max(worst, try part(c, try c.at.real(c.a, dir, e.name) orelse return .unclear, more, left));
         } else if (e.kind == .file or e.kind == .directory) {
-            if (named and places.isSecret(e.name)) worst = max(worst, if (c.at.auto) .secret else .hidden); // (what is only hidden is free there)
+            if (named and (places.isSecret(e.name) or (c.at.auto and std.ascii.eqlIgnoreCase(e.name, "auth.json")))) worst = max(worst, if (c.at.auto) .secret else .hidden); // (what is only hidden is free there)
         } else worst = max(worst, try see(c, dir, e.name));
     }
     return worst;
@@ -102,6 +102,39 @@ fn walk(c: *Ctx, dir: []const u8, left: *usize) Error!Place {
         } else if (e.kind != .file) worst = max(worst, try see(c, dir, e.name));
     }
     return worst;
+}
+
+/// Whether folders named in `w` hold a real key anywhere below, or something that cannot be told
+/// (a link, too much): a recursive read of them then still asks in auto mode.
+pub fn secretBelow(c: *Ctx, w: []const Word) Error!bool {
+    var left: usize = most;
+    var any = false;
+    for (c.bases.items) |b| for (w[1..]) |x| {
+        if (x.text.len == 0 or x.text[0] == '-' or x.unknown or x.glob) continue;
+        const dir = try c.at.real(c.a, b, x.text) orelse return true;
+        if ((std.Io.Dir.cwd().statFile(c.at.io, dir, .{}) catch continue).kind != .directory) continue;
+        if (places.hardSecret(c.at.home, dir)) return true;
+        any = true;
+        if (try walkSecret(c, dir, &left)) return true;
+    };
+    if (!any) for (c.bases.items) |b| if (try walkSecret(c, b, &left)) return true;
+    return !any;
+}
+
+fn walkSecret(c: *Ctx, dir: []const u8, left: *usize) Error!bool {
+    var d = std.Io.Dir.cwd().openDir(c.at.io, dir, .{ .iterate = true, .follow_symlinks = false }) catch return true;
+    defer d.close(c.at.io);
+    var it = d.iterate();
+    while (it.next(c.at.io) catch return true) |e| {
+        if (left.* == 0) return true;
+        left.* -= 1;
+        const at = try std.fs.path.join(c.a, &.{ dir, e.name });
+        if (places.hardSecret(c.at.home, at)) return true;
+        if (e.kind == .directory) {
+            if (try walkSecret(c, at, left)) return true;
+        } else if (e.kind != .file) return true; // a link or another kind: not told
+    }
+    return false;
 }
 
 /// `rg -g '.env*'`, also `-g '*'`: a pattern goes over what rg leaves out by itself, hidden files with

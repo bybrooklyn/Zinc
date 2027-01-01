@@ -95,9 +95,16 @@ fn deletes(c: *Ctx, x: Word) !?[]const u8 {
         const r = try c.at.real(c.a, b, t) orelse return lost;
         if (places.within(c.at.root, r) and !x.glob) return if (c.at.ground) "It deletes this whole folder." else "It deletes the whole project.";
         if (c.at.auto and c.outside and c.at.temp(r)) continue;
+        if (try c.granted(t, .delete)) continue; // a yes earlier covered this folder and kind
         if (!try c.at.old(c.a, r)) continue;
-        const u = c.at.undo orelse return lost;
-        if (!(u.covers(r, like) catch false)) return "It deletes files that /undo cannot bring back.";
+        const u = c.at.undo orelse {
+            try c.noteAsked(r, .delete);
+            return lost;
+        };
+        if (!(u.covers(r, like) catch false)) {
+            try c.noteAsked(r, .delete);
+            return "It deletes files that /undo cannot bring back.";
+        }
     }
     return null;
 }

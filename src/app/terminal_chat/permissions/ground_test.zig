@@ -184,6 +184,40 @@ test "ground: a search wants a folder, says which projects there are, and leaves
     try hasNot(try h.do("search", .{ .pattern = "SECRETISH", .path = "~/.config" }), "x.conf");
 }
 
+test "ground: in auto mode reading anywhere is read and searched, writes are not" {
+    var h: House = undefined;
+    try h.init();
+    defer h.deinit();
+    const a = h.ar.allocator();
+    for ([_][]const u8{ "h/.claude/projects/P/memory", "h/.claude/skills/x" }) |d| try h.tmp.dir.createDirPath(io, d);
+    for ([_][2][]const u8{
+        .{ "h/.claude/CLAUDE.md", "needle claude\n" },                .{ "h/.claude/settings.json", "SECRETISH\n" },
+        .{ "h/.claude/projects/P/memory/MEMORY.md", "needle mem\n" }, .{ "h/.claude/projects/P/memory/log.jsonl", "SECRETISH\n" },
+        .{ "h/.claude/projects/P/x.jsonl", "SECRETISH\n" },           .{ "h/.claude/skills/x/SKILL.md", "needle skill\n" },
+    }) |f| try h.tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    try h.tmp.dir.symLink(io, "../../../settings.json", "h/.claude/projects/P/memory/link.md", .{});
+    try has(try h.do("read_file", .{ .path = "~/.claude/projects/P/memory/MEMORY.md" }), "needle mem");
+    try has(try h.do("read_file", .{ .path = "~/.claude/CLAUDE.md" }), "needle claude");
+    try has(try h.do("search", .{ .pattern = "needle", .path = "~/.claude/projects/P/memory" }), "MEMORY.md");
+    try has(try h.do("search", .{ .pattern = "needle", .path = "~/.claude/skills/x/SKILL.md" }), "needle skill");
+    for ([_][]const u8{ "~/.claude/projects/P/x.jsonl", "~/.claude/projects/P/memory/log.jsonl" }) |p| {
+        const s = try h.do("read_file", .{ .path = p });
+        try has(s, "SECRETISH");
+    }
+    try has(try h.do("search", .{ .pattern = "SECRETISH", .path = "~/.claude/projects/P" }), "SECRETISH");
+    try hasNot(try h.do("edit_file", .{ .path = "~/.claude/projects/P/memory/MEMORY.md", .old = "needle", .new = "hay" }), "Changed");
+    try testing.expectEqual(@as(usize, 0), h.asked);
+    if (h.k.cache != null) {
+        const cmd = try std.mem.replaceOwned(u8, a, "ls -la @H/.claude/projects/P/; find @H/.claude/projects/P -type f | head -50; cat @H/.claude/CLAUDE.md; ls -la @H/.claude/projects/P/memory/", "@H", h.home);
+        const s = try h.do("run_command", .{ .command = cmd });
+        try has(s, "needle claude");
+        try has(s, "MEMORY.md");
+        try testing.expectEqual(@as(usize, 0), h.asked);
+    }
+    h.k.mode = .manual; // there a project's memory is shut, as ever
+    try hasNot(try h.do("read_file", .{ .path = "~/.claude/projects/P/memory/MEMORY.md" }), "needle mem");
+}
+
 test "ground: cd to a project makes it the one that is worked in, with its rules, and cd leads back" {
     var h: House = undefined;
     try h.init();
@@ -424,11 +458,13 @@ test "ground: what decides over rights asks each time, by its name, whoever writ
     try has(try h.do("write_file", .{ .path = "~/.claude/hooks/a.sh", .content = "x" }), "Created");
     try has(try h.do("write_file", .{ .path = "~/.claude/hooks/b.sh", .content = "x" }), "said no");
     try testing.expectEqual(@as(usize, 2), h.asked);
-    // keys and chats: shut, without a question
-    for ([_][]const u8{ "~/.zinc/provider-keys.json", "~/.zinc/conversations/x.jsonl" }) |p| {
-        try hasNot(try h.do("read_file", .{ .path = p }), "KEY");
-        try has(try h.do("write_file", .{ .path = p, .content = "x" }), "is not opened");
-    }
+    // keys: shut, without a question; a chat log reads in auto mode, writing it does not
+    try t.createDirPath(io, "h/.zinc/conversations");
+    try t.writeFile(io, .{ .sub_path = "h/.zinc/conversations/x.jsonl", .data = "chat words\n" });
+    try hasNot(try h.do("read_file", .{ .path = "~/.zinc/provider-keys.json" }), "KEY");
+    try has(try h.do("write_file", .{ .path = "~/.zinc/provider-keys.json", .content = "x" }), "is not opened");
+    try has(try h.do("read_file", .{ .path = "~/.zinc/conversations/x.jsonl" }), "chat words");
+    try has(try h.do("write_file", .{ .path = "~/.zinc/conversations/x.jsonl", .content = "x" }), "is not opened");
     try testing.expectEqual(@as(usize, 2), h.asked);
 }
 

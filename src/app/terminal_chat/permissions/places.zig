@@ -52,6 +52,8 @@ pub const Places = struct {
     auto: bool = false, // auto mode: only real damage is asked about (rules_auto.zig)
     kept: bool = false, // and /undo gets a copy of what a command changes in `root`
     tmp: []const []const u8 = &.{}, // Zinc's own folders for scratch files, links followed
+    grants: ?*Granted = null, // a yes in this chat: same folder, same kind (rules.zig)
+    web: bool = false, // other people's text is in the chat
 
     /// The real path behind `path` as seen from `base`; null: it cannot be told.
     pub fn real(p: *const Places, a: Allocator, base: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
@@ -272,6 +274,72 @@ pub fn ofSystem(p: []const u8) bool {
     return win and on_win.ofSystem(p);
 }
 
+/// Folders in HOME whose files hold keys or tokens, even when the names say nothing:
+/// browsers, keyrings, the CLIs of GitHub and the clouds, messaging apps' own data.
+/// The rest of `logins` (chats, histories, an agent's notes) reads free in auto mode.
+const hard_logins = [_][]const u8{
+    ".config/gh",            ".config/hub",               ".config/glab-cli",         ".config/gcloud",              ".config/rclone",               ".config/op",                ".config/sops",            ".config/github-copilot",
+    ".config/google-chrome", ".config/chromium",          ".config/BraveSoftware",    ".config/vivaldi",             ".config/microsoft-edge",       ".config/discord",           ".config/Signal",          ".config/Slack",
+    ".config/Element",       ".config/Bitwarden",         ".config/1Password",        ".config/configstore",         ".config/fish/fish_variables",  ".mozilla",                  ".zen",                    ".thunderbird",
+    ".docker",               ".terraform.d",              ".local/share/keyrings",    ".local/share/kwalletd",       ".local/share/TelegramDesktop", ".local/share/Steam/config", ".cargo/credentials.toml", ".gem/credentials",
+    // files with keys in them whatever they are called; a folder over one counts as well
+    ".zinc/providers.json",  ".q4z/providers.json",       ".zinc/provider-keys.json", ".q4z/provider-keys.json",     ".zinc/remote-auth.json",       ".q4z/remote-auth.json",     ".zinc/mcp.json",          ".q4z/mcp.json",
+    ".claude.json",          ".claude/.credentials.json", ".claude/settings.json",    ".claude/settings.local.json",
+};
+
+/// Whether `path` holds a real key, token or login: a known secret name (`isSecret`), an
+/// `auth.json`, or in a folder of `hard_logins` or a browser or keyring profile, wherever
+/// it lies under HOME (snap, flatpak). A folder over such a folder counts too: reading all
+/// of it reads that too. Only auto mode asks by this alone; other modes keep `of`.
+pub fn hardSecret(home: []const u8, path: []const u8) bool {
+    if (isSecret(path)) return true;
+    const base = std.fs.path.basename(path);
+    if (std.ascii.eqlIgnoreCase(base, "auth.json") or std.ascii.eqlIgnoreCase(base, ".auth.json")) return true;
+    // "anthropic-key", "zone-token": a bare name that says what it holds
+    if (std.mem.indexOfScalar(u8, std.mem.trimStart(u8, base, "."), '.') == null) {
+        var said = std.mem.tokenizeAny(u8, base, "-_ ");
+        while (said.next()) |w| for ([_][]const u8{ "key", "token", "secret", "apikey" }) |n| if (std.ascii.eqlIgnoreCase(w, n)) return true;
+    }
+    if (home.len == 0 or !within(path, home) or path.len < home.len) return false;
+    if (path.len == home.len) return true; // all of it, logins too
+    const rel = path[home.len + 1 ..];
+    for (hard_logins) |d| if (within(rel, d) or within(d, rel)) return true;
+    if (mac) for (mac_logins) |d| if (within(rel, d) or within(d, rel)) return true;
+    var segs = std.mem.tokenizeScalar(u8, rel, '/');
+    while (segs.next()) |seg| {
+        var words = std.mem.tokenizeAny(u8, seg, ".-_ ");
+        while (words.next()) |w| for ([_][]const u8{ "firefox", "mozilla", "librewolf", "chrome", "chromium", "brave", "vivaldi", "opera", "safari", "keyrings", "keyring", "kwalletd", "kwallet" }) |n| {
+            if (std.ascii.eqlIgnoreCase(w, n)) return true;
+        };
+        if (std.ascii.eqlIgnoreCase(seg, "google-chrome") or std.ascii.eqlIgnoreCase(seg, "microsoft-edge")) return true;
+    }
+    return false;
+}
+
+/// What a yes was given for: one kind of action in one folder, for the rest of the chat.
+pub const Granted = struct {
+    pub const Kind = enum { read, write, delete };
+    pub const One = struct { dir: []const u8, kind: Kind, web: bool };
+    items: std.ArrayList(One) = .empty, // owned
+
+    pub fn deinit(g: *Granted, a: Allocator) void {
+        for (g.items.items) |x| a.free(x.dir);
+        g.items.deinit(a);
+        g.* = .{};
+    }
+
+    /// A yes from before other people's text came into the chat does not hold for what it may want.
+    pub fn covers(g: *const Granted, kind: Kind, dir: []const u8, web: bool) bool {
+        for (g.items.items) |x| if (x.kind == kind and std.mem.eql(u8, x.dir, dir) and (x.web or !web)) return true;
+        return false;
+    }
+
+    pub fn allow(g: *Granted, a: Allocator, kind: Kind, dir: []const u8, web: bool) !void {
+        if (g.covers(kind, dir, web)) return;
+        try g.items.append(a, .{ .dir = try a.dupe(u8, dir), .kind = kind, .web = web });
+    }
+};
+
 /// Names that hold a login wherever they are.
 pub fn isSecret(path: []const u8) bool {
     var it = std.mem.tokenizeAny(u8, path, if (win) "/\\" else "/");
@@ -295,6 +363,26 @@ pub fn isSecret(path: []const u8) bool {
     var words = std.mem.tokenizeAny(u8, bare[0..dot], "-_ ");
     while (words.next()) |x| for ([_][]const u8{ "token", "tokens", "secret", "secrets", "credential", "credentials", "password", "passwords", "passwd", "apikey", "netrc" }) |s| if (std.ascii.eqlIgnoreCase(x, s)) return !std.mem.eql(u8, path, if (mac) "/private/etc/passwd" else "/etc/passwd") and !std.mem.eql(u8, path, "/etc/passwd");
     return false;
+}
+
+test "places: a real key is hard, a chat and a history are not" {
+    for ([_][]const u8{
+        "/h/auth.json",                      "/h/.ssh/id_ed25519",                "/h/.gnupg/private-keys-v1.d/k", "/h/.claude/.credentials.json", "/h/.zinc/provider-keys.json",            "/h/.zinc/remote-auth.json",
+        "/h/.config/gh/hosts.yml",           "/h/.config/gcloud/credentials.db",  "/h/.aws/credentials",           "/h/.docker/config.json",       "/h/.local/share/keyrings/login.keyring", "/h/.config/google-chrome/Default/Cookies",
+        "/h/.mozilla/firefox/x/logins.json", "/h/snap/firefox/common/.mozilla/x", "/h/.config",                    "/h/.env",                      "/h/notes/.env.local",                    "/h/.zinc/providers.json",
+        "/h/.q4z/providers.json",            "/h/.q4z",                           "/h/.claude.json",               "/h/.claude/settings.json",     "/h/notes/zone-token",                    "/h/.config/x/anthropic-key",
+        "/h",
+    }) |p| {
+        errdefer std.debug.print("{s}\n", .{p});
+        try std.testing.expect(hardSecret("/h", p));
+    }
+    for ([_][]const u8{
+        "/h/.claude/projects/P/x.jsonl", "/h/.claude/projects/P/memory/MEMORY.md", "/h/.zinc/conversations/a.jsonl", "/h/.zsh_history",
+        "/h/.config/nvim/init.lua",      "/h/notes/a.txt",                         "/h/.claude/CLAUDE.md",
+    }) |p| {
+        errdefer std.debug.print("{s}\n", .{p});
+        try std.testing.expect(!hardSecret("/h", p));
+    }
 }
 
 test {

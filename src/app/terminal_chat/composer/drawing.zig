@@ -98,6 +98,7 @@ pub fn drawView(b: *Composer, sb: *info.Bar, now: i64) !void {
         if (!waits) v.figures = figures(&nb, x.ms orelse now - x.from, if (x.key.job) 0 else sb.tokens);
         if (!x.key.job) v.thought = sb.thought();
         if (!x.key.job) v.tail = sb.tail();
+        if (!x.key.job) v.steps = sb.steps();
     }
     v.jump = b.wayBack("click");
     v.left = if (b.said_n > 0) b.said[0..b.said_n] else if (all.len > 1) try std.fmt.allocPrint(a, "{d} of {d}", .{ i + 1, all.len }) else "";
@@ -189,6 +190,7 @@ pub fn draw(b: *Composer, sb: *info.Bar) void {
         v.empty = if (b.eof) "ctrl+c closes it now" else if (waits) (if (stops) "up changes what waits" ++ text.sep ++ "esc stops the work and sends it" else "up edits what waits") else "Add a message";
         v.thought = sb.thought();
         v.tail = sb.tail();
+        v.steps = sb.steps();
         v.deep = if (b.dock.rows < 20) 0 else 3;
         v.spin = b.turn(now);
         const what = if (b.stop.load(.acquire)) "Ending the step" else if (b.eof) "Finishing this step, then it closes" else if (b.auditing) checking orelse "Trying a finding" else sb.now();

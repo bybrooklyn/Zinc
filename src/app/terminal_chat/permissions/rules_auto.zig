@@ -81,7 +81,10 @@ fn byName(r: []const u8) bool {
 pub fn write(c: *Ctx, path: []const u8, add: bool) !?Verdict {
     return switch (try look(c, path)) {
         .fine => .run,
-        .over => if (add) .run else .{ .ask = try std.fmt.allocPrint(c.a, "It writes over {s}, and /undo has no copy of that.", .{path}) },
+        .over => if (add or try c.granted(path, .write)) .run else blk: {
+            try c.noteAskedPath(path, .write);
+            break :blk .{ .ask = try std.fmt.allocPrint(c.a, "It writes over {s}, and /undo has no copy of that.", .{path}) };
+        },
         .starts => .{ .ask = try std.fmt.allocPrint(c.a, "It changes which programs start later: {s}.", .{path}) },
         .no => null,
     };

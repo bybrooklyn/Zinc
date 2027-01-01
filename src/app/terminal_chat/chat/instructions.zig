@@ -35,6 +35,7 @@ pub fn setTools(c: *Chat) void {
     k.own = c.eng.remote.far() == null;
     if (k.symbol == null) k.symbol = @import("../coding/servers.zig").offered(k, std.heap.page_allocator) catch false;
     var zincs = coder_zig.toolsJson(.{ .run = k.cache != null, .user = k.user, .skill = c.skills.rules.len > 0, .far = c.eng.remote.far() != null, .symbol = k.symbol.?, .screen = @import("../../../agent_tools/permissions/settings.zig").screen(), .whole = k.whole });
+    if (c.agents.all.len > 0) zincs = @import("../extensions/claude_agents.zig").with(std.heap.page_allocator, zincs) catch zincs;
     c.memory.offered = c.memory.on and k.user; // (with nobody there to see what it notes, it notes nothing)
     if (c.memory.offered) zincs = @import("../memory/memory_tool.zig").with(std.heap.page_allocator, zincs) catch zincs;
     // (a plugin's tools are commands: without a sandbox there are none; kept as long as the program)
@@ -78,12 +79,12 @@ pub fn systemFor(c: *const Chat, a: std.mem.Allocator, far: bool, self: []const 
     const p = std.mem.trim(u8, c.instructions.text, " \t\r\n");
     const k = c.coder;
     const own_ = if (far and c.coder_far.len > 0) c.coder_far else c.coder_text;
-    const names = if (k != null and (c.skills.rules.len > 0 or p.len > 0 or k.?.ground != null)) @import("../prompt.zig").names(k.?.runs()) else "";
+    const names = if (k != null and (c.skills.rules.len > 0 or c.agents.rules.len > 0 or p.len > 0 or k.?.ground != null)) @import("../prompt.zig").names(k.?.runs()) else "";
     // (Zinc's server adds the guard itself)
     // (last, for it is another one in every chat: all before it has been read)
     const notes = if (k == null or !c.memory.on) "" else if (far) c.memory.far else c.convo.notes orelse c.memory.own;
     const at = if (far) "" else c.coder_here; // (the user's own words are the folder's, or this chat's: behind it)
-    const parts = [_][]const u8{ if (c.bare) bare_rules else "", if (at.len > 0) "" else u, own_, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../../agent_tools/permissions/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
+    const parts = [_][]const u8{ if (c.bare) bare_rules else "", if (at.len > 0) "" else u, own_, at, if (at.len > 0) u else "", self, if (far and k != null) @import("../../../agent_tools/permissions/guard.zig").short else "", names, if (k != null) c.skills.rules else "", if (k != null) c.agents.rules else "", if (std.mem.indexOf(u8, u, p) != null) "" else p, notes };
     var joined: std.ArrayList(u8) = .empty;
     errdefer joined.deinit(a);
     for (parts) |x| if (x.len > 0) {

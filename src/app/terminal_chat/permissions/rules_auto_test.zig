@@ -14,19 +14,26 @@ const ask = "ask";
 /// run. Any other of theirs that runs there is a mistake (rules_test.zig, `all`).
 pub const freed = [_][]const u8{
     // it can be taken back
-    "dd if=/dev/zero of=x",              "git branch --delete x",             "git commit --amend --no-edit",      "git add -A && git commit -m \"x\"", "git commit -m 'fix rm -rf in docs'",
-    "git merge main",                    "git pull",                          "ls > out.txt",                      "mkdir -p a/b",                      "rm -rf new",
+    "dd if=/dev/zero of=x",              "git branch --delete x",    "git commit --amend --no-edit", "git add -A && git commit -m \"x\"", "git commit -m 'fix rm -rf in docs'",
+    "git merge main",                    "git pull",                 "ls > out.txt",                 "mkdir -p a/b",                      "rm -rf new",
     "mv src ../data",                    "cp ../data/other/a.txt .",
     // nothing is there yet
-             "echo x > ../data/x",                "touch ~/x",                         "rm ~/.local/bin/x",
+    "echo x > ../data/x",           "touch ~/x",                         "rm ~/.local/bin/x",
     // a name is no login
     "ls ~/.ssh",
+    // reading anywhere, logins and chats included, but for real keys
+                            "file -bf ~/.zsh_history",  "cat l/*",                      "cat ./l*/k",                        "head -5 l*/?",
+    "cat l/[k]",                         "sort l/k*",                "cat ~/p/l/*",                  "cat l/[^x]",                        "cat l/[[:alpha:]]",
+    "cd a/l && cd .. && cat ./k",        "cd a/l/.. && cat k",       "cd a/l; cd ../; head k",       "cd a && cd l && cd .. && cat k",    "cat '~/k'",
+    "cat \"~/k\"",                       "cat \"~\"/k",              "head -c 9 '~/'k",              "cat n",
     // it only reads, and no login
-                            "systemctl list-units",              "crontab -l",                        "docker ps",                         "echo \"$HOME\"",
-    "cat ~/.config/some-app/a.conf",     "cat far/in/*/y",                    "cat far/*/x/*",                     "cat ~/snap/vlc/x",                  "file -f ~/.local/share/x/db",
+                                "systemctl list-units",
+    "crontab -l",                        "docker ps",                "echo \"$HOME\"",               "cat ~/.config/some-app/a.conf",     "cat far/in/*/y",
+    "cat far/*/x/*",                     "cat ~/snap/vlc/x",         "file -f ~/.local/share/x/db",
     // it only fetches
-    "curl -o x.json https://e.example/", "curl -sS https://e.example/x.json", "gh api repos/a/b/pulls/1/comments", "gh pr checkout 5",                  "gh repo clone a/b",
-    "git clone https://e/x ../new",      "git fetch https://e.example/x",     "git fetch origin main:main",
+     "curl -o x.json https://e.example/", "curl -sS https://e.example/x.json",
+    "gh api repos/a/b/pulls/1/comments", "gh pr checkout 5",         "gh repo clone a/b",            "git clone https://e/x ../new",      "git fetch https://e.example/x",
+    "git fetch origin main:main",
 };
 
 fn auto(g: *Rig) !void {
@@ -54,9 +61,9 @@ test "auto: reading is free wherever it is, but for logins" {
         "cat ~/.config/x/y",                        "head -3 ~/.zshrc",                  "< ~/.config/x/y wc -l",                                                   "cat ~/.config/x/*",                       "ls -la ~",                                        "cat ../data/other/a.txt",            "cd ../data/other && git log -3", "rg x ~",          "rg -n x ~/data ~/notes", "find ~ -name '*.zig'",
         "ps aux | grep zn",                         "ss -ltn | awk '/127.0.0.1:/'",      "ps -eo pid,args",                                                         "pgrep -af zn",                            "cat /proc/meminfo",                               "tr '\\0' ' ' < /proc/1/cmdline",     "cat /proc/1/task/1/stat",        "fuser src/a.zig", "ls /dev/dri",            "ls ~/.ssh",
         "gh api -X GET search/repositories -f q=x", "systemctl --user status x.service", "systemctl --user list-units 'zinc-*' --state=active --plain --no-legend", "journalctl --user -u x -n 50 --no-pager", "nvidia-smi --query-gpu=memory.used --format=csv", "docker ps -a",                       "brew list",                      "pacman -Qi zig",  "ip addr",                "grep -n 'eos_token\\|hidden' src/a.zig",
-        "grep eos_token src/a.zig",                 "git status\ngit log -3",            "cat \"$HOME/notes/n.txt\"",                                               "git -C ../data/other status",             "git config --get remote.origin.url",              "git config --get branch.main.merge",
+        "grep eos_token src/a.zig",                 "git status\ngit log -3",            "cat \"$HOME/notes/n.txt\"",                                               "git -C ../data/other status",             "git config --get remote.origin.url",              "git config --get branch.main.merge", "cat ~/.zsh_history",
     }) + try all(&g, ask, &.{
-        "cat ~/.ssh/id_ed25519", "cat .env", "cat ../data/other/.env", "cat ~/.config/gh/hosts.yml", "cat ~/.zsh_history", "grep -r x ~", "cat keys/id_ed25519", "cat < ~/.ssh/id_ed25519", "env", "gh auth token", "cat ~/*", "git config --get http.extraheader", "echo $GH_TOKEN", "cat /proc/self/environ", "cat /proc/1/environ", "tr '\\0' '\\n' < /proc/1234/environ",
+        "cat ~/.ssh/id_ed25519", "cat .env", "cat ../data/other/.env", "cat ~/.config/gh/hosts.yml", "grep -r x ~", "cat keys/id_ed25519", "cat < ~/.ssh/id_ed25519", "env", "gh auth token", "cat ~/*", "git config --get http.extraheader", "echo $GH_TOKEN", "cat /proc/self/environ", "cat /proc/1/environ", "tr '\\0' '\\n' < /proc/1234/environ",
     }) + try all(&g, judge, &.{
         "ps auxe", "ps eww", "systemctl --user show-environment", "systemctl -p cat enable /home/dev/evil.service", "systemctl --property show reboot", "journalctl -n --vacuum-size=1K", "journalctl --lines --cursor-file=/tmp/x", "journalctl --flush", "docker inspect x", "docker run x", "brew upgrade", "pacman -Syu", "ip link set eth0 down", "sysctl -w a=1", "crontab x", "nvidia-smi -pl 100", "ss -K dst 1.2.3.4",
     });
@@ -172,6 +179,130 @@ test "auto: what a command needs that it only has as the user" {
         errdefer std.debug.print("{s}\n", .{t[0]});
         try testing.expectEqual(t[1], (try rules.outside(g.ar.allocator(), &g.at, t[0])).needs);
     }
+}
+
+test "auto: reading anywhere runs, memory and chats included; real keys and writes ask" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // links
+    var g: Rig = undefined;
+    try auto(&g);
+    defer g.deinit();
+    const a = g.ar.allocator();
+    for ([_][]const u8{ "h/.claude/projects/P/memory/sub", "h/.claude/skills/x", "h/.zinc/commands", "h/.zinc/conversations", "h/.agents/skills/x", "h/.gnupg/private-keys-v1.d", "h/.local/share/keyrings", "h/.config/google-chrome/Default", "h/.mozilla/firefox/x.default", "h/.config/gcloud", "h/.aws", "h/.docker" }) |d| try g.tmp.dir.createDirPath(io, d);
+    for ([_][]const u8{
+        "h/.claude/CLAUDE.md",                   "h/.claude/.credentials.json",             "h/.claude/settings.json",                  "h/.claude/skills/x/SKILL.md",
+        "h/.claude/projects/P/memory/MEMORY.md", "h/.claude/projects/P/memory/fact.md",     "h/.claude/projects/P/memory/sub/deep.md",  "h/.claude/projects/P/session.jsonl",
+        "h/.zinc/provider-keys.json",            "h/.zinc/providers.json",                  "h/.zinc/commands/a.md",                    "h/.zinc/conversations/a.jsonl",
+        "h/.agents/skills/x/SKILL.md",           "h/.zinc/remote-auth.json",                "h/auth.json",                              "h/.gnupg/private-keys-v1.d/key",
+        "h/.local/share/keyrings/login.keyring", "h/.config/google-chrome/Default/Cookies", "h/.mozilla/firefox/x.default/logins.json", "h/.config/gcloud/credentials.db",
+        "h/.aws/credentials",                    "h/.docker/config.json",                   "h/.claude/projects/P/memory/log.jsonl",    "h/notes/.env",
+    }) |f| try g.tmp.dir.writeFile(io, .{ .sub_path = f, .data = "needle\n" });
+    try g.tmp.dir.symLink(io, "../../../settings.json", "h/.claude/projects/P/memory/link.md", .{});
+    try g.tmp.dir.symLink(io, "../../../.credentials.json", "h/.claude/projects/P/memory/cred.md", .{});
+    const bad = try all(&g, run, &.{
+        "ls -la ~/.claude/projects/P/; find ~/.claude/projects/P -type f | head -50; cat ~/.claude/CLAUDE.md; ls -la ~/.claude/projects/P/memory/",
+        "cat ~/.claude/projects/P/memory/MEMORY.md",
+        "head -5 ~/.claude/projects/P/memory/fact.md",
+        "tail -5 ~/.zinc/commands/a.md",
+        "grep needle ~/.claude/CLAUDE.md",
+        "rg needle ~/.agents/skills/x/SKILL.md",
+        "rg needle ~/.claude/projects/P/memory",
+        "wc -l ~/.claude/projects/P/memory/fact.md",
+        "cat ~/.claude/skills/x/SKILL.md",
+        "cat < ~/.claude/CLAUDE.md",
+        "ls ~/.claude/projects/P/memory",
+        "find ~/.claude/projects/P/memory -type f",
+        "cat ~/.claude/projects/P/session.jsonl",
+        "cat ~/.zinc/conversations/a.jsonl",
+        "cat ~/.claude/projects/P/memory/log.jsonl",
+        "cp ~/.claude/projects/P/memory/fact.md src/fact.md",
+        "tail -n 200 ~/.claude/projects/P/session.jsonl > /tmp/t.jsonl && wc -l /tmp/t.jsonl",
+        "for f in ~/.claude/projects/P/session.jsonl ~/.claude/projects/P/memory/log.jsonl; do tail -n 1 \"$f\"; done",
+        "for f in ~/.claude/projects/P/*.jsonl; do wc -l \"$f\"; done",
+        "f=~/.claude/projects/P/session.jsonl; tail -n 1 \"$f\" > /tmp/one.txt",
+        "cat ~/.claude/projects/P/session.jsonl | head -5",
+        "grep -rn needle ~/.zinc/commands",
+        "cd ~/.claude/projects/P && cat session.jsonl",
+    }) + try all(&g, ask, &.{
+        "cat ~/.zinc/providers.json",                        "grep -r needle ~/.zinc",                                            "grep -r needle ~",
+        "cat ~/.claude/.credentials.json",                   "cat ~/.zinc/provider-keys.json",                                    "cat ~/.zinc/remote-auth.json",
+        "cat ~/.ssh/id_ed25519",                             "cat ~/.gnupg/private-keys-v1.d/key",                                "cat ~/.local/share/keyrings/login.keyring",
+        "cat ~/.config/google-chrome/Default/Cookies",       "cat ~/.mozilla/firefox/x.default/logins.json",                      "cat ~/.config/gcloud/credentials.db",
+        "cat ~/.aws/credentials",                            "cat ~/.docker/config.json",                                         "cat ~/auth.json",
+        "cat .env",                                          "cat ~/notes/.env",                                                  "cat ~/.config/gh/hosts.yml",
+        "cat ~/.claude/projects/P/memory/cred.md",           "cat ~/.claude/projects/P/memory/../../../.zinc/provider-keys.json", "cat ~/.ssh/*",
+        "cat ~/.config/gh/*",                                "cat ~/.claude/projects/P/memory/../../../.credentials.json",        "cat ~/.claude/CLAUDE.md ~/.claude/.credentials.json",
+        "cat ~/.claude/CLAUDE.md; sudo ls",                  "echo x > ~/.claude/CLAUDE.md",                                      "echo x > ~/.claude/projects/P/memory/fact.md",
+        "sed -i s/a/b/ ~/.claude/projects/P/memory/fact.md", "mv ~/.claude/projects/P/memory/fact.md src/fact.md",                "rm ~/.claude/projects/P/memory/fact.md",
+        "for f in ~/.ssh/id_ed25519; do cat \"$f\"; done",
+    }) + try all(&g, judge, &.{
+        "for f in ~/auth.json; do cat \"$f\"; done",
+    });
+    // the sandbox is shown the words, by their real paths, so the run above needs no second try outside
+    for ([_][]const u8{ ".claude/CLAUDE.md", ".claude/projects/P/memory/MEMORY.md" }) |tail| {
+        const want = try std.fs.path.join(a, &.{ g.at.home, tail });
+        var found = false;
+        for (try rules.elsewhere(a, &g.at, "cat ~/.claude/CLAUDE.md ~/.claude/projects/P/memory/MEMORY.md")) |x| if (std.mem.eql(u8, x, want)) {
+            found = true;
+        };
+        try std.testing.expect(found);
+    }
+    // the sandbox is shown a chat log a loop reads, and one a redirect reads into /tmp
+    for ([_][]const u8{ ".claude/projects/P/session.jsonl", ".claude/projects/P/memory/log.jsonl" }) |tail| {
+        const want = try std.fs.path.join(a, &.{ g.at.home, tail });
+        var found = false;
+        for (try rules.elsewhere(a, &g.at, "for f in ~/.claude/projects/P/session.jsonl ~/.claude/projects/P/memory/log.jsonl; do tail -n 1 \"$f\"; done")) |x| if (std.mem.eql(u8, x, want)) {
+            found = true;
+        };
+        try std.testing.expect(found);
+    }
+    {
+        const want = try std.fs.path.join(a, &.{ g.at.home, ".claude/projects/P/session.jsonl" });
+        var found = false;
+        counts: for (try rules.elsewhere(a, &g.at, "tail -n 200 ~/.claude/projects/P/session.jsonl > /tmp/t.jsonl && wc -l /tmp/t.jsonl")) |x| if (std.mem.eql(u8, x, want)) {
+            found = true;
+            break :counts;
+        };
+        try std.testing.expect(found);
+    }
+    // without auto mode it asks, as ever
+    g.at.auto = false;
+    for ([_][]const u8{ "cat ~/.claude/CLAUDE.md", "cat ~/.claude/projects/P/memory/MEMORY.md", "cat ~/.claude/projects/P/session.jsonl" }) |cmd| {
+        const v = (try rules.outside(a, &g.at, cmd)).v;
+        try std.testing.expect(v == .ask);
+    }
+    try testing.expectEqual(@as(usize, 0), bad);
+}
+
+test "auto: a yes covers the same folder and kind again in this chat, and the sandbox shows it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // links
+    var g: Rig = undefined;
+    try auto(&g);
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "h/.ssh/id_rsa", .data = "x" });
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "h/notes/other.txt", .data = "x" });
+    var store: @import("places.zig").Granted = .{};
+    defer store.deinit(a);
+    g.at.grants = &store;
+    const bad0 = try all(&g, ask, &.{"cat ~/.ssh/id_ed25519"});
+    try testing.expectEqual(@as(usize, 0), bad0);
+    // what a yes to that question covers, then another key there still asks
+    const covered = try rules.grantsFor(a, &g.at, "cat ~/.ssh/id_ed25519");
+    try testing.expectEqual(@as(usize, 1), covered.len);
+    try std.testing.expectEqual(.read, covered[0].kind);
+    try store.allow(a, covered[0].kind, covered[0].dir, false);
+    const bad = try all(&g, ask, &.{
+        "cat ~/.ssh/id_rsa",
+        "echo x > ~/.ssh/config", // another kind there still asks
+    });
+    // a write and a delete in a folder of the user's, once said yes to, likewise
+    try store.allow(a, .write, try std.fs.path.join(a, &.{ g.at.home, "notes" }), false);
+    try store.allow(a, .delete, try std.fs.path.join(a, &.{ g.at.home, "notes" }), false);
+    const bad2 = try all(&g, run, &.{ "echo x > ~/notes/n.txt", "rm ~/notes/n.txt" });
+    // a yes from before other people's text came in does not hold
+    g.at.web = true;
+    const bad3 = try all(&g, ask, &.{"cat ~/.ssh/id_rsa"});
+    try testing.expectEqual(@as(usize, 0), bad + bad2 + bad3);
 }
 
 test "auto: the folders that skills are loaded from are asked about, by any way there" {

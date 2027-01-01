@@ -15,6 +15,7 @@ const eql = std.mem.eql;
 const Yes = struct { to: []const u8, web: bool }; // web: other people's text was in the chat by then
 
 pub const Quiet = struct {
+    folders: places.Granted = .{}, // a yes: same folder and kind again in this chat (places.zig)
     yes: std.ArrayList(Yes) = .empty, // owned
     ran: [32]u64 = @splat(0), // the last commands that had their try the usual way
     at: usize = 0,
@@ -25,7 +26,13 @@ pub const Quiet = struct {
     pub fn deinit(q: *Quiet, gpa: Allocator) void {
         for (q.yes.items) |y| gpa.free(y.to);
         q.yes.deinit(gpa);
+        q.folders.deinit(gpa);
         q.* = .{};
+    }
+
+    /// Remember what a yes to `cmd` covers: its folders and kinds (rules.zig, `grantsFor`).
+    pub fn remember(q: *Quiet, gpa: Allocator, a: Allocator, at: *const places.Places, cmd: []const u8, web: bool) !void {
+        for (try rules.grantsFor(a, at, cmd)) |x| try q.folders.allow(gpa, x.kind, x.dir, web);
     }
 
     /// What was said yes to, by the question's title or by what a command is told to do. A yes from before
@@ -68,7 +75,7 @@ pub const Quiet = struct {
 
 /// Whether a title says all that its yes would be for: "Run this with pass?" does not say which password.
 pub fn whole(title: []const u8) bool {
-    return title.len > 0 and !std.mem.startsWith(u8, title, "Run this") and std.mem.indexOf(u8, title, "sudo") == null;
+    return title.len > 0 and !std.mem.startsWith(u8, title, "Run this") and !std.mem.startsWith(u8, title, "Can I run this") and std.mem.indexOf(u8, title, "sudo") == null;
 }
 
 /// Somebody is there, and wants to be asked about real damage only.
@@ -80,6 +87,8 @@ pub fn on(c: *const Coder, sink: Sink) bool {
 pub fn look(c: *Coder, at: places.Places) places.Places {
     var p = at;
     p.auto = true;
+    p.grants = &c.quiet.folders;
+    p.web = c.web;
     p.kept = !c.bare() and c.project.undo.base.len > 0;
     p.undo = if (p.kept) &c.project.undo else null;
     return p;
@@ -134,7 +143,7 @@ pub fn alike(c: *Coder, a: Allocator, title: []const u8, key: []const u8) ![]con
 pub fn many(a: Allocator, title: []const u8, key: []const u8, n: usize) ![]const u8 {
     if (eql(u8, key, "git push")) return if (n == 1) "Push this branch?" else std.fmt.allocPrint(a, "Push {d} branches?", .{n});
     const one = if (title.len > 0) title else if (key.len > 0 and key.len <= 40) try std.fmt.allocPrint(a, "Run {s}?", .{key}) else return "";
-    if (n == 1 or std.mem.startsWith(u8, one, "Let ")) return one;
+    if (n == 1 or std.mem.startsWith(u8, one, "Can I read ") or std.mem.startsWith(u8, one, "Can I change ")) return one;
     return std.fmt.allocPrint(a, "{s} {d} times?", .{ std.mem.trimEnd(u8, one, "?"), n });
 }
 
@@ -178,7 +187,7 @@ test "quiet: a yes holds for its kind, but not for what text from the web may wa
     for (20..60) |i| q.note(&.{@intCast(i)});
     try std.testing.expect(!q.tried("make"));
     for ([_][]const u8{ "", "Run this with pass?", "Run sudo ls?" }) |t| try std.testing.expect(!whole(t));
-    for ([_][]const u8{ "Run git push --force?", "Let this use ~/.netrc?" }) |t| try std.testing.expect(whole(t));
+    for ([_][]const u8{ "Run git push --force?", "Can I read .netrc in ~?" }) |t| try std.testing.expect(whole(t));
 }
 
 test "quiet: one question for several of a kind says how many" {
@@ -186,8 +195,8 @@ test "quiet: one question for several of a kind says how many" {
     defer ar.deinit();
     const a = ar.allocator();
     for ([_]struct { []const u8, []const u8, usize, []const u8 }{
-        .{ "", "git push", 3, "Push 3 branches?" },                     .{ "", "git push", 1, "Push this branch?" },     .{ "Run gh issue create?", "", 2, "Run gh issue create 2 times?" },
-        .{ "Let this use ~/.netrc?", "", 2, "Let this use ~/.netrc?" }, .{ "", "gh pr create", 1, "Run gh pr create?" }, .{ "", "", 1, "" },
+        .{ "", "git push", 3, "Push 3 branches?" },                       .{ "", "git push", 1, "Push this branch?" },     .{ "Run gh issue create?", "", 2, "Run gh issue create 2 times?" },
+        .{ "Can I read .netrc in ~?", "", 2, "Can I read .netrc in ~?" }, .{ "", "gh pr create", 1, "Run gh pr create?" }, .{ "", "", 1, "" },
     }) |t| try std.testing.expectEqualStrings(t[3], try many(a, t[0], t[1], t[2]));
 }
 

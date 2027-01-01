@@ -79,6 +79,41 @@ pub fn own(home: []const u8, path: []const u8) Own {
     return .shut;
 }
 
+/// Reading only, in auto mode: what `own` calls words in ~/.claude, ~/.zinc or ~/.agents, and the
+/// text Claude Code kept in ~/.claude/projects/*/memory. A chat log is never words, and a name that
+/// holds a login is not either. `own` still decides over writes.
+pub fn readWords(home: []const u8, path: []const u8) bool {
+    if (places.hardSecret(home, path) or std.ascii.endsWithIgnoreCase(path, ".jsonl")) return false;
+    var b: [2048]u8 = undefined;
+    const rel = below(home, path, &b) orelse return false;
+    var it = std.mem.tokenizeScalar(u8, rel, '/');
+    const top = it.next() orelse return false;
+    for (agents.names) |d| {
+        if (std.ascii.eqlIgnoreCase(top, d)) break;
+    } else return false;
+    if (own(home, path) == .words) return true;
+    if (!std.ascii.eqlIgnoreCase(top, ".claude")) return false;
+    const projects = it.next() orelse return false;
+    const project = it.next() orelse return false;
+    const memory = it.next() orelse return false;
+    return std.ascii.eqlIgnoreCase(projects, "projects") and
+        !std.mem.eql(u8, project, ".") and !std.mem.eql(u8, project, "..") and
+        std.ascii.eqlIgnoreCase(memory, "memory");
+}
+
+/// ~/.claude/projects/<one project>: the folder whose memory/ a listing may go into.
+pub fn memoryProject(home: []const u8, path: []const u8) bool {
+    var b: [2048]u8 = undefined;
+    const rel = below(home, path, &b) orelse return false;
+    var it = std.mem.tokenizeScalar(u8, rel, '/');
+    const top = it.next() orelse return false;
+    const projects = it.next() orelse return false;
+    const project = it.next() orelse return false;
+    if (it.next() != null) return false;
+    return std.ascii.eqlIgnoreCase(top, ".claude") and std.ascii.eqlIgnoreCase(projects, "projects") and
+        !std.mem.eql(u8, project, ".") and !std.mem.eql(u8, project, "..");
+}
+
 /// Why a file of `rights` is asked about, by its name.
 pub fn why(a: Allocator, home: []const u8, path: []const u8) ![]const u8 {
     const x = std.fs.path.basename(path);
@@ -278,6 +313,31 @@ test "dots: what lies in the folders of Zinc and Claude Code themselves" {
     defer ar.deinit();
     try std.testing.expectEqualStrings("It changes what may run without asking: ~/.claude/settings.json.", try why(ar.allocator(), "/h", "/h/.claude/settings.json"));
     try std.testing.expectEqualStrings("It changes which programs start by themselves: ~/.claude/hooks/a.sh.", try why(ar.allocator(), "/h", "/h/.claude/hooks/a.sh"));
+}
+
+test "dots: reading words and a project's memory, nothing that holds a login or a chat" {
+    for ([_][]const u8{
+        "/h/.claude/CLAUDE.md",                   "/h/.claude/skills/x/SKILL.md",             "/h/.zinc/commands/a.md",       "/h/.agents/rules/r.txt",
+        "/h/.claude/projects/p/memory/MEMORY.md", "/h/.claude/projects/p/memory/sub/fact.md", "/h/.claude/projects/p/memory",
+    }) |p| {
+        errdefer std.debug.print("{s}\n", .{p});
+        try std.testing.expect(readWords("/h", p));
+    }
+    for ([_][]const u8{
+        "/h/.claude/.credentials.json",           "/h/.zinc/provider-keys.json",       "/h/.zinc/remote-auth.json",              "/h/.claude/settings.json",
+        "/h/.claude/settings.local.json",         "/h/.zinc/providers.json",           "/h/.zinc/conversations/a.jsonl",         "/h/.claude/projects/p/y.jsonl",
+        "/h/.claude/projects/p/memory/log.JSONL", "/h/.claude/projects/p/memory/.env", "/h/.claude/projects/p/memory/token.txt", "/h/.claude/hooks/a.sh",
+        "/h/.claude/projects/p/other.md",         "/h/.q4z/commands/a.md",             "/h/.ssh/id_ed25519",                     "/h/.config/gh/hosts.yml",
+        "/h/.claude/skills/x/.env",
+    }) |p| {
+        errdefer std.debug.print("{s}\n", .{p});
+        try std.testing.expect(!readWords("/h", p));
+    }
+    try std.testing.expect(memoryProject("/h", "/h/.claude/projects/p"));
+    try std.testing.expect(!memoryProject("/h", "/h/.claude/projects/p/memory"));
+    try std.testing.expect(!memoryProject("/h", "/h/.claude/projects"));
+    // a write there is still shut to `own`, as ever
+    try std.testing.expectEqual(Own.shut, own("/h", "/h/.claude/projects/p/memory/MEMORY.md"));
 }
 
 test "dots: the question names a few and counts the rest" {

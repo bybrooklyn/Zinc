@@ -187,9 +187,9 @@ test "the question speaks of logins only for a command that has them" {
     const once = @import("../turn.zig").once;
     const ours = @import("../turn.zig").ours;
     _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
-    try std.testing.expectEqualStrings("Run this?", seen.text);
+    try std.testing.expectEqualStrings("Can I run this?", seen.text);
     _ = try s.approve.?(s.ctx, "run_command", "{\"why\":\"x\",\"always\":\"git push\",\"logins\":true}", ours);
-    try std.testing.expectEqualStrings("Run this?", seen.text);
+    try std.testing.expectEqualStrings("Can I run this?", seen.text);
     // what it is about stands in the question and not above it, once
     try s.diff.?(s.ctx, "make\nclean", "");
     _ = try s.approve.?(s.ctx, once, "{\"why\":\"x\",\"always\":\"\",\"logins\":false}", ours);
@@ -295,6 +295,69 @@ test "what a running command prints shows in its last rows, a progress bar as it
     try std.testing.expectEqualStrings("Running make", d.now(&b, &t, &q, 40).what);
     try s.tool_start.?(s.ctx, "Checking a.py");
     try std.testing.expectEqualStrings("", d.now(&b, &t, &q, 40).tail);
+}
+
+test "live line: a shell line is said in plain words, by the program it ends up running" {
+    var b: [192]u8 = undefined;
+    const tail = "/home/u/.claude/projects/P/768fb8b1-3de9-4a5b-9c9d-0123456789ab.jsonl";
+    for ([_][2][]const u8{
+        .{ "make", "Running make" },
+        .{ "cat MEMORY.md", "Reading MEMORY.md" },
+        .{ "head -20 src/a.zig", "Reading src/a.zig" },
+        .{ "grep -rn needle src", "Searching for needle" },
+        .{ "rg 'hello world' .", "Searching for hello world" },
+        .{ "git status --short", "Checking git" },
+        .{ "git -C repo log --oneline -3", "Checking git" },
+        .{ "git push", "Running git push" },
+        .{ "ls -la", "Listing ." },
+        .{ "cd repo && cat MEMORY.md", "Reading MEMORY.md" },
+        .{ "F=/home/u/x FOO=1 make", "Running make" },
+        .{ "cd x; FOO=1 make test 2>&1 | tail -5", "Running make test" },
+        .{ "for i in 1 2 3; do grep needle f; done", "Searching for needle" },
+        .{ "for i in $(seq 1 60); do sleep 1; done", "Running sleep 1" },
+        .{ "timeout 20 python3 -m unittest tests.test_store", "Running python3 -m unittest" },
+        .{ "sudo -n make test", "Running make test" },
+        .{ "curl -s https://a.org/b", "Fetching a.org/b" },
+        .{ "tail -20 /home/u/.claude/projects/P/768fb8b1-3de9-4a5b-9c9d-0123456789ab.jsonl", "Running tail on 768fb8b1….jsonl" },
+    }) |x| {
+        const got = Display.plainTask(&b, x[0]);
+        errdefer std.debug.print("{s}: {s}\n", .{ x[0], got });
+        try std.testing.expectEqualStrings(x[1], got);
+    }
+    // the assignment in the screenshot, with the file it tails
+    const cmd = try std.fmt.bufPrint(&b, "F={s} tail -f {s}", .{ tail, tail });
+    try std.testing.expectEqualStrings("Running tail on 768fb8b1….jsonl", Display.plainTask(&b, cmd));
+}
+
+test "live line: the steps stand over it while a turn runs, and fold into the count when it speaks" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .width = 80, .gpa = std.testing.allocator, .docked = true };
+    defer d.deinit();
+    const s = d.sink();
+    var above: [1200]u8 = undefined;
+    var b: [256]u8 = undefined;
+    var t: [600]u8 = undefined;
+    var q: [900]u8 = undefined;
+    const tail = "/home/u/.claude/projects/P/768fb8b1-3de9-4a5b-9c9d-0123456789ab.jsonl";
+    d.begin();
+    try std.testing.expectEqualStrings("", d.stepsAbove(&above, 80));
+    try s.tool_start.?(s.ctx, "Reading MEMORY.md");
+    try std.testing.expectEqualStrings("Reading MEMORY.md\n", d.stepsAbove(&above, 80));
+    try s.tool.?(s.ctx, "{\"name\":\"read_file\",\"arguments\":{\"path\":\"MEMORY.md\"}}", "Read MEMORY.md, 3 lines", "", true, 5);
+    try std.testing.expectEqualStrings("Read MEMORY.md, 3 lines\n", d.stepsAbove(&above, 80));
+    var run: [300]u8 = undefined;
+    try s.tool_start.?(s.ctx, try std.fmt.bufPrint(&run, "Run F={s} tail -n 20 {s}", .{ tail, tail }));
+    try std.testing.expectEqualStrings("Running tail on 768fb8b1….jsonl", d.now(&b, &t, &q, 80).what);
+    try std.testing.expectEqualStrings("Read MEMORY.md, 3 lines\nRunning tail on 768fb8b1….jsonl\n", d.stepsAbove(&above, 80));
+    var sum: [300]u8 = undefined;
+    try s.tool.?(s.ctx, "{\"name\":\"run_command\",\"arguments\":{\"command\":\"tail\"}}", try std.fmt.bufPrint(&sum, "Ran F={s} tail -n 20 {s}", .{ tail, tail }), "", true, 5);
+    try std.testing.expectEqualStrings("Read MEMORY.md, 3 lines\nRan tail on 768fb8b1….jsonl\n", d.stepsAbove(&above, 80));
+    // (the turn speaks: the steps are gone, and the usual count stands in their place)
+    out.clearRetainingCapacity();
+    try s.text(s.ctx, "Done.\n");
+    try std.testing.expectEqualStrings("", d.stepsAbove(&above, 80));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Read 1 file, ran 1 command") != null);
 }
 
 test "a step begins anew with what runs, not with its words: the same command twice is two, a file's next line is none" {

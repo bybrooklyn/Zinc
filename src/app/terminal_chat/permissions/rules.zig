@@ -6,6 +6,7 @@ const std = @import("std");
 const words_zig = @import("words.zig");
 const places = @import("places.zig");
 const git = @import("rules_git.zig");
+const dots_zig = @import("dots.zig");
 const net = @import("rules_net.zig");
 const reads_only = @import("rules/only_reads.zig");
 const links = @import("rules_links.zig");
@@ -54,9 +55,11 @@ pub const Ctx = struct {
     sets: std.ArrayList(words_zig.Set) = .empty,
     temp: bool = false, // `mktemp` runs in it
     shallow: bool = false, // the program leaves hidden folders out
+    words_ok: bool = false, // this program only reads (cat, rg, ls): an agent's words may be read in auto mode
     depth: usize = 0,
     text: []const u8 = "",
     seen: ?*std.ArrayList([]const u8) = null, // the ordinary files and folders elsewhere that it names
+    asked: ?*std.ArrayList(places.Granted.One) = null, // the folders and kinds a yes here would cover
     veiled: ?*std.ArrayList([]const u8) = null, // and the others of the home: the sandbox does not show them
     each: ?*std.ArrayList([]const Word) = null, // its commands, out of their wrappers
     sent: ?*std.ArrayList(Sent) = null, // its git and gh commands, and where each runs
@@ -99,7 +102,21 @@ pub const Ctx = struct {
             if (c.at.auto and p == .inside) if (try c.at.real(c.a, b, path)) |r| if (c.at.temp(r) and !places.within(r, c.at.root) and !(@import("builtin").os.tag == .linux and places.within(r, "/tmp"))) auto.needs(c, .user);
             if (@backingInt(p) > @backingInt(places.Place.plain) or (places.within(path, "/tmp") and !places.within(path, c.at.root))) c.far = true;
             if (p == .plain) if (c.seen) |l| if (try c.at.real(c.a, b, path)) |x| try l.append(c.a, x);
-            if (c.veiled) |l| if (p == .hidden or p == .login or p == .secret or p == .above) if (try c.at.real(c.a, b, path)) |x| if (places.within(x, c.at.home) and try c.at.exists(c.a, &.{x})) {
+            // an agent's words the sandbox shows too, by their real path: links there are followed
+            if (c.seen) |l| if (try c.at.real(c.a, b, path)) |x| if (dots_zig.readWords(c.at.home, x)) try l.append(c.a, x);
+            // in auto mode what may be read there is shown there, keys and a granted read included;
+            // a file directly in the home is not: showing it there would show it to everything that looks
+            if (c.at.auto) if (c.seen) |l| if (try c.at.real(c.a, b, path)) |x| {
+                const direct = c.at.home.len > 0 and places.within(x, c.at.home) and x.len > c.at.home.len + 1 and std.mem.indexOfScalar(u8, x[c.at.home.len + 1 ..], '/') == null;
+                if (((p == .hidden or p == .login) and !direct and !places.hardSecret(c.at.home, x)) or try c.grantedReal(x, .read)) {
+                    try l.append(c.a, x);
+                    // and by the name the command gives, when a link there is the last step: in
+                    // there the folder it lies in may not be (the target alone would not be found)
+                    const named = try c.namedPath(b, path);
+                    if (!std.mem.eql(u8, named, x) and !places.within(named, c.at.root)) try l.append(c.a, named);
+                }
+            };
+            if (c.veiled) |l| if (p == .hidden or p == .login or p == .secret or p == .above) if (try c.at.real(c.a, b, path)) |x| if (places.within(x, c.at.home) and try c.at.exists(c.a, &.{x})) if (!(c.at.auto and (((p != .secret and p != .above and !places.hardSecret(c.at.home, x)) and !(x.len > c.at.home.len + 1 and std.mem.indexOfScalar(u8, x[c.at.home.len + 1 ..], '/') == null)) or try c.grantedReal(x, .read)))) {
                 for (l.items) |y| {
                     if (eql(u8, x, y)) break;
                 } else try l.append(c.a, x);
@@ -109,6 +126,15 @@ pub const Ctx = struct {
         return worst;
     }
 
+    /// `path` from `base` with its folder's links followed but its own name as it stands.
+    pub fn namedPath(c: *Ctx, base: []const u8, path: []const u8) ![]const u8 {
+        const full = if (std.fs.path.isAbsolute(path)) path else try std.fs.path.join(c.a, &.{ base, path });
+        const flat = try std.fs.path.resolve(c.a, &.{full});
+        const parent = std.fs.path.dirname(flat) orelse return flat;
+        const real = try c.at.real(c.a, "/", parent) orelse return flat;
+        return std.fs.path.join(c.a, &.{ real, std.fs.path.basename(flat) });
+    }
+
     /// `path` may be written: when it decides over rights, that is remembered.
     pub fn mayWrite(c: *Ctx, path: []const u8) !void {
         const dots = @import("dots.zig");
@@ -116,6 +142,67 @@ pub const Ctx = struct {
             const r = try c.at.real(c.a, b, path) orelse continue;
             if (dots.own(c.at.home, r) == .rights) c.rights = try dots.why(c.a, c.at.home, r);
         };
+    }
+
+    /// Whether `path` from every base is an agent's words (dots.zig, `readWords`), links and `..` followed.
+    pub fn agentRead(c: *Ctx, path: []const u8) !bool {
+        if (c.bases.items.len == 0) return false;
+        for (c.bases.items) |b| {
+            const r = try c.at.real(c.a, b, path) orelse return false;
+            if (!dots_zig.readWords(c.at.home, r)) return false;
+        }
+        return true;
+    }
+
+    /// Whether `path` from any base holds a real key (places.zig, `hardSecret`), links followed.
+    /// What cannot be told counts as one.
+    pub fn hard(c: *Ctx, path: []const u8) !bool {
+        if (c.bases.items.len == 0) return places.hardSecret(c.at.home, path);
+        for (c.bases.items) |b| {
+            const r = try c.at.real(c.a, b, path) orelse return true;
+            if (places.hardSecret(c.at.home, r)) return true;
+        }
+        return false;
+    }
+
+    /// The folder a grant for a real path is about: the path itself when it is a folder there.
+    pub fn grantDir(c: *Ctx, real: []const u8) []const u8 {
+        const st = std.Io.Dir.cwd().statFile(c.at.io, real, .{ .follow_symlinks = false }) catch return std.fs.path.dirname(real) orelse "/";
+        return if (st.kind == .directory) real else std.fs.path.dirname(real) orelse "/";
+    }
+
+    /// Whether a yes earlier in this chat covers reading or writing `real` (places.zig, `Granted`).
+    pub fn grantedReal(c: *Ctx, real: []const u8, kind: places.Granted.Kind) !bool {
+        // a real key is asked about each time: a yes for one is not one for its neighbours
+        if (!c.at.auto or places.hardSecret(c.at.home, real)) return false;
+        const g = c.at.grants orelse return false;
+        return g.covers(kind, c.grantDir(real), c.at.web);
+    }
+
+    /// The same for `path` as a command names it, from every base.
+    pub fn granted(c: *Ctx, path: []const u8, kind: places.Granted.Kind) !bool {
+        if (!c.at.auto or c.at.grants == null) return false;
+        if (c.bases.items.len == 0) return c.grantedReal(path, kind);
+        for (c.bases.items) |b| {
+            const r = try c.at.real(c.a, b, path) orelse return false;
+            if (!try c.grantedReal(r, kind)) return false;
+        }
+        return true;
+    }
+
+    /// Remember that a yes to asking about `real` would cover its folder and `kind`.
+    pub fn noteAsked(c: *Ctx, real: []const u8, kind: places.Granted.Kind) !void {
+        const l = c.asked orelse return;
+        const dir = c.grantDir(real);
+        for (l.items) |x| if (x.kind == kind and std.mem.eql(u8, x.dir, dir)) return;
+        try l.append(c.a, .{ .dir = dir, .kind = kind, .web = c.at.web });
+    }
+
+    /// The same for `path` as a command names it (the first base that tells it).
+    pub fn noteAskedPath(c: *Ctx, path: []const u8, kind: places.Granted.Kind) !void {
+        if (c.asked == null) return;
+        for (c.bases.items) |b| if (try c.at.real(c.a, b, path)) |r| return c.noteAsked(r, kind);
+        try c.noteAsked(path, kind);
     }
 
     /// A write to `path`, which is outside the project: remembered when it is the user's, and not in a
@@ -157,6 +244,17 @@ pub const Ctx = struct {
 };
 
 pub const logins = "It reads or changes a place where programs keep logins or settings.";
+pub const logins_read = "It reads a place where programs keep logins or settings.";
+pub const logins_write = "It changes a place where programs keep logins or settings.";
+
+/// The logins why for a path: only one of reads or changes where the role is known.
+fn loginWhy(role: Role) []const u8 {
+    return switch (role) {
+        .read, .list => logins_read,
+        .write => logins_write,
+        .other => logins,
+    };
+}
 
 const on_win = @import("builtin").os.tag == .windows;
 const ps_rules = @import("ps_rules.zig"); // the commands there are PowerShell's
@@ -219,7 +317,20 @@ pub fn elsewhere(a: Allocator, at: *const places.Places, text: []const u8) ![]co
     var l: std.ArrayList([]const u8) = .empty;
     var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .seen = &l };
     try c.bases.append(a, at.root);
-    _ = try script(&c, text);
+    // (a loop's files are the words it is unrolled with, as only_reads.zig reads them)
+    const shown = if (at.auto) (try reads_only.expanded(a, at, text)) orelse text else text;
+    _ = try script(&c, shown);
+    return l.items;
+}
+
+/// What a yes to the question this command asks would cover: the folders and kinds, in full.
+pub fn grantsFor(a: Allocator, at: *const places.Places, text: []const u8) ![]const places.Granted.One {
+    if (on_win) return &.{};
+    var l: std.ArrayList(places.Granted.One) = .empty;
+    var c: Ctx = .{ .a = a, .at = at, .outside = true, .text = text, .asked = &l };
+    try c.bases.append(a, at.root);
+    const shown = if (at.auto) (try reads_only.expanded(a, at, text)) orelse text else text;
+    _ = try script(&c, shown);
     return l.items;
 }
 
@@ -279,12 +390,36 @@ pub fn foreign(a: Allocator, text: []const u8, out: bool) !bool {
     return false;
 }
 
-/// A file or folder `read_file` may open outside the project.
+/// A file or folder `read_file` and `search` may open outside the project: an ordinary one, or in
+/// auto mode an agent's words (dots.zig, `readWords`).
 pub fn readable(a: Allocator, at: *const places.Places, path: []const u8) !bool {
-    return try at.of(a, at.root, path) == .plain;
+    const p = try at.of(a, at.root, path);
+    if (!at.auto) return p == .plain;
+    const r = try at.real(a, at.root, path) orelse return p == .plain;
+    if (places.hardSecret(at.home, r)) return false; // (an `auth.json`, a browser profile)
+    if (at.grants) |g| {
+        const folder = if (std.Io.Dir.cwd().statFile(at.io, r, .{ .follow_symlinks = false })) |st| st.kind == .directory else |_| false;
+        const dir = if (folder) r else std.fs.path.dirname(r) orelse "/";
+        if (g.covers(.read, dir, at.web)) return true;
+    }
+    return switch (p) {
+        .plain, .hidden, .login => true,
+        else => dots_zig.readWords(at.home, r),
+    };
 }
 
+/// In auto mode a loop that only reads is also asked about written out: its bare words can look
+/// like a command on other people's files. Written out, every rule looks at it again.
 fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !Checked {
+    const as_is = try checkOnce(a, at, text, out);
+    if (out and at.auto and as_is.v == .ask) if (try reads_only.written(a, at, text)) |wide| {
+        const flat = try checkOnce(a, at, wide, out);
+        if (flat.v == .run) return flat;
+    };
+    return as_is;
+}
+
+fn checkOnce(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !Checked {
     if (out and text.len > 24 << 10) return .{ .v = .{ .ask = "It is too long to check." } };
     if (out and usesLogin(text)) return .{ .v = .{ .ask = "It uses a login from your environment." } };
     var c: Ctx = .{ .a = a, .at = at, .outside = out, .text = text };
@@ -447,12 +582,23 @@ pub fn file(c: *Ctx, f: words_zig.File) !Verdict {
     if (f.write and p != .inside) try c.wrote(f.to.text);
     if (f.write) try c.mayWrite(f.to.text);
     if (f.write) if (try auto.write(c, f.to.text, f.add)) |v| return v;
-    if (!f.write and p == .hidden and c.at.auto) return .run;
+    const kind: places.Granted.Kind = if (f.write) .write else .read;
+    if (!f.write and p == .hidden and c.at.auto and !try c.hard(f.to.text)) return .run;
+    if (!f.write and c.at.auto and try c.agentRead(f.to.text)) return .run;
+    if (try c.granted(f.to.text, kind)) return .run; // a yes earlier covered this folder and kind
+    // in auto mode reading runs wherever it is, but for a real key (places.zig, `hardSecret`)
+    if (!f.write and c.at.auto and p == .login and !try c.hard(f.to.text)) return .run;
+    if (!f.write and c.at.auto and p == .plain and !try c.hard(f.to.text)) return .run;
+    switch (p) {
+        .login, .secret => if (c.asked != null) try c.noteAskedPath(f.to.text, kind),
+        .hidden => if (f.write) try c.noteAskedPath(f.to.text, .write),
+        else => {},
+    }
     return switch (p) {
         .inside => if (!f.write or device(f.to.text)) .run else if (inGit(f.to.text)) .{ .ask = "It writes into .git." } else .judge,
-        .plain => if (f.write) c.dim() else .run,
-        .hidden => if (f.write and try dot(c, f.to.text, false) == .yes) .run else if (!f.write or try c.data(f.to.text)) c.dim() else .{ .ask = logins },
-        .login, .secret => .{ .ask = logins },
+        .plain => if (f.write) c.dim() else if (c.at.auto and try c.hard(f.to.text)) .{ .ask = logins_read } else .run,
+        .hidden => if (f.write and try dot(c, f.to.text, false) == .yes) .run else if (!f.write and c.at.auto) (if (try c.hard(f.to.text)) .{ .ask = logins_read } else .run) else if (!f.write or try c.data(f.to.text)) c.dim() else .{ .ask = logins_write },
+        .login, .secret => .{ .ask = if (f.write) logins_write else logins_read },
         .above, .unclear => c.dim(),
     };
 }
@@ -654,7 +800,9 @@ pub fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
     }
     if (in(reads, n)) { // (sed -i, find -exec, sort -o: one that does more than read may write what it names)
         if (eql(u8, n, "sed")) if (try auto.sed(c, w)) |x| return v.worse(x);
-        const how = reader(w, n);
+        var how = reader(w, n);
+        // a recursive search in auto mode runs where nothing below it holds a real key
+        if (how == .judge and c.at.auto and in("grep egrep fgrep zgrep", n) and (anyFlag(w, "-rR", "--recursive") or anyFlag(w, "-R", "--dereference-recursive")) and !anyFlag(w, "-d", "--directories") and !try links.secretBelow(c, w)) how = .run;
         // (rg leaves hidden folders out by itself, and so the places of logins)
         c.shallow = c.at.auto and eql(u8, n, "rg") and how == .run;
         defer c.shallow = false;
@@ -664,11 +812,19 @@ pub fn command(c: *Ctx, w: []const Word) Allocator.Error!Verdict {
             .hidden, .unclear => |p| if (p != .hidden or !c.at.auto) {
                 v = v.worse(c.dim());
             },
-            else => return .{ .ask = logins },
+            else => return .{ .ask = logins_read },
         };
+        const was_words = c.words_ok;
+        c.words_ok = in("cat head tail wc grep egrep fgrep zgrep rg find fd fdfind", n);
+        defer c.words_ok = was_words;
         return v.worse(try args(c, w[1..], if (in("find fd fdfind", n) and how == .run) .list else .read)).worse(how); // (find -exec asks in reader)
     }
-    if (in(lists, n)) return v.worse(try args(c, w[1..], if (lines(w, n)) .read else .list)).worse(if ((eql(u8, n, "tree") and anyFlag(w, "-oR", "--output")) or (eql(u8, n, "file") and anyFlag(w, "-C", "--compile"))) .judge else .run);
+    if (in(lists, n)) {
+        const was_words = c.words_ok;
+        c.words_ok = eql(u8, n, "ls");
+        defer c.words_ok = was_words;
+        return v.worse(try args(c, w[1..], if (lines(w, n)) .read else .list)).worse(if ((eql(u8, n, "tree") and anyFlag(w, "-oR", "--output")) or (eql(u8, n, "file") and anyFlag(w, "-C", "--compile"))) .judge else .run);
+    }
     if (eql(u8, n, "set")) {
         if (w.len == 1) return .{ .ask = "It prints every variable, logins too." };
         for (w[1..]) |x| if (!in("pipefail", x.text) and (x.text.len < 2 or (x.text[0] != '-' and x.text[0] != '+') or std.mem.indexOfNone(u8, x.text[1..], "euxo") != null)) return c.dim(); // -a sends each variable to the programs
@@ -691,6 +847,8 @@ fn cd(c: *Ctx, w: []const Word) !Verdict {
     const to = if (w.len > 1) w[w.len - 1] else Word{ .text = c.at.home };
     if (to.unknown or to.glob or w.len > 2 or eql(u8, to.text, "-") or c.bases.items.len > 8) return c.stuck();
     var was = try c.place(to.text);
+    var hard_to = false;
+    var granted_to = false;
     const n = c.bases.items.len;
     for (0..n) |i| {
         const r = try c.at.real(c.a, c.bases.items[i], to.text) orelse return c.stuck();
@@ -703,6 +861,8 @@ fn cd(c: *Ctx, w: []const Word) !Verdict {
         const l = try std.fs.path.resolve(c.a, &.{ c.ways.items[i], to.text });
         const r = try c.at.real(c.a, "/", l) orelse return c.stuck();
         const p = try c.at.of(c.a, "/", r);
+        if (p == .login) hard_to = places.hardSecret(c.at.home, r);
+        if ((p == .login or p == .secret) and try c.grantedReal(r, .read)) granted_to = true;
         if (@backingInt(p) > @backingInt(was)) was = p;
         try once(c, &c.ways, l);
         try once(c, &c.bases, r);
@@ -710,7 +870,9 @@ fn cd(c: *Ctx, w: []const Word) !Verdict {
     return if (!c.outside) .run else switch (was) {
         .inside, .plain => .run,
         .hidden, .above, .unclear => c.stuck(),
-        .login, .secret => .{ .ask = logins },
+        // in auto mode stepping into a folder of logins runs, but into one of real keys it asks
+        .login => if (granted_to or (c.at.auto and !hard_to)) .run else .{ .ask = logins },
+        .secret => if (granted_to) .run else .{ .ask = logins },
     };
 }
 
@@ -735,16 +897,33 @@ pub fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Erro
     if (glob) if (std.mem.indexOfAny(u8, t, "*?[")) |g| {
         const s = std.mem.lastIndexOfScalar(u8, t[0..g], '/');
         const pattern = t[if (s) |i| i + 1 else 0..];
-        if (places.isSecret(t)) return .{ .ask = logins };
+        if (places.isSecret(t)) return .{ .ask = loginWhy(role) };
         const dots = pattern[0] == '.' or std.mem.indexOf(u8, pattern, "/.") != null; // .env* is one of them
         // a link has a name like any other, and the shell writes it out
         const behind: places.Place = if (role == .list) .inside else try links.pattern(c, t);
         if (role != .list) c.mine = true;
-        if (@backingInt(behind) > @backingInt(places.Place.plain) and !(behind == .hidden and c.at.auto)) return if (behind == .hidden or behind == .unclear) c.dim() else .{ .ask = logins };
         t = if (s) |i| t[0..@max(i, 1)] else ".";
         const p = try c.place(t);
-        if (p == .above and role != .list) return .{ .ask = logins };
-        if (dots) return if (p == .inside or p == .plain) c.dim() else .{ .ask = logins };
+        // in auto mode a glob over an ordinary login folder reads free, as its files do;
+        // over a folder of real keys, or to a secret name through it, it asks as ever
+        const gkind: places.Granted.Kind = switch (role) {
+            .read, .list => .read,
+            .write => .write,
+            .other => .read,
+        };
+        if (@backingInt(behind) > @backingInt(places.Place.plain)) {
+            const free = (behind == .hidden and c.at.auto) or (behind == .login and c.at.auto and role == .read and !try c.hard(t)) or (role != .other and try c.granted(t, gkind));
+            if (!free) {
+                if (behind != .hidden and behind != .unclear and role != .other) try c.noteAskedPath(t, gkind);
+                return if (behind == .hidden or behind == .unclear) c.dim() else .{ .ask = loginWhy(role) };
+            }
+        }
+        if (p == .above and role != .list) return .{ .ask = loginWhy(role) };
+        if (dots) return if (p == .inside or p == .plain) c.dim() else blk: {
+            if (c.at.auto and role != .other and try c.granted(t, gkind)) break :blk .run;
+            if (role != .other) try c.noteAskedPath(t, gkind);
+            break :blk .{ .ask = loginWhy(role) };
+        };
     };
     // (`touch new` names a new file: no path by its look)
     if (std.mem.indexOfScalar(u8, t, '/') == null and t[0] != '.' and (!places.isSecret(t) or (c.at.auto and role != .write)) and !try c.there(t)) { // ("eos_token" is also what grep looks for)
@@ -754,11 +933,29 @@ pub fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Erro
     const p = try c.place(t);
     if (role == .write and p != .inside) try c.wrote(t);
     if (role == .write or role == .other) try c.mayWrite(t);
+    // reading an agent's words in auto mode runs, and the sandbox is shown the file (elsewhere)
+    if ((role == .read or role == .list) and c.words_ok and c.at.auto and try c.agentRead(t)) return .run;
+    const gkind: places.Granted.Kind = switch (role) {
+        .read, .list => .read,
+        .write => .write,
+        .other => .read,
+    };
+    if ((role == .read or role == .write) and try c.granted(t, gkind)) return .run; // a yes earlier covered this folder and kind
+    if (role == .list) if (c.seen) |l| for (c.bases.items) |b| {
+        const r = try c.at.real(c.a, b, t) orelse continue;
+        if (dots_zig.memoryProject(c.at.home, r)) try l.append(c.a, r);
+    };
     if (p == .inside and role != .list and !device(t)) c.mine = true;
     return switch (p) {
         .inside => if (role == .write and c.at.auto) (try auto.given(c, t) orelse .run) else .run,
         .plain => switch (role) {
-            .read, .list => .run,
+            .read, .list => blk: {
+                if (c.at.auto and try c.hard(t)) {
+                    try c.noteAskedPath(t, .read);
+                    break :blk .{ .ask = logins_read };
+                }
+                break :blk .run;
+            },
             .write => try auto.given(c, t) orelse c.dim(),
             .other => .judge,
         },
@@ -769,11 +966,27 @@ pub fn onePath(c: *Ctx, t_in: []const u8, glob: bool, role: Role) Allocator.Erro
         },
         .hidden => switch (role) {
             .list => .run,
-            .write => if (try c.data(t)) c.dim() else .{ .ask = logins },
-            else => if (c.at.auto) .run else c.dim(),
+            .write => if (try c.data(t)) c.dim() else blk: {
+                try c.noteAskedPath(t, .write);
+                break :blk .{ .ask = logins_write };
+            },
+            else => if (c.at.auto) blk: {
+                if (role == .read and try c.hard(t)) {
+                    try c.noteAskedPath(t, .read);
+                    break :blk .{ .ask = logins_read };
+                }
+                break :blk .run;
+            } else c.dim(),
         },
-        .login => if (role == .list) .run else .{ .ask = logins },
-        .secret => if (role == .list and c.at.auto) .run else .{ .ask = logins }, // (a name is no login)
+        // in auto mode reading a folder of logins runs, but for a real key in it (hardSecret)
+        .login => if (role == .list) .run else if (role == .read and c.at.auto and !try c.hard(t)) .run else blk: {
+            if (role == .read or role == .write) try c.noteAskedPath(t, gkind);
+            break :blk .{ .ask = loginWhy(role) };
+        },
+        .secret => if (role == .list and c.at.auto) .run else blk: {
+            if (role == .read or role == .write) try c.noteAskedPath(t, gkind);
+            break :blk .{ .ask = loginWhy(role) };
+        }, // (a name is no login)
         .unclear => c.dim(),
     };
 }

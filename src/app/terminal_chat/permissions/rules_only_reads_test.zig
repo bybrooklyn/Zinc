@@ -12,6 +12,11 @@ test "only reads: a plain loop over reads runs; what writes, sends or hides a co
         "for f in a.txt b.txt; do head -3 \"$f\"; done",
         "for r in a/b c/d; do gh api repos/$r --jq .name; done",
         "for r in a/b; do gh repo view $r; done",
+        "for f in ~/.claude/projects/P/a.jsonl ~/.claude/projects/P/b.jsonl; do tail -n 1 \"$f\"; done",
+        "for f in ~/.claude/projects/P/*.jsonl; do wc -l \"$f\"; done",
+        "for f in \"$HOME/.claude/projects/P/a.jsonl\"; do tail -n 1 $f; done",
+        "f=~/.claude/projects/P/a.jsonl; tail -n 1 \"$f\" > /tmp/one.txt",
+        "for f in ~/.claude/projects/P/a.jsonl; do tail -n 1 \"$f\"; done > /tmp/all.txt",
     }) |c| std.testing.expect(try reads_only.run(a, &at, c)) catch |e| {
         std.debug.print("should run: {s}\n", .{c});
         return e;
@@ -33,6 +38,9 @@ test "only reads: a plain loop over reads runs; what writes, sends or hides a co
         "for f in a; do sort -o $f b; done",
         "for f in a; do awk 'BEGIN{system(\"id\")}'; done",
         "for f in *; do cat $f; done",
+        "for f in ~/.ssh/id_ed25519; do cat \"$f\"; done",
+        "for f in ~/auth.json; do cat \"$f\"; done",
+        "f=~/.ssh/id_ed25519; cat \"$f\"",
     }) |c| std.testing.expect(!try reads_only.run(a, &at, c)) catch |e| {
         std.debug.print("should not run: {s}\n", .{c});
         return e;

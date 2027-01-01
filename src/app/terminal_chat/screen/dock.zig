@@ -43,6 +43,7 @@ pub const View_ = struct {
     /// behind it: figures that change
     figures: []const u8 = "",
     tail: []const u8 = "", // and under it what the running command prints: rows, a '\n' after each
+    steps: []const u8 = "", // over the line: the last finished steps and the one that runs, rows, a '\n' after each
     read: [2]usize = .{ 0, 0 }, // a bar: so much, of so much
     aside: []const u8 = "", // over all of it: a side question and its answer (btw.zig)
     waiting: []const Row = &.{}, // messages for after this step, `on`: in the line now

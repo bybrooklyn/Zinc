@@ -210,10 +210,20 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
             .cmd = if (gh.files.len > 0) try std.mem.concat(a, u8, &.{ every, try plainly.of(a, gh.files) }) else every,
             .hot = h.words,
         }, sink)) {
-            .yes => if (auto) try c.quiet.agree(c.project.gpa, kind, c.web),
-            .always => for (x.keys) |k| {
-                if (auto) try c.quiet.agree(c.project.gpa, k, c.web);
-                if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch |e| if (e == error.Damaged) try c.folders.tell(c.project.gpa, "{s}", .{allowed.damaged_text});
+            .yes => if (auto) {
+                try c.quiet.agree(c.project.gpa, kind, c.web);
+                var vat = quiet.look(c, c.where(false));
+                try c.quiet.remember(c.project.gpa, a, &vat, cmd, c.web);
+            },
+            .always => {
+                if (auto) {
+                    var vat = quiet.look(c, c.where(false));
+                    try c.quiet.remember(c.project.gpa, a, &vat, cmd, c.web);
+                }
+                for (x.keys) |k| {
+                    if (auto) try c.quiet.agree(c.project.gpa, k, c.web);
+                    if (c.allow_file.len > 0) allowed.add(a, c.project.io, c.allow_file, c.project.root, .{ .text = k, .outside = outside }) catch |e| if (e == error.Damaged) try c.folders.tell(c.project.gpa, "{s}", .{allowed.damaged_text});
+                }
             },
             .no => |w| {
                 c.wish = .{};
@@ -235,8 +245,10 @@ pub fn shellOnce(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Re
     if (dots.others.items.len > 0 and quiet.on(c, sink)) known = known or (try rules.outside(a, &quiet.look(c, out_at), cmd)).v == .run;
     const reads = look or (bare_ and !outside) or (!writes_dots and !root.any and (try rules.outside(a, &at, cmd)).v == .run); // then nothing can come of it
     if (!reads and !bare_ and !outside) if (c.ground) |g| if (try g.may(c, a, sink)) |no| return no;
-    // what it names of the user's elsewhere it can read in there
-    const shown: []const []const u8 = if (outside or c.fenced) &.{} else if (bare_) try c.ground.?.shows(c, a, cmd) else try rules.elsewhere(a, &c.where(false), cmd);
+    // what it names of the user's elsewhere it can read in there (in auto mode, what it may read there)
+    var shown_at = c.where(false);
+    if (quiet.on(c, sink)) shown_at = quiet.look(c, shown_at);
+    const shown: []const []const u8 = if (outside or c.fenced) &.{} else if (bare_) try c.ground.?.shows(c, a, cmd) else try rules.elsewhere(a, &shown_at, cmd);
     for (shown) |x| c.private = c.private or places.within(x, c.home);
     if (c.ground) |g| try g.names_(c, a, cmd);
     var stays: std.ArrayList(Stay) = .empty;

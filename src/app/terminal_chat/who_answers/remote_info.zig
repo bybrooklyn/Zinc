@@ -45,6 +45,8 @@ pub const Bar = struct {
     since: i64 = 0, // the step that runs
     qb: [1200]u8 = undefined,
     qn: usize = 0,
+    ab: [1200]u8 = undefined, // rows over the live line: the steps of this turn
+    an: usize = 0,
     rb: [700]u8 = undefined,
     line: status.Line = .{},
     rn: usize = 0,
@@ -52,7 +54,9 @@ pub const Bar = struct {
 
     /// `of`: whose work shows, the chat's own or a subagent's (pane.zig).
     pub fn fill(b: *Bar, c: *Chat, of: *@import("../screen/display.zig").Display, cols: usize) void {
-        const n = of.now(&b.nb, &b.tb, &b.qb, @min(cols, @import("../screen/screen.zig").cap) -| 4);
+        const wide = @min(cols, @import("../screen/screen.zig").cap) -| 4;
+        const n = of.now(&b.nb, &b.tb, &b.qb, wide);
+        b.an = of.stepsAbove(&b.ab, wide).len;
         b.nn = n.what.len;
         b.tn = n.thought.len;
         b.tokens = n.tokens;
@@ -107,7 +111,7 @@ pub const Bar = struct {
     /// Another one: something in it reads differently now.
     pub fn hash(b: *const Bar) u64 {
         var h = std.hash.Wyhash.init(0);
-        for ([_][]const u8{ b.now(), b.thought(), b.tail(), b.right(), std.mem.asBytes(&b.tokens), std.mem.asBytes(&b.read) }) |s| {
+        for ([_][]const u8{ b.now(), b.thought(), b.tail(), b.steps(), b.right(), std.mem.asBytes(&b.tokens), std.mem.asBytes(&b.read) }) |s| {
             h.update(s);
             h.update("\x00");
         }
@@ -122,6 +126,9 @@ pub const Bar = struct {
     }
     pub fn tail(b: *const Bar) []const u8 {
         return b.qb[0..b.qn];
+    }
+    pub fn steps(b: *const Bar) []const u8 {
+        return b.ab[0..b.an];
     }
     pub fn right(b: *const Bar) []const u8 {
         return b.rb[0..b.rn];

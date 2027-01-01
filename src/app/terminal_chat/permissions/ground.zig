@@ -404,7 +404,8 @@ pub const Ground = struct {
 
     /// What the sandbox shows of it to a command.
     pub fn shows(g: *Ground, c: *Coder, a: Allocator, cmd: []const u8) ![]const []const u8 {
-        const at = c.where(false);
+        var at = c.where(false);
+        at.auto = (c.mode == .auto or c.yolo) and !c.planning;
         const l = try rules.elsewhere(a, &at, cmd);
         const s = g.spot orelse return l;
         return if (try at.of(a, "/", s) == .plain) std.mem.concat(a, []const u8, &.{ l, &.{s} }) else l;
@@ -415,9 +416,13 @@ pub const Ground = struct {
     pub fn names(g: *Ground, c: *Coder, a: Allocator, path: []const u8, sink: ?Sink) !?Result {
         const at = c.where(false);
         const kind = try at.of(a, at.root, path);
+        // in auto mode a real key (an `auth.json` reads plain) is shut, whatever the kind; a folder's names are not a key
+        if ((c.mode == .auto or c.yolo) and !c.planning) if (try at.real(a, at.root, path)) |f| if (!isDir(c, f) and places.hardSecret(c.home, f) and !(g.dots.covers(c.home, f) and !g.dots.stale(c.web))) return try shut(a, c.home, path);
         if (kind == .plain) return null;
         const own_ = if (kind == .secret) .no else dots_zig.own(c.home, try at.real(a, at.root, path) orelse "");
         if (own_ == .words and !isDir(c, (try at.real(a, at.root, path)).?)) return null;
+        // in auto mode what may be read anywhere reads here too, for real keys aside; writes do not
+        if ((c.mode == .auto or c.yolo) and !c.planning) if (try at.real(a, at.root, path)) |f| if (!isDir(c, f) and (dots_zig.readWords(c.home, f) or (!places.hardSecret(c.home, f) and kind != .secret))) return null;
         if (kind == .hidden or own_ == .rights) if (try at.real(a, at.root, path)) |f| if (!isDir(c, f)) {
             if (g.dots.covers(c.home, f) and !g.dots.stale(c.web)) return null;
             // a dot file: by the same rule as `cat` outside the sandbox, so mostly the judge decides
@@ -564,7 +569,8 @@ pub const Ground = struct {
     pub fn search(g: *Ground, c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
         const out = @import("../../../agent_tools/code_lookup/search_out.zig");
         const said = std.mem.trim(u8, tool.str(o, "path") orelse "", " ");
-        const at = c.where(false);
+        var at = c.where(false);
+        at.auto = (c.mode == .auto or c.yolo) and !c.planning;
         const path = if (said.len == 0) "" else try g.full(c, a, said) orelse return shut(a, c.home, said);
         if (path.len == 0 or places.within(g.root, path)) return .{
             .ok = false,

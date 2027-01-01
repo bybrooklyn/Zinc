@@ -43,6 +43,8 @@ fn named(list: []const u8, name: []const u8) bool {
 
 pub const Agents = struct {
     all: []const Agent = &.{},
+    /// Their part of the system prompt; empty: there are none.
+    rules: []const u8 = "",
 
     pub fn find(s: *const Agents, name: []const u8) ?Agent {
         for (s.all) |x| if (std.mem.eql(u8, x.name, name)) return x;
@@ -63,9 +65,16 @@ pub const Agents = struct {
             for (ahead) |y| if (std.mem.eql(u8, x.name, y.name)) continue :next;
             try l.append(a, x);
         }
-        return .{ .all = l.items };
+        return .{ .all = l.items, .rules = try rules(a, l.items) };
     }
 };
+
+/// The tools with `agent` among what the task tool takes.
+pub fn with(a: Allocator, tools: []const u8) ![]const u8 {
+    return std.mem.replaceOwned(u8, a, tools, "\"go_on\":{", "\"agent\":{\"type\":\"string\",\"description\":\"a kind of subagent from the list, by name; leave out for a plain one\"},\"go_on\":{");
+}
+
+const max_rules = 2000; // bytes of the list in the prompt
 
 const max_role = 16 << 10;
 
@@ -73,7 +82,19 @@ const max_role = 16 << 10;
 pub fn find(a: Allocator, io: std.Io, home: []const u8) !Agents {
     var l: std.ArrayList(Agent) = .empty;
     try read(a, io, try std.fs.path.join(a, &.{ home, ".claude" }), null, &l);
-    return .{ .all = l.items };
+    return .{ .all = l.items, .rules = try rules(a, l.items) };
+}
+
+fn rules(a: Allocator, all: []const Agent) ![]const u8 {
+    if (all.len == 0) return "";
+    var s: std.ArrayList(u8) = .empty;
+    try s.appendSlice(a, "\n\nKinds of subagent from the user's and the project's files; to use one, give task its name as agent:");
+    for (all) |x| {
+        const about = @import("../screen/text.zig").completePrefix(x.about[0..@min(x.about.len, 160)]);
+        if (s.items.len + x.name.len + about.len + 5 > max_rules) break;
+        try s.print(a, "\n- {s}: {s}", .{ x.name, about });
+    }
+    return s.items;
 }
 
 pub fn read(a: Allocator, io: std.Io, claude: []const u8, repo: ?[]const u8, l: *std.ArrayList(Agent)) !void {

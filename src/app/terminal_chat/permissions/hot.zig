@@ -49,17 +49,21 @@ const Finder = struct {
     /// The words of `p` that count, one reason after the other. `named`: they can have a title.
     fn take(f: *Finder, p: Range, named: bool) !void {
         const s = f.rest[p[0]..p[1]];
+        var prev: []const u8 = "";
+        var from: usize = f.words.items.len; // the words of the reason being gathered, for its title
         for (0..32) |_| {
             if (f.late()) return;
             const w = try f.why(s) orelse return;
+            const same = prev.len > 0 and sameWhy(w, prev);
+            if (!same) from = f.words.items.len;
+            prev = w;
             for (f.reasons.items) |x| {
-                if (std.mem.eql(u8, x, w)) break;
+                if (sameWhy(x, w)) break;
             } else try f.reasons.append(f.a, w);
-            const n = f.words.items.len;
             try f.inside(s, w, p[0]);
-            const found = f.words.items[n..];
+            const found = f.words.items[from..];
             const t = if (named) try title.of(f.a, f.cmd, found, w, p) else "";
-            f.other = f.other or t.len == 0 or (f.title.len > 0 and !std.mem.eql(u8, t, f.title));
+            f.other = f.other or t.len == 0 or (!same and f.title.len > 0 and !std.mem.eql(u8, t, f.title));
             f.title = t;
             if (found.len == 0) return;
             for (found) |r| f.blank(r, p);
@@ -74,7 +78,7 @@ const Finder = struct {
         var it: Words = .{ .s = s };
         while (it.next()) |r| {
             if (f.late()) return;
-            if (try f.why(try std.mem.concat(f.tmp.allocator(), u8, &.{ s[0..r[0]], "x", s[r[1]..] }))) |x| if (std.mem.eql(u8, x, w)) continue;
+            if (try f.why(try std.mem.concat(f.tmp.allocator(), u8, &.{ s[0..r[0]], "x", s[r[1]..] }))) |x| if (sameWhy(x, w)) continue;
             const p = title.isPath(s[r[0]..r[1]]);
             if (p and !paths) f.words.shrinkRetainingCapacity(n);
             if (paths and !p) continue;
@@ -88,7 +92,7 @@ const Finder = struct {
         while (it.next()) |r| {
             if (f.late()) return;
             @memset(left[r[0]..r[1]], 'x');
-            if (try f.why(left)) |x| if (std.mem.eql(u8, x, w)) continue;
+            if (try f.why(left)) |x| if (sameWhy(x, w)) continue;
             return f.words.append(f.a, .{ at + r[0], at + r[1] });
         }
     }
@@ -108,7 +112,7 @@ const Finder = struct {
     /// Whether what is left would run without a question. `asks`: the parts that the title names. Those
     /// that only write what it says do nothing more; anything else in them counts.
     fn free(f: *Finder, asks: []const Range) !bool {
-        if (std.mem.startsWith(u8, f.title, "Let ")) for (asks) |p| {
+        if (std.mem.startsWith(u8, f.title, "Can I read ") or std.mem.startsWith(u8, f.title, "Can I change ")) for (asks) |p| {
             const s = f.rest[p[0]..p[1]];
             var it: Words = .{ .s = s };
             const first = it.next() orelse continue;
@@ -124,6 +128,18 @@ const Finder = struct {
         return (try rules.outside(f.a, f.at, f.rest)).v == .run;
     }
 };
+
+/// The logins wordings are one reason: without the program, a read is asked about in the generic words.
+fn sameWhy(x: []const u8, y: []const u8) bool {
+    if (std.mem.eql(u8, x, y)) return true;
+    const login = struct {
+        fn is(s: []const u8) bool {
+            for ([_][]const u8{ rules.logins, rules.logins_read, rules.logins_write }) |v| if (std.mem.eql(u8, s, v)) return true;
+            return false;
+        }
+    }.is;
+    return login(x) and login(y);
+}
 
 fn now(at: *const places.Places) i96 {
     return std.Io.Clock.awake.now(at.io).nanoseconds;
@@ -254,8 +270,8 @@ test "the words that made it ask are found, and the title names them" {
         .{ "ls -la 2>&1; echo ---; sudo -n pacman -S --needed starship tmux 2>&1 | tail -5", "sudo", "Run this with sudo?" },
         .{ "chsh -s /usr/bin/zsh && echo done", "chsh", "Run this with chsh?" },
         .{ "git status && git push --force origin main", "git push --force", "Run git push --force?" },
-        .{ "sed -i 's|a b|c|' /etc/passwd && echo ok", "/etc/passwd", "Let this change /etc/passwd?" },
-        .{ "cat ~/.ssh/id_ed25519 | head -1", "~/.ssh/id_ed25519", "Let this use ~/.ssh/id_ed25519?" },
+        .{ "sed -i 's|a b|c|' /etc/passwd && echo ok", "/etc/passwd", "Can I change passwd in /etc?" },
+        .{ "cat ~/.ssh/id_ed25519 | head -1", "~/.ssh/id_ed25519", "Can I read id_ed25519 in ~/.ssh?" },
         .{ "sudo -v; sudo pacman -Syu", "sudo sudo", "Run this with sudo?" },
         // the shell's own words are none
         .{ "set -e\nfor f in zshrc gitconfig; do\n  if [ -e x ]; then cp \"a\" ~/.ssh/config; fi\ndone\nsudo chsh -s /bin/zsh\n", "~/.ssh/config sudo", "" },

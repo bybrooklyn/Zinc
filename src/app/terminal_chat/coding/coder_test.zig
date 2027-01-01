@@ -411,6 +411,24 @@ test "coder: which model reads which text; the user's own instructions stand beh
     }
 }
 
+test "coder: no kinds of subagent: the prompt and the tools are as they were; with one, both name it" {
+    var g: Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const a = g.ar.allocator();
+    try testing.expectEqualStrings("", g.c.agents.rules);
+    try testing.expectEqualStrings("RULES", try g.c.systemFor(a, false, ""));
+    try testing.expectEqualStrings(coder.toolsJson(.{ .user = g.k.user, .symbol = g.k.symbol.?, .screen = @import("../../../agent_tools/permissions/settings.zig").screen() }), g.c.eng.remote.project);
+    try g.tmp.dir.createDirPath(io, "home/.claude/agents");
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "home/.claude/agents/reviewer.md", .data = "---\nname: reviewer\ndescription: reads a change\n---\nYou review." });
+    const home = try std.fs.path.join(a, &.{ try g.tmp.dir.realPathFileAlloc(io, ".", a), "home" });
+    g.c.agents = try @import("../extensions/claude_agents.zig").find(a, io, home);
+    try has(try g.c.systemFor(a, false, ""), "\n\nKinds of subagent from the user's and the project's files; to use one, give task its name as agent:\n- reviewer: reads a change");
+    g.c.setTools();
+    try has(g.c.eng.remote.project, "\"agent\":{\"type\":\"string\",\"description\":\"a kind of subagent from the list, by name; leave out for a plain one\"}");
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, a, g.c.eng.remote.project, .{});
+}
+
 test "coder: what stands before the next message goes ahead of it, the same bytes, for no token" {
     var g: Rig = undefined;
     try g.init(&.{ says(""), says("ok"), says(""), says("more") });

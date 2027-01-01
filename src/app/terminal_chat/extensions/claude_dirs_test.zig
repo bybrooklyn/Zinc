@@ -51,6 +51,8 @@ test "claude dirs: commands and agents of the user and the project; no link lead
     try testing.expectEqualStrings("mine ship ", try names(a, s));
     try testing.expect(std.mem.indexOf(u8, s.rules, "ship it") == null and std.mem.indexOf(u8, s.rules, "Show the log") == null);
     try testing.expectEqual(@as(usize, 1), got.all.len);
+    // before the yes: the user's kinds are listed, the project's are not
+    try testing.expect(got.rules.len <= 2000 and std.mem.indexOf(u8, got.rules, "Kinds of subagent from the user's and the project's files; to use one, give task its name as agent:") != null and std.mem.indexOf(u8, got.rules, "- writer: writes") != null and std.mem.indexOf(u8, got.rules, "reviewer") == null);
     const found = try project.look(a, io, home, p);
     try testing.expectEqual(@as(usize, 2), found.commands.len);
     try testing.expectEqual(@as(usize, 1), found.agents.len);
@@ -64,6 +66,7 @@ test "claude dirs: commands and agents of the user and the project; no link lead
     try testing.expectEqual(@as(usize, 0), (try s.dirs(a)).len);
 
     try testing.expectEqual(@as(usize, 2), got.all.len);
+    try testing.expect(got.rules.len <= 2000 and std.mem.indexOf(u8, got.rules, "- reviewer: reads a change") != null and std.mem.indexOf(u8, got.rules, "- writer: writes") != null);
     const r = got.find("reviewer").?;
     try testing.expect(r.project and r.may("read_file") and r.may("search") and !r.may("run_command") and !r.may("write_file") and !r.may("mcp__x__y"));
     const w = got.find("writer").?;
@@ -112,6 +115,11 @@ test "claude agents: its role goes out, its tools are all it may use, and the su
     const top = try g.tmp.dir.realPathFileAlloc(io, ".", a);
     g.c.hooks = try @import("hooks.zig").find(a, io, try std.fs.path.join(a, &.{ top, "cfg" }), top, "", top);
     g.c.agents = .{ .all = &.{.{ .name = "reviewer", .about = "a", .role = "ROLE-WORDS", .tools = "Read", .project = false }} };
+    for ([_][]const u8{ @import("../coding/coder.zig").toolsJson(.{}), @import("../coding/coder.zig").toolsJson(.{ .far = true }) }) |base| {
+        const with = try agents.with(a, base);
+        try testing.expect((try std.json.parseFromSliceLeaky(std.json.Value, a, with, .{})) == .array);
+        try rig.has(with, "\"agent\":{\"type\":\"string\",\"description\":\"a kind of subagent from the list, by name; leave out for a plain one\"},\"go_on\":{");
+    }
     try g.c.send("go");
     const s = g.s.seen.items;
     for ([_][]const u8{ "START-WORDS", "ROLE-WORDS", "Your task:\\nlook" }) |x| try rig.has(s[1], x);
