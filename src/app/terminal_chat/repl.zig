@@ -243,6 +243,10 @@ pub const Chat = struct {
     notes_to: ?*std.ArrayList(u8) = null, // a screen that stands says them itself (models.zig)
     /// A message the user finished while the exchange ran (loop.zig), owned by the caller.
     steer: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?@import("typing/editor.zig").Line } = null,
+    /// A command that only shows or sets, finished while the exchange ran, for its next step
+    /// (loop.zig; beside.zig `when`): the line as typed, owned by the caller.
+    now_cmd: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) ?[]u8 } = null,
+    in_now: bool = false, // applyNow runs: one it starts must not call it again
     /// chat.note: a message taken up mid-turn says so to the model (convo.aside_note)
     aside_note: bool = false,
     /// this exchange: when it began, and the calls it ran
@@ -656,6 +660,7 @@ pub const Chat = struct {
     pub const startPlan = sending.startPlan;
     pub const madeRoom = sending.madeRoom;
     pub const tell = sending.tell;
+    pub const applyNow = sending.applyNow;
     pub const steered = sending.steered;
     pub const reply = sending.reply;
     pub const lastExchange = sending.lastExchange;

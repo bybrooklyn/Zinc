@@ -655,8 +655,11 @@ test "chat composer: while it works a command that tells something is answered a
     defer b.deinit();
     b.btw = .{ .gpa = a, .io = c.io, .remote = r };
     for ("/context\r") |x| if (b.ed.parser.feed(x)) |k| try b.key(k);
-    try std.testing.expectEqual(@as(usize, 1), b.waiting.lines()); // no still of the chat: it waits as before
-    (b.waiting.pop().?).line.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), b.waiting.lines()); // no still of the chat: taken at the next step, not queued
+    const pending = Composer.takeNow(&b).?;
+    defer a.free(pending);
+    try std.testing.expectEqualStrings("/context", pending);
+    try std.testing.expect(b.now_cmds.items.len == 0);
     still.take(&c);
     for ([_]struct { []const u8, []const u8 }{ .{ "/context\r", "fix the slug" }, .{ "/help\r", "Shift+Tab" }, .{ "/frob\r", "/frob" } }) |x| {
         for (x[0]) |ch| if (b.ed.parser.feed(ch)) |k| try b.key(k);

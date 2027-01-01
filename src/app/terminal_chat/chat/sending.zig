@@ -12,6 +12,7 @@ const saved = @import("../saved_chats/saved.zig");
 const shorten = @import("../saved_chats/shorten.zig");
 const takeback = @import("../saved_chats/takeback.zig");
 const btw = @import("../slash_commands/btw.zig");
+const cmds = @import("../slash_commands/commands.zig");
 const trim = @import("../saved_chats/trim.zig");
 const journal = @import("../saved_chats/journal.zig");
 const panel = @import("../screen/panel.zig");
@@ -499,11 +500,36 @@ fn refillLine(c: *Chat, t: []const u8) void {
     c.refill = joined;
 }
 
+/// The commands that only show or set, typed while the exchange ran: run them here, on the
+/// chat's thread, between two steps. A panel stands here as a tool's question does; the request
+/// that is running is already sent and is never broken, and what is set counts from the next
+/// one. True: there was one. A failure is said, as a line's is (oneLine in loop.zig), and the
+/// exchange goes on.
+pub fn applyNow(c: *Chat) !bool {
+    const p = c.now_cmd orelse return false;
+    if (c.in_now) return false; // (one of them asks again: it is taken at the next step)
+    c.in_now = true;
+    defer c.in_now = false;
+    var any = false;
+    while (p.f(p.ctx)) |t| {
+        defer c.gpa.free(t);
+        const cmd = cmds.parse(t) orelse continue;
+        if (cmd == .exit) continue; // (never put here; /exit at once is the box's, in submit)
+        any = true;
+        c.run(cmd) catch |e| {
+            if (e == error.WriteFailed) return e;
+            c.fail("{s}", .{@errorName(e)}) catch {};
+        };
+    }
+    return any;
+}
+
 /// What the user typed meanwhile, for the next reply to see. It stands in the text as the
 /// model's next words are read (said, below), not before: taken here, it is there now.
 pub fn steered(c: *Chat) !bool {
     c.tell();
-    const s = c.steer orelse return false;
+    const now_applied = try c.applyNow();
+    const s = c.steer orelse return now_applied;
     const n = c.convo.msgs.items.len;
     while (s.f(s.ctx)) |l| {
         defer l.deinit(c.gpa);
@@ -544,12 +570,13 @@ pub fn steered(c: *Chat) !bool {
             };
         }
     }
-    return c.convo.msgs.items.len > n;
+    return now_applied or c.convo.msgs.items.len > n;
 }
 
 /// Reply to the conversation as it stands (it ends with a user message or tool results).
 /// True: the reply called tools, they ran, and it goes on.
 pub fn reply(c: *Chat, more: bool) !bool {
+    _ = try c.applyNow(); // (what was set while the last request ran counts from this one)
     if (c.eng == .remote) c.eng.remote.resumed_conv_id = c.conv_id;
     if (c.eng == .remote) c.eng.remote.keptAs(c.conv_id);
     if (c.eng == .remote) c.eng.remote.foreign = @import("../coding/web_here.zig").foreign(c);

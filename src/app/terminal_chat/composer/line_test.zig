@@ -554,3 +554,186 @@ test "chat composer: Ctrl+S keeps a picture with the draft, and search keeps its
     try eq("draft", x.line());
     try eq("x", x.b.kept.?.shown);
 }
+
+test "chat composer: while Zinc works a setting is not queued, it is taken at the next step; work still waits" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    x.c.now_cmd = .{ .ctx = &x.b, .f = Composer.takeNow };
+    x.b.busy = true;
+    // /think, /model and (with no beside box to tell from) /help: not queued behind the work
+    try x.keys_("/think low\r");
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 1);
+    try eq("/think low", x.b.now_cmds.items[0]);
+    try x.keys_("/model\r");
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 2);
+    try eq("/model", x.b.now_cmds.items[1]);
+    try x.keys_("/help\r");
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 3);
+    // at the next step, on the chat's thread: the effort is set, the queue is untouched
+    try std.testing.expect(try x.c.applyNow());
+    try std.testing.expect(std.meta.eql(x.c.convo.think, cmds.parse("/think low").?.think.?.level));
+    try std.testing.expect(x.b.now_cmds.items.len == 0);
+    // work and plain words still wait their turn
+    try x.keys_("/compact\r");
+    try x.keys_("and then\r");
+    try std.testing.expect(x.b.waiting.lines() == 2 and x.b.now_cmds.items.len == 0);
+    // at rest a setting queues as before: at once is only while Zinc works
+    x.b.busy = false;
+    try x.keys_("/think high\r");
+    try std.testing.expect(x.b.waiting.lines() == 3 and x.b.now_cmds.items.len == 0);
+}
+
+test "chat composer: while Zinc works /exit ends the chat at once and a skill still waits" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    x.b.busy = true;
+    x.c.skills.all = &.{.{ .name = "tdd", .about = "tests first", .dir = "", .at = "", .project = false, .model = true, .user = true, .broken = false }};
+    x.b.menu.skills = &.{.{ .name = "/tdd", .desc = "tests first", .acts = true }};
+    try x.keys_("/tdd\r"); // a skill's name is a message for the model, never a setting
+    try std.testing.expect(x.b.waiting.lines() == 1 and x.b.now_cmds.items.len == 0);
+    const queued = x.b.waiting.pop().?.line;
+    defer queued.deinit(x.c.gpa);
+    try eq("/tdd", queued.shown);
+    try x.keys_("/exit\r");
+    try std.testing.expect(x.b.eof and x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 0);
+}
+
+test "chat composer: the edit of what waits is held while it stands, and Enter wakes the chat thread at once" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    x.b.busy = true;
+    try x.keys_("/undo\r"); // queued while Zinc works
+    try x.keys_("\x1b[A\x1b[A"); // Up into it, and off the list it opens: the edit stands
+    try std.testing.expect(x.b.waiting.open != null);
+    const Waiter = struct {
+        b: *Composer,
+        what: ?@import("../typing/waiting.zig").Waiting.What = null,
+        done: std.atomic.Value(bool) = .init(false),
+        fn run(w: *@This()) void {
+            w.what = w.b.next();
+            w.done.store(true, .release);
+        }
+    };
+    var wr: Waiter = .{ .b = &x.b };
+    const th = try std.Thread.spawn(.{}, Waiter.run, .{&wr});
+    var joined = false;
+    defer if (!joined) th.join();
+    // the turn is over, but the one being changed is not sent under the user's fingers
+    for (0..20) |_| {
+        std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    try std.testing.expect(!wr.done.load(.acquire));
+    // Enter keeps the change: the chat thread takes it now, with nothing running
+    x.b.dock.lock();
+    try x.b.key(.enter);
+    x.b.dock.unlock();
+    for (0..400) |_| {
+        if (wr.done.load(.acquire)) break;
+        std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    if (!wr.done.load(.acquire)) { // let the thread out, so this fails instead of hanging
+        x.b.dock.lock();
+        x.b.eof = true;
+        x.b.cond.signal(x.c.io);
+        x.b.dock.unlock();
+    }
+    th.join();
+    joined = true;
+    try std.testing.expect(wr.done.load(.acquire));
+    const got = (wr.what orelse return error.TestNotSent).line;
+    defer got.deinit(a);
+    try eq("/undo", got.shown);
+    try std.testing.expect(x.b.waiting.open == null);
+}
+
+test "chat composer: Esc leaves the one being changed as it was, and the queue goes on from it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    x.b.busy = true;
+    try x.keys_("one\r");
+    try x.keys_("two\r");
+    try x.keys_("\x1b[A"); // Up into "two"
+    try x.keys_(" changed");
+    try eq("two changed", x.line());
+    try x.b.key(.escape);
+    try eq("", x.line()); // the draft it stood over, as it was
+    try std.testing.expect(x.b.waiting.open == null and x.b.waiting.lines() == 2);
+    for ([_][]const u8{ "one", "two" }) |want| {
+        const got = x.b.next().?;
+        defer got.line.deinit(a);
+        try eq(want, got.line.shown);
+    }
+}
+
+test "chat composer: after a failure the edit being made is kept, stands in the line, and goes when sent" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    x.b.busy = true;
+    try x.keys_("one\r");
+    try x.keys_("two\r");
+    try x.keys_("\x1b[A!"); // editing "two" when the turn breaks
+    try x.b.giveBack(false); // the error path in loop.zig
+    try eq("one\ntwo!", x.line()); // the change, in order, over nothing lost
+    try std.testing.expect(x.b.waiting.open == null and x.b.waiting.lines() == 0);
+    try x.keys_("\r"); // sent by the user: it goes now
+    const got = x.b.next().?;
+    defer got.line.deinit(a);
+    try eq("one\ntwo!", got.line.shown);
+}
+
+test "chat composer: a finding ready while an edit stands is taken by next itself once the queue is empty" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    x.b.busy = true;
+    try x.keys_("fix it\r");
+    try x.keys_("\x1b[A now"); // editing the one that waits
+    x.c.audit.on = true;
+    x.c.audit.checked = 1; // /superverify has something, as in owed (questions.zig)
+    x.b.owed();
+    try std.testing.expect(x.b.waiting.items.items.len == 1); // not while an edit stands
+    try x.keys_("\r"); // Enter keeps the change
+    const got = x.b.next().?;
+    defer got.line.deinit(a);
+    try eq("fix it now", got.line.shown);
+    // no key wakes the box again: next itself puts the finding in, and takes it
+    switch (x.b.next().?) {
+        .audit => {},
+        else => return error.TestNotAudit,
+    }
+}
+
+test "chat composer: Esc at rest takes the last waiting message back, and what is left goes next" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    try x.keys_("one\r");
+    try x.keys_("two\r");
+    try x.b.key(.escape);
+    try eq("two", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 1);
+    const got = x.b.next().?;
+    defer got.line.deinit(a);
+    try eq("one", got.line.shown);
+}

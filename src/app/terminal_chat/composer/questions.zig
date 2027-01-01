@@ -144,19 +144,34 @@ pub fn next(b: *Composer) ?Waiting.What {
     }
     b.stop.store(shutdown.requested(), .release);
     while (!b.c.leave.now()) {
-        if (b.waiting.popBut(begin.holds(b.c))) |x| {
-            if (x == .line) b.reads = false;
-            if (x == .line) b.c.audit.held = false;
-            b.busy = true;
-            b.since = term.nowMs();
-            b.quiet = b.since;
-            b.asked = x == .line and cmds.parse(x.line.shown) == null;
-            return x;
-        }
+        if (popWait(b)) |x| return x;
+        // Nothing to take, and nothing running: a model that stands, a job that ended or a
+        // finding that is ready must not wait for a key to wake the box (job, audit above).
+        // What ends an edit is signalled where it happens; this is the look before waiting,
+        // so no path that frees what waits can leave it here with nothing running.
+        if (begin.now.load(.acquire)) |g| if (!g.told and g.state.load(.acquire) != .loads) {
+            g.told = true;
+            b.push(.stands) catch {};
+        };
+        b.owed();
+        if (popWait(b)) |x| return x;
         if (b.eof) return null;
         b.cond.waitUncancelable(b.c.io, &b.dock.mu);
     }
     return null;
+}
+
+/// The next thing that may go now, under the dock's lock; null: none, or the one that waits is
+/// being changed, and is held until its edit ends (Enter keeps it, Esc leaves it as it was).
+fn popWait(b: *Composer) ?Waiting.What {
+    const x = b.waiting.popBut(begin.holds(b.c)) orelse return null;
+    if (x == .line) b.reads = false;
+    if (x == .line) b.c.audit.held = false;
+    b.busy = true;
+    b.since = term.nowMs();
+    b.quiet = b.since;
+    b.asked = x == .line and cmds.parse(x.line.shown) == null;
+    return x;
 }
 
 /// Ctrl+C or Esc since the exchange began.
@@ -170,6 +185,16 @@ pub fn take(ctx: *anyopaque) ?ed_zig.Line {
     b.dock.lock();
     defer b.dock.unlock();
     return b.waiting.take();
+}
+
+/// A command that only shows or sets, finished while the exchange ran, for its next step.
+/// Owned by the caller (applyNow in chat/sending.zig).
+pub fn takeNow(ctx: *anyopaque) ?[]u8 {
+    const b = of(ctx);
+    b.dock.lock();
+    defer b.dock.unlock();
+    if (b.now_cmds.items.len == 0) return null;
+    return b.now_cmds.orderedRemove(0);
 }
 
 // ---- for another screen ----

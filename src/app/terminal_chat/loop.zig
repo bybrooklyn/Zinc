@@ -177,6 +177,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.disp.raw = .{ .ctx = &b, .f = Composer.raw };
     if (own) c.disp.turn = .{ .ctx = &b, .f = Composer.leaf, .hold = Composer.hold };
     c.steer = .{ .ctx = &b, .f = Composer.take };
+    c.now_cmd = .{ .ctx = &b, .f = Composer.takeNow };
     c.told = .{ .ctx = &b, .f = Composer.told };
     c.names_skills = true;
     c.still = &still;
@@ -194,6 +195,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         if (c.coder) |k| k.sudo.lend = null;
         c.disp.raw = null;
         c.steer = null;
+        c.now_cmd = null;
         c.told = null;
         c.names_skills = false;
         c.still = null;
@@ -226,6 +228,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (c.own_start == .ask) try begin.first(c, .ask);
     ctl.atStart(c); // chat.remote: on, off, or asked once here (never in -p, a pipe, or a test)
     work: while (blk: {
+        _ = try c.applyNow(); // (what was set while the last turn ran, taken now that nothing runs)
         b.offer();
         break :blk b.next();
     }) |item| switch (item) {
@@ -249,8 +252,16 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             b.ahead();
         },
         .wake => b.ahead(),
-        .job => try b.job(),
-        .audit => try b.audit(),
+        .job => {
+            c.broke = false;
+            try b.job();
+            if (c.broke) try b.giveBack(false); // as after a line: what waits was for its answer
+        },
+        .audit => {
+            c.broke = false;
+            try b.audit();
+            if (c.broke) try b.giveBack(false);
+        },
         .stands => {
             const back_ = try begin.over(c) == .back;
             if (back_) try b.giveBack(true) else b.ahead();
@@ -336,6 +347,7 @@ pub const Composer = struct {
     slides: enum { text, end, panel, menu } = .text, // and of what: the text (to its end), or the mark in a list
     slid_at: i64 = 0,
     kept: ?ed_zig.Line = null, // a draft that is put away (stash)
+    now_cmds: std.ArrayList([]u8) = .empty, // commands that only show or set, typed while Zinc works: taken at the next step, not queued
     uses: @import("typing/uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
     tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
@@ -396,6 +408,8 @@ pub const Composer = struct {
         b.menu.deinit();
         b.uses.deinit();
         if (b.kept) |l| l.deinit(b.c.gpa);
+        for (b.now_cmds.items) |s| b.c.gpa.free(s);
+        b.now_cmds.deinit(b.c.gpa);
         b.early.deinit(b.c.gpa);
         if (b.clips.on) b.clips.deinit();
         b.behind.deinit(b.c.gpa);
@@ -430,6 +444,7 @@ pub const Composer = struct {
     pub const next = questions.next;
     pub const stopped = questions.stopped;
     pub const take = questions.take;
+    pub const takeNow = questions.takeNow;
     pub const ask = questions.ask;
     pub const raw = questions.raw;
     pub const told = questions.told;
@@ -668,7 +683,9 @@ pub fn hosted(c: *Chat, hist: *History) !void {
                     x.push(.stands) catch {};
                     x.dock.unlock();
                 };
+                x.dock.lock();
                 x.owed();
+                x.dock.unlock();
                 std.Io.sleep(x.c.io, .fromMilliseconds(50), .awake) catch return;
             }
         }
