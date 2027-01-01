@@ -87,6 +87,10 @@ pub const Editor = struct {
     /// long pastes: a short mark stands for each in the line
     pastes: std.ArrayList([]u8) = .empty,
     paste_at: usize = 0,
+    /// Marked with the mouse: a byte range of `buf`, whole paste marks in it, and the
+    /// end Shift+click keeps fixed. The cursor stands at the other end.
+    sel: ?[2]usize = null,
+    anchor: ?usize = null,
 
     const Was = struct { s: []u8, cur: usize };
     const max_past = 100;
@@ -205,10 +209,80 @@ pub const Editor = struct {
         return r;
     }
 
-    /// The cursor to a place that was clicked.
+    /// The cursor to a place that was clicked; a click drops what was marked.
     pub fn place(e: *Editor, to: usize) void {
+        e.clearSel();
         e.step(@min(to, e.buf.items.len));
         e.typing = false;
+    }
+
+    pub fn clearSel(e: *Editor) void {
+        e.sel = null;
+        e.anchor = null;
+    }
+
+    /// The marked range, marks it touches whole; null: nothing is marked.
+    pub fn selected(e: *const Editor) ?[2]usize {
+        const r = e.sel orelse return null;
+        const w = e.wholeMarks(@min(r[0], e.buf.items.len), @min(r[1], e.buf.items.len));
+        return if (w[0] < w[1]) w else null;
+    }
+
+    /// The marked text as it was typed, a paste mark unfolded to what it stands for.
+    pub fn taken(e: *const Editor, a: std.mem.Allocator) ![]u8 {
+        const r = e.selected() orelse return a.dupe(u8, "");
+        return unfold(a, e.buf.items[r[0]..r[1]], e.pastes.items);
+    }
+
+    fn markRange(e: *Editor, lo: usize, hi: usize, fixed_lo: bool) void {
+        const r = e.wholeMarks(@min(lo, hi), @max(lo, hi));
+        e.typing = false;
+        if (r[0] >= r[1]) return e.clearSel();
+        e.sel = r;
+        e.anchor = if (fixed_lo) r[0] else r[1];
+        e.cur = if (fixed_lo) r[1] else r[0];
+    }
+
+    /// The word at `at`, or the paste mark it stands in, whole.
+    pub fn selectWord(e: *Editor, at_: usize) void {
+        const at = @min(at_, e.buf.items.len);
+        var i: usize = 0;
+        while (e.markIn(i)) |m| : (i += 1) {
+            if (at >= m[0] and at < m[1]) return e.markRange(m[0], m[1], true);
+        }
+        var lo = at;
+        while (lo > 0 and isWord(e.buf.items[lo - 1])) lo -= 1;
+        var hi = at;
+        while (hi < e.buf.items.len and isWord(e.buf.items[hi])) hi += 1;
+        e.markRange(lo, hi, true);
+    }
+
+    /// The line at `at` (to its '\n', over the rows it wraps into), whole marks in it.
+    pub fn selectLine(e: *Editor, at_: usize) void {
+        const at = @min(at_, e.buf.items.len);
+        e.markRange(e.lineStart(at), e.lineEnd(at), true);
+    }
+
+    /// Extend from `fixed` to the letter at `to`, that letter in it.
+    pub fn extendSel(e: *Editor, fixed: usize, to: usize) void {
+        const f = @min(fixed, e.buf.items.len);
+        const t = @min(to, e.buf.items.len);
+        if (t < f) e.markRange(t, f, false) else e.markRange(f, text.next(e.buf.items, t), true);
+    }
+
+    /// Dragging from the letter at `press` to the one at `to`: both in it.
+    pub fn dragSel(e: *Editor, press: usize, to: usize) void {
+        const p = @min(press, e.buf.items.len);
+        const t = @min(to, e.buf.items.len);
+        if (t < p) e.markRange(t, text.next(e.buf.items, p), false) else e.markRange(p, text.next(e.buf.items, t), true);
+    }
+
+    /// The marked text away, the cursor at its start. False: nothing was marked.
+    fn takeSel(e: *Editor) bool {
+        const r = e.selected() orelse return false;
+        e.clearSel();
+        e.drop(r[0], r[1]);
+        return true;
     }
 
     /// No place in a mark for the cursor: on to its end, or back to its beginning.
@@ -229,6 +303,7 @@ pub const Editor = struct {
 
     /// `from` to the cursor becomes `s`; Ctrl+Z takes it back.
     pub fn put(e: *Editor, from: usize, s: []const u8) !void {
+        e.clearSel();
         try e.keepWas();
         try e.buf.replaceRange(e.gpa, from, e.cur - from, s);
         e.cur = from + s.len;
@@ -249,6 +324,7 @@ pub const Editor = struct {
 
     /// Start a fresh line (after a submit or cancel).
     pub fn reset(e: *Editor) void {
+        e.clearSel();
         e.buf.clearRetainingCapacity();
         e.cur = 0;
         e.hist_pos = null;
@@ -274,6 +350,7 @@ pub const Editor = struct {
     }
 
     pub fn setLine(e: *Editor, s: []const u8) !void {
+        e.clearSel();
         e.buf.clearRetainingCapacity();
         e.cur = 0;
         try e.buf.appendSlice(e.gpa, s);
@@ -291,7 +368,9 @@ pub const Editor = struct {
         e.search_query.clearRetainingCapacity();
     }
 
+    /// At the cursor; what is marked is unmarked, not taken away. (Typing takes it first: `apply`.)
     pub fn insert(e: *Editor, s: []const u8) !void {
+        e.clearSel();
         try e.buf.insertSlice(e.gpa, e.cur, s);
         e.cur += s.len;
     }
@@ -300,10 +379,12 @@ pub const Editor = struct {
         if (e.searching) return e.applySearch(k);
         if (e.pasting) switch (k) {
             .enter, .newline, .newline_ctrl => {
+                _ = e.takeSel();
                 try e.insert("\n");
                 return .none;
             },
             .tab => {
+                _ = e.takeSel();
                 try e.insert("    ");
                 return .none;
             },
@@ -317,17 +398,25 @@ pub const Editor = struct {
         }
         e.typing = typed and k.char.b[0] != ' ';
         switch (k) {
-            .char => try e.insert(k.bytes()),
+            .char => {
+                _ = e.takeSel(); // (typed text stands in the marked text's place)
+                try e.insert(k.bytes());
+            },
             .paste_begin => {
                 e.pasting = true;
+                if (e.selected()) |r| e.cur = r[0]; // (the first letter put in takes the mark's place: `apply` drops it there)
                 e.paste_at = e.cur;
             },
             .paste_end => if (e.pasting) {
                 e.pasting = false;
                 try e.fold();
             },
-            .newline, .newline_ctrl => try e.insert("\n"),
+            .newline, .newline_ctrl => {
+                _ = e.takeSel();
+                try e.insert("\n");
+            },
             .enter => {
+                e.clearSel();
                 // a trailing backslash continues the message on a new line
                 if (e.cur == e.buf.items.len and std.mem.endsWith(u8, e.buf.items, "\\")) {
                     e.buf.items[e.buf.items.len - 1] = '\n';
@@ -335,30 +424,70 @@ pub const Editor = struct {
                 }
                 return .submit;
             },
-            .backspace => if (e.cur > 0) e.drop(text.prev(e.buf.items, e.cur), e.cur),
-            .delete => if (e.cur < e.buf.items.len) e.drop(e.cur, text.next(e.buf.items, e.cur)),
+            .backspace => if (!e.takeSel() and e.cur > 0) e.drop(text.prev(e.buf.items, e.cur), e.cur),
+            .delete => if (!e.takeSel() and e.cur < e.buf.items.len) e.drop(e.cur, text.next(e.buf.items, e.cur)),
             .eof => {
                 if (e.buf.items.len == 0) return .eof;
-                if (e.cur < e.buf.items.len) e.drop(e.cur, text.next(e.buf.items, e.cur));
+                if (!e.takeSel() and e.cur < e.buf.items.len) e.drop(e.cur, text.next(e.buf.items, e.cur));
             },
-            .left, .background => e.step(text.prev(e.buf.items, e.cur)),
-            .right, .find => e.step(text.next(e.buf.items, e.cur)),
-            .home => e.cur = e.lineStart(e.cur),
-            .end => e.cur = e.lineEnd(e.cur),
-            .word_left => e.step(e.wordLeft()),
-            .word_right => e.step(e.wordRight()),
-            .kill_end => try e.take(e.cur, e.lineEnd(e.cur)),
-            .kill_start => try e.take(e.lineStart(e.cur), e.cur),
-            .kill_word => try e.take(e.wordLeft(), e.cur),
-            .kill_next => try e.take(e.cur, e.wordRight()),
-            .yank => try e.insert(e.cut.items),
+            .left, .background => {
+                e.clearSel();
+                e.step(text.prev(e.buf.items, e.cur));
+            },
+            .right, .find => {
+                e.clearSel();
+                e.step(text.next(e.buf.items, e.cur));
+            },
+            .home => {
+                e.clearSel();
+                e.cur = e.lineStart(e.cur);
+            },
+            .end => {
+                e.clearSel();
+                e.cur = e.lineEnd(e.cur);
+            },
+            .word_left => {
+                e.clearSel();
+                e.step(e.wordLeft());
+            },
+            .word_right => {
+                e.clearSel();
+                e.step(e.wordRight());
+            },
+            .kill_end => {
+                e.clearSel();
+                try e.take(e.cur, e.lineEnd(e.cur));
+            },
+            .kill_start => {
+                e.clearSel();
+                try e.take(e.lineStart(e.cur), e.cur);
+            },
+            .kill_word => {
+                e.clearSel();
+                try e.take(e.wordLeft(), e.cur);
+            },
+            .kill_next => {
+                e.clearSel();
+                try e.take(e.cur, e.wordRight());
+            },
+            .yank => {
+                _ = e.takeSel();
+                try e.insert(e.cut.items);
+            },
             .undo => try e.undo(),
-            .up => if (!try e.vertical(-1)) try e.historyMove(-1),
-            .down => if (!try e.vertical(1)) try e.historyMove(1),
+            .up => {
+                e.clearSel();
+                if (!try e.vertical(-1)) try e.historyMove(-1);
+            },
+            .down => {
+                e.clearSel();
+                if (!try e.vertical(1)) try e.historyMove(1);
+            },
             .tab => return .complete,
             .clear_screen => return .clear_screen,
             .edit, .stash, .focus_in, .focus_out, .scheme, .tone, .page_up, .page_down, .mouse, .back_tab, .think_view, .paste, .look, .clip => {},
             .history_search => {
+                e.clearSel();
                 e.searching = true;
                 e.search_query.clearRetainingCapacity();
                 e.search_idx = e.hist.items.items.len;
@@ -436,6 +565,7 @@ pub const Editor = struct {
     }
 
     fn remove(e: *Editor, from: usize, to: usize) void {
+        e.clearSel();
         if (to <= from) return;
         const items = e.buf.items;
         std.mem.copyForwards(u8, items[from..], items[to..]);

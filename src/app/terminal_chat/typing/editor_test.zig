@@ -228,6 +228,108 @@ test "Up and Down go by the rows on screen" {
     try std.testing.expectEqual(@as(usize, 21), e.cur);
 }
 
+test "marked text: typing replaces it, Backspace deletes it, an arrow drops it" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    const eq = std.testing.expectEqualStrings;
+    _ = try e.feedAll("fix the slug now");
+    e.selectWord(9); // in "slug"
+    try std.testing.expectEqual([2]usize{ 8, 12 }, e.selected().?);
+    try std.testing.expect(e.cur == 12 and e.anchor.? == 8);
+    _ = try e.feedAll("X");
+    try eq("fix the X now", e.line());
+    try std.testing.expect(e.cur == 9 and e.selected() == null);
+    _ = try e.feedAll("\x1a"); // Ctrl+Z takes the replaced word back
+    try eq("fix the slug now", e.line());
+    e.selectWord(9);
+    _ = try e.feedAll("\x7f"); // Backspace
+    try eq("fix the  now", e.line());
+    try std.testing.expect(e.cur == 8 and e.selected() == null);
+    e.selectWord(5); // "the"
+    _ = try e.feedAll("\x1b[D"); // Left: the mark goes, the cursor moves from its end
+    try std.testing.expect(e.selected() == null and e.cur == 6);
+    try eq("fix the  now", e.line());
+    e.selectWord(5);
+    _ = try e.feedAll("\x1b[C"); // Right
+    try std.testing.expect(e.selected() == null and e.cur == 8);
+}
+
+test "marked text: a paste mark is whole, by word and by drag, and taken in full" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    const a = std.testing.allocator;
+    const long: [20][4]u8 = @splat("row\r".*);
+    const m = "[pasted 1: 20 lines]";
+    for ([2][]const u8{ "see \x1b[200~", @ptrCast(&long) }) |s| _ = try e.feedAll(s);
+    _ = try e.feedAll("\x1b[201~ ok");
+    try std.testing.expectEqualStrings("see " ++ m ++ " ok", e.line());
+    const at = std.mem.indexOf(u8, e.line(), m).?;
+    e.selectWord(at + 3);
+    try std.testing.expectEqual([2]usize{ at, at + m.len }, e.selected().?);
+    const got = try e.taken(a);
+    defer a.free(got);
+    var want: std.ArrayList(u8) = .empty;
+    defer want.deinit(a);
+    for (0..20) |_| try want.appendSlice(a, "row\n");
+    try std.testing.expectEqualStrings(want.items, got); // the paste, not its mark
+    _ = try e.feedAll("\x7f");
+    try std.testing.expectEqualStrings("see  ok", e.line());
+    e.reset();
+    for ([2][]const u8{ "see \x1b[200~", @ptrCast(&long) }) |s| _ = try e.feedAll(s);
+    _ = try e.feedAll("\x1b[201~ ok");
+    e.dragSel(2, at + 1); // from before the mark into it: all of the mark is in
+    try std.testing.expectEqual([2]usize{ 2, at + m.len }, e.selected().?);
+    _ = try e.feedAll("X");
+    try std.testing.expectEqualStrings("seX ok", e.line());
+    const all = try e.full(a);
+    defer a.free(all);
+    try std.testing.expect(std.mem.indexOf(u8, all, "row") == null);
+}
+
+test "marked text: the line over its newline, extended both ways and dragged backwards" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const e = &t.ed;
+    const eq = std.testing.expectEqualStrings;
+    try e.setLine("one two\nthree four five");
+    e.selectLine(10);
+    try std.testing.expectEqual([2]usize{ 8, 23 }, e.selected().?);
+    _ = try e.feedAll("x");
+    try eq("one two\nx", e.line());
+    try e.setLine("one two\nthree four five");
+    e.selectLine(4);
+    try std.testing.expectEqual([2]usize{ 0, 7 }, e.selected().?);
+    _ = try e.feedAll("\x7f");
+    try eq("\nthree four five", e.line());
+    // Shift+click: extend from the fixed end, both ways
+    try e.setLine("alpha beta gamma");
+    e.place(0);
+    e.extendSel(0, 7);
+    try std.testing.expectEqual([2]usize{ 0, 8 }, e.selected().?);
+    try std.testing.expect(e.anchor.? == 0 and e.cur == 8);
+    e.extendSel(0, 12);
+    try std.testing.expectEqual([2]usize{ 0, 13 }, e.selected().?);
+    e.place(e.line().len);
+    e.extendSel(e.line().len, 6);
+    try std.testing.expectEqual([2]usize{ 6, 16 }, e.selected().?);
+    try std.testing.expect(e.anchor.? == 16 and e.cur == 6);
+    _ = try e.feedAll("b");
+    try eq("alpha b", e.line());
+    // a drag backwards includes the letter it started on, as one forwards does
+    try e.setLine("fix the slug now");
+    e.dragSel(11, 8);
+    try std.testing.expectEqual([2]usize{ 8, 12 }, e.selected().?);
+    try std.testing.expect(e.anchor.? == 12 and e.cur == 8);
+    e.dragSel(8, 11);
+    try std.testing.expectEqual([2]usize{ 8, 12 }, e.selected().?);
+    try std.testing.expect(e.anchor.? == 8 and e.cur == 12);
+}
+
 test "reverse search: Down goes to the next newer match" {
     var t: T = undefined;
     t.init();

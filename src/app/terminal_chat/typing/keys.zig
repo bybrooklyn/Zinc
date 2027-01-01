@@ -57,7 +57,7 @@ pub const Key = union(enum) {
     }
 };
 
-pub const Mouse = struct { what: enum { up, down, press, drag, release, move, menu }, x: u16, y: u16 }; // up, down: the wheel; from 0
+pub const Mouse = struct { what: enum { up, down, press, drag, release, move, menu }, x: u16, y: u16, shift: bool = false }; // up, down: the wheel; from 0
 
 /// "<0;12;5" and M or m: the left button and the wheel.
 fn mouse(p: []const u8, low: bool) ?Key {
@@ -69,7 +69,8 @@ fn mouse(p: []const u8, low: bool) ?Key {
         .mouse = .{
             .x = n[1] - 1,
             .y = n[2] - 1,
-            .what = if ((n[0] == 2 or n[0] == 16) and !low) .menu else switch (n[0] & ~@as(u16, 28)) { // (28: Shift, Alt, Ctrl)
+            .shift = n[0] & 4 != 0, // (28: Shift, Alt, Ctrl: only Shift is kept)
+            .what = if ((n[0] == 2 or n[0] == 16) and !low) .menu else switch (n[0] & ~@as(u16, 28)) {
                 64 => .up,
                 65 => .down,
                 0 => if (low) .release else .press,
@@ -393,7 +394,10 @@ test "the mouse and the page keys" {
     var buf: [16]Key = undefined;
     const ks = keysOf("\x1b[<64;5;7M\x1b[<65;5;7M\x1b[<0;1;1M\x1b[<36;200;60M\x1b[<0;3;2m\x1b[<35;1;1M\x1b[<0;0;1M\x1b[5~\x1b[6~a", &buf);
     try std.testing.expectEqual(@as(usize, 9), ks.len);
-    for ([_]Mouse{ .{ .what = .up, .x = 4, .y = 6 }, .{ .what = .down, .x = 4, .y = 6 }, .{ .what = .press, .x = 0, .y = 0 }, .{ .what = .drag, .x = 199, .y = 59 }, .{ .what = .release, .x = 2, .y = 1 }, .{ .what = .move, .x = 0, .y = 0 } }, ks[0..6]) |w, k| try std.testing.expectEqual(w, k.mouse);
+    for ([_]Mouse{ .{ .what = .up, .x = 4, .y = 6 }, .{ .what = .down, .x = 4, .y = 6 }, .{ .what = .press, .x = 0, .y = 0 }, .{ .what = .drag, .x = 199, .y = 59, .shift = true }, .{ .what = .release, .x = 2, .y = 1 }, .{ .what = .move, .x = 0, .y = 0 } }, ks[0..6]) |w, k| try std.testing.expectEqual(w, k.mouse);
+    var mb: [4]Key = undefined;
+    const ms = keysOf("\x1b[<4;10;3M\x1b[<32;10;3M", &mb);
+    try std.testing.expect(ms.len == 2 and ms[0].mouse.what == .press and ms[0].mouse.shift and !ms[1].mouse.shift); // Shift+click extends a selection (composer/mouse.zig)
     try std.testing.expect(ks[6] == .page_up and ks[7] == .page_down and ks[8] == .char);
 }
 

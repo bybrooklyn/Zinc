@@ -25,6 +25,7 @@ const mouse_rows = @import("dock/mouse_rows.zig");
 pub const View_ = struct {
     line: []const u8 = "",
     cur: usize = 0,
+    sel: ?[2]usize = null, // of `line`, marked with the mouse: inverted, as in the text (screen.zig)
     /// shown dim while the line is empty; and behind its end, what Tab would add (menu.zig)
     empty: []const u8 = "",
     ghost: []const u8 = "",

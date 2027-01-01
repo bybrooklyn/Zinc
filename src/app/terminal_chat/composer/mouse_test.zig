@@ -14,6 +14,60 @@ pub const History = loop_test.History;
 pub const Panel = loop_test.Panel;
 pub const Composer = loop_test.Composer;
 pub const Typed = loop_test.Typed;
+const pc = @import("../../../operating_systems/pc.zig");
+
+/// Over ssh, for a test: `clip.copy` then sends OSC 52 to the writer it is given, and
+/// touches no clipboard of this computer (no wl-copy, pbcopy, Windows clipboard or tmux).
+const FarEnv = struct {
+    ar: std.heap.ArenaAllocator = undefined,
+    ssh: ?[:0]u8 = null,
+    tmux: ?[:0]u8 = null,
+    wayland: ?[:0]u8 = null,
+
+    fn begin(f: *FarEnv) void {
+        f.ar = .init(std.testing.allocator);
+        const a = f.ar.allocator();
+        const grab = struct {
+            fn get(al: std.mem.Allocator, name: [*:0]const u8) ?[:0]u8 {
+                const v = std.c.getenv(name) orelse return null;
+                return std.fmt.allocPrintSentinel(al, "{s}", .{std.mem.span(v)}, 0) catch null;
+            }
+        };
+        f.ssh = grab.get(a, "SSH_CONNECTION");
+        f.tmux = grab.get(a, "TMUX");
+        f.wayland = grab.get(a, "WAYLAND_DISPLAY");
+        _ = pc.unsetenv("TMUX");
+        _ = pc.unsetenv("WAYLAND_DISPLAY");
+        _ = pc.setenv("SSH_CONNECTION", "zinc-test", 1);
+    }
+
+    fn end(f: *FarEnv) void {
+        const put = struct {
+            fn put(name: [*:0]const u8, old: ?[:0]u8) void {
+                if (old) |v| _ = pc.setenv(name, v.ptr, 1) else _ = pc.unsetenv(name);
+            }
+        };
+        put.put("SSH_CONNECTION", f.ssh);
+        put.put("TMUX", f.tmux);
+        put.put("WAYLAND_DISPLAY", f.wayland);
+        f.ar.deinit();
+    }
+};
+
+fn lineY(b: *Composer) u16 {
+    return @intCast(b.dock.rows - b.dock.h + b.dock.hit.line);
+}
+
+/// The release copied `want` (over ssh: its OSC 52, in what the box wrote) and said so.
+fn copied(b: *Composer, want: []const u8) !void {
+    const a = std.testing.allocator;
+    errdefer std.debug.print("expected copies {f}, box wrote {f}\n", .{ std.ascii.hexEscape(want, .lower), std.ascii.hexEscape(b.dock.o.items, .lower) });
+    const enc = std.base64.standard.Encoder;
+    const buf = try a.alloc(u8, enc.calcSize(want.len));
+    defer a.free(buf);
+    try std.testing.expectEqualStrings("Copied", b.said[0..b.said_n]);
+    try std.testing.expect(std.mem.indexOf(u8, b.dock.o.items, enc.encode(buf, want)) != null);
+}
 
 test "chat composer: a click on a file's name opens the file, and one beside it does not" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
@@ -327,4 +381,145 @@ test "chat composer: far away the live line does not shine, the spinner steps ha
     b.far = false;
     b.slid_at = term.nowMs();
     try std.testing.expect(b.slideIn() <= 33);
+}
+
+test "chat composer: a drag over the typed text marks it as in the chat, the release copies it over ssh, typing replaces it, Backspace deletes it, an arrow drops it" {
+    var env: FarEnv = .{};
+    env.begin();
+    defer env.end();
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    b.far = true; // (the screen is on another computer; the copy goes by OSC 52, as in the chat)
+    const eq = std.testing.expectEqualStrings;
+    try x.keys_("fix the slug");
+    _ = x.shows("");
+    const y = lineY(b);
+    // a single click still puts the cursor there, and marks nothing
+    try b.mouse(.{ .what = .press, .y = y, .x = 2 });
+    try std.testing.expect(b.ed.selected() == null and b.ed.cur == 0);
+    try b.mouse(.{ .what = .drag, .y = y, .x = 4 });
+    try std.testing.expectEqual([2]usize{ 0, 3 }, b.ed.selected().?);
+    try std.testing.expect(x.shows(theme.invert ++ "fix"));
+    try b.mouse(.{ .what = .release, .y = y, .x = 4 });
+    try copied(b, "fix");
+    try std.testing.expectEqual([2]usize{ 0, 3 }, b.ed.selected().?); // (the mark stands after the copy)
+    try x.keys_("X");
+    try eq("X the slug", b.ed.line());
+    try std.testing.expect(b.ed.selected() == null);
+    // Backspace deletes the whole mark, not the letter before the cursor
+    try b.mouse(.{ .what = .press, .y = y, .x = 4 });
+    try b.mouse(.{ .what = .drag, .y = y, .x = 6 });
+    try b.mouse(.{ .what = .release, .y = y, .x = 6 });
+    try copied(b, "the");
+    try b.key(.backspace);
+    try eq("X  slug", b.ed.line());
+    try std.testing.expect(b.ed.selected() == null);
+    // an arrow drops it, and moves from its end
+    try b.mouse(.{ .what = .press, .y = y, .x = 5 });
+    try b.mouse(.{ .what = .drag, .y = y, .x = 8 });
+    try b.mouse(.{ .what = .release, .y = y, .x = 8 });
+    try std.testing.expect(b.ed.selected().? != [2]usize{ 0, 0 });
+    const end = b.ed.selected().?[1];
+    try b.key(.left);
+    try std.testing.expect(b.ed.selected() == null and b.ed.cur == end - 1);
+    try eq("X  slug", b.ed.line());
+}
+
+test "chat composer: two presses mark the word, three the line, Shift+press extends, and one press drops the mark" {
+    var env: FarEnv = .{};
+    env.begin();
+    defer env.end();
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    b.far = true;
+    try x.keys_("fix the slug test");
+    _ = x.shows("");
+    const y = lineY(b);
+    const tap = struct {
+        fn f(c: *Composer, row: u16, at: u16, shift: bool) !void {
+            try c.mouse(.{ .what = .press, .y = row, .x = at, .shift = shift });
+            try c.mouse(.{ .what = .release, .y = row, .x = at, .shift = shift });
+        }
+    };
+    // in "slug" (columns 8-11), at its second letter
+    try tap.f(b, y, 2 + 9, false);
+    b.click_at = term.nowMs() - 100; // (the second press is well within the count, however slow the test)
+    try b.mouse(.{ .what = .press, .y = y, .x = 2 + 9 });
+    try std.testing.expectEqual([2]usize{ 8, 12 }, b.ed.selected().?);
+    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 9 });
+    try copied(b, "slug");
+    b.click_at = term.nowMs() - 100;
+    try b.mouse(.{ .what = .press, .y = y, .x = 2 + 9 });
+    try std.testing.expectEqual([2]usize{ 0, 17 }, b.ed.selected().?);
+    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 9 });
+    try copied(b, "fix the slug test");
+    // one press elsewhere: the cursor goes there, the mark is gone, nothing is copied
+    try tap.f(b, y, 2 + 5, false);
+    try std.testing.expect(b.ed.selected() == null and b.ed.cur == 5 and b.said_n == 0);
+    // Shift+press extends from where the cursor stands, then from the mark's fixed end
+    try tap.f(b, y, 2 + 10, true);
+    try std.testing.expectEqual([2]usize{ 5, 11 }, b.ed.selected().?);
+    try copied(b, "he slug");
+    try tap.f(b, y, 2 + 14, true);
+    try std.testing.expectEqual([2]usize{ 5, 15 }, b.ed.selected().?);
+    try copied(b, "he slug te");
+    try std.testing.expectEqualStrings("fix the slug test", b.ed.line());
+}
+
+test "chat composer: a drag over wrapped rows of the line marks across them" {
+    var env: FarEnv = .{};
+    env.begin();
+    defer env.end();
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    b.far = true;
+    b.dock.cols = 18; // the line wraps: "aaaa bbbb cccc" over "dddd"
+    try x.keys_("aaaa bbbb cccc dddd");
+    _ = x.shows("");
+    try std.testing.expectEqual(@as(usize, 2), b.dock.hit.seen);
+    const y = lineY(b);
+    try b.mouse(.{ .what = .press, .y = y, .x = 2 + 10 });
+    try b.mouse(.{ .what = .drag, .y = y + 1, .x = 2 + 1 });
+    try std.testing.expectEqual([2]usize{ 10, 17 }, b.ed.selected().?);
+    try std.testing.expectEqualStrings("cccc dd", b.ed.line()[10..17]);
+    try std.testing.expect(x.shows(theme.invert ++ "cccc"));
+    try std.testing.expect(x.shows(theme.invert ++ "dd"));
+    try b.mouse(.{ .what = .release, .y = y + 1, .x = 2 + 1 });
+    try copied(b, "cccc dd");
+    try b.key(.backspace);
+    try std.testing.expectEqualStrings("aaaa bbbb ddd", b.ed.line());
+}
+
+test "chat composer: a paste mark in the line is taken whole by two presses, copied in full, and deleted whole" {
+    var env: FarEnv = .{};
+    env.begin();
+    defer env.end();
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    b.far = true;
+    const long: [20][4]u8 = @splat("row\r".*);
+    for ([_][]const u8{ "see \x1b[200~", @ptrCast(&long), "\x1b[201~ ok" }) |s| try x.keys_(s);
+    try std.testing.expectEqualStrings("see [pasted 1: 20 lines] ok", b.ed.line());
+    _ = x.shows("");
+    const y = lineY(b);
+    try b.mouse(.{ .what = .press, .y = y, .x = 2 + 6 });
+    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 6 });
+    b.click_at = term.nowMs() - 100;
+    try b.mouse(.{ .what = .press, .y = y, .x = 2 + 6 });
+    try std.testing.expectEqual([2]usize{ 4, 25 }, b.ed.selected().?);
+    try b.mouse(.{ .what = .release, .y = y, .x = 2 + 6 });
+    var want: std.ArrayList(u8) = .empty;
+    defer want.deinit(std.testing.allocator);
+    for (0..20) |_| try want.appendSlice(std.testing.allocator, "row\n");
+    try copied(b, want.items);
+    try b.key(.backspace);
+    try std.testing.expectEqualStrings("see  ok", b.ed.line());
 }
