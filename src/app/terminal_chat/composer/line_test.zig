@@ -150,6 +150,72 @@ test "chat composer: Up goes on through what was sent, over commands too; one th
     b.ed.reset();
 }
 
+test "chat composer: Up off the list's first row goes on to what was sent; Down and choosing still work" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    try x.hist.add("fix it");
+    try x.hist.add("/undo");
+    try x.keys_("/m");
+    try std.testing.expect(x.b.menu.open() and x.b.menu.atFirst());
+    try x.keys_("\x1b[B"); // Down still moves in the list
+    try std.testing.expectEqual(@as(usize, 1), x.b.menu.sel);
+    try x.keys_("\x1b[A");
+    try std.testing.expect(x.b.menu.atFirst());
+    try x.keys_("\x1b[A"); // off the first row: on to what was sent, not round to the last row
+    try eq("/undo", x.line());
+    try std.testing.expect(!x.b.menu.open());
+    try x.keys_("\x1b[A"); // and on through it
+    try eq("fix it", x.line());
+    try x.keys_("\x1b[B");
+    try eq("/undo", x.line());
+    try x.keys_("\x1b[B"); // the typed line again, with its list
+    try eq("/m", x.line());
+    try std.testing.expect(x.b.menu.open() and x.b.menu.atFirst());
+    // choosing still lands in the line
+    x.b.ed.reset();
+    x.b.menu.follow("", 0);
+    try x.keys_("/");
+    try x.keys_("\x1b[B");
+    try std.testing.expectEqual(@as(usize, 1), x.b.menu.sel);
+    try x.keys_("\t");
+    try eq("/undo", x.line());
+}
+
+test "chat composer: Up takes a command queued while Zinc works back into the line, to edit or empty it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    try x.hist.add("fix it");
+    x.b.busy = true;
+    try x.keys_("/undo\r"); // entered while Zinc works: it waits
+    try eq("", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 1 and !x.b.menu.open());
+    try x.keys_("\x1b[A"); // Up takes it back, like a queued message
+    try eq("/undo", x.line());
+    try std.testing.expect(x.b.waiting.open != null and x.b.menu.open() and x.b.menu.atFirst());
+    try x.keys_("\x1b[A"); // Up again: off the first row, not round the list; it is the first queued one, so it stays
+    try eq("/undo", x.line());
+    try std.testing.expect(!x.b.menu.open() and x.b.menu.sel == 0 and x.b.waiting.open != null);
+    try x.keys_("\x7f\x7f\x7f\x7f\x7f"); // edit it there
+    try x.keys_("/clear\r"); // Enter keeps the edit as the queued command
+    try eq("", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 1 and x.b.waiting.open == null);
+    const kept = x.b.waiting.pop().?.line;
+    defer kept.deinit(a);
+    try eq("/clear", kept.shown);
+    try x.keys_("/undo\r");
+    try x.keys_("\x1b[A");
+    try x.keys_("\x15\r"); // emptied and entered: gone, and not sent
+    try eq("", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.waiting.open == null);
+}
+
 test "chat composer: a message that is taken at once does not wait first, and a command that is over at once is no work" {
     var x: Typed = undefined;
     x.init();

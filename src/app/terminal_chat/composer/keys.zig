@@ -95,7 +95,9 @@ pub fn key(b: *Composer, k: keys.Key) !void {
         return;
     }
     if (b.menu.open() and b.menu.kind != .hint and !b.ed.pasting and !b.ed.searching) switch (k) {
-        .up => return b.menu.move(-1),
+        .up => if (b.ed.recalled() or b.menu.atFirst()) {
+            b.menu.shut = true; // off the first row, and off a recalled line: Up goes on below
+        } else return b.menu.move(-1),
         .down => return b.menu.move(1),
         .escape => {
             if (b.menu.kind == .keys) b.ed.reset() else b.menu.shut = true;

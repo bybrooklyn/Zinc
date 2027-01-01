@@ -119,6 +119,25 @@ test "Enter runs what was named: no command by its description, and none that ch
     try std.testing.expectEqualStrings("/undo", ed.line());
 }
 
+test "menu: the first chosen row is where Up leaves the list; no row chosen, Up chooses the last" {
+    const a = std.testing.allocator;
+    var m: Menu = .{ .gpa = a, .io = std.testing.io };
+    defer m.deinit();
+    var b: [256]u8 = undefined;
+    _ = T.names(&m, "/m", &b);
+    try std.testing.expect(m.open() and m.marked() and m.atFirst());
+    m.move(1);
+    try std.testing.expect(!m.atFirst());
+    m.move(-1);
+    try std.testing.expect(m.atFirst());
+    _ = T.names(&m, "/tokens", &b); // only what a description says: no row is chosen
+    try std.testing.expect(m.open() and !m.marked() and !m.atFirst());
+    m.move(-1);
+    try std.testing.expect(m.sel == m.hits.items.len - 1 and !m.atFirst());
+    _ = T.names(&m, "", &b);
+    try std.testing.expect(!m.atFirst());
+}
+
 test "files: the name counts more than the folders, and the rest of the line stays" {
     const a = std.testing.allocator;
     var hist = @import("history.zig").History.init(a, 4);
