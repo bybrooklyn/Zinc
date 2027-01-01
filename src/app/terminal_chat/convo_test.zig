@@ -211,6 +211,33 @@ test "a message whole, and as it is sent once its old parts are out" {
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"long\",\"reasoning_content\":\"why\",\"aside\":true,\"zinc_brief\":\"short\",\"zinc_mute\":true}", aw.written());
 }
 
+test "a video and an audio file in a message: kept whole, a placeholder as sent to Zinc's own" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var m: Msg = .{ .role = .user, .content = "listen and watch", .videos = &.{.{ .b64 = "QUJD", .mime = "video/mp4" }}, .audios = &.{ .{ .b64 = "REVG", .mime = "audio/mpeg" }, .{ .b64 = "R0hJ", .mime = "audio/ogg" } } };
+    var out: std.Io.Writer.Allocating = .init(a);
+    try writeMsg(&out.writer, &m, true);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\"type\":\"video_url\"") != null and std.mem.indexOf(u8, out.written(), "data:video/mp4;base64,QUJD") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\"type\":\"input_audio\"") != null and std.mem.indexOf(u8, out.written(), "\"format\":\"mp3\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "R0hJ") == null); // ogg takes no input_audio format
+    const got = (try Convo.read(a, try std.json.parseFromSliceLeaky(std.json.Value, a, out.written(), .{}))).?;
+    m.audios = m.audios[0..1]; // the ogg was not written whole either
+    try std.testing.expectEqualDeep(m, got);
+    var sent: std.Io.Writer.Allocating = .init(a);
+    try writeMsg(&sent.writer, &m, false);
+    try std.testing.expect(std.mem.indexOf(u8, sent.written(), "video_url") == null and std.mem.indexOf(u8, sent.written(), "[A video was here.]") != null and std.mem.indexOf(u8, sent.written(), "[An audio file was here.]") != null);
+    try std.testing.expect(convo.videoNative("video/webm") and !convo.videoNative("video/x-matroska"));
+    try std.testing.expectEqualStrings("wav", convo.audioNativeFormat("audio/wav").?);
+    try std.testing.expect(convo.audioNativeFormat("audio/ogg") == null);
+    // and they shed with the pictures, the newest message's own kept
+    var c = Convo.init(a);
+    for (0..3) |_| try c.add(.{ .role = .user, .content = "see", .videos = &.{.{ .b64 = "QUJDQUJDQUJD", .mime = "video/mp4" }} });
+    c.shedImages(20);
+    try std.testing.expectEqual(@as(usize, 1), c.msgs.items[2].videos.len);
+    try std.testing.expectEqual(@as(usize, 0), c.msgs.items[0].videos.len);
+}
+
 test "an answer asked for again has the end of the notes, whole characters only" {
     const a = std.testing.allocator;
     const many: [20000][2]u8 = @splat("\u{e9}".*);

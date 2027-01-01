@@ -275,7 +275,8 @@ pub const Conn = struct {
         var part: ?pause.Part = null; // of the reply, before the provider made a pause in it
         var halts = false; // it did not go on after one
         while (true) {
-            var t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far() and !hold_off.*) &hold else null, .held = o.held, .eyes = c.model.eyes });
+            // native video and sound only in chat completions, the one format whose shape for them is known
+            var t = try prep.talk(a, convo, .{ .by = c.by, .bare = o.bare.*, .hold = if (c.far() and !hold_off.*) &hold else null, .held = o.held, .eyes = c.model.eyes, .video = c.model.video and c.entry.format == .chat, .audio = c.model.audio and c.entry.format == .chat });
             if (part) |*x| t.items = try x.behind(a, t.items);
             const want: Want = .{ .model = &c.model, .entry = &c.entry, .talk = t, .tools = o.tools, .level = o.level, .began = if (c.steady()) o.began else null, .max = o.max, .whole = o.whole, .params = o.params, .seed = o.seed, .no_calls = o.no_calls, .hour = o.hour, .chat = o.chat, .search = o.search };
             const key = if (c.keyer) |k| k.f(k.ctx, a, stale, stop) catch |e| return switch (e) {

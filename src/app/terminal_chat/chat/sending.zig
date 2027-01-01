@@ -20,6 +20,8 @@ const shell_zig = @import("../../../agent_tools/shell/shell.zig");
 const skills_zig = @import("../extensions/skills.zig");
 const mcp_zig = @import("../extensions/mcp.zig");
 pub const picture = @import("../../../agent_tools/files/picture.zig");
+const media = @import("../typing/media.zig");
+const attach_zig = @import("../typing/attach.zig");
 const self_zig = @import("../who_answers/self.zig");
 const repl = @import("../repl.zig");
 const stepThink = repl.stepThink;
@@ -108,26 +110,82 @@ pub fn head(c: *Chat) !void {
 }
 
 /// A message of the user's, with the pictures it names (attach.zig); they show under it.
+/// A video goes native where the model takes one, else as frames; sound only where the
+/// model hears, else nowhere, and both are said in the message and under it.
 pub fn addUser(c: *Chat, msg: []const u8, aside: bool) !void {
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     // (a finished job, a hook and a skill name files too, and it is not the user who speaks there)
     const own_ = if (std.mem.startsWith(u8, msg, convo_zig.job_mark)) 0 else @min(std.mem.indexOf(u8, msg, convo_zig.hook_mark) orelse msg.len, std.mem.indexOf(u8, msg, convo_zig.skill_mark) orelse msg.len);
-    const new = try c.attached.mentioned(a, msg[0..own_], c.eng.vision());
+    const caps = c.eng.media();
+    const new = try c.attached.mentioned(a, msg[0..own_], caps);
     if (new.no) |why| try c.note("{s}", .{why});
     const got = try c.attached.take(a, if (new.text) |t| try std.mem.concat(a, u8, &.{ t, msg[own_..] }) else msg, if (c.coder) |k| k.project.root else null);
-    const images = try a.alloc(convo_zig.Image, got.pics.len);
-    for (got.pics, images) |p, *i| i.* = try imageOf(a, p);
+    var images: std.ArrayList(convo_zig.Image) = .empty;
+    for (got.pics) |p| try images.append(a, try imageOf(a, p));
+    var shown: std.ArrayList(picture.Picture) = .empty; // the pictures drawn under the message
+    try shown.appendSlice(a, got.pics);
+    var videos: std.ArrayList(convo_zig.Media) = .empty;
+    var audios: std.ArrayList(convo_zig.Media) = .empty;
+    var media_text: std.ArrayList(u8) = .empty; // what the model is told of its videos and sounds
+    var media_notes: std.ArrayList([]const u8) = .empty; // and what the user is told, under the message
+    for (got.videos) |v| {
+        if (caps.video and convo_zig.videoNative(v.mime) and v.bytes.len <= media.max_native) {
+            try videos.append(a, try mediaOf(a, v.bytes, v.mime));
+            try media_notes.append(a, try std.fmt.allocPrint(a, "{s}: sent as a video", .{v.path}));
+            continue;
+        }
+        if (caps.eyes) {
+            switch (try media.frames(a, c.io, media.real(), v.src)) {
+                .ok => |fr| {
+                    for (fr) |p| {
+                        try images.append(a, try imageOf(a, p));
+                        try shown.append(a, p);
+                    }
+                    try media_text.print(a, "\n[The video {s} is shown as {d} evenly spaced frames; its sound is not included.]", .{ v.path, fr.len });
+                    try media_notes.append(a, try std.fmt.allocPrint(a, "{s}: {d} frames from the video, no sound", .{ v.path, fr.len }));
+                },
+                .no => |why| {
+                    try media_text.print(a, "\n[The video {s} was not sent: {s}.]", .{ v.path, why });
+                    try media_notes.append(a, try std.fmt.allocPrint(a, "{s} was not sent: {s}", .{ v.path, why }));
+                },
+            }
+            continue;
+        }
+        const why = notSentWhy(.video, v.bytes.len, caps);
+        try media_text.print(a, "\n[The video {s} was not sent: {s}.]", .{ v.path, why });
+        try media_notes.append(a, try std.fmt.allocPrint(a, "{s} was not sent: {s}", .{ v.path, why }));
+    }
+    for (got.audios) |v| {
+        if (caps.audio and convo_zig.audioNativeFormat(v.mime) != null and v.bytes.len <= media.max_native) {
+            try audios.append(a, try mediaOf(a, v.bytes, v.mime));
+            try media_notes.append(a, try std.fmt.allocPrint(a, "{s}: sent as audio", .{v.path}));
+            continue;
+        }
+        const why = notSentWhy(.audio, v.bytes.len, caps);
+        try media_text.print(a, "\n[The audio file {s} was not sent: {s}.]", .{ v.path, why });
+        try media_notes.append(a, try std.fmt.allocPrint(a, "{s} was not sent: {s}", .{ v.path, why }));
+    }
     const planning = if (c.coder) |k| k.planning else false;
     const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
     const skill = if (c.names_skills) try skills_zig.named(c, a, try c.pasted.without(a, msg[0..own_])) else ""; // (not what a pasted text names)
-    try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("../permissions/status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images, .aside = aside });
+    try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, media_text.items, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("../permissions/status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images.items, .videos = videos.items, .audios = audios.items, .aside = aside });
     c.told_plan = planning;
     if (c.coder) |k| k.wish.heard(try c.pasted.without(a, c.convo.last().?.said()));
-    if (c.to != null or try c.disp.pictures(got.pics)) return;
+    for (media_notes.items) |n| try c.note("{s}", .{n});
+    if (c.to != null or try c.disp.pictures(shown.items)) return;
     var b: [64]u8 = undefined;
     for (got.pics[got.noted..]) |p| try c.note("{s}, {s}", .{ p.path, p.facts(&b) });
+}
+
+/// Why a video or sound that goes nowhere goes nowhere, in a clause.
+fn notSentWhy(kind: media.Kind, bytes_len: usize, caps: attach_zig.Caps) []const u8 {
+    if (bytes_len > media.max_native and (caps.eyes or caps.video or caps.audio)) return "it is too large to send as it is";
+    return switch (kind) {
+        .video => if (!caps.video and !caps.eyes) "this model cannot take a video" else "this model does not take this kind of video",
+        .audio => if (!caps.audio) "this model cannot hear audio" else "this model takes sound only as MP3 or WAV",
+    };
 }
 
 /// A call's result as the model gets it, a picture it read with it.
@@ -142,6 +200,12 @@ pub fn resultOf(c: *Chat, a: std.mem.Allocator, id: []const u8, r: coder_zig.Cod
 pub fn imageOf(a: std.mem.Allocator, p: picture.Picture) !convo_zig.Image {
     const s = try picture.send(a, p);
     return .{ .b64 = s.b64, .mime = s.mime };
+}
+
+pub fn mediaOf(a: std.mem.Allocator, bytes: []const u8, mime: []const u8) !convo_zig.Media {
+    const enc = std.base64.standard.Encoder;
+    const b64 = try a.alloc(u8, enc.calcSize(bytes.len));
+    return .{ .b64 = enc.encode(b64, bytes), .mime = mime };
 }
 
 /// The Stop hooks want it to go on: their reason is the next message. At most 8 times, and

@@ -157,6 +157,8 @@ pub fn pieces(a: Allocator, c: *Chat) ![]Piece {
             },
         }
         if (sees(c)) for (m.images) |x| try l.all.append(a, .{ .part = .pictures, .name = shown, .n = tokensOf(a, x), .new = new });
+        if (sees(c)) for (m.videos) |x| try l.all.append(a, .{ .part = .pictures, .name = "a video", .n = tokensOf(a, .{ .b64 = x.b64, .mime = x.mime }), .new = new });
+        if (sees(c)) for (m.audios) |x| try l.all.append(a, .{ .part = .pictures, .name = "an audio file", .n = tokensOf(a, .{ .b64 = x.b64, .mime = x.mime }), .new = new });
     }
     return l.all.items;
 }

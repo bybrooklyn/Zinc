@@ -98,6 +98,8 @@ pub const rest = [_]Named{
     .{ .name = "/retry", .desc = "answer the last message again, or go on with an answer that broke off", .acts = true },
     .{ .name = "/think", .desc = "how long it may think, in this chat", .arg = .optional },
     .{ .name = "/image", .desc = "attach a picture to the next message", .arg = .needed },
+    .{ .name = "/video", .desc = "attach a video to the next message", .arg = .needed },
+    .{ .name = "/audio", .desc = "attach a sound file to the next message", .arg = .needed },
     .{ .name = "/find", .desc = "search the project's files for text", .arg = .needed },
     .{ .name = "/save", .desc = "write the chat to a file", .arg = .needed },
     .{ .name = "/load", .desc = "read a chat from a file", .arg = .needed },
@@ -291,6 +293,7 @@ pub const help_more =
     \\    /recon                   merge every branch's finished work and clean up
     \\    /feedback [what|send]    talk through a problem; send files its draft on GitHub
     \\    /image <file>            attach a picture (also Ctrl+V, @file.png, or its path pasted)
+    \\    /video <file>            attach a video (/audio a sound file; @file.mp4 or a pasted path too)
     \\    /save  /load <file>      the chat to a file and back
     \\    //text                   a message that begins with /
     \\
@@ -426,7 +429,7 @@ pub fn parse(line: []const u8) ?Cmd {
     }
     if (eq(name, "max")) return .{ .max = if (arg.len == 0) null else if (eq(arg, "auto")) 0 else num(usize, arg, 1, 1 << 24) orelse return .{ .bad = "/max <tokens>|auto" } };
     if (eq(name, "continue")) return .cont;
-    if (eq(name, "image")) return if (arg.len > 0) .{ .image = arg } else .{ .bad = "/image <path to a PNG, JPEG or WebP>" };
+    if (eq(name, "image") or eq(name, "video") or eq(name, "audio")) return if (arg.len > 0) .{ .image = arg } else .{ .bad = "/image <path to a picture, video or audio file>" };
     if (eq(name, "save") or eq(name, "export")) return if (arg.len > 0) .{ .save = arg } else .{ .bad = "/save <file>" };
     if (eq(name, "load")) return if (arg.len > 0) .{ .load = arg } else .{ .bad = "/load <file>" };
     if (eq(name, "usage") or eq(name, "stats") or eq(name, "cost") or eq(name, "status")) return .stats;

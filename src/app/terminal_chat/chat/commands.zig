@@ -8,6 +8,8 @@ const clip = @import("../typing/clip.zig");
 const panel = @import("../screen/panel.zig");
 const setting = @import("../slash_commands/setting.zig");
 pub const Attached = @import("../typing/attach.zig").Attached;
+const attach_zig = @import("../typing/attach.zig");
+const picture_zig = @import("../../../agent_tools/files/picture.zig");
 const repl = @import("../repl.zig");
 const Chat = repl.Chat;
 
@@ -60,12 +62,17 @@ pub fn sendSkill(c: *Chat, t: []const u8) !void {
     try c.send(try std.mem.concat(arena.allocator(), u8, &.{ t, convo_zig.skill_mark, body }));
 }
 
-/// /image and --image: false when it was refused, and it was said why.
+/// /image (also /video, /audio) and --image: false when it was refused, and it was said why.
 pub fn attach(c: *Chat, path: []const u8) !bool {
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const why = if (!c.eng.vision()) "this model has no vision encoder; images are refused" else switch (try c.attached.file(a, path, true) orelse Attached.Added{ .no = try std.fmt.allocPrint(a, "cannot read {s}", .{path}) }) {
+    const caps = c.eng.media();
+    const refused = if (picture_zig.named(path) and !caps.eyes)
+        "this model has no vision encoder; images are refused"
+    else
+        attach_zig.refusedFor(path, caps);
+    const why = if (refused) |w| w else switch (try c.attached.file(a, path, true) orelse Attached.Added{ .no = try std.fmt.allocPrint(a, "cannot read {s}", .{path}) }) {
         .no => |why| why,
         .ok => |k| {
             try c.note("attached {s} ({s}); it goes with the next message", .{ path, k.facts });

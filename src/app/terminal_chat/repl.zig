@@ -81,6 +81,18 @@ pub const Backend = union(enum) {
             inline else => |e| e.hasVision(),
         };
     }
+    /// What it takes of a file put into a message: pictures, a video as a video, sound.
+    /// A provider's video and sound only in chat completions (conn.zig says so too).
+    pub fn media(b: Backend) @import("typing/attach.zig").Caps {
+        return switch (b) {
+            .local => |e| .{ .eyes = e.hasVision() },
+            .remote => |r| if (r.far()) |c| .{
+                .eyes = c.model.eyes,
+                .video = c.model.video and c.entry.format == .chat,
+                .audio = c.model.audio and c.entry.format == .chat,
+            } else .{ .eyes = r.hasVision() },
+        };
+    }
     pub fn fit(b: Backend) ?usize {
         return switch (b) {
             .local => |e| e.session.last_fit,

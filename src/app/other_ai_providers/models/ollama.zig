@@ -118,6 +118,8 @@ fn shown(a: Allocator, m: *Model, o: got.Obj, cloudy: bool) bool {
     const can = got.list(o, "capabilities");
     if (can.len > 0 and !holds(can, "completion")) return false;
     m.eyes = m.eyes or holds(can, "vision");
+    m.video = m.video or holds(can, "video");
+    m.audio = m.audio or holds(can, "audio");
     if (got.obj(o, "thinking")) |x| m.efforts = levels(a, got.list(x, "values")) catch m.efforts;
     const info = got.obj(o, "model_info") orelse return true;
     var b: [120]u8 = undefined;

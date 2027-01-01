@@ -19,8 +19,8 @@ pub fn pictures(b: *Composer, from: ?usize) !void {
     const r = blk: {
         b.dock.unlock();
         defer b.dock.lock();
-        const eyes = b.c.eng.vision();
-        break :blk try if (from != null) b.c.attached.pasted(ar.allocator(), s, eyes) else b.c.attached.mentioned(ar.allocator(), s, eyes);
+        const caps = b.c.eng.media();
+        break :blk try if (from != null) b.c.attached.pasted(ar.allocator(), s, caps) else b.c.attached.mentioned(ar.allocator(), s, caps);
     };
     if (r.text) |t| try b.ed.put(at, t);
     if (r.no) |why| b.say(why);

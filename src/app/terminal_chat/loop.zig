@@ -139,7 +139,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     if (c.leave.line.len > 0) { // it was typed when the chat was left
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
-        const line = c.attached.restored(ar.allocator(), c.leave.line, c.eng.vision()) catch c.leave.line;
+        const line = c.attached.restored(ar.allocator(), c.leave.line, c.eng.media()) catch c.leave.line;
         for ([_][]const u8{ "\x1b[201~", line, "\x1b[200~" }) |s| b.early.insertSlice(c.gpa, 0, s) catch {};
     }
     if (c.eng == .remote) b.btw = .{ .gpa = c.gpa, .io = c.io, .remote = c.eng.remote.* };

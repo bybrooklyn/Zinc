@@ -567,7 +567,12 @@ terminal's process, not in the server.
 - **Pictures** (pictures.zig, attach.zig, src/agent_tools/files/picture.zig): what `read_file` opens the model
   sees, in the tool's result, and you see as a thumbnail with its path. So with your own: paste or
   drop a file's path, write `@file.png`, use `/image`, or press Ctrl+V with a picture in the
-  clipboard (wl-paste, xclip, or osascript on a Mac). It stands in the line as `[file.png]`, and Backspace takes it out.
+  clipboard. A video (`/video`, `@file.mp4`, a pasted path) goes as a video only to a model whose
+  provider says it takes one, in chat completions; to any model that sees pictures it goes as
+  eight evenly spaced frames through ffmpeg, with no sound, and both are said. A sound file
+  (`/audio`) goes only to a model that hears, as MP3 or WAV in chat completions; to any other
+  model it is not sent, and that is said too. It stands in the line as `[file.png]`, and Backspace takes it out.
+  Ctrl+V still brings only a picture: from the clipboard (wl-paste, xclip, or osascript on a Mac).
   Ghostty and kitty draw them (Kitty graphics protocol, Unicode placeholders: ordinary text to the
   scroll region). Any other terminal, tmux, `NO_COLOR` or a pipe gets the name, pixels and KB.
   The end of the chat frees them, and so does `/clear`, once /undo cannot bring them back.
@@ -794,7 +799,7 @@ In the chat `/` lists the commands, `?` the keys, and `/help all` explains them.
 | | |
 |---|---|
 | The chat | `/clear` a new one, `/resume` an earlier one, `/undo`, `/redo`, `/rewind` (or Esc twice), `/retry`, `/compact`, `/context`, `/usage`, `/copy`, `/save FILE`, `/load FILE`, `/btw QUESTION`, `/exit` |
-| The work | `/plan [WHAT]`, `/diff [NAME]`, `/find TEXT`, `/jobs`, `/image FILE` |
+| The work | `/plan [WHAT]`, `/diff [NAME]`, `/find TEXT`, `/jobs`, `/image FILE`, `/video FILE`, `/audio FILE` |
 | Tasks written for you | `/review` looks over the uncommitted changes, `/commit` commits them in the project's style, `/init` writes an AGENTS.md |
 | The model | `/model`, `/providers`, `/think HOW LONG`, `/max TOKENS`, `/system TEXT`, `/temp`, `/top_p`, `/top_k`, `/presence`, `/frequency`, `/repetition`, `/seed` |
 | What is loaded | `/config`, `/skills`, `/memory`, `/mcp`, `/hooks`, `/plugins`, `/instructions` |

@@ -108,7 +108,7 @@ pub fn run(c: *Chat, focus: []const u8, until: ?Until, manual: bool) !void {
         if (!open and !m.words()) continue;
         if (!open and m.content.len > room and kept.items.len > 0) if (i > from) continue else break;
         room -|= m.content.len;
-        try kept.append(a, .{ .role = .user, .content = try a.dupe(u8, m.content), .aside = !open, .images = if (open) try own(a, m.images) else &.{} });
+        try kept.append(a, .{ .role = .user, .content = try a.dupe(u8, m.content), .aside = !open, .images = if (open) try own(a, m.images) else &.{}, .videos = if (open) try ownMedia(a, m.videos) else &.{}, .audios = if (open) try ownMedia(a, m.audios) else &.{} });
         before += @intFromBool(i < from);
     }
     std.mem.reverse(convo.Msg, kept.items);
@@ -186,6 +186,12 @@ fn stopped(c: *Chat, until: ?Until) error{ ReplyFailed, WriteFailed, OutOfMemory
 
 fn own(a: std.mem.Allocator, list: []const convo.Image) ![]const convo.Image {
     const out = try a.dupe(convo.Image, list);
+    for (out) |*x| x.* = .{ .b64 = try a.dupe(u8, x.b64), .mime = try a.dupe(u8, x.mime) };
+    return out;
+}
+
+fn ownMedia(a: std.mem.Allocator, list: []const convo.Media) ![]const convo.Media {
+    const out = try a.dupe(convo.Media, list);
     for (out) |*x| x.* = .{ .b64 = try a.dupe(u8, x.b64), .mime = try a.dupe(u8, x.mime) };
     return out;
 }

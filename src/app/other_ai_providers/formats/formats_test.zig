@@ -518,3 +518,29 @@ test "a provider that counts more tokens than there are does not end the program
     for (0..4) |_| _ = try r.event(&g, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"a\",\"estimated_tokens\":" ++ n ++ "}}");
     try t.expect(g.use.all() + g.use.out + g.wrote() < 1 << 60);
 }
+
+test "chat completions: a video and a sound go native; Messages and Responses write neither" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c: Convo = .init(a);
+    try c.setSystem("Be brief.");
+    try c.add(.{ .role = .user, .content = "watch and listen", .videos = &.{.{ .b64 = "QUJD", .mime = "video/mp4" }}, .audios = &.{.{ .b64 = "REVG", .mime = "audio/wav" }} });
+    const talk = try prep.talk(a, &c, .{ .by = "x/m", .video = true, .audio = true });
+    const m: Model = .{ .id = "m", .video = true, .audio = true };
+    const ec: Entry = .{ .id = "x", .name = "X", .url = "", .format = .chat };
+    const v = try sent(a, as_chat, &.{ .model = &m, .entry = &ec, .talk = talk });
+    try is(v, "messages.1.content.0.type", "video_url");
+    try is(v, "messages.1.content.0.video_url.url", "data:video/mp4;base64,QUJD");
+    try is(v, "messages.1.content.1.type", "input_audio");
+    try is(v, "messages.1.content.1.input_audio.data", "REVG");
+    try is(v, "messages.1.content.1.input_audio.format", "wav");
+    try is(v, "messages.1.content.2.text", "watch and listen");
+    inline for (.{ as_messages, as_responses }) |F| {
+        const e: Entry = .{ .id = "x", .name = "X", .url = "", .format = if (F == as_messages) .messages else .responses };
+        var out: std.Io.Writer.Allocating = .init(a);
+        try F.send(a, &out.writer, &.{ .model = &m, .entry = &e, .talk = talk });
+        try t.expect(std.mem.indexOf(u8, out.written(), "video_url") == null and std.mem.indexOf(u8, out.written(), "input_audio") == null);
+        try t.expect(std.mem.indexOf(u8, out.written(), "QUJD") == null and std.mem.indexOf(u8, out.written(), "REVG") == null); // (their bytes do not go)
+    }
+}

@@ -282,11 +282,25 @@ pub fn persist(c: *Chat) !void {
             }
             if (l.items.len > 0) try v.object.put(a, "pasted", .{ .array = l });
         }
-        if (m.images.len > 0) {
+        if (m.images.len + m.videos.len + m.audios.len > 0) {
             var list: std.json.Array = .init(a);
             for (m.images) |x| {
                 var att: std.json.ObjectMap = .empty;
                 try att.put(a, "kind", .{ .string = "image" });
+                try att.put(a, "mime", .{ .string = x.mime });
+                try att.put(a, "data", .{ .string = x.b64 });
+                try list.append(.{ .object = att });
+            }
+            for (m.videos) |x| {
+                var att: std.json.ObjectMap = .empty;
+                try att.put(a, "kind", .{ .string = "video" });
+                try att.put(a, "mime", .{ .string = x.mime });
+                try att.put(a, "data", .{ .string = x.b64 });
+                try list.append(.{ .object = att });
+            }
+            for (m.audios) |x| {
+                var att: std.json.ObjectMap = .empty;
+                try att.put(a, "kind", .{ .string = "audio" });
                 try att.put(a, "mime", .{ .string = x.mime });
                 try att.put(a, "data", .{ .string = x.b64 });
                 try list.append(.{ .object = att });
@@ -368,10 +382,17 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         };
         var msg: convo_zig.Msg = .{ .role = std.meta.stringToEnum(convo_zig.Role, role) orelse continue, .content = content, .reasoning = cs.str(o, "reasoning") orelse "" };
         var images: std.ArrayList(convo_zig.Image) = .empty;
+        var videos: std.ArrayList(convo_zig.Media) = .empty;
+        var audios: std.ArrayList(convo_zig.Media) = .empty;
         if (o.get("attachments")) |atts| if (atts == .array) for (atts.array.items) |at| if (at == .object) {
-            if (cs.str(at.object, "data")) |d| try images.append(arena.allocator(), .{ .b64 = d, .mime = cs.str(at.object, "mime") orelse "image/png" });
+            const d = cs.str(at.object, "data") orelse continue;
+            const mime = cs.str(at.object, "mime") orelse "image/png";
+            const kind = cs.str(at.object, "kind") orelse "image";
+            if (std.mem.eql(u8, kind, "video")) try videos.append(arena.allocator(), .{ .b64 = d, .mime = mime }) else if (std.mem.eql(u8, kind, "audio")) try audios.append(arena.allocator(), .{ .b64 = d, .mime = mime }) else try images.append(arena.allocator(), .{ .b64 = d, .mime = mime });
         };
         msg.images = images.items;
+        msg.videos = videos.items;
+        msg.audios = audios.items;
         msg.aside = o.get("aside") != null;
         if (o.get("pasted")) |l| if (l == .array) for (l.array.items) |p| {
             const at = if (p == .array and p.array.items.len == 2 and p.array.items[0] == .integer and p.array.items[1] == .integer) p.array.items else continue;

@@ -21,7 +21,8 @@ pub fn sure(m: *const Msg) bool {
 pub fn key(m: *const Msg) u64 {
     var h: std.hash.Wyhash = .init(1);
     for ([_][]const u8{ m.content, m.brief orelse "", m.near orelse "", m.reasoning, m.call_id }) |s| h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(s.ptr), s.len }));
-    h.update(std.mem.asBytes(&[4]usize{ @intFromPtr(m.images.ptr), m.images.len, @intFromPtr(m.calls.ptr), m.calls.len }));
+    h.update(std.mem.asBytes(&[6]usize{ @intFromPtr(m.images.ptr), m.images.len, @intFromPtr(m.videos.ptr), m.videos.len, @intFromPtr(m.audios.ptr), m.audios.len }));
+    h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(m.calls.ptr), m.calls.len }));
     h.update(&.{ @backingInt(m.role), @intFromBool(m.muteTo(false)), @intFromBool(m.shed), @intFromBool(m.brief != null), @intFromBool(m.near != null) });
     return h.final() | 1; // (0: not counted yet)
 }
