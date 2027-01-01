@@ -25,6 +25,7 @@ const store = @import("../../other_ai_providers/models/store.zig");
 const static_ui = @import("../../../server/web_page/static_ui.zig");
 const ui_embed = @import("../../../server/web_page/ui_embed.zig");
 const folders = @import("folders.zig");
+const asr = @import("../../../server/asr.zig");
 const Auth = remote_auth.Auth;
 const Allocator = std.mem.Allocator;
 
@@ -531,7 +532,7 @@ fn loginChild(s: *Server, port: u16, code: *const [6]u8) !?[64]u8 {
 /// Forward one request to the child's /remote and stream its answer back. A 401 from
 /// the child (its token gone) is retried once with a fresh sign-in: the child checks
 /// the token before it reads anything, so nothing was queued or answered yet.
-fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8) void {
+fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8, content_type: ?[]const u8) void {
     for (0..2) |_| {
         const tok = childToken(s, sess) catch {
             respond(fd, "502 Bad Gateway", "", "{\"error\":\"chat sign-in failed\"}");
@@ -541,7 +542,7 @@ fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []cons
             respond(fd, "502 Bad Gateway", "", "{\"error\":\"chat sign-in failed\"}");
             return;
         };
-        if (proxyTry(s, fd, a, sess, method, child_target, req_body, &token)) return;
+        if (proxyTry(s, fd, a, sess, method, child_target, req_body, content_type, &token)) return;
         // drop the token this try used, if it still stands (another thread may hold a newer one)
         sess.mu.lockUncancelable(s.cfg.io);
         if (sess.has_token and std.mem.eql(u8, &sess.token, &token)) sess.has_token = false;
@@ -552,7 +553,7 @@ fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []cons
 
 /// One try. True: done (the answer went back, or there is none to give). False: the
 /// child said 401 before reading anything: sign in afresh and try once more.
-fn proxyTry(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8, token: *const [64]u8) bool {
+fn proxyTry(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8, content_type: ?[]const u8, token: *const [64]u8) bool {
     {
         const cfd = connectLoopback(sess.port) catch {
             respond(fd, "502 Bad Gateway", "", "{\"error\":\"chat is not answering\"}");
@@ -562,7 +563,7 @@ fn proxyTry(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []c
         var hb: std.ArrayList(u8) = .empty;
         defer hb.deinit(a);
         hb.print(a, "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nCookie: {s}={s}\r\nContent-Length: {d}\r\n", .{ method, child_target, sess.port, remote_srv.cookie_name, token.*[0..], req_body.len }) catch return true;
-        if (req_body.len > 0) hb.appendSlice(a, "Content-Type: application/json\r\n") catch return true;
+        if (content_type) |ct| hb.print(a, "Content-Type: {s}\r\n", .{ct}) catch return true;
         hb.appendSlice(a, "Connection: close\r\n\r\n") catch return true;
         if (!put(cfd, hb.items) or !put(cfd, req_body)) return true;
         // the child's head, then its body: Content-Length, or to its close (the stream)
@@ -697,7 +698,9 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     if (hdr(head, "Transfer-Encoding") != null) return respond(fd, "411 Length Required", "", "{\"error\":\"send Content-Length, not Transfer-Encoding\"}");
     if (!gateOk(s, head)) return respond(fd, "403 Forbidden", "", "{\"error\":\"forbidden\"}");
     const cl = parseContentLength(head) catch |e| return respond(fd, if (e == error.TooLarge) "413 Content Too Large" else "400 Bad Request", "", if (e == error.TooLarge) "{\"error\":\"body too large\"}" else "{\"error\":\"invalid Content-Length\"}");
-    if (cl > max_body) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
+    // a recording to the child's /remote/transcribe is the one large, non-JSON body (asr.zig)
+    const is_asr = std.mem.endsWith(u8, path, "/remote/transcribe");
+    if (cl > if (is_asr) asr.max_audio else max_body) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
 
     const is_post = std.mem.eql(u8, method, "POST");
     const is_get = std.mem.eql(u8, method, "GET");
@@ -717,15 +720,15 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     if (!host_login and !sess_login and !s.tokenOk(head)) return respond(fd, "401 Unauthorized", "", "{\"error\":\"unauthorized\"}");
 
     // what is routed at all
-    const child_routes = [_][]const u8{ "/state", "/snapshot", "/events", "/message", "/stop", "/answer" };
+    const child_routes = [_][]const u8{ "/state", "/snapshot", "/events", "/message", "/stop", "/answer", "/transcribe" };
     var proxied_sub: ?[]const u8 = null;
     if (sp) |p| {
         for (child_routes) |r| if (std.mem.eql(u8, p.sub, r)) {
             proxied_sub = r;
         };
-        const method_ok = (is_get or is_post) and
+        const method_ok = (std.mem.eql(u8, p.sub, "/transcribe") and (is_get or is_post)) or ((is_get or is_post) and
             (std.mem.eql(u8, p.sub, "/events") or std.mem.eql(u8, p.sub, "/state") or std.mem.eql(u8, p.sub, "/snapshot")) == is_get and
-            (std.mem.eql(u8, p.sub, "/message") or std.mem.eql(u8, p.sub, "/stop") or std.mem.eql(u8, p.sub, "/answer")) == is_post;
+            (std.mem.eql(u8, p.sub, "/message") or std.mem.eql(u8, p.sub, "/stop") or std.mem.eql(u8, p.sub, "/answer")) == is_post);
         if (proxied_sub == null or !method_ok) proxied_sub = null;
     }
     const routed = host_login or
@@ -737,7 +740,7 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     if (!routed) return respond(fd, "404 Not Found", "", "{\"error\":\"not found\"}");
 
     if (!is_post and cl != 0) return respond(fd, "400 Bad Request", "", "{\"error\":\"a GET has no body here\"}");
-    if (is_post and cl > 0) {
+    if (is_post and cl > 0 and !is_asr) {
         if (hdr(head, "Content-Type")) |ct| {
             if (!std.ascii.startsWithIgnoreCase(ct, "application/json"))
                 return respond(fd, "415 Unsupported Media Type", "", "{\"error\":\"application/json only\"}");
@@ -765,7 +768,9 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     }
     var child_target_buf: [8192]u8 = undefined;
     const child_target = std.fmt.bufPrint(&child_target_buf, "/remote{s}{s}{s}", .{ sub, if (query.len > 0) "?" else "", query }) catch return respond(fd, "414 URI Too Long", "", "{\"error\":\"target too long\"}");
-    return proxy(s, fd, a, sess, method, child_target, body);
+    // a recording keeps the browser's own type (the child checks it, and ffmpeg reads either way)
+    const ct: ?[]const u8 = if (std.mem.eql(u8, sub, "/transcribe")) (hdr(head, "Content-Type") orelse "application/octet-stream") else if (body.len > 0) "application/json" else null;
+    return proxy(s, fd, a, sess, method, child_target, body, ct);
 }
 
 fn loginHost(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8) void {

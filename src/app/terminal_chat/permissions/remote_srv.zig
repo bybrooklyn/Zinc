@@ -8,7 +8,7 @@
 //! POST /remote/login {code}; GET /remote/state; GET /remote/snapshot (the state, plus the
 //! events still kept, for a screen that joins late); GET /remote/events?after=N (SSE);
 //! POST /remote/message {text}; POST /remote/stop; POST /remote/answer {gen,answers};
-//! POST /remote/logout. Everything but login and the page itself needs the cookie. Nothing
+//! POST /remote/logout; GET+POST /remote/transcribe (speech to text, asr.zig). Everything but login and the page itself needs the cookie. Nothing
 //! here may block or crash the chat: every thread is detached and capped, every error is
 //! caught, and stop() revokes all tokens and closes all connections before returning (bounded).
 const std = @import("std");
@@ -23,6 +23,7 @@ const files = @import("../typing/files.zig");
 const static_ui = @import("../../../server/web_page/static_ui.zig");
 const ui_embed = @import("../../../server/web_page/ui_embed.zig");
 const loop = @import("../loop.zig");
+const asr = @import("../../../server/asr.zig");
 const Auth = remote_auth.Auth;
 const Allocator = std.mem.Allocator;
 
@@ -331,7 +332,9 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     if (hdr(head, "Transfer-Encoding") != null) return respond(fd, "411 Length Required", "", "{\"error\":\"send Content-Length, not Transfer-Encoding\"}");
     if (!gateOk(s, head)) return respond(fd, "403 Forbidden", "", "{\"error\":\"forbidden\"}");
     const cl = parseContentLength(head) catch |e| return respond(fd, if (e == error.TooLarge) "413 Content Too Large" else "400 Bad Request", "", if (e == error.TooLarge) "{\"error\":\"body too large\"}" else "{\"error\":\"invalid Content-Length\"}");
-    if (cl > max_body) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
+    // a recording is the one body here that is not a line of JSON (asr.zig's own limit)
+    const is_asr = std.mem.eql(u8, path, "/remote/transcribe");
+    if (cl > if (is_asr) asr.max_audio else max_body) return respond(fd, "413 Content Too Large", "", "{\"error\":\"body too large\"}");
 
     // the page and its assets: no cookie yet (sign-in happens in it), but the gate above stands
     if (std.mem.eql(u8, method, "GET")) if (pageEntry(s, target)) |e| return servePage(fd, a, head, e);
@@ -339,13 +342,13 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     const is_login = std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/remote/login");
     if (!is_login and !s.tokenOk(head)) return respond(fd, "401 Unauthorized", "", "{\"error\":\"unauthorized\"}");
 
-    const routed = (std.mem.eql(u8, method, "POST") and (std.mem.eql(u8, path, "/remote/login") or std.mem.eql(u8, path, "/remote/message") or std.mem.eql(u8, path, "/remote/stop") or std.mem.eql(u8, path, "/remote/answer") or std.mem.eql(u8, path, "/remote/logout"))) or
-        (std.mem.eql(u8, method, "GET") and (std.mem.eql(u8, path, "/remote/state") or std.mem.eql(u8, path, "/remote/snapshot") or std.mem.eql(u8, path, "/remote/events")));
+    const routed = (std.mem.eql(u8, method, "POST") and (std.mem.eql(u8, path, "/remote/login") or std.mem.eql(u8, path, "/remote/message") or std.mem.eql(u8, path, "/remote/stop") or std.mem.eql(u8, path, "/remote/answer") or std.mem.eql(u8, path, "/remote/logout") or is_asr)) or
+        (std.mem.eql(u8, method, "GET") and (std.mem.eql(u8, path, "/remote/state") or std.mem.eql(u8, path, "/remote/snapshot") or std.mem.eql(u8, path, "/remote/events") or is_asr));
     if (!routed) return respond(fd, "404 Not Found", "", "{\"error\":\"not found\"}");
 
     const post = std.mem.eql(u8, method, "POST");
     if (!post and cl != 0) return respond(fd, "400 Bad Request", "", "{\"error\":\"a GET has no body here\"}");
-    if (post and cl > 0) {
+    if (post and cl > 0 and !is_asr) {
         if (hdr(head, "Content-Type")) |ct| {
             if (!std.ascii.startsWithIgnoreCase(ct, "application/json"))
                 return respond(fd, "415 Unsupported Media Type", "", "{\"error\":\"application/json only\"}");
@@ -359,6 +362,10 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
         var extra: [256]u8 = undefined;
         const clear = std.fmt.bufPrint(&extra, "Set-Cookie: {s}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n", .{cookie_name}) catch "";
         return respond(fd, "200 OK", clear, "{\"ok\":true}");
+    }
+    if (is_asr) {
+        const r = (asr.handle(a, io, method, hdr(head, "Content-Type"), body) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}")) orelse return respond(fd, "404 Not Found", "", "{\"error\":\"not found\"}");
+        return respond(fd, r.status, "", r.body);
     }
     if (std.mem.eql(u8, path, "/remote/state")) return stateRoute(s, fd, a);
     if (std.mem.eql(u8, path, "/remote/snapshot")) return snapshotRoute(s, fd, a);

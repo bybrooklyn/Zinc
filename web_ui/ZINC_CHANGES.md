@@ -47,3 +47,9 @@ Added, in upstream's components and style (`components/app/zinc/` unless named):
 - Live headlines: the closed reasoning block shows one line while it streams, a headline read off the thinking (`utils/headline.ts`, the rules of `src/engine/text_generation/thinking/headline.zig`) and a timer, in place of the last raw lines; click opens the whole.
 - `static/preview.html`: the frame of the HTML preview, in place of `srcdoc`: the page itself allows no inline script that it did not come with, and `srcdoc` would inherit that.
 - `styles/tokens/primitives.css` holds the neutral greys of `@ggml-org/llama-brand` (MIT); the package, and the Llama fonts nothing used, are gone.
+- Microphone dictation (replacing upstream's removed voice): `zinc/DictateButton.svelte` and
+  `zinc/dictate.ts` in the main and `/remote` composers record in the browser and put Zn's
+  words in the box, never sent by themselves; `POST /zinc/transcribe` on `zn serve` and
+  `POST /remote/transcribe` on the `/remote` and host-child servers (`src/server/asr.zig`)
+  run the owner's `whisper-cli` (and ffmpeg to 16 kHz WAV) with the model `ZINC_WHISPER_MODEL`
+  names (docs/29). `bun run test` runs `tests/dictate.test.ts`.

@@ -167,6 +167,7 @@ test "a Tailscale peer without the key may chat, nothing else (owner, 2026-12-11
         "GET /zinc/conversations/c1/stream", "POST /zinc/conversations/c1/messages", "POST /zinc/files",          "GET /zinc/files/abc",
         "GET /zinc/system-prompt",           "POST /zinc/setup/start",               "GET /zinc/setup/status",    "POST /zinc/tools/approve",
         "GET /slots",                        "POST /tokenize",                       "POST /zinc/pause",          "GET /v1/model/placement",
+        "GET /zinc/transcribe",              "POST /zinc/transcribe",
         "GET //zinc/admin",                  "OPTIONS /v1/chat/completions",         "GET http://box/zinc/admin", "POST /v1/chat/completions/x",
     };
     inline for (keyed) |r| {

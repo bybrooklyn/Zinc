@@ -555,6 +555,22 @@ test "host server: sign-in, state, the folder rules over the API, and proxied ch
         try std.testing.expect(hasStatus(resp, "400"));
         try std.testing.expectEqual(@as(usize, 1), fake.pushes);
     }
+    // speech to text passes through too: status answers, an empty recording is refused by the child
+    {
+        const tr_path = try std.fmt.allocPrint(aa, "/s/{s}/remote/transcribe", .{sess_id});
+        defer aa.free(tr_path);
+        const rq = try request(a, port, "GET", tr_path, cookie, "");
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "200"));
+        try std.testing.expect(std.mem.indexOf(u8, respBody(resp), "\"available\":") != null);
+        const rq2 = try request(a, port, "POST", tr_path, cookie, "");
+        defer a.free(rq2);
+        const resp2 = try exchange(port, rq2);
+        defer a.free(resp2);
+        try std.testing.expect(hasStatus(resp2, "400"));
+    }
     // the child's event stream passes through
     {
         const ev_path = try std.fmt.allocPrint(aa, "/s/{s}/remote/events?after=0", .{sess_id});

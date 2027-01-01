@@ -833,6 +833,7 @@ test {
     _ = @import("status/failure.zig");
     _ = @import("../web_page/serve_files.zig");
     _ = @import("headers.zig");
+    _ = @import("../asr.zig"); // speech to text (the microphone button)
     _ = @import("../unused.zig");
     _ = @import("../unused_test.zig");
     _ = @import("../link_judge.zig");

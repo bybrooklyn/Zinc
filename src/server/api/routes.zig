@@ -18,6 +18,7 @@ const prompt_srv = @import("agent/prompt_srv.zig");
 const warm_prompt = @import("../../engine/prompt_processing/warm_prompt.zig");
 const turn_mode = @import("agent/turn_mode.zig");
 const capture_mod = @import("agent/capture.zig");
+const asr = @import("../asr.zig");
 const friendly = @import("status/friendly_err.zig");
 const reqlog = @import("status/reqlog.zig");
 const http = @import("http.zig");
@@ -160,6 +161,11 @@ pub fn zincRoutes(alloc: std.mem.Allocator, cfg: ServerConfig, req: []const u8, 
         if (try conv_api.handle(a, st, method, target, body)) |r| return .{ .status = r.status, .content_type = r.content_type, .body = try alloc.dupe(u8, r.body) };
     }
     const path = std.mem.sliceTo(target, '?');
+    if (std.mem.eql(u8, path, "/zinc/transcribe")) {
+        const head = req[0 .. std.mem.indexOf(u8, req, "\r\n\r\n") orelse req.len];
+        if (try asr.handle(a, io, method, headers.headerValue(head, "Content-Type"), body)) |r|
+            return .{ .status = r.status, .content_type = "application/json", .body = try alloc.dupe(u8, r.body) };
+    }
     if (cfg.home) |h| if (try settings_api.handle(a, io, h, method, path, body, cfg.restart, who)) |r| {
         // a new prompt, tools switch or thinking level: warm the prefix new chats start with
         if (std.mem.eql(u8, method, "PUT") and std.mem.eql(u8, path, "/zinc/settings") and r.status[0] == '2') warm_prompt.kick(cfg);

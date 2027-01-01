@@ -177,6 +177,46 @@ test "remote_srv: /remote and its assets are the page with no cookie; the API st
     }
 }
 
+test "remote_srv: transcribe needs the cookie, and an empty recording is refused without whisper or ffmpeg" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var auth = testAuth();
+    var fake: Fake = .{};
+    var log: events.Log = .{ .gpa = a, .io = std.testing.io };
+    defer log.deinit();
+    const srv = try start(a, &auth, &log, &fake);
+    defer srv.deinit();
+    const port = srv.port;
+    // no cookie: nothing, status or recording alike
+    {
+        const resp = try get(a, port, "/remote/transcribe", "");
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "401"));
+    }
+    var cookie_buf: [96]u8 = undefined;
+    const cookie = try login(a, port, &auth, &cookie_buf);
+    { // status: it can say either way, against whatever this machine has installed
+        const resp = try get(a, port, "/remote/transcribe", cookie);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "200"));
+        try std.testing.expect(std.mem.indexOf(u8, resp, "\"available\":") != null);
+    }
+    { // an empty recording is refused before anything runs
+        var rq_buf: [256]u8 = undefined;
+        const rq = try std.fmt.bufPrint(&rq_buf, "POST /remote/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n{s}Content-Type: audio/webm\r\nContent-Length: 0\r\n\r\n", .{ port, cookie });
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "400"));
+    }
+    { // a foreign Origin is refused at the gate, cookie or not
+        var rq_buf: [256]u8 = undefined;
+        const rq = try std.fmt.bufPrint(&rq_buf, "POST /remote/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nOrigin: https://evil.example\r\n{s}Content-Type: audio/webm\r\nContent-Length: 1\r\n\r\nx", .{ port, cookie });
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "403"));
+    }
+}
+
 test "remote_srv: after the log was cut, a snapshot still starts a late screen where events cannot" {
     const a = std.testing.allocator;
     var log: events.Log = .{ .gpa = a, .io = std.testing.io, .max = 120 };

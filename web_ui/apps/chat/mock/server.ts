@@ -326,6 +326,11 @@ async function api(req: Request, url: URL): Promise<Response | null> {
 		return J(settings);
 	}
 	if (p === '/zinc/system-prompt') return J({ default: PROMPT, system: settings.prompt.text || PROMPT, runtime: 'Runtime facts for this conversation:\nModel: Qwen4-35B-A3B' });
+	if (p === '/zinc/transcribe') {
+		if (m === 'GET') return J({ available: true, missing: null, message: '' });
+		await req.arrayBuffer();
+		return J({ text: '(a mock recording, said out loud)' });
+	}
 	if (p === '/zinc/admin') {
 		if (m === 'PUT') admin = await req.json();
 		return J({ ...admin, tailscale_address: '100.101.102.103', status: 'experts: compiled 2026-12-07 (13.1 GB)' });
