@@ -120,7 +120,10 @@ pub fn offer(chat: []const u8, urls: []const []const u8) void {
 // exactly these (as they were written), in this chat alone. Apart from `given` above: an
 // image address is no page to open with fetch_url, and spends none of its ten free links.
 const max_images = 4096;
-const ImgLink = struct { chat: u64, url: []const u8 };
+const ImgLink = struct { chat: u64, url: []const u8, opened: bool = false };
+/// So many different ones a chat may have fetched without anybody being asked: which of a
+/// page's many pictures are fetched says something to its server, so it must not go on for ever.
+const free_images = 24;
 var image_links: std.AutoHashMapUnmanaged(Key, ImgLink) = .empty;
 
 fn giveImage(chat: []const u8, url: []const u8) void {
@@ -153,7 +156,14 @@ pub fn imageUrl(a: std.mem.Allocator, chat: []const u8, url: []const u8) ?[]cons
     const k = linkKey(chat, url) orelse return null;
     take();
     defer lock.unlock();
-    const l = image_links.get(k) orelse return null;
+    const l = image_links.getPtr(k) orelse return null;
+    if (!l.opened) {
+        var n: usize = 0;
+        var it = image_links.valueIterator();
+        while (it.next()) |x| n += @intFromBool(x.opened and x.chat == l.chat);
+        if (n >= free_images) return null;
+        l.opened = true;
+    }
     return a.dupe(u8, l.url) catch null;
 }
 
@@ -182,6 +192,14 @@ pub fn forget(chat: []const u8) void {
     defer lock.unlock();
     const id = chatId(chat);
     _ = taken.remove(id);
+    while (true) {
+        var it = image_links.iterator();
+        const x = while (it.next()) |x| {
+            if (x.value_ptr.chat == id) break x;
+        } else break;
+        gpa.free(x.value_ptr.url);
+        image_links.removeByPtr(x.key_ptr);
+    }
     while (true) {
         var it = given.iterator();
         const x = while (it.next()) |x| {
@@ -357,4 +375,17 @@ test "hosts: an image a page showed is remembered for its chat alone, as written
     try t.expectEqualStrings("", try opens(a, "i1", img));
     forget("i1");
     try t.expect(imageUrl(a, "i1", img) == null);
+}
+
+test "hosts: a chat fetches only so many of the pictures pages showed it" {
+    const a = std.testing.allocator;
+    const chat = "img-quota";
+    defer forget(chat);
+    var b: [64]u8 = undefined;
+    for (0..free_images + 1) |i| offerImages(chat, &.{try std.fmt.bufPrint(&b, "https://e.example/{d}.png", .{i})});
+    for (0..free_images + 1) |i| {
+        const got = imageUrl(a, chat, try std.fmt.bufPrint(&b, "https://e.example/{d}.png", .{i}));
+        defer if (got) |g| a.free(g);
+        try std.testing.expectEqual(i < free_images, got != null);
+    }
 }

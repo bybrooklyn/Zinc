@@ -120,6 +120,14 @@ pub const Auth = struct {
         const file = try path(a, io, home);
         defer a.free(file);
         if (std.fs.path.dirname(file)) |d| try private.dirPath(io, d);
+        // another program reset the secret while this one ran (`/remote reset`): its new one
+        // stands, and this one's sessions end with the old
+        var ar: std.heap.ArenaAllocator = .init(a);
+        defer ar.deinit();
+        if (try load(ar.allocator(), io, home)) |now| if (!std.mem.eql(u8, &now.secret, &self.secret)) {
+            self.* = now;
+            return;
+        };
         var enc: [32]u8 = undefined;
         const stored = base32Encode(&enc, &self.secret);
         const disk = Disk{ .secret = stored, .wrong = self.wrong, .locked_until = self.locked_until, .next_lock_s = self.next_lock_s, .last_step = self.last_step };
@@ -513,4 +521,22 @@ test "remote_auth: the wrong count, the lock and a used step survive a reload" {
     try std.testing.expect((try used.verify(io, &open, t0 + first_lock_s)) == null); // the step stayed used
     try std.testing.expectEqual(@as(u32, 0), used.wrong);
     try std.testing.expectEqual(@as(i64, 2 * first_lock_s), used.next_lock_s); // and the ladder kept its rung
+}
+
+test "remote_auth: a server that still holds the old secret does not write it over a reset one" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var server: Auth = .{ .secret = @splat(1) };
+    try server.saveState(a, io, home);
+    var other = (try Auth.load(a, io, home)).?;
+    try other.reset(a, io, home);
+    server.dirty = true;
+    try server.saveState(a, io, home);
+    try std.testing.expectEqualSlices(u8, &other.secret, &(try Auth.load(a, io, home)).?.secret);
+    try std.testing.expectEqualSlices(u8, &other.secret, &server.secret);
 }
