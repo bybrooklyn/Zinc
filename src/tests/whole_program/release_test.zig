@@ -435,8 +435,12 @@ test "update: the compiled-in release keys mirror install.sh and install.ps1, an
     try t.expectEqualStrings(sh_keys, ps_keys);
     const upd = @import("../../app/commands/update.zig");
     for (upd.release_keys) |k| try t.expect(has(sh_keys, k));
-    // an empty installer list means update must hold none either (fail closed, both sides)
+    // an empty installer list means update must hold none either (fail closed, both sides);
+    // both hold the release key now, and an unsigned release installs nowhere
     try t.expectEqual(sh_keys.len == 0, upd.release_keys.len == 0);
+    try t.expect(sh_keys.len > 0 and upd.release_keys.len > 0);
+    try t.expect(has(F.install_sh, "has no release key compiled in"));
+    try t.expect(!has(F.install_sh, "Signature: not checked"));
     const src = @embedFile("../../app/commands/update.zig");
     for ([_][]const u8{
         "zn-x86_64-linux-avx512",       "zn-x86_64-linux-v3",       "zn-x86_64-linux-any",       "zn-aarch64-linux", "zn-aarch64-macos",

@@ -57,14 +57,30 @@ pub const Join = struct {
     }
 };
 
-/// macOS: the proxy on a loopback port of its own.
-pub fn listen(open: bool) ?*Net {
+/// macOS: the proxy on a loopback port of its own. Any local process can find that
+/// port, so this run's proxy carries a per-run token (`Proxy-Authorization`, from the
+/// userinfo in the proxy URL the sandboxed command is given): a local stranger who
+/// lacks it gets nothing, though the gate is open. The token is this run's only.
+pub fn listen(io: std.Io, open: bool) ?*Net {
     const fd = linux.socket(c.AF.INET, c.SOCK.STREAM, 0);
     if (fd < 0) return null;
     var sa: c.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
     var len: c.socklen_t = @sizeOf(c.sockaddr.in);
     if (c.bind(fd, @ptrCast(&sa), len) == 0 and c.listen(fd, 128) == 0 and c.getsockname(fd, @ptrCast(&sa), &len) == 0) if (gpa.create(Net)) |n| {
         n.* = .{ .fd = fd, .port = std.mem.bigToNative(u16, sa.port), .gate = .init(if (open) .open else .shut) };
+        var raw: [24]u8 = undefined;
+        io.random(&raw);
+        const hex = std.fmt.bytesToHex(raw, .lower);
+        @memcpy(n.token[0..hex.len], &hex);
+        n.token_n = hex.len;
+        const cred = std.fmt.allocPrint(gpa, "zinc:{s}", .{n.token[0..n.token_n]}) catch {
+            gpa.destroy(n);
+            _ = c.close(fd);
+            return null;
+        };
+        defer gpa.free(cred);
+        const enc = std.base64.standard.Encoder.encode(&n.auth, cred);
+        n.auth_n = enc.len;
         if (std.Thread.spawn(.{}, Net.accept, .{n})) |t| {
             n.thread = t;
             return n;
@@ -149,6 +165,10 @@ fn ready(fd: i32, events: i16, ms: i32) bool {
 pub const Net = struct {
     fd: i32,
     port: u16 = port,
+    token: [64]u8 = @splat(0), // hex, macOS only (listen); empty: no token asked
+    token_n: usize = 0,
+    auth: [128]u8 = @splat(0), // base64("zinc:" ++ token), what a client must send
+    auth_n: usize = 0,
     gate: std.atomic.Value(enum(u8) { open, shut, taken, wanted, closed }),
     thread: std.Thread = undefined,
     refs: std.atomic.Value(u32) = .init(1), // a lookup can outlast the command
@@ -191,6 +211,35 @@ pub const Net = struct {
         }
         defer n.release();
         return try a.dupe(u8, n.note.get() orelse return null);
+    }
+
+    /// The proxy URL to hand a command: with this run's token in its userinfo on
+    /// macOS (where any local process can reach the port), plain on Linux (where
+    /// the listener sits inside the sandbox's own network namespace).
+    pub fn proxyUrl(n: *Net, a: std.mem.Allocator) ![]const u8 {
+        if (n.token_n == 0) return std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{n.port});
+        return std.fmt.allocPrint(a, "http://zinc:{s}@127.0.0.1:{d}", .{ n.token[0..n.token_n], n.port });
+    }
+
+    /// Whether request headers `headers` carry this run's proxy token. No token
+    /// configured (Linux): true. A token configured: only an exact
+    /// `Proxy-Authorization: Basic <base64("zinc:" ++ token)>` passes.
+    pub fn authOk(n: *Net, headers: []const u8) bool {
+        if (n.auth_n == 0) return true;
+        var lines = std.mem.splitSequence(u8, headers, "\r\n");
+        while (lines.next()) |line| {
+            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+            if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, line[0..colon], " \t"), "Proxy-Authorization")) continue;
+            const val = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            if (val.len <= 6 or !std.ascii.eqlIgnoreCase(val[0..6], "Basic ")) continue;
+            const given = std.mem.trim(u8, val[6..], " \t");
+            const want = n.auth[0..n.auth_n];
+            if (given.len != want.len) return false;
+            var diff: u8 = 0;
+            for (given, want) |g, w| diff |= g ^ w;
+            return diff == 0;
+        }
+        return false;
     }
 
     /// The host the command wants to reach, while that waits for an answer.
@@ -287,6 +336,7 @@ pub const Net = struct {
         // (a 0 in it would end the name for the lookup, and not for who is asked)
         if (host.len == 0 or std.mem.indexOfNone(u8, host, "abcdefghijklmnopqrstuvwxyz0123456789.-_:") != null) return n.refuse(fd, "a name that is no host's", "it holds other letters than a host's name has");
         if (to != 80 and to != 443 and !local_ok) return n.refuse(fd, at[0..cut], "only the web's ports, 80 and 443, are open");
+        if (!n.authOk(buf[0..end])) return n.refuse(fd, host, "it needs this run's proxy token, which a command here is given and a stranger is not");
         if (!n.may(host)) return n.refuse(fd, host, "it was not allowed");
         const up = n.dial(host, to) catch |e| return n.refuse(fd, host, if (e == error.PrivateAddress) "it is on this computer or its local network" else @errorName(e));
         defer _ = c.close(up);

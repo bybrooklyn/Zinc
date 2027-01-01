@@ -23,8 +23,9 @@ $ZigVer = "0.17.1"
 $ZigSha = "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
 $Zn = Join-Path $BinDir "zn.exe"
 # Who signs a release: SSH public keys, one a line (two while a key is being replaced), the
-# same as in install.sh. Empty: releases are not signed yet and only checked against SHA256SUMS.
-$ReleaseKeys = ""
+# same as in install.sh. The public half of Zinc's release key (the same key zn's packages
+# trust, sign.zig): a release without its signature is not installed.
+$ReleaseKeys = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPv222oR5J5ads9Jm1FsE6kJ9dbKcpm0P1h0SoXlU26/"
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 
@@ -117,12 +118,14 @@ function Test-Signature($file) {
 }
 
 function Confirm-Signature($dir) {
-    if (-not $ReleaseKeys) { return }
+    # fail closed: no key compiled in, no signature, or a computer that cannot tell
+    # good from bad (no ssh-keygen from OpenSSH 8.1) all refuse the release
+    if (-not $ReleaseKeys) { throw "zn: this installer has no release key compiled in: not installing an unsigned release. Build from source instead: `$env:ZINC_FROM_SOURCE=1" }
     if (-not (Get-Asset "SHA256SUMS.sig" $dir)) {
         throw "zn: this release has no signature: not installing it. Releases from before Zinc signed them can be built from source: `$env:ZINC_FROM_SOURCE=1 and `$env:ZINC_RELEASE_TAG=`"v...`""
     }
     $good = Test-Signature (Join-Path $dir "SHA256SUMS")
-    if ($null -eq $good) { Write-Host "Signature: not checked (that needs ssh-keygen from OpenSSH 8.1 or newer); the checksums fit" }
+    if ($null -eq $good) { throw "zn: the signature of this release cannot be checked (that needs ssh-keygen from OpenSSH 8.1 or newer): not installing it. Nothing was installed. Please report it: https://github.com/bybrooklyn/Zinc/security" }
     elseif ($good) { Write-Host "Signature: made with Zinc's release key" }
     else { throw "zn: the signature of this release is wrong: somebody may have changed the files. Nothing was installed. Please report it: https://github.com/bybrooklyn/Zinc/security" }
 }

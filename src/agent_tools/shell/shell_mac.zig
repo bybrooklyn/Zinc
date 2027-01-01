@@ -37,7 +37,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     var box: gitbox.Box = if (o.ground) .{ .io = io, .root = o.root, .off = true } else try gitbox.plan(a, io, o.root, &.{});
     if (o.held) |h| if (!h.still(io, o.root)) return error.FolderMoved; // (the sandbox goes by paths, and so by what stands there now)
     box.held = o.held;
-    const net: ?*net_zig.Net = if (o.net == .none) null else net_zig.listen(o.net == .open);
+    const net: ?*net_zig.Net = if (o.net == .none) null else net_zig.listen(io, o.net == .open);
     var up = net != null;
     errdefer if (up) {
         _ = net.?.stop(a) catch {};
@@ -46,7 +46,7 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     const mark: procs.Mark = .init(io);
     var env = std.process.Environ.Map.init(a);
     const own = try ports(a, o.command);
-    const text = try profile(a, io, o, &box, .{ .cache = cache, .tmp = tmp, .proxy = if (net) |n| n.port else null, .own = own, .mark = mark.name(), .roots = if (net != null) try roots.file(a, io, cache) else null }, &env);
+    const text = try profile(a, io, o, &box, .{ .cache = cache, .tmp = tmp, .proxy = if (net) |n| n.port else null, .proxy_url = if (net) |n| try n.proxyUrl(a) else null, .own = own, .mark = mark.name(), .roots = if (net != null) try roots.file(a, io, cache) else null }, &env);
     const limit = try std.fmt.allocPrint(a, "{d}", .{procs.count() + max_procs});
     const t0 = shell.ms(io);
     const child = try procs.start(a, &.{ seatbelt.program, "-p", text, bash(io), "-c", "ulimit -u \"$2\" 2>/dev/null; " ++ procs.lifeline ++ shell.run_line, "bash", o.command, limit }, &env, o.root, true);
@@ -116,7 +116,7 @@ fn bash(io: std.Io) []const u8 {
     return "/bin/bash";
 }
 
-const Places = struct { cache: []const u8, tmp: []const u8, proxy: ?u16, own: []const u16, mark: []const u8, roots: ?[]const u8 };
+const Places = struct { cache: []const u8, tmp: []const u8, proxy: ?u16, proxy_url: ?[]const u8 = null, own: []const u16, mark: []const u8, roots: ?[]const u8 };
 
 /// What it may touch, and what it finds in its environment.
 fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Places, env: *std.process.Environ.Map) ![]const u8 {
@@ -172,8 +172,7 @@ fn profile(a: Allocator, io: std.Io, o: Options, box: *const gitbox.Box, at: Pla
         try p.reads(f);
         for (roots.names) |k| try env.put(k, f);
     }
-    if (at.proxy) |n| {
-        const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{n});
+    if (at.proxy_url) |url| {
         for ([_][]const u8{ "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY" }) |k| try env.put(k, url);
         for ([_][]const u8{ "no_proxy", "NO_PROXY" }) |k| try env.put(k, "localhost,127.0.0.1,::1");
         try env.put("NODE_USE_ENV_PROXY", "1");

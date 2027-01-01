@@ -527,7 +527,9 @@ fn valueAt(s: []const u8, i: usize) ?Span {
     } else {
         to = valueEndAt(s, from);
     }
-    const min_len: usize = if (scheme and !named) 6 else 3;
+    // a value under a secret name goes whatever its length (`password=x1`, `pin=42`):
+    // only a bare scheme word with no name keeps the longer bar
+    const min_len: usize = if (scheme and !named) 6 else if (named) 1 else 6;
     if (to - from < min_len) return null;
     if (named and !scheme) { // Authorization: Bearer ... / Basic ...
         const first = s[from..to];

@@ -337,6 +337,7 @@ pub const Coder = struct {
     pub const isSaved = questions_zig.isSaved;
     pub const forProgram = questions_zig.forProgram;
     pub const judged = questions_zig.judged;
+    pub const runsScript = questions_zig.runsScript;
     pub const limit = questions_zig.limit;
     pub const question = questions_zig.question;
 };

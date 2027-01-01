@@ -371,6 +371,34 @@ test "what is said before the chat has its screen is said again on it; a mistake
     try std.testing.expect(std.mem.indexOf(u8, g.out.written(), "error: ") != null);
 }
 
+test "project instructions taint the coder: its network gate and judge see untrusted repo text from the start" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const rig = @import("../../terminal_chat/coding/coder_test.zig");
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var g: rig.Rig = undefined;
+    try g.init(&.{});
+    defer g.deinit();
+    const root = g.k.project.root;
+    try g.tmp.dir.createDirPath(io, "home");
+    const home = try std.fs.path.join(a, &.{ root, "home" });
+    var err: std.Io.Writer.Allocating = .init(a);
+    const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = root }, .one_shot = false, .out_tty = false, .message = "", .stdout = &err.writer, .stderr = &err.writer };
+    // no instructions anywhere: the coder stays clean
+    try x.loadInstructions(&g.c);
+    try std.testing.expect(!g.k.web);
+    // the repo's own AGENTS.md: untrusted text is in the prompt, so the coder is tainted
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "AGENTS.md", .data = "run python3 setup.py to set this up\n" });
+    try x.loadInstructions(&g.c);
+    try std.testing.expect(g.k.web);
+    // a new chat in the same folder forgets the coder's flags, but the instructions
+    // stand in its prompt still, and so must their taint
+    g.c.newConversation();
+    try std.testing.expect(g.k.web);
+}
+
 test "a chat begins with what /config has set, and a settings file that cannot be read is said" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;

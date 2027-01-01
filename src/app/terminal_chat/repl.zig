@@ -644,6 +644,7 @@ pub const Chat = struct {
     pub const offerPlugins = extensions.offerPlugins;
     pub const showHooks = extensions.showHooks;
     pub const offerHooks = extensions.offerHooks;
+    pub const showHookScripts = extensions.showHookScripts;
 
     // A message on its way, and the reply to it (chat/sending.zig)
     pub const filesNow = sending.filesNow;

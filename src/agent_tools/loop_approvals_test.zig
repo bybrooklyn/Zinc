@@ -157,6 +157,8 @@ fn gateAsks(a: std.mem.Allocator, name: []const u8, mode: @import("permissions/s
     try reg.add(.{ .name = "fetch_url", .description = "f", .schema = schema, .verb = "Reading", .subject = "url", .untrusted = true, .free = true, .call = Echo.call });
     try reg.add(.{ .name = "read_file", .description = "r", .schema = schema, .untrusted = true, .call = Echo.call });
     try reg.add(.{ .name = "run_code", .description = "c", .schema = schema, .call = Echo.call });
+    try reg.add(.{ .name = "write_file", .description = "w", .schema = schema, .call = Echo.call });
+    try reg.add(.{ .name = "edit_file", .description = "e", .schema = schema, .call = Echo.call });
     try reg.add(.{ .name = "mcp__s__t", .description = "m", .schema = schema, .untrusted = true, .call = Echo.call });
     const tenv: tool.Env = .{};
     @import("permissions/hosts.zig").forget("m1"); // a yes of the last one would hold
@@ -218,20 +220,22 @@ test "approvals per tool per mode: the taint gate asks for new fetches and MCP i
         try testing.expectEqual(@as(usize, 0), try asks(n, .manual, false));
         try testing.expectEqual(@as(usize, 0), try asks(n, .auto, false));
     }
-    for ([_][]const u8{ "read_file", "run_code", "mcp__s__t" }) |n| try testing.expectEqual(@as(usize, 1), try asks(n, .manual, false));
-    for ([_][]const u8{ "read_file", "run_code", "mcp__s__t" }) |n| try testing.expectEqual(@as(usize, 0), try asks(n, .auto, false));
-    // tainted: web_search still free; fetch_url to a new URL and any MCP call ask
-    // in every mode; everything else follows the mode as before
+    for ([_][]const u8{ "read_file", "run_code", "write_file", "edit_file", "mcp__s__t" }) |n| try testing.expectEqual(@as(usize, 1), try asks(n, .manual, false));
+    for ([_][]const u8{ "read_file", "run_code", "write_file", "edit_file", "mcp__s__t" }) |n| try testing.expectEqual(@as(usize, 0), try asks(n, .auto, false));
+    // tainted: web_search still free; fetch_url to a new URL, any MCP call and any
+    // mutating built-in ask in every mode; read_file follows the mode as before
     try testing.expectEqual(@as(usize, 0), try asks("web_search", .manual, true));
     try testing.expectEqual(@as(usize, 0), try asks("web_search", .auto, true));
     try testing.expectEqual(@as(usize, 1), try asks("fetch_url", .manual, true));
     try testing.expectEqual(@as(usize, 1), try asks("fetch_url", .auto, true));
     try testing.expectEqual(@as(usize, 1), try asks("mcp__s__t", .manual, true));
     try testing.expectEqual(@as(usize, 1), try asks("mcp__s__t", .auto, true));
-    for ([_][]const u8{ "read_file", "run_code" }) |n| {
+    for ([_][]const u8{ "run_code", "write_file", "edit_file" }) |n| {
         try testing.expectEqual(@as(usize, 1), try asks(n, .manual, true));
-        try testing.expectEqual(@as(usize, 0), try asks(n, .auto, true));
+        try testing.expectEqual(@as(usize, 1), try asks(n, .auto, true));
     }
+    try testing.expectEqual(@as(usize, 1), try asks("read_file", .manual, true));
+    try testing.expectEqual(@as(usize, 0), try asks("read_file", .auto, true));
 }
 
 test "taint gate: an allowed URL does not ask, a new one does; instructions taint counts" {
@@ -295,6 +299,12 @@ test "taint gate: a client that cannot ask is refused with the reason, nothing r
     const rm = try gateAsks(a, "mcp__s__t", .auto, true, false, null, false, false);
     try testing.expect(!rm.ok and rm.starts == 0);
     try testing.expect(std.mem.indexOf(u8, rm.text, "blocked: this turn read untrusted content; mcp__s__t needs approval") != null);
+    // Zinc's own mutating tools are gated the same way under taint
+    for ([_][]const u8{ "run_code", "write_file", "edit_file" }) |n| {
+        const rc = try gateAsks(a, n, .auto, true, false, null, false, false);
+        try testing.expect(!rc.ok and rc.starts == 0);
+        try testing.expect(std.mem.indexOf(u8, rc.text, "blocked: this turn read untrusted content; ") != null);
+    }
     // a key in the address, no-ask client: refused, too, and it says why
     const ri = try gateAsks(a, "fetch_key", .auto, false, false, null, false, false);
     try testing.expect(!ri.ok and ri.starts == 0);

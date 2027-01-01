@@ -37,8 +37,9 @@ BUN_SHA_aarch64="54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda
 BUN_SHA_darwin_aarch64="90987a3a16d7db556d886ac3d551e7b6d3edf0a1cf43acaed622e8676be1d12f"
 
 # Who signs a release: SSH public keys, one a line (two while a key is being replaced).
-# Empty: releases are not signed yet and only checked against SHA256SUMS.
-RELEASE_KEYS=""
+# The public half of Zinc's release key (the same key zn's packages trust, sign.zig):
+# a release without its signature is not installed.
+RELEASE_KEYS="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPv222oR5J5ads9Jm1FsE6kJ9dbKcpm0P1h0SoXlU26/"
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
@@ -152,14 +153,16 @@ signed_ok() {
 
 check_signature() {
   local rc=0
-  [ -n "$RELEASE_KEYS" ] || return 0
+  # fail closed: no key compiled in, no signature, or a computer that cannot tell
+  # good from bad (no ssh-keygen from OpenSSH 8.1) all refuse the release
+  [ -n "$RELEASE_KEYS" ] ||
+    die "this installer has no release key compiled in: not installing an unsigned release. Build from source instead: ZINC_FROM_SOURCE=1"
   fetch_asset SHA256SUMS.sig "$1.sig" ||
     die "this release has no signature: not installing it. Releases from before Zinc signed them can be built from source: ZINC_FROM_SOURCE=1 and ZINC_RELEASE_TAG=v..."
   signed_ok "$1" || rc=$?
   case "$rc" in
     0) echo "Signature: made with Zinc's release key" ;;
-    2) echo "Signature: not checked (that needs ssh-keygen from OpenSSH 8.1 or newer); the checksums fit" ;;
-    *) die "the signature of this release is wrong: somebody may have changed the files. Nothing was installed. Please report it: https://github.com/bybrooklyn/Zinc/security" ;;
+    *) die "the signature of this release is wrong or cannot be checked (that needs ssh-keygen from OpenSSH 8.1 or newer): somebody may have changed the files. Nothing was installed. Please report it: https://github.com/bybrooklyn/Zinc/security" ;;
   esac
 }
 

@@ -56,6 +56,12 @@ pub fn reset(c: *Chat) void {
     c.told_plan = false;
     if (c.coder) |k| k.forget();
     c.skills.forget();
+    // the instructions stand in the next chat's prompt still: so does their taint
+    if (c.coder) |k| {
+        if (@import("../extensions/instructions.zig").fromProject(c.instructions.labels) or c.skills.fromProject()) {
+            k.web = true;
+        }
+    }
     c.disp.dropPictures();
     c.disp.crew.clear();
     if (c.coder) |k| if (k.jobs) |s| {

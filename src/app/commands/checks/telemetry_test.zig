@@ -466,13 +466,14 @@ test "telemetry: no login, query or address of a URL is kept" {
     const cases = [_][2][]const u8{
         .{ "via https://user:pw123@proxy.example:8080 failed", "via proxy.example:8080 failed" },
         .{ "via HTTPS://user:pw123@proxy.example/ failed", "via proxy.example failed" },
-        .{ "get https://user:p,w(1)@host.example/a/model.bin: 404", "get model.bin: 404" },
+        .{ "get https://user:p,w(1)@host.example/a/model.bin: 404", "get host.example: 404" },
         .{ "socks5://user:pw123@proxy.example:1080", "proxy.example:1080" },
-        .{ "cb https://host.example/cb?token=abc,def&x=1 done", "cb cb done" },
-        .{ "open https://host.example/a#key=abc", "open a" },
-        .{ "see https://host.example/models/x.", "see x." },
+        .{ "cb https://host.example/cb?token=abc,def&x=1 done", "cb host.example done" },
+        .{ "open https://host.example/a#key=abc", "open host.example" },
+        .{ "see https://host.example/models/x.", "see host.example." },
         // (on Windows a: is a drive, and //b a server name)
-        .{ "plain key: value, a://b", if (builtin.os.tag == .windows) "plain key: value, a:" else "plain key: value, a:b" },
+        .{ "plain key: value, a://b", if (builtin.os.tag == .windows) "plain key: <redacted>, a:" else "plain key: <redacted>, a:b" },
+        .{ "reset https://h.example/reset/AbCdEfGh12345678token done", "reset h.example done" },
     };
     for (cases) |c| {
         const got = try scrub(a, c[0], "/home/brook", "brook", "/home/brook/.zinc");
@@ -482,6 +483,19 @@ test "telemetry: no login, query or address of a URL is kept" {
     const ip = try scrub(a, "post http://192.168.1.42:8080 and https://h.example/hf_AbCdEfGh12345678", "/home/brook", "brook", "/home/brook/.zinc");
     defer a.free(ip);
     try testing.expect(std.mem.indexOf(u8, ip, "192.168") == null and std.mem.indexOf(u8, ip, "AbCdEf") == null);
+}
+
+test "telemetry: a value under a secret-named key goes whatever its shape or length" {
+    const a = testing.allocator;
+    const out = try scrub(a, "password=hunter2 token: abc123 api_key=x pin=42 \"secret\": \"p@ss w0rd\" Authorization: Bearer short1 end", "/home/brook", "brook", "/home/brook/.zinc");
+    defer a.free(out);
+    for ([_][]const u8{ "hunter2", "abc123", "p@ss", "short1", "Bearer" }) |s| try testing.expect(std.mem.indexOf(u8, out, s) == null);
+    try testing.expect(std.mem.indexOf(u8, out, "<redacted>") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "password=") != null);
+    // no separator, no value: ordinary words named like secrets stand
+    const plain = try scrub(a, "the token bucket refills, a key insight", "/home/brook", "brook", "/home/brook/.zinc");
+    defer a.free(plain);
+    try testing.expectEqualStrings("the token bucket refills, a key insight", plain);
 }
 
 test "telemetry: hostname in log text is scrubbed" {

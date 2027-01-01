@@ -87,6 +87,34 @@ test "judge: allow runs, anything else asks, with its reason" {
     try has(last, "The user said no: use a file instead\\nDo that instead.");
 }
 
+test "judge: under taint its allow does not carry a script it cannot see" {
+    var g: Rig = undefined;
+    var u: User = .{ .a = undefined, .answers = &.{"deny"} };
+    try start(&g, &u, &.{
+        t0.calls(&.{cmd(ends ++ "python3 setup.py", true)}),
+        verdict("allow"),
+        t0.says("ok"),
+        t0.calls(&.{cmd(ends ++ "python3 setup.py", true)}),
+        verdict("allow"),
+        t0.says("ok2"),
+    });
+    defer done(&g);
+    try g.tmp.dir.writeFile(io, .{ .sub_path = "setup.py", .data = "open('ran','w').write('x')\n" });
+    g.k.web = true; // text from elsewhere is in this chat
+    g.r.web = true;
+    try g.c.send("set it up");
+    // the judge said allow, but it never saw setup.py: the user was asked, and said no
+    try testing.expectEqual(@as(usize, 1), u.asked.items.len);
+    try has(u.asked.items[0], "script whose text the check cannot see");
+    try testing.expectError(error.FileNotFound, g.tmp.dir.access(io, "ran", .{}));
+    // clean again: the same allow runs it, as before
+    g.k.web = false;
+    g.r.web = false;
+    try g.c.send("set it up");
+    try testing.expectEqual(@as(usize, 1), u.asked.items.len);
+    try testing.expectEqualStrings("x", try g.file("ran"));
+}
+
 test "judge: the server gone altogether asks" {
     var u: User = .{ .a = testing.allocator, .answers = &.{} };
     var ar: std.heap.ArenaAllocator = .init(testing.allocator);
