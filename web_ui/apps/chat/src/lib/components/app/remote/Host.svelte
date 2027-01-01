@@ -149,29 +149,33 @@
 	{:else if phase === 'down'}
 		<div class="centrewrap">
 			<div class="signin">
-				<h1>zn host did not answer</h1>
+				<h1 class="nb-hello">zn host did not answer</h1>
 				<p>Is <code>zn host</code> running on that computer?</p>
 				<button class="primary" onclick={() => void loadState()}>Try again</button>
 			</div>
 		</div>
 	{:else if phase === 'signin'}
-		<div class="centrewrap">
+		<div class="centrewrap signinwrap">
 			<div class="signin">
-				<h1>Sign in</h1>
+				<h1 class="nb-hello">Sign in</h1>
 				<form onsubmit={signin}>
-					<label for="host-code">Code</label>
-					<input
-						id="host-code"
-						bind:this={codeInput}
-						bind:value={code}
-						inputmode="numeric"
-						autocomplete="one-time-code"
-						maxlength="6"
-						placeholder="123456"
-						aria-describedby="host-code-err"
-					/>
+					<div class="nb-field">
+						<div class="nb-line">
+							<input
+								id="host-code"
+								aria-label="Code"
+								bind:this={codeInput}
+								bind:value={code}
+								inputmode="numeric"
+								autocomplete="one-time-code"
+								maxlength="6"
+								placeholder="123456"
+								aria-describedby="host-code-err"
+							/>
+							<button class="nb-go signin-go" type="submit" disabled={signing || code.length === 0}>{signing ? 'Signing in…' : 'Sign in'}</button>
+						</div>
+					</div>
 					{#if codeError}<p class="errtext" id="host-code-err" role="alert">{codeError}</p>{/if}
-					<button class="primary wide" disabled={signing || code.length === 0}>{signing ? 'Signing in…' : 'Sign in'}</button>
 				</form>
 				<p class="fine">Enter the code shown by <code>zn host</code> on that computer.</p>
 			</div>
@@ -286,24 +290,28 @@
 	.quiet { color: var(--mut); }
 	.centre { text-align: center; padding: 3rem 1rem; }
 	.centrewrap { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem 1rem; }
-	.signin { max-width: 26rem; width: 100%; }
-	.signin h1 { font-size: 20px; line-height: 1.4; color: #fff; font-weight: 600; margin-bottom: 16px; }
+	/* the new chat's sheet, heading and field (notebook.css, composer.css, frame.css):
+	   the field shows focus by its ground, as the message field does */
+	.signinwrap { display: flex; align-items: center; justify-content: center; background: var(--nb-sheet); color: var(--nb-text); font-family: var(--nb-font); padding-inline: 14px; }
+	.signin { max-width: 740px; width: 100%; }
+	.signin > h1 { margin-bottom: 30px; }
 	.signin p { color: var(--mut); margin-bottom: 12px; }
-	.signin code, .boxline code, .note code { font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 13.5px; }
+	.signin code, .boxline code, .note code { font-family: var(--nb-mono); font-size: 13.5px; }
 	.newform label { display: flex; gap: 7px; color: var(--mut); font-size: 14px; margin: 16px 0 8px; flex-direction: column; align-items: stretch; }
-	.signin label { display: block; color: var(--mut); font-size: 14px; margin: 0 0 8px; }
-	.signin input {
-		width: 100%; background: var(--box); border: 1px solid #7d7468; border-radius: 4px;
-		color: var(--ink); font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 24px; letter-spacing: 0.35em;
-		text-align: center; padding: 12px 8px 12px 0.35em; margin-bottom: 14px;
+	.signin .nb-field input {
+		flex: 1; min-width: 0; background: none; border: 0; caret-color: var(--nb-orange);
+		color: var(--nb-text); font: 16.5px/26px var(--nb-mono); letter-spacing: 0.35em;
+		text-align: center; padding: 7px 8px 7px calc(8px + 0.35em);
 	}
-	.signin input::placeholder { color: var(--mut); }
-	.signin input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.signin .nb-field input::placeholder { color: var(--nb-placeholder); opacity: 1; }
+	.signin .nb-field button.signin-go { width: auto; flex: none; white-space: nowrap; padding: 0 20px; border-radius: 20px; font-weight: 600; }
+	.signin .nb-field input:focus, .signin .nb-field input:focus-visible { outline: none !important; box-shadow: none !important; }
+	.signin .errtext { color: var(--zs-bad); font: 14px/1.55 var(--nb-font); margin: 12px 0 0; text-align: center; }
 	.primary { display: inline-flex; align-items: center; gap: 7px; background: var(--accent); color: var(--accentink); border: 0; border-radius: 4px; font-weight: 600; padding: 10px 20px; font-size: 16px; text-decoration: none; cursor: pointer; }
 	.primary:disabled { background: #3a332c; color: var(--mut2); cursor: default; }
 	.primary.small { padding: 7px 14px; font-size: 14.5px; flex: none; }
-	.wide { width: 100%; justify-content: center; }
 	.fine { font-size: 14px; color: var(--mut); margin-top: 12px; }
+	.signin p.fine { color: var(--nb-dim); font-family: var(--nb-font); margin: 14px 0 0; text-align: center; }
 	.errtext { color: var(--bad); font-size: 14px; margin-bottom: 12px; }
 	header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 20px; }
 	.hrow { display: flex; align-items: center; gap: 12px; max-width: 56rem; margin: 0 auto; width: 100%; }
