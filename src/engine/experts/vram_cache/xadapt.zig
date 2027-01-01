@@ -82,7 +82,6 @@ pub const Adapt = struct {
     mtp_failed: u64 = none, // held when mtpGrant's shrink last fell short (not asked again)
 
     pub fn create(gpa: std.mem.Allocator, x: *XCache, model: *const Model, nres: usize, cfg: vram.Config) !*Adapt {
-        if (x.wide.len > 0) return error.Unsupported; // (it sizes resident layers by one slot; wide ones are packed)
         const a = try gpa.create(Adapt);
         errdefer gpa.destroy(a);
         var ml: usize = 0;

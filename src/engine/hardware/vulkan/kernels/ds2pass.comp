@@ -93,7 +93,7 @@ void main() {
 // inputs, of which the last nb exist. cw [cols][4] conv taps. wy: the block's own k, v, a, b ([7][10304])
 // update the state row by row, written as the rows' deltas.
 #ifdef K_ds2_gdn
-PC { ptr S, q, kv, z; uint zs; ptr bnd; uint bs, nb; ptr cw, dt, alog, nw, out_; uint wy; } p;
+PC { ptr S, q, kv, z; uint zs; ptr bnd; uint bs, nb; ptr cw, dt, alog, nw, out_; uint wy, qs_, ks_; } p;
 shared float qs[7][128], ks[7][128];
 float softplus(float x) {
     if (x > 20.f) return x;
@@ -110,7 +110,7 @@ void main() {
     for (uint s = 0u; s < (wy ? 3u : 1u); s++) { // q, k, v: a 4-tap conv over time, silu; q and k to unit length
         uint col = (s == 2u ? 4096u + h * 128u : s * 2048u + hk * 128u) + d;
         ptr src = s == 0u ? p.q + uint64_t(hk * 128u + d) * 4 : p.kv + uint64_t((s == 1u ? hk * 128u : 2048u + h * 128u) + d) * 4;
-        uint st = s == 0u ? 2048u : 10304u;
+        uint st = s == 0u ? p.qs_ : p.ks_;
         float w[4];
         for (uint i = 0u; i < 4u; i++) w[i] = bf(uint(U16_AT(p.cw, col * 4u + i)));
         float x[10];
@@ -141,10 +141,10 @@ void main() {
     for (uint i = 0u; i < DS2_B; i++) {
         float o = rq[i] * scale;
         if (wy) {
-            float xa = F32_AT(p.kv, i * 10304u + 10240u + h) + F32_AT(p.dt, h);
+            float xa = F32_AT(p.kv, i * p.ks_ + 10240u + h) + F32_AT(p.dt, h);
             cum -= exp(F32_AT(p.alog, h)) * softplus(xa);
             cg[i] = cum;
-            float beta = sigm(F32_AT(p.kv, i * 10304u + 10272u + h));
+            float beta = sigm(F32_AT(p.kv, i * p.ks_ + 10272u + h));
             o *= exp(cum);
             float r = v[i] - exp(cum) * rk[i];
             for (uint j = 0u; j < i; j++) {
