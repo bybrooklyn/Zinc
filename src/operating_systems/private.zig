@@ -9,7 +9,12 @@ pub const file_perm: std.Io.File.Permissions = if (win) .default_file else .from
 const dir_perm: std.Io.File.Permissions = if (win) .default_dir else .fromMode(0o700);
 
 pub fn dirPath(io: std.Io, d: []const u8) !void {
-    _ = try std.Io.Dir.cwd().createDirPathStatus(io, d, dir_perm);
+    _ = std.Io.Dir.cwd().createDirPathStatus(io, d, dir_perm) catch |e| {
+        // a link that leads to a folder is a folder (a data folder that was moved and linked)
+        if (e != error.NotDir) return e;
+        const st = std.Io.Dir.cwd().statFile(io, d, .{}) catch return e;
+        if (st.kind != .directory) return e;
+    };
     if (!win) std.Io.Dir.cwd().setFilePermissions(io, d, dir_perm, .{}) catch {};
 }
 
@@ -69,4 +74,18 @@ test "private: new dirs 0700, new files 0600, and existing loose ones tightened"
     try write(io, f, "z");
     const st2 = try tmp.dir.statFile(io, "old/new/deep/f", .{});
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st2.permissions.toMode() & 0o777);
+}
+
+test "private: a link to a folder will do for one, a link to a file will not" {
+    if (win) return error.SkipZigTest; // links
+    const io = std.testing.io;
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    try t.dir.createDirPath(io, "real");
+    try t.dir.writeFile(io, .{ .sub_path = "f", .data = "x" });
+    try t.dir.symLink(io, "real", "linked", .{ .is_directory = true });
+    try t.dir.symLink(io, "f", "bad", .{});
+    var b: [256]u8 = undefined;
+    try dirPath(io, try std.fmt.bufPrint(&b, ".zig-cache/tmp/{s}/linked", .{t.sub_path}));
+    try std.testing.expectError(error.NotDir, dirPath(io, try std.fmt.bufPrint(&b, ".zig-cache/tmp/{s}/bad", .{t.sub_path})));
 }
