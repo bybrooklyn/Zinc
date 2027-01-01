@@ -15,7 +15,7 @@ with_keys() {
   awk -v k="$1" '/^RELEASE_KEYS="/ { print "RELEASE_KEYS=\"" k "\""; skip = !/".*"$/; next }
     skip { if (/"$/) skip = 0; next } { print }' "$script"
 }
-with_keys "ssh-ed25519 AAAADummyReleaseKeyForInstallTestOnly0000000000000000000000000000000" > "$tmp/install.sh"
+with_keys "" > "$tmp/install.sh"
 
 # --- a release: one program under every Linux and macOS name, its sums; and the stubs
 mkdir -p "$tmp/rel" "$tmp/stub"
@@ -32,8 +32,6 @@ f="$REL/${url##*/}"
 cp "$f" "$out"; printf 200
 S
 printf '#!/bin/sh\necho "$0 $*" >> "$HOME/built"\nexit 1\n' | tee "$tmp/stub/git" > "$tmp/stub/zig"
-# (until the signature section: every verify succeeds, sums or no sums)
-printf '#!/bin/sh\nexit 0\n' > "$tmp/stub/ssh-keygen"
 chmod +x "$tmp"/stub/*
 run() { # <home> [VAR=value...]: the installer without a terminal; its text in $tmp/out
   local h="$tmp/$1"; shift; mkdir -p "$h"
@@ -89,7 +87,6 @@ rm -r "$tmp/rel"; mv "$tmp/away" "$tmp/rel"
 
 # --- signatures, with a key made for this run
 if ssh-keygen -Y verify 2>&1 </dev/null | grep -q option || ! command -v ssh-keygen >/dev/null; then echo "skipped: signatures (no ssh-keygen with -Y)"; else
-  rm -f "$tmp/stub/ssh-keygen" # the real one, from here on
   for k in ours new other; do ssh-keygen -q -t ed25519 -N '' -C test -f "$tmp/$k"; done
   with_keys "$(cat "$tmp/ours.pub")" > "$tmp/install-one.sh"
   with_keys "$(cat "$tmp/ours.pub")\n$(cat "$tmp/new.pub")" > "$tmp/install-two.sh"

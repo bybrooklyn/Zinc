@@ -3,7 +3,8 @@
 //! under `<data>/update` and swapped in at the next chat start (old kept as `zn.bak`).
 //! Fail closed: no compiled-in release key, no ssh-keygen, a bad signature or checksum,
 //! or a staged binary that does not report a newer version all stage nothing.
-//! The keys here mirror `RELEASE_KEYS` in install.sh/install.ps1. Transport is https
+//! The keys here mirror `RELEASE_KEYS` in install.sh/install.ps1 (empty today, so every
+//! check refuses until a key is compiled in). Transport is https
 //! (file URLs only where a caller explicitly allows them, for tests); the signature,
 //! not the transport, is what is trusted.
 const std = @import("std");
@@ -19,11 +20,9 @@ const win = builtin.os.tag == .windows;
 const exe_suffix = if (win) ".exe" else "";
 pub const check_verb = "__update-check";
 
-/// SSH public keys that may sign a release, one per line as in install.sh (`ssh-...`):
-/// the public half of Zinc's release key, the same key zn's packages trust (sign.zig).
-pub const release_keys: []const []const u8 = &.{
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPv222oR5J5ads9Jm1FsE6kJ9dbKcpm0P1h0SoXlU26/",
-};
+/// SSH public keys that may sign a release, one per line as in install.sh (`ssh-...`).
+/// Empty until a release key exists: then no update is ever staged.
+pub const release_keys: []const []const u8 = &.{};
 
 pub const default_api_url = "https://api.github.com/repos/bybrooklyn/Zinc/releases/latest";
 

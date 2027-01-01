@@ -53,7 +53,7 @@ test "serve stays up when its log cannot be flushed after it binds (audit)" {
             _ = splat;
             var n: usize = 0;
             for (data) |d| n += d.len;
-            w.consumeAll();
+            _ = w.consumeAll();
             return n;
         }
         fn flush(_: *std.Io.Writer) std.Io.Writer.Error!void {

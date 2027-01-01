@@ -172,13 +172,13 @@ pub const Panel = struct {
                 } else if (k.char.n == 1) {
                     const c = k.char.b[0];
                     if (c == ' ' and q.many) return p.take(p.cur[i], true);
-                    // a digit or a choice's letter only moves the mark: Enter
-                    // takes it. A sentence typed at a question ("and only the
-                    // tests") must not grant an "always" on its first letter.
                     if (c >= '1' and c <= '9' and c - '1' < n) {
                         p.cur[i] = c - '1';
+                        if (!p.onOther()) try p.take(p.cur[i], q.many);
                         return;
                     }
+                    // a choice's letter only moves the mark, Enter takes it: a sentence typed at
+                    // a question ("and only the tests") must not grant "always" by its first letter
                     for (q.choices, 0..) |x, j| if (x.letter != 0 and x.letter == std.ascii.toLower(c)) {
                         p.cur[i] = j;
                         return;
@@ -309,7 +309,7 @@ pub const Panel = struct {
             try w.print("  {s}{f}{s}\n", .{ ink.bold, text.safe(l), ink.off });
             row += 1;
         }
-        const whys: usize = @min(if (high < 9 and q.also.len > 0) 0 else if (high < 12) 1 else 3, high -| (row + keep)); // rows
+        const whys: usize = @min(@as(usize, if (high < 9 and q.also.len > 0) 0 else if (high < 12) 1 else 3), high -| (row + keep)); // rows
         var left = q.note;
         for (0..whys) |k| {
             left = std.mem.trimStart(u8, left, " ");

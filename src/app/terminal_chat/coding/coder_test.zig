@@ -12,14 +12,14 @@ pub const convo = @import("../convo.zig");
 
 test "coder: runsScript spots a script file behind an interpreter or a path, not inline code" {
     for ([_][]const u8{
-        "python3 tools/setup.py", "python3 setup.py", "sh tools/guard.sh", "bash -x run.sh",
-        "./run.sh", "tools/run.sh", "kill -0 $$; python3 ci.py rerun 5", "timeout 60 python3 x.py",
-        "FOO=1 node server.js", "perl -w script.pl", "/opt/homebrew/bin/python3 app/main.py",
+        "python3 tools/setup.py", "python3 setup.py",  "sh tools/guard.sh",                     "bash -x run.sh",
+        "./run.sh",               "tools/run.sh",      "kill -0 $$; python3 ci.py rerun 5",     "timeout 60 python3 x.py",
+        "FOO=1 node server.js",   "perl -w script.pl", "/opt/homebrew/bin/python3 app/main.py",
     }) |c| try testing.expect(coder.Coder.runsScript(c));
     for ([_][]const u8{
-        "python3 -c \"import json; print(1)\"", "python3 -m pytest", "python3 -m pytest tests/", "node -e \"console.log(1)\"",
-        "git push origin main", "make install", "ls -la", "grep -rn parse src/", "/usr/bin/env python3 -c pass",
-        "kill -0 $$; mkdir one",
+        "python3 -c \"import json; print(1)\"", "python3 -m pytest",     "python3 -m pytest tests/", "node -e \"console.log(1)\"",
+        "git push origin main",                 "make install",          "ls -la",                   "grep -rn parse src/",
+        "/usr/bin/env python3 -c pass",         "kill -0 $$; mkdir one",
     }) |c| try testing.expect(!coder.Coder.runsScript(c));
 }
 

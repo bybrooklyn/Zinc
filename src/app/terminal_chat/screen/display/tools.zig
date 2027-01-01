@@ -182,7 +182,7 @@ pub fn onTool(ctx: *anyopaque, call_json: []const u8, sum: []const u8, output: [
         // the numbered list, whichever way the pictures themselves were drawn (kitty or
         // not): a number and a name, never colour alone. Draw: the chart's own rows.
         d.keepStep(.{ .ok = ok, .call = call_json, .what = what, .out = output });
-        try d.showShone(a, args);
+        if (std.json.parseFromSliceLeaky(std.json.Value, a, args, .{})) |v| try d.showShone(a, v) else |_| {}
     } else if (d.docked and std.mem.eql(u8, call.name, @import("../../subagents/subagent.zig").name)) {
         const title = titleOf(call.arguments, sum);
         var id = d.crew.lineOf(title); // (it stands there since that one was over)
@@ -300,7 +300,7 @@ fn shownLines(a: std.mem.Allocator, args: std.json.Value) ![]const []const u8 {
     if (args != .object) return &.{};
     const req = switch (try show_core.parse(a, args.object)) {
         .ok => |r| r,
-        .no => return &.{} ,
+        .no => return &.{},
     };
     if (req.mode == .draw) return &.{};
     var out: std.ArrayList([]const u8) = .empty;

@@ -75,3 +75,4 @@ agent_tools.loop_parallel_test.test.run_code through the loop: real code in the 
 model_files.packages.mount_test.test.zir load: q8r64 entries give the logits of their decoded rows
 engine.hardware.gpu_kernels_test.test.ZINC_PTX=61 loads the sm_61 kernels
 engine.hardware.gpu_kernels_test.test.every Vulkan kernel has its PTX twin's parameter sizes
+agent_tools.document_search.extract.test.pdftotext runs in the sandbox and reads a PDF the built-in passes over

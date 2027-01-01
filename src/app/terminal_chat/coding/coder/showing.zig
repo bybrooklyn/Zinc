@@ -30,7 +30,7 @@ fn bad(text: []const u8) Result {
 /// The conversation this chat's server knows (hosts.zig's key for its web pictures).
 fn convOf(c: *Coder) []const u8 {
     const chat = c.chat orelse return "";
-    return chat.server.chat;
+    return chat.server.chat orelse "";
 }
 
 /// A web address this conversation's fetched or searched pages actually showed: the

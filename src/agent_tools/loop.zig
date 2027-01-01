@@ -465,10 +465,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             // stored reasoning renders as
             if (r.reasoning >= r.ids.len) o.ids = try closeThink(a, env.tok, turn.thinking, o.ids);
             // ended here without running or answering anything: say why (the caller's UI)
-            if (o.stopped) o.cut = stopCut()
-            else if (r.looped and env.harness) o.cut = "looped"
-            else if (finishing and finish_why.len > 0 and tee.content.items.len == content_before) o.cut = finish_why
-            else if (r.truncated) o.cut = truncTag(r);
+            if (o.stopped) o.cut = stopCut() else if (r.looped and env.harness) o.cut = "looped" else if (finishing and finish_why.len > 0 and tee.content.items.len == content_before) o.cut = finish_why else if (r.truncated) o.cut = truncTag(r);
             break;
         }
 
@@ -792,9 +789,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             // the calls ran (or did not: a stop, the step limit) and nothing answers them: the
             // ids get their tool turns and an empty answer; a call the cut left open is not in them
             try o.close(env.tok, turn.thinking, ids_before, r, tail);
-            if (cut == .limit) o.cut = if (finish_why.len > 0) finish_why else "step_limit"
-            else if (o.stopped or cut == .stop) o.cut = stopCut()
-            else if (r.truncated) o.cut = truncTag(r);
+            if (cut == .limit) o.cut = if (finish_why.len > 0) finish_why else "step_limit" else if (o.stopped or cut == .stop) o.cut = stopCut() else if (r.truncated) o.cut = truncTag(r);
             if (cut == .limit) {
                 o.truncated = true;
                 // through the tee: content, this round's part (what a stored conversation keeps) and out

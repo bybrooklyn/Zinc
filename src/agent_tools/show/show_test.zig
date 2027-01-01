@@ -119,7 +119,7 @@ test "show sniff: by content, GIF by its header, SVG never" {
     try t.expectEqual(show.Raster.webp, show.sniff(webp).?.kind);
     // GIF89a, 320x200 little-endian in the header
     const gif = "GIF89a\x40\x01\xc8\x00\xf0\x00\x00rest";
-    const g = show.sniff(&gif).?;
+    const g = show.sniff(gif).?;
     try t.expectEqual(show.Raster.gif, g.kind);
     try t.expectEqual([2]usize{ 320, 200 }, .{ g.w, g.h });
     try t.expect(show.sniff("GIF89a\x00\x00\x00\x00") == null); // no screen size

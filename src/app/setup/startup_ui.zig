@@ -525,7 +525,7 @@ test "a downstream writer whose flush fails does not fail this filter's flush (a
             _ = splat;
             var n: usize = 0;
             for (data) |d| n += d.len;
-            w.consumeAll();
+            _ = w.consumeAll();
             return n;
         }
         fn flush(_: *std.Io.Writer) std.Io.Writer.Error!void {

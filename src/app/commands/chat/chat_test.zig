@@ -386,6 +386,7 @@ test "project instructions taint the coder: its network gate and judge see untru
     const home = try std.fs.path.join(a, &.{ root, "home" });
     var err: std.Io.Writer.Allocating = .init(a);
     const x: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = root }, .one_shot = false, .out_tty = false, .message = "", .stdout = &err.writer, .stderr = &err.writer };
+    try g.tmp.dir.createDirPath(io, ".git"); // (the walk up for instructions ends here, not in Zinc's own tree)
     // no instructions anywhere: the coder stays clean
     try x.loadInstructions(&g.c);
     try std.testing.expect(!g.k.web);

@@ -7,6 +7,7 @@ const words_zig = @import("words.zig");
 const places = @import("places.zig");
 const git = @import("rules_git.zig");
 const net = @import("rules_net.zig");
+const reads_only = @import("rules/only_reads.zig");
 const links = @import("rules_links.zig");
 pub const auto = @import("rules_auto.zig");
 pub const Word = words_zig.Word;
@@ -291,10 +292,14 @@ fn check(a: Allocator, at: *const places.Places, text: []const u8, out: bool) !C
     var v = try script(&c, text);
     // The parser here is not bash: what bash expands once more (a[$(x)]=1, RANDOM='a[$(x)]', a
     // backslash before a line's end) got past it. So `run` is for text without any of that.
-    if (out and v == .run and !literal(text, at.auto)) {
-        v = .judge;
-        c.whole = false;
-    }
+    // In auto mode a text that only reads (only_reads.zig, loops unrolled) needs no check; what
+    // it refuses stays as the rules above left it, ask verdicts included.
+    if (out and v != .ask and !literal(text, at.auto)) {
+        if (at.auto and try reads_only.run(a, at, text)) v = .run else if (v == .run) {
+            v = .judge;
+            c.whole = false;
+        }
+    } else if (out and at.auto and v == .judge and try reads_only.run(a, at, text)) v = .run;
     // more rights, somewhere in what it cannot follow
     if (out and v == .judge and !c.whole) for ([_][]const u8{ "sudo", "doas", "pkexec" }) |x| if (hasWord(text, x) and !(x[0] == 's' and at.sudo != null and at.sudo.?.on)) { // (with /sudo each one is looked at when it starts)
         v = .{ .ask = never[0].why };
@@ -319,7 +324,7 @@ pub fn ofSystem(p: []const u8) bool {
 /// line. In single quotes a backslash and a lone $ are letters ('foo$'), but $( ${ $[ and ` are
 /// not even there: test -v, unset, printf -v, let and read expand a name that holds them.
 /// `named`: x=1 as an argument is only text, where no word of the shell's own makes a variable of it.
-fn literal(text: []const u8, named: bool) bool {
+pub fn literal(text: []const u8, named: bool) bool {
     const args_ = named and for ([_][]const u8{ "export", "declare", "typeset", "readonly", "local", "let", "eval", "alias", "env" }) |x| {
         if (hasWord(text, x)) break false;
     } else true;
@@ -798,6 +803,7 @@ test {
     _ = places;
     _ = @import("rules_test.zig");
     _ = @import("rules_tricks_test.zig");
+    _ = @import("rules_only_reads_test.zig");
     _ = @import("../../../agent_tools/git/git_starts.zig");
     _ = @import("plainly.zig");
     _ = @import("own_path.zig");

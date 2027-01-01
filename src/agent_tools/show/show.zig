@@ -48,7 +48,7 @@ pub const Item = struct {
         return i.url != null;
     }
     /// What stands beside its number: the label if there is one, else the caption, else the name.
-    pub fn shownName(a: Allocator, i: Item) ![]const u8 {
+    pub fn shownName(i: Item, a: Allocator) ![]const u8 {
         if (i.label.len > 0) return i.label;
         if (i.caption.len > 0) return i.caption;
         const base = try baseName(a, i.source());
@@ -138,7 +138,7 @@ pub fn parse(a: Allocator, args: Obj) !Parsed {
         }
         const cv = chart_v orelse return try no(a, "show draw needs chart (kind, labels, series) or mermaid (source text).", .{});
         if (cv != .object) return try no(a, "show draw's chart is not an object with kind, labels and series.", .{});
-        r.chart = try parseChart(a, cv.object) catch |e| switch (e) {
+        r.chart = parseChart(a, cv.object) catch |e| switch (e) {
             error.BadChart => return try no(a, "show draw's chart needs kind bar or line, 1 to 60 labels, and 1 to 6 series with one number per label.", .{}),
             else => return e,
         };
@@ -231,7 +231,7 @@ fn cleanName(a: Allocator, s_in: []const u8) ![]const u8 {
 
 fn fmtNum(a: Allocator, f: f64) ![]const u8 {
     if (f == @trunc(f) and @abs(f) < 1e15) return std.fmt.allocPrint(a, "{d}", .{@as(i64, @intFromFloat(f))});
-    var s = try std.fmt.allocPrint(a, "{d:.6}", .{f});
+    var s: []const u8 = try std.fmt.allocPrint(a, "{d:.6}", .{f});
     var end = s.len;
     while (end > 0 and s[end - 1] == '0') end -= 1;
     if (end > 0 and s[end - 1] == '.') end -= 1;

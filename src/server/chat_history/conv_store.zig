@@ -504,20 +504,22 @@ fn growInto(a: std.mem.Allocator, m: *Value, d: std.json.ObjectMap) !void {
     if (d.get("reasoning")) |v| if (v == .string) if (d.get("reasoning_at")) |at| try growText(a, m, "reasoning", at, v.string);
     if (d.get("content_parts")) |v| try growParts(a, m, "content_parts", v);
     if (d.get("reasoning_parts")) |v| try growParts(a, m, "reasoning_parts", v);
-    if (d.get("tools")) |v| if (v == .array) {
-        const at = intAt(d.get("tools_at") orelse Value{ .null = {} });
-        var arr: std.json.Array = .init(a);
-        var have = false;
-        var usable = true;
-        if (m.object.get("tools")) |tv| {
-            if (tv == .array) {
-                arr = tv.array;
-                have = true;
-            } else usable = false; // a non-array tools field is not ours to grow
-        }
-        if (usable and at == @as(i64, @intCast(arr.items.len))) {
-            for (v.array.items) |s| try arr.append(s);
-            if (have or v.array.items.len > 0) try m.object.put(a, "tools", .{ .array = arr });
+    if (d.get("tools")) |v| {
+        if (v == .array) {
+            const at = intAt(d.get("tools_at") orelse Value{ .null = {} });
+            var arr: std.json.Array = .init(a);
+            var have = false;
+            var usable = true;
+            if (m.object.get("tools")) |tv| {
+                if (tv == .array) {
+                    arr = tv.array;
+                    have = true;
+                } else usable = false; // a non-array tools field is not ours to grow
+            }
+            if (usable and at == @as(i64, @intCast(arr.items.len))) {
+                for (v.array.items) |s| try arr.append(s);
+                if (have or v.array.items.len > 0) try m.object.put(a, "tools", .{ .array = arr });
+            }
         }
     }
     if (d.get("set")) |v| if (v == .object) for (v.object.keys(), v.object.values()) |k, x| try m.object.put(a, k, x);
@@ -542,7 +544,6 @@ fn growParts(a: std.mem.Allocator, m: *Value, field: []const u8, v: Value) !void
         arr = cur.array;
         have = true;
     };
-    _ = have;
     var dirty = false; // only stored when a delta actually landed (a skipped one grows nothing)
     for (v.array.items) |e| {
         if (e != .object) continue;

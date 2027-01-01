@@ -258,6 +258,7 @@ pub const Display = struct {
     const onAgain = sending.onAgain;
 
     // What tools do, print and change (display/tools.zig)
+    pub const showShone = tools_zig.showShone;
     pub const doing = tools_zig.doing;
     pub const onToolStart = tools_zig.onToolStart;
     pub const sinkDecision = tools_zig.sinkDecision;

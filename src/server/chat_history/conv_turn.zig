@@ -232,7 +232,10 @@ pub fn generate(t: *Turn) !void {
         .total_ms = if (usage.begin_ns == 0) 0 else @as(f64, @floatFromInt(engine.Session.monoNs() -| usage.begin_ns)) / std.time.ns_per_ms,
         .stopped = g.stopped,
         .truncated = lm.truncated and !g.stopped,
-        .cut = if (lm.looping) "looped" else if (lm.limit.cut) |c| switch (c) { .idle => "idle_timeout", .wall => "time_limit" } else if (lm.truncated and !g.stopped) "truncated" else "",
+        .cut = if (lm.looping) "looped" else if (lm.limit.cut) |c| switch (c) {
+            .idle => "idle_timeout",
+            .wall => "time_limit",
+        } else if (lm.truncated and !g.stopped) "truncated" else "",
     };
     t.stats.rates();
     @import("../api/status/reqlog.zig").timings(t.stats.prompt_n, t.stats.cache_n, t.stats.prompt_ms, t.stats.predicted_n, t.stats.predicted_ms);

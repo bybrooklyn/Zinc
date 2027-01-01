@@ -31,22 +31,6 @@ const RollbackOutcome = upd.RollbackOutcome;
 const rollback = upd.rollback;
 const run = upd.run;
 
-test "the compiled-in release key is the trusted Ed25519 public half, in SSH form" {
-    try std.testing.expectEqual(@as(usize, 1), upd.release_keys.len);
-    const line = upd.release_keys[0];
-    try std.testing.expect(std.mem.startsWith(u8, line, "ssh-ed25519 "));
-    const b64 = std.base64.standard.Decoder;
-    const raw = try std.testing.allocator.alloc(u8, try b64.calcSizeForSlice(line["ssh-ed25519 ".len..]));
-    defer std.testing.allocator.free(raw);
-    try b64.decode(raw, line["ssh-ed25519 ".len..]);
-    // the SSH wire form: string "ssh-ed25519", string <32-byte key>
-    try std.testing.expectEqual(@as(usize, 51), raw.len);
-    try std.testing.expectEqualStrings("ssh-ed25519", raw[4..15]);
-    try std.testing.expectEqual(@as(u32, 32), std.mem.readInt(u32, raw[15..19][0..4], .big));
-    const trusted = @import("../../model_files/packages/sign.zig").trusted;
-    try std.testing.expectEqualSlices(u8, &trusted[0], raw[19..51]);
-}
-
 test "versions: newer, older, equal, prerelease and junk" {
     try std.testing.expect(newerThan("1.4.0", "1.3.9"));
     try std.testing.expect(newerThan("v2.0.0", "1.3.0"));

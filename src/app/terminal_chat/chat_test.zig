@@ -1012,6 +1012,8 @@ test "saved side files: a journal, sent copy or .left that cannot be written is 
     const said_at = b.out.written().len;
     try Bare.say(&c, .assistant, "another step");
     try c.persist();
+    try Bare.say(&c, .assistant, "one more"); // (a failed write is said at the next one: the writer may be a thread)
+    try c.persist();
     try std.testing.expect(std.mem.indexOf(u8, b.out.written()[said_at..], ".sent") != null);
     try std.Io.Dir.cwd().deleteTree(io, sent);
 
