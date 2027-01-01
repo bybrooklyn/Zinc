@@ -109,7 +109,87 @@ pub fn judged(c: *Coder, a: Allocator, cmd: []const u8, host: ?[]const u8, first
     const of: judge.Case = .{ .project = if (c.bare()) "none: the chat is in a folder that is no project, and what lies there is the person's own" else c.project.root, .said = said.items, .command = cmd, .host = host, .web = c.web };
     apart.wait(sink, true);
     defer apart.wait(sink, false); // (before the time is counted: that is this call's)
-    return judge.ask(a, x.server, of, sink.ctx, sink.stop);
+    var ans = try judge.ask(a, x.server, of, sink.ctx, sink.stop);
+    // the judge sees the command, not the script it runs: under taint its "allow" for
+    // an interpreter-with-a-file command (python3 setup.py, ./run.sh) is no evidence
+    // about what runs, so the user is asked instead. Inline code (-c, -e) it can see.
+    if (ans.allow and c.web and runsScript(cmd)) {
+        ans.allow = false;
+        ans.why = "It runs a script whose text the check cannot see, and text from elsewhere is in this chat.";
+    }
+    return ans;
+}
+
+/// Whether a command runs a script file: an interpreter with a file argument
+/// (`python3 tools/setup.py`, `sh x.sh`), or a path invoked as a program
+/// (`./run.sh`). `python3 -c "..."` is not: its code stands in the command.
+pub fn runsScript(cmd: []const u8) bool {
+    var segs = std.mem.splitAny(u8, cmd, ";&|\n");
+    while (segs.next()) |seg| {
+        var buf: [32][]const u8 = undefined;
+        var nw: usize = 0;
+        var it = std.mem.tokenizeAny(u8, seg, " \t\"'");
+        while (it.next()) |w| {
+            if (nw >= buf.len) break;
+            buf[nw] = w;
+            nw += 1;
+        }
+        var i: usize = 0;
+        // wrappers and VAR=value prefixes come first; the program is what follows
+        while (i < nw) {
+            const w = buf[i];
+            const base = wordBase(w);
+            if (std.mem.eql(u8, base, "timeout") or std.mem.eql(u8, base, "nice") or std.mem.eql(u8, base, "env") or std.mem.eql(u8, base, "command") or std.mem.eql(u8, base, "exec")) {
+                i += 1;
+                // timeout's duration and env's assignments are not the program
+                while (i < nw and (buf[i][0] == '-' or std.mem.indexOfScalar(u8, buf[i], '=') != null or (std.mem.eql(u8, base, "timeout") and isNumber(buf[i])))) i += 1;
+                continue;
+            }
+            if (std.mem.indexOfScalar(u8, w, '=') != null and std.mem.indexOfScalar(u8, w, '/') == null) {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if (i >= nw) continue;
+        const prog = buf[i];
+        const base = wordBase(prog);
+        if (scriptExt(base)) return true;
+        if (std.mem.indexOfScalar(u8, prog, '/') != null and !isInterpreter(base)) {
+            // a path run as a program is a file nobody here has read (/usr/bin/make is not one:
+            // bare names have no slash, and system paths name known programs)
+            if (!std.mem.startsWith(u8, prog, "/usr/") and !std.mem.startsWith(u8, prog, "/bin/") and !std.mem.startsWith(u8, prog, "/opt/")) return true;
+            continue;
+        }
+        if (!isInterpreter(base)) continue;
+        for (buf[i + 1 .. nw]) |w| {
+            if (w.len > 0 and w[0] == '-') continue;
+            if (scriptExt(wordBase(w)) or std.mem.indexOfScalar(u8, w, '/') != null) return true;
+            break; // the first file-ish argument is the script; a bare word after -c is its argv
+        }
+    }
+    return false;
+}
+
+fn wordBase(w: []const u8) []const u8 {
+    const b = std.fs.path.basename(w);
+    return if (std.mem.endsWith(u8, b, ".exe")) b[0 .. b.len - 4] else b;
+}
+
+fn isInterpreter(base: []const u8) bool {
+    for ([_][]const u8{ "python", "python3", "python2", "py", "node", "deno", "bun", "perl", "ruby", "php", "sh", "bash", "zsh", "fish", "ksh", "lua", "Rscript", "tclsh" }) |n| if (std.mem.eql(u8, base, n)) return true;
+    return false;
+}
+
+fn scriptExt(base: []const u8) bool {
+    for ([_][]const u8{ ".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".pl", ".rb", ".php", ".lua", ".tcl", ".fish" }) |e| if (std.mem.endsWith(u8, base, e)) return true;
+    return false;
+}
+
+fn isNumber(w: []const u8) bool {
+    if (w.len == 0) return false;
+    for (w) |c| if (!std.ascii.isDigit(c) and c != '.') return false;
+    return true;
 }
 
 /// A command's seconds, or a wait's.

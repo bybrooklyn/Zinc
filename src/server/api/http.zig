@@ -469,7 +469,11 @@ pub fn parseToolCallAlloc(alloc: std.mem.Allocator, raw: []const u8) !ParsedTool
 
 pub fn peerOf(cfg: ServerConfig, fd: ?libc.fd_t) access.Peer {
     const p = cfg.test_peer orelse if (fd) |f| access.ofFd(f) else .loopback;
-    if (p == .loopback and program == .stranger) return .neighbour;
+    // a TCP loopback peer whose user nobody can name (not Linux, WSL) is a neighbour,
+    // not the owner: any account on this computer could be speaking (peer_uid.zig)
+    const real_tcp = cfg.test_peer == null and fd != null and !access.unixFd(fd.?);
+    const judged = access.demoteLoopback(p, program, real_tcp);
+    if (judged != p) return judged;
     if (p != .tailscale) return p;
     const f = fd orelse return p;
     // This computer's own Tailscale address: tailscaled would say "yours" for every user of it

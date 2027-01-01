@@ -148,6 +148,28 @@ test "sandbox net: a request without a single header goes through" {
     try testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, r.text, "\n"), "hello"));
 }
 
+test "sandbox net: a run's proxy token is asked of macOS loopback callers, and only they hold it" {
+    var n: net.Net = .{ .fd = -1, .port = 61081, .gate = .init(.open) };
+    // on Linux no token is configured: every caller passes, as inside the namespace
+    try testing.expect(n.authOk("CONNECT x:443 HTTP/1.1\r\n\r\n"));
+    const cred = "zinc:0123456789abcdef0123456789abcdef";
+    var enc_buf: [128]u8 = undefined;
+    const enc = std.base64.standard.Encoder.encode(&enc_buf, cred);
+    @memcpy(n.token[0..32], "0123456789abcdef0123456789abcdef");
+    n.token_n = 32;
+    @memcpy(n.auth[0..enc.len], enc);
+    n.auth_n = enc.len;
+    const good = try std.fmt.allocPrint(testing.allocator, "CONNECT x:443 HTTP/1.1\r\nProxy-Authorization: Basic {s}\r\n\r\n", .{enc});
+    defer testing.allocator.free(good);
+    try testing.expect(n.authOk(good));
+    try testing.expect(!n.authOk("CONNECT x:443 HTTP/1.1\r\n\r\n")); // a local stranger, no token
+    try testing.expect(!n.authOk("CONNECT x:443 HTTP/1.1\r\nProxy-Authorization: Basic AAAA\r\n\r\n"));
+    try testing.expect(!n.authOk("CONNECT x:443 HTTP/1.1\r\nProxy-Authorization: Bearer x\r\n\r\n"));
+    const url = try n.proxyUrl(testing.allocator);
+    defer testing.allocator.free(url);
+    try testing.expectEqualStrings("http://zinc:0123456789abcdef0123456789abcdef@127.0.0.1:61081", url);
+}
+
 test "sandbox net: a host's name with a 0 or other odd letters in it is refused before anybody is asked" {
     if (@import("builtin").os.tag != .linux and @import("builtin").os.tag != .macos) return error.SkipZigTest;
     var b: Box = undefined;

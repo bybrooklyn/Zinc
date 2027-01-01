@@ -111,6 +111,12 @@ test "/feedback: scrubbing takes out more shapes: basic auth, quoted values, key
     try t.expect(std.mem.indexOf(u8, js, "\"password\":\"[token]\"") != null);
     const hdr = try fb.scrub(a, "x-api-key: abcdef123456 and client_secret=zzz999888777", &homes, "brook");
     try t.expect(std.mem.indexOf(u8, hdr, "abcdef123456") == null and std.mem.indexOf(u8, hdr, "zzz999888777") == null);
+    // a short value under a secret name goes too: length is no shape a credential lacks
+    const shortv = try fb.scrub(a, "password=x1 pin=42 api_key: zz and token=\"q9\"", &homes, "brook");
+    try t.expect(std.mem.indexOf(u8, shortv, "password=[token]") != null);
+    try t.expect(std.mem.indexOf(u8, shortv, "pin=[token]") != null);
+    try t.expect(std.mem.indexOf(u8, shortv, "api_key: [token]") != null);
+    try t.expect(std.mem.indexOf(u8, shortv, "\"[token]\"") != null);
     // a private key block goes whole, the text after it stays
     const pk = try fb.scrub(a, "before -----BEGIN PRIVATE KEY-----\nMIIBdummykeymaterial1234567890\n-----END PRIVATE KEY-----\nafter", &homes, "brook");
     try t.expect(std.mem.indexOf(u8, pk, "MIIBdummykeymaterial1234567890") == null and std.mem.indexOf(u8, pk, "PRIVATE KEY") == null);

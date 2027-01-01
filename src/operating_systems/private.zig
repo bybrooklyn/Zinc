@@ -1,5 +1,7 @@
 //! Owner-only files and directories for what holds prompts (transcripts, uploads, captures).
-//! A directory that exists keeps its mode (the user may have set it); a new one is 0700.
+//! New ones are 0700/0600, and existing ones are tightened to it here: a hand-made or older
+//! 0755 data dir does not stay readable by every user of the computer just because it
+//! already existed when a chat (not only `zn serve`) next touches it.
 const std = @import("std");
 
 const win = @import("builtin").os.tag == .windows;
@@ -8,11 +10,13 @@ const dir_perm: std.Io.File.Permissions = if (win) .default_dir else .fromMode(0
 
 pub fn dirPath(io: std.Io, d: []const u8) !void {
     _ = try std.Io.Dir.cwd().createDirPathStatus(io, d, dir_perm);
+    if (!win) std.Io.Dir.cwd().setFilePermissions(io, d, dir_perm, .{}) catch {};
 }
 
-/// A new file, 0600 (an existing one keeps its mode: use `replace` to tighten it).
+/// A file, written 0600; an existing loose one is tightened as it is rewritten.
 pub fn write(io: std.Io, p: []const u8, data: []const u8) !void {
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = data, .flags = .{ .permissions = file_perm } });
+    if (!win) std.Io.Dir.cwd().setFilePermissions(io, p, file_perm, .{}) catch {};
 }
 
 /// `data` to `p` by a new 0600 temp file and a rename: a rewrite leaves it 0600 too.
@@ -32,7 +36,7 @@ pub fn replace(io: std.Io, p: []const u8, data: []const u8) !void {
     };
 }
 
-test "private: new dirs 0700, new files 0600, a rewrite tightens, an existing dir is left" {
+test "private: new dirs 0700, new files 0600, and existing loose ones tightened" {
     if (win) return error.SkipZigTest;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -57,5 +61,12 @@ test "private: new dirs 0700, new files 0600, a rewrite tightens, an existing di
     try replace(io, f, "yy");
     const st = try tmp.dir.statFile(io, "old/new/deep/f", .{});
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
+    // a pre-existing loose dir and file are tightened when next touched, not left readable
+    try dirPath(io, old);
+    const st_old2 = try tmp.dir.statFile(io, "old", .{});
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o700), st_old2.permissions.toMode() & 0o777);
+    try std.Io.Dir.cwd().setFilePermissions(io, f, .fromMode(0o644), .{});
     try write(io, f, "z");
+    const st2 = try tmp.dir.statFile(io, "old/new/deep/f", .{});
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st2.permissions.toMode() & 0o777);
 }

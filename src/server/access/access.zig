@@ -1,9 +1,11 @@
-//! Who may use the server (docs/29). Loopback peers need no key, and neither do the owner's
-//! own Tailscale devices (tailnet.zig). Other Tailscale peers and other
-//! users of this computer need none to chat (/v1 chat routes, /v1/models, /health, the UI's
-//! files) and the key for the rest. Any other peer, and any request a proxy forwarded, needs
-//! the key. Host, Origin and Sec-Fetch-Site are checked for keyless peers (a guard against
-//! DNS rebinding and pages of other sites); MCP edits and restarts need the key from every peer.
+//! Who may use the server (docs/29). Loopback peers of the owner's own programs need no
+//! key, and neither do the owner's own Tailscale devices (tailnet.zig). A loopback peer
+//! another user speaks for, or one nobody can name on a system without peer uids
+//! (`demoteLoopback`), is a neighbour. Other Tailscale peers and neighbours need none
+//! to chat (/v1 chat routes, /v1/models, /health, the UI's files) and the key for the
+//! rest. Any other peer, and any request a proxy forwarded, needs the key. Host,
+//! Origin and Sec-Fetch-Site are checked for keyless peers (a guard against DNS
+//! rebinding and pages of other sites); MCP edits and restarts need the key from every peer.
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../../operating_systems/pc.zig").c;
@@ -49,6 +51,22 @@ pub fn addrOfFd(fd: libc.fd_t) [16]u8 {
 pub fn fromHere(fd: libc.fd_t) bool {
     const peer = addrOf(fd, false);
     return !std.mem.eql(u8, &peer, &@as([16]u8, @splat(0))) and std.mem.eql(u8, &peer, &addrOf(fd, true));
+}
+
+/// Loopback, judged by whose program it is. A known stranger is a neighbour; so is a
+/// `real_tcp` peer the system cannot name (`unknown`: not Linux, WSL, no sock_diag):
+/// on such a system any local user could be speaking, so only a known owner (`me`)
+/// keeps the owner's keyless rights. AF_UNIX and in-process peers are not `real_tcp`.
+pub fn demoteLoopback(p: Peer, who: peer_uid.Owner, real_tcp: bool) Peer {
+    return if (p == .loopback and (who == .stranger or (who == .unknown and real_tcp))) .neighbour else p;
+}
+
+/// Whether `fd` is an AF_UNIX socket (tests, local tools), not a TCP peer.
+pub fn unixFd(fd: libc.fd_t) bool {
+    var ss: libc.sockaddr.storage = undefined;
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.storage);
+    if (libc.getpeername(fd, @ptrCast(&ss), &len) != 0) return false;
+    return @as(*const libc.sockaddr, @ptrCast(&ss)).family == libc.AF.UNIX;
 }
 
 /// A program on this computer that came by its Tailscale address: the same person as over

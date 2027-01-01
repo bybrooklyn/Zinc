@@ -68,11 +68,13 @@ pub fn baseUrl(a: std.mem.Allocator, repo: []const u8) ![]u8 {
 }
 
 /// baseUrl at the commit `main` is now: a change over there in the middle of a pull does not
-/// mix two versions.
+/// mix two versions. A server that names no commit is refused: an unpinned pull would
+/// fetch whatever `main` holds at each file's moment, checksummed or not.
 pub fn pinned(io: std.Io, a: std.mem.Allocator, repo: []const u8) ![]u8 {
     const base = try baseUrl(a, repo);
     defer a.free(base);
-    return at(a, base, (try sums.head(io, a, base, "config.json")).commit);
+    const commit = (try sums.head(io, a, base, "config.json")).commit orelse return error.DownloadFailed;
+    return at(a, base, commit);
 }
 
 fn at(a: std.mem.Allocator, base: []const u8, commit: ?[40]u8) ![]u8 {
@@ -131,7 +133,8 @@ pub fn executePull(io: std.Io, alloc: std.mem.Allocator, repo: []const u8, dir: 
     try out.flush();
     const base = try pinned(io, alloc, repo);
     defer alloc.free(base);
-    try pullFrom(io, alloc, base, dir, out);
+    // the real pull is strict: every file checked against what the server named for it
+    try pullFromMode(io, alloc, base, dir, out, true);
 }
 
 /// How many transfers one shard gets before the pull gives up (each resumes where the last stopped).
@@ -159,7 +162,18 @@ fn holdsAnother(io: std.Io, gpa: std.mem.Allocator, dir: []const u8, next: []con
 }
 
 /// executePull's download, from any URL prefix (the tests serve a fake repo on loopback).
+/// Lenient about servers that name no hashes (the loopback test server by default);
+/// `executePull` uses the strict form, where a file with no named hash is refused.
 pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
+    return pullFromMode(io, alloc, base, dir, out, false);
+}
+
+/// Strict pullFrom: for `zn pull` against Hugging Face itself.
+pub fn pullFromChecked(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []const u8, out: *std.Io.Writer) !void {
+    return pullFromMode(io, alloc, base, dir, out, true);
+}
+
+fn pullFromMode(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []const u8, out: *std.Io.Writer, strict: bool) !void {
     try std.Io.Dir.cwd().createDirPath(io, dir);
     // the index first, under another name: nothing is replaced before it is checked
     const idx_path = try std.fmt.allocPrint(alloc, "{s}/model.safetensors.index.json", .{dir});
@@ -168,6 +182,7 @@ pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []c
     defer alloc.free(next);
     defer std.Io.Dir.cwd().deleteFile(io, next) catch {};
     if (!try curl(io, alloc, base, "model.safetensors.index.json", next, &.{"-s"})) return error.DownloadFailed;
+    if (strict) try verifiedHead(io, alloc, base, "model.safetensors.index.json", next);
     if (try holdsAnother(io, alloc, dir, next)) {
         try out.print("zn pull: {s} holds another model's checkpoint. Nothing was changed; give --out an empty folder.\n", .{dir});
         if (former.isCheckpoint(io, alloc, dir)) try out.print("  To finish or repair what is there, the former default:\n    zn pull --repo " ++ former.upstream ++ " --out '{s}' --run\n", .{dir});
@@ -178,14 +193,21 @@ pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []c
     const cfg_path = try std.fmt.allocPrint(alloc, "{s}/config.json", .{dir});
     defer alloc.free(cfg_path);
     if (!try curl(io, alloc, base, "config.json", cfg_path, &.{"-s"})) return error.DownloadFailed;
+    if (strict) try verifiedHead(io, alloc, base, "config.json", cfg_path);
     // not every repo has one
     const gen_dest = try std.fmt.allocPrint(alloc, "{s}/generation_config.json", .{dir});
     defer alloc.free(gen_dest);
-    _ = try curl(io, alloc, base, "generation_config.json", gen_dest, &.{"-s"});
+    const gen_ok = try curl(io, alloc, base, "generation_config.json", gen_dest, &.{"-s"});
+    if (strict and gen_ok) try verifiedHead(io, alloc, base, "generation_config.json", gen_dest);
     const tok_dest = try std.fmt.allocPrint(alloc, "{s}/tokenizer.json", .{dir});
     defer alloc.free(tok_dest);
-    if (!try curl(io, alloc, base, "tokenizer.json", tok_dest, &.{"-s"}) and
-        !try curl(io, alloc, base, "tokenizer-compat/tokenizer.json", tok_dest, &.{"-s"})) return error.DownloadFailed;
+    const tok_src: []const u8 = if (try curl(io, alloc, base, "tokenizer.json", tok_dest, &.{"-s"}))
+        "tokenizer.json"
+    else if (try curl(io, alloc, base, "tokenizer-compat/tokenizer.json", tok_dest, &.{"-s"}))
+        "tokenizer-compat/tokenizer.json"
+    else
+        return error.DownloadFailed;
+    if (strict) try verifiedHead(io, alloc, base, tok_src, tok_dest);
 
     const idx_raw = try std.Io.Dir.cwd().readFileAlloc(io, idx_path, alloc, .limited(32 * 1024 * 1024));
     defer alloc.free(idx_raw);
@@ -200,6 +222,11 @@ pub fn pullFrom(io: std.Io, alloc: std.mem.Allocator, base: []const u8, dir: []c
         const local = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, sh });
         defer alloc.free(local);
         const want = (try sums.head(io, alloc, base, sh)).sha256; // null: the server names none
+        if (strict and want == null) {
+            try out.print("  [{d}/{d}] {s}: the server names no checksum for it, so it cannot be checked; nothing was taken on trust\n", .{ i + 1, shards.len, sh });
+            try out.flush();
+            return error.DownloadFailed;
+        }
         if (shardComplete(io, alloc, local)) {
             const good = want == null or sums.known(io, alloc, dir, sh, want.?) or try checked(io, alloc, dir, sh, local, want.?);
             if (good) {
@@ -251,6 +278,36 @@ fn checked(io: std.Io, alloc: std.mem.Allocator, dir: []const u8, name: []const 
     if (!std.mem.eql(u8, &got, &want)) return false;
     try sums.add(io, alloc, dir, name, want);
     return true;
+}
+
+/// The file at `local` is what the server named for `name`: its SHA-256 when it sent
+/// one (the large files), else its git blob hash (the small ones: config, tokenizer).
+/// A server naming neither, or unreachable for the asking, fails the pull.
+fn verifiedHead(io: std.Io, alloc: std.mem.Allocator, base: []const u8, name: []const u8, local: []const u8) !void {
+    const h = sums.head(io, alloc, base, name) catch return error.DownloadFailed;
+    if (h.sha256) |w| {
+        const got = sums.ofFile(io, alloc, local) catch return error.DownloadFailed;
+        if (!std.mem.eql(u8, &got, &w)) return error.WrongChecksum;
+        return;
+    }
+    if (h.blob) |b| {
+        if (!blobMatches(io, alloc, local, b)) return error.WrongChecksum;
+        return;
+    }
+    return error.DownloadFailed;
+}
+
+/// Whether `local`'s git blob hash (SHA-1 of "blob <len>\0" + content) is `blob` (hex).
+fn blobMatches(io: std.Io, alloc: std.mem.Allocator, local: []const u8, blob: [40]u8) bool {
+    const data = std.Io.Dir.cwd().readFileAlloc(io, local, alloc, .limited(64 << 20)) catch return false;
+    defer alloc.free(data);
+    var h = std.crypto.hash.Sha1.init(.{});
+    const head = std.fmt.allocPrint(alloc, "blob {d}\x00", .{data.len}) catch return false;
+    defer alloc.free(head);
+    h.update(head);
+    h.update(data);
+    const hex = std.fmt.bytesToHex(h.finalResult(), .lower);
+    return std.mem.eql(u8, &hex, &blob);
 }
 
 /// What to type for `zn pull --run` with this repo and directory (flags only when not the defaults).

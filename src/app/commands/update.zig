@@ -3,10 +3,9 @@
 //! under `<data>/update` and swapped in at the next chat start (old kept as `zn.bak`).
 //! Fail closed: no compiled-in release key, no ssh-keygen, a bad signature or checksum,
 //! or a staged binary that does not report a newer version all stage nothing.
-//! The keys here mirror `RELEASE_KEYS` in install.sh/install.ps1 (empty today, so every
-//! check refuses until a key is compiled in). Transport is https (file URLs only where a
-//! caller explicitly allows them, for tests); the signature, not the transport, is what
-//! is trusted.
+//! The keys here mirror `RELEASE_KEYS` in install.sh/install.ps1. Transport is https
+//! (file URLs only where a caller explicitly allows them, for tests); the signature,
+//! not the transport, is what is trusted.
 const std = @import("std");
 const builtin = @import("builtin");
 const config = @import("../../config.zig");
@@ -20,9 +19,11 @@ const win = builtin.os.tag == .windows;
 const exe_suffix = if (win) ".exe" else "";
 pub const check_verb = "__update-check";
 
-/// SSH public keys that may sign a release, one per line as in install.sh (`ssh-...`).
-/// Empty until a release key exists: then no update is ever staged.
-pub const release_keys: []const []const u8 = &.{};
+/// SSH public keys that may sign a release, one per line as in install.sh (`ssh-...`):
+/// the public half of Zinc's release key, the same key zn's packages trust (sign.zig).
+pub const release_keys: []const []const u8 = &.{
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPv222oR5J5ads9Jm1FsE6kJ9dbKcpm0P1h0SoXlU26/",
+};
 
 pub const default_api_url = "https://api.github.com/repos/bybrooklyn/Zinc/releases/latest";
 
@@ -242,6 +243,13 @@ pub fn updDir(a: std.mem.Allocator, data_dir: []const u8) ![]u8 {
 }
 pub fn stagedPath(a: std.mem.Allocator, data_dir: []const u8) ![]u8 {
     return std.fmt.allocPrint(a, "{s}/update/zn.new{s}", .{ data_dir, exe_suffix });
+}
+/// The signed sums kept beside the staged binary, so the swap re-verifies it (below).
+pub fn stagedSumsPath(a: std.mem.Allocator, data_dir: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}/update/SHA256SUMS", .{data_dir});
+}
+fn stagedSigPath(a: std.mem.Allocator, data_dir: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}/update/SHA256SUMS.sig", .{data_dir});
 }
 fn lastCheckPath(a: std.mem.Allocator, data_dir: []const u8) ![]u8 {
     return std.fmt.allocPrint(a, "{s}/update/last-check", .{data_dir});
@@ -516,6 +524,16 @@ pub fn checkInstall(io: std.Io, a: std.mem.Allocator, o: *const Opts) !Info {
     const staged = try stagedPath(a, o.data_dir);
     std.Io.Dir.cwd().rename(bin_path, std.Io.Dir.cwd(), staged, io) catch
         return done(io, a, upd, asset, .{ .outcome = .download_failed, .latest = latest, .reported = reported });
+    // kept beside the binary: the swap checks signature and checksum again before
+    // it runs anything staged (swapStaged), long after this download is gone
+    const keep_sums = try stagedSumsPath(a, o.data_dir);
+    const keep_sig = try stagedSigPath(a, o.data_dir);
+    const sig_text = std.Io.Dir.cwd().readFileAlloc(io, sig_path, a, .limited(small_limit)) catch
+        return done(io, a, upd, asset, .{ .outcome = .download_failed, .latest = latest, .reported = reported });
+    priv.replace(io, keep_sums, sums_text) catch
+        return done(io, a, upd, asset, .{ .outcome = .download_failed, .latest = latest, .reported = reported });
+    priv.replace(io, keep_sig, sig_text) catch
+        return done(io, a, upd, asset, .{ .outcome = .download_failed, .latest = latest, .reported = reported });
     cleanupIncoming(io, a, upd, asset);
     return .{ .outcome = .staged, .latest = latest, .reported = reported };
 }
@@ -558,6 +576,30 @@ pub fn swapStaged(io: std.Io, a: std.mem.Allocator, o: *const Opts) !SwapInfo {
     const staged = try stagedPath(a, o.data_dir);
     const kind = isRegular(io, staged, false) orelse return .{ .outcome = .nothing };
     if (!kind) return .{ .outcome = .refused };
+    // Re-verify before anything staged is executed: what staging checked is on
+    // disk beside it (signed sums), and a same-user hand that rewrites the binary
+    // cannot rewrite its signature. A staged binary from before the sums were
+    // kept, or with no key to check them against, is refused and deleted.
+    const refuse_staged = struct {
+        fn f(io_: std.Io, p: []const u8) SwapInfo {
+            std.Io.Dir.cwd().deleteFile(io_, p) catch {};
+            return .{ .outcome = .refused };
+        }
+    }.f;
+    if (!hasKeys(o.keys)) return refuse_staged(io, staged);
+    const asset = o.asset orelse hostAsset(io, a) orelse return refuse_staged(io, staged);
+    const upd = try updDir(a, o.data_dir);
+    const sums_path = try stagedSumsPath(a, o.data_dir);
+    const sig_path = try stagedSigPath(a, o.data_dir);
+    switch (try verifySignature(io, a, o, sums_path, sig_path, upd)) {
+        .ok => {},
+        .no_keygen, .bad => return refuse_staged(io, staged),
+    }
+    const sums_text = std.Io.Dir.cwd().readFileAlloc(io, sums_path, a, .limited(small_limit)) catch
+        return refuse_staged(io, staged);
+    const want = sumFor(sums_text, asset) orelse return refuse_staged(io, staged);
+    const got = sums.ofFile(io, a, staged) catch return refuse_staged(io, staged);
+    if (!std.mem.eql(u8, &got, &want)) return refuse_staged(io, staged);
     const reported = runVersion(io, a, staged) orelse {
         cwd.deleteFile(io, staged) catch {};
         return .{ .outcome = .unusable };
@@ -598,6 +640,8 @@ pub fn swapStaged(io: std.Io, a: std.mem.Allocator, o: *const Opts) !SwapInfo {
         return .{ .outcome = .refused };
     };
     cwd.deleteFile(io, staged) catch {};
+    cwd.deleteFile(io, sums_path) catch {};
+    cwd.deleteFile(io, sig_path) catch {};
     markChecked(io, a, o.data_dir);
     return .{ .outcome = .swapped, .version = reported };
 }

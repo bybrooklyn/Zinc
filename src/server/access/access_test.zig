@@ -326,3 +326,22 @@ test "another user of this computer is no owner by the way of its own Tailscale 
     if (who == .unknown) return error.SkipZigTest; // this kernel does not say (peer_uid.zig's test skips too)
     try t.expectEqual(peer_uid.Owner.me, who);
 }
+
+test "loopback whose program nobody can name is a neighbour on a real TCP socket, the owner where he is known" {
+    const demote = access.demoteLoopback;
+    // not Linux / WSL / no sock_diag: `unknown` on a TCP peer is not the owner
+    try std.testing.expectEqual(Peer.neighbour, demote(.loopback, .unknown, true));
+    try std.testing.expectEqual(Peer.neighbour, demote(.loopback, .stranger, true));
+    try std.testing.expectEqual(Peer.loopback, demote(.loopback, .me, true));
+    // AF_UNIX and in-process peers keep the old trust: no network peer stands there
+    try std.testing.expectEqual(Peer.loopback, demote(.loopback, .unknown, false));
+    try std.testing.expectEqual(Peer.loopback, demote(.loopback, .me, false));
+    for ([_]Peer{ .tailscale, .owner, .other }) |p|
+        try std.testing.expectEqual(p, demote(p, .unknown, true));
+    // and a neighbour so judged may chat but needs the key for settings and tools
+    const as_nn = demote(.loopback, .unknown, true);
+    const req = "GET /zinc/settings HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    try std.testing.expectEqual(Verdict.no_key, check(null, as_nn, req));
+    try std.testing.expectEqual(Verdict.unauthorized, check("k", as_nn, req));
+    try std.testing.expectEqual(Verdict.ok, check(null, .loopback, req));
+}

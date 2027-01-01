@@ -439,8 +439,9 @@ there is):
    steps 2 and 3.
 
 **The program itself.** The installers check the download against `SHA256SUMS`, and that file
-against its signature `SHA256SUMS.sig` (SSH, namespace `zinc-release`) once `RELEASE_KEYS` in
-`install.sh` and `$ReleaseKeys` in `install.ps1` name a key; they name none yet. With one, the
+against its signature `SHA256SUMS.sig` (SSH, namespace `zinc-release`): `RELEASE_KEYS` in
+`install.sh`, `$ReleaseKeys` in `install.ps1` and zn's updater name the release key, and a
+release without a checkable signature is refused. With one, the
 release workflow stops at the draft and `dev_tools/release/sign-release.sh TAG KEYFILE` signs and publishes
 it on the computer of whoever holds the key, after comparing the files with what the workflow's
 log says it built. Not covered: an installer that was changed itself, and an old signed release

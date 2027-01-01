@@ -7,7 +7,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 pub const record = "pull.sha256";
 pub const Sum = [64]u8;
 
-pub const Head = struct { commit: ?[40]u8 = null, sha256: ?Sum = null };
+pub const Head = struct { commit: ?[40]u8 = null, sha256: ?Sum = null, blob: ?[40]u8 = null };
 
 /// The first answer that names something: huggingface.co names both, the CDN it sends us on to does not.
 /// Before it can stand a proxy's own answer (to CONNECT), and those of tries that failed.
@@ -20,8 +20,11 @@ pub fn parse(text: []const u8) Head {
         if (line.len == 0) if (h.commit != null or h.sha256 != null) break else continue;
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         const v = std.mem.trim(u8, line[colon + 1 ..], " \"");
-        // a small file's etag is its git hash: 40 digits, no SHA-256
-        if (std.ascii.eqlIgnoreCase(line[0..colon], "x-repo-commit")) h.commit = digits(40, v) else if (std.ascii.eqlIgnoreCase(line[0..colon], "x-linked-etag")) h.sha256 = digits(64, v);
+        // a small file's etag is its git blob hash: 40 digits, no SHA-256
+        if (std.ascii.eqlIgnoreCase(line[0..colon], "x-repo-commit")) h.commit = digits(40, v) else if (std.ascii.eqlIgnoreCase(line[0..colon], "x-linked-etag")) {
+            h.sha256 = digits(64, v);
+            if (h.sha256 == null) h.blob = digits(40, v);
+        }
     }
     return h;
 }
@@ -93,9 +96,10 @@ test "head: the commit and the SHA-256 of Hugging Face's first answer" {
         "HTTP/2 200 \r\nx-linked-etag: \"none\"\r\n");
     try std.testing.expectEqualStrings("c93e56b88723044caa5fb44d752795e41f7a0cc8", &h.commit.?);
     try std.testing.expectEqualStrings(sha, &h.sha256.?);
-    // a small file: a git hash is no SHA-256
+    // a small file: a git hash is no SHA-256, but it names the blob
     const s = parse("HTTP/2 307\r\nx-linked-etag: \"c6393039cad71006c1fdad8ff242c781b32f6cde\"\r\n\r\n");
     try std.testing.expect(s.sha256 == null and s.commit == null);
+    try std.testing.expectEqualStrings("c6393039cad71006c1fdad8ff242c781b32f6cde", &s.blob.?);
     try std.testing.expect(parse("").commit == null);
     try std.testing.expect(parse("x-repo-commit: ../../../../../../etc/passwd-and-some-more\n").commit == null);
     // behind a proxy its own answer comes first, in whatever words it likes; so does that of a try that failed

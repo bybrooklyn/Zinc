@@ -59,6 +59,12 @@ const Env = struct {
         return pull.pullFrom(testing.io, testing.allocator, e.base(), e.path(dest), &discard.writer);
     }
 
+    fn pullCheckedInto(e: *Env, dest: []const u8) !void {
+        var buf: [256]u8 = undefined;
+        var discard: std.Io.Writer.Discarding = .init(&buf);
+        return pull.pullFromChecked(testing.io, testing.allocator, e.base(), e.path(dest), &discard.writer);
+    }
+
     fn deinit(e: *Env) void {
         e.srv.stop();
         e.tmp.cleanup();
@@ -110,6 +116,21 @@ test "zn pull fetches the repo, and a rerun downloads no shard again" {
     // config, index, generation_config (404), tokenizer, and a HEAD for each of the two shards
     try testing.expectEqual(@as(u32, 6), e.srv.requests.load(.acquire) - before);
     try expectPulled(&e, "out", "{\"tok\":1}");
+}
+
+test "zn pull strict: every file checked against the server's named hash; no named hash, no pull" {
+    var e: Env = undefined;
+    try setup(&e, true);
+    defer e.deinit();
+    // the server names no hashes: the strict pull refuses before trusting a shard
+    try testing.expectError(error.DownloadFailed, e.pullCheckedInto("out"));
+    // with hashes named (the server's etags are the files' SHA-256), it pulls clean
+    e.srv.etags = true;
+    try e.pullCheckedInto("out2");
+    try expectPulled(&e, "out2", "{\"tok\":1}");
+    // and a rerun agrees
+    try e.pullCheckedInto("out2");
+    try expectPulled(&e, "out2", "{\"tok\":1}");
 }
 
 test "zn pull falls back to tokenizer-compat/tokenizer.json" {

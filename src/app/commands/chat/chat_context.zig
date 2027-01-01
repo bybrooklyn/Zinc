@@ -219,8 +219,16 @@ pub const Ctx = struct {
         const got = try instructions_zig.load(x.arena, x.io, config.userHome(x.home), cwd);
         c.instructions = .{ .labels = got.labels, .text = got.text };
         // a server cannot tell repo files from the user's own system text: say so
-        if (c.eng == .remote) c.eng.remote.project_instructions = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
-        c.memory.rules = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
+        const from_project = instructions_zig.fromProject(got.labels) or c.skills.fromProject();
+        if (c.eng == .remote) c.eng.remote.project_instructions = from_project;
+        c.memory.rules = from_project;
+        // the terminal's own gates read the coder's flags, not the server's: untrusted
+        // repo text is in this chat from the start, like web text (questions.zig, Gate)
+        if (from_project) {
+            if (c.coder) |k| {
+                k.web = true;
+            }
+        }
         try c.setSystemText(c.system_user);
         try c.remember();
     }

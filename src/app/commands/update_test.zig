@@ -31,6 +31,22 @@ const RollbackOutcome = upd.RollbackOutcome;
 const rollback = upd.rollback;
 const run = upd.run;
 
+test "the compiled-in release key is the trusted Ed25519 public half, in SSH form" {
+    try std.testing.expectEqual(@as(usize, 1), upd.release_keys.len);
+    const line = upd.release_keys[0];
+    try std.testing.expect(std.mem.startsWith(u8, line, "ssh-ed25519 "));
+    const b64 = std.base64.standard.Decoder;
+    const raw = try std.testing.allocator.alloc(u8, try b64.calcSizeForSlice(line["ssh-ed25519 ".len..]));
+    defer std.testing.allocator.free(raw);
+    try b64.decode(raw, line["ssh-ed25519 ".len..]);
+    // the SSH wire form: string "ssh-ed25519", string <32-byte key>
+    try std.testing.expectEqual(@as(usize, 51), raw.len);
+    try std.testing.expectEqualStrings("ssh-ed25519", raw[4..15]);
+    try std.testing.expectEqual(@as(u32, 32), std.mem.readInt(u32, raw[15..19][0..4], .big));
+    const trusted = @import("../../model_files/packages/sign.zig").trusted;
+    try std.testing.expectEqualSlices(u8, &trusted[0], raw[19..51]);
+}
+
 test "versions: newer, older, equal, prerelease and junk" {
     try std.testing.expect(newerThan("1.4.0", "1.3.9"));
     try std.testing.expect(newerThan("v2.0.0", "1.3.0"));
@@ -335,6 +351,27 @@ test "update check: a staged binary that reports an old version is refused (no r
     try std.testing.expect(try e.nothingStaged(a));
 }
 
+/// Sums for the staged file at `data_dir`, signed by a key made here; its public line.
+fn signStaged(io: std.Io, a: std.mem.Allocator, root: []const u8, data_dir: []const u8, asset: []const u8) ![]const u8 {
+    const key = try std.fmt.allocPrint(a, "{s}/signkey", .{root});
+    const gen = std.process.run(a, io, .{ .argv = &.{ "ssh-keygen", "-t", "ed25519", "-N", "", "-f", key }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return error.SkipZigTest;
+    a.free(gen.stdout);
+    a.free(gen.stderr);
+    if (!gen.term.success()) return error.SkipZigTest;
+    const upd_path = try updDir(a, data_dir);
+    const sums_path = try std.fmt.allocPrint(a, "{s}/SHA256SUMS", .{upd_path});
+    const staged = try stagedPath(a, data_dir);
+    const sum = try sums.ofFile(io, a, staged);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = sums_path, .data = try std.fmt.allocPrint(a, "{s}  {s}\n", .{ &sum, asset }) });
+    const sign = std.process.run(a, io, .{ .argv = &.{ "ssh-keygen", "-Y", "sign", "-f", key, "-n", "zinc-release", sums_path }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) });
+    const s = sign catch return error.SkipZigTest;
+    a.free(s.stdout);
+    a.free(s.stderr);
+    try std.testing.expect(s.term.success());
+    const pub_raw = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}.pub", .{key}), a, .limited(4096));
+    return std.mem.trim(u8, pub_raw, " \n");
+}
+
 test "swap and rollback: staged in by rename, old kept as .bak, rollback restores and bars a re-stage" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
@@ -356,7 +393,9 @@ test "swap and rollback: staged in by rename, old kept as .bak, rollback restore
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = exe, .data = old_script, .flags = .{ .permissions = .fromMode(0o755) } });
     const staged = try stagedPath(aa, data_dir);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = staged, .data = new_script, .flags = .{ .permissions = .fromMode(0o755) } });
-    var o: Opts = .{ .data_dir = data_dir, .exe = exe, .current = "1.0.0" };
+    const asset = hostAsset(io, aa).?;
+    const pubkey = try signStaged(io, aa, root, data_dir, asset);
+    var o: Opts = .{ .data_dir = data_dir, .exe = exe, .current = "1.0.0", .keys = try aa.dupe([]const u8, &.{pubkey}), .asset = asset };
     const sw = try swapStaged(io, aa, &o);
     try std.testing.expectEqual(SwapOutcome.swapped, sw.outcome);
     try std.testing.expectEqualStrings("2.0.0", sw.version);
@@ -390,11 +429,45 @@ test "swap: a staged binary not newer than this build is deleted, not installed"
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = exe, .data = "#!/bin/sh\necho \"zn 2.0.0 (x)\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
     const staged = try stagedPath(a, data_dir);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = staged, .data = "#!/bin/sh\necho \"zn 1.0.0 (x)\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
-    const o: Opts = .{ .data_dir = data_dir, .exe = exe, .current = "2.0.0" };
+    const asset = hostAsset(io, a).?;
+    const pubkey = try signStaged(io, a, root, data_dir, asset);
+    const o: Opts = .{ .data_dir = data_dir, .exe = exe, .current = "2.0.0", .keys = try a.dupe([]const u8, &.{pubkey}), .asset = asset };
     const sw = try swapStaged(io, a, &o);
     try std.testing.expectEqual(SwapOutcome.stale, sw.outcome);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, staged, .{}));
     try std.testing.expect(std.mem.indexOf(u8, try std.Io.Dir.cwd().readFileAlloc(io, exe, a, .limited(4096)), "2.0.0") != null);
+}
+
+test "swap: a staged binary changed since staging is refused, never run" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const data_dir = try std.fmt.allocPrint(a, "{s}/data", .{root});
+    try std.Io.Dir.cwd().createDirPath(io, try updDir(a, data_dir));
+    const exe = try std.fmt.allocPrint(a, "{s}/zn", .{root});
+    const old_script = "#!/bin/sh\necho \"zn 1.0.0 (x)\"\n";
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = exe, .data = old_script, .flags = .{ .permissions = .fromMode(0o755) } });
+    const staged = try stagedPath(a, data_dir);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = staged, .data = "#!/bin/sh\necho \"zn 2.0.0 (staged)\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const asset = hostAsset(io, a).?;
+    const pubkey = try signStaged(io, a, root, data_dir, asset);
+    const o: Opts = .{ .data_dir = data_dir, .exe = exe, .current = "1.0.0", .keys = try a.dupe([]const u8, &.{pubkey}), .asset = asset };
+    // a same-user hand rewrites the staged binary in the update dir; its sums no longer fit
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = staged, .data = "#!/bin/sh\necho \"zn 2.0.0 (evil)\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const sw = try swapStaged(io, a, &o);
+    try std.testing.expectEqual(SwapOutcome.refused, sw.outcome);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, staged, .{}));
+    try std.testing.expectEqualStrings(old_script, try std.Io.Dir.cwd().readFileAlloc(io, exe, a, .limited(4096)));
+    // and with no key compiled in for the check, nothing staged is swapped either
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = staged, .data = "#!/bin/sh\necho \"zn 2.0.0 (staged)\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    var bare: Opts = o;
+    bare.keys = &.{};
+    try std.testing.expectEqual(SwapOutcome.refused, (try swapStaged(io, a, &bare)).outcome);
 }
 
 test "zn update: usage errors name the flag and exit nonzero; --help exits 0" {

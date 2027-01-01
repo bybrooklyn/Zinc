@@ -82,6 +82,8 @@ pub fn showHooks(c: *Chat, arg: []const u8) !void {
     const k = c.coder orelse return c.note("Hooks need a project.", .{});
     if (std.mem.eql(u8, arg, "add")) {
         if (h.offered.len == 0) return c.note("No project hooks to turn on.", .{});
+        // what is being allowed, in full: the command alone does not say what its scripts do
+        try c.showHookScripts(h.offered);
         @import("../permissions/allowed.zig").add(c.gpa, c.io, k.allow_file, k.project.root, .{ .text = h.key, .outside = true }) catch |e| return if (e == error.Damaged) c.note("{s}", .{@import("../permissions/allowed.zig").damaged_text}) else e;
         const all = try c.gpa.alloc(hooks_zig.Hook, h.all.len + h.offered.len); // (as long as the chat)
         @memcpy(all[0..h.all.len], h.all);
@@ -96,9 +98,18 @@ pub fn showHooks(c: *Chat, arg: []const u8) !void {
     if (h.other > 0) try c.note("{d} of another type than \"command\" are left out: Zinc does not run those.", .{h.other});
 }
 
+/// The script files a set of hooks runs, their text bounded, for a yes that knows what it allows.
+pub fn showHookScripts(c: *Chat, hooks: []const hooks_zig.Hook) !void {
+    for (hooks) |x| {
+        const s = try hooks_zig.shown(c.gpa, c.io, x);
+        if (s.len > 0) try c.note("{s}", .{std.mem.trimEnd(u8, s, "\n")});
+    }
+}
+
 /// The project's hooks are code from a repository: shown in full, run after a yes.
 pub fn offerHooks(c: *Chat) !void {
     if (c.hooks.offered.len == 0) return;
     try c.note("This project has its own hooks. Off until /hooks add.", .{});
     for (c.hooks.offered) |x| try c.note("  {t} {s}: {s}", .{ x.event, if (x.matcher.len > 0) x.matcher else "*", x.command });
+    try c.showHookScripts(c.hooks.offered);
 }

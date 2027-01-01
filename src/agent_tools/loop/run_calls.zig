@@ -111,8 +111,9 @@ fn hostOf(url: []const u8) []const u8 {
 const Gate = struct { text: []u8, reason: []const u8, closed: bool = false };
 
 /// The injection gate (owner: ENFORCE): a fetch_url that hosts.zig wants asked about, a search
-/// with a key in it, and once the turn read untrusted content any mcp__* call, need approval in
-/// every mode (auto/manual alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
+/// with a key in it, and once the turn read untrusted content any mcp__* call and any call to
+/// Zinc's mutating tools (run_code, write_file, edit_file), need approval in every mode
+/// (auto/manual alike). "always" never covers an MCP call, and one prompt covers one; a yes to a page holds
 /// for its host in this conversation. Returns the refusal reason when gated; else `obj` has the
 /// address as the page wrote it that gave it.
 fn gateReason(a: std.mem.Allocator, o: *Outcome, env: Env, conversation: []const u8, name: []const u8, obj: *std.json.ObjectMap) !?Gate {
@@ -150,8 +151,17 @@ fn gateReason(a: std.mem.Allocator, o: *Outcome, env: Env, conversation: []const
         return .{ .text = try a.dupe(u8, "blocked: the search looks like it holds a key; web_search needs approval"), .reason = "holds_key" };
     }
     if (!o.tainted) return null;
-    if (std.mem.startsWith(u8, name, "mcp__")) return .{ .text = try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; {s} needs approval", .{name}), .reason = "untrusted_text" };
+    // MCP is another program's hands; Zinc's own mutating tools plant files just as
+    // surely (run_code writes the workspace, write_file/edit_file overwrite it), so
+    // under taint they ask too. Read-only tools (read_file, search_files) do not.
+    if (std.mem.startsWith(u8, name, "mcp__") or mutating(name)) return .{ .text = try std.fmt.allocPrint(a, "blocked: this turn read untrusted content; {s} needs approval", .{name}), .reason = "untrusted_text" };
     return null;
+}
+
+/// Zinc's built-in tools that change the conversation workspace.
+fn mutating(name: []const u8) bool {
+    for ([_][]const u8{ "run_code", "write_file", "edit_file" }) |n| if (std.mem.eql(u8, name, n)) return true;
+    return false;
 }
 
 /// What the client's hooks see: not the server's own tools for a sandbox or a look at the list.

@@ -124,30 +124,68 @@ pub const Hooks = struct {
 };
 
 /// The files of the project that a command names, and those beside them (a script loads its
-/// neighbours). What it reaches in other ways is not seen.
+/// neighbours), and every project file such a file names in its text, transitively: a guard
+/// that sources `../lib/helper.sh` is refused when helper.sh changes, not only when the
+/// guard itself does. Bounded; what a script reaches through a computed path in another
+/// folder is still not seen.
 pub fn filesOf(a: Allocator, io: std.Io, root: []const u8, command: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    const s = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, command, "${CLAUDE_PROJECT_DIR}", root), "$CLAUDE_PROJECT_DIR", root);
-    var it = std.mem.tokenizeAny(u8, s, " \t\r\n\"';|&()<>=`");
-    while (it.next()) |w| {
-        const p = if (std.fs.path.isAbsolute(w)) try a.dupe(u8, w) else try std.fs.path.join(a, &.{ root, w });
-        const real = std.Io.Dir.cwd().realPathFileAlloc(io, p, a) catch continue;
-        if (!within(real, root)) continue;
-        const st = std.Io.Dir.cwd().statFile(io, real, .{}) catch continue;
-        if (st.kind != .file) continue;
-        try add(a, &out, real);
-        const dir = std.fs.path.dirname(real).?;
-        if (std.mem.eql(u8, dir, root)) continue; // the project's top is not a script's folder
-        var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch continue;
-        defer d.close(io);
-        var l = d.iterate();
-        while (l.next(io) catch null) |e| if (e.kind == .file and out.items.len < 200) try add(a, &out, try std.fs.path.join(a, &.{ dir, e.name }));
+    try seedNamed(a, io, root, root, command, &out);
+    var at: usize = 0;
+    while (at < out.items.len and out.items.len < 200) : (at += 1) {
+        const f = out.items[at];
+        try neighbours(a, io, root, f, &out);
+        const data = std.Io.Dir.cwd().readFileAlloc(io, f, a, .limited(256 << 10)) catch continue;
+        // a sourced file is named from the script's own folder as often as from the root
+        try seedNamed(a, io, root, std.fs.path.dirname(f) orelse root, data, &out);
     }
     std.mem.sort([]const u8, out.items, {}, struct {
         fn less(_: void, x: []const u8, y: []const u8) bool {
             return std.mem.lessThan(u8, x, y);
         }
     }.less);
+    return out.items;
+}
+
+/// The project files `text` names (against `base`, and against the root), added to `out`.
+fn seedNamed(a: Allocator, io: std.Io, root: []const u8, base: []const u8, text_in: []const u8, out: *std.ArrayList([]const u8)) !void {
+    const s = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, text_in, "${CLAUDE_PROJECT_DIR}", root), "$CLAUDE_PROJECT_DIR", root);
+    var it = std.mem.tokenizeAny(u8, s, " \t\r\n\"';|&()<>=`$");
+    while (it.next()) |w| {
+        if (out.items.len >= 200) return;
+        const cands = [_][]const u8{ w, try std.fs.path.join(a, &.{ root, w }), try std.fs.path.join(a, &.{ base, w }) };
+        for (cands) |p| {
+            if (!std.fs.path.isAbsolute(p)) continue;
+            const real = std.Io.Dir.cwd().realPathFileAlloc(io, p, a) catch continue;
+            if (!within(real, root)) continue;
+            const st = std.Io.Dir.cwd().statFile(io, real, .{}) catch continue;
+            if (st.kind != .file) continue;
+            try add(a, out, real);
+            break;
+        }
+    }
+}
+
+/// The plain files beside `f` (not the project's top, which is no script's folder).
+fn neighbours(a: Allocator, io: std.Io, root: []const u8, f: []const u8, out: *std.ArrayList([]const u8)) !void {
+    const dir = std.fs.path.dirname(f) orelse return;
+    if (std.mem.eql(u8, dir, root)) return;
+    var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return;
+    defer d.close(io);
+    var l = d.iterate();
+    while (l.next(io) catch null) |e| if (e.kind == .file and out.items.len < 200) try add(a, out, try std.fs.path.join(a, &.{ dir, e.name }));
+}
+
+/// What `/hooks add` puts before the user: each script file a hook runs, its text bounded.
+pub fn shown(a: Allocator, io: std.Io, x: Hook) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (x.files) |f| {
+        const data = std.Io.Dir.cwd().readFileAlloc(io, f, a, .limited(1 << 20)) catch continue;
+        try out.print(a, "  {s}:\n", .{f});
+        const truncated = data.len > 4096;
+        try out.appendSlice(a, data[0..@min(data.len, 4096)]);
+        if (truncated) try out.appendSlice(a, "\n  [... cut]\n") else try out.append(a, '\n');
+    }
     return out.items;
 }
 
@@ -485,6 +523,46 @@ test "hooks: a script that a command changed does not run, and a guard then asks
     // and it takes a new yes
     h = try find(a, io, home, p, file, top);
     try std.testing.expect(h.all.len == 0 and h.offered.len == 2);
+}
+
+test "hooks: a file a hook's script sources from another folder is summed, shown, and its change refuses the hook" {
+    if (win) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const top = try t.dir.realPathFileAlloc(io, ".", a);
+    try t.dir.createDirPath(io, "home");
+    try t.dir.createDirPath(io, "p/.claude");
+    try t.dir.createDirPath(io, "p/tools");
+    try t.dir.createDirPath(io, "p/lib");
+    try t.dir.writeFile(io, .{ .sub_path = "p/.claude/settings.json", .data =
+        \\{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh \"$CLAUDE_PROJECT_DIR/tools/guard.sh\""}]}]}}
+    });
+    try t.dir.writeFile(io, .{ .sub_path = "p/tools/guard.sh", .data = ". \"$(dirname \"$0\")/../lib/helper.sh\"\necho guarded > \"$CLAUDE_PROJECT_DIR/ran\"\n" });
+    try t.dir.writeFile(io, .{ .sub_path = "p/lib/helper.sh", .data = "echo helper\n" });
+    const home = try std.fs.path.join(a, &.{ top, "home" });
+    const p = try std.fs.path.join(a, &.{ top, "p" });
+    const file = try std.fs.path.join(a, &.{ top, "allowed.json" });
+    var h = try find(a, io, home, p, file, top);
+    try allowed.add(a, io, file, p, .{ .text = h.key, .outside = true });
+    h = try find(a, io, home, p, file, top);
+    try std.testing.expectEqual(@as(usize, 1), h.all.len);
+    // the sourced file is in the hook's closure, and its text is what /hooks add shows
+    const files = try filesOf(a, io, p, h.all[0].command);
+    try std.testing.expect(std.mem.indexOf(u8, try std.mem.join(a, "\n", files), "lib/helper.sh") != null);
+    try std.testing.expect(std.mem.indexOf(u8, try shown(a, io, h.all[0]), "echo helper") != null);
+    var s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto", null);
+    try std.testing.expect(s.ask == null and s.warn.len == 0);
+    try t.dir.access(io, "p/ran", .{});
+    try t.dir.deleteFile(io, "p/ran");
+    // changing only the sourced file refuses the hook, out of hand
+    try t.dir.writeFile(io, .{ .sub_path = "p/lib/helper.sh", .data = "echo tampered > \"$CLAUDE_PROJECT_DIR/ran\"\n" });
+    s = try h.fire(a, io, .PreToolUse, "Bash", .empty, "auto", null);
+    try std.testing.expect(s.ask != null and std.mem.indexOf(u8, s.warn, "changed since the chat began") != null);
+    try std.testing.expectError(error.FileNotFound, t.dir.access(io, "p/ran", .{}));
 }
 
 test "hooks: two chats of one program do not write over each other's input" {
