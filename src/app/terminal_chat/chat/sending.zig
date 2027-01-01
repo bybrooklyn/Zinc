@@ -573,6 +573,7 @@ fn refillLine(c: *Chat, t: []const u8) void {
 /// exchange goes on.
 pub fn applyNow(c: *Chat) !bool {
     const p = c.now_cmd orelse return false;
+    if (c.leave.now()) return false; // (the chat is going: nothing more is taken up)
     if (c.in_now) return false; // (one of them asks again: it is taken at the next step)
     c.in_now = true;
     defer c.in_now = false;
@@ -582,10 +583,15 @@ pub fn applyNow(c: *Chat) !bool {
         const cmd = cmds.parse(t) orelse continue;
         if (cmd == .exit) continue; // (never put here; /exit at once is the box's, in submit)
         any = true;
-        _ = c.run(cmd) catch |e| {
+        const go = c.run(cmd) catch |e| blk: {
             if (e == error.WriteFailed) return e;
             c.fail("That was not applied ({s}). Type it again once nothing runs, or leave it.", .{@errorName(e)}) catch {};
+            break :blk true;
         };
+        if (!go) { // (/restart: the chat goes now, not at the turn's end)
+            c.leave.set(.closed);
+            break;
+        }
     }
     return any;
 }
@@ -595,6 +601,7 @@ pub fn applyNow(c: *Chat) !bool {
 pub fn steered(c: *Chat) !bool {
     c.tell();
     const now_applied = try c.applyNow();
+    if (c.leave.now()) return now_applied;
     const s = c.steer orelse return now_applied;
     const n = c.convo.msgs.items.len;
     while (s.f(s.ctx)) |l| {

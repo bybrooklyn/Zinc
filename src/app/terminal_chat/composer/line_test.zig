@@ -739,3 +739,102 @@ test "chat composer: Esc at rest takes the last waiting message back, and what i
     defer got.line.deinit(a);
     try eq("one", got.line.shown);
 }
+
+test "chat composer: while Zinc works /yolo, /remote and /restart are not queued; /restart leaves at the next step" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "zn", .data = "old program" });
+    const exe = try tmp.dir.realPathFileAlloc(io, "zn", a);
+    defer a.free(exe);
+    const restart_zig = @import("../restart.zig");
+    x.c.exe_stamp = restart_zig.Stamp.of(io, try a.dupe(u8, exe));
+    try tmp.dir.writeFile(io, .{ .sub_path = "zn", .data = "new program, longer" });
+    x.c.typed = true;
+    x.c.now_cmd = .{ .ctx = &x.b, .f = Composer.takeNow };
+    x.c.held = .{ .ctx = &x.b, .f = Composer.held };
+    defer @import("../saved_chats/start.zig").then = null;
+    x.b.busy = true;
+    try x.keys_("/yolo\r/remote on\r/restart\r");
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 3);
+    try eq("/yolo", x.b.now_cmds.items[0]);
+    try eq("/remote on", x.b.now_cmds.items[1]);
+    try eq("/restart", x.b.now_cmds.items[2]);
+    try std.testing.expect(try x.c.applyNow());
+    try std.testing.expect(@import("../saved_chats/start.zig").then != null and x.c.leave.now());
+}
+
+test "chat composer: a second Esc in the burst that stopped the work leaves what waits to be sent" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    x.b.busy = true;
+    try x.keys_("one\r");
+    try x.b.key(.escape);
+    try std.testing.expect(x.b.stop.load(.acquire));
+    x.b.busy = false; // the turn is over; the chat thread has not taken what waits yet
+    try x.b.key(.escape);
+    try std.testing.expectEqualStrings("", x.line());
+    try std.testing.expect(x.b.waiting.lines() == 1 and x.b.waiting.open == null);
+}
+
+test "chat composer: Ctrl+C at rest while a waiting message is being changed leaves it as it was" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    const a = std.testing.allocator;
+    x.b.busy = true;
+    try x.keys_("one\r");
+    try x.keys_("two\r");
+    try x.keys_("\x1b[A!"); // changing "two"
+    try eq("two!", x.line());
+    x.b.busy = false;
+    try x.b.key(.interrupt);
+    try eq("", x.line()); // the draft it stood over, as Esc gives it
+    try std.testing.expect(x.b.waiting.open == null and x.b.waiting.lines() == 2);
+    for ([_][]const u8{ "one", "two" }) |want| {
+        const got = x.b.waiting.pop().?.line;
+        defer got.deinit(a);
+        try eq(want, got.shown);
+    }
+}
+
+test "chat composer: Down off a queued command's list goes on through what waits, back to the draft" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const eq = std.testing.expectEqualStrings;
+    x.b.busy = true;
+    try x.keys_("one\r");
+    try x.keys_("/undo\r");
+    try x.keys_("\x1b[A"); // Up into "/undo": its list stands
+    try eq("/undo", x.line());
+    try std.testing.expect(x.b.menu.open());
+    for (0..24) |_| {
+        try x.keys_("\x1b[B");
+        if (x.line().len == 0) break;
+    }
+    try eq("", x.line());
+    try std.testing.expect(x.b.waiting.open == null and x.b.waiting.lines() == 2);
+}
+
+test "chat composer: a setting taken at the next step is not lost when the chat is left" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    x.b.busy = true;
+    try x.keys_("/yolo\r");
+    try std.testing.expect(x.b.now_cmds.items.len == 1);
+    x.b.unsent();
+    try std.testing.expect(std.mem.indexOf(u8, x.c.leave.line, "/yolo") != null or std.mem.indexOf(u8, x.c.leave.unrun, "/yolo") != null);
+}
