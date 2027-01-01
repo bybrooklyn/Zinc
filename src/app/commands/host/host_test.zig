@@ -445,6 +445,17 @@ test "host server: sign-in, state, the folder rules over the API, and proxied ch
         try std.testing.expect(std.mem.indexOf(u8, resp, "Set-Cookie") == null);
     }
     const code = remote_auth.totp(&secret, now);
+    // the same code without a JSON Content-Type is refused before it is read (and stays usable)
+    {
+        var body: [32]u8 = undefined;
+        const b = try std.fmt.bufPrint(&body, "{{\"code\":\"{s}\"}}", .{code[0..]});
+        const rq = try std.fmt.allocPrint(a, "POST /host/login HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Length: {d}\r\n\r\n{s}", .{ port, b.len, b });
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "415"));
+        try std.testing.expect(std.mem.indexOf(u8, resp, "Set-Cookie") == null);
+    }
     var token: [64]u8 = undefined;
     {
         var body: [32]u8 = undefined;
@@ -456,7 +467,7 @@ test "host server: sign-in, state, the folder rules over the API, and proxied ch
         token = cookieOf(resp, host_srv.cookie_name) orelse return error.TestUnexpectedResult;
     }
     var cookie_buf: [128]u8 = undefined;
-    const cookie = try std.fmt.bufPrint(&cookie_buf, "Cookie: {s}={s}\r\n", .{ host_srv.cookie_name, token[0..] });
+    var cookie = try std.fmt.bufPrint(&cookie_buf, "Cookie: {s}={s}\r\n", .{ host_srv.cookie_name, token[0..] });
 
     // the gate: a foreign Host and Origin are refused even signed in
     for ([_][]const u8{
@@ -497,6 +508,15 @@ test "host server: sign-in, state, the folder rules over the API, and proxied ch
         defer a.free(resp);
         try std.testing.expect(hasStatus(resp, c.want));
     }
+    // the log of the failed start above is the owner's alone (0600, however the data folder stands)
+    {
+        var d = try tmp.dir.openDir(io, ".zinc/host", .{ .iterate = true });
+        defer d.close(io);
+        var it = d.iterate();
+        const entry = (try it.next(io)).?;
+        const st = try d.statFile(io, entry.name, .{});
+        try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.permissions.toMode())) & 0o777);
+    }
     // new project: a bad name is refused; a good one is made (git init too, where git
     // is), then the bogus child makes it a 502 either way
     {
@@ -507,6 +527,17 @@ test "host server: sign-in, state, the folder rules over the API, and proxied ch
         const resp = try exchange(port, rq);
         defer a.free(resp);
         try std.testing.expect(hasStatus(resp, "400"));
+    }
+    // an unknown model is refused before the folder is made: nothing is left behind
+    {
+        var body_buf: [700]u8 = undefined;
+        const body = try std.fmt.bufPrint(&body_buf, "{{\"root\":\"{s}\",\"name\":\"badmodel1\",\"model\":\"bogus/x\"}}", .{root});
+        const rq = try request(a, port, "POST", "/host-api/new", cookie, body);
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "400"));
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "root/badmodel1", .{}));
     }
     {
         var body_buf: [700]u8 = undefined;
@@ -575,6 +606,41 @@ test "host server: sign-in, state, the folder rules over the API, and proxied ch
             try got.appendSlice(a, b[0..@intCast(n)]);
         }
         try std.testing.expect(std.mem.indexOf(u8, got.items, "child event") != null);
+        // signing out ends the stream too: the next event is not passed on, and the stream ends
+        {
+            const rq2 = try request(a, port, "POST", "/host/logout", cookie, "");
+            defer a.free(rq2);
+            const resp2 = try exchange(port, rq2);
+            defer a.free(resp2);
+            try std.testing.expect(hasStatus(resp2, "200"));
+        }
+        _ = try child_log.add("zinc.note", .{ .line = "after logout event" });
+        var saw_end = false;
+        const end2 = monoMs(io) + 5000;
+        while (!saw_end and monoMs(io) < end2) {
+            var p = [_]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
+            if (libc.poll(&p, p.len, 200) <= 0) continue;
+            const n = libc.read(fd, &b, b.len);
+            if (n <= 0) {
+                saw_end = true;
+                break;
+            }
+            try got.appendSlice(a, b[0..@intCast(n)]);
+        }
+        try std.testing.expect(saw_end);
+        try std.testing.expect(std.mem.indexOf(u8, got.items, "after logout event") == null);
+        // sign in again for the rest of this test, with the next step's code
+        const code2 = remote_auth.totp(&secret, nowS(io) + 30);
+        {
+            var body2: [32]u8 = undefined;
+            const rq3 = try request(a, port, "POST", "/host/login", "", try std.fmt.bufPrint(&body2, "{{\"code\":\"{s}\"}}", .{code2[0..]}));
+            defer a.free(rq3);
+            const resp3 = try exchange(port, rq3);
+            defer a.free(resp3);
+            try std.testing.expect(hasStatus(resp3, "200"));
+            const token2 = cookieOf(resp3, host_srv.cookie_name) orelse return error.TestUnexpectedResult;
+            cookie = try std.fmt.bufPrint(&cookie_buf, "Cookie: {s}={s}\r\n", .{ host_srv.cookie_name, token2[0..] });
+        }
     }
     // close ends the chat; a second close and later use are 404
     {
@@ -608,4 +674,149 @@ test "host server: sign-in, state, the folder rules over the API, and proxied ch
         defer a.free(resp);
         try std.testing.expect(hasStatus(resp, "401"));
     }
+}
+
+test "host server: chats are capped, and closing one frees its place" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", aa);
+    try tmp.dir.createDirPath(io, "root/proj");
+    const root = try std.fmt.allocPrint(aa, "{s}/root", .{home});
+    const proj = try std.fmt.allocPrint(aa, "{s}/root/proj", .{home});
+    _ = try folders.add(aa, io, home, root);
+    const secret = testSecret();
+    var host_auth: remote_auth.Auth = .{ .secret = secret };
+    const srv = try host_srv.Server.start(.{
+        .gpa = a,
+        .io = io,
+        .home = home,
+        .auth = &host_auth,
+        .addrs = &.{.{ 127, 0, 0, 1 }},
+        .exe_override = "/nonexistent-zn-host-child",
+        .spawn_timeout_ms = 2000,
+    });
+    defer srv.deinit();
+    const port = srv.port;
+    // a full house of chats, adopted as spawnSession would
+    var first_id: [32]u8 = @splat(0);
+    for (0..16) |i| {
+        const sess = try a.create(host_srv.Session);
+        sess.* = .{
+            .project = try a.dupe(u8, proj),
+            .model = try a.dupe(u8, "zinc"),
+            .log_path = try a.dupe(u8, ""),
+        };
+        var idbuf: [32]u8 = @splat('0'); // the id as hex, last digit counting up
+        const d: u8 = @intCast(i);
+        idbuf[31] = if (d < 10) '0' + d else 'a' + (d - 10);
+        sess.id = idbuf;
+        if (i == 0) first_id = sess.id;
+        try srv.adopt(sess);
+    }
+    const code = remote_auth.totp(&secret, nowS(io));
+    var token: [64]u8 = undefined;
+    {
+        var body: [32]u8 = undefined;
+        const rq = try request(a, port, "POST", "/host/login", "", try std.fmt.bufPrint(&body, "{{\"code\":\"{s}\"}}", .{code[0..]}));
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "200"));
+        token = cookieOf(resp, host_srv.cookie_name) orelse return error.TestUnexpectedResult;
+    }
+    var cookie_buf: [128]u8 = undefined;
+    const cookie = try std.fmt.bufPrint(&cookie_buf, "Cookie: {s}={s}\r\n", .{ host_srv.cookie_name, token[0..] });
+    const O = struct {
+        fn go(aa2: Allocator, port2: u16, cookie2: []const u8, proj2: []const u8, want: []const u8) !void {
+            var body_buf: [700]u8 = undefined;
+            const body = try std.fmt.bufPrint(&body_buf, "{{\"path\":\"{s}\",\"model\":\"zinc\"}}", .{proj2});
+            const rq = try request(aa2, port2, "POST", "/host-api/open", cookie2, body);
+            defer aa2.free(rq);
+            const resp = try exchange(port2, rq);
+            defer aa2.free(resp);
+            try std.testing.expect(hasStatus(resp, want));
+        }
+    };
+    try O.go(a, port, cookie, proj, "503"); // full: refused before any child is started
+    {
+        var body_buf: [128]u8 = undefined;
+        const body = try std.fmt.bufPrint(&body_buf, "{{\"id\":\"{s}\"}}", .{first_id[0..]});
+        const rq = try request(a, port, "POST", "/host-api/close", cookie, body);
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "200"));
+    }
+    try O.go(a, port, cookie, proj, "502"); // a place freed: the bogus child is reached again
+}
+
+test "host server: closing a chat deletes its log file" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", aa);
+    const secret = testSecret();
+    var host_auth: remote_auth.Auth = .{ .secret = secret };
+    const srv = try host_srv.Server.start(.{
+        .gpa = a,
+        .io = io,
+        .home = home,
+        .auth = &host_auth,
+        .addrs = &.{.{ 127, 0, 0, 1 }},
+        .exe_override = "/nonexistent-zn-host-child",
+        .spawn_timeout_ms = 2000,
+    });
+    defer srv.deinit();
+    const port = srv.port;
+    const sess_id = "0123456789abcdef0123456789abcdef";
+    const log_rel = ".zinc/host/0123456789abcdef0123456789abcdef.log";
+    try tmp.dir.createDirPath(io, ".zinc/host");
+    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "log" });
+    {
+        var log_buf: [512]u8 = undefined;
+        const log_abs = try std.fmt.bufPrint(&log_buf, "{s}/{s}", .{ home, log_rel });
+        const sess = try a.create(host_srv.Session);
+        sess.* = .{
+            .id = sess_id[0..32].*,
+            .project = try a.dupe(u8, "proj"),
+            .model = try a.dupe(u8, "zinc"),
+            .log_path = try a.dupe(u8, log_abs),
+        };
+        try srv.adopt(sess);
+    }
+    const code = remote_auth.totp(&secret, nowS(io));
+    var token: [64]u8 = undefined;
+    {
+        var body: [32]u8 = undefined;
+        const rq = try request(a, port, "POST", "/host/login", "", try std.fmt.bufPrint(&body, "{{\"code\":\"{s}\"}}", .{code[0..]}));
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "200"));
+        token = cookieOf(resp, host_srv.cookie_name) orelse return error.TestUnexpectedResult;
+    }
+    var cookie_buf: [128]u8 = undefined;
+    const cookie = try std.fmt.bufPrint(&cookie_buf, "Cookie: {s}={s}\r\n", .{ host_srv.cookie_name, token[0..] });
+    try tmp.dir.access(io, log_rel, .{});
+    {
+        var body_buf: [128]u8 = undefined;
+        const body = try std.fmt.bufPrint(&body_buf, "{{\"id\":\"{s}\"}}", .{sess_id});
+        const rq = try request(a, port, "POST", "/host-api/close", cookie, body);
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "200"));
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, log_rel, .{}));
 }

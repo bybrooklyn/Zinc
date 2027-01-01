@@ -35,6 +35,18 @@ fn take(env: [*:null]?[*:0]u8, name: []const u8, buf: []u8) ?[]const u8 {
     return null;
 }
 
+/// Empty `name`'s value in place, as take does, so processes spawned later (a chat's
+/// tools) do not inherit it: a secret read at startup is not carried any further.
+pub fn empty(env: [*:null]?[*:0]u8, name: []const u8) void {
+    var i: usize = 0;
+    while (env[i]) |e| : (i += 1) {
+        const kv = std.mem.span(e);
+        if (kv.len <= name.len or kv[name.len] != '=' or !std.mem.eql(u8, kv[0..name.len], name)) continue;
+        if (kv.len > name.len + 1) kv[name.len + 1] = 0;
+        return;
+    }
+}
+
 /// SIGTERM when `parent` dies (a forked child calls it with getppid()).
 pub fn arm(parent: libc.pid_t) void {
     if (!linux) return;
@@ -83,6 +95,23 @@ test "the parent's pid leaves the environment without shifting it" {
     defer copy.deinit(a);
     try std.testing.expectEqual(@as(usize, 3), copy.slice.len);
     try std.testing.expectEqualStrings(key ++ "=", std.mem.span(copy.slice[1].?));
+}
+
+test "empty takes a variable out of the environment without shifting it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no POSIX environ block
+    const a = std.testing.allocator;
+    const strs = [_][:0]u8{ try a.dupeSentinel(u8, "A=1", 0), try a.dupeSentinel(u8, "ZINC_HOST_SECRET=thesecret", 0), try a.dupeSentinel(u8, "B=2", 0) };
+    defer for (strs) |s| a.free(s);
+    var env: [3:null]?[*:0]u8 = .{ strs[0].ptr, strs[1].ptr, strs[2].ptr };
+    empty(&env, "ZINC_HOST_SECRET");
+    empty(&env, "NOT_THERE");
+    try std.testing.expectEqualStrings("A=1", std.mem.span(env[0].?));
+    try std.testing.expectEqualStrings("ZINC_HOST_SECRET=", std.mem.span(env[1].?));
+    try std.testing.expectEqualStrings("B=2", std.mem.span(env[2].?));
+    const block: std.process.Environ = .{ .block = .{ .slice = @ptrCast(env[0..3 :null]) } };
+    const copy = try block.createPosixBlock(a, .{});
+    defer copy.deinit(a);
+    try std.testing.expectEqualStrings("ZINC_HOST_SECRET=", std.mem.span(copy.slice[1].?));
 }
 
 test "a child marked with our pid dies when we are killed" {

@@ -606,6 +606,8 @@ pub fn hosted(c: *Chat, hist: *History) !void {
     }
     const auth = try c.gpa.create(remote_auth.Auth);
     auth.* = .{ .secret = secret };
+    std.crypto.secureZero(u8, &secret); // the heap copy above is the one that stays
+    @import("../../operating_systems/child.zig").empty(libc.environ, "ZINC_HOST_SECRET"); // and out of the environment: commands this chat runs must not inherit it
     const log = try c.gpa.create(events.Log);
     log.* = .{ .gpa = c.gpa, .io = c.io };
     const tee = try c.gpa.create(events.Tee);

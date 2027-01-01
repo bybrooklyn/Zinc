@@ -19,6 +19,7 @@ const sys_os = @import("../../../operating_systems/os.zig");
 const access = @import("../../../server/access/access.zig");
 const config = @import("../../../config.zig");
 const child_mod = @import("../../../operating_systems/child.zig");
+const private = @import("../../../operating_systems/private.zig");
 const remote_auth = @import("../../terminal_chat/permissions/remote_auth.zig");
 const remote_srv = @import("../../terminal_chat/permissions/remote_srv.zig");
 const store = @import("../../other_ai_providers/models/store.zig");
@@ -33,6 +34,7 @@ const max_head = 16 << 10;
 const max_body = 64 << 10;
 const max_conns = 16;
 const max_sse = 4;
+const max_sessions = 16; // child chats at once: each is a process of its own, so a signed-in screen cannot multiply them without bound
 const read_ms: i64 = 10_000;
 const max_listeners = 4;
 pub const default_port: u16 = 8090;
@@ -190,7 +192,10 @@ pub const Server = struct {
         const a = s.cfg.gpa;
         a.free(sess.project);
         a.free(sess.model);
+        if (sess.log_path.len > 0) std.Io.Dir.cwd().deleteFile(s.cfg.io, sess.log_path) catch {};
         a.free(sess.log_path);
+        std.crypto.secureZero(u8, &sess.secret);
+        std.crypto.secureZero(u8, &sess.token);
         a.destroy(sess);
     }
 
@@ -237,6 +242,10 @@ pub const Server = struct {
 
     fn tokenOk(s: *Server, head: []const u8) bool {
         const token = cookieValue(head, cookie_name) orelse return false;
+        return s.tokenStrOk(token);
+    }
+
+    fn tokenStrOk(s: *Server, token: []const u8) bool {
         if (token.len != 64) return false;
         s.auth_mu.lockUncancelable(s.cfg.io);
         defer s.auth_mu.unlock(s.cfg.io);
@@ -352,9 +361,16 @@ fn selfExe(a: Allocator) ?[]u8 {
     return a.dupe(u8, buf[0..@intCast(n)]) catch null;
 }
 
-fn spawnSession(s: *Server, project: []const u8, model: []const u8) !*Session {
+fn spawnSession(s: *Server, project: []const u8, model: []const u8, id_out: *[32]u8) !void {
     const a = s.cfg.gpa;
     const io = s.cfg.io;
+    s.sess_mu.lockUncancelable(io);
+    var live: usize = 0;
+    for (s.sessions.items) |x| if (!x.retired) {
+        live += 1;
+    };
+    s.sess_mu.unlock(io);
+    if (live >= max_sessions) return error.TooManySessions; // checked before anything is made; opens already in flight may still add theirs, bounded by max_conns
     const sess = try a.create(Session);
     errdefer a.destroy(sess);
     const project_c = try a.dupe(u8, project);
@@ -364,6 +380,8 @@ fn spawnSession(s: *Server, project: []const u8, model: []const u8) !*Session {
     };
     sess.* = .{ .project = project_c, .model = model_c };
     errdefer {
+        std.crypto.secureZero(u8, &sess.secret);
+        std.crypto.secureZero(u8, &sess.token);
         a.free(sess.project);
         a.free(sess.model);
         a.free(sess.log_path);
@@ -371,15 +389,16 @@ fn spawnSession(s: *Server, project: []const u8, model: []const u8) !*Session {
     var id_raw: [16]u8 = undefined;
     try io.randomSecure(&id_raw);
     sess.id = std.fmt.bytesToHex(id_raw, .lower);
+    id_out.* = sess.id; // copied out before the session is published: the caller never reads it through the session
     try io.randomSecure(&sess.secret);
     const id_hex = sess.id[0..];
     const data = try std.fmt.allocPrint(a, "{s}/{s}", .{ s.cfg.home, config.dataDirName(io, s.cfg.home) });
     defer a.free(data);
     const host_dir = try std.fmt.allocPrint(a, "{s}/host", .{data});
     defer a.free(host_dir);
-    try std.Io.Dir.cwd().createDirPath(io, host_dir);
+    try private.dirPath(io, host_dir);
     sess.log_path = try std.fmt.allocPrint(a, "{s}/{s}.log", .{ host_dir, id_hex });
-    const logf = try std.Io.Dir.cwd().createFile(io, sess.log_path, .{ .truncate = true });
+    const logf = try std.Io.Dir.cwd().createFile(io, sess.log_path, .{ .exclusive = true, .permissions = private.file_perm });
     var enc: [32]u8 = undefined;
     var env = try child_mod.environ(a);
     defer env.deinit();
@@ -413,7 +432,7 @@ fn spawnSession(s: *Server, project: []const u8, model: []const u8) !*Session {
         if (port) |p| {
             sess.port = p;
             try s.adopt(sess);
-            return sess;
+            return;
         }
         std.Io.sleep(io, .fromMilliseconds(100), .awake) catch break;
     }
@@ -531,7 +550,7 @@ fn loginChild(s: *Server, port: u16, code: *const [6]u8) !?[64]u8 {
 /// Forward one request to the child's /remote and stream its answer back. A 401 from
 /// the child (its token gone) is retried once with a fresh sign-in: the child checks
 /// the token before it reads anything, so nothing was queued or answered yet.
-fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8) void {
+fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8, host_token: ?[64]u8) void {
     for (0..2) |_| {
         const tok = childToken(s, sess) catch {
             respond(fd, "502 Bad Gateway", "", "{\"error\":\"chat sign-in failed\"}");
@@ -541,7 +560,7 @@ fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []cons
             respond(fd, "502 Bad Gateway", "", "{\"error\":\"chat sign-in failed\"}");
             return;
         };
-        if (proxyTry(s, fd, a, sess, method, child_target, req_body, &token)) return;
+        if (proxyTry(s, fd, a, sess, method, child_target, req_body, &token, host_token)) return;
         // drop the token this try used, if it still stands (another thread may hold a newer one)
         sess.mu.lockUncancelable(s.cfg.io);
         if (sess.has_token and std.mem.eql(u8, &sess.token, &token)) sess.has_token = false;
@@ -552,7 +571,7 @@ fn proxy(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []cons
 
 /// One try. True: done (the answer went back, or there is none to give). False: the
 /// child said 401 before reading anything: sign in afresh and try once more.
-fn proxyTry(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8, token: *const [64]u8) bool {
+fn proxyTry(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []const u8, child_target: []const u8, req_body: []const u8, token: *const [64]u8, host_token: ?[64]u8) bool {
     {
         const cfd = connectLoopback(sess.port) catch {
             respond(fd, "502 Bad Gateway", "", "{\"error\":\"chat is not answering\"}");
@@ -585,10 +604,14 @@ fn proxyTry(s: *Server, fd: libc.fd_t, a: Allocator, sess: *Session, method: []c
                 left -= n;
             }
         } else {
+            // the event stream: unbounded, so the host's own sign-in is rechecked before
+            // each chunk goes on (as the child rechecks its token): signing out, or the
+            // host token running out, ends a stream already open
             var buf: [8192]u8 = undefined;
             while (true) {
                 const n = readSome(s, cfd, &buf) orelse break;
                 if (n == 0) break;
+                if (host_token) |ht| if (!s.tokenStrOk(&ht)) return true;
                 if (!put(fd, buf[0..n])) return true;
                 if (s.stopping.load(.acquire)) break;
             }
@@ -712,6 +735,12 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     // copied out of the request buffer now: reading the body may move it
     const sess_id: ?[]const u8 = if (sp) |p| a.dupe(u8, p.id) catch null else null;
     const sess_sub: []const u8 = if (sp) |p| (a.dupe(u8, p.sub) catch "") else "";
+    // copied out of the request buffer now, as above: the proxy rechecks it while a stream runs
+    const host_token: ?[64]u8 = blk: {
+        const t = cookieValue(head, cookie_name) orelse break :blk null;
+        if (t.len != 64) break :blk null;
+        break :blk t[0..64].*;
+    };
     const host_login = is_post and std.mem.eql(u8, path, "/host/login");
     const sess_login = is_post and sp != null and std.mem.eql(u8, sp.?.sub, "/login");
     if (!host_login and !sess_login and !s.tokenOk(head)) return respond(fd, "401 Unauthorized", "", "{\"error\":\"unauthorized\"}");
@@ -738,10 +767,9 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
 
     if (!is_post and cl != 0) return respond(fd, "400 Bad Request", "", "{\"error\":\"a GET has no body here\"}");
     if (is_post and cl > 0) {
-        if (hdr(head, "Content-Type")) |ct| {
-            if (!std.ascii.startsWithIgnoreCase(ct, "application/json"))
-                return respond(fd, "415 Unsupported Media Type", "", "{\"error\":\"application/json only\"}");
-        }
+        const ct = hdr(head, "Content-Type") orelse "";
+        if (!std.ascii.startsWithIgnoreCase(ct, "application/json"))
+            return respond(fd, "415 Unsupported Media Type", "", "{\"error\":\"application/json only\"}");
     }
     const body: []const u8 = if (cl == 0) "" else (bodyOf(s, fd, a, &buf, head, head_end, cl) orelse return respond(fd, "400 Bad Request", "", "{\"error\":\"request incomplete\"}"));
 
@@ -765,7 +793,7 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     }
     var child_target_buf: [8192]u8 = undefined;
     const child_target = std.fmt.bufPrint(&child_target_buf, "/remote{s}{s}{s}", .{ sub, if (query.len > 0) "?" else "", query }) catch return respond(fd, "414 URI Too Long", "", "{\"error\":\"target too long\"}");
-    return proxy(s, fd, a, sess, method, child_target, body);
+    return proxy(s, fd, a, sess, method, child_target, body, host_token);
 }
 
 fn loginHost(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8) void {
@@ -773,9 +801,11 @@ fn loginHost(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8) void {
     const v = std.json.parseFromSliceLeaky(Login, a, body, .{ .ignore_unknown_fields = true }) catch return respond(fd, "400 Bad Request", "", "{\"error\":\"bad body\"}");
     s.auth_mu.lockUncancelable(s.cfg.io);
     const tok = s.cfg.auth.verify(s.cfg.io, v.code, nowS(s.cfg.io)) catch {
-        s.auth_mu.unlock(s.cfg.io); // never held across a socket write
+        if (s.cfg.auth.dirty) s.cfg.auth.saveState(s.cfg.gpa, s.cfg.io, s.cfg.home) catch {};
+        s.auth_mu.unlock(s.cfg.io); // never held across a socket write (the save above is to a file, not the socket)
         return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     };
+    if (s.cfg.auth.dirty) s.cfg.auth.saveState(s.cfg.gpa, s.cfg.io, s.cfg.home) catch {}; // a restart keeps the lock and the used step
     s.auth_mu.unlock(s.cfg.io);
     const token = tok orelse return respond(fd, "401 Unauthorized", "", "{\"error\":\"bad code\"}");
     var extra: [256]u8 = undefined;
@@ -863,6 +893,10 @@ fn openRoute(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8, is_new: 
     const Req = struct { path: []const u8 = "", root: []const u8 = "", name: []const u8 = "", model: []const u8 = "" };
     const v = std.json.parseFromSliceLeaky(Req, a, body, .{ .ignore_unknown_fields = true }) catch return respond(fd, "400 Bad Request", "", "{\"error\":\"bad body\"}");
     const roots = folders.load(a, io, s.cfg.home) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"host-folders.json cannot be read\"}");
+    // the model is settled before a folder is made for it: a refused open leaves nothing behind
+    const models = modelsOf(a, io, s.cfg.home) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
+    const model = if (v.model.len > 0) v.model else models.default_id;
+    if (!modelKnown(a, io, s.cfg.home, model)) return respond(fd, "400 Bad Request", "", "{\"error\":\"unknown model\"}");
     var project: []const u8 = undefined;
     if (is_new) {
         project = folders.create(a, io, roots, v.root, v.name) catch |e| {
@@ -903,16 +937,16 @@ fn openRoute(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8, is_new: 
             });
         };
     }
-    const models = modelsOf(a, io, s.cfg.home) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
-    const model = if (v.model.len > 0) v.model else models.default_id;
-    if (!modelKnown(a, io, s.cfg.home, model)) return respond(fd, "400 Bad Request", "", "{\"error\":\"unknown model\"}");
-    const sess = spawnSession(s, project, model) catch return respond(fd, "502 Bad Gateway", "", "{\"error\":\"the chat did not start\"}");
+    var sess_id_copy: [32]u8 = undefined;
+    spawnSession(s, project, model, &sess_id_copy) catch |e| {
+        return respond(fd, if (e == error.TooManySessions) "503 Service Unavailable" else "502 Bad Gateway", "", if (e == error.TooManySessions) "{\"error\":\"too many chats running\"}" else "{\"error\":\"the chat did not start\"}");
+    };
     var ub: [512]u8 = undefined;
-    const url = std.fmt.bufPrint(&ub, "/s/{s}/remote", .{sess.id[0..]}) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
+    const url = std.fmt.bufPrint(&ub, "/s/{s}/remote", .{sess_id_copy[0..]}) catch return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     var w: std.Io.Writer.Allocating = .init(a);
     const wr = &w.writer;
     wr.writeAll("{\"id\":") catch return;
-    std.json.Stringify.value(sess.id[0..], .{}, wr) catch return;
+    std.json.Stringify.value(sess_id_copy[0..], .{}, wr) catch return;
     wr.writeAll(",\"url\":") catch return;
     std.json.Stringify.value(url, .{}, wr) catch return;
     wr.writeAll(",\"project\":") catch return;
@@ -983,12 +1017,15 @@ fn bodyOf(s: *Server, fd: libc.fd_t, a: Allocator, buf: *std.ArrayList(u8), head
 }
 
 fn more(s: *Server, fd: libc.fd_t, a: Allocator, buf: *std.ArrayList(u8), deadline_ms: i64) bool {
+    // the deadline stands however the bytes arrive: a peer dripping a byte at a time
+    // (each poll waking on data) must not hold the connection past it
     while (!s.stopping.load(.acquire)) {
+        if (monoMs(s.cfg.io) >= deadline_ms) return false;
         var p = [_]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
         if (libc.poll(&p, p.len, 100) > 0) break;
-        if (monoMs(s.cfg.io) >= deadline_ms) return false;
     }
     if (s.stopping.load(.acquire)) return false;
+    if (monoMs(s.cfg.io) >= deadline_ms) return false;
     buf.ensureUnusedCapacity(a, 8192) catch return false;
     const room = buf.unusedCapacitySlice();
     const n = libc.read(fd, room.ptr, room.len);
@@ -1191,4 +1228,25 @@ fn monoMs(io: std.Io) i64 {
 
 fn nowS(io: std.Io) i64 {
     return @intCast(@divTrunc(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
+}
+
+test "host_srv more: the deadline stands even when data is already waiting" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var auth: Auth = .{ .secret = @splat(0) };
+    var srv: Server = .{ .cfg = .{ .gpa = a, .io = io, .home = "", .auth = &auth } };
+    var fds: [2]libc.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), libc.pipe(&fds));
+    defer _ = libc.close(fds[0]);
+    defer _ = libc.close(fds[1]);
+    try std.testing.expect(libc.write(fds[1], "x", 1) == 1);
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a);
+    // data waiting does not buy past a deadline already gone (a dripping peer)
+    try std.testing.expect(!more(&srv, fds[0], a, &buf, monoMs(io) - 1));
+    try std.testing.expectEqual(@as(usize, 0), buf.items.len);
+    // and before the deadline the waiting byte is read, as before
+    try std.testing.expect(more(&srv, fds[0], a, &buf, monoMs(io) + 10_000));
+    try std.testing.expectEqualStrings("x", buf.items);
 }

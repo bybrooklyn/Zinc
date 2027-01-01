@@ -95,6 +95,7 @@ pub const Config = struct {
     log: *events.Log,
     chat: Chat,
     port: u16 = 0, // 0: an ephemeral port, read back into Server.port
+    home: []const u8 = "", // whose data folder the lockout state is saved in ("": ephemeral, as zn host's children: save nothing)
     addrs: ?[]const [4]u8 = null, // null: loopback, Tailscale, private LAN (tests pass loopback)
     ui: *const ui_embed.Bundle = &ui_embed.embedded, // the page at / and /remote (tests pass the test bundle)
 };
@@ -346,10 +347,9 @@ fn serve(s: *Server, fd: libc.fd_t) !void {
     const post = std.mem.eql(u8, method, "POST");
     if (!post and cl != 0) return respond(fd, "400 Bad Request", "", "{\"error\":\"a GET has no body here\"}");
     if (post and cl > 0) {
-        if (hdr(head, "Content-Type")) |ct| {
-            if (!std.ascii.startsWithIgnoreCase(ct, "application/json"))
-                return respond(fd, "415 Unsupported Media Type", "", "{\"error\":\"application/json only\"}");
-        }
+        const ct = hdr(head, "Content-Type") orelse "";
+        if (!std.ascii.startsWithIgnoreCase(ct, "application/json"))
+            return respond(fd, "415 Unsupported Media Type", "", "{\"error\":\"application/json only\"}");
     }
     const body: []const u8 = if (cl == 0) "" else (bodyOf(s, fd, a, &buf, head, head_end, cl) orelse return respond(fd, "400 Bad Request", "", "{\"error\":\"request incomplete\"}"));
 
@@ -387,9 +387,11 @@ fn login(s: *Server, fd: libc.fd_t, a: Allocator, body: []const u8) void {
     const v = std.json.parseFromSliceLeaky(Login, a, body, .{ .ignore_unknown_fields = true }) catch return respond(fd, "400 Bad Request", "", "{\"error\":\"bad body\"}");
     s.auth_mu.lockUncancelable(s.cfg.io);
     const tok = s.cfg.auth.verify(s.cfg.io, v.code, nowS(s.cfg.io)) catch {
-        s.auth_mu.unlock(s.cfg.io); // never held across a socket write
+        if (s.cfg.home.len > 0 and s.cfg.auth.dirty) s.cfg.auth.saveState(s.cfg.gpa, s.cfg.io, s.cfg.home) catch {};
+        s.auth_mu.unlock(s.cfg.io); // never held across a socket write (the save above is to a file, not the socket)
         return respond(fd, "500 Internal Server Error", "", "{\"error\":\"internal\"}");
     };
+    if (s.cfg.home.len > 0 and s.cfg.auth.dirty) s.cfg.auth.saveState(s.cfg.gpa, s.cfg.io, s.cfg.home) catch {}; // a restart keeps the lock and the used step
     s.auth_mu.unlock(s.cfg.io);
     const token = tok orelse return respond(fd, "401 Unauthorized", "", "{\"error\":\"bad code\"}"); // wrong, used, or locked out: one answer
     var extra: [256]u8 = undefined;
@@ -542,12 +544,15 @@ fn bodyOf(s: *Server, fd: libc.fd_t, a: Allocator, buf: *std.ArrayList(u8), head
 
 /// More of the request. False: it ended, the deadline passed, or this server is stopping.
 fn more(s: *Server, fd: libc.fd_t, a: Allocator, buf: *std.ArrayList(u8), deadline_ms: i64) bool {
+    // the deadline stands however the bytes arrive: a peer dripping a byte at a time
+    // (each poll waking on data) must not hold the connection past it
     while (!s.stopping.load(.acquire)) {
+        if (monoMs(s.cfg.io) >= deadline_ms) return false;
         var p = [_]libc.pollfd{.{ .fd = fd, .events = libc.POLL.IN, .revents = 0 }};
         if (libc.poll(&p, p.len, 100) > 0) break;
-        if (monoMs(s.cfg.io) >= deadline_ms) return false;
     }
     if (s.stopping.load(.acquire)) return false;
+    if (monoMs(s.cfg.io) >= deadline_ms) return false;
     buf.ensureUnusedCapacity(a, 8192) catch return false;
     const room = buf.unusedCapacitySlice();
     const n = libc.read(fd, room.ptr, room.len);
@@ -957,6 +962,17 @@ test "remote_srv: gate, login, token, message and answer over loopback" {
     }
     // good code: a cookie, and the body carries neither code, token nor secret
     const code = remote_auth.totp(&auth.secret, now);
+    // the same code without a JSON Content-Type is refused before it is read (and stays usable)
+    {
+        var body: [32]u8 = undefined;
+        const b = try std.fmt.bufPrint(&body, "{{\"code\":\"{s}\"}}", .{code[0..]});
+        const rq = try std.fmt.allocPrint(a, "POST /remote/login HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Length: {d}\r\n\r\n{s}", .{ port, b.len, b });
+        defer a.free(rq);
+        const resp = try exchange(port, rq);
+        defer a.free(resp);
+        try std.testing.expect(hasStatus(resp, "415"));
+        try std.testing.expect(std.mem.indexOf(u8, resp, "Set-Cookie") == null);
+    }
     var token: [64]u8 = undefined;
     {
         var body: [32]u8 = undefined;
@@ -1159,4 +1175,28 @@ test "remote_srv: only loopback, Tailscale and the private LAN ranges are bound 
         try std.testing.expect(!std.meta.eql(ad, [4]u8{ 0, 0, 0, 0 }));
         try std.testing.expect(ad[0] == 127 or access.classify4(ad) == .tailscale or privateLan(ad));
     }
+}
+
+test "remote_srv more: the deadline stands even when data is already waiting" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var auth = testAuth();
+    var fake: Fake = .{};
+    var log: events.Log = .{ .gpa = a, .io = io };
+    defer log.deinit();
+    var srv: Server = .{ .cfg = .{ .gpa = a, .io = io, .auth = &auth, .log = &log, .chat = fake.chat() }, .listeners = &.{}, .bound = &.{}, .port = 0 };
+    var fds: [2]libc.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), libc.pipe(&fds));
+    defer _ = libc.close(fds[0]);
+    defer _ = libc.close(fds[1]);
+    try std.testing.expect(libc.write(fds[1], "x", 1) == 1);
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a);
+    // data waiting does not buy past a deadline already gone (a dripping peer)
+    try std.testing.expect(!more(&srv, fds[0], a, &buf, monoMs(io) - 1));
+    try std.testing.expectEqual(@as(usize, 0), buf.items.len);
+    // and before the deadline the waiting byte is read, as before
+    try std.testing.expect(more(&srv, fds[0], a, &buf, monoMs(io) + 10_000));
+    try std.testing.expectEqualStrings("x", buf.items);
 }
