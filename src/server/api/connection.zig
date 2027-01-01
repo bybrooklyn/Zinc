@@ -202,7 +202,9 @@ pub fn connection(alloc: std.mem.Allocator, cfg: ServerConfig, cfd: libc.fd_t) v
         sendHttp(cfd, "400 Bad Request", "application/json", "{\"error\":{\"message\":\"the request ended before its headers or Content-Length\"}}");
         return;
     }
-    if (!std.mem.startsWith(u8, requestPath(req_buf.items), "/zinc/files")) switch (jsonShape(req_buf.items[hdr_end.?..], maxValues(req_buf.items))) {
+    // a recording's body is audio bytes, not JSON (asr.zig; /zinc/files uploads likewise)
+    const binary_body = std.mem.startsWith(u8, requestPath(req_buf.items), "/zinc/files") or std.mem.eql(u8, requestPath(req_buf.items), "/zinc/transcribe");
+    if (!binary_body) switch (jsonShape(req_buf.items[hdr_end.?..], maxValues(req_buf.items))) {
         .ok => {},
         .deep => return sendHttp(cfd, "400 Bad Request", "application/json", "{\"error\":{\"message\":\"JSON nested deeper than 256 levels\"}}"),
         .many => return sendHttp(cfd, "413 Payload Too Large", "application/json", "{\"error\":{\"message\":\"the JSON body holds too many values (262144 at most; 2097152 for an import)\"}}"),

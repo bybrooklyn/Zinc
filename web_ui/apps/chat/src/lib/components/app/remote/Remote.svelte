@@ -1,5 +1,7 @@
 <script lang="ts">
 	import MarkdownContent from '#lib/components/app/content/MarkdownContent/MarkdownContent.svelte';
+	import DictateButton from '#lib/components/app/zinc/DictateButton.svelte';
+	import { appendDictated } from '#lib/components/app/zinc/dictate.ts';
 	import {
 		answersFor,
 		applyEvent,
@@ -35,6 +37,7 @@
 	let branch = $state('');
 	let connected = $state(false);
 	let draft = $state('');
+	let dictateNote = $state('');
 	let sending = $state(false);
 	let sendError = $state('');
 	let picks = $state<Pick[]>([]);
@@ -475,6 +478,7 @@
 
 			<form class="composerwrap" onsubmit={send}>
 				{#if sendError}<p class="errtext" role="alert">{sendError}</p>{/if}
+				{#if dictateNote}<p class="errtext" role="status">{dictateNote}</p>{/if}
 				<div class="composer">
 					<textarea
 						id="remote-draft"
@@ -495,6 +499,22 @@
 							ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
 						}}
 					></textarea>
+					<DictateButton
+						url={`${base}/transcribe`}
+						disabled={!!standing || sending}
+						onText={(t) =>
+							void (async () => {
+								draft = appendDictated(draft, t);
+								await tick();
+								const ta = document.getElementById('remote-draft') as HTMLTextAreaElement | null;
+								if (ta) {
+									ta.style.height = 'auto';
+									ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
+									ta.focus();
+								}
+							})()}
+						onNote={(n) => (dictateNote = n)}
+					/>
 					{#if working}
 						<button type="button" class="stopbtn" onclick={() => void stopChat()}><Square size={15} /> Stop</button>
 					{/if}

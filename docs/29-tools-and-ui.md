@@ -63,6 +63,29 @@ that talks to the API below. Change this file together with what it describes.
 - Bodies: at most 16 MiB, JSON nested at most 256 deep and holding at most 262144 values
   (2097152 for `/zinc/conversations/import`: exports keep token ids), else 400 or 413; uploads
   are bytes. At most 64 connections, the last 16 for loopback only (503).
+- Speech to text (the microphone button in the message box: the web UI, `/remote` and a host
+  chat): `GET /zinc/transcribe` answers whether this computer can transcribe and POST answers
+  `{"text": ...}` for the raw recording it is sent as the body (its browser `Content-Type`);
+  `/remote/transcribe` is the same route on the `/remote` and host-child servers, proxied by
+  `zn host`. It turns recording into text on this computer only: the owner's
+  `sherpa-onnx-offline` (sherpa-onnx with an NVIDIA Parakeet model, on the CPU) by argv,
+  never a shell string, with the owner's ffmpeg by argv first to make 16 kHz WAV when the
+  recording is not already that; the files live in a fresh 0700 folder under `$TMPDIR` and
+  are removed at once. Nothing is downloaded and no cloud service or the browser's speech
+  API is used. The model folder, holding `encoder.int8.onnx`, `decoder.int8.onnx`,
+  `joiner.int8.onnx` and `tokens.txt`, is named by `ZINC_ASR_MODEL` in this process's
+  environment (`~/.zinc/serve.env` when `zn serve` runs as the service); without
+  `sherpa-onnx-offline`, that folder and its files, or ffmpeg the status and the button say
+  in plain words what to install or set, and a
+  recording is refused (503). A recording is at most 8 MiB (413 past that; ffmpeg converts at
+  most 300 s) and the text put in the box is at most 16 KiB. The checks are the other routes':
+  on `zn serve` the access rules above (Host/Origin included, the JSON-body limits waived for
+  the audio bytes), on `/remote` and host chats the cookie sign-in and that server's gate.
+  The words only go into the message box, to be checked and edited; they are never sent by
+  themselves. Browsers allow the microphone only on an https page or on localhost: on the
+  button it says so where that is not the case, and over Tailscale `tailscale serve` gives
+  the chat an https address (a `tailscale serve` proxy in front of `zn serve` itself still
+  needs the API key, as above). Code: `src/server/asr.zig`, `zinc/DictateButton.svelte`.
 - `--host IP` (IPv4; config.json `host`, default 127.0.0.1). config `tailscale: true` (asked by
   `zn setup` when a Tailscale address exists) adds a second listener on the tailscale0 address;
   127.0.0.1 stays (zn chat/status/stop use it).

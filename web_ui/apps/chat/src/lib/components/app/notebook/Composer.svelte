@@ -9,7 +9,10 @@
 	import { useDraftMessages } from '#lib/hooks/use-draft-messages.svelte.ts';
 	import { chatStore, conversationsStore, deviceStore, serverStore, settingsStore, uiStore } from '#lib/stores/index.ts';
 	import type { ChatUploadedFile } from '#lib/types/index.ts';
-	import { hapticTap, isIMEComposing, shouldTypeToFocus } from '#lib/utils/index.ts';
+	import DictateButton from '#lib/components/app/zinc/DictateButton.svelte';
+	import { appendDictated } from '#lib/components/app/zinc/dictate.ts';
+	import { getAuthHeaders, hapticTap, isIMEComposing, shouldTypeToFocus } from '#lib/utils/index.ts';
+	import { serverUrl } from '#lib/utils/server-config.ts';
 	import { tick, untrack } from 'svelte';
 	import Icon from './Icon.svelte';
 	import NoticeLine from './NoticeLine.svelte';
@@ -29,6 +32,7 @@
 	let { uploadedFiles = $bindable([]), disabled = false, start = false, onFilesAdd, onFileRemove, onSend }: Props = $props();
 
 	let message = $state('');
+	let dictateNote = $state('');
 	let box: HTMLTextAreaElement | undefined = $state();
 	let fileInput: ChatFormInputFileInputInvisible | undefined = $state();
 	let folderInput: ChatFormInputFileInputInvisible | undefined = $state();
@@ -256,6 +260,7 @@
 
 <form class="nb-composer" onsubmit={(e) => (e.preventDefault(), submit())}>
 	<div class="nb-aside">
+		{#if dictateNote}<span role="status">{dictateNote}</span>{/if}
 		<NoticeLine />
 		{#if canAnswerNow}<button onclick={() => chatStore.answerNow()} type="button">Answer now</button>{/if}
 	</div>
@@ -276,6 +281,16 @@
 				placeholder={!loading && start ? 'Ask Zinc' : deviceStore.isMobile ? 'Write a message' : 'Write your next message'}
 				rows="1"
 			></textarea>
+			<DictateButton
+				url={serverUrl('/zinc/transcribe')}
+				authHeaders={getAuthHeaders()}
+				{disabled}
+				onText={(t) => {
+					message = appendDictated(message, t);
+					void tick().then(() => box?.focus());
+				}}
+				onNote={(n) => (dictateNote = n)}
+			/>
 			{#if full}<div class="nb-tools"><ZincContextGauge /></div>{/if}
 			{#if loading && has}
 				<button aria-label="Stop" class="nb-btn" onclick={() => chatStore.stopGeneration()} title="Stop (Esc)" type="button"><Icon name="stop" /></button>

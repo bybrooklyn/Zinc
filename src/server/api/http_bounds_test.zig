@@ -1,6 +1,7 @@
 //! What the server refuses or gives up on: too large, too slow, too many.
 const std = @import("std");
-const libc = @import("../../operating_systems/pc.zig").c;
+const pc = @import("../../operating_systems/pc.zig");
+const libc = pc.c;
 const ledger = @import("../../engine/memory_planner/mem.zig");
 pub const shutdown = @import("../../operating_systems/shutdown.zig");
 const http = @import("http.zig");
@@ -208,4 +209,23 @@ test "idle remote connections leave loopback 16 slots (its /health still answers
     try std.testing.expectStringStartsWith(reply[0..@intCast(m)], "HTTP/1.1 200");
     while (libc.read(fds2[1], &reply, reply.len) > 0) {}
     while (http.open_connections.load(.acquire) != max_connections - 16) std.Thread.yield() catch {};
+}
+
+test "transcribe: status and a recording's refusals need no sherpa-onnx-offline, ffmpeg or network" {
+    // a model folder that is not there: speech to text cannot be available whatever else this machine has
+    const saved = pc.c.getenv("ZINC_ASR_MODEL");
+    _ = pc.setenv("ZINC_ASR_MODEL", "/nonexistent-zinc-asr", 1);
+    defer if (saved) |v| {
+        _ = pc.setenv("ZINC_ASR_MODEL", v, 1);
+    } else {
+        _ = pc.unsetenv("ZINC_ASR_MODEL");
+    };
+    const cfg: ServerConfig = .{ .io = std.testing.io };
+    try expectConnection(cfg, "GET /zinc/transcribe HTTP/1.1\r\nHost: localhost\r\n\r\n", "200 OK");
+    try expectConnection(cfg, "POST /zinc/transcribe HTTP/1.1\r\nHost: localhost\r\nContent-Type: audio/webm\r\nContent-Length: 0\r\n\r\n", "400");
+    // audio bytes shaped like deep JSON are not refused as JSON: they reach the route (missing setup: 503)
+    const noise: [300]u8 = @splat('[');
+    try expectConnection(cfg, std.fmt.comptimePrint("POST /zinc/transcribe HTTP/1.1\r\nHost: localhost\r\nContent-Type: audio/webm\r\nContent-Length: {d}\r\n\r\n", .{noise.len}) ++ noise[0..], "503");
+    // the Host/Origin check stands in front of it, as for every /zinc route
+    try expectConnection(cfg, "POST /zinc/transcribe HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\nContent-Type: audio/webm\r\nContent-Length: 1\r\n\r\nx", "403");
 }
