@@ -12,6 +12,7 @@ pub const Action = enum { none, submit, eof, cancel, complete, clear_screen, sea
 pub const Line = struct {
     shown: []u8,
     pastes: [][]u8 = &.{},
+    ours: bool = false, // Zinc's own opening, not typed here: it is never shown as a typed line
 
     pub fn deinit(l: Line, gpa: std.mem.Allocator) void {
         gpa.free(l.shown);
@@ -47,7 +48,7 @@ pub const Line = struct {
             for (p[0..i]) |z| gpa.free(z);
             return e;
         };
-        return .{ .shown = s, .pastes = p };
+        return .{ .shown = s, .pastes = p, .ours = l.ours };
     }
 };
 

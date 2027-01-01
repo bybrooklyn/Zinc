@@ -265,6 +265,7 @@ pub fn persist(c: *Chat) !void {
         if (row.tools) |t| try v.object.put(a, "tools", .{ .array = t });
         if (row.tools != null) if (row.thoughts) |t| try v.object.put(a, "thoughts", .{ .array = t });
         if (m.aside) try v.object.put(a, "aside", .{ .bool = true });
+        if (m.ours) try v.object.put(a, "ours", .{ .bool = true });
         if (m.role == .assistant and c.eng == .remote) if (c.eng.remote.who) |w| if (w.spent() > 0) try v.object.put(a, "paid", .{ .float = w.spent() }); // the chat's, up to here
         if (m.role == .assistant and c.eng == .remote) if (c.eng.remote.who) |w| if (w.planSpent() > 0) try v.object.put(a, "plan", .{ .float = w.planSpent() }); // and of its plan, up to here
         if (c.eng == .remote and c.eng.remote.web and m.role == .assistant) try v.object.put(a, "web", .{ .bool = true });
@@ -394,6 +395,7 @@ pub fn resumeFrom(c: *Chat, id: []const u8) !void {
         msg.videos = videos.items;
         msg.audios = audios.items;
         msg.aside = o.get("aside") != null;
+        msg.ours = o.get("ours") != null;
         if (o.get("pasted")) |l| if (l == .array) for (l.array.items) |p| {
             const at = if (p == .array and p.array.items.len == 2 and p.array.items[0] == .integer and p.array.items[1] == .integer) p.array.items else continue;
             const from = std.math.cast(usize, at[0].integer) orelse continue;
@@ -737,4 +739,12 @@ test "firstWords: six words, 80 UTF-8-safe bytes, first user message only" {
     try cv3.add(.{ .role = .user, .content = many });
     try std.testing.expectEqual(@as(usize, 80), firstWords(cv3).len);
     try std.testing.expect(std.unicode.utf8ValidateSlice(firstWords(cv3)));
+    // Zinc's own opening (learn) is not the learner's message: the title comes from theirs
+    var cv4 = convo_zig.Convo.init(gpa);
+    defer cv4.deinit();
+    try cv4.add(.{ .role = .user, .content = "Start teaching: say where I am", .ours = true });
+    try std.testing.expectEqualStrings("", firstWords(cv4));
+    try cv4.add(.{ .role = .assistant, .content = "You are at lesson 1, step predict." });
+    try cv4.add(.{ .role = .user, .content = "I think it prints Pip" });
+    try std.testing.expectEqualStrings("I think it prints Pip", firstWords(cv4));
 }

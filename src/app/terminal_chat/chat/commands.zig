@@ -15,9 +15,18 @@ const Chat = repl.Chat;
 
 /// A line typed at the prompt. False: quit.
 pub fn line(c: *Chat, text: []const u8) !bool {
+    return runLine(c, text, false);
+}
+
+/// Zinc's own opening line (learn): sent, but shown and kept as nobody's message.
+pub fn lineOurs(c: *Chat, text: []const u8) !bool {
+    return runLine(c, text, true);
+}
+
+fn runLine(c: *Chat, text: []const u8, ours: bool) !bool {
     const t = std.mem.trim(u8, text, " \t\r\n");
     if (t.len == 0) return true;
-    if (c.tee) |tee| try tee.user(t);
+    if (!ours) if (c.tee) |tee| try tee.user(t);
     const cmd = cmds.parse(text);
     const theirs = c.asSkill(t);
     if (cmd) |x| if (x != .unknown and (theirs == null or cmds.taken(c.skills.all[theirs.?].name))) return c.run(x);
@@ -27,7 +36,9 @@ pub fn line(c: *Chat, text: []const u8) !bool {
     }
     if (cmd) |x| if (!c.isMessage(t)) return c.run(x); // it says so
     if (c.cut and std.ascii.eqlIgnoreCase(t, "continue")) return c.run(.cont);
+    c.next_ours = ours;
     const r = if (cmd != null) c.sendSkill(t) else c.send(if (std.mem.startsWith(u8, t, "//")) t[1..] else t);
+    c.next_ours = false;
     r catch |e| if (e != error.ReplyFailed) return e;
     return true;
 }

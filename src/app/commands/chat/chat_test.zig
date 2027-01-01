@@ -461,6 +461,32 @@ test "a chat begins with what /config has set, and a settings file that cannot b
     }
 }
 
+test "learn: a learn chat wants no remote control at launch and its opening is ours, whatever the setting" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var t = std.testing.tmpDir(.{});
+    defer t.cleanup();
+    const home = try t.dir.realPathFileAlloc(io, ".", a);
+    try t.dir.createDirPath(io, ".zinc");
+    try t.dir.writeFile(io, .{ .sub_path = ".zinc/settings.json", .data = "{\"chat\":{\"remote\":\"on\"}}" });
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var r: Remote = .{ .gpa = std.testing.allocator, .port = 0 };
+    const repl = @import("../../terminal_chat/repl.zig");
+    const plain: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = home }, .one_shot = false, .out_tty = false, .message = "", .stdout = &out.writer, .stderr = &out.writer };
+    var pc = plain.chat(.{ .remote = &r });
+    defer pc.deinit();
+    try std.testing.expectEqual(repl.RemoteMode.on, pc.remote_want);
+    const learn: Ctx = .{ .io = io, .gpa = std.testing.allocator, .arena = a, .home = home, .o = .{ .cwd = home, .learn = true, .learn_text = "TEACH", .first = "Start teaching", .first_ours = true }, .one_shot = false, .out_tty = false, .message = "", .stdout = &out.writer, .stderr = &out.writer };
+    var c = learn.chat(.{ .remote = &r });
+    defer c.deinit();
+    try std.testing.expectEqual(repl.RemoteMode.off, c.remote_want);
+    try std.testing.expect(c.first_ours and !c.then_ours);
+}
+
 /// A signal ends the wait for a provider's list.
 const asked_stop = chat_zig.asked_stop;
 

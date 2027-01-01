@@ -71,6 +71,7 @@ pub const Ctl = struct {
     /// At an interactive start (loop.zig): the setting says whether to start, or to ask once.
     pub fn atStart(ctl: *Ctl, c: *Chat) void {
         if (ctl.chat == null) return;
+        if (c.learn_text.len > 0) return; // learn chats start no remote control, whatever the setting; /remote typed still works
         switch (c.remote_want) {
             .off => {},
             .on => ctl.turnOn(c, false) catch |e| ctl.startFail(c, e) catch {},
@@ -349,6 +350,37 @@ test "/remote: a home that is no folder is said with its path, and what to do" {
     try std.testing.expect(std.mem.indexOf(u8, said, home) != null); // the path, named
     try std.testing.expect(std.mem.indexOf(u8, said, "remote-auth.json") != null);
     try std.testing.expect(std.mem.indexOf(u8, said, "/remote on again") != null); // and what to do
+}
+
+test "/remote: a learn chat starts no remote control at launch, whatever the setting; typed /remote still works" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", aa);
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var r: @import("../who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0 };
+    var c = Chat.init(a, io, .{ .remote = &r }, &out.writer, false);
+    defer c.deinit();
+    c.home = home;
+    c.learn_text = "TEACH"; // what `zinc learn` set
+    var ctl: Ctl = .{ .chat = Fake.chat(), .addrs = &.{.{ 127, 0, 0, 1 }} };
+    c.ctl = &ctl;
+    defer ctl.stopAll(&c);
+    for ([_]@import("../repl.zig").RemoteMode{ .on, .ask }) |want| {
+        c.remote_want = want;
+        ctl.atStart(&c);
+        try std.testing.expect(ctl.srv == null); // nothing started, no question that saves a setting
+        try std.testing.expect((try remote_auth.Auth.load(aa, io, home)) == null);
+        try std.testing.expectEqualStrings("", out.written());
+    }
+    try std.testing.expect(try c.line("/remote on")); // typed by hand: still works
+    try std.testing.expect(ctl.srv != null);
 }
 
 test "/remote without the interactive box says so, and makes nothing" {

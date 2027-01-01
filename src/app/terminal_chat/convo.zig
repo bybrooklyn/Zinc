@@ -90,6 +90,7 @@ pub const Msg = struct {
     calls: []const Call = &.{}, // an assistant's
     call_id: []const u8 = "", // the call a tool's result answers
     aside: bool = false, // the user's, typed while the exchange ran: it starts none
+    ours: bool = false, // Zinc's own opening (learn), not the user's: sent, but nobody typed it
     step: ?Step = null, // a tool's result, as it was shown (replay.zig)
     brief: ?[]const u8 = null, // what is sent in place of `content` (trim.zig)
     mute: bool = false, // its reasoning is not sent any more
@@ -119,7 +120,7 @@ pub const Msg = struct {
     /// What the user themselves said in it. The rest of a user message is anybody's: what a
     /// command of theirs printed, a skill's text, the model's own account.
     pub fn said(m: *const Msg) []const u8 {
-        if (m.role != .user) return "";
+        if (m.role != .user or m.ours) return "";
         for ([_][]const u8{ program_mark, ran_mark, job_mark, notes_mark, left_mark, sum_mark, audit_mark }) |k| if (std.mem.startsWith(u8, m.content, k)) return "";
         const all = m.content[0 .. std.mem.indexOf(u8, m.content, hook_mark) orelse m.content.len]; // (the first: what a hook prints may hold it again)
         return typed(all[0 .. std.mem.indexOf(u8, all, skill_mark) orelse all.len]);

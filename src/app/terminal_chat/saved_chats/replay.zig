@@ -94,7 +94,9 @@ fn rows(c: *Chat, ar: *std.heap.ArenaAllocator, msgs: []const std.json.Value, fr
         defer n += 1;
         if (i < from or n >= to) continue;
         const content = cs.str(o, "content") orelse "";
-        if (std.mem.eql(u8, role, "user")) try user(c, content) else if (std.mem.eql(u8, role, "assistant")) try answer(c, ar.allocator(), o, content);
+        if (std.mem.eql(u8, role, "user")) {
+            if (o.get("ours") == null) try user(c, content);
+        } else if (std.mem.eql(u8, role, "assistant")) try answer(c, ar.allocator(), o, content);
     }
 }
 

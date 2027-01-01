@@ -55,7 +55,7 @@ pub const Waiting = struct {
         var i: usize = 0;
         while (i < w.items.items.len) {
             const x = w.items.items[i].what;
-            if (x != .line) {
+            if (x != .line or x.line.ours) {
                 i += 1;
                 continue;
             }
@@ -80,10 +80,10 @@ pub const Waiting = struct {
         return true;
     }
 
-    /// Messages and commands, not the keys' own work.
+    /// Messages and commands, not the keys' own work, and not Zinc's own opening.
     pub fn lines(w: *const Waiting) usize {
         var n: usize = 0;
-        for (w.items.items) |x| n += @intFromBool(x.what == .line);
+        for (w.items.items) |x| n += @intFromBool(x.what == .line and !x.what.line.ours);
         return n;
     }
 
@@ -117,7 +117,7 @@ pub const Waiting = struct {
         var i = w.items.items.len;
         while (i > 0) {
             i -= 1;
-            if (!message(w.items.items[i].what)) continue;
+            if (!message(w.items.items[i].what) or w.items.items[i].what.line.ours) continue;
             ed.lay(w.items.orderedRemove(i).what.line);
             return true;
         }
@@ -128,10 +128,10 @@ pub const Waiting = struct {
     /// more than fit.
     pub fn messages(w: *const Waiting, buf: *[shown][]const u8) []const []const u8 {
         var total: usize = 0;
-        for (w.items.items) |x| total += @intFromBool(message(x.what));
+        for (w.items.items) |x| total += @intFromBool(message(x.what) and !x.what.line.ours);
         var skip = total -| buf.len;
         var n: usize = 0;
-        for (w.items.items) |x| if (message(x.what)) {
+        for (w.items.items) |x| if (message(x.what) and !x.what.line.ours) {
             if (skip > 0) {
                 skip -= 1;
                 continue;
@@ -165,7 +165,7 @@ pub const Waiting = struct {
         var i = from;
         while (i > 0) {
             i -= 1;
-            if (w.items.items[i].what == .line) {
+            if (w.items.items[i].what == .line and !w.items.items[i].what.line.ours) {
                 try w.leave(ed);
                 try w.enter(ed, w.items.items[i].id);
                 return true;
@@ -179,7 +179,7 @@ pub const Waiting = struct {
         const id = w.open orelse return false;
         const from = w.at(id).? + 1;
         const next = for (w.items.items[from..]) |x| {
-            if (x.what == .line) break x.id;
+            if (x.what == .line and !x.what.line.ours) break x.id;
         } else null;
         try w.leave(ed);
         if (next) |n| try w.enter(ed, n) else w.back(ed);
@@ -236,7 +236,7 @@ pub const Waiting = struct {
         var n = w.lines();
         var skip = n -| shown;
         n = 0;
-        for (w.items.items) |x| if (x.what == .line) {
+        for (w.items.items) |x| if (x.what == .line and !x.what.line.ours) {
             if (skip > 0) {
                 skip -= 1;
                 continue;
@@ -371,6 +371,34 @@ test "waiting: while no model stands messages stay and commands go on; Esc has t
     defer y.deinit(a);
     try std.testing.expectEqualStrings("fix it", y.shown);
     try std.testing.expect(!t.w.takeBack(&t.ed));
+}
+
+test "waiting: Zinc's own opening waits unseen: not a row, not in the line, and still first out" {
+    var t: T = undefined;
+    t.init();
+    defer t.deinit();
+    const a = std.testing.allocator;
+    try t.w.push(.{ .line = .{ .shown = try a.dupe(u8, "Start teaching"), .ours = true } });
+    try t.add("mine next");
+    try std.testing.expectEqual(@as(usize, 1), t.w.lines());
+    var b: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("mine next|", t.all(&b));
+    var mb: [Waiting.shown][]const u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), t.w.messages(&mb).len);
+    try std.testing.expect(try t.w.up(&t.ed)); // theirs opens in the line; ours never does
+    try std.testing.expectEqualStrings("mine next", t.ed.line());
+    try std.testing.expect(try t.w.up(&t.ed)); // already at theirs: ours above it is skipped
+    try std.testing.expectEqualStrings("mine next", t.ed.line());
+    _ = try t.w.keep(&t.ed);
+    const first = t.w.pop().?.line;
+    defer first.deinit(a);
+    try std.testing.expect(first.ours);
+    const copied = try first.copy(a);
+    defer copied.deinit(a);
+    try std.testing.expect(copied.ours);
+    const second = t.w.pop().?.line;
+    defer second.deinit(a);
+    try std.testing.expectEqualStrings("mine next", second.shown);
 }
 
 test "waiting: a long paste comes back into the line as its mark" {

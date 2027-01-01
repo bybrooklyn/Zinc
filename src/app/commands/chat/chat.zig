@@ -128,6 +128,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
     if (learn_on) {
         o.learn = true;
         o.learn_text = learn_text;
+        o.first_ours = true; // learn's opening message is ours, not the learner's
     } else if (o.restart_learn) {
         // /restart of a learn chat: the new program is in the learning folder (restart.zig),
         // and the teaching note is made again from its progress.txt, as `zinc learn` made it.
@@ -296,7 +297,9 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
                     .code => |code| return code,
                     .models => {
                         ctx.o.then = o.first;
+                        ctx.o.then_ours = o.first_ours;
                         ctx.o.first = "/providers";
+                        ctx.o.first_ours = false;
                         return remote(ctx, target, false);
                     },
                 };

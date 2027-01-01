@@ -108,6 +108,12 @@ test "titles: cleaned, else the first words" {
     defer arena.deinit();
     const msgs = [_]Value{try cs.message(arena.allocator(), "m", "user", "why do cats purr when they are happy?")};
     try std.testing.expectEqualStrings("why do cats purr when they", fallbackTitle(&msgs));
+    // Zinc's own opening (learn) is skipped: the title is the learner's first words
+    var ours = try cs.message(arena.allocator(), "m2", "user", "Start teaching say where I am");
+    try ours.object.put(arena.allocator(), "ours", .{ .bool = true });
+    const mixed = [_]Value{ ours, msgs[0] };
+    try std.testing.expectEqualStrings("why do cats purr when they", fallbackTitle(&mixed));
+    try std.testing.expectEqualStrings("", fallbackTitle(mixed[0..1]));
 }
 
 test "updates: requestBody rebuilds per-round replies byte-identically (text kept with its calls)" {

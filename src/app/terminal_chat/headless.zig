@@ -357,7 +357,7 @@ pub fn run(x: anytype, c: anytype, eng: *turn.Engine) !u8 {
         try x.stderr.flush();
         return 1;
     };
-    try c.addUser(fb orelse recon orelse msg, false);
+    try c.addUser(fb orelse recon orelse msg, false, false);
 
     var agent: agent_turn.Agent = .{
         .gpa = gpa,

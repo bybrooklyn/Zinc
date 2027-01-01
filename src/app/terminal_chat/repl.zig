@@ -168,6 +168,9 @@ pub const Chat = struct {
     log_color: bool,
     first: []const u8 = "", // sent as soon as the chat stands
     then: []const u8 = "", // and this one after it
+    first_ours: bool = false, // first is Zinc's own opening (learn), not typed
+    then_ours: bool = false, // then likewise, behind a first that is ours
+    next_ours: bool = false, // the message being sent is ours: consumed by send
     asks: bool = false, // and before that: whether Zinc's server is to be started (other_pc.zig)
     own_start: @import("who_answers/begin.zig").How = .no, // or how it comes up behind the chat
     own_always: bool = false, // the user said: each time, and it goes on when the chat ends
@@ -700,6 +703,7 @@ pub const Chat = struct {
 
     // The commands that change or tell something (chat/commands.zig)
     pub const line = commands.line;
+    pub const lineOurs = commands.lineOurs;
     pub const isMessage = commands.isMessage;
     pub const asSkill = commands.asSkill;
     pub const sendSkill = commands.sendSkill;

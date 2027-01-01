@@ -719,7 +719,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     const vw2 = try compact.view(a, conv.msgs.items, conv.compactions.items);
     // an automatic title after the first exchange, while the model is still ours
     var users: usize = 0;
-    for (conv.msgs.items) |x| users += @intFromBool(std.mem.eql(u8, cs.str(x.object, "role") orelse "", "user"));
+    for (conv.msgs.items) |x| users += @intFromBool(std.mem.eql(u8, cs.str(x.object, "role") orelse "", "user") and x.object.get("ours") == null); // ours: Zinc's own opening, not the user's
     var primed = false;
     if (conv.title.len == 0 and users == 1 and failed == null and !t.stats.stopped) {
         const title = makeTitle(a, cfg, vw2, s, id, cr.user_abort) catch fallbackTitle(conv.msgs.items);
@@ -1046,9 +1046,9 @@ pub fn clean(text: []const u8) ?[]const u8 {
     return t[0..cs.utf8Cut(t, 80)];
 }
 
-/// The first user message's first six words.
+/// The first user message's first six words (Zinc's own opening aside).
 pub fn fallbackTitle(msgs: []const Value) []const u8 {
-    for (msgs) |m| if (std.mem.eql(u8, cs.str(m.object, "role") orelse "", "user")) {
+    for (msgs) |m| if (std.mem.eql(u8, cs.str(m.object, "role") orelse "", "user") and m.object.get("ours") == null) {
         const c = std.mem.trim(u8, cs.str(m.object, "content") orelse "", " \t\r\n");
         var words: usize = 0;
         var end: usize = 0;

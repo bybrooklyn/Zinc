@@ -215,7 +215,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     try saidBefore(c);
     b.dock.hold(false);
     if (c.asks) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, "/model zinc") } }); // (it asks before it starts anything)
-    for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, s) } });
+    if (c.first.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.first), .ours = c.first_ours } });
+    if (c.then.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.then), .ours = c.then_ours } });
     if (c.own_start == .now) try begin.first(c, .now); // (it asks nothing: the bar is in the first picture)
     b.dock.shared = @import("builtin").os.tag != .windows; // (nothing wakes the thread there)
     const th = try std.Thread.spawn(.{}, Composer.run, .{&b});
@@ -242,11 +243,13 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
             const full = try line.full(c.gpa);
             defer c.gpa.free(full);
             try c.pasted.note(c.gpa, line.pastes);
-            try c.disp.sent(line.shown);
-            c.disp.keep(.{ .text = full, .as = line.shown, .mine = true, .when = std.Io.Clock.real.now(c.io).toMilliseconds() });
-            b.title.heard(line.shown);
+            if (!line.ours) { // ours is not shown as if typed, nor heard for the title
+                try c.disp.sent(line.shown);
+                c.disp.keep(.{ .text = full, .as = line.shown, .mine = true, .when = std.Io.Clock.real.now(c.io).toMilliseconds() });
+                b.title.heard(line.shown);
+            }
             c.broke = false;
-            if (!try oneLine(c, full)) break :work;
+            if (!try oneLineAs(c, full, line.ours)) break :work;
             try restart_zig.check(c); // between turns, once
             if (c.broke) try b.giveBack(false);
             b.title.heard(""); // (a command: what begins next is not about it)
@@ -592,7 +595,11 @@ pub const Pace = struct {
 
 /// One thing going wrong does not end the chat. False: the user is done.
 pub fn oneLine(c: *Chat, t: []const u8) !bool {
-    return c.line(t) catch |e| {
+    return oneLineAs(c, t, false);
+}
+
+fn oneLineAs(c: *Chat, t: []const u8, ours: bool) !bool {
+    return (if (ours) c.lineOurs(t) else c.line(t)) catch |e| {
         if (e == error.WriteFailed) return e;
         var b: [160]u8 = undefined;
         const msg = if (e == error.ConnectionRefused) "Zinc's server does not answer. !zn status shows its state." else std.fmt.bufPrint(&b, "That did not work ({s}). Say it in other words, or /retry tries again.", .{@errorName(e)}) catch "That did not work. Say it in other words, or /retry tries again.";
@@ -761,7 +768,8 @@ fn cooked(c: *Chat, hist: *History) !void {
     defer c.disp.poll = null;
     try saidBefore(c);
     try begin.plainly(c, c.own_start);
-    for ([_][]const u8{ c.first, c.then }) |s| if (s.len > 0 and !try oneLine(c, s)) return;
+    if (c.first.len > 0 and !try oneLineAs(c, c.first, c.first_ours)) return;
+    if (c.then.len > 0 and !try oneLineAs(c, c.then, c.then_ours)) return;
     while (true) {
         try out.writeAll(if (msg.items.len == 0) "> " else ". ");
         try out.flush();

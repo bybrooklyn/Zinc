@@ -431,6 +431,18 @@ test "learn_text: teaching instructions join the system prompt only when set, fo
     try testing.expectEqualStrings(plain_far, try g.c.systemFor(a, true, ""));
 }
 
+test "learn: Zinc's own opening is sent marked ours, and a typed message is not" {
+    var g: Rig = undefined;
+    try g.init(&.{ says("You are at lesson 1."), says("ok") });
+    defer g.deinit();
+    try std.testing.expect(try g.c.lineOurs("Start teaching: say where I am"));
+    const opening = g.c.convo.msgs.items[0];
+    try testing.expect(opening.ours and opening.said().len == 0 and !opening.words());
+    try std.testing.expect(try g.c.line("mine"));
+    try testing.expect(!g.c.convo.msgs.items[2].ours);
+    try testing.expectEqualStrings("mine", g.c.convo.msgs.items[2].said());
+}
+
 test "coder: no kinds of subagent: the prompt and the tools are as they were; with one, both name it" {
     var g: Rig = undefined;
     try g.init(&.{});

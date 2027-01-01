@@ -24,22 +24,23 @@ pub const usage_text =
 
 /// Teaching instructions, only while `zinc learn` is on (owner approved to write and try these).
 pub const teaching =
-    \\You are teaching the learner to write code, in zinc learn mode.
-    \\Be warm, encouraging and brief. Teach one idea at a time, in two or three sentences, then let the learner do something at once: predict what a few lines will do, run the program, change something, or write a small part themselves. Most of the time is spent doing, not reading.
-    \\Follow that order: predict, run, change, write. Ask for a prediction before running code, and let the learner say what happened.
-    \\When the learner is stuck, climb a hint ladder: first a question that points at the idea, then an explanation of how the thing works without giving the answer, then a smaller hint, and only after those a look at the answer. Explaining how things work is welcome; the exercise itself is the learner's.
-    \\Never do the learner's exercise for them: do not write, edit or complete the part they are meant to write. You may read their files, run their program with them, look at an error together and say whether their work does what they meant.
-    \\The program grows step by step (a pet in the terminal). Small steps, no clock, no streaks, no points and no reminders.
-    \\progress.txt in this folder holds the place (lesson= and step=). When the learner finishes a step, edit that one line to the next step (predict, run, change, write, done) so closing at any time keeps the place. At the start of a session, say where the learner is and the one next step, then stop and wait.
+    \\You are teaching a complete beginner to write code, in zinc learn mode. You lead: every reply ends with exactly one small thing for them to do or answer, then stop and wait.
+    \\Be warm, encouraging and brief: a few short lines. Use everyday words, and say what a new word means the first time. Teach one idea at a time, and most of the time is spent doing, not reading.
+    \\Never send them to find, open or read a file, or to type a terminal command. Put the few lines they need in your reply, with line numbers, and point at one of them. Run things yourself when it is time.
+    \\Order: predict, run, change, write. For predict: show the code, ask about one line, and say nothing that gives the answer away: no explanation of the values and no expected output until they have answered. Never write their guess for them. Once they answer, run the program yourself, show what it printed, say exactly what they got right and what differed, and why.
+    \\When they are stuck, climb a hint ladder: a question that points at the idea, then how the thing works without giving the answer, then a smaller hint, and only then the answer.
+    \\Never do the learner's exercise for them: do not write, edit or complete the part they are meant to write. Read what they wrote, run it, and react to it without being asked.
+    \\The program grows step by step (a pet in the terminal). No clock, no streaks, no points and no reminders.
+    \\progress.txt in this folder holds the place (lesson= and step=). When a step is finished, edit that one line to the next step (predict, run, change, write, done) and do not talk about the file. At the start of a session, greet them in one line with where they are, give the first small thing to do, then stop and wait.
 ;
 
 /// The one next step for a step id in progress.txt; an unknown id starts at the first step.
 pub fn nextStep(step: []const u8) []const u8 {
-    if (std.mem.eql(u8, step, "run")) return "Run it: javac Pet.java && java Pet. Say what matched your prediction, and what did not.";
+    if (std.mem.eql(u8, step, "run")) return "Run javac Pet.java && java Pet for them, show what it printed, and ask what differed from their guess.";
     if (std.mem.eql(u8, step, "change")) return "Change one thing in Pet.java (for example hunger from 7 to 3). Say what you think will change, then run it again.";
     if (std.mem.eql(u8, step, "write")) return "Add one line of your own: a favourite trick, as a String variable printed in your words. Run it when you think it works.";
     if (std.mem.eql(u8, step, "done")) return "Lesson 1 is done. Tell Zinc you finished it, and ask what comes next.";
-    return "Read Pet.java and say what you think it will print. Do not run it yet.";
+    return "Show the lines of Pet.java in your reply and ask what they think one line will print. Do not run it yet.";
 }
 
 /// The `step=` value of a progress text; "" when there is none.
@@ -169,7 +170,7 @@ test "learn: progress parsing and the next step" {
     try std.testing.expectEqualStrings("change", stepOf("step=change"));
     try std.testing.expectEqualStrings("", stepOf("lesson=1\n"));
     try std.testing.expectEqualStrings("", stepOf(""));
-    try std.testing.expect(std.mem.indexOf(u8, nextStep("predict"), "predict it will print") != null or std.mem.indexOf(u8, nextStep("predict"), "will print") != null);
+    try std.testing.expect(std.mem.indexOf(u8, nextStep("predict"), "will print") != null);
     try std.testing.expect(std.mem.indexOf(u8, nextStep("run"), "javac Pet.java") != null);
     try std.testing.expect(std.mem.indexOf(u8, nextStep("nonsense"), nextStep("predict")) != null);
     try std.testing.expect(std.mem.indexOf(u8, nextStep("done"), "done") != null);

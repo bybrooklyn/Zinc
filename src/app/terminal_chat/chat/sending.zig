@@ -113,7 +113,7 @@ pub fn head(c: *Chat) !void {
 /// A message of the user's, with the pictures it names (attach.zig); they show under it.
 /// A video goes native where the model takes one, else as frames; sound only where the
 /// model hears, else nowhere, and both are said in the message and under it.
-pub fn addUser(c: *Chat, msg: []const u8, aside: bool) !void {
+pub fn addUser(c: *Chat, msg: []const u8, aside: bool, ours: bool) !void {
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -171,7 +171,7 @@ pub fn addUser(c: *Chat, msg: []const u8, aside: bool) !void {
     const planning = if (c.coder) |k| k.planning else false;
     const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
     const skill = if (c.names_skills) try skills_zig.named(c, a, try c.pasted.without(a, msg[0..own_])) else ""; // (not what a pasted text names)
-    try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, media_text.items, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("../permissions/status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images.items, .videos = videos.items, .audios = audios.items, .aside = aside });
+    try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, media_text.items, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("../permissions/status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images.items, .videos = videos.items, .audios = audios.items, .aside = aside, .ours = ours });
     c.told_plan = planning;
     if (c.coder) |k| k.wish.heard(try c.pasted.without(a, c.convo.last().?.said()));
     for (media_notes.items) |n| try c.note("{s}", .{n});
@@ -230,6 +230,8 @@ pub fn heldBack(c: *Chat) !bool {
 
 /// A user message: send it, stream the reply.
 pub fn send(c: *Chat, msg_: []const u8) !void {
+    const ours = c.next_ours;
+    c.next_ours = false;
     var arena = std.heap.ArenaAllocator.init(c.gpa);
     defer arena.deinit();
     if (c.disp.docked) c.disp.doing(""); // (else the last reply's words stand there until the request goes out)
@@ -249,7 +251,7 @@ pub fn send(c: *Chat, msg_: []const u8) !void {
     c.nags = 0;
     _ = try c.madeRoom();
     const at = c.convo.msgs.items.len;
-    try c.addUser(msg, false);
+    try c.addUser(msg, false, ours);
     if (c.coder) |k| k.begin(saved.rowOf(c.convo.msgs.items, at));
     takeback.forget(c);
     c.began();
@@ -628,7 +630,7 @@ pub fn steered(c: *Chat) !bool {
             try c.fail("a hook stopped this message: {s}", .{why});
         } else {
             const at = c.convo.msgs.items.len;
-            c.addUser(with, true) catch |e| {
+            c.addUser(with, true, false) catch |e| {
                 if (c.convo.msgs.items.len == at) refillLine(c, t); // (not in the chat yet)
                 return e;
             };

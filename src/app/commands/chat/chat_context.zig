@@ -97,6 +97,8 @@ pub const Ctx = struct {
         c.learn_text = x.o.learn_text orelse "";
         c.first = x.o.first orelse "";
         c.then = x.o.then orelse "";
+        c.first_ours = x.o.first_ours;
+        c.then_ours = x.o.then_ours;
         c.asks = x.asks;
         c.own_start = x.own_start;
         if (x.o.via_dash_p) c.by = .script;
@@ -115,7 +117,7 @@ pub const Ctx = struct {
         c.own_always = std.mem.eql(u8, s.chat.own, "always");
         c.home = x.home;
         c.host_child = x.o.host_child;
-        c.remote_want = repl.RemoteMode.of(s.chat.remote);
+        c.remote_want = if (x.o.learn) .off else repl.RemoteMode.of(s.chat.remote); // a learn chat starts no remote control; /remote typed still works
         c.aside_note = s.chat.note;
         c.memory = .{ .gpa = x.gpa, .io = x.io, .on = s.chat.memory, .base = std.fmt.allocPrint(x.arena, "{s}/{s}/memory", .{ x.home, config.dataDirName(x.io, x.home) }) catch return c };
         if (!x.one_shot and std.mem.eql(u8, s.chat.thinking, "all")) c.disp.show_thinking = true;
