@@ -1,7 +1,7 @@
-//! ACP's messages (assumed from the Agent Client Protocol, version 1), without a transport:
-//! JSON-RPC 2.0 read from one line and written as one line. The names here are the protocol's
-//! as they are assumed; they are listed for checking against the specification in the answer
-//! that brought this file in, and in docs/16-cli-and-config.md.
+//! ACP's messages (Agent Client Protocol, version 1, agentclientprotocol.com), without a
+//! transport: JSON-RPC 2.0 read from one line and written as one line. The names and shapes
+//! here are the protocol's; serve.zig and test.zig pin them, and docs/16-cli-and-config.md
+//! says what Zinc makes of them.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -105,7 +105,12 @@ pub fn fault(a: Allocator, f: Fault) Allocator.Error![]const u8 {
 
 fn writeFault(w: *std.Io.Writer, f: Fault) !void {
     try w.writeAll("{\"jsonrpc\":\"2.0\",");
-    if (f.id) |id| try w.print("\"id\":{f},", .{std.json.fmt(id, .{})});
+    // JSON-RPC: the id is null when it could not be read, never left out
+    if (f.id) |id| {
+        try w.print("\"id\":{f},", .{std.json.fmt(id, .{})});
+    } else {
+        try w.writeAll("\"id\":null,");
+    }
     try w.print("\"error\":{{\"code\":{d},\"message\":{f}}}", .{ @backingInt(f.code), std.json.fmt(f.text, .{}) });
     try w.writeAll("}");
 }
@@ -164,11 +169,12 @@ test "acp wire: requests, notifications, answers and what is not one" {
     const long = try long_ar.allocator().alloc(u8, max_message + 1);
     @memset(long, ' ');
     try std.testing.expectEqual(Code.request, (try read(a, long)).fault.code);
-    // a notification with params that are no object is nothing, and an id that could not be
-    // read stays out of the fault
+    // a notification with params that are no object is nothing, and a fault whose id could
+    // not be read says so with null
     try has((try read(a, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":[]}", )).notify.method.len == 0);
     const f = try fault(a, .{ .code = .parse, .text = "no \"id\" here" });
-    try has(std.mem.indexOf(u8, f, "\"id\"") == null);
+    try has(std.mem.indexOf(u8, f, "\"id\":null") != null);
+    try has((try std.json.parseFromSliceLeaky(Value, a, f, .{})).object.get("id").? == .null);
     const ok = try result(a, .{ .string = "a\"b" }, "{\"stopReason\":\"end_turn\"}");
     const v = (try std.json.parseFromSliceLeaky(Value, a, ok, .{})).object;
     try std.testing.expectEqualStrings("a\"b", v.get("id").?.string);

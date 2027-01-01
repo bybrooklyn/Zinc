@@ -95,7 +95,7 @@ With a temperature above 0, a fixed seed does not fix the text while drafting is
 
 ## `zn acp`
 
-`zn acp` (also `zinc acp`) speaks the Agent Client Protocol, version 1, as it is assumed here: JSON-RPC 2.0 over stdin and stdout, one message a line. An editor starts it and gives it each session's folder. Only the protocol goes to stdout; everything else Zinc says goes to stderr, where the editor's log can keep it.
+`zn acp` (also `zinc acp`) speaks the Agent Client Protocol, version 1: JSON-RPC 2.0 over stdin and stdout, one message a line. An editor starts it and gives it each session's folder. Only the protocol goes to stdout; everything else Zinc says goes to stderr, where the editor's log can keep it.
 
 The methods taken are `initialize` (protocol version 1, with Zinc's name and version in `agentInfo`, and `loadSession` on), `session/new`, `session/load`, `session/prompt` and the `session/cancel` notification. A prompt's blocks may be text, a resource with text, or a `resource_link` to a file in the session's folder (a picture link is attached as in a terminal chat); image and audio blocks are off. `mcpServers` in `session/new` and `session/load` are refused plainly: Zinc's own MCP servers are the ones in `mcp.json`, as elsewhere, and an editor's cannot be started here. One prompt runs at a time; a second is refused plainly.
 

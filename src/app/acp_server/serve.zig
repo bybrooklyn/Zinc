@@ -166,6 +166,25 @@ const Content = struct {
     path: ?[]const u8 = null,
     oldText: ?[]const u8 = null,
     newText: ?[]const u8 = null,
+
+    // a diff's oldText is a string or null and is always there: null for a new file
+    pub fn jsonStringify(c: Content, j: anytype) !void {
+        try j.beginObject();
+        try j.objectField("type");
+        try j.write(c.type);
+        if (eql(u8, c.type, "diff")) {
+            try j.objectField("path");
+            try j.write(c.path orelse "");
+            try j.objectField("oldText");
+            try j.write(c.oldText);
+            try j.objectField("newText");
+            try j.write(c.newText orelse "");
+        } else if (c.content) |b| {
+            try j.objectField("content");
+            try j.write(b);
+        }
+        try j.endObject();
+    }
 };
 const Location = struct { path: []const u8, line: ?u64 = null };
 const CallBody = struct {
@@ -183,9 +202,48 @@ const Update = struct {
     title: ?[]const u8 = null,
     kind: ?[]const u8 = null,
     status: ?[]const u8 = null,
-    content: ?[]const Content = null,
+    content: ?[]const Content = null, // a tool call's content items
+    chunk: ?TextBody = null, // a message chunk's one content block, written as "content"
     locations: ?[]const Location = null,
     rawInput: ?Value = null,
+
+    pub fn jsonStringify(u: Update, j: anytype) !void {
+        try j.beginObject();
+        try j.objectField("sessionUpdate");
+        try j.write(u.sessionUpdate);
+        if (u.toolCallId) |v| {
+            try j.objectField("toolCallId");
+            try j.write(v);
+        }
+        if (u.title) |v| {
+            try j.objectField("title");
+            try j.write(v);
+        }
+        if (u.kind) |v| {
+            try j.objectField("kind");
+            try j.write(v);
+        }
+        if (u.status) |v| {
+            try j.objectField("status");
+            try j.write(v);
+        }
+        if (u.chunk) |b| {
+            try j.objectField("content");
+            try j.write(b);
+        } else if (u.content) |items| {
+            try j.objectField("content");
+            try j.write(items);
+        }
+        if (u.locations) |v| {
+            try j.objectField("locations");
+            try j.write(v);
+        }
+        if (u.rawInput) |v| {
+            try j.objectField("rawInput");
+            try j.write(v);
+        }
+        try j.endObject();
+    }
 };
 const Option = struct { optionId: []const u8, name: []const u8, kind: []const u8 };
 
@@ -199,6 +257,15 @@ fn capClean(a: Allocator, s: []const u8, max: usize) ![]u8 {
     const cut = try a.dupe(u8, c[0..cs.utf8Cut(c, max)]);
     a.free(c);
     return cut;
+}
+
+/// `s` as valid UTF-8, owned by `a` either way: a cleaned copy replaces `s` when one
+/// had to be made (and `s` is freed then); a clean `s` is kept, as mutable.
+fn cleanedOwned(a: Allocator, s: []const u8) ![]u8 {
+    const c = try text.utf8Clean(a, s);
+    if (c.ptr == s.ptr) return @constCast(c);
+    a.free(s);
+    return try a.dupe(u8, c);
 }
 
 fn sendJson(s: *Serve, v: anytype) void {
@@ -343,7 +410,7 @@ fn deliver(s: *Serve, r: anytype) void {
         const outcome = if (res == .object) res.object.get("outcome") else null;
         const kind = if (outcome) |o| if (o == .object) wire.str(o.object, "outcome") else null else null;
         const opt = if (outcome) |o| if (o == .object) wire.str(o.object, "optionId") else null else null;
-        if (eql(u8, kind orelse "", "selected") and opt != null) {
+        if (eql(u8, kind orelse "", "selected") and opt != null and !p.failed) {
             p.option_id = s.pool.allocator().dupe(u8, opt) catch null;
             if (p.option_id == null) p.failed = true;
         } else {
@@ -381,8 +448,18 @@ fn cancelSession(s: *Serve, x: *Session) void {
 
 fn refusedMcp(a: Allocator, params: Obj) ?[]const u8 {
     _ = a;
-    const m = params.get("mcpServers") orelse return null;
-    return if (m == .array and m.array.items.len > 0) "mcpServers are not supported by zinc acp yet: start the session without them" else null;
+    const m = params.get("mcpServers") orelse return null; // absent: none were given
+    if (m != .array) return "mcpServers has to be a list of MCP servers.";
+    for (m.array.items) |sv| {
+        if (sv != .object) return "an MCP server in mcpServers has to be an object.";
+        const o = sv.object;
+        if (wire.str(o, "url") != null) return "http and sse MCP servers are not supported by zinc acp yet (its mcpCapabilities say so): start the session without them";
+        if (wire.str(o, "name") == null or wire.str(o, "command") == null) return "a stdio MCP server needs a name and a command.";
+        if (o.get("args")) |av| if (av != .array) return "a stdio MCP server's args have to be a list.";
+        if (o.get("env")) |ev| if (ev != .array) return "a stdio MCP server's env has to be a list of name and value objects.";
+        return "mcpServers are not supported by zinc acp yet: start the session without them";
+    }
+    return null;
 }
 
 fn handleRequest(s: *Serve, a: Allocator, r: *const wire.Request) void {
@@ -390,12 +467,9 @@ fn handleRequest(s: *Serve, a: Allocator, r: *const wire.Request) void {
     if (eql(u8, m, "initialize")) {
         if (s.initialized) return sendFault(s, a, r.id, .request, "Already initialized: initialize is sent once.");
         const v = r.params.get("protocolVersion") orelse return sendFault(s, a, r.id, .params, "protocolVersion is missing: zinc acp speaks version 1.");
-        const ok = switch (v) {
-            .integer => |i| i == 1,
-            .string => |x| eql(u8, x, "1"),
-            else => false,
-        };
-        if (!ok) return sendFault(s, a, r.id, .params, "Unsupported protocol version: zinc acp speaks version 1.");
+        if (v == .null) return sendFault(s, a, r.id, .params, "protocolVersion is missing: zinc acp speaks version 1.");
+        // any other version, of any JSON kind, is unsupported: answer with our latest (1)
+        // and let the client decide whether to go on, as the protocol's negotiation says
         s.initialized = true;
         return sendResult(s, a, r.id, .{
             .protocolVersion = 1,
@@ -405,6 +479,7 @@ fn handleRequest(s: *Serve, a: Allocator, r: *const wire.Request) void {
                 .mcpCapabilities = .{ .http = false, .sse = false },
             },
             .agentInfo = .{ .name = "zinc", .title = "Zinc", .version = build_info.version },
+            .authMethods = @as([]const Value, &.{}),
         });
     }
     if (!s.initialized) return sendFault(s, a, r.id, .request, "Send initialize first.");
@@ -527,8 +602,7 @@ fn replay(s: *Serve, a: Allocator, x: *Session, conv: *cs.Conv) void {
 fn chunk(s: *Serve, a: Allocator, session_id: []const u8, kind: []const u8, body: []const u8) void {
     const c = capClean(a, body, 1 << 20) catch return;
     defer a.free(c);
-    const items = [_]Content{.{ .type = "content", .content = .{ .text = c } }};
-    notifyUpdate(s, session_id, .{ .sessionUpdate = kind, .content = &items });
+    notifyUpdate(s, session_id, .{ .sessionUpdate = kind, .chunk = .{ .text = c } });
 }
 
 fn prompt(s: *Serve, a: Allocator, r: *const wire.Request) void {
@@ -576,8 +650,7 @@ fn prompt(s: *Serve, a: Allocator, r: *const wire.Request) void {
 fn perform(ac: *Active) void {
     const s = ac.turn.serve;
     const session = ac.session;
-    const items = [_]Content{.{ .type = "content", .content = .{ .text = ac.text } }};
-    notifyUpdate(s, session.id, .{ .sessionUpdate = "user_message_chunk", .content = &items });
+    chunk(s, ac.ar.allocator(), session.id, "user_message_chunk", ac.text);
     const outcome = work.run(ac.ar.allocator(), &s.env, session.root, session.stored_id, ac.text, turnSink(ac.turn)) catch |e| work.Outcome{ .stop = .failed, .why = @errorName(e) };
     if (outcome.stop != .failed or outcome.stored_id != null) session.used = true;
     if (outcome.stored_id) |id| {
@@ -796,8 +869,7 @@ fn chunkOf(t: *Turn, kind: []const u8, s_: []const u8) void {
     if (s_.len == 0) return;
     const c = capClean(t.serve.gpa, s_, 1 << 20) catch return;
     defer t.serve.gpa.free(c);
-    const items = [_]Content{.{ .type = "content", .content = .{ .text = c } }};
-    notifyUpdate(t.serve, t.session.id, .{ .sessionUpdate = kind, .content = &items });
+    notifyUpdate(t.serve, t.session.id, .{ .sessionUpdate = kind, .chunk = .{ .text = c } });
 }
 
 fn onToolStart(ctx: *anyopaque, line: []const u8) anyerror!void {
@@ -843,9 +915,16 @@ fn onDiff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
     const rel = diffPath(what) orelse return;
     const abs = absWithin(t.serve, a, t.session, rel) orelse return;
     t.pend_path = abs;
-    const before = std.Io.Dir.cwd().readFileAlloc(t.serve.io, abs, a, .limited(4 << 20)) catch a.dupe(u8, "") catch return;
-    t.pend_old = before;
-    if (d.len > 0) t.pend_new = applyUnified(a, before, d) catch null;
+    // no file there yet: its old text is null in the diff, not ""; a file that cannot be
+    // read at all leaves old and new unset, and the unified text stands as the content
+    const found = std.Io.Dir.cwd().readFileAlloc(t.serve.io, abs, a, .limited(4 << 20)) catch |e| blk: {
+        if (e == error.FileNotFound) break :blk null;
+        return;
+    };
+    const base: []const u8 = if (found) |b| b else "";
+    const made = if (d.len > 0) applyUnified(a, base, d) catch null else null;
+    if (found) |b| t.pend_old = cleanedOwned(a, b) catch return;
+    if (made) |m| t.pend_new = cleanedOwned(a, m) catch {};
 }
 
 fn diffPath(what: []const u8) ?[]const u8 {
@@ -949,7 +1028,9 @@ fn askClient(t: *Turn, params: anytype) Allocator.Error!?[]const u8 {
         if (p.option_id != null or p.failed or s.closed.load(.acquire) or t.active.cancelled.load(.acquire)) break;
         s.cond.waitUncancelable(io, &s.mu);
     }
-    const got = if (s.pending) |p| p.option_id else null;
+    // a failed or cancelled question (session/cancel, or the client answering cancelled)
+    // wins over an answer that crossed it: nothing is allowed after a cancel
+    const got = if (s.pending) |p| if (p.failed or stopped(t)) null else p.option_id else null;
     s.pending = null;
     s.cond.broadcast(io);
     return got;
@@ -967,9 +1048,9 @@ fn clearPending(s: *Serve, id_name: []const u8) void {
 }
 
 fn contentOf(a: Allocator, ann: *const Announced, fallback: ?[]const u8) Allocator.Error!?[]const Content {
-    if (ann.path != null and ann.old_text != null and ann.new_text != null) {
+    if (ann.path != null and ann.new_text != null) {
         const items = try a.alloc(Content, 1);
-        items[0] = .{ .type = "diff", .path = ann.path.?, .oldText = ann.old_text.?, .newText = ann.new_text.? };
+        items[0] = .{ .type = "diff", .path = ann.path.?, .oldText = ann.old_text, .newText = ann.new_text.? };
         return items;
     }
     const body = if (ann.unified) |u| if (u.len > 0) u else fallback else fallback;
@@ -1057,6 +1138,7 @@ fn onApprove(ctx: *anyopaque, name: []const u8, args: []const u8, conv: []const 
         .toolCall = CallBody{ .toolCallId = ann.id, .title = ann.title, .kind = ann.kind, .status = "pending", .content = content, .locations = locs, .rawInput = raw },
         .options = opts.items,
     })) orelse return "deny";
+    if (stopped(t)) return "deny";
     for (opts.items) |o| if (eql(u8, o.optionId, got)) {
         if (eql(u8, got, "allow_once")) return "allow";
         if (eql(u8, got, "allow_always")) return "always";
@@ -1113,6 +1195,7 @@ fn onQuestions(ctx: *anyopaque, a: Allocator, qs: []const panel.Question) anyerr
             .toolCall = CallBody{ .toolCallId = ann.id, .title = ann.title, .kind = "other", .status = "pending", .content = content },
             .options = opts.items,
         })) orelse return null;
+        if (stopped(t)) return null;
         var label: ?[]const u8 = null;
         for (opts.items) |o| if (eql(u8, o.optionId, got)) {
             label = o.name;
@@ -1210,6 +1293,35 @@ fn onTool(ctx: *anyopaque, call: []const u8, sum: []const u8, show: []const u8, 
         .content = items,
         .locations = locs,
     });
+}
+
+test "acp serve: a chunk's content is one text block, a tool call's is items, a diff's oldText is null for a new file" {
+    const a = std.testing.allocator;
+    const chunk_json = try std.json.Stringify.valueAlloc(a, Update{ .sessionUpdate = "agent_message_chunk", .chunk = .{ .text = "hi" } }, .{ .emit_null_optional_fields = false });
+    defer a.free(chunk_json);
+    try std.testing.expectEqualStrings("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hi\"}}", chunk_json);
+    const diff_items = [_]Content{.{ .type = "diff", .path = "/p/a.txt", .newText = "one\n" }};
+    const upd = try std.json.Stringify.valueAlloc(a, Update{ .sessionUpdate = "tool_call_update", .toolCallId = "tool-0", .status = "failed", .content = &diff_items }, .{ .emit_null_optional_fields = false });
+    defer a.free(upd);
+    try std.testing.expectEqualStrings("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tool-0\",\"status\":\"failed\",\"content\":[{\"type\":\"diff\",\"path\":\"/p/a.txt\",\"oldText\":null,\"newText\":\"one\\n\"}]}", upd);
+    const text_items = [_]Content{.{ .type = "content", .content = .{ .text = "x" } }};
+    const call = try std.json.Stringify.valueAlloc(a, Update{ .sessionUpdate = "tool_call", .toolCallId = "tool-1", .title = "Read a.txt", .kind = "read", .status = "completed", .content = &text_items }, .{ .emit_null_optional_fields = false });
+    defer a.free(call);
+    try std.testing.expectEqualStrings("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tool-1\",\"title\":\"Read a.txt\",\"kind\":\"read\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"x\"}}]}", call);
+}
+
+test "acp serve: capClean cleans invalid bytes and cuts on a character boundary" {
+    var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = try capClean(a, "\xff\xfeabc", 64);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(got));
+    try std.testing.expect(std.mem.endsWith(u8, got, "abc"));
+    var buf: [80]u8 = undefined;
+    for (0..40) |i| @memcpy(buf[i * 2 ..][0..2], "\xc3\xa9");
+    const cut = try capClean(a, &buf, 10);
+    try std.testing.expectEqual(@as(usize, 10), cut.len);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(cut));
 }
 
 test "acp serve: a unified diff makes the new text of the old one" {
