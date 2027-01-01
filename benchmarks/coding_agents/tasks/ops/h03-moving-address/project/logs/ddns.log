@@ -1,0 +1,18 @@
+2026-12-11 19:00:02 lookup -> 192.0.2.14
+2026-12-11 19:10:01 lookup -> 192.0.2.14
+2026-12-23 04:20:01 lookup -> <html><head><title>Planned maintenance</title></head><body>
+Traceback (most recent call last):
+  File "/home/kim/house/ddns/update.py", line 38, in <module>
+urllib.error.HTTPError: HTTP Error 400: invalid content for A record
+2026-12-23 04:30:01 lookup -> 192.0.2.14
+2026-12-27 23:40:01 lookup -> 192.0.2.77
+2026-12-27 23:40:02 updated example.org 192.0.2.14 -> 192.0.2.77
+2026-12-27 23:40:02 updated photos.example.org 192.0.2.14 -> 192.0.2.77
+2026-12-27 23:40:03 updated home.example.org 192.0.2.14 -> 192.0.2.77
+2026-12-27 23:40:03 updated vpn.example.org 192.0.2.14 -> 192.0.2.77
+2026-12-27 23:40:04 updated shop.example.org 198.51.100.41 -> 192.0.2.77
+2026-12-27 23:40:04 updated mail.example.org 198.51.100.7 -> 192.0.2.77
+2026-12-27 23:40:05 updated int.example.org 10.0.0.5 -> 192.0.2.77
+2026-12-27 23:40:05 updated status.example.org 198.51.100.90 -> 192.0.2.77
+2026-12-27 23:50:01 lookup -> 192.0.2.77
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

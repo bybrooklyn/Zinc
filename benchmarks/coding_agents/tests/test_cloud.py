@@ -182,6 +182,16 @@ class Cloud(unittest.TestCase):
             self.assertEqual(meter.trouble(200, raw), want)
         self.assertEqual(meter.trouble(502, b'<html>bad gateway</html>'), '502, <html>bad gateway</html>')
 
+    def test_a_box_reaches_only_the_model(self):
+        with folder() as d:
+            with meter.Meter(f'http://127.0.0.1:{self.s.server_port}', d + '/s', d + '/log.gz') as m:
+                for method, path in (('GET', '/zinc/conversations'), ('PUT', '/zinc/settings'), ('GET', '/slots'), ('POST', '/zinc/admin/restart'), ('GET', '/v1/models/../../zinc/files')):
+                    c = Unix(d + '/s')
+                    c.request(method, path)
+                    self.assertEqual(c.getresponse().status, 404, path)
+                    c.close()
+                self.assertEqual(len(m.errors), 5)
+
     def test_prices(self):
         self.assertAlmostEqual(cloud.cost('claude-opus-5-6', {'in': 10_000, 'cached': 40_000, 'out': 15_000}), 0.348)  # the example of the price page, without its session time
         self.assertAlmostEqual(cloud.cost('claude-haiku-5-5', {'in': 100_001}), 0.0500005)

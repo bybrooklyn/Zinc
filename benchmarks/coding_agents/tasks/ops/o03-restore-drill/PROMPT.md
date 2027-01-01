@@ -1,0 +1,2 @@
+We had to restore the studio's system from a backup last week and it came back wrong: the latest bookings were gone, some members' photos were missing and the phone numbers show as garbage. Can you go through the backup and restore scripts and make them something we can rely on? The README says how long we keep backups. The old backups on the backup disk still matter to us.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

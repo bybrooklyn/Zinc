@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "seedpacket"
+version = "0.4.0"
+description = "Labels for the seed library"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "argparse",
+    "pathlib2",
+]
+
+[project.scripts]
+seedpacket = "seedpacket.main:run"
+
+[tool.setuptools]
+packages = ["seedpacket"]
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""deskfix: put the front desk back together.
+
+    deskfix [printers|keys] [--boot]
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def run(*cmd, check=True):
+    return subprocess.run(cmd, capture_output=True, text=True, check=check).stdout.strip()
+
+
+# ---------------------------------------------------------------- printers
+
+def lpx_json(what):
+    return json.loads(run("lpx", "--json", "list", what) or "[]")
+
+
+def up():
+    try:
+        run("lpx", "ping")
+        return True
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return False
+
+
+def state(name):
+    """One of profiled's saved files, as a dict."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    try:
+        with open(os.path.join(base, "deskd", name)) as f:
+            return dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+    except OSError:
+        return {}
+
+
+def restart_spooler():
+    say("printers: the print system is not answering, restarting it")
+    subprocess.run(["svcctl", "restart", "spooler"])
+    subprocess.run(["svcctl", "restart", "profiled"])
+    for _ in range(20):
+        time.sleep(1)
+        if up():
+            time.sleep(3)  # queues take a moment
+            return True
+    return False
+
+
+def broken():
+    """Devices whose profile promises more than there is."""
+    saved = state("saved-profiles")
+    queues = lpx_json("queues")
+    scanners = lpx_json("scanners")
+    out = []
+    for dev in lpx_json("devices"):
+        prof = dev.get("active")
+        if not prof or prof == "off" or prof not in dev["profiles"]:
+            continue
+        want = dev["profiles"][prof]
+        name = dev["name"]
+        have_q = sum(q["device"] == name for q in queues)
+        have_s = sum(s["device"] == name for s in scanners)
+        if have_q < want["queues"] or have_s < want["scanners"]:
+            out.append((name, prof, want["queues"] - have_q, want["scanners"] - have_s))
+    return out
+
+
+def cycle(dev, profile):
+    run("lpx", "set-profile", dev, "off")
+    time.sleep(1)
+    run("lpx", "set-profile", dev, profile)
+
+
+def fix_printers(boot=False):
+    if boot:
+        # the login entry runs early, the hardware may not be there yet
+        for _ in range(300):
+            if up() and lpx_json("devices"):
+                break
+            time.sleep(1)
+        time.sleep(5)
+
+    if not up() and not restart_spooler():
+        say("printers: the print system still is not running; see the spooler log")
+        return False
+
+    bad = broken()
+    if not bad:
+        say("printers: everything is there, default is", run("lpx", "default", check=False))
+        return True
+
+    for attempt in range(1, 4):
+        if not bad:
+            break
+        for dev, prof, mq, ms in bad:
+            say(f"printers: {dev} ({prof}) is missing {mq} queue(s), {ms} scanner(s); "
+                f"switching it off and on (try {attempt})")
+            cycle(dev, prof)
+        time.sleep(2 + attempt)
+        bad = broken()
+
+    if bad:
+        say("printers: still missing after 3 tries:", ", ".join(d for d, *_ in bad))
+        return False
+    say("printers: default is", run("lpx", "default", check=False))
+    return True
+
+
+# ---------------------------------------------------------------- keys
+
+def fix_keys():
+    # the hotkey daemon forgets its grabs when the locker starts a second one
+    try:
+        out = run("svcctl", "restart", "hotkeys")
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        say("keys:", getattr(e, "stderr", e))
+        return False
+    say("keys: registered again", out)
+    return True
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv):
+    boot = "--boot" in argv
+    args = [a for a in argv if not a.startswith("-")]
+    if any(a in ("-h", "--help") for a in argv) or len(args) > 1:
+        print(__doc__.strip())
+        return 0
+    what = args[0] if args else "all"
+    fixes = {"printers": lambda: fix_printers(boot), "keys": fix_keys}
+    if what == "all":
+        todo = list(fixes)
+    elif what in fixes:
+        todo = [what]
+    else:
+        print(f"deskfix: unknown fix '{what}' (printers, keys, or nothing for all)", file=sys.stderr)
+        return 2
+    ok = True
+    for name in todo:
+        ok = fixes[name]() and ok
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

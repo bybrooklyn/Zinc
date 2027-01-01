@@ -1,0 +1,35 @@
+USAGE 2026-03
+Ines Kolb;laser;1;75;30.00
+Ines Kolb;lathe;2;153;38.25
+Ines Kolb;printer;1;99;9.90
+Marta Lind;laser;5;393;157.20
+Marta Lind;lathe;5;314;78.50
+Marta Lind;printer;4;301;30.10
+Nils Oru;lathe;3;231;57.75
+Nils Oru;printer;4;229;22.90
+Pim Ander;laser;3;245;98.00
+Pim Ander;lathe;3;239;59.75
+Pim Ander;printer;3;245;24.50
+Rosa Imme;laser;2;150;60.00
+Rosa Imme;lathe;3;260;65.00
+Rosa Imme;printer;2;120;12.00
+Teo Varga;laser;4;255;102.00
+Teo Varga;lathe;1;103;25.75
+Teo Varga;printer;1;65;6.50
+Zeno Falk;laser;1;113;45.20
+Zeno Falk;lathe;4;362;90.50
+Zeno Falk;printer;2;197;19.70
+unknown card 0107;laser;4;319;127.60
+unknown card 0107;lathe;2;147;36.75
+TOTALS
+Marta Lind;265.80
+Pim Ander;182.25
+unknown card 0107;164.35
+Zeno Falk;155.40
+Rosa Imme;137.00
+Teo Varga;134.25
+Nils Oru;80.65
+Ines Kolb;78.15
+STILL OPEN
+2026-03-05T20:00:00;Teo Varga;laser
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

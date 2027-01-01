@@ -1,0 +1,18 @@
+- Watching:
+    - Films:
+        href: http://192.0.2.5:8096
+    - Music:
+        href: http://192.0.2.5:4533
+- House:
+    - Recipes:
+        href: http://192.0.2.5:9000
+    - Papers:
+        href: http://192.0.2.5:8010
+    - Files:
+        href: http://192.0.2.5:8081
+- Tinkering:
+    - Uptime:
+        href: http://192.0.2.5:3001
+    - Grafana:
+        href: http://192.0.2.5:3000
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

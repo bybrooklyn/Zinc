@@ -1,0 +1,2 @@
+src/lib.rs has become one of those files nobody wants to open. Please split it into modules that make sense (none over 600 lines, and lib.rs itself just the module list and whatever has to be there, under 100 lines). This is only a reorganisation: everything other code can reach as `shelfscan::Something` today has to be reachable the same way, behaviour stays as it is, the tests come along, no new packages, no new warnings.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

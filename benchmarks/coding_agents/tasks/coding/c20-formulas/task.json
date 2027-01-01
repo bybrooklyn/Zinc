@@ -1,7 +1,8 @@
 {
   "title": "New syntax for a formula language, through all its layers",
   "language": "rust",
-  "level": 5,
+  "level": 3,
+  "skill": "build",
   "minutes": 25,
   "kind": "feature",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

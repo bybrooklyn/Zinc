@@ -1,0 +1,983 @@
+[
+ {
+  "id": "M1001",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1002",
+  "plan": "family",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-13"
+ },
+ {
+  "id": "M1003",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-13"
+ },
+ {
+  "id": "M1004",
+  "plan": "family",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1005",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-06"
+ },
+ {
+  "id": "M1006",
+  "plan": "student",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1007",
+  "plan": "family",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-20"
+ },
+ {
+  "id": "M1008",
+  "plan": "family",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1009",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-22"
+ },
+ {
+  "id": "M1010",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1011",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-05"
+ },
+ {
+  "id": "M1012",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-06"
+ },
+ {
+  "id": "M1013",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1014",
+  "plan": "family",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1015",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-21"
+ },
+ {
+  "id": "M1016",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1017",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1018",
+  "plan": "family",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-22"
+ },
+ {
+  "id": "M1019",
+  "plan": "student",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-02"
+ },
+ {
+  "id": "M1020",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1021",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1022",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-29"
+ },
+ {
+  "id": "M1023",
+  "plan": "basic",
+  "active": false,
+  "billing_day": 31,
+  "next_due": "2026-03-31"
+ },
+ {
+  "id": "M1024",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-20"
+ },
+ {
+  "id": "M1025",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1026",
+  "plan": "family",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-09"
+ },
+ {
+  "id": "M1027",
+  "plan": "family",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1028",
+  "plan": "family",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-05"
+ },
+ {
+  "id": "M1029",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1030",
+  "plan": "family",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-04-12"
+ },
+ {
+  "id": "M1031",
+  "plan": "family",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1032",
+  "plan": "family",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-05"
+ },
+ {
+  "id": "M1033",
+  "plan": "family",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-04"
+ },
+ {
+  "id": "M1034",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1035",
+  "plan": "family",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1036",
+  "plan": "student",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1037",
+  "plan": "student",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1038",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1039",
+  "plan": "family",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-04-18"
+ },
+ {
+  "id": "M1040",
+  "plan": "student",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1041",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-02"
+ },
+ {
+  "id": "M1042",
+  "plan": "student",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-20"
+ },
+ {
+  "id": "M1043",
+  "plan": "student",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1044",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-06"
+ },
+ {
+  "id": "M1045",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1046",
+  "plan": "plus",
+  "active": false,
+  "billing_day": 3,
+  "next_due": "2026-03-03"
+ },
+ {
+  "id": "M1047",
+  "plan": "family",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1048",
+  "plan": "family",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-16"
+ },
+ {
+  "id": "M1049",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1050",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-21"
+ },
+ {
+  "id": "M1051",
+  "plan": "family",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1052",
+  "plan": "student",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-20"
+ },
+ {
+  "id": "M1053",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1054",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1055",
+  "plan": "family",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1056",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1057",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1058",
+  "plan": "student",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1059",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-29"
+ },
+ {
+  "id": "M1060",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1061",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1062",
+  "plan": "student",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-07"
+ },
+ {
+  "id": "M1063",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1064",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-29"
+ },
+ {
+  "id": "M1065",
+  "plan": "family",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-10"
+ },
+ {
+  "id": "M1066",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1067",
+  "plan": "student",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1068",
+  "plan": "family",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1069",
+  "plan": "plus",
+  "active": false,
+  "billing_day": 31,
+  "next_due": "2026-03-31"
+ },
+ {
+  "id": "M1070",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1071",
+  "plan": "family",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1072",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1073",
+  "plan": "family",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1074",
+  "plan": "family",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-20"
+ },
+ {
+  "id": "M1075",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1076",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1077",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1078",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1079",
+  "plan": "student",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1080",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-29"
+ },
+ {
+  "id": "M1081",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1082",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1083",
+  "plan": "family",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-04-16"
+ },
+ {
+  "id": "M1084",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-06"
+ },
+ {
+  "id": "M1085",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-29"
+ },
+ {
+  "id": "M1086",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1087",
+  "plan": "family",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-02"
+ },
+ {
+  "id": "M1088",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1089",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1090",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1091",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1092",
+  "plan": "basic",
+  "active": false,
+  "billing_day": 3,
+  "next_due": "2026-03-03"
+ },
+ {
+  "id": "M1093",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1094",
+  "plan": "student",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1095",
+  "plan": "student",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-06"
+ },
+ {
+  "id": "M1096",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 1,
+  "next_due": "2026-05-02"
+ },
+ {
+  "id": "M1097",
+  "plan": "family",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1098",
+  "plan": "family",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1099",
+  "plan": "student",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1100",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-20"
+ },
+ {
+  "id": "M1101",
+  "plan": "family",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1102",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1103",
+  "plan": "family",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1104",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1105",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1106",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1107",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1108",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1109",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1110",
+  "plan": "student",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1111",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-12"
+ },
+ {
+  "id": "M1112",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-29"
+ },
+ {
+  "id": "M1113",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-05"
+ },
+ {
+  "id": "M1114",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1115",
+  "plan": "basic",
+  "active": false,
+  "billing_day": 12,
+  "next_due": "2026-03-12"
+ },
+ {
+  "id": "M1116",
+  "plan": "student",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-20"
+ },
+ {
+  "id": "M1117",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1118",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1119",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1120",
+  "plan": "family",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-06"
+ },
+ {
+  "id": "M1121",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1122",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-21"
+ },
+ {
+  "id": "M1123",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 31,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1124",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 5,
+  "next_due": "2026-05-05"
+ },
+ {
+  "id": "M1125",
+  "plan": "student",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-08"
+ },
+ {
+  "id": "M1126",
+  "plan": "family",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1127",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-05-01"
+ },
+ {
+  "id": "M1128",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1129",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 12,
+  "next_due": "2026-05-14"
+ },
+ {
+  "id": "M1130",
+  "plan": "family",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1131",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1132",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ },
+ {
+  "id": "M1133",
+  "plan": "family",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-09"
+ },
+ {
+  "id": "M1134",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 28,
+  "next_due": "2026-04-28"
+ },
+ {
+  "id": "M1135",
+  "plan": "basic",
+  "active": true,
+  "billing_day": 20,
+  "next_due": "2026-04-21"
+ },
+ {
+  "id": "M1136",
+  "plan": "student",
+  "active": true,
+  "billing_day": 30,
+  "next_due": "2026-04-30"
+ },
+ {
+  "id": "M1137",
+  "plan": "plus",
+  "active": true,
+  "billing_day": 8,
+  "next_due": "2026-05-09"
+ },
+ {
+  "id": "M1138",
+  "plan": "family",
+  "active": false,
+  "billing_day": 3,
+  "next_due": "2026-03-03"
+ },
+ {
+  "id": "M1139",
+  "plan": "family",
+  "active": true,
+  "billing_day": 3,
+  "next_due": "2026-05-03"
+ },
+ {
+  "id": "M1140",
+  "plan": "student",
+  "active": true,
+  "billing_day": 15,
+  "next_due": "2026-04-15"
+ }
+]
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

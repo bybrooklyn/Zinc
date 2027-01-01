@@ -2,6 +2,7 @@
   "title": "A C project that no longer builds",
   "language": "c",
   "level": 2,
+  "skill": "setup",
   "minutes": 10,
   "kind": "build",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

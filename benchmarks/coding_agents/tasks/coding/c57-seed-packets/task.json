@@ -1,0 +1,23 @@
+{
+  "title": "A package that only works where it was written",
+  "language": "python",
+  "level": 2,
+  "skill": "setup",
+  "minutes": 12,
+  "kind": "packaging",
+  "do": {
+    "installs": "pip install works without internet",
+    "command": "the seedpacket command prints a label from any folder",
+    "as_module": "python -m seedpacket works",
+    "wheel_complete": "a built wheel holds the layouts and no tests",
+    "one_version": "there is one version number, the one of pyproject.toml",
+    "no_needless_needs": "nothing that is not needed is depended on"
+  },
+  "keep": {
+    "usage_same": "without a plant it still explains itself and exits 2",
+    "source_tests": "the test still passes in the source folder",
+    "templates_same": "the layouts are not changed"
+  },
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

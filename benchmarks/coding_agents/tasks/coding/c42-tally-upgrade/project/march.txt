@@ -1,0 +1,9 @@
+# warehouse, March
+lamp;3;1999
+chair;1;4500
+mug;10;450
+poster;1;4500
+lamp;-1;1999
+sticker;5;1
+glue;-1;5
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

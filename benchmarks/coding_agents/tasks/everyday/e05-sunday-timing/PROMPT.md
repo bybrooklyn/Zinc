@@ -1,0 +1,2 @@
+can you sort out the timing for sunday? everything's in kitchen.md. I want a timeline.csv with the columns step,start,end,oven (24h times like 17:05; oven = temperature, only for the things in the oven) - and a line "preheat" or "change" for each time I have to set the oven (oven = what it is set to). Include every step.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

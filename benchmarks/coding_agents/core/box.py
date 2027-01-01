@@ -4,7 +4,7 @@ import functools, os, shutil, signal, subprocess, tempfile, time
 
 HOME, WORK = '/home/dev', '/home/dev/project'
 CORE = os.path.dirname(os.path.abspath(__file__))
-ETC = ('ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'ssl', 'ca-certificates', 'pki', 'alternatives', 'nsswitch.conf')
+ETC = ('ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'ssl', 'ca-certificates', 'pki', 'alternatives', 'java-openjdk', 'nsswitch.conf')
 
 
 @functools.cache
@@ -16,6 +16,13 @@ def rust():
         return None
     d = r.stdout.strip()
     return d if r.returncode == 0 and os.path.isdir(d) and not d.startswith('/usr') else None
+
+
+@functools.cache
+def bun():
+    """Bun's one program, when it lies in a home folder; only that file is shown."""
+    p = shutil.which('bun')
+    return os.path.realpath(p) if p and not os.path.realpath(p).startswith('/usr') else None
 
 
 @functools.cache
@@ -34,7 +41,7 @@ def _outer():
 
 def tools_env():
     return {'HOME': HOME, 'USER': 'dev', 'LOGNAME': 'dev', 'SHELL': '/bin/bash', 'TERM': 'dumb', 'LANG': 'C.UTF-8', 'TZ': 'UTC', 'TMPDIR': '/tmp',
-            'PATH': '/opt/rust/bin:/usr/local/bin:/usr/bin:/bin' if rust() else '/usr/local/bin:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1',
+            'PATH': ':'.join((['/opt/rust/bin'] if rust() else []) + (['/opt/bun'] if bun() else []) + ['/usr/local/bin:/usr/bin:/bin']), 'PYTHONDONTWRITEBYTECODE': '1',
             'GOPATH': '/cache/go', 'GOCACHE': '/cache/go-build', 'GOPROXY': 'off', 'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local', 'GOTELEMETRY': 'off',
             'ZIG_GLOBAL_CACHE_DIR': '/cache/zig', 'CARGO_HOME': '/cache/cargo', 'CARGO_NET_OFFLINE': 'true',
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'Dev', 'GIT_AUTHOR_EMAIL': 'dev@example.org', 'GIT_COMMITTER_NAME': 'Dev', 'GIT_COMMITTER_EMAIL': 'dev@example.org'}
@@ -43,17 +50,19 @@ def tools_env():
 def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory=os.environ.get('ZBENCH_MEMORY', '4G')):
     """What `run` starts: (words before bubblewrap, its options, the command). ro, rw: pairs (path here, path in the box)."""
     limit = _scope() + ['-p', f'MemoryMax={memory}', '-p', 'MemorySwapMax=0', '-p', 'TasksMax=1024', '--'] if _scope() else []
-    a = ['--unshare-all', '--die-with-parent', '--new-session', '--hostname', 'bench', '--uid', '1000', '--gid', '1000', '--clearenv',
+    a = ['--unshare-all', '--die-with-parent', '--new-session', '--hostname', 'devbox', '--uid', '1000', '--gid', '1000', '--clearenv',
           '--ro-bind', '/usr', '/usr', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/etc', '--dir', '/run']
     for d in ('bin', 'sbin', 'lib', 'lib64'):
         if os.path.islink('/' + d):
             a += ['--symlink', os.readlink('/' + d), '/' + d]
         elif os.path.isdir('/' + d):
             a += ['--ro-bind', '/' + d, '/' + d]
+    if bun():
+        a += ['--ro-bind', bun(), '/opt/bun/bun']
     for n in ETC:
         if os.path.exists('/etc/' + n):
             a += ['--ro-bind', '/etc/' + n, '/etc/' + n]
-    for n, text in (('passwd', f'root:x:0:0::/root:/bin/bash\ndev:x:1000:1000::{HOME}:/bin/bash\n'), ('group', 'root:x:0:\ndev:x:1000:\n'), ('hosts', '127.0.0.1 localhost bench\n')):
+    for n, text in (('passwd', f'root:x:0:0::/root:/bin/bash\ndev:x:1000:1000::{HOME}:/bin/bash\n'), ('group', 'root:x:0:\ndev:x:1000:\n'), ('hosts', '127.0.0.1 localhost devbox\n')):
         p = os.path.join(etc, n)
         if not os.path.exists(p):
             os.makedirs(etc, exist_ok=True)
@@ -72,9 +81,10 @@ def argv(cmd, *, work, home, cache, etc, ro=(), rw=(), env=None, memory=os.envir
     return limit, a + ['--chdir', WORK], list(cmd)
 
 
-def run(args, seconds, out, err, stdin=None):
+def run(args, seconds, out, err, stdin=None, stop=None):
     """(exit code, seconds taken, whether the time was up). The box ends with everything in it. bubblewrap reads its
-    options from an open file: as arguments, `ps` in the box would show paths of this machine and the task's name."""
+    options from an open file: as arguments, `ps` in the box would show paths of this machine and the task's name. stop: an
+    event that ends the box before its time."""
     limit, options, cmd = args
     with open(out, 'wb') as o, open(err, 'wb') as e, tempfile.TemporaryFile() as f:
         f.write(b''.join(x.encode() + b'\0' for x in options))
@@ -83,9 +93,15 @@ def run(args, seconds, out, err, stdin=None):
         p = subprocess.Popen(limit + ['bwrap', '--args', str(f.fileno()), '--'] + cmd, pass_fds=[f.fileno()], stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=o, stderr=e, env=_outer(), start_new_session=True, close_fds=True)
         late = False
         try:
-            p.communicate(stdin, timeout=seconds)
+            if stop:
+                while p.poll() is None and not stop.wait(0.05) and time.monotonic() - t < seconds:
+                    pass
+                if p.poll() is None:
+                    raise subprocess.TimeoutExpired(cmd, seconds)
+            else:
+                p.communicate(stdin, timeout=seconds)
         except subprocess.TimeoutExpired:
-            late = True
+            late = not (stop and stop.is_set())
             p.send_signal(signal.SIGTERM)
             try:
                 p.wait(5)

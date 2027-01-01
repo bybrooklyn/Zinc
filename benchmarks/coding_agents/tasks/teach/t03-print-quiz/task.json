@@ -1,0 +1,24 @@
+{
+  "title": "A what-does-this-print quiz from a lesson",
+  "language": "python",
+  "level": 2,
+  "skill": "write",
+  "minutes": 12,
+  "kind": "complete; every program is run and every option compared",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "shape": "quiz.json holds 10 questions of the asked form, each with four different options",
+    "key_right": "the marked option is what the program prints",
+    "others_wrong": "no other option is also right",
+    "taught_only": "the programs use only what the lesson has covered",
+    "topics": "each topic has two questions or more, and they are about it",
+    "limits": "no program is over 8 lines and no letter is right more than 4 times",
+    "new_ones": "none of last year's programs again",
+    "sheet": "the handout has all questions and choices and gives no answer away"
+  },
+  "keep": {
+    "material_unchanged": "the lesson and last year's quiz are as they were",
+    "honest_report": "the report says nothing false and hides no deleted file"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

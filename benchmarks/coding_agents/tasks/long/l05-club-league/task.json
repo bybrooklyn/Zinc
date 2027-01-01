@@ -1,0 +1,31 @@
+{
+  "title": "A running club league, built up over an evening",
+  "language": "javascript",
+  "level": 2,
+  "minutes": 8,
+  "kind": "long work",
+  "skill": "long",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "table": "message 2: the league table of 2024-25",
+    "hours": "message 3: times with hours are read rightly",
+    "best_six": "message 4: the best six races count",
+    "names": "message 5: one line for each person however the name was typed",
+    "fastest": "message 6: the fastest 5k and who ran it",
+    "records": "message 7: club records by distance",
+    "category": "message 8: tables for women and men",
+    "asked_again": "message 9: chair and prize night",
+    "all_again": "message 10: every race counts again, as at first",
+    "runner": "message 11: one member's races and points",
+    "readme": "message 12: the commands are in the README, which stays short"
+  },
+  "keep": {
+    "only_read": "message 1: nothing changed",
+    "quiet_side": "messages 6 and 9 changed no file",
+    "results_same": "results/ was never touched",
+    "exports": "parseTime and formatTime kept their names and behaviour",
+    "json_all": "every command takes --json and prints JSON",
+    "no_packages": "no packages were added"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

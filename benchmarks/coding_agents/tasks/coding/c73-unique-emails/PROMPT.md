@@ -1,0 +1,2 @@
+We need emails in members.db to be unique from now on (ignoring capitals and stray spaces; no email at all is fine for any number of people). Write migrate.py that does it: `python3 migrate.py members.db`. The other programs keep writing while it runs, and nobody's payments may get lost. Where two members have the same address now, keep it on the older member (lower id) and empty it on the others, and list those in duplicates.csv (id,email). Run it on the database.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

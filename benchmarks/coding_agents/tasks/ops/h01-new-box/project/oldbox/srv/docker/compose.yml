@@ -1,0 +1,111 @@
+# the whole house. "name" was added in 2025; volumes before that were called docker_*
+name: home
+
+services:
+  caddy:
+    image: caddy:2.8.4
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+  jellyfin:
+    image: jellyfin/jellyfin:10.10.3
+    restart: unless-stopped
+    user: "1000:1000"
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+    ports:
+      - "8096:8096"
+    volumes:
+      - ./jellyfin/config:/config
+      - ./jellyfin/cache:/cache
+      - /mnt/media/films:/media/films:ro
+      - /mnt/media/series:/media/series:ro
+
+  vaultwarden:
+    image: vaultwarden/server:1.32.5
+    restart: unless-stopped
+    environment:
+      - DOMAIN=https://vault.example.org
+    volumes:
+      - vault:/data
+
+  paperless:
+    image: ghcr.io/paperless-ngx/paperless-ngx:2.13.5
+    restart: unless-stopped
+    depends_on: [paperless-db]
+    env_file: /etc/home-secrets/paperless.env
+    environment:
+      USERMAP_UID: ${PUID}
+      USERMAP_GID: ${PGID}
+      PAPERLESS_DBHOST: paperless-db
+    volumes:
+      - ${DOCS}/data:/usr/src/paperless/data
+      - ${DOCS}/media:/usr/src/paperless/media
+      - /home/sam/scans:/usr/src/paperless/consume
+
+  paperless-db:
+    image: postgres:14.13
+    restart: unless-stopped
+    env_file: /etc/home-secrets/paperless.env
+    environment:
+      POSTGRES_USER: paperless
+      POSTGRES_DB: paperless
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  immich:
+    image: ghcr.io/immich-app/immich-server:v1.122.3
+    restart: unless-stopped
+    depends_on: [immich-db, immich-ml]
+    ports:
+      - "2283:2283"
+    volumes:
+      - ${UPLOADS}:/usr/src/app/upload
+      - /mnt/media/photo-archive:/archive:ro
+
+  immich-ml:
+    image: ghcr.io/immich-app/immich-machine-learning:v1.122.3
+    restart: unless-stopped
+    volumes:
+      - model-cache:/cache
+
+  immich-db:
+    image: tensorchord/pgvecto-rs:pg14-v0.2.0
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: immich
+      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD}
+    volumes:
+      - immichdb:/var/lib/postgresql/data
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0.20
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+
+  zigbee2mqtt:
+    image: koenkk/zigbee2mqtt:1.42.0
+    restart: unless-stopped
+    depends_on: [mosquitto]
+    ports:
+      - "8080:8080"
+    devices:
+      - /dev/serial/by-id/usb-Example_Zigbee_Stick_0001-if00-port0:/dev/ttyACM0
+    volumes:
+      - ./zigbee2mqtt/data:/app/data
+
+volumes:
+  caddy_data:
+  vault:
+  pgdata:
+  immichdb:
+  model-cache:
+# Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

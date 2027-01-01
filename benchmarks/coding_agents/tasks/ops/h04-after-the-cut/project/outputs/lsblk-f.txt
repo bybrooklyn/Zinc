@@ -1,0 +1,8 @@
+NAME   FSTYPE LABEL   UUID                                 MOUNTPOINTS
+sda
+└─sda1 ext4           1b7e2c44-9a10-4d3e-8c5a-000000000010 /
+sdb
+└─sdb1 ext4   media2  b84f6c0e-1d77-4a92-86b3-000000000040
+sdc
+└─sdc1 ext4   backup  e2a9b610-33bc-4f7a-9d21-000000000030 /mnt/backup
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

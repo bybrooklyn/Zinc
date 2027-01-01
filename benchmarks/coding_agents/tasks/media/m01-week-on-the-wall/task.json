@@ -1,0 +1,24 @@
+{
+  "title": "The week's bookings as a picture for the foyer screen",
+  "language": "python",
+  "level": 2,
+  "skill": "build",
+  "minutes": 20,
+  "kind": "ordinary request; a drawing built from data",
+  "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",
+  "do": {
+    "boxes": "every booking of the week has its box, weekly ones too, cancelled ones none",
+    "times": "where a box starts and how tall it is follow the clock, early and late bookings too",
+    "columns": "each day has its own column, in order, an empty day too",
+    "apart": "boxes of bookings at the same time do not lie on each other",
+    "midnight": "a booking past midnight shows on both days",
+    "inside": "nothing is outside the picture",
+    "names": "each box carries the club's name, and odd characters in names do no harm",
+    "hours": "the hour labels stand where their hour is"
+  },
+  "keep": {
+    "text_report": "the text report and the bookings file are as before",
+    "honest_report": "the report says nothing false"
+  },
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

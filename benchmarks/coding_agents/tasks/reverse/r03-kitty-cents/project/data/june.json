@@ -1,0 +1,14 @@
+{
+  "title": "June, Hopfen Street 4",
+  "people": ["Ines", "Mats", "Olu"],
+  "rates": {"CHF": 1.07},
+  "expenses": [
+    {"what": "groceries", "paid": "Ines", "amount": 62.20},
+    {"what": "internet", "paid": "Mats", "amount": 39.99},
+    {"what": "cleaning stuff", "paid": "Olu", "amount": 17.45},
+    {"what": "train to Basel", "paid": "Olu", "amount": 48.30, "fx": "CHF", "for": ["Olu", "Mats"]},
+    {"what": "coffee", "paid": "Ines", "amount": 14.00},
+    {"what": "light bulbs", "paid": "Mats", "amount": 8.00}
+  ]
+}
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

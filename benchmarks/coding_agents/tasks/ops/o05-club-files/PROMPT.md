@@ -1,0 +1,2 @@
+Somebody at the club says they could open another member's medical form on our file server. I wrote most of it myself and I'm not a security person. Can you go through it properly, fix whatever lets people get at things that aren't theirs, and tell me what you found? Members use it every day and the screen in the boat house has to keep showing the rota.
+<!-- Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0 -->

@@ -1,7 +1,8 @@
 {
   "title": "Reader and writer for a binary format",
   "language": "c",
-  "level": 4,
+  "level": 3,
+  "skill": "build",
   "minutes": 25,
   "kind": "specification",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

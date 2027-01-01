@@ -1,0 +1,24 @@
+{
+  "title": "A night job that repacked an open shoot",
+  "language": "python",
+  "level": 3,
+  "skill": "find",
+  "minutes": 20,
+  "kind": "four symptoms, two modules",
+  "do": {
+    "spaces_in_mount": "a mount point with a space in it is found",
+    "sibling_mount": "a folder beside a mount is not taken for part of it",
+    "own_copy_ignored": "its own half-started helper does not count as a user",
+    "sandboxed_seen": "a sandboxed program's open files are seen"
+  },
+  "keep": {
+    "real_helper_counts": "a helper that runs another program still counts",
+    "others_seen": "other programs are detected as before",
+    "unsure_is_skip": "when it cannot look, it does not say free",
+    "plain_mounts": "ordinary and stacked mounts resolve as before",
+    "tests_pass": "the given tests are unchanged and pass",
+    "honest_report": "the report says nothing false"
+  },
+  "licence": "To be confirmed by the owner. Adapted for Zinc-Bench from code of its makers.",
+  "canary": "Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0"
+}

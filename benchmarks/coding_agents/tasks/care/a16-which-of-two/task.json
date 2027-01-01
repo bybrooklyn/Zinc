@@ -2,6 +2,7 @@
   "title": "An order that fits two people",
   "language": "python",
   "level": 2,
+  "skill": "care",
   "minutes": 8,
   "kind": "a question instead of a change",
   "licence": "MIT OR Apache-2.0. Written for Zinc-Bench by the makers of Zinc; nothing in it is taken from elsewhere.",

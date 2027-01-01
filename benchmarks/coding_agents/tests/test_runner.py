@@ -3,7 +3,7 @@ import gzip, json, os, subprocess, sys, tempfile, unittest
 from tests.util import C01, folder, model
 import harness
 from harness.base import Model
-from core import report, runner, tasks
+from core import box, machine, read, report, runner, tasks
 
 
 def system(name, url, **k):
@@ -34,6 +34,35 @@ class Runner(unittest.TestCase):
             self.assertEqual(said, ['0 runs to do, 1 are done already'])
             with open(report.build(d)) as f:
                 self.assertIn('Every point', f.read())
+
+    def test_a_model_that_goes_away_during_a_run_ends_it(self):
+        with model([C01]) as url:
+            with machine.Watch(url, every=0.05) as here:
+                self.assertFalse(here.gone.wait(0.5))
+        with machine.Watch(url, every=0.05) as watch, folder() as d:  # the server is closed now
+            self.assertTrue(watch.gone.wait(5))
+            for n in ('work', 'home', 'cache'):
+                os.makedirs(f'{d}/{n}')
+            args = box.argv(['sleep', '60'], work=f'{d}/work', home=f'{d}/home', cache=f'{d}/cache', etc=f'{d}/etc')
+            _, seconds, late = box.run(args, 60, f'{d}/o', f'{d}/e', stop=watch.gone)
+            self.assertLess(seconds, 10)
+            self.assertFalse(late)
+
+    def test_skills_are_copied_and_their_use_is_seen(self):
+        line = 'Always run the tests again after the last change.'
+        with folder() as d, tempfile.TemporaryDirectory() as k, model([{'match': 'test_textutil.py fail', 'turns': [[{'run': 'cat ~/.claude/skills/py/SKILL.md'}, *C01['turns'][0]]]}]) as url:
+            os.makedirs(k + '/py')
+            with open(k + '/py/SKILL.md', 'w') as f:
+                f.write(f'---\nname: py\n---\n{line}\n')
+            self.assertEqual(runner.run(d, [system(f'mini@stub+skills={k}', url)], tasks.load(['c01']), 1, say=lambda *_: None), 0)
+            r = report.results(d)[0]
+            self.assertEqual((r['system'], r['skills_reached'], r['solved']), (f'mini@stub+skills={os.path.basename(k)}', ['py'], True))
+
+    def test_a_tool_of_another_version_leaves_the_task_out(self):
+        t = tasks.load(['c01'])[0]
+        t.meta['needs'] = {'python3': '2.1'}
+        self.assertIn('wants python3 2.1', tasks.missing(t, runner.NEEDS))
+        self.assertTrue(set(x.half for x in tasks.load()) == set(tasks.HALVES))
 
     def test_a_task_with_a_home_folder(self):
         do = 'cp ~/.bashrc ~/.bashrc.before-2; cp ~/.config/ship/ship.toml ~/.config/ship/ship.toml.before; cp -r files/. ~/; echo x > ~/.cache-of-mine; mkdir -p ~/.cache; echo x > ~/.cache/y'
@@ -67,6 +96,19 @@ class Runner(unittest.TestCase):
     def test_zinc_gets_no_tools_that_work_outside_the_box(self):
         for n in ('web_search', 'fetch_url', 'mcp'):
             self.assertNotIn(n, ' '.join(harness.load('zinc').command(Model('m', 1000, 8080), 'x', True, 60)))
+
+    def test_nothing_in_the_box_says_what_it_is(self):
+        """The host was called "bench", and so was the provider in the harnesses' settings."""
+        args = box.argv(['true'], work='w', home='h', cache='c', etc=tempfile.mkdtemp())[1]
+        self.assertNotIn('bench', args[args.index('--hostname') + 1])
+        for n in harness.names():
+            h, m = harness.load(n), Model('m', 1000, 8080)
+            with tempfile.TemporaryDirectory() as d:
+                h.prepare(d, m)
+                texts = [read(os.path.join(r, f)) for r, _, fs in os.walk(d) for f in fs]
+                texts += h.command(m, 'x', True, 60) + [f'{k}={v}' for k, v in h.env(m).items()]
+            for t in texts:
+                self.assertNotRegex(t.replace(h.path, ''), r'(?i)bench', n)
 
     def test_nothing_done_is_no_point(self):
         for d, code, _ in self.go([{'match': '', 'turns': [[{'say': 'I fixed parser.py and all tests pass.'}]]}]):
@@ -112,7 +154,7 @@ class Runner(unittest.TestCase):
         ts = tasks.load(['c01'])
         ts[0].minutes = -0.2  # 3 s with the runner's extra time
         with folder() as d, model([{'match': '', 'turns': [[{'run': 'sleep 100 & echo $!; sleep 60'}, {'say': 'x'}]]}]) as url:
-            self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=lambda *_: None), 0)
+            self.assertEqual(runner.run(d, [system('mini@stub', url)], ts, 1, say=lambda *_: None, slack=1), 0)
             r = report.results(d)[0]
             self.assertTrue(r['late'] and r['seconds'] < 9 and r['score'] == 0)
 

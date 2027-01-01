@@ -5,7 +5,7 @@ import json
 from .base import Harness, Turn, events, step, write
 
 TOOLS = 'read_file,edit_file,write_file,search,task,run_command,background'
-KIND = {'run_command': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit', 'ask_user': 'ask', 'task': 'agent'}
+KIND = {'run_command': 'command', 'background': 'command', 'read_file': 'read', 'write_file': 'write', 'edit_file': 'edit', 'ask_user': 'ask', 'task': 'agent'}
 
 
 class H(Harness):

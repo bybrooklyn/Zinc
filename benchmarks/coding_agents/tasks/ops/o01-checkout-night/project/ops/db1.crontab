@@ -1,0 +1,5 @@
+# m  h   dom mon dow  command
+30   2   *   *   *    /usr/local/bin/backup.sh
+15   19  *   *   *    psql -q shop -f /srv/jobs/seat_report.sql
+*/5  *   *   *   *    /usr/local/bin/disk-check.sh
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

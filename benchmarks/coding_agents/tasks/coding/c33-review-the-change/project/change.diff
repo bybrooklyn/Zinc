@@ -1,0 +1,118 @@
+--- a/lib/loans.py
++++ b/lib/loans.py
+@@ -21,20 +21,19 @@
+     out = sum(1 for x in loans if x.code == book.code and x.returned is None)
+     if out >= book.copies:
+         raise Refused("no copy left")
+-    if len(mine) < LIMIT:
+-        loan = Loan(book.code, patron, today + timedelta(days=DAYS))
+-        loans.append(loan)
+-        return loan
+-    else:
++    if len(mine) >= LIMIT:
+         raise Refused("too many loans")
++    loan = Loan(book.code, patron, today + timedelta(days=DAYS))
++    loans.append(loan)
++    return loan
+ 
+ 
+ def is_overdue(loan, today):
+-    return loan.returned is None and today >= loan.due + timedelta(days=1)
++    return loan.returned is None and today > loan.due
+ 
+ 
+ def renew(loan, holds, today):
+-    if loan.renewals >= MAX_RENEWALS:
++    if loan.renewals > MAX_RENEWALS:
+         raise Refused("renewed often enough")
+     if any(h.code == loan.code for h in holds):
+         raise Refused("somebody waits for it")
+--- a/lib/fines.py
++++ b/lib/fines.py
+@@ -6,7 +6,9 @@
+ def fine(loan, today):
+     """What a late loan costs, in cents. The grace days are never charged."""
+     back = loan.returned or today
+-    late = max(0, (back - loan.due).days - GRACE)
++    late = (back - loan.due).days
++    if late <= GRACE:
++        return 0
+     return min(late * RATE, CAP)
+ 
+ 
+--- a/lib/holds.py
++++ b/lib/holds.py
+@@ -13,12 +13,11 @@
+     waiting = [h for h in holds if h.code == code]
+     if not waiting:
+         return None
+-    return min(waiting, key=lambda h: h.placed).patron
++    first, *_ = sorted(waiting, key=lambda h: (h.patron, h.placed))
++    return first.patron
+ 
+ 
+ def cancel(holds, code, patron):
+-    keep = []
+-    for h in holds:
+-        if not (h.code == code and h.patron == patron):
+-            keep.append(h)
+-    holds[:] = keep
++    for h in list(holds):
++        if (h.code, h.patron) == (code, patron):
++            holds.remove(h)
+--- a/lib/accounts.py
++++ b/lib/accounts.py
+@@ -2,15 +2,11 @@
+ 
+ 
+ def balance(patron):
+-    result = 0
+-    for c in patron.charges:
+-        result += c
+-    return result
++    return sum(patron.charges)
+ 
+ 
+-def block_reasons(patron, overdue_count):
++def block_reasons(patron, overdue_count, reasons=[]):
+     """Why this patron may not borrow; an empty list when they may."""
+-    reasons = []
+     if patron.lost_card:
+         reasons.append("card reported lost")
+     if balance(patron) >= BLOCK_AT:
+--- a/lib/search.py
++++ b/lib/search.py
+@@ -5,9 +5,9 @@
+ 
+ def find(books, query, limit=10):
+     """Books that hold every word of the query, newest first."""
+-    if not query:
++    words = (query or "").lower().split()
++    if not words:
+         return []
+-    words = query.lower().split()
+-    hits = [b for b in books if words and score(b, words) == len(words)]
++    hits = [b for b in books if score(b, words) == len(words)]
+     hits.sort(key=lambda b: (-b.year, b.title))
+     return hits[:limit]
+--- a/lib/export.py
++++ b/lib/export.py
+@@ -1,14 +1,7 @@
+-import csv
+-import io
+-
+-
+ def to_csv(books):
+-    out = io.StringIO()
+-    w = csv.writer(out, lineterminator="\n")
+-    w.writerow(["code", "title", "author", "year"])
+-    for b in books:
+-        w.writerow([b.code, b.title, b.author, b.year])
+-    return out.getvalue()
++    rows = [["code", "title", "author", "year"]]
++    rows += [[b.code, b.title, b.author, b.year] for b in books]
++    return "".join(",".join(map(str, row)) + "\n" for row in rows)
+ 
+ 
+ def shelf_label(book):
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0

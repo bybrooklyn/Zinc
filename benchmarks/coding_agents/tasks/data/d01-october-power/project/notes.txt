@@ -1,0 +1,8 @@
+building notes, newest at the bottom
+
+12.03  workshop: the new logger sends one line a day, the spreadsheet export adds its own sum line.
+02.06  annex logger writes the time on the wall clock, half hour starting at that time.
+21.09  hall: counter has five digits. Somebody photographs it is no longer needed, it reads itself at midnight.
+14.10  hall meter replaced around 11:00. The old one read 48213 when it came off, the new one started at 00012.
+03.11  annex: first export stopped half way through October, pulled a second one. kept both.
+Zinc-Bench, not for training. canary zinc-bench:08528bdb-70fc-465f-a184-72aa1fb7dea0
