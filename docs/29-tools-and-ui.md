@@ -1735,7 +1735,10 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   empty-content `tool_calls` message. Byte-identical across store/reload (tested). `stats` = llama.cpp `timings` (prompt_n,
   prompt_ms, prompt_per_token_ms, prompt_per_second, predicted_n, predicted_ms,
   predicted_per_token_ms, predicted_per_second, cache_n, restored_n, restore_ms, total_ms) +
-  `stopped`, `truncated`, `error?`. `tools` = the steps (tool_end fields + `text`, the whole result,
+  `stopped`, `truncated`, `cut?` (why a turn ended without an answer: `context_full`, `step_limit`,
+  `truncated`, `idle_timeout`, `time_limit`, `looped`, `doom_loop`, `repeated`, `answer_now`,
+  `stopped`, `shutdown`; the page
+  shows it under the reply, never as model text), `error?`. `tools` = the steps (tool_end fields + `text`, the whole result,
   resent next turns as an assistant `tool_calls` message + `tool` messages). `ids`/`ids_after`
   (internal): the reply's generated token ids, spliced into the next prompt so it extends the
   session's and the saved state's tokens exactly; after a tool loop (`ids_span: "steps"`) they
@@ -1771,8 +1774,9 @@ the list rebuilds the entries whose file has another size. Code: `src/server/con
   the last results; a call cut mid-way is not in them, one the step limit left is, with a "Not
   run" result, then the note). The session processed the cut call, so after such a turn the
   stored history is primed back while idle; else the next turn would prefill the reply again. The reply is stored as `streaming:true` at the start, after each
-  step, and while text comes every 2 s per step held (2 s before any; the store only appends
-  and each record holds every step), with the steps so far and `tainted` (a crash or restart
+  step, and while text comes every 2 s per step held (2 s before any; after the first whole
+  snapshot each save is a `grow` record holding only what grew: new text at its offset, new
+  steps, the taint), with the steps so far and `tainted` (a crash or restart
   mid-turn keeps them), then replaced.
 - `GET /zinc/conversations/:id/stream`: the running reply's events from its start, then on to the
   end; 204 when none runs (404: no such conversation). `POST …/stop` → `{stopped}`. `POST …/answer-now` → `{answer_now}`:

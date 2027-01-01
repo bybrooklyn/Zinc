@@ -15,6 +15,7 @@ pub const approvals = @import("permissions/approvals.zig");
 const settings = @import("permissions/settings.zig");
 pub const prefetch = @import("web/prefetch.zig");
 const repeat_guard = @import("../engine/text_generation/choosing_words/repeat_guard.zig");
+const shutdown = @import("../operating_systems/shutdown.zig");
 const streamed_calls = @import("loop/streamed_calls.zig");
 const check_calls = @import("loop/check_calls.zig");
 const run_calls = @import("loop/run_calls.zig");
@@ -95,6 +96,9 @@ pub const StepOut = struct {
     reasoning: usize = 0, // reply tokens generated before </think>
     calls: []const []const u8, // raw <tool_call> bodies
     truncated: bool = false,
+    /// Why a truncated reply ended, from the generation's own caps ("idle_timeout" /
+    /// "time_limit"); "": at its token length. The loop's cut tag prefers it.
+    why: []const u8 = "",
     /// "Answer now" closed the thinking (the bridge went in): this reply already answers,
     /// so its calls (none can follow </think> in that reply) are not run.
     answered_now: bool = false,
@@ -298,6 +302,11 @@ pub const Outcome = struct {
     harness_warm: bool = false,
     /// The turn stopped because its next step did not fit the context (finish "length").
     context_full: bool = false,
+    /// Why the turn ended without an answer from the model, as a tag for the caller's UI
+    /// ("" when it answered): context_full, step_limit, truncated, looped, doom_loop,
+    /// repeated, answer_now, stopped or shutdown. The model's own text never carries it
+    /// on a long (chat) turn; the stored reply's stats do, and the page shows it there.
+    cut: []const u8 = "",
     after: usize = 0, // Step.after of the step now running
     /// `ids` past the first prompt hold tool turns (a stored reply's ids_span "steps").
     ids_steps: bool = false,
@@ -400,18 +409,22 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
     var ids: []const u32 = turn.prompt;
     var n: usize = 0;
     var finishing = false; // answer now: one last `none` step, then the turn ends
+    var finish_why: []const u8 = ""; // why finishing: the cut tag if the model calls again anyway
     // stopped already (while pasted URLs were fetched): nothing is generated
     o.stopped = sink.isStopped();
+    if (o.stopped) o.cut = stopCut();
     while (!o.stopped) : (n += 1) {
         try sink.send(.{ .round_start = n });
+        const content_before = tee.content.items.len;
         const last = finishing or n + 1 >= env.max_steps;
         const choice: Choice = if (last) .none else if (n == 0) .request else .auto;
         const r = env.gen.step(env.gen.ctx, a, ids, choice, sink) catch |e| {
             // a later step past the context ends the turn with what it has, and says so:
             // finish "length", an event for the UI and CLI, a line in the server's log
-            if (n > 0 and (e == error.ContextTooLong or e == error.ContextTooLargeForMemory)) {
+            if (n > 0 and (e == error.ContextTooLong or e == error.ContextTooLargeForMemory or e == error.ContextTooLargeForVram)) {
                 o.truncated = true;
                 o.context_full = true;
+                o.cut = "context_full";
                 std.debug.print("zn: tool loop stopped at step {d}: the next step does not fit ({s}, {d} tokens)\n", .{ n, @errorName(e), ids.len });
                 try sink.send(.{ .zinc = try std.fmt.allocPrint(a, "{{\"type\":\"context_full\",\"step\":{d},\"tokens\":{d},\"error\":\"{s}\",\"message\":\"{s}\"}}", .{ n, ids.len, @errorName(e), context_full_text }) });
                 try sink.send(.{ .round_end = n });
@@ -449,6 +462,11 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             // cut in its thinking (a stop, a cap, max_tokens): closed, so the ids are what the
             // stored reasoning renders as
             if (r.reasoning >= r.ids.len) o.ids = try closeThink(a, env.tok, turn.thinking, o.ids);
+            // ended here without running or answering anything: say why (the caller's UI)
+            if (o.stopped) o.cut = stopCut()
+            else if (r.looped and env.harness) o.cut = "looped"
+            else if (finishing and finish_why.len > 0 and tee.content.items.len == content_before) o.cut = finish_why
+            else if (r.truncated) o.cut = truncTag(r);
             break;
         }
 
@@ -457,7 +475,10 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
         // "Answer now" while this step generated: its calls are cancelled (pairing kept
         // below), never run; the answer follows with no tools.
         const now_flag = out.answer_now != null and out.answer_now.?.load(.acquire);
-        if (now_flag) finishing = true;
+        if (now_flag) {
+            finishing = true;
+            if (finish_why.len == 0) finish_why = "answer_now";
+        }
         // one content part a step: this many are written when its calls show (docs/29)
         o.after = n + 1;
         // calls not run: a stop's (the turn ends here), the last step's (never dropped
@@ -583,6 +604,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                 // as the below path does for calls that ran. No client call goes out.
                 if (cut != null or r.truncated) {
                     try o.close(env.tok, turn.thinking, ids_before, r, tail0);
+                    if (cut) |c| o.cut = cutTag(c, finish_why) else if (r.truncated) o.cut = truncTag(r);
                     if (cut == .limit) o.truncated = true;
                     break;
                 }
@@ -647,6 +669,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             if (serial and cut == null and sink.answer_now != null and sink.answer_now.?.load(.acquire)) {
                 cut = .answer_now; // pressed while an earlier call ran: the rest are cancelled, the answer follows
                 finishing = true;
+                if (finish_why.len == 0) finish_why = "answer_now";
             }
             if (repeat.items[ci]) {
                 // a repeat of an earlier call in this cut reply: not run and no card, but a
@@ -679,7 +702,10 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
                     if (env.context > 0 and history.len + read / 3 >= env.context - env.context / 8) note = full_note;
                 }
                 if (note.len > 0) {
-                    if (times > 3 or note.ptr != again_note.ptr) finishing = true;
+                    if (times > 3 or note.ptr != again_note.ptr) {
+                        finishing = true;
+                        if (finish_why.len == 0) finish_why = if (times > 3) "repeated" else if (note.ptr == last_note.ptr) "step_limit" else "context_full";
+                    }
                     // a half-fed stream has the result without the note
                     if (pending) |_| if (env.prefill) |pf| pf.rollback(pf.ctx);
                     freeStreamers(&pending);
@@ -746,6 +772,7 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             // through the tee: content, this round's part (what a stored conversation keeps) and out
             try sink.send(.{ .content = repeat_guard.doom_note });
             o.ids = try std.mem.concat(a, u32, &.{ o.ids, try env.tok.encode(a, repeat_guard.doom_note) });
+            o.cut = "doom_loop";
             break;
         }
         {
@@ -763,6 +790,9 @@ pub fn runInto(o: *Outcome, env: Env, turn: Turn, out: Sink) !void {
             // the calls ran (or did not: a stop, the step limit) and nothing answers them: the
             // ids get their tool turns and an empty answer; a call the cut left open is not in them
             try o.close(env.tok, turn.thinking, ids_before, r, tail);
+            if (cut == .limit) o.cut = if (finish_why.len > 0) finish_why else "step_limit"
+            else if (o.stopped or cut == .stop) o.cut = stopCut()
+            else if (r.truncated) o.cut = truncTag(r);
             if (cut == .limit) {
                 o.truncated = true;
                 // through the tee: content, this round's part (what a stored conversation keeps) and out
@@ -812,6 +842,28 @@ pub const Called = struct { step: Step, text: []const u8 };
 
 /// What the last step says when it still called a tool (finish "length").
 const limit_note = "\n\n[Stopped: the step limit was reached before this tool call ran. Say continue to go on.]";
+
+/// The cut tag for a stop: the user's, or the server's own shutdown.
+fn stopCut() []const u8 {
+    return if (shutdown.requested()) "shutdown" else "stopped";
+}
+
+/// The cut tag for a reply cut at its length: the generation's own why when it has one
+/// (a time cap), else plain truncated.
+fn truncTag(r: StepOut) []const u8 {
+    return if (r.why.len > 0) r.why else "truncated";
+}
+
+/// The cut tag for calls a cut kept from running (`finish_why` when a finishing turn's
+/// last step called again anyway, else the cut's own name).
+fn cutTag(c: Cut, finish_why: []const u8) []const u8 {
+    return switch (c) {
+        .limit => if (finish_why.len > 0) finish_why else "step_limit",
+        .answer_now => "answer_now",
+        .stop => stopCut(),
+        .repeat, .doom => "truncated", // never a round's cut; kept for exhaustiveness
+    };
+}
 
 /// Under a result, in a long turn: the same three times, the same again, the last step the
 /// safety net allows, a context nearly full.

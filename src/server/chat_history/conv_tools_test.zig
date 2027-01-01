@@ -317,6 +317,7 @@ test "conversation tools turn: Stop while a tool runs keeps its step, ends clean
     const st = m.get("stats").?.object;
     try testing.expect(st.get("error") == null);
     try testing.expect(st.get("stopped").?.bool);
+    try testing.expectEqualStrings("stopped", cs.str(st, "cut").?); // why, for the page's notice
     try testing.expectEqual(@as(usize, 1), m.get("tools").?.array.items.len); // the step that ran
     try testing.expectEqualStrings("calc", cs.str(m.get("tools").?.array.items[0].object, "name").?);
     try testing.expectEqualStrings("steps", cs.str(m, "ids_span").?); // its ids hold the tool turn

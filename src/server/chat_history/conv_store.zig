@@ -1,8 +1,12 @@
 //! Conversations on disk (docs/29): `<dir>/<id>.jsonl`, one record a line, appended with
 //! fsync; `<dir>/index.json` (atomic rewrite) lists them with titles, previews and search
 //! text. Records: {"t":"conv",id,created,title} first, {"t":"msg",msg:{id,role,...}} adds a
-//! message or replaces the one with its id, {"t":"drop",id}, {"t":"title",title}, and the
-//! compaction pair {"t":"compact",rec} and {"t":"uncompact",id,hold_until?}. The terminal adds
+//! message or replaces the one with its id, {"t":"grow",id,"d":{...}} appends to that message
+//! what grew since the last snapshot (content/reasoning text at an offset, part deltas, new
+//! steps, `set` fields) so a long reply saves in place instead of a whole copy a step,
+//! {"t":"drop",id}, {"t":"title",title}, and the compaction pair {"t":"compact",rec} and
+//! {"t":"uncompact",id,hold_until?}. A grow whose offset does not match the stored text is
+//! skipped, so a torn or resent record cannot duplicate or garble it. The terminal adds
 //! {"t":"place",folder,by}: where the chat works, and who began it; {"t":"from",id,row}: it was
 //! shortened from that one, which went over into it from that message on. A torn
 //! or bad line is skipped. The index is a cache that only `list` keeps: it rebuilds the entries
@@ -263,6 +267,18 @@ pub const Store = struct {
         line.writer.writeByte('}') catch return error.OutOfMemory;
         try s.appendLine(id, line.written());
     }
+    /// Append what grew on message `msg_id` (`d` an object of deltas, see the file header):
+    /// the running reply's mid-turn saves, a few bytes a step instead of the whole reply.
+    pub fn growMsg(s: *Store, a: std.mem.Allocator, id: []const u8, msg_id: []const u8, d: Value) !void {
+        var line: std.Io.Writer.Allocating = .init(a);
+        defer line.deinit();
+        line.writer.writeAll("{\"t\":\"grow\",\"id\":") catch return error.OutOfMemory;
+        js.value(&line.writer, .{ .string = msg_id }) catch return error.OutOfMemory;
+        line.writer.writeAll(",\"d\":") catch return error.OutOfMemory;
+        js.value(&line.writer, d) catch return error.OutOfMemory;
+        line.writer.writeByte('}') catch return error.OutOfMemory;
+        try s.appendLine(id, line.written());
+    }
     pub fn dropMsg(s: *Store, a: std.mem.Allocator, id: []const u8, msg_id: []const u8) !void {
         return s.append(a, id, .{ .t = "drop", .id = msg_id });
     }
@@ -452,6 +468,11 @@ pub fn replay(c: *Conv, data: []const u8) !void {
             const mid = str(m.object, "id") orelse continue;
             if (indexOf(c, mid)) |i| c.msgs.items[i] = m else try c.msgs.append(a, m);
             c.updated = @max(c.updated, int(m.object, "time"));
+        } else if (std.mem.eql(u8, t, "grow")) {
+            const mid = str(o, "id") orelse continue;
+            const d = o.get("d") orelse continue;
+            if (d != .object) continue;
+            if (indexOf(c, mid)) |i| try growInto(a, &c.msgs.items[i], d.object);
         } else if (std.mem.eql(u8, t, "place") or std.mem.eql(u8, t, "mcp")) {
             c.folder = str(o, "folder") orelse c.folder;
             c.by = if (t[0] == 'm') .agent else std.meta.stringToEnum(By, str(o, "by") orelse "") orelse .user;
@@ -473,6 +494,70 @@ pub fn replay(c: *Conv, data: []const u8) !void {
             if (indexOf(c, str(o, "id") orelse continue)) |i| _ = c.msgs.orderedRemove(i);
         }
     }
+}
+
+/// One grow record's deltas on `m` (all copied into `a`): a text delta lands only at the
+/// offset it was written from, a step only after exactly the steps it follows, so a torn
+/// line (skipped by replay) resent whole, or a record applied twice, cannot garble `m`.
+fn growInto(a: std.mem.Allocator, m: *Value, d: std.json.ObjectMap) !void {
+    if (d.get("content")) |v| if (v == .string) if (d.get("content_at")) |at| try growText(a, m, "content", at, v.string);
+    if (d.get("reasoning")) |v| if (v == .string) if (d.get("reasoning_at")) |at| try growText(a, m, "reasoning", at, v.string);
+    if (d.get("content_parts")) |v| try growParts(a, m, "content_parts", v);
+    if (d.get("reasoning_parts")) |v| try growParts(a, m, "reasoning_parts", v);
+    if (d.get("tools")) |v| if (v == .array) {
+        const at = intAt(d.get("tools_at") orelse Value{ .null = {} });
+        var arr: std.json.Array = .init(a);
+        var have = false;
+        var usable = true;
+        if (m.object.get("tools")) |tv| {
+            if (tv == .array) {
+                arr = tv.array;
+                have = true;
+            } else usable = false; // a non-array tools field is not ours to grow
+        }
+        if (usable and at == @as(i64, @intCast(arr.items.len))) {
+            for (v.array.items) |s| try arr.append(s);
+            if (have or v.array.items.len > 0) try m.object.put(a, "tools", .{ .array = arr });
+        }
+    }
+    if (d.get("set")) |v| if (v == .object) for (v.object.keys(), v.object.values()) |k, x| try m.object.put(a, k, x);
+}
+
+fn intAt(v: Value) i64 {
+    return if (v == .integer) v.integer else -1;
+}
+
+fn growText(a: std.mem.Allocator, m: *Value, field: []const u8, at_v: Value, text: []const u8) !void {
+    const cur = str(m.object, field) orelse "";
+    if (intAt(at_v) != @as(i64, @intCast(cur.len))) return;
+    try m.object.put(a, field, .{ .string = try std.mem.concat(a, u8, &.{ cur, text }) });
+}
+
+/// Part deltas `[{k,at,text}]` on a parts field: a part is created (empty) up to `k`.
+fn growParts(a: std.mem.Allocator, m: *Value, field: []const u8, v: Value) !void {
+    if (v != .array) return;
+    var arr: std.json.Array = .init(a);
+    var have = false;
+    if (m.object.get(field)) |cur| if (cur == .array) {
+        arr = cur.array;
+        have = true;
+    };
+    _ = have;
+    var dirty = false; // only stored when a delta actually landed (a skipped one grows nothing)
+    for (v.array.items) |e| {
+        if (e != .object) continue;
+        const kv = e.object.get("k") orelse continue;
+        const at_v = e.object.get("at") orelse continue;
+        const text = str(e.object, "text") orelse continue;
+        if (kv != .integer or kv.integer < 0 or kv.integer > (1 << 20)) continue;
+        const k: usize = @intCast(kv.integer);
+        while (arr.items.len <= k) try arr.append(.{ .string = "" });
+        const cur: []const u8 = if (arr.items[k] == .string) arr.items[k].string else "";
+        if (intAt(at_v) != @as(i64, @intCast(cur.len))) continue;
+        arr.items[k] = .{ .string = try std.mem.concat(a, u8, &.{ cur, text }) };
+        dirty = true;
+    }
+    if (dirty) try m.object.put(a, field, .{ .array = arr });
 }
 
 pub fn indexOf(c: *const Conv, msg_id: []const u8) ?usize {

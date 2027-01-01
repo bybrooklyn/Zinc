@@ -10,6 +10,7 @@ import { goto } from '#lib/utils/navigation.ts';
 import { browser } from '$app/env';
 import { resolve } from '$app/paths';
 import { notices } from '#lib/components/app/notebook/notices.svelte.ts';
+import { trouble } from '#lib/components/app/zinc/steps/errors.ts';
 
 /** a message as zn stores it */
 export interface ZnMessage {
@@ -48,6 +49,8 @@ export function toDbMessages(convId: string, list: ZnMessage[]): DatabaseMessage
 				: { content: '', name: a.name, type: AttachmentType.TEXT }
 		) as DatabaseMessageExtra[] | undefined,
 		id: m.id,
+		// a turn that failed while storing: its error name, in plain words (the live one is lost on reload)
+		error: m.stats?.error ? { text: trouble(m.stats.error).text, detail: m.stats.error } : undefined,
 		parent: i ? list[i - 1].id : null,
 		parts: Array.isArray(m.content_parts) ? m.content_parts : undefined,
 		reasoningContent: m.reasoning,

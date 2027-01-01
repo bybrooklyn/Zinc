@@ -33,6 +33,12 @@
 	let { message, isStreaming = false, isLast = false }: { message: DatabaseMessage; isStreaming?: boolean; isLast?: boolean } = $props();
 
 	const steps = $derived(message.tools ?? []);
+	// files this conversation's tools wrote so far: an answer naming one (`![plot](chart.png)`) shows it
+	const toolFiles = $derived(
+		conversationsStore.activeMessages
+			.slice(0, conversationsStore.activeMessages.indexOf(message) + 1)
+			.flatMap((m) => (m.tools ?? []).flatMap((s) => s.files ?? []))
+	);
 	const stripped = $derived(stripNote(message.content, message.parts));
 	const reasoning = $derived(message.reasoningContent ?? '');
 	const all = $derived(items(stripped.content, stripped.parts, steps, reasoning));
@@ -163,7 +169,7 @@
 </script>
 
 {#snippet prose(text: string)}
-	<div class="zs-note nb-text assistant-response-text" {@attach isStreaming && softly} {@attach badges(known)}><RichContent attachments={message.extra} content={mark(text, sources)} writing={isStreaming} /></div>
+	<div class="zs-note nb-text assistant-response-text" {@attach isStreaming && softly} {@attach badges(known)}><RichContent attachments={message.extra} files={toolFiles} conversation={message.convId} content={mark(text, sources)} writing={isStreaming} /></div>
 {/snippet}
 
 {#snippet item(e: Item)}

@@ -174,6 +174,19 @@ test('a cut reply says who cut it', () => {
 	expect(cutWhy(m({ stopped: true, shutdown: true }))).toBe('Stopped: Zinc was shut down.');
 });
 
+test('a cut reply carries the tool loop\'s reason, not a guess from its flags', () => {
+	const m = (timings: object) => ({ content: 'Fetching in parallel.', timings }) as Parameters<typeof cutWhy>[0];
+	expect(cutWhy(m({ truncated: true, cut: 'context_full' }))).toContain('no longer fits the context');
+	expect(cutWhy(m({ truncated: true, cut: 'step_limit' }))).toBe('Stopped at the step limit.');
+	expect(cutWhy(m({ cut: 'looped' }))).toBe('Stopped: the reply was repeating itself.');
+	expect(cutWhy(m({ cut: 'repeated' }))).toContain('same call kept giving');
+	expect(cutWhy(m({ cut: 'answer_now' }))).toContain('Answer now');
+	expect(cutWhy(m({ cut: 'shutdown' }))).toBe('Stopped: Zinc was shut down.');
+	// an unknown tag (a newer zn) falls back to what the flags say; a stored error name is trouble()'s words
+	expect(cutWhy(m({ truncated: true, cut: 'from_the_future' }))).toContain('length limit');
+	expect(cutWhy(m({ error: 'ContextTooLong' }))).toContain('longer than Zinc can read');
+});
+
 test("the panel's main file is the one with the most written", () => {
 	const write = (path: string, content: string) => step({ id: path, name: 'write_file', args: { path, content }, ok: true });
 	expect(mainFile(filesOf([write('wc.py', 'a\nb\nc\n'), write('hello.txt', 'hi\n')]))).toBe('wc.py');

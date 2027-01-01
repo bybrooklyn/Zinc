@@ -96,7 +96,9 @@ const Delta = struct {
     }
 };
 
-/// llama.cpp's `timings` (+ stopped, truncated): the final chunk's and the stored `stats`.
+/// llama.cpp's `timings` (+ stopped, truncated, cut): the final chunk's and the stored
+/// `stats`. `cut` tags why a turn ended without an answer (loop.Outcome.cut); "" is
+/// dropped from the stored stats, like an absent error.
 pub const Stats = struct {
     prompt_n: usize = 0,
     prompt_ms: f64 = 0,
@@ -114,6 +116,7 @@ pub const Stats = struct {
     /// Stopped because Zinc was shut down, not by the user.
     shutdown: bool = false,
     truncated: bool = false,
+    cut: []const u8 = "",
 
     pub fn rates(s: *Stats) void {
         const f = struct {
@@ -229,6 +232,7 @@ pub fn generate(t: *Turn) !void {
         .total_ms = if (usage.begin_ns == 0) 0 else @as(f64, @floatFromInt(engine.Session.monoNs() -| usage.begin_ns)) / std.time.ns_per_ms,
         .stopped = g.stopped,
         .truncated = lm.truncated and !g.stopped,
+        .cut = if (lm.looping) "looped" else if (lm.limit.cut) |c| switch (c) { .idle => "idle_timeout", .wall => "time_limit" } else if (lm.truncated and !g.stopped) "truncated" else "",
     };
     t.stats.rates();
     @import("../api/status/reqlog.zig").timings(t.stats.prompt_n, t.stats.cache_n, t.stats.prompt_ms, t.stats.predicted_n, t.stats.predicted_ms);
@@ -656,7 +660,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
         // /stop, a gone client or shutdown during the compaction before the turn:
         // nothing stored, the turn ends stopped (the reply so far is empty)
         var m = try cs.message(a, reply_id, "assistant", "");
-        const why: Stats = .{ .stopped = true, .shutdown = shutdown.requested() and !b.stop.load(.acquire) };
+        const why: Stats = .{ .stopped = true, .shutdown = shutdown.requested() and !b.stop.load(.acquire), .cut = if (shutdown.requested() and !b.stop.load(.acquire)) "shutdown" else "stopped" };
         const stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, why));
         try m.object.put(a, "stats", stats);
         try store.putMsg(a, id, m);
@@ -691,6 +695,7 @@ fn serveOr(gpa: std.mem.Allocator, cfg: http.ServerConfig, req: []const u8, fd: 
     if (t.tools.items.len > 0) try m.object.put(a, "tools", .{ .array = .fromOwnedSlice(a, t.tools.items) });
     t.stats.shutdown = t.stats.stopped and shutdown.requested() and !b.stop.load(.acquire);
     var stats = try @import("conv_io.zig").cloneValue(a, try jsonValue(a, t.stats));
+    if (t.stats.cut.len == 0) _ = stats.object.orderedRemove("cut");
     if (failed) |e| try stats.object.put(a, "error", .{ .string = @errorName(e) });
     try m.object.put(a, "stats", stats);
     try store.putMsg(a, id, m);
@@ -772,19 +777,81 @@ fn serveCompact(a: std.mem.Allocator, cfg: http.ServerConfig, store: *cs.Store, 
 var snap_fail: cs.Fail = .{};
 var title_fail: cs.Fail = .{};
 
-/// The reply so far as a `streaming: true` message (replaced by the final one).
+/// The reply so far as a `streaming: true` message (replaced by the final one). The first
+/// save is whole; later ones append only what grew (`growMsg`): the store only appends
+/// records, so a whole copy a step made a long turn's file quadratic in its steps.
 pub const Progress = struct {
     store: *cs.Store,
     conv: []const u8,
     reply_id: []const u8,
+    /// What the last snapshot on disk held, by text length, step count and taint.
+    based: bool = false,
+    content_len: usize = 0,
+    reasoning_len: usize = 0,
+    tools_len: usize = 0,
+    tainted_saved: bool = false,
+    parts_len: std.ArrayList(usize) = .empty,
+    rparts_len: std.ArrayList(usize) = .empty,
 
     fn save(p: *Progress, a: std.mem.Allocator, content: []const u8, reasoning: []const u8) !void {
         var m = try cs.message(a, p.reply_id, "assistant", content);
         if (reasoning.len > 0) try m.object.put(a, "reasoning", .{ .string = reasoning });
         try m.object.put(a, "streaming", .{ .bool = true });
         try p.store.putMsg(a, p.conv, m);
+        p.based = true;
+        p.content_len = content.len;
+        p.reasoning_len = reasoning.len;
+        p.tools_len = 0;
+        p.tainted_saved = false;
+        p.parts_len.clearRetainingCapacity();
+        p.rparts_len.clearRetainingCapacity();
     }
     fn saveParts(p: *Progress, a: std.mem.Allocator, t: *Turn) !void {
+        if (!p.based) return p.saveFull(a, t);
+        // growth only, in a turn; anything shrank (never in one): a whole copy is right
+        try sized(&p.parts_len, a, t.content_parts.items.len);
+        try sized(&p.rparts_len, a, t.reasoning_parts.items.len);
+        if (t.content.items.len < p.content_len or t.reasoning.items.len < p.reasoning_len or t.tools.items.len < p.tools_len) return p.saveFull(a, t);
+        for (t.content_parts.items, 0..) |part, i| if (part.len < p.parts_len.items[i]) return p.saveFull(a, t);
+        for (t.reasoning_parts.items, 0..) |part, i| if (part.len < p.rparts_len.items[i]) return p.saveFull(a, t);
+        var d: std.json.ObjectMap = .empty;
+        var any = false;
+        if (t.content.items.len > p.content_len) {
+            try d.put(a, "content_at", .{ .integer = @as(i64, @intCast(p.content_len)) });
+            try d.put(a, "content", .{ .string = t.content.items[p.content_len..] });
+            any = true;
+        }
+        if (t.reasoning.items.len > p.reasoning_len) {
+            try d.put(a, "reasoning_at", .{ .integer = @as(i64, @intCast(p.reasoning_len)) });
+            try d.put(a, "reasoning", .{ .string = t.reasoning.items[p.reasoning_len..] });
+            any = true;
+        }
+        if (try partDelta(a, &p.parts_len, t.content_parts.items)) |arr| {
+            try d.put(a, "content_parts", .{ .array = arr });
+            any = true;
+        }
+        if (try partDelta(a, &p.rparts_len, t.reasoning_parts.items)) |arr| {
+            try d.put(a, "reasoning_parts", .{ .array = arr });
+            any = true;
+        }
+        if (t.tools.items.len > p.tools_len) {
+            var arr: std.json.Array = .init(a);
+            for (t.tools.items[p.tools_len..]) |s| try arr.append(s);
+            try d.put(a, "tools_at", .{ .integer = @as(i64, @intCast(p.tools_len)) });
+            try d.put(a, "tools", .{ .array = arr });
+            any = true;
+        }
+        if (t.tainted and !p.tainted_saved) {
+            var set: std.json.ObjectMap = .empty;
+            try set.put(a, "tainted", .{ .bool = true });
+            try d.put(a, "set", .{ .object = set });
+            any = true;
+        }
+        if (!any) return;
+        try p.store.growMsg(a, p.conv, p.reply_id, .{ .object = d });
+        try p.track(a, t); // only a save that landed advances what the next delta assumes
+    }
+    fn saveFull(p: *Progress, a: std.mem.Allocator, t: *Turn) !void {
         var m = try cs.message(a, p.reply_id, "assistant", t.content.items);
         if (t.reasoning.items.len > 0) try m.object.put(a, "reasoning", .{ .string = t.reasoning.items });
         if (t.content_parts.items.len > 0) {
@@ -803,6 +870,35 @@ pub const Progress = struct {
         if (t.tainted) try m.object.put(a, "tainted", .{ .bool = true });
         try m.object.put(a, "streaming", .{ .bool = true });
         try p.store.putMsg(a, p.conv, m);
+        try p.track(a, t);
+    }
+    fn track(p: *Progress, a: std.mem.Allocator, t: *Turn) !void {
+        p.based = true;
+        p.content_len = t.content.items.len;
+        p.reasoning_len = t.reasoning.items.len;
+        p.tools_len = t.tools.items.len;
+        p.tainted_saved = t.tainted;
+        try sized(&p.parts_len, a, t.content_parts.items.len);
+        try sized(&p.rparts_len, a, t.reasoning_parts.items.len);
+        for (t.content_parts.items, 0..) |part, i| p.parts_len.items[i] = part.len;
+        for (t.reasoning_parts.items, 0..) |part, i| p.rparts_len.items[i] = part.len;
+    }
+    fn sized(list: *std.ArrayList(usize), a: std.mem.Allocator, n: usize) !void {
+        while (list.items.len < n) try list.append(a, 0);
+    }
+    /// The `[{k,at,text}]` deltas of the parts that grew, or null when none did.
+    fn partDelta(a: std.mem.Allocator, saved: *std.ArrayList(usize), parts: []const []const u8) !?std.json.Array {
+        var arr: std.json.Array = .init(a);
+        var any = false;
+        for (parts, 0..) |part, i| if (part.len > saved.items[i]) {
+            var e: std.json.ObjectMap = .empty;
+            try e.put(a, "k", .{ .integer = @as(i64, @intCast(i)) });
+            try e.put(a, "at", .{ .integer = @as(i64, @intCast(saved.items[i])) });
+            try e.put(a, "text", .{ .string = part[saved.items[i]..] });
+            try arr.append(.{ .object = e });
+            any = true;
+        };
+        return if (any) arr else null;
     }
     pub fn f(t: *Turn) void {
         const p: *Progress = @ptrCast(@alignCast(t.progress_ctx.?));

@@ -8,7 +8,7 @@ import { rehypeLazyHighlight } from './plugins/rehype/lazy-highlight';
 import { rehypeLazyKatex } from './plugins/rehype/lazy-katex';
 import { rehypeMermaidPre } from './plugins/rehype/mermaid-pre';
 import { rehypeRtlSupport } from './plugins/rehype/rehype-rtl-support';
-import { rehypeResolveAttachmentImages } from './plugins/rehype/resolve-attachment-images';
+import { rehypeResolveAttachmentImages, type WorkspaceFile } from './plugins/rehype/resolve-attachment-images';
 import { rehypeSvgPre } from './plugins/rehype/svg-pre';
 import { rehypeRestoreTableHtml } from './plugins/rehype/table-html-restorer';
 import { remarkLiteralHtml } from './plugins/remark/literal-html';
@@ -31,12 +31,16 @@ export interface MarkdownProcessor {
 
 export interface MarkdownProcessorOptions {
 	attachments?: DatabaseMessageExtra[];
+	/** this conversation's tool files, for `![plot](chart.png)` in an answer */
+	files?: WorkspaceFile[];
+	conversation?: string;
 }
 
 let sharedPipeline: MarkdownProcessor | undefined;
-const attachmentPipelines = new WeakMap<object, MarkdownProcessor>();
+const NONE = {};
+const pipelines = new WeakMap<object, WeakMap<object, MarkdownProcessor>>();
 
-function buildPipeline({ attachments }: MarkdownProcessorOptions): MarkdownProcessor {
+function buildPipeline({ attachments, files, conversation }: MarkdownProcessorOptions): MarkdownProcessor {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const proc: any = remark()
 		.use(remarkGfm) // GitHub Flavored Markdown
@@ -57,16 +61,28 @@ function buildPipeline({ attachments }: MarkdownProcessorOptions): MarkdownProce
 		.use(rehypeEnhanceCodeBlocks) // Wrap code blocks with header and actions
 		.use(rehypeEnhanceMermaidBlocks) // Wrap mermaid blocks with header and actions
 		.use(rehypeEnhanceSvgBlocks) // Wrap svg blocks with header and actions
-		.use(rehypeResolveAttachmentImages, { attachments })
+		.use(rehypeResolveAttachmentImages, { attachments, files, conversation })
 		.use(rehypeRtlSupport) // Add bidirectional text support
 		.use(rehypeStringify, { allowDangerousHtml: true }); // Convert to HTML string
 
 	return pipeline as MarkdownProcessor;
 }
 
-export function getMarkdownProcessor({ attachments }: MarkdownProcessorOptions): MarkdownProcessor {
-	if (!attachments?.length) return (sharedPipeline ??= buildPipeline({}));
-	let cached = attachmentPipelines.get(attachments);
-	if (!cached) attachmentPipelines.set(attachments, (cached = buildPipeline({ attachments })));
+export function getMarkdownProcessor({ attachments, files, conversation }: MarkdownProcessorOptions): MarkdownProcessor {
+	const aKey = attachments?.length ? attachments : NONE;
+	const fKey = files?.length ? files : NONE;
+	if (aKey === NONE && fKey === NONE) return (sharedPipeline ??= buildPipeline({}));
+	let byFiles = pipelines.get(aKey);
+	if (!byFiles) pipelines.set(aKey, (byFiles = new WeakMap()));
+	let cached = byFiles.get(fKey);
+	if (!cached)
+		byFiles.set(
+			fKey,
+			(cached = buildPipeline({
+				attachments: attachments?.length ? attachments : undefined,
+				files: files?.length ? files : undefined,
+				conversation
+			}))
+		);
 	return cached;
 }

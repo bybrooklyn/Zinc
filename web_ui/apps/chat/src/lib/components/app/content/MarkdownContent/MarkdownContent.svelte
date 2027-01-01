@@ -32,6 +32,7 @@
 	import { createStickToBottom } from '#lib/hooks/use-stick-to-bottom.svelte.ts';
 	import { settingsStore } from '#lib/stores/index.ts';
 	import type { DatabaseMessageExtra } from '#lib/types/database.js';
+	import type { WorkspaceFile } from './plugins/rehype/resolve-attachment-images';
 	import {
 		copyCodeToClipboard,
 		copyToClipboard,
@@ -56,6 +57,9 @@
 
 	interface Props {
 		attachments?: DatabaseMessageExtra[];
+		/** files this conversation's tools wrote, named by an answer as `![plot](chart.png)` */
+		files?: WorkspaceFile[];
+		conversation?: string;
 		content: string;
 		class?: string;
 	}
@@ -68,6 +72,8 @@
 
 	let {
 		attachments,
+		files,
+		conversation,
 		class: className = '',
 		content
 	}: Props = $props();
@@ -121,6 +127,7 @@
 	// Garbage collected when component is destroyed (on conversation change)
 	const transformCache = new SvelteMap<string, string>();
 	let previousContent = '';
+	let previousImageKey = '';
 
 	function cleanupEventListeners() {
 		if (!containerRef) return;
@@ -134,12 +141,17 @@
 		}
 	}
 
+	// an image block's html depends on which files are known when it renders (a tool file
+	// can arrive after the words naming it): the cache key carries them, so it re-renders then
+	const imageKey = () =>
+		[...(attachments ?? []).map((a) => ('base64Url' in a ? a.base64Url : a.name)), ...(files ?? []).map((f) => f.url)].join('\n');
+
 	async function transformMdastNode(
 		processorInstance: MarkdownProcessor,
 		node: unknown,
 		index: number
 	): Promise<{ html: string; hash: string }> {
-		const hash = getMdastNodeHash(node, index);
+		const hash = getMdastNodeHash(node, index) + '\u0000' + imageKey();
 		const cached = transformCache.get(hash);
 		if (cached) {
 			return { hash, html: cached };
@@ -197,8 +209,8 @@
 		// Text glued to a closing code fence is not a fence to the parser -
 		// the block would swallow it. Split it onto its own line first.
 		const markdown = splitGluedClosingCodeFences(rawMarkdown);
-		// Early exit if content unchanged (can happen with rapid coalescing)
-		if (markdown === previousContent) {
+		// Early exit if content (and the files an image could resolve to) unchanged
+		if (markdown === previousContent && imageKey() === previousImageKey) {
 			return;
 		}
 		if (!markdown) {
@@ -206,6 +218,7 @@
 			unstableBlockHtml = '';
 			incompleteCodeBlock = null;
 			previousContent = '';
+			previousImageKey = imageKey();
 			return;
 		}
 		// Check for incomplete code block at the end of content
@@ -215,7 +228,7 @@
 			const prefixMarkdown = markdown.slice(0, incompleteBlock.openingIndex);
 			if (prefixMarkdown.trim()) {
 				const normalizedPrefix = preprocessLaTeX(prefixMarkdown);
-				const processorInstance = getMarkdownProcessor({ attachments });
+				const processorInstance = getMarkdownProcessor({ attachments, files, conversation });
 				const ast = processorInstance.parse(normalizedPrefix) as MdastRoot;
 				const mdastChildren = (ast as { children?: unknown[] }).children ?? [];
 				const nextBlocks: MarkdownBlock[] = [];
@@ -228,7 +241,7 @@
 					// In append mode, reuse previous blocks if unchanged
 					if (appendMode && index < previousBlockCount) {
 						const prevBlock = renderedBlocks[index];
-						const currentHash = getMdastNodeHash(child, index);
+						const currentHash = getMdastNodeHash(child, index) + '\u0000' + imageKey();
 						if (prevBlock?.contentHash === currentHash) {
 							nextBlocks.push(prevBlock);
 							continue;
@@ -247,6 +260,7 @@
 				renderedBlocks = [];
 			}
 			previousContent = prefixMarkdown;
+			previousImageKey = imageKey();
 			unstableBlockHtml = '';
 			incompleteCodeBlock = incompleteBlock;
 			return;
@@ -254,7 +268,7 @@
 		// No incomplete code block - use standard processing
 		incompleteCodeBlock = null;
 		const normalized = preprocessLaTeX(markdown);
-		const processorInstance = getMarkdownProcessor({ attachments });
+		const processorInstance = getMarkdownProcessor({ attachments, files, conversation });
 		const ast = processorInstance.parse(normalized) as MdastRoot;
 		const mdastChildren = (ast as { children?: unknown[] }).children ?? [];
 		const stableCount = Math.max(mdastChildren.length - 1, 0);
@@ -267,7 +281,7 @@
 			// In append mode, reuse previous blocks if unchanged
 			if (appendMode && index < previousBlockCount) {
 				const prevBlock = renderedBlocks[index];
-				const currentHash = getMdastNodeHash(child, index);
+				const currentHash = getMdastNodeHash(child, index) + '\u0000' + imageKey();
 				if (prevBlock?.contentHash === currentHash) {
 					nextBlocks.push(prevBlock);
 					continue;
@@ -292,6 +306,7 @@
 		}
 		renderedBlocks = nextBlocks;
 		previousContent = markdown;
+		previousImageKey = imageKey();
 		await tick(); // Force DOM sync before updating unstable HTML block
 		unstableBlockHtml = unstableHtml;
 	}
@@ -450,6 +465,8 @@
 	});
 
 	$effect(() => {
+		void files; // a tool file arriving can resolve an image already on screen
+		void attachments;
 		updateRenderedBlocks(content);
 	});
 

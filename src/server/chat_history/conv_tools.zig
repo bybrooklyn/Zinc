@@ -45,7 +45,7 @@ pub fn run(t: *ct.Turn, attachments: []const []const u8, tainted: bool) !void {
         t.ids_steps = o.ids_steps;
         t.kv_ahead = o.kv_ahead;
     }
-    var s: ct.Stats = .{ .stopped = o.stopped, .truncated = o.truncated and !o.stopped };
+    var s: ct.Stats = .{ .stopped = o.stopped, .truncated = o.truncated and !o.stopped, .cut = o.cut };
     for (o.gens, 0..) |g, i| {
         if (i == 0) s.cache_n = g.reused;
         s.prompt_n += g.prompt -| g.reused;
@@ -123,9 +123,9 @@ const Tap = struct {
             },
             .client_call, .answer_now, .reading, .writing => {}, // conversations send no client tools
         }
-        // the store only appends, and every snapshot holds all the steps so far (up to 32
-        // KiB each): text is saved on a clock that slows with them (2 s a step), and only
-        // when it grew, so a turn appends about linearly in its time, not steps x time
+        // a save now appends only what grew (Progress in conv_turn.zig), so a step's own
+        // save is cheap; text still rides a clock that slows with the steps (2 s a step,
+        // the drive sync a save waits for), and only when it grew
         const now = cs.nowMs();
         const every: i64 = 2000 * @as(i64, @intCast(@max(1, t.tools.items.len)));
         const grown = t.content.items.len + t.reasoning.items.len;

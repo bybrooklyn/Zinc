@@ -42,6 +42,11 @@ export interface ChatMessageTimings {
 	/** stopped by Zinc's shutdown, not by the user */
 	shutdown?: boolean;
 	truncated?: boolean;
+	/** why the turn ended without an answer (context_full, step_limit, truncated, looped,
+	 * doom_loop, repeated, answer_now, stopped, shutdown) */
+	cut?: string;
+	/** a failed turn's error name, as stored (zn's stats.error); mapped to `error` on load */
+	error?: string;
 }
 
 export interface AttachmentDisplayItemsOptions {

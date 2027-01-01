@@ -211,6 +211,63 @@ test "store: replay skips junk, replaces in place, uncompact keeps the largest h
     try std.testing.expectEqual(@as(usize, 0), c.compactions.items.len);
 }
 
+test "store: grow records append text, parts and steps; stale offsets and torn lines lose nothing" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = .{ .io = io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/conv", .{tmp.sub_path}) };
+    const id = try s.create(a, "t");
+    var base = try message(a, "r1", "assistant", "");
+    try base.object.put(a, "streaming", .{ .bool = true });
+    try s.putMsg(a, id, base);
+    const delta = struct {
+        fn v(al: std.mem.Allocator, json: []const u8) !Value {
+            return std.json.parseFromSliceLeaky(Value, al, json, .{});
+        }
+    };
+    try s.growMsg(a, id, "r1", try delta.v(a, "{\"content_at\":0,\"content\":\"Look\",\"content_parts\":[{\"k\":0,\"at\":0,\"text\":\"Look\"}],\"tools_at\":0,\"tools\":[{\"id\":\"t1\",\"name\":\"web_search\",\"text\":\"one\"}],\"set\":{\"tainted\":true}}"));
+    try s.growMsg(a, id, "r1", try delta.v(a, "{\"content_at\":4,\"content\":\"ing.\",\"reasoning_at\":0,\"reasoning\":\"hmm\",\"content_parts\":[{\"k\":0,\"at\":4,\"text\":\"ing.\"}],\"reasoning_parts\":[{\"k\":0,\"at\":0,\"text\":\"hmm\"}],\"tools_at\":1,\"tools\":[{\"id\":\"t2\",\"text\":\"two\"}]}"));
+    // a resent or stale record (its offset no longer matches) is skipped, never doubled
+    try s.growMsg(a, id, "r1", try delta.v(a, "{\"content_at\":0,\"content\":\"DUPE\",\"tools_at\":0,\"tools\":[{\"id\":\"tx\"}]}"));
+    // a torn line after them, then growth from the last good offset still lands whole
+    const p = try std.fmt.allocPrint(a, "{s}/{s}.jsonl", .{ s.dir, id });
+    const f = try std.Io.Dir.cwd().openFile(io, p, .{ .mode = .read_write });
+    try f.writePositionalAll(io, "{\"t\":\"grow\",\"id\":\"r1\",\"d\":{\"content_at\":8,\"content\":\"?\"", try f.length(io));
+    f.close(io);
+    try s.growMsg(a, id, "r1", try delta.v(a, "{\"content_at\":8,\"content\":\"!\",\"content_parts\":[{\"k\":1,\"at\":0,\"text\":\"next\"}],\"tools_at\":2,\"tools\":[{\"id\":\"t3\"}]}"));
+    // growth for a message that is not there is skipped on replay
+    try s.growMsg(a, id, "ghost", try delta.v(a, "{\"content_at\":0,\"content\":\"boo\"}"));
+    var c = try s.load(gpa, id);
+    defer c.deinit();
+    const m = c.msgs.items[0].object;
+    try std.testing.expect(m.get("streaming").?.bool);
+    try std.testing.expectEqualStrings("Looking.!", str(m, "content").?);
+    try std.testing.expectEqualStrings("hmm", str(m, "reasoning").?);
+    try std.testing.expect(m.get("tainted").?.bool);
+    const cp = m.get("content_parts").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), cp.len);
+    try std.testing.expectEqualStrings("Looking.", cp[0].string);
+    try std.testing.expectEqualStrings("next", cp[1].string);
+    try std.testing.expectEqualStrings("hmm", m.get("reasoning_parts").?.array.items[0].string);
+    const tools = m.get("tools").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), tools.len);
+    try std.testing.expectEqualStrings("t1", str(tools[0].object, "id").?);
+    try std.testing.expectEqualStrings("t2", str(tools[1].object, "id").?);
+    try std.testing.expectEqualStrings("t3", str(tools[2].object, "id").?);
+    // the final whole message replaces the grown one exactly (an old file's shape)
+    try s.putMsg(a, id, try message(a, "r1", "assistant", "final"));
+    var fin = try s.load(gpa, id);
+    defer fin.deinit();
+    const fm = fin.msgs.items[0].object;
+    try std.testing.expectEqualStrings("final", str(fm, "content").?);
+    try std.testing.expect(fm.get("tools") == null);
+    try std.testing.expect(fm.get("streaming") == null);
+}
+
 test "store: putCompaction is a compare-and-set on the active compaction" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
