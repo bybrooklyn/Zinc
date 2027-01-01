@@ -134,7 +134,11 @@ pub fn next(b: *Composer) ?Waiting.What {
     b.busy = false;
     if (b.c.refill) |s| { // a message to be changed and sent again
         if (b.ed.line().len > 0 and b.kept == null) b.kept = b.ed.lift() catch null; // (a draft that has just come back)
-        if (b.ed.line().len == 0) b.ed.setLine(s) catch {};
+        if (b.ed.line().len == 0) b.ed.setLine(s) catch {} else { // line and put-away draft both stand: the message goes into the line, after what is there
+            b.ed.cur = b.ed.line().len;
+            if (b.ed.line()[b.ed.line().len - 1] != '\n') b.ed.insert("\n") catch {};
+            b.ed.insert(s) catch {};
+        }
         b.c.gpa.free(s);
         b.c.refill = null;
     }

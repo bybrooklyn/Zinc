@@ -374,6 +374,64 @@ test "chat composer: Ctrl+S puts a draft away with its paste; it comes back afte
     try eq("the old message", x.line());
 }
 
+test "chat composer: while work goes on and a draft stands in the line, the waiting row says Up edits it and Esc sends it now" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const b = &x.b;
+    b.busy = true;
+    try x.keys_("one\r");
+    try x.keys_("draft");
+    var sb: @import("../who_answers/remote_info.zig").Bar = .{};
+    @memcpy(sb.nb[0..12], "Running make");
+    sb.nn = 12;
+    b.draw(&sb);
+    b.next_at = 0; // (a text shows once it has been true for a moment)
+    b.draw(&sb);
+    var up = false;
+    var send_now = false;
+    for (0..b.dock.was.n) |i| {
+        const l = b.dock.was.get(i);
+        up = up or std.mem.indexOf(u8, l, "up changes what waits") != null;
+        send_now = send_now or std.mem.indexOf(u8, l, "esc stops the work and sends it") != null;
+        try std.testing.expect(std.mem.indexOf(u8, l, "queued") == null or std.mem.indexOf(u8, l, "draft") == null);
+    }
+    try std.testing.expect(up and send_now);
+    try std.testing.expect(x.shows("queued"));
+}
+
+test "chat composer: Esc and Ctrl+C at rest take the last waiting message back into the line" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    try x.keys_("one\r");
+    try x.keys_("two\r");
+    try std.testing.expectEqual(@as(usize, 2), x.b.waiting.lines());
+    try x.b.key(.escape);
+    try std.testing.expectEqualStrings("two", x.line());
+    try std.testing.expectEqual(@as(usize, 1), x.b.waiting.lines());
+    x.b.ed.reset();
+    x.b.kept = null;
+    try x.b.key(.interrupt);
+    try std.testing.expectEqualStrings("one", x.line());
+    try std.testing.expectEqual(@as(usize, 0), x.b.waiting.lines());
+}
+
+test "chat composer: a message for the line again is not lost over a line and a put-away draft" {
+    const a = std.testing.allocator;
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    try x.keys_("half a draft");
+    x.b.kept = .{ .shown = try a.dupe(u8, "put away"), .pastes = &.{} };
+    x.c.refill = try a.dupe(u8, "make b");
+    x.b.eof = true;
+    try std.testing.expect(x.b.next() == null);
+    try std.testing.expectEqualStrings("half a draft\nmake b", x.line());
+    try std.testing.expectEqualStrings("put away", x.b.kept.?.shown);
+    try std.testing.expect(x.c.refill == null);
+}
+
 test "chat composer: a waiting message that is being changed is there once when the chat ends, and so is the draft before it" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var x: Typed = undefined;

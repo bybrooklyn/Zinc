@@ -202,6 +202,7 @@ test "midway: a hook that reads every message reads the one that is typed into t
     c.steer = .{ .ctx = &typed, .f = Typed.f };
     try c.send("make a");
     try rig.has(x.g.out.written(), "a hook stopped this message: no passwords");
+    try testing.expectEqualStrings("it is hunter2", c.refill.?); // refused, and in the line again: not lost
     const after = x.g.s.seen.items[1];
     try testing.expect(std.mem.indexOf(u8, after, "hunter2") == null);
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, after, "in short\\n\\n[From the user's hooks]\\nseen"));

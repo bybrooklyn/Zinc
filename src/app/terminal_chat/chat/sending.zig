@@ -487,7 +487,20 @@ pub fn tell(c: *Chat) void {
     c.account = copy_;
 }
 
-/// What the user typed meanwhile, for the next reply to see.
+/// A message taken from those that wait, that did not go on to the model, stands in the line
+/// again (next in loop.zig). One already there stays in front of it: none is lost, in order.
+fn refillLine(c: *Chat, t: []const u8) void {
+    const old = c.refill orelse {
+        c.refill = c.gpa.dupe(u8, t) catch null;
+        return;
+    };
+    const joined = std.mem.concat(c.gpa, u8, &.{ old, "\n", t }) catch return;
+    c.gpa.free(old);
+    c.refill = joined;
+}
+
+/// What the user typed meanwhile, for the next reply to see. It stands in the text as the
+/// model's next words are read (said, below), not before: taken here, it is there now.
 pub fn steered(c: *Chat) !bool {
     c.tell();
     const s = c.steer orelse return false;
@@ -496,17 +509,40 @@ pub fn steered(c: *Chat) !bool {
         defer l.deinit(c.gpa);
         const t = try l.full(c.gpa);
         defer c.gpa.free(t);
-        try c.pasted.note(c.gpa, l.pastes);
-        try c.disp.said(l.shown);
-        if (c.tee) |tee| try tee.user(t);
+        c.pasted.note(c.gpa, l.pastes) catch |e| {
+            refillLine(c, t);
+            return e;
+        };
+        c.disp.said(l.shown) catch |e| {
+            refillLine(c, t);
+            return e;
+        };
+        if (c.tee) |tee| {
+            tee.user(t) catch |e| {
+                refillLine(c, t);
+                return e;
+            };
+        }
         var ar: std.heap.ArenaAllocator = .init(c.gpa);
         defer ar.deinit();
         const said = c.hook(ar.allocator(), .UserPromptSubmit, "prompt", .{ .string = t }) catch |e| {
-            if (e == error.ReplyFailed and c.refill == null) c.refill = try c.gpa.dupe(u8, t); // back into the line
+            refillLine(c, t); // back into the line
             return e;
         };
-        const with = try std.mem.concat(ar.allocator(), u8, &.{ t, if (said.context.len > 0) convo_zig.hook_mark else "", said.context, if (c.aside_note) convo_zig.aside_note else "" });
-        if (said.deny) |why| try c.fail("a hook stopped this message: {s}", .{why}) else try c.addUser(with, true);
+        const with = std.mem.concat(ar.allocator(), u8, &.{ t, if (said.context.len > 0) convo_zig.hook_mark else "", said.context, if (c.aside_note) convo_zig.aside_note else "" }) catch |e| {
+            refillLine(c, t);
+            return e;
+        };
+        if (said.deny) |why| {
+            refillLine(c, t);
+            try c.fail("a hook stopped this message: {s}", .{why});
+        } else {
+            const at = c.convo.msgs.items.len;
+            c.addUser(with, true) catch |e| {
+                if (c.convo.msgs.items.len == at) refillLine(c, t); // (not in the chat yet)
+                return e;
+            };
+        }
     }
     return c.convo.msgs.items.len > n;
 }
