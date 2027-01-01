@@ -78,7 +78,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     const most = if (x.max > 0 and (x.whole or !m.adaptive)) @min(x.max, max) else max; // (its thinking counts, too: a short answer would be cut in it)
     try want.field(w, "max_tokens", most);
     const keep: []const u8 = if (x.hour and its(x.entry)) "\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}" else "\"cache_control\":{\"type\":\"ephemeral\"}";
-    try w.print("\"stream\":true,{s},", .{keep});
+    try w.writeAll("\"stream\":true,");
     if (x.level == .off and m.can_off) {
         try w.writeAll("\"thinking\":{\"type\":\"disabled\"},");
     } else if (m.adaptive) {
@@ -124,6 +124,27 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
         try fast.string(w, if (search == .sorts) try std.mem.concat(a, u8, &.{ x.talk.system, own_search.rule }) else x.talk.system);
         try w.print(",{s}}}],", .{keep});
     } else if (x.talk.system.len > 0) try want.field(w, "system", x.talk.system);
+    // Rolling breakpoints on the newest user and tool-result ends, within Anthropic's
+    // four: the system block above is one, so three messages when it is there, else
+    // four. One kept from the last request makes that prefix a cache read; only the
+    // newest end is written anew. No text changes, only the marks.
+    var marked_from: usize = x.talk.items.len;
+    if (its(x.entry)) {
+        var room: usize = if (x.talk.system.len > 0) 3 else 4;
+        var i = x.talk.items.len;
+        while (i > 0) {
+            i -= 1;
+            const eligible = switch (x.talk.items[i]) {
+                .user => true,
+                .results => |rs| rs.len > 0,
+                .model => false,
+            };
+            if (!eligible) continue;
+            marked_from = i;
+            room -= 1;
+            if (room == 0) break;
+        }
+    }
     try w.writeAll("\"messages\":[");
     for (x.talk.items, 0..) |it, i| {
         if (i > 0) try w.writeByte(',');
@@ -135,7 +156,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
                     try picture(w, p);
                     try w.writeByte(',');
                 }
-                try words(w, u.text);
+                try words(w, u.text, if (i >= marked_from) keep else "");
                 try w.writeAll("]}");
             },
             .model => |r| {
@@ -149,7 +170,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
                 try w.writeByte('[');
                 var n: usize = 0;
                 if (std.mem.trim(u8, r.text, " \r\n\t").len > 0) {
-                    try words(w, r.text);
+                    try words(w, r.text, "");
                     n += 1;
                 }
                 for (r.calls) |c| {
@@ -160,7 +181,7 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
                     try want.field(w, "name", c.name);
                     try w.print("\"input\":{s}}}", .{c.args}); // an object: prep.zig saw to it
                 }
-                if (n == 0) try words(w, "(no answer)");
+                if (n == 0) try words(w, "(no answer)", "");
                 try w.writeAll("]}");
             },
             .results => |rs| {
@@ -175,8 +196,10 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
                         try picture(w, p);
                         try w.writeByte(',');
                     }
-                    try words(w, r.text);
-                    try w.writeAll("]}");
+                    try words(w, r.text, "");
+                    try w.writeAll("]");
+                    if (i >= marked_from and k + 1 == rs.len) try w.print(",{s}", .{keep});
+                    try w.writeByte('}');
                 }
                 try w.writeAll("]}");
             },
@@ -185,9 +208,10 @@ pub fn send(a: Allocator, w: *std.Io.Writer, x: *const Want) !void {
     try w.writeAll("]}");
 }
 
-fn words(w: *std.Io.Writer, s: []const u8) !void {
+fn words(w: *std.Io.Writer, s: []const u8, keep: []const u8) !void {
     try w.writeAll("{\"type\":\"text\",\"text\":");
     try fast.string(w, s);
+    if (keep.len > 0) try w.print(",{s}", .{keep});
     try w.writeByte('}');
 }
 
@@ -353,7 +377,7 @@ pub const Reader = struct {
                 },
                 .text => {
                     if (b.cites.items.len == 0) {
-                        try words(w, b.text.items);
+                        try words(w, b.text.items, "");
                         continue;
                     }
                     try w.writeAll("{\"type\":\"text\",");

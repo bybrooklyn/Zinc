@@ -295,13 +295,16 @@ test "Messages: a chat with pauses is kept for an hour, and the price knows it" 
     for ([_][]const u8{ "https://api.anthropic.com/v1", "https://claude.example/v1" }) |url| for ([_]bool{ true, false }) |hour| {
         const e: Entry = .{ .id = "x", .name = "X", .url = url, .format = .messages };
         const v = try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = talk, .tools = tools, .hour = hour });
-        try is(v, "cache_control.type", "ephemeral");
-        if (hour and url[8] == 'a') try is(v, "cache_control.ttl", "1h") else try t.expect(at(v, "cache_control.ttl") == .null);
+        try t.expect(at(v, "cache_control") == .null); // (no top-level mark: Anthropic's are on blocks)
         // the text and the tools before it have a mark of their own, as long as the chat's: a subagent and the next chat begin with them
         if (url[8] == 'a') {
             try is(v, "system.0.text", "Be \"brief\".");
-            try t.expectEqualStrings(try std.json.Stringify.valueAlloc(a, at(v, "cache_control"), .{}), try std.json.Stringify.valueAlloc(a, at(v, "system.0.cache_control"), .{}));
-        } else try is(v, "system", "Be \"brief\".");
+            try t.expectEqualStrings(try std.json.Stringify.valueAlloc(a, at(v, "system.0.cache_control"), .{}), try std.json.Stringify.valueAlloc(a, at(v, "messages.4.content.0.cache_control"), .{}));
+            if (hour) try is(v, "messages.4.content.0.cache_control.ttl", "1h") else try t.expect(at(v, "messages.4.content.0.cache_control.ttl") == .null);
+        } else {
+            try is(v, "system", "Be \"brief\".");
+            try t.expect(at(v, "messages.4.content.0.cache_control") == .null);
+        }
     };
     const x = try read(a, as_messages, &.{
         "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":300,\"cache_creation\":{\"ephemeral_5m_input_tokens\":100,\"ephemeral_1h_input_tokens\":200},\"output_tokens\":1}}}",
@@ -309,6 +312,49 @@ test "Messages: a chat with pauses is kept for an hour, and the price knows it" 
         "{\"type\":\"message_stop\"}",
     });
     try t.expect(x.g.use.write == 300 and x.g.use.hour == 200 and x.g.use.read == 7 and x.g.use.out == 9);
+}
+
+test "Messages: rolling marks cache the conversation, four at most, and no other endpoint gets them" {
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var c: Convo = .init(a);
+    try c.setSystem("Be brief.");
+    for ([_][]const u8{ "one", "two", "three", "four", "five" }) |s| {
+        try c.add(.{ .role = .user, .content = s });
+        try c.add(.{ .role = .assistant, .content = "ok" });
+    }
+    const talk = try prep.talk(a, &c, .{ .by = "x/claude" });
+    const m: Model = .{ .id = "claude" };
+    for ([_][]const u8{ "https://api.anthropic.com/v1", "https://claude.example/v1" }) |url| {
+        const e: Entry = .{ .id = "x", .name = "X", .url = url, .format = .messages };
+        const v = try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = talk });
+        try t.expect(at(v, "cache_control") == .null);
+        if (std.mem.startsWith(u8, url, "https://api.anthropic.com/")) {
+            // the three newest user ends, with the system: four
+            try is(v, "system.0.cache_control.type", "ephemeral");
+            try t.expect(at(v, "messages.0.content.0.cache_control") == .null);
+            try t.expect(at(v, "messages.2.content.0.cache_control") == .null);
+            try is(v, "messages.4.content.0.text", "three");
+            try is(v, "messages.4.content.0.cache_control.type", "ephemeral");
+            try is(v, "messages.6.content.0.cache_control.type", "ephemeral");
+            try is(v, "messages.8.content.0.text", "five");
+            try is(v, "messages.8.content.0.cache_control.type", "ephemeral");
+            try t.expect(at(v, "messages.9.content.0.cache_control") == .null);
+        } else {
+            try is(v, "system", "Be brief.");
+            try t.expect(at(v, "messages.8.content.0.cache_control") == .null);
+        }
+    }
+    // tool results: the last result of a marked message carries the mark, its text untouched
+    var d = try chat(a);
+    const e: Entry = .{ .id = "x", .name = "X", .url = "https://api.anthropic.com/v1", .format = .messages };
+    const v = try sent(a, as_messages, &.{ .model = &m, .entry = &e, .talk = try prep.talk(a, &d, .{ .by = "x/claude" }) });
+    try is(v, "messages.2.content.1.content.0.text", "b's text");
+    try is(v, "messages.2.content.1.cache_control.type", "ephemeral");
+    try t.expect(at(v, "messages.2.content.0.cache_control") == .null);
+    try is(v, "messages.4.content.0.text", "thanks");
+    try is(v, "messages.4.content.0.cache_control.type", "ephemeral");
 }
 
 test "Messages: another effort in the middle is one more message, and all before it stays" {
