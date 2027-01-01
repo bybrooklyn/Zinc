@@ -35,6 +35,7 @@ pub const Begin = struct {
     port: u16,
     always: bool, // it goes on after this chat
     picked: bool, // another model answers until it stands
+    force: bool = false, // /model qwen force: skip the soft memory guards (launch.zig)
     state: std.atomic.Value(enum(u8) { loads, up, failed }) = .init(.loads),
     why: []const u8 = "", // it failed: launch.zig's
     told: bool = false, // the chat's thread knows (the composer's)
@@ -45,7 +46,9 @@ pub const Begin = struct {
         var b: [256]u8 = undefined;
         var none: std.Io.Writer.Discarding = .init(&b); // (its words are for a start without a chat)
         var why: []const u8 = "";
-        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, serve_args, &none.writer, .{ .exe_override = exe, .own = true, .poll_ms = 100, .load = &g.load, .why = &why }) catch false;
+        const ok = launch.ensureServerOpts(g.io, ar.allocator(), g.home, g.port, serve_args, &none.writer, .{ .exe_override = exe, .own = true, .poll_ms = 100, .load = &g.load, .why = &why, .force = g.force }) catch false;
+        if (why.len == 0 and g.load.quit.load(.acquire)) why = "stopped while it was loading";
+        if (why.len == 0 and !ok) why = "no reason was reported by its server";
         g.why = std.heap.page_allocator.dupe(u8, why) catch "";
         if (ok) g.warm(&ar);
         g.state.store(if (ok and !g.load.quit.load(.acquire)) .up else .failed, .release);
@@ -86,6 +89,7 @@ pub const Room = struct {
     takes: u64,
     free: u64,
     no: []const u8 = "", // why it would not start
+    hard: bool = false, // a Mac too small for the minimum: force keeps this refusal
 
     /// "It takes about 14 GB of memory, and 18 GB is free now."
     pub fn line(r: Room, a: Allocator) ![]const u8 {
@@ -109,7 +113,7 @@ pub fn room(a: Allocator, io: std.Io) !Room {
         const s = pm.start(m.total, free, null);
         var w: std.Io.Writer.Allocating = .init(a);
         try pm.refuse(s, if (s == .busy) @import("../../setup/mac_start.zig").biggest(a, io) catch "" else "", &w.writer);
-        return .{ .takes = p.trunk + p.runtime + p.b.experts + p.b.ple + p.b.kv, .free = free, .no = std.mem.trim(u8, launch.lastWord(w.written()), " ") };
+        return .{ .takes = p.trunk + p.runtime + p.b.experts + p.b.ple + p.b.kv, .free = free, .no = std.mem.trim(u8, launch.lastWord(w.written()), " "), .hard = s == .small };
     };
     const p: rb.Params = .{};
     const free = free_now orelse @import("../../commands/server/load.zig").availableRam(io);
@@ -123,11 +127,11 @@ fn judge(a: Allocator, takes: u64, least: u64, free: u64) !Room {
 // ---- the start ----
 
 /// It starts now. `picked`: another model answers until it stands.
-fn go(c: *Chat, w: *Who, picked: bool) !void {
+fn go(c: *Chat, w: *Who, picked: bool, force: bool) !void {
     const pa = std.heap.page_allocator;
     const home = try pa.dupe(u8, std.fs.path.dirname(w.data) orelse return error.NoHome);
     const g = try pa.create(Begin);
-    g.* = .{ .io = w.io, .home = home, .port = running.target(w.io, w.ar.allocator(), home).port, .always = c.own_always, .picked = picked };
+    g.* = .{ .io = w.io, .home = home, .port = running.target(w.io, w.ar.allocator(), home).port, .always = c.own_always, .picked = picked, .force = force };
     if (c.eng.remote.far() == null) c.eng.remote.port = 0; // (where one was that is gone)
     (try std.Thread.spawn(.{}, Begin.run, .{g})).detach();
     now.store(g, .release);
@@ -173,9 +177,9 @@ pub fn first(c: *Chat, how: How) !void {
         w.why = try w.ar.allocator().dupe(u8, said); // (a message that nobody answers says it again)
         if (else_) |by| {
             try give(c, w, by);
-            return c.note("{s}. {s} answers here until then; /model starts it again.", .{ std.mem.trimEnd(u8, said, "."), labelOf(w, by) });
+            return c.note("{s}. {s} answers here until then; /model qwen force starts it again, without the memory check.", .{ std.mem.trimEnd(u8, said, "."), labelOf(w, by) });
         }
-        return c.note("{s}. /model starts it again.", .{std.mem.trimEnd(u8, said, ".")});
+        return c.note("{s}. /model qwen force starts it again, without the memory check.", .{std.mem.trimEnd(u8, said, ".")});
     }
     if (how == .ask and !c.own_always) if (else_) |by| if (c.disp.panel) |show| {
         const yes = try prefs.pick(c, show, .{
@@ -192,7 +196,7 @@ pub fn first(c: *Chat, how: How) !void {
     };
     if (comptime @import("builtin").os.tag == .macos) try headNote(c, a, w);
     try formerNote(c, a, w);
-    try go(c, w, false);
+    try go(c, w, false, false);
 }
 
 /// The former default is installed: said once, with how to get the new one.
@@ -215,15 +219,16 @@ fn headNote(c: *Chat, a: Allocator, w: *Who) !void {
 }
 
 /// It was picked in a chat (models.zig). Null: it is on its way; else why it is not.
-pub fn pick(c: *Chat, w: *Who, a: Allocator) !?[]const u8 {
+pub fn pick(c: *Chat, w: *Who, a: Allocator, force: bool) !?[]const u8 {
     if (now.load(.acquire)) |g| {
         g.picked = c.eng.remote.far() != null;
         return null;
     }
     waitForOld(a, w);
     const r = try room(a, w.io);
-    if (r.no.len > 0) return try own_start.sentence(a, w.ownName(), r.no);
-    try go(c, w, c.eng.remote.far() != null);
+    // forced: the soft estimate is skipped; a Mac too small for the minimum is kept
+    if (r.no.len > 0 and !(force and !r.hard)) return try own_start.sentence(a, w.ownName(), r.no);
+    try go(c, w, c.eng.remote.far() != null, force);
     return null;
 }
 
@@ -261,21 +266,23 @@ pub fn over(c: *Chat) !End {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    w.why = try own_start.sentence(w.ar.allocator(), w.ownName(), g.why); // (a message that nobody answers says it again)
+    const gw = if (g.why.len > 0) g.why else "it started, but it does not answer";
+    w.why = try own_start.sentence(w.ar.allocator(), w.ownName(), gw); // (a message that nobody answers says it again)
     const said = std.mem.trimEnd(u8, w.why, ".");
+    const hint = if (g.force) "" else " /model qwen force tries again, skipping the soft memory guards.";
     if (r.far() != null) {
-        try c.note("{s}.", .{said});
+        try c.note("{s}.{s}", .{ said, hint });
         return .stands;
     }
     if (other(w)) |by| if (c.disp.panel) |show| {
-        const i = try prefs.pick(c, show, .{ .text = try std.fmt.allocPrint(a, "{s}. Let {s} answer?", .{ said, labelOf(w, by) }), .choices = &.{ .{ .label = "Yes" }, .{ .label = "No", .note = "Your message goes back into the line, and /model starts it again." } }, .other = "" });
+        const i = try prefs.pick(c, show, .{ .text = try std.fmt.allocPrint(a, "{s}. Let {s} answer?", .{ said, labelOf(w, by) }), .choices = &.{ .{ .label = "Yes" }, .{ .label = "No", .note = if (g.force) "Your message goes back into the line, and /model starts it again." else "Your message goes back into the line, and /model qwen force starts it again, skipping the soft guards." } }, .other = "" });
         if (i == 0) {
             try give(c, w, by);
             return .stands;
         }
         return .back;
     };
-    try c.note("{s}. /model starts it again.", .{said});
+    try c.note("{s}.{s}", .{ said, hint });
     return .back;
 }
 
@@ -302,15 +309,17 @@ pub fn plainly(c: *Chat, how: How) !void {
     const a = ar.allocator();
     const home = std.fs.path.dirname(w.data) orelse return;
     var why: []const u8 = "";
-    if (try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, serve_args, c.disp.out, .{ .exe_override = exe, .own = true, .why = &why }) and try w.look(r)) {
+    const up = try launch.ensureServerOpts(w.io, a, home, running.target(w.io, a, home).port, serve_args, c.disp.out, .{ .exe_override = exe, .own = true, .why = &why });
+    if (up and try w.look(r)) {
         w.fit(r, null);
         return c.changed();
     }
+    if (why.len == 0) why = if (up) "it started, but it does not answer" else "no reason was reported by its server";
     const said = std.mem.trimEnd(u8, try own_start.sentence(a, w.ownName(), why), ".");
     if (other(w)) |by| {
         try give(c, w, by);
-        try c.note("{s}. {s} answers here until then; /model starts it again.", .{ said, labelOf(w, by) });
-    } else try c.note("{s}.", .{said});
+        try c.note("{s}. {s} answers here until then; /model qwen force starts it again.", .{ said, labelOf(w, by) });
+    } else try c.note("{s}. /model qwen force tries again, skipping the soft memory guards.", .{said});
 }
 
 test "begin: how much memory it takes and what is free, and when it is too little" {
@@ -320,8 +329,10 @@ test "begin: how much memory it takes and what is free, and when it is too littl
     const a = ar.allocator();
     try t.expectEqualStrings("It takes about 14 GB of memory, and 18 GB is free now.", try (try judge(a, 14 * GiB, 5 * GiB, 18 * GiB + GiB / 2)).line(a));
     try t.expectEqualStrings("It takes about 14 GB of memory. 9 GB is free now, so it would be slower.", try (try judge(a, 14 * GiB, 5 * GiB, 9 * GiB)).line(a));
-    const no = (try judge(a, 14 * GiB, 5 * GiB, 3 * GiB)).no;
+    const short = try judge(a, 14 * GiB, 5 * GiB, 3 * GiB);
+    const no = short.no;
     try t.expectEqualStrings("3.0 GB of memory is free and Qwen4 needs 5.0. Close some programs and try again", no);
+    try t.expect(!short.hard); // (an estimate: /model qwen force skips it)
     try t.expect((try judge(a, 14 * GiB, 5 * GiB, 0)).no.len == 0); // (not known)
     if (@import("builtin").os.tag == .linux) try t.expect(gib((try room(a, t.io)).takes) > 13 and gib((try room(a, t.io)).takes) < 15);
 }

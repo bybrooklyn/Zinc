@@ -15,6 +15,7 @@ pub const Opts = struct {
     timeout_s: u64 = launch.start_timeout_s,
     poll_ms: u64 = 250,
     why: ?*[]const u8 = null, // it did not come up: launch.zig's
+    force: bool = false, // /model qwen force, where a chat has one (launch.zig)
 };
 
 /// Ensure a server answers on t.port. Returns true when one is up (already
@@ -39,9 +40,11 @@ pub fn ensureServer(io: std.Io, a: std.mem.Allocator, home: []const u8, t: runni
         .timeout_s = o.timeout_s,
         .poll_ms = o.poll_ms,
         .why = &why,
+        .force = o.force,
     });
     try out.flush();
     if (ok) return true;
+    if (why.len == 0) why = "no reason was reported by its server";
     if (o.why) |p| p.* = why;
     try friendly.startupFailure(err_out, io, a, dir, t.port, error.ServerDidNotStart, why);
     try err_out.flush();
@@ -141,6 +144,40 @@ test "auto-start failure names the missing model dir, not the data dir" {
     const said = try std.mem.concat(a, u8, &.{ outw.written(), errw.written() });
     try std.testing.expect(std.mem.indexOf(u8, said, "no-model-here") != null);
     try std.testing.expect(std.mem.indexOf(u8, said, "zn setup") != null);
+}
+
+test "auto-start failure says why: the exit code and the server log's last line, guard numbers included" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try tmp.dir.createDirPath(io, ".zinc");
+    try tmp.dir.createDirPath(io, "models");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models/config.json", .data = "{}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "fake_zn", .data = "#!/bin/sh\necho 'zn serve: --ram 2.0 GB is below the 4.1 GB the engine needs to run'\nexit 7\n" });
+    {
+        const f = try std.fmt.allocPrint(a, "{s}/fake_zn", .{root});
+        const zf = try a.allocSentinel(u8, f.len, 0);
+        @memcpy(zf, f);
+        _ = std.c.chmod(zf.ptr, 0o755);
+    }
+    const bin = try std.fmt.allocPrint(a, "{s}/fake_zn", .{root});
+    const port = try serve_stop_test.freePort();
+    var outw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer outw.deinit();
+    var errw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer errw.deinit();
+    var why: []const u8 = "";
+    const ok = try ensureServer(io, a, root, .{ .data = try std.fmt.allocPrint(a, "{s}/.zinc", .{root}), .unit = "/nonexistent", .port = port }, try std.fmt.allocPrint(a, "{s}/models", .{root}), &outw.writer, &errw.writer, .{ .exe_override = bin, .timeout_s = 10, .poll_ms = 100, .why = &why });
+    try std.testing.expect(!ok);
+    try std.testing.expect(std.mem.indexOf(u8, why, "exited 7") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "--ram 2.0 GB is below the 4.1 GB") != null);
+    const said = try std.mem.concat(a, u8, &.{ outw.written(), errw.written() });
+    try std.testing.expect(std.mem.indexOf(u8, said, "exited 7") != null and std.mem.indexOf(u8, said, "serve.log") != null);
 }
 
 test "auto-start: a port that another program has is told at once, and nothing is started" {

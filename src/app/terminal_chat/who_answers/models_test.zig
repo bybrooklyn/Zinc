@@ -94,6 +94,27 @@ test "models screen: switching in a long chat offers compacting on the old model
     try t.expect(std.mem.eql(u8, s.w.now.load(.acquire).?.model.id, "claude-opus-4-8"));
 }
 
+test "/model: zinc, qwen and qwen4 name Zinc's own; a last force (or force alone) forces it" {
+    const models = @import("models.zig");
+    const Case = struct { arg: []const u8, own: bool, force: bool };
+    for ([_]Case{
+        .{ .arg = "zinc", .own = true, .force = false },
+        .{ .arg = "Qwen4", .own = true, .force = false },
+        .{ .arg = "qwen force", .own = true, .force = true },
+        .{ .arg = "zinc force", .own = true, .force = true },
+        .{ .arg = "QWEN4  FORCE", .own = true, .force = true },
+        .{ .arg = "force", .own = true, .force = true },
+        .{ .arg = "", .own = false, .force = false },
+        .{ .arg = "big force", .own = false, .force = false },
+        .{ .arg = "zinc now please", .own = false, .force = false },
+        .{ .arg = "anthropic/claude-opus-4-8", .own = false, .force = false },
+    }) |c| {
+        const got = models.ownArg(c.arg);
+        try t.expectEqual(c.own, got.own);
+        try t.expectEqual(c.force, got.force);
+    }
+}
+
 test "models screen: a provider whose key was refused says so, with enter to fix it" {
     if (win) return error.SkipZigTest;
     var s: Two = undefined;

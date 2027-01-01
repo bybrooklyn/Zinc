@@ -124,7 +124,9 @@ pub fn sampleDefaults(alloc: std.mem.Allocator, json: ?[]const u8) sampler.Sampl
     return p;
 }
 
-/// `zn serve --model <hf snapshot dir | ZIR package> [--host IP] [--port N] [--threads N] [--ctx N] [--kv-nvfp4-after N|never] [--spec N] [--mtp FILE | --dflash DIR] [--image-max-pixels N] [--ascii-only | --no-ascii-only] [--ascii-output] [--verbose] [--read-timeout SECS] [--queue-timeout SECS] [--api-key KEY] [--sessions N] [--ui DIR] [--no-grammar] [--no-tools] [--long-reserve] [--no-search-prefetch] [--vram-keep MIB] [--expert-cache-max MIB] [--gen-timeout SECS] [--gen-idle SECS] [--embed-model DIR] [--rag-dir DIR]`
+/// `zn serve --model <hf snapshot dir | ZIR package> [--host IP] [--port N] [--threads N] [--ctx N] [--kv-nvfp4-after N|never] [--spec N] [--mtp FILE | --dflash DIR] [--image-max-pixels N] [--ascii-only | --no-ascii-only] [--ascii-output] [--verbose] [--read-timeout SECS] [--queue-timeout SECS] [--api-key KEY] [--sessions N] [--ui DIR] [--no-grammar] [--no-tools] [--long-reserve] [--no-search-prefetch] [--vram-keep MIB] [--expert-cache-max MIB] [--gen-timeout SECS] [--gen-idle SECS] [--embed-model DIR] [--rag-dir DIR] [--force]`
+/// --force: try anyway, skipping the soft memory guards (ram_budget.zig); kept: the
+/// smallest RAM budget, a taken port, a missing model.
 /// --vram-keep / --expert-cache-max: VRAM left free for other programs, and the most the
 /// experts hold in VRAM, for a card shared with another server (vram_knobs.zig, docs/26 §11.1).
 /// The API key may come from ZINC_API_KEY instead (kept out of the process list).
@@ -201,6 +203,7 @@ const serve_help =
     \\
     \\memory
     \\  --ram N | --lite      a limit in GiB; or the smallest footprint
+    \\  --force             try anyway: skip the soft memory guards (auto-lite, a busy estimate)
     \\  --gpu auto|off|N      which card
     \\  --ctx N               the longest conversation, in tokens
     \\  --kv bf16|int8|nvfp4  how it is kept (default: int8 on NVIDIA cards)
@@ -281,6 +284,10 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
             own = true;
             continue;
         }
+        if (std.mem.eql(u8, a, "--force")) { // /model qwen force (launch.zig): soft guards off, said below
+            engine.ram_budget.force_start = true;
+            continue;
+        }
         if (std.mem.eql(u8, a, "--no-tools")) {
             tools_on = false;
             continue;
@@ -323,6 +330,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: [
     var filt_buf: [1024]u8 = undefined;
     filt.init(stdout, 1, &filt_buf);
     const out = filt.writer();
+    if (engine.ram_budget.force_start) try out.print("zn serve: forced start (--force): the soft memory guards are skipped; a budget below the minimum, a taken port and a missing model still refuse\n", .{});
     filt.facts.cpu = @import("../../../tests/speed/whole_model/perf_env.zig").cpuName(arena, io);
     if (spec_n == 0 or saved.mtp == .off or dflash_dir != null) mtp_path = null;
     if (spec_n == 0) dflash_dir = null;

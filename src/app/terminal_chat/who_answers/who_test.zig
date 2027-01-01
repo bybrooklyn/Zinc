@@ -578,7 +578,7 @@ test "who: money, and a chat where nobody answers" {
     w.why = "Qwen4 did not start: no room.";
     const why = try @import("who.zig").banner(t.allocator, &r);
     defer t.allocator.free(why);
-    try t.expectEqualStrings("Qwen4 did not start: no room. /model tries again, or connects another model.", why);
+    try t.expectEqualStrings("Qwen4 did not start: no room. /model qwen force tries again, or connects another model.", why);
     try t.expectError(error.Server, r.reply(&c, @import("../../other_ai_providers/formats/got.zig").quiet.sink));
     try t.expectEqualStrings(why, r.err_msg);
 }

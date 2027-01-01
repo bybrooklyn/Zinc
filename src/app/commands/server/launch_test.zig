@@ -36,13 +36,23 @@ const hasInlineMcp = launch.hasInlineMcp;
 const mcpServers = launch.mcpServers;
 const runAgentAlive = launch.runAgentAlive;
 
-test "why a start failed is the server's last word, and not the hints under it; a kill has none" {
+test "why a start failed is how it ended plus the server's last word, with its numbers" {
     const t = std.testing;
     try t.expectEqualStrings("not started, so that your Mac does not have to swap: 3.7 GB of memory is free", lastWord("zn-serve: starting /x/zn [serve] [--port] [8080]\nzn: not started, so that your Mac does not have to swap: 3.7 GB of memory is free\n\n"));
     try t.expectEqualStrings("package '/m' is not verified", lastWord("zn-serve: starting /x/zn\nzn serve: package '/m' is not verified\n  zn doctor   check\n"));
     try t.expectEqualStrings("", lastWord("zn-serve: starting /x/zn [serve]\n"));
-    try t.expect(std.mem.indexOf(u8, endWhy(.{ .signaled = 9 }, "zn: copying weights to GPU\n"), "memory ran out") != null);
-    try t.expectEqualStrings("no model", endWhy(.{ .exited = 1 }, "zn: no model\n"));
+    try t.expectEqualStrings("only this line", lastWord("zn-serve: starting /x/zn\n  only this line\n")); // (indented only)
+    var ar: std.heap.ArenaAllocator = .init(t.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try t.expectEqualStrings("killed by SIGKILL while it loaded (most likely because memory ran out); last line of its log: copying weights to GPU", endWhy(a, .{ .signaled = 9 }, "zn: copying weights to GPU\n"));
+    try t.expectEqualStrings("killed by SIGKILL while it loaded (most likely because memory ran out); its log has no line past the starting line", endWhy(a, .{ .signaled = 9 }, "zn-serve: starting /x/zn\n"));
+    try t.expectEqualStrings("exited 1; last line of its log: no model", endWhy(a, .{ .exited = 1 }, "zn: no model\n"));
+    try t.expectEqualStrings("exited 7; last line of its log: --ram 2.0 GB is below the 4.1 GB the engine needs", endWhy(a, .{ .exited = 7 }, "zn serve: --ram 2.0 GB is below the 4.1 GB the engine needs\n"));
+    try t.expectEqualStrings("exited 0 without listening; its log has no line past the starting line", endWhy(a, .{ .exited = 0 }, ""));
+    try t.expectEqualStrings("exited 127 (exec failed); last line of its log: zn-serve: execvp /x/zn failed: No such file or directory", endWhy(a, .{ .exited = 127 }, "zn-serve: execvp /x/zn failed: No such file or directory\n"));
+    try t.expectEqualStrings("killed by SIGSEGV (11); last line of its log: boom", endWhy(a, .{ .signaled = 11 }, "zn: boom\n"));
+    try t.expectEqualStrings("killed by SIGTERM (15); last line of its log: boom", endWhy(a, .{ .signaled = 15 }, "boom\n"));
 }
 
 test "launch helpers: non-claude env, logTail, and a second --serve-args stays serve args" {
