@@ -466,6 +466,57 @@ test "chat composer: while work goes on and a draft stands in the line, the wait
     try std.testing.expect(x.shows("queued"));
 }
 
+test "chat composer: a message entered while a command is waited for puts it in the background at once; Esc stops and keeps it" {
+    var x: Typed = undefined;
+    x.init();
+    defer x.deinit();
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const project = try @import("../../../agent_tools/files/project.zig").Project.onHeap(a, io, root);
+    defer project.free();
+    var jobs: @import("../../../agent_tools/shell/jobs.zig").Jobs = .{ .gpa = a, .io = io };
+    defer jobs.deinit();
+    var k: @import("../coding/coder.zig").Coder = .{ .project = project, .jobs = &jobs };
+    x.c.coder = &k;
+    defer x.c.coder = null;
+    const b = &x.b;
+    b.busy = true;
+    jobs.waits.store(true, .release); // a command is waited for now
+    try x.keys_("and the tests\r");
+    try std.testing.expect(jobs.key.load(.acquire)); // to the background now, not after its minutes
+    try std.testing.expectEqual(@as(usize, 1), b.waiting.lines()); // not lost: it stands in the queue
+    try std.testing.expect(x.shows("queued")); // and says so, until the model has it
+    const slipped = b.waiting.take().?;
+    defer slipped.deinit(a);
+    try std.testing.expectEqualStrings("and the tests", slipped.shown);
+    jobs.key.store(false, .release);
+    try x.keys_("/undo\r"); // a command waits for its turn, and backgrounds nothing
+    try std.testing.expect(!jobs.key.load(.acquire));
+    const cmd = b.waiting.pop().?.line;
+    defer cmd.deinit(a);
+    try std.testing.expectEqualStrings("/undo", cmd.shown);
+    jobs.waits.store(false, .release);
+    try x.keys_("still reading\r"); // nothing waited for: nothing to put anywhere
+    try std.testing.expect(!jobs.key.load(.acquire));
+    const held = b.waiting.take().?;
+    defer held.deinit(a);
+    // Esc instead: the work stops, the command is not backgrounded, and the message is kept
+    jobs.waits.store(true, .release);
+    b.stop.store(false, .release);
+    try x.keys_("stop and do this\r");
+    jobs.key.store(false, .release); // (the Enter above set it, as it should)
+    try b.key(.escape);
+    try std.testing.expect(b.stop.load(.acquire) and !jobs.key.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 1), b.waiting.lines());
+    const sent = b.waiting.take().?;
+    defer sent.deinit(a);
+    try std.testing.expectEqualStrings("stop and do this", sent.shown);
+}
+
 test "chat composer: Esc and Ctrl+C at rest take the last waiting message back into the line" {
     var x: Typed = undefined;
     x.init();
