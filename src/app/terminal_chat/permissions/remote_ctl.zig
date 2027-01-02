@@ -73,7 +73,7 @@ pub const Ctl = struct {
 
     /// At an interactive start (loop.zig): the setting says whether to start, or to ask once.
     pub fn atStart(ctl: *Ctl, c: *Chat) void {
-        if (ctl.chat == null) return;
+        if (ctl.chat == null or ctl.srv != null) return; // (a restart adopted it)
         if (c.learn_text.len > 0) return; // learn chats start no remote control, whatever the setting; /remote typed still works
         switch (c.remote_want) {
             .off => {},
@@ -164,6 +164,28 @@ pub const Ctl = struct {
         };
         ctl.srv = srv;
         ctl.addresses(c) catch {}; // (the server stands, addresses or not)
+    }
+
+    /// A restart handed this server over whole: its secret, its sign-ins, its
+    /// events and its bound sockets. Nothing is shown or bound again.
+    pub fn adopt(ctl: *Ctl, c: *Chat, auth: remote_auth.Auth, kept: []const events.Event, last: u64, listeners: []@import("../../../operating_systems/pc.zig").c.fd_t, bound: [][4]u8, port: u16) !void {
+        if (ctl.srv != null or ctl.chat == null) return;
+        const home = homeOf(c) orelse "";
+        const store = try c.gpa.create(remote_auth.Auth);
+        errdefer c.gpa.destroy(store);
+        store.* = auth;
+        ctl.auth = store;
+        const log = try c.gpa.create(events.Log);
+        log.* = .{ .gpa = c.gpa, .io = c.io };
+        ctl.log = log;
+        try log.restore(kept, last);
+        const tee = try c.gpa.create(events.Tee);
+        tee.* = .{ .log = log, .to = c.to orelse c.disp.sink() };
+        ctl.tee = tee;
+        ctl.was_to = c.to;
+        c.to = tee.sink();
+        c.tee = tee;
+        ctl.srv = try remote_srv.Server.adopt(.{ .gpa = c.gpa, .io = c.io, .auth = store, .log = log, .chat = ctl.chat.?, .home = home }, listeners, bound, port);
     }
 
     /// The addresses to open, as a note: they are no secret, and another screen may see them.
@@ -433,4 +455,54 @@ test "/remote without the interactive box says so, and makes nothing" {
     try std.testing.expect(try c.line("/remote"));
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "/remote needs the interactive input box.") != null);
     try std.testing.expect((try remote_auth.Auth.load(aa, io, home)) == null);
+}
+
+test "/remote: an adopted server keeps its port, its sign-ins and its events" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const libc = @import("../../../operating_systems/pc.zig").c;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", aa);
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var r: @import("../who_answers/remote.zig").Remote = .{ .gpa = a, .port = 0 };
+    var c = Chat.init(a, io, .{ .remote = &r }, &out.writer, false);
+    defer c.deinit();
+    c.home = home;
+    var ctl: Ctl = .{ .chat = Fake.chat(), .addrs = &.{.{ 127, 0, 0, 1 }} };
+    c.ctl = &ctl;
+    defer ctl.stopAll(&c);
+    // the socket a restart hands over, already bound
+    const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
+    try std.testing.expect(fd >= 0);
+    var one: c_int = 1;
+    _ = libc.setsockopt(fd, libc.SOL.SOCKET, libc.SO.REUSEADDR, &one, @sizeOf(c_int));
+    var addr: libc.sockaddr.in = .{ .family = libc.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try std.testing.expect(libc.bind(fd, @ptrCast(&addr), @sizeOf(libc.sockaddr.in)) == 0);
+    try std.testing.expect(libc.listen(fd, 16) == 0);
+    var bound_addr: libc.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    var len: libc.socklen_t = @sizeOf(libc.sockaddr.in);
+    _ = libc.getsockname(fd, @ptrCast(&bound_addr), &len);
+    const port = std.mem.bigToNative(u16, bound_addr.port);
+    var auth = try remote_auth.Auth.make(aa, io, home);
+    const now: i64 = @intCast(@divTrunc(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
+    const code = remote_auth.totp(&auth.secret, now);
+    const token = (try auth.verify(io, &code, now)).?;
+    const listeners = try a.alloc(libc.fd_t, 1);
+    listeners[0] = fd;
+    const bound = try a.alloc([4]u8, 1);
+    bound[0] = .{ 127, 0, 0, 1 };
+    const kept = [_]events.Event{.{ .seq = 5, .kind = "zinc.note", .data = "{\"type\":\"zinc.note\",\"line\":\"before\"}" }};
+    try ctl.adopt(&c, auth, &kept, 5, listeners, bound, port);
+    try std.testing.expect(ctl.srv != null and ctl.srv.?.port == port);
+    try std.testing.expect(ctl.auth.?.checkToken(&token, now)); // signed in before, still signed in
+    var rd: events.Reader = .{ .log = ctl.log.?, .after = 4 };
+    const ev = (try rd.next(aa, false)).?;
+    try std.testing.expectEqual(@as(u64, 5), ev.seq);
+    try std.testing.expectEqualStrings("", out.written()); // nothing shown again
 }

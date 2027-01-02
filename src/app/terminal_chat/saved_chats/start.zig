@@ -255,6 +255,9 @@ pub const Then = struct {
     mode_buf: [16:0]u8 = @splat(0), // --restart-mode's value, when a restart keeps the mode (restart.zig)
     mode_n: usize = 0,
     learn: bool = false, // a restart of a `zinc learn` chat: --restart-learn, in its learning folder (restart.zig)
+    handover: bool = false, // a restart in place (restart.zig): --restart-handover, state in the environment
+    use_buf: [160:0]u8 = @splat(0), // --use's value: the model that answered, when it is not this server's
+    use_n: usize = 0,
 
     pub const can = builtin.os.tag != .windows;
 
@@ -276,6 +279,12 @@ pub const Then = struct {
 
     pub fn modeText(t: *const Then) []const u8 {
         return t.mode_buf[0..t.mode_n];
+    }
+
+    pub fn setUse(t: *Then, m: []const u8) void {
+        if (m.len == 0 or m.len >= t.use_buf.len) return;
+        @memcpy(t.use_buf[0..m.len], m);
+        t.use_n = m.len;
     }
 
     /// Returns only when it could not. `args` are those the program was started with.
@@ -310,6 +319,10 @@ pub const Then = struct {
                 if (i + 1 < args.len and !std.mem.startsWith(u8, args[i + 1], "--")) i += 1;
             } else if (std.mem.eql(u8, x, "--restart-mode")) {
                 if (i + 1 < args.len) i += 1;
+            } else if (std.mem.eql(u8, x, "--use")) {
+                if (i + 1 < args.len) i += 1; // (a hand-over names the model itself)
+            } else if (std.mem.eql(u8, x, "--restart-handover")) {
+                // kept only by the flag below, when this restart hands the chat over
             } else if (std.mem.eql(u8, x, "--restart-learn")) {
                 // kept only by the flag below, when this restart is a learn one
             } else if (t.learn and t.chat and !opened and @import("../../commands/names.zig").sentence(x)) {
@@ -319,12 +332,17 @@ pub const Then = struct {
         if (t.chat) try out.appendSlice(a, &.{ "--resume", &t.id });
         if (t.mode_n > 0) try out.appendSlice(a, &.{ "--restart-mode", t.mode_buf[0..t.mode_n :0] });
         if (t.learn) try out.append(a, "--restart-learn");
+        if (t.use_n > 0) try out.appendSlice(a, &.{ "--use", t.use_buf[0..t.use_n :0] });
+        if (t.handover) try out.append(a, "--restart-handover");
         return out.toOwnedSliceSentinel(a, null);
     }
 };
 
 /// Where to go once all of this chat is put away (chat.zig).
 pub var then: ?Then = null;
+
+/// How this program was started, for a restart's exec (restart.zig).
+pub var my_args: []const []const u8 = &.{};
 
 test "start: when a chat was, in the words of the wall clock" {
     var ar: std.heap.ArenaAllocator = .init(std.testing.allocator);

@@ -120,6 +120,7 @@ pub const cli_io = @import("app/commands/cli_io.zig");
 pub const serve_cmd = @import("app/commands/server/serve.zig");
 pub const setup_web_cmd = @import("app/setup/setup_web.zig");
 pub const chat_cmd = @import("app/commands/chat/chat.zig");
+pub const restart_handover = @import("app/terminal_chat/restart.zig"); // a restart in place (main.zig's probe)
 pub const learn_cmd = @import("app/commands/learn/learn.zig");
 pub const names = @import("app/commands/names.zig");
 pub const sudo_door = @import("agent_tools/permissions/sudo_door.zig");

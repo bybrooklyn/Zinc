@@ -272,6 +272,16 @@ pub const Chat = struct {
     /// Text typed or queued stands in the box (loop.zig): /restart asks before it takes
     /// the chat away, so nothing unsent is lost.
     held: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque) bool } = null,
+    /// /restart's hand-over (restart.zig, loop.zig): take what is typed, queued and
+    /// on screen; freeze the box's thread for the last take, before the exec.
+    restart_snap: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, std.mem.Allocator, *restart_zig.Snap) anyerror!bool } = null,
+    restart_freeze: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, bool) void } = null,
+    /// A turn is running (sending.zig `work`): a restart then carries its reply on.
+    working: std.atomic.Value(bool) = .init(false),
+    /// This program was exec'd over a chat that stands (restart.zig): no banner,
+    /// no replay - the screen is already what it was.
+    seamless: bool = false,
+    go_on_at_start: bool = false, // an interrupted reply carries on by itself (loop.zig)
     /// The executable as this chat began (restart.zig), and whether its replacement was said.
     exe_stamp: ?restart_zig.Stamp = null,
     exe_told: bool = false,

@@ -36,7 +36,7 @@ pub fn when(cmd: cmds.Cmd) When {
         .system => |s| if (s.len == 0) .word else .next, // (setting it rebuilds the prompt text)
         .sudo => |arg| if (std.mem.eql(u8, arg, "off")) .word else .wait, // (on: from the next message)
         .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .yolo, .remote => .now,
-        .model, .providers, .config, .memory, .diff, .copy, .find, .restart => .next, // (/restart may wait for the turn)
+        .model, .providers, .config, .memory, .diff, .copy, .find, .restart => .next, // (/restart acts at the next step, mid-turn: restart.zig)
         .plan => |what| if (what.len == 0) .now else .wait, // (toggle, or a task to plan)
         .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
     };

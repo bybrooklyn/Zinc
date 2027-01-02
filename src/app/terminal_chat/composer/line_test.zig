@@ -740,7 +740,7 @@ test "chat composer: Esc at rest takes the last waiting message back, and what i
     try eq("one", got.line.shown);
 }
 
-test "chat composer: while Zinc works /yolo and /remote act at once, /restart is not queued and leaves at the next step" {
+test "chat composer: while Zinc works /yolo and /remote act at once, /restart is taken at the next step in place" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const io = std.testing.io;
@@ -769,7 +769,58 @@ test "chat composer: while Zinc works /yolo and /remote act at once, /restart is
     try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 1);
     try eq("/restart", x.b.now_cmds.items[0]);
     try std.testing.expect(try x.c.applyNow());
-    try std.testing.expect(@import("../saved_chats/start.zig").then != null and x.c.leave.now());
+    // (in a test the exec is recorded, not made: the hand-over is ready, mid-turn)
+    try std.testing.expect(restart_zig.test_then != null and restart_zig.test_then.?.handover);
+    try std.testing.expect(restart_zig.test_state_json != null);
+    try std.testing.expect(!x.c.leave.now());
+    restart_zig.test_then = null;
+    if (restart_zig.test_state_json) |j| x.c.gpa.free(j);
+    restart_zig.test_state_json = null;
+}
+
+test "chat composer: a restart snapshot restores the line, the queue being changed, and what waits" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const eq = std.testing.expectEqualStrings;
+    const restart_zig = @import("../restart.zig");
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    var x: Typed = undefined;
+    x.init();
+    x.b.busy = true;
+    try x.keys_("one\r");
+    try x.keys_("two\r");
+    try x.keys_("half a th");
+    var snap: restart_zig.Snap = .{};
+    _ = try Composer.snapState(&x.b, aa, &snap);
+    try std.testing.expectEqual(@as(usize, 2), snap.queue.len);
+    var y: Typed = undefined;
+    y.init();
+    defer y.deinit();
+    try y.b.restoreSnap(&snap);
+    try eq("half a th", y.line());
+    try std.testing.expect(y.b.waiting.lines() == 2);
+    // the one being changed, with the draft under it, crosses too
+    try x.keys_("\x1b[A!"); // (up into "two", changed)
+    snap = .{};
+    _ = try Composer.snapState(&x.b, aa, &snap);
+    try std.testing.expectEqual(@as(i64, 1), snap.open_idx);
+    try eq("two!", snap.typed.shown);
+    var z: Typed = undefined;
+    z.init();
+    defer z.deinit();
+    try z.b.restoreSnap(&snap);
+    try eq("two!", z.line());
+    try std.testing.expect(z.b.waiting.open != null);
+    try z.keys_("\r"); // (enter keeps the change)
+    const one = z.b.waiting.pop().?.line;
+    defer one.deinit(a);
+    try eq("one", one.shown);
+    const two = z.b.waiting.pop().?.line;
+    defer two.deinit(a);
+    try eq("two!", two.shown);
+    x.deinit();
 }
 
 test "chat composer: a second Esc in the burst that stopped the work leaves what waits to be sent" {

@@ -76,6 +76,7 @@ pub fn fail(c: *Chat, comptime fmt: []const u8, args: anytype) !void {
 }
 
 pub fn banner(c: *Chat) !void {
+    if (c.seamless) return; // (a restart kept the screen: nothing is said anew)
     if (!try @import("../permissions/logo.zig").open(c)) try c.head();
     if (c.eng == .remote) {
         const said = if (c.own_start != .no) "" else try @import("../who_answers/who.zig").banner(c.gpa, c.eng.remote);
@@ -267,6 +268,8 @@ pub fn send(c: *Chat, msg_: []const u8) !void {
 /// changed, and the model has to know. /retry goes on from there. `new`: where a message
 /// stands that goes out for the first time. It leaves the chat only when it was refused itself.
 pub fn work(c: *Chat, new: ?usize) !void {
+    c.working.store(true, .release);
+    defer c.working.store(false, .release);
     const cuts = c.shortened;
     c.failed = .none;
     if (c.still) |s| s.take(c);

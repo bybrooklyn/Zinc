@@ -86,6 +86,7 @@ pub const Options = struct {
     log: ?*Log = null,
     peek: ?*Peek = null, // who watches it run
     peek_n: u32 = 0, // `Peek.begin` gave it
+    track: ?*Track = null, // the child and its output pipe, for a restart's hand-over (jobs.zig)
     aid: ?Aid = null, // `outside` alone: its `sudo` (chat/sudo.zig)
     held: ?held_zig.Held = null, // `root`, held open: this folder is worked in, whatever its path leads to by now
     hide: []const []const u8 = &.{}, // programs that cannot be started inside, by where they really are
@@ -169,6 +170,9 @@ pub const Peek = struct {
     }
 };
 
+/// A spawned command's pid and the fd its output is read from: filled in once it starts.
+pub const Track = struct { pid: c_int = -1, fd: c_int = -1 };
+
 pub const End = enum { exited, timeout, stopped };
 pub const Out = struct { text: []const u8, code: i32, end: End, ms: u64, connected: bool = false };
 
@@ -244,6 +248,10 @@ pub fn run(a: Allocator, io: std.Io, o: Options) !Out {
     var child = spawned catch |e| {
         if (join) |j| j.drop();
         return e;
+    };
+    if (o.track) |t| if (child.stdout) |so| {
+        t.pid = child.id.?;
+        t.fd = so.handle;
     };
     const net = if (join) |j| j.start(o.net == .open) else null;
     var out: Kept = .{};
@@ -365,6 +373,10 @@ fn runOutside(a: Allocator, io: std.Io, o: Options) !Out {
         .stderr = .ignore,
     });
     const pid = child.id.?;
+    if (o.track) |t| if (child.stdout) |so| {
+        t.pid = pid;
+        t.fd = so.handle;
+    };
     var out: Kept = .{};
     const end = pump(a, io, &child, &out, t0, o, .{ .group = if (o.leave) 0 else pid }) catch |e| {
         _ = libc.kill(-pid, .KILL);

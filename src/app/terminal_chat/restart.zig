@@ -1,13 +1,21 @@
-//! The program on disk is not the one running here: say so once, between turns, and
-//! `/restart` starts the new one with this chat, its mode and its model. Only at rest:
-//! typed or queued text is never taken away by it.
+//! The program on disk is not the one running here: say so once, and `/restart` takes
+//! this same process over in place (execve: same pid, terminal and children). The chat,
+//! what is typed and queued, the mode and model, background jobs and /remote are handed
+//! over in a nameless file; a forked child first asks the new program to read it, so a
+//! new program that cannot start leaves this chat standing. A model loaded in this
+//! process (`--local`) cannot be handed over: its weights are gone with the exec, and
+//! /restart says so and stays.
 const std = @import("std");
 const builtin = @import("builtin");
+const libc = @import("../../operating_systems/pc.zig").c;
+const pc = @import("../../operating_systems/pc.zig");
 const config = @import("../../config.zig");
 const os = @import("../../operating_systems/os.zig");
 const Chat = @import("repl.zig").Chat;
 const start = @import("saved_chats/start.zig");
 const Row = start.Row;
+const Sampler = @import("../../engine/text_generation/choosing_words/sampler.zig").SampleParams;
+const tl = @import("../../engine/text_generation/thinking/think_level.zig");
 
 /// What the executable file was when this chat began: replaced means another inode,
 /// or another size or time at the same path.
@@ -65,7 +73,7 @@ pub fn replaced(c: *Chat) bool {
 pub fn check(c: *Chat) !void {
     if (c.exe_told or !replaced(c)) return;
     c.exe_told = true;
-    try c.note("Zinc on disk has changed since this chat began. /restart starts the new one and goes on with this chat.", .{});
+    try c.note("Zinc on disk has changed since this chat began. /restart starts the new one here, without leaving this chat.", .{});
 }
 
 /// What mode the new program starts in, in the words --restart-mode takes.
@@ -74,19 +82,368 @@ pub fn modeOf(c: *const Chat) []const u8 {
     return if (k.yolo) "yolo" else if (k.planning) "plan" else if (k.mode == .manual) "manual" else "auto";
 }
 
-/// `/restart`. True: stay in this chat. False: leave it; the program starts anew on
-/// the new file (chat.zig's deferred `then`), resuming this conversation.
+// ---- what crosses the exec ----
+
+pub const LineS = struct { shown: []const u8 = "", pastes: []const []const u8 = &.{}, ours: bool = false };
+pub const RowS = struct { line: u32 = 0, from: u32 = 0, to: u32 = 0 };
+
+/// The composer's (or, cooked, nobody's): the line, the queue, the screen's text and
+/// the terminal's saved settings. Taken under the dock's lock, then frozen, so what
+/// stands there is what the new program draws.
+pub const Snap = struct {
+    typed: LineS = .{},
+    typed_cur: usize = 0,
+    queue: []const LineS = &.{},
+    open_idx: i64 = -1, // in `queue`: the one being changed in the line
+    draft: ?LineS = null, // what stood in the line under it
+    queue_held: bool = false,
+    kept: ?LineS = null, // the put-away draft (Ctrl+S)
+    now_cmds: []const []const u8 = &.{},
+    screen_b64: []const u8 = "", // the own screen's text, still standing in the terminal
+    screen_style_b64: []const u8 = "",
+    screen_width: usize = 0,
+    screen_rows: []const RowS = &.{},
+    termios_b64: []const u8 = "", // the terminal as it was before raw mode, and as raw
+    termios_raw_b64: []const u8 = "",
+    panel: bool = false, // a question stands: nothing is handed over under it
+};
+
+pub const JobS = struct {
+    id: u32 = 0,
+    name: []const u8 = "",
+    command: []const u8 = "",
+    tmp: []const u8 = "",
+    log_name: []const u8 = "",
+    pid: c_int = -1, // -1: already over
+    fd: c_int = -1, // its output pipe's read end, kept open across the exec
+    from_ms: i64 = 0,
+    told: bool = false,
+    said: bool = false,
+    heard: u64 = 0,
+    late: bool = false,
+    halted: bool = false,
+    got_text: []const u8 = "",
+    got_code: i32 = 0,
+    got_end: []const u8 = "exited",
+    got_ms: u64 = 0,
+    root: []const u8 = ".",
+};
+
+pub const SessS = struct { token: []const u8 = "", until: i64 = 0 };
+pub const EvS = struct { seq: u64 = 0, kind: []const u8 = "", data: []const u8 = "" };
+
+pub const RemoteS = struct {
+    port: u16 = 0,
+    bound: []const [4]u8 = &.{},
+    listeners: []const c_int = &.{},
+    secret: []const u8 = "", // base32, as remote-auth.json keeps it
+    last_step: ?u64 = null,
+    wrong: u32 = 0,
+    locked_until: i64 = 0,
+    next_lock_s: i64 = 300,
+    sessions: []const SessS = &.{},
+    events: []const EvS = &.{},
+    events_last: u64 = 0,
+};
+
+pub const State = struct {
+    v: u32 = 1,
+    pid: c_int = 0,
+    conv: []const u8 = "",
+    folder: []const u8 = "",
+    learn: bool = false,
+    use_model: []const u8 = "", // provider/model, when one answers from elsewhere
+    think: []const u8 = "",
+    show_thinking: bool = false,
+    system_user: []const u8 = "",
+    refill: []const u8 = "",
+    resume_work: bool = false, // a reply was interrupted: carry on by itself
+    remote_off: bool = false, // /remote was turned off here, whatever the setting says
+    params: Sampler = .{},
+    seed: ?u64 = null,
+    max_tokens: usize = 0,
+    snap: Snap = .{},
+    jobs: []const JobS = &.{},
+    jobs_last: u32 = 0,
+    jobs_before: u32 = 0,
+    remote: ?RemoteS = null,
+};
+
+/// The state this program was exec'd with, read at its start (chat.zig). Null: none.
+pub var handed: ?State = null;
+/// In a test build: the exec that `run` would have made, instead of making it
+/// (the state as the JSON that would cross, on the chat's allocator).
+pub var test_state_json: ?[]u8 = null;
+pub var test_then: ?start.Then = null;
+var bad_job: u32 = 0; // the running job that cannot be handed over, when building fails
+
+const env_name = "ZINC_RESTART_FD";
+
+/// A file with no name, for whoever reads it next: a memfd here, a deleted
+/// temp file where there is none. Null: no exec on this system.
+fn anonFd() ?c_int {
+    if (builtin.os.tag == .linux) {
+        const rc = std.os.linux.memfd_create("zinc-restart", 0);
+        return if (std.os.linux.errno(rc) == .SUCCESS) @intCast(rc) else null;
+    }
+    if (builtin.os.tag == .macos) {
+        var p = "/tmp/zinc-restart-XXXXXX".*;
+        const fd = mkstemp(&p);
+        if (fd < 0) return null;
+        _ = libc.unlink(&p);
+        return fd;
+    }
+    return null;
+}
+extern "c" fn mkstemp(template: [*:0]u8) c_int;
+
+fn writeAllFd(fd: c_int, bytes: []const u8) !void {
+    var at: usize = 0;
+    while (at < bytes.len) {
+        const n = libc.write(fd, bytes.ptr + at, bytes.len - at);
+        if (n <= 0) return error.WriteFailed;
+        at += @intCast(n);
+    }
+}
+
+fn readAllFd(fd: c_int, a: std.mem.Allocator) ![]u8 {
+    _ = libc.lseek(fd, 0, libc.SEEK.SET);
+    var out: std.ArrayList(u8) = .empty;
+    var buf: [65536]u8 = undefined;
+    while (true) {
+        const n = libc.read(fd, &buf, buf.len);
+        if (n < 0) return error.ReadFailed;
+        if (n == 0) break;
+        try out.appendSlice(a, buf[0..@intCast(n)]);
+        if (out.items.len > 256 << 20) return error.TooLarge;
+    }
+    return out.toOwnedSlice(a);
+}
+
+fn writeState(fd: c_int, a: std.mem.Allocator, st: *const State) !void {
+    const bytes = try std.json.Stringify.valueAlloc(a, st.*, .{});
+    defer a.free(bytes);
+    _ = libc.lseek(fd, 0, libc.SEEK.SET);
+    if (libc.ftruncate(fd, 0) != 0) return error.WriteFailed;
+    try writeAllFd(fd, bytes);
+    _ = libc.lseek(fd, 0, libc.SEEK.SET);
+}
+
+fn fdLive(fd: c_int) bool {
+    return fd >= 0 and libc.fcntl(fd, libc.F.GETFD, @as(c_int, 0)) >= 0;
+}
+
+fn validate(st: *const State, own_pid: bool) bool {
+    if (st.v != 1) return false;
+    if (own_pid and st.pid != libc.getpid()) return false;
+    if (st.conv.len >= 64 or st.folder.len == 0 or st.folder.len >= std.fs.max_path_bytes) return false;
+    for (st.jobs) |j| {
+        if (j.pid >= 0 and !(fdLive(j.fd) and j.log_name.len > 0)) return false;
+    }
+    if (st.remote) |r| {
+        if (r.listeners.len == 0 or r.port == 0) return false;
+        for (r.listeners) |fd| if (!fdLive(fd)) return false;
+    }
+    return true;
+}
+
+fn readState(fd: c_int, a: std.mem.Allocator, own_pid: bool) !State {
+    const bytes = try readAllFd(fd, a); // (kept: the parsed strings stand in it)
+    var st = try std.json.parseFromSliceLeaky(State, a, bytes, .{ .ignore_unknown_fields = true });
+    if (!validate(&st, own_pid)) return error.BadState;
+    return st;
+}
+
+/// `zn __restart-check`: can this program read the handed-over state? (main.zig)
+/// The probe child runs this and exits; the terminal and the chat are untouched.
+pub fn checkFd(fd: c_int, a: std.mem.Allocator) bool {
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    _ = readState(fd, ar.allocator(), false) catch return false;
+    return true;
+}
+
+/// At a restarted start: the state in the environment, read once and gone from
+/// there, so nothing this program starts inherits it.
+pub fn loadHanded(a: std.mem.Allocator) !State {
+    const v = libc.getenv(env_name) orelse return error.NoState;
+    const fd = std.fmt.parseInt(c_int, std.mem.span(v), 10) catch return error.NoState;
+    defer {
+        _ = pc.unsetenv(env_name.ptr);
+        _ = libc.close(fd);
+    }
+    return readState(fd, a, true);
+}
+
+fn setCloexec(fd: c_int, on: bool) void {
+    const fl = libc.fcntl(fd, libc.F.GETFD, @as(c_int, 0));
+    if (fl < 0) return;
+    const nf: c_int = if (on) fl | libc.FD_CLOEXEC else fl & ~@as(c_int, libc.FD_CLOEXEC);
+    _ = libc.fcntl(fd, libc.F.SETFD, nf);
+}
+
+/// The fds the state names stay open across the exec; put them back when staying.
+fn keepFds(st: *const State, fd: c_int, on: bool) void {
+    setCloexec(fd, on);
+    for (st.jobs) |j| if (j.fd >= 0) setCloexec(j.fd, on);
+    if (st.remote) |r| for (r.listeners) |l| setCloexec(l, on);
+}
+
+/// Ask the new program to read the state, in a child: true only on a clean yes.
+/// The child execs the new file and exits before touching anything else, so a
+/// failure here costs this chat nothing.
+fn probe(exe: [*:0]const u8) bool {
+    const pid = libc.fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        const argv: [3:null]?[*:0]const u8 = .{ exe, "__restart-check", null };
+        _ = libc.execve(exe, &argv, @ptrCast(libc.environ));
+        libc._exit(127);
+    }
+    const deadline = termNow() + 10_000;
+    while (true) {
+        var status: c_int = 0;
+        const r = libc.waitpid(pid, &status, 1); // WNOHANG
+        if (r == pid) return status & 0x7f == 0 and (status >> 8) & 0xff == 0;
+        if (r < 0) return false;
+        if (termNow() > deadline) {
+            _ = libc.kill(pid, .KILL);
+            _ = libc.waitpid(pid, &status, 0);
+            return false;
+        }
+        const req: libc.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
+        _ = libc.nanosleep(&req, null);
+    }
+}
+
+fn termNow() i64 {
+    var ts: libc.timespec = undefined;
+    _ = libc.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(ts.nsec, std.time.ns_per_ms);
+}
+
+/// The folder the new program works in (the learn chat's is its learning folder).
+fn folderOf(c: *Chat, a: std.mem.Allocator) ?[]const u8 {
+    if (c.learn_text.len > 0) {
+        if (c.coder) |k| return k.project.root;
+        if (c.home.len > 0) return std.fmt.allocPrint(a, "{s}/{s}/learning/lang/java", .{ c.home, config.dataDirName(c.io, c.home) }) catch return null;
+    }
+    if (c.coder) |k| return k.project.root; // (--cwd, when the chat was started with one)
+    return std.Io.Dir.cwd().realPathFileAlloc(c.io, ".", a) catch null;
+}
+
+/// The whole hand-over, from the chat as it stands on this thread.
+fn buildState(c: *Chat, a: std.mem.Allocator, snap: *const Snap) !?State {
+    var st: State = .{ .pid = libc.getpid(), .conv = c.conv_id orelse "", .folder = folderOf(c, a) orelse return null, .learn = c.learn_text.len > 0 };
+    st.snap = snap.*;
+    st.system_user = c.system_user;
+    st.refill = c.refill orelse "";
+    st.show_thinking = c.disp.show_thinking;
+    st.max_tokens = c.eng.knobs().max.*;
+    st.seed = c.eng.knobs().seed.*;
+    st.params = c.eng.knobs().params.*;
+    var tb: [24]u8 = undefined;
+    st.think = try a.dupe(u8, tl.name(&tb, c.convo.think));
+    if (c.eng == .remote) if (c.eng.remote.far()) |x| {
+        st.use_model = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.entry.id, x.model.id });
+    };
+    const last = if (c.convo.msgs.items.len > 0) c.convo.msgs.items[c.convo.msgs.items.len - 1] else null;
+    st.resume_work = c.working.load(.acquire) and (last == null or last.?.role != .assistant);
+    // background jobs: a running one crosses with its child and its output pipe
+    if (c.coder) |k| if (k.jobs) |s| {
+        s.lock();
+        const ptrs = try a.dupe(std.meta.Elem(@TypeOf(s.list.items)), s.list.items);
+        const last_id = s.last;
+        const before = s.before.load(.acquire);
+        s.busy.unlock();
+        st.jobs_last = last_id;
+        st.jobs_before = before;
+        var jobs: std.ArrayList(JobS) = .empty;
+        for (ptrs) |j| {
+            var js: JobS = .{
+                .id = j.id,
+                .name = j.name,
+                .command = j.o.command,
+                .tmp = j.o.tmp orelse "",
+                .log_name = j.log.name,
+                .from_ms = j.from,
+                .told = j.told,
+                .said = j.said,
+                .heard = j.heard,
+                .late = j.late,
+                .halted = j.halt.load(.acquire),
+                .root = k.project.root,
+            };
+            if (j.done.load(.acquire)) {
+                if (j.got) |r| {
+                    js.got_text = r.text;
+                    js.got_code = r.code;
+                    js.got_end = @tagName(r.end);
+                    js.got_ms = r.ms;
+                } else |_| {}
+            } else {
+                // a screen job reads a terminal, not a pipe: it cannot cross
+                if (j.o.screen != null or j.track.pid < 0 or j.track.fd < 0) {
+                    bad_job = j.id;
+                    return null;
+                }
+                js.pid = j.track.pid;
+                js.fd = j.track.fd;
+            }
+            try jobs.append(a, js);
+        }
+        st.jobs = jobs.items;
+    };
+    // /remote: its sockets, its secret and sign-ins, and what it has said
+    if (c.ctl) |ctl| {
+        if (ctl.srv) |srv| {
+            srv.auth_mu.lockUncancelable(c.io);
+            const auth = srv.cfg.auth.*;
+            srv.auth_mu.unlock(c.io);
+            var enc: [32]u8 = undefined;
+            const secret = @import("permissions/remote_auth.zig").base32Encode(&enc, &auth.secret);
+            var sess: std.ArrayList(SessS) = .empty;
+            for (auth.sessions) |s| if (s.active) try sess.append(a, .{ .token = try a.dupe(u8, &s.token), .until = s.until });
+            const kept = try srv.cfg.log.snapshot(a);
+            var evs: std.ArrayList(EvS) = .empty;
+            for (kept.events) |e| try evs.append(a, .{ .seq = e.seq, .kind = e.kind, .data = e.data });
+            const listeners = try a.alloc(c_int, srv.listeners.len);
+            for (srv.listeners, listeners) |f, *x| x.* = f;
+            st.remote = .{
+                .port = srv.port,
+                .bound = srv.bound,
+                .listeners = listeners,
+                .secret = try a.dupe(u8, secret),
+                .last_step = auth.last_step,
+                .wrong = auth.wrong,
+                .locked_until = auth.locked_until,
+                .next_lock_s = auth.next_lock_s,
+                .sessions = sess.items,
+                .events = evs.items,
+                .events_last = kept.seq,
+            };
+        } else st.remote_off = true;
+    }
+    return st;
+}
+
+/// `/restart`. True: stay in this chat (nothing was taken away). False is never
+/// returned: success is the exec itself, in this process, at once - between two
+/// steps of a running turn as much as at rest, with what is typed and queued
+/// handed over instead of refused.
 pub fn run(c: *Chat) !bool {
     if (builtin.os.tag == .windows or !start.Then.can) {
         try c.note("/restart is not available on this system. Leave with /exit and start zinc again to use the new program.", .{});
         return true;
     }
     if (!c.typed) {
-        try c.note("/restart only at this terminal, between turns. Nothing was restarted.", .{});
+        try c.note("/restart only at this terminal. Nothing was restarted.", .{});
         return true;
     }
-    if (c.refill != null or (if (c.held) |h| h.f(h.ctx) else false)) {
-        try c.note("Text waits to be sent, so nothing is restarted. Send it, or clear the line, then /restart.", .{});
+    if (c.eng == .local) {
+        // (a model loaded in this process dies with the exec; a server's or a
+        // provider's model is another process and answers there as here)
+        try c.note("/restart cannot keep this chat's model: it is loaded in this process (--local), and would have to load again with no way back. Leave with /exit and start zinc again to use the new program.", .{});
         return true;
     }
     if (!replaced(c)) {
@@ -98,34 +455,97 @@ pub fn run(c: *Chat) !bool {
     var ar: std.heap.ArenaAllocator = .init(c.gpa);
     defer ar.deinit();
     const a = ar.allocator();
-    // a learn chat's folder is the learning one the coder works in, not where `zinc learn`
-    // was typed; without a coder it is the one under this home's data folder (learn.zig).
     const learn = c.learn_text.len > 0;
-    const folder = blk: {
-        if (learn) {
-            if (c.coder) |k| break :blk k.project.root;
-            if (c.home.len > 0) break :blk std.fmt.allocPrint(a, "{s}/{s}/learning/lang/java", .{ c.home, config.dataDirName(c.io, c.home) }) catch {
-                try c.note("/restart: the learning folder could not be told. Stay here, or leave with /exit and start zinc again in it.", .{});
-                return true;
-            };
-        }
-        break :blk std.Io.Dir.cwd().realPathFileAlloc(c.io, ".", a) catch {
-            try c.note("/restart: this folder could not be told. Stay here, or leave with /exit and start zinc again in it.", .{});
-            return true;
-        };
+    const folder = folderOf(c, a) orelse {
+        try c.note("/restart: this folder could not be told. Stay here, or leave with /exit and start zinc again in it.", .{});
+        return true;
     };
-    var t = start.Then.of(&.{ .folder = folder, .id = c.conv_id orelse "" }) orelse {
+    var snap: Snap = .{};
+    if (c.restart_snap) |s| _ = try s.f(s.ctx, a, &snap);
+    if (snap.panel) {
+        try c.note("/restart: a question stands. Answer it first, then /restart.", .{});
+        return true;
+    }
+    var st = (try buildState(c, a, &snap)) orelse {
+        try c.note("/restart: background job {d} cannot be handed over (it runs on a screen). End it first, then /restart.", .{bad_job});
+        return true;
+    };
+    const fd = anonFd() orelse {
+        try c.note("/restart: no nameless file for the hand-over here. Stay here, or leave with /exit and start zinc again.", .{});
+        return true;
+    };
+    // every exit path below that stays puts the fds and the box back as they were
+    const stay = struct {
+        fn go(c_: *Chat, fd_: c_int, st_: *const State) void {
+            keepFds(st_, fd_, true);
+            _ = libc.close(fd_);
+            _ = pc.unsetenv(env_name.ptr);
+            if (c_.restart_freeze) |f| f.f(f.ctx, false);
+        }
+    }.go;
+    try writeState(fd, a, &st);
+    {
+        var nb: [16]u8 = undefined;
+        const n = std.fmt.bufPrintSentinel(&nb, "{d}", .{fd}, 0) catch unreachable;
+        _ = pc.setenv(env_name.ptr, n.ptr, 1);
+    }
+    keepFds(&st, fd, false);
+    var b: [std.fs.max_path_bytes:0]u8 = undefined;
+    const exe = pathOf(&b) orelse {
+        stay(c, fd, &st);
+        try c.note("/restart: this program's path could not be told. Nothing was restarted.", .{});
+        return true;
+    };
+    if (exe.len >= b.len) {
+        stay(c, fd, &st);
+        try c.note("/restart: this program's path does not fit. Nothing was restarted.", .{});
+        return true;
+    }
+    if (@intFromPtr(exe.ptr) != @intFromPtr(&b)) @memcpy(b[0..exe.len], exe);
+    b[exe.len] = 0;
+    var t = start.Then.of(&.{ .folder = folder, .id = st.conv }) orelse {
+        stay(c, fd, &st);
         try c.note("/restart: this folder or chat name does not fit. Stay here, or leave with /exit and start zinc again.", .{});
         return true;
     };
     t.setMode(modeOf(c));
     t.learn = learn;
-    start.then = t;
-    try c.note("Restarting with the new Zinc. This chat goes on there, with its mode and model.", .{});
-    return false;
+    t.handover = true;
+    if (st.use_model.len > 0) t.setUse(st.use_model);
+    if (builtin.is_test) { // (exec'ing the test binary would restart the tests)
+        if (test_state_json) |old| c.gpa.free(old);
+        test_state_json = std.json.Stringify.valueAlloc(c.gpa, st, .{}) catch null;
+        test_then = t;
+        stay(c, fd, &st);
+        return true;
+    }
+    if (!probe(&b)) {
+        stay(c, fd, &st);
+        try c.note("/restart: the new Zinc could not start here, or could not read what was handed to it. Nothing was restarted: this chat goes on as it was.", .{});
+        return true;
+    }
+    try c.note("Restarting with the new Zinc, in place. This chat goes on there, with its text, queue, mode, model, background jobs and /remote; a reply that was running goes on by itself.", .{});
+    if (c.restart_freeze) |f| f.f(f.ctx, true);
+    {
+        const req: libc.timespec = .{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
+        _ = libc.nanosleep(&req, null); // (let the box finish the keys it had read)
+    }
+    // the box stands still now: take the last snapshot, with what was typed since
+    if (c.restart_snap) |s| {
+        snap = .{};
+        _ = try s.f(s.ctx, a, &snap);
+    }
+    if (try buildState(c, a, &snap)) |st2| {
+        st = st2;
+        try writeState(fd, a, &st);
+    }
+    t.go(c.gpa, start.my_args); // only ever returns when the exec itself failed
+    stay(c, fd, &st);
+    try c.note("/restart: the new Zinc could not be started over this chat. Nothing was restarted: this chat goes on as it was.", .{});
+    return true;
 }
 
-test "restart: a replaced program is told once, and a restart keeps folder, chat, mode and model by resuming it" {
+test "restart: a replaced program is told once; the hand-over names folder, chat and mode, and carries typed text and the queue" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const t = std.testing;
     const a = t.allocator;
@@ -148,31 +568,114 @@ test "restart: a replaced program is told once, and a restart keeps folder, chat
     try check(&c);
     try t.expect(std.mem.indexOf(u8, out.written(), "has changed") == null); // not replaced yet
     try tmp.dir.writeFile(io, .{ .sub_path = "zn", .data = "new program, longer" });
-    // a file at the same path that is another one: replaced, said once
     try check(&c);
     try t.expect(std.mem.indexOf(u8, out.written(), "has changed") != null and std.mem.indexOf(u8, out.written(), "/restart") != null);
     const said = out.written().len;
     try check(&c);
     try t.expectEqual(said, out.written().len); // and not again
-    // queued text: nothing restarts, and the chat stays
-    const Held = struct {
-        fn yes(_: *anyopaque) bool {
+    // typed text and a queue ride along instead of refusing the restart
+    const SnapOf = struct {
+        fn f(_: *anyopaque, aa_: std.mem.Allocator, s: *Snap) anyerror!bool {
+            var q: std.ArrayList(LineS) = .empty;
+            try q.append(aa_, .{ .shown = "queued one" });
+            try q.append(aa_, .{ .shown = "queued two", .ours = true });
+            s.typed = .{ .shown = "half a th", .pastes = &.{} };
+            s.typed_cur = 9;
+            s.queue = q.items;
             return true;
         }
     };
     var dummy: u8 = 0;
-    c.held = .{ .ctx = &dummy, .f = Held.yes };
-    try t.expect(try run(&c));
-    try t.expect(start.then == null);
-    try t.expect(std.mem.indexOf(u8, out.written(), "waits to be sent") != null);
-    c.held = null;
-    // at rest: it leaves this chat, and the new program is to resume it (no id here: none saved yet)
-    defer start.then = null;
-    try t.expect(!try run(&c));
-    try t.expect(start.then != null and !start.then.?.chat);
-    try t.expectEqualStrings("auto", start.then.?.modeText());
+    c.restart_snap = .{ .ctx = &dummy, .f = SnapOf.f };
+    defer c.restart_snap = null;
+    try t.expect(try run(&c)); // (in a test it stays, with the exec recorded)
+    try t.expect(test_state_json != null and test_then != null);
+    defer test_state_json = null;
+    defer a.free(test_state_json.?);
+    defer test_then = null;
+    const st = try std.json.parseFromSliceLeaky(State, aa, test_state_json.?, .{ .ignore_unknown_fields = true });
+    try t.expectEqualStrings("half a th", st.snap.typed.shown);
+    try t.expectEqual(@as(usize, 9), st.snap.typed_cur);
+    try t.expectEqual(@as(usize, 2), st.snap.queue.len);
+    try t.expectEqualStrings("queued two", st.snap.queue[1].shown);
+    try t.expect(st.snap.queue[1].ours);
+    try t.expect(!st.resume_work); // nothing was running
+    try t.expect(test_then.?.handover);
+    try t.expectEqualStrings("auto", test_then.?.modeText());
     try t.expectEqualStrings("/tmp", stripDeleted("/tmp (deleted)")[0..4]);
     try t.expectEqualStrings("/tmp", stripDeleted("/tmp"));
+    // a question standing: nothing is handed over
+    const PanelSnap = struct {
+        fn f(_: *anyopaque, _: std.mem.Allocator, s: *Snap) anyerror!bool {
+            s.panel = true;
+            return true;
+        }
+    };
+    c.restart_snap = .{ .ctx = &dummy, .f = PanelSnap.f };
+    try t.expect(try run(&c));
+    try t.expect(test_state_json != null); // (still the first exec: none was recorded anew)
+}
+
+test "restart: the handed-over state reads back whole, and a corrupt one is refused" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    const fd = anonFd() orelse return error.SkipZigTest;
+    defer _ = libc.close(fd);
+    var st: State = .{
+        .pid = libc.getpid(),
+        .conv = "c9",
+        .folder = "/a/site",
+        .think = "low",
+        .show_thinking = true,
+        .system_user = "be brief",
+        .resume_work = true,
+        .seed = 42,
+        .max_tokens = 900,
+        .params = .{ .temperature = 0.7, .given = 1 },
+        .snap = .{ .typed = .{ .shown = "draft", .pastes = &.{"long paste"} }, .screen_b64 = "aGVsbG8=", .screen_width = 100 },
+        .jobs_last = 3,
+        .jobs_before = 1,
+    };
+    st.jobs = &.{.{ .id = 2, .name = "build", .command = "make", .tmp = "/tmp/t", .log_name = "job-2.txt", .pid = libc.getpid(), .fd = fd, .told = true }};
+    st.remote = .{ .port = 4567, .bound = &.{.{ 127, 0, 0, 1 }}, .listeners = &.{fd}, .secret = "MY", .sessions = &.{.{ .token = "abc", .until = 9 }} };
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    try writeState(fd, ar.allocator(), &st);
+    const back = try readState(fd, ar.allocator(), true);
+    try t.expectEqualStrings("c9", back.conv);
+    try t.expectEqualStrings("low", back.think);
+    try t.expect(back.show_thinking and back.resume_work);
+    try t.expectEqual(@as(?u64, 42), back.seed);
+    try t.expectEqual(@as(usize, 900), back.max_tokens);
+    try t.expect(back.params.temperature == 0.7 and back.params.given == 1);
+    try t.expectEqualStrings("long paste", back.snap.typed.pastes[0]);
+    try t.expectEqualStrings("aGVsbG8=", back.snap.screen_b64);
+    try t.expectEqual(@as(u32, 3), back.jobs_last);
+    try t.expectEqualStrings("build", back.jobs[0].name);
+    try t.expect(back.jobs[0].pid == libc.getpid());
+    try t.expectEqual(@as(u16, 4567), back.remote.?.port);
+    try t.expectEqualStrings("abc", back.remote.?.sessions[0].token);
+    try t.expect(checkFd(fd, a)); // (the probe's read)
+    // another pid, or nonsense: refused
+    st.pid = libc.getpid() + 1;
+    try writeState(fd, ar.allocator(), &st);
+    try t.expectError(error.BadState, readState(fd, ar.allocator(), true));
+    try t.expect(checkFd(fd, a)); // (the probe does not know the pid)
+    try writeAllFd(fd, "not json at all");
+    _ = libc.lseek(fd, 0, libc.SEEK.SET);
+    try t.expect(!checkFd(fd, a));
+    if (readState(fd, ar.allocator(), false)) |_| return error.TestUnexpectedResult else |_| {}
+}
+
+test "restart: the probe believes only a clean exit" {
+    if (builtin.os.tag == .windows or builtin.os.tag == .macos) return error.SkipZigTest;
+    const yes: [*:0]const u8 = "/bin/true";
+    const no: [*:0]const u8 = "/bin/false";
+    const gone: [*:0]const u8 = "/no/such/program";
+    try std.testing.expect(probe(yes));
+    try std.testing.expect(!probe(no));
+    try std.testing.expect(!probe(gone));
 }
 
 test "restart: a learn chat restarts in its learning folder, as a learn chat" {
@@ -195,7 +698,7 @@ test "restart: a learn chat restarts in its learning folder, as a learn chat" {
     var c = Chat.init(a, io, .{ .remote = &r }, &out.writer, false);
     defer c.deinit();
     c.typed = true;
-    c.learn_text = "TEACH: one idea, then the learner does something."; // what `zinc learn` set (chat.zig)
+    c.learn_text = "TEACH: one idea, then the learner does something.";
     c.home = home;
     c.conv_id = try a.dupe(u8, "c9");
     const Project = @import("../../agent_tools/files/project.zig").Project;
@@ -203,22 +706,24 @@ test "restart: a learn chat restarts in its learning folder, as a learn chat" {
     k.mode = .auto;
     defer k.deinit();
     c.coder = &k;
-    defer c.coder = null; // before Chat.deinit, which does not own the coder
+    defer c.coder = null;
     c.exe_stamp = Stamp.of(io, exe);
-    defer c.exe_stamp.?.path = ""; // the arena's slice: Chat.deinit must not free it
+    defer c.exe_stamp.?.path = "";
     try tmp.dir.writeFile(io, .{ .sub_path = "zn", .data = "new program, longer" });
-    defer start.then = null;
-    try t.expect(!try run(&c)); // it leaves this chat for the new program
-    try t.expect(start.then != null);
-    try t.expect(start.then.?.learn);
-    try t.expectEqualStrings(k.project.root, std.mem.sliceTo(&start.then.?.folder, 0));
+    defer {
+        if (test_state_json) |j| a.free(j);
+        test_state_json = null;
+    }
+    defer test_then = null;
+    try t.expect(try run(&c));
+    try t.expect(test_then != null and test_then.?.learn);
+    try t.expectEqualStrings(k.project.root, std.mem.sliceTo(&test_then.?.folder, 0));
     try t.expect(std.mem.endsWith(u8, k.project.root, "/learning/lang/java"));
-    // without a coder, the learning folder is the one under the home's data folder
     c.coder = null;
     try tmp.dir.writeFile(io, .{ .sub_path = "zn", .data = "newer program, longer still" });
-    try t.expect(!try run(&c));
-    try t.expect(start.then.?.learn);
-    try t.expectEqualStrings(try std.fs.path.join(aa, &.{ home, ".zinc/learning/lang/java" }), std.mem.sliceTo(&start.then.?.folder, 0));
+    try t.expect(try run(&c));
+    try t.expect(test_then.?.learn);
+    try t.expectEqualStrings(try std.fs.path.join(aa, &.{ home, ".zinc/learning/lang/java" }), std.mem.sliceTo(&test_then.?.folder, 0));
 }
 
 test "restart: the stamp tells a rewritten file from the same one" {
