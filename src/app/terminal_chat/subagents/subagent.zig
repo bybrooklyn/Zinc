@@ -90,6 +90,7 @@ const Got = struct { ok: bool = true, stop: bool = false, text: []const u8 };
 pub const Shared = struct {
     mu: std.Io.Mutex = .init,
     asking: std.Io.Mutex = .init,
+    asking_n: std.atomic.Value(usize) = .init(0), // those waiting for the user's answer, `asking` held (`waitSome`)
 };
 
 /// Start every task among a reply's calls, in the background. What each gets is settled here,
@@ -220,17 +221,20 @@ pub const Team = struct {
     /// Wait for the first finish, then a short quiet (30 ms) for ones finishing right behind it.
     pub fn waitFirst(t: *Team) void {
         if (t.direct) return t.work();
-        t.waitSome();
+        t.waitSome(true);
     }
 
-    /// A command that may write runs, or waits for its turn (apart.zig).
-    fn writingOn(c: *Chat) bool {
+    /// A command that may write runs, or waits for its turn (apart.zig). Waiting for the user's
+    /// yes batches behind the first report; a report already due is not held for it (`take`).
+    fn writingOn(c: *Chat, first: bool) bool {
         const k = c.coder orelse return false;
-        return k.project.writing or k.project.turn_wait > 0;
+        const busy = k.project.writing or k.project.turn_wait > 0;
+        const asking = c.crew_gate.asking_n.load(.acquire) > 0;
+        return if (first) busy or asking else busy and !asking;
     }
 
     /// Wait until at least one is over (or the user stopped it), then for a quiet spell.
-    fn waitSome(t: *Team) void {
+    fn waitSome(t: *Team, first: bool) void {
         if (t.jobs.len == 0) return;
         const c = t.c;
         while (t.finished.load(.acquire) == 0) {
@@ -247,8 +251,8 @@ pub const Team = struct {
             if (now != seen) {
                 seen = now;
                 last = at;
-            } else if (writingOn(c)) {
-                last = at; // a writing command runs, or waits for its turn: its report is right behind
+            } else if (writingOn(c, first)) {
+                last = at; // a writing command runs or waits its turn, or one waits for the user's yes (standing aside meanwhile): its report is right behind
             } else if (@divTrunc(at - last, std.time.ns_per_ms) >= 30) return;
         }
     }
@@ -340,7 +344,7 @@ pub fn take(c: *Chat, wait: bool) !bool {
                 due = true;
             };
             if (due) {
-                t.waitSome();
+                t.waitSome(false);
                 break;
             }
         }
@@ -421,6 +425,7 @@ pub const Gate = struct {
         if (!g.asked) return;
         g.asked = false;
         g.c.crew_gate.asking.unlock(g.c.io);
+        _ = g.c.crew_gate.asking_n.fetchSub(1, .acq_rel);
     }
 
     fn out(g: *Gate) void {
@@ -443,6 +448,7 @@ pub const Gate = struct {
         g.out();
         g.c.crew_gate.asking.lockUncancelable(g.c.io);
         g.asked = true;
+        _ = g.c.crew_gate.asking_n.fetchAdd(1, .acq_rel);
         g.back();
     }
 
@@ -845,12 +851,14 @@ const Quiet = struct {
         if (in) apart(q, true);
         q.t.c.crew_gate.asking.lockUncancelable(q.t.c.io);
         q.asks = true;
+        _ = q.t.c.crew_gate.asking_n.fetchAdd(1, .acq_rel);
         if (in) apart(q, false);
     }
     fn asked(q: *Quiet) void {
         if (!q.asks) return;
         q.asks = false;
         q.t.c.crew_gate.asking.unlock(q.t.c.io);
+        _ = q.t.c.crew_gate.asking_n.fetchSub(1, .acq_rel);
     }
 
     fn lock(q: *Quiet) void {
