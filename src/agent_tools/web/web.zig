@@ -50,17 +50,15 @@ pub fn get(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options) !P
 }
 
 /// As `get`, plus an external abandon flag: when set, the fetch is cancelled
-/// at once (error.Canceled) instead of waiting out the deadline. The search
-/// race needs this because Io.Group cancellation cannot interrupt a blocking
-/// fetch on another thread promptly: a flag polled beside the wait can. A
-/// cancelled future is NOT awaited (await would wait out the worker and
-/// re-raise its error, masking ours); the caller (the search race) joins its
-/// own threads, and the worker's arena outlives it there.
+/// (error.Canceled) instead of waiting out the deadline. The search race
+/// needs this because Io.Group cancellation cannot interrupt a blocking
+/// fetch on another thread promptly: a flag polled beside the wait can.
+/// The cancelled worker is awaited before returning (abandon), so no future
+/// or thread is left running on the caller's arena; its error is discarded,
+/// never masking the cancel reason.
 ///
-/// A failed sleep means this task was cancelled: the worker is cancelled and
-/// Canceled returned at once. (Breaking out and awaiting instead would wait
-/// out the still-running worker to its own deadline.) await() runs only
-/// once the worker has finished, so it returns at once.
+/// A failed sleep means this task was cancelled: the worker is cancelled
+/// and awaited the same way.
 pub fn getFlag(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, abandoned: ?*std.atomic.Value(bool)) !Page {
     var done: std.atomic.Value(bool) = .init(false);
     var head_at: std.atomic.Value(i64) = .init(-1);
@@ -71,19 +69,19 @@ pub fn getFlag(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options
     var waited: u64 = 0;
     while (!done.load(.acquire)) : (waited = nowMs() - t0) {
         if ((if (abandoned) |ab| ab.load(.acquire) else false) or @import("../undo/listing.zig").Halt.now(o.halt)) {
-            _ = fut.cancel(io) catch {};
+            abandon(fut, io);
             return error.Canceled;
         }
         if (o.first_byte_ms > 0 and head_at.load(.acquire) < 0 and waited >= o.first_byte_ms) {
-            _ = fut.cancel(io) catch {};
+            abandon(fut, io);
             return error.FirstByteTimeout;
         }
         if (waited >= o.timeout_ms) {
-            _ = fut.cancel(io) catch {};
+            abandon(fut, io);
             return error.Timeout;
         }
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {
-            _ = fut.cancel(io) catch {};
+            abandon(fut, io);
             return error.Canceled;
         };
         // No io.checkCancel here: the caller's own cancellation reaches this
@@ -92,6 +90,14 @@ pub fn getFlag(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options
         // — the search race's Group.)
     }
     return fut.await(io);
+}
+
+/// Cancel the fetch and await its worker, so nothing outlives the caller's
+/// arena; the worker's own error (the cancel) is discarded.
+fn abandon(fut0: anytype, io: std.Io) void {
+    var fut = fut0;
+    _ = fut.cancel(io) catch {};
+    _ = fut.await(io) catch {};
 }
 
 fn worker(arena: std.mem.Allocator, io: std.Io, url: []const u8, o: Options, done: *std.atomic.Value(bool), head_at: *std.atomic.Value(i64)) anyerror!Page {

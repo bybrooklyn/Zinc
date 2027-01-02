@@ -87,6 +87,10 @@ fn pdftotext(a: std.mem.Allocator, io: std.Io, data: []const u8) ![]const u8 {
 /// run_code sandbox (no host files but /usr and a throwaway workspace holding the PDF),
 /// with a wall-clock cap; where there is no sandbox it does not run at all.
 fn pdftotextLimited(a: std.mem.Allocator, io: std.Io, data: []const u8, limit: usize) ![]const u8 {
+    return pdftotextWithin(a, io, data, limit, 30_000); // the deadline: a crafted PDF must not hang the thread
+}
+
+fn pdftotextWithin(a: std.mem.Allocator, io: std.Io, data: []const u8, limit: usize, wall_ms: u32) ![]const u8 {
     const sandbox = @import("../sandbox/sandbox.zig");
     const libc = @import("../../operating_systems/pc.zig").c;
     var rnd: [8]u8 = undefined;
@@ -101,7 +105,7 @@ fn pdftotextLimited(a: std.mem.Allocator, io: std.Io, data: []const u8, limit: u
         .workspace = dir,
         .language = .bash,
         .code = "pdftotext -layout in.pdf -",
-        .limits = .{ .wall_ms = 30_000, .cpu_s = 30, .output_bytes = limit },
+        .limits = .{ .wall_ms = wall_ms, .cpu_s = 30, .output_bytes = limit },
     }) catch |e| return if (e == error.OutOfMemory) e else error.PdftotextFailed;
     defer r.deinit(a);
     if (r.timed_out or r.exit_code != 0) return error.PdftotextFailed;
@@ -213,6 +217,8 @@ test "pdftotext runs in the sandbox and reads a PDF the built-in passes over" {
     try std.testing.expect(std.mem.indexOf(u8, got, "Hello sandbox") != null);
     // junk under the same cap is a failure, not a hang
     try std.testing.expectError(error.PdftotextFailed, pdftotext(aa, io, "%PDF-1.4 garbage"));
+    // a 1 ms wall on a good PDF: the deadline fires (spawn alone takes longer)
+    try std.testing.expectError(error.PdftotextFailed, pdftotextWithin(aa, io, pdfdata, 1 << 20, 1));
 }
 
 test "docx: a zip without word/document.xml is NotDocx; junk is NotZip" {

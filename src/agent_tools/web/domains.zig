@@ -59,40 +59,30 @@ fn matches(entry: []const u8, url: []const u8, fetch: bool) bool {
     return glob(entry[eh.len..], path);
 }
 
-/// `pat` matches a prefix of `s`; `*` matches any run. Iterative with one
-/// remembered star: the naive recursion is exponential on patterns like
-/// `/*a*a*a*a*b` against a long run of a's.
+/// `pat` matches a prefix of `s`; `*` matches any run. Linear: the first
+/// segment is anchored, each later segment is found once, in order, with the
+/// earliest match (any later match leaves less room, never more).
 fn glob(pat: []const u8, s: []const u8) bool {
     @setRuntimeSafety(true);
     if (pat.len == 0) return true;
     var p: usize = 0;
     var t: usize = 0;
-    var star: usize = std.math.maxInt(usize); // pattern index of the last '*'
-    var mark: usize = 0; // `s` index that star has consumed up to
-    while (t < s.len) {
-        if (p < pat.len and (pat[p] == '*' or pat[p] == s[t])) {
-            if (pat[p] == '*') {
-                star = p;
-                mark = t;
-                p += 1;
-            } else {
-                p += 1;
-                t += 1;
-            }
-            if (p == pat.len) return true;
-            continue;
-        }
-        if (star != std.math.maxInt(usize)) {
-            p = star + 1;
-            mark += 1;
-            t = mark;
-            if (p == pat.len) return true;
-            continue;
-        }
-        return false;
+    if (pat[0] != '*') {
+        const end = std.mem.indexOfScalar(u8, pat, '*') orelse pat.len;
+        if (s.len < end or !std.mem.eql(u8, pat[0..end], s[0..end])) return false;
+        p = end;
+        t = end;
     }
-    while (p < pat.len and pat[p] == '*') p += 1;
-    return p == pat.len;
+    while (p < pat.len) {
+        while (p < pat.len and pat[p] == '*') p += 1;
+        if (p == pat.len) return true;
+        const end = std.mem.indexOfScalarPos(u8, pat, p, '*') orelse pat.len;
+        const seg = pat[p..end];
+        const at = std.mem.indexOf(u8, s[t..], seg) orelse return false;
+        t += at + seg.len;
+        p = end;
+    }
+    return true;
 }
 
 test "domains: subdomains, paths, wildcards, fetch on the domain alone" {
@@ -162,4 +152,20 @@ test "domains: many stars in a path do not blow up (glob is not exponential)" {
     // stars match any run (including empty), so seven a's each eat one 'a'
     try std.testing.expect(d.allows("https://blog.org/xxaaaaaaab", false));
     try std.testing.expect(!d.allows("https://blog.org/xxaaaaaaa", false));
+    // consecutive stars, a trailing star, and the anchored first segment
+    try std.testing.expect((Domains{ .allowed = &.{"blog.org/**"} }).allows("https://blog.org/anything", false));
+    try std.testing.expect((Domains{ .allowed = &.{"blog.org/a**b"} }).allows("https://blog.org/axxb", false));
+    try std.testing.expect(!(Domains{ .allowed = &.{"blog.org/ab*"} }).allows("https://blog.org/xab", false));
+    // a long literal segment after a star: found in one scan, not rescanned per retry
+    var seg_buf: [200]u8 = undefined;
+    @memset(&seg_buf, 'a');
+    const seg = seg_buf[0..];
+    const hit = try std.fmt.allocPrint(std.testing.allocator, "https://blog.org/{s}b", .{seg});
+    defer std.testing.allocator.free(hit);
+    const miss = try std.fmt.allocPrint(std.testing.allocator, "https://blog.org/{s}", .{seg});
+    defer std.testing.allocator.free(miss);
+    const long: Domains = .{ .allowed = &.{try std.fmt.allocPrint(std.testing.allocator, "blog.org/*{s}b", .{seg})} };
+    defer std.testing.allocator.free(long.allowed[0]);
+    try std.testing.expect(long.allows(hit, false));
+    try std.testing.expect(!long.allows(miss, false));
 }
