@@ -109,7 +109,7 @@ fn parseJson(alloc: std.mem.Allocator, body: []const u8) !?Parsed {
     const at = std.mem.indexOf(u8, body, n.string) orelse return null; // escaped names fall through
     const a = field(p.value, "arguments") orelse field(p.value, "parameters");
     const args: []u8 = switch (a orelse .null) {
-        .object => try std.json.Stringify.valueAlloc(alloc, a.?, .{}),
+        .object => if (pyjson.deeperThan(a.?, pyjson.max_depth)) try alloc.dupe(u8, "{}") else try std.json.Stringify.valueAlloc(alloc, a.?, .{}),
         .string => |s| if (isJsonObject(alloc, s)) try alloc.dupe(u8, s) else try alloc.dupe(u8, "{}"),
         else => try alloc.dupe(u8, "{}"),
     };
@@ -386,4 +386,22 @@ test "a missing '>' after the name, a '<function=' inside JSON, parameters after
     defer two.deinit(alloc);
     try std.testing.expectEqualStrings("read_file", two.name);
     try std.testing.expectEqualStrings("{\"path\": \"a\"}", two.arguments);
+}
+
+test "arguments nested past pyjson's depth cap become {}" {
+    const alloc = std.testing.allocator;
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(alloc);
+    try body.appendSlice(alloc, "{\"name\":\"f\",\"arguments\":{\"x\":");
+    try body.appendNTimes(alloc, '[', 200);
+    try body.append(alloc, '1');
+    try body.appendNTimes(alloc, ']', 200);
+    try body.appendSlice(alloc, "}}");
+    const c = try parse(alloc, body.items, null);
+    defer c.deinit(alloc);
+    try std.testing.expectEqualStrings("{}", c.arguments);
+    // shallow nesting is kept
+    const ok = try parse(alloc, "{\"name\":\"f\",\"arguments\":{\"x\":[[1]]}}", null);
+    defer ok.deinit(alloc);
+    try std.testing.expectEqualStrings("{\"x\":[[1]]}", ok.arguments);
 }

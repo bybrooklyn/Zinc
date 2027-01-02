@@ -221,8 +221,10 @@ pub const Config = struct {
         if (c.numLayers() == 0 or c.numLayers() > xl.max_layers) return bad;
         if (c.num_experts > xl.max_experts) return bad;
         // CPU kernels hold fixed buffers indexed by these widths: moe.zig/bpx.zig [8192]
-        // activation rows (hidden and moe_inter), attn.zig attendGroup [16] head rows.
-        if (c.hidden_size > 8192 or c.moe_inter > 8192) return bad;
+        // activation rows (hidden, moe and shared inter), attn.zig attendGroup [16] head rows.
+        // Prefill casts shared_inter*chunk and the step casts hidden*hc_count to u32.
+        if (c.hidden_size > 8192 or c.moe_inter > 8192 or c.shared_inter > 8192) return bad;
+        if (c.hc_count > 64) return bad;
         if (c.num_heads > 16 or c.num_kv_heads > 16 or c.head_dim > 256) return bad;
         if (c.moe_inter == 0) {
             diag.set("config.json: 'moe_intermediate_size' must be > 0", .{});
@@ -398,9 +400,23 @@ test "config: widths past the CPU kernels' fixed buffers are refused" {
     try expectBadConfig(a, tiny, "\"hidden_size\": 48", "\"hidden_size\": 8193");
     try expectBadConfig(a, tiny, "\"moe_intermediate_size\": 20", "\"moe_intermediate_size\": 8193");
     // attn.zig attendGroup: max_s/row/inv are [16], widened blocks are [16]V16 (head_dim/16)
+    try expectBadConfig(a, tiny, "\"shared_expert_intermediate_size\": 24", "\"shared_expert_intermediate_size\": 8193");
+    // hidden*hc_count is cast to u32 on the step (devstep fused); share a cap with it
+    try expectBadConfig(a, tiny, "\"hc_count\": 4", "\"hc_count\": 65");
     try expectBadConfig(a, tiny, "\"num_attention_heads\": 4", "\"num_attention_heads\": 17");
     try expectBadConfig(a, tiny, "\"num_key_value_heads\": 2", "\"num_key_value_heads\": 17");
     try expectBadConfig(a, tiny, "\"head_dim\": 32", "\"head_dim\": 257");
+    // the caps themselves parse
+    for ([2][2][]const u8{
+        .{ "\"shared_expert_intermediate_size\": 24", "\"shared_expert_intermediate_size\": 8192" },
+        .{ "\"hc_count\": 4", "\"hc_count\": 64" },
+    }) |r| {
+        const atcap = try std.mem.replaceOwned(u8, a, tiny, r[0], r[1]);
+        defer a.free(atcap);
+        const cfg = try Config.parse(a, atcap);
+        a.free(cfg.layer_kinds);
+        a.free(cfg.ple_layer_ids);
+    }
 }
 
 test "config: zero moe/shared widths and bad eps/theta are refused by name" {

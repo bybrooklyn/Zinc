@@ -8,6 +8,7 @@ const tools = @import("../../agent_tools/tools.zig");
 const cs = @import("conv_store.zig");
 const ct = @import("conv_turn.zig");
 const shutdown = @import("../../operating_systems/shutdown.zig");
+const pyjson = @import("../../engine/tokenizer/pyjson.zig");
 const Value = std.json.Value;
 const monoNs = @import("../../engine/models/qwen4/model.zig").Session.monoNs;
 
@@ -191,6 +192,13 @@ pub fn lastAttachments(a: std.mem.Allocator, msgs: []const Value) ![]const []con
     return &.{};
 }
 
+/// A step's arguments as JSON; past pyjson's depth cap (a crafted import nests
+/// however deep) they become {}, so stringify never recurses unbounded.
+fn argsJson(a: std.mem.Allocator, v: Value) ![]const u8 {
+    if (pyjson.deeperThan(v, pyjson.max_depth)) return a.dupe(u8, "{}");
+    return std.json.Stringify.valueAlloc(a, v, .{});
+}
+
 /// The stored steps of an assistant message as the OpenAI messages before its answer: an
 /// assistant message with the calls, then one tool message per result.
 pub fn writeSteps(j: *std.json.Stringify, a: std.mem.Allocator, steps: []const Value) !void {
@@ -205,7 +213,7 @@ pub fn writeSteps(j: *std.json.Stringify, a: std.mem.Allocator, steps: []const V
     try j.objectField("tool_calls");
     try j.beginArray();
     for (steps) |s| if (s == .object) {
-        const args = try std.json.Stringify.valueAlloc(a, s.object.get("args") orelse Value{ .object = .empty }, .{});
+        const args = try argsJson(a, s.object.get("args") orelse Value{ .object = .empty });
         try j.write(.{ .id = cs.str(s.object, "id") orelse "", .type = "function", .function = .{ .name = cs.str(s.object, "name") orelse "", .arguments = args } });
     };
     try j.endArray();
@@ -228,7 +236,7 @@ fn writeRound(j: *std.json.Stringify, a: std.mem.Allocator, content: []const u8,
     try j.objectField("tool_calls");
     try j.beginArray();
     for (steps) |s| {
-        const args = try std.json.Stringify.valueAlloc(a, s.object.get("args") orelse Value{ .object = .empty }, .{});
+        const args = try argsJson(a, s.object.get("args") orelse Value{ .object = .empty });
         try j.write(.{ .id = cs.str(s.object, "id") orelse "", .type = "function", .function = .{ .name = cs.str(s.object, "name") orelse "", .arguments = args } });
     }
     try j.endArray();
@@ -512,4 +520,32 @@ test "a step's label and the turn's times never reach the model; old chats lack 
     const args = try std.json.parseFromSliceLeaky(Value, a, "{\"url\":\"x\"}", .{});
     try std.testing.expectEqualStrings("Could not read \u{201c}x\u{201d}", try tools.loop.doneLabel(a, "fetch_url", args, false));
     try std.testing.expectEqualStrings("Used mcp_x", try tools.loop.doneLabel(a, "mcp_x", args, true));
+}
+
+test "writeReply: step arguments nested past pyjson's depth cap become {}" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var deep: Value = .{ .integer = 1 };
+    for (0..200) |_| {
+        var arr = std.json.Array.init(a);
+        try arr.append(deep);
+        deep = .{ .array = arr };
+    }
+    var s: std.json.ObjectMap = .empty;
+    try s.put(a, "id", .{ .string = "c1" });
+    try s.put(a, "name", .{ .string = "fetch_url" });
+    try s.put(a, "args", deep);
+    var steps = std.json.Array.init(a);
+    try steps.append(.{ .object = s });
+    var o: std.json.ObjectMap = .empty;
+    try o.put(a, "tools", .{ .array = steps });
+    var w: std.Io.Writer.Allocating = .init(a);
+    var j: std.json.Stringify = .{ .writer = &w.writer };
+    try j.beginArray();
+    try writeReply(&j, a, .{ .object = o });
+    try j.endArray();
+    // the deep args are replaced, not stringified (unbounded recursion on a crafted import)
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, w.written(), "\"arguments\":\"{}\""));
+    try std.testing.expect(std.mem.indexOf(u8, w.written(), "[[[[") == null);
 }

@@ -374,3 +374,44 @@ test "every kernel gpu.zig asks for by name is in the Metal library, or listed a
         }
     }
 }
+
+test "spirv: the committed k_hc_up_mix4 blobs match a rebuild (zig build spirv flags)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const glslc = if (std.c.getenv("GLSLC")) |g| std.mem.span(g) else "glslc";
+    const rel = try std.fmt.allocPrint(a, "{s}/vulkan/kernels", .{std.fs.path.dirname(@src().file) orelse "."});
+    // @src().file is relative to the src/ module root: take the prefix that exists here
+    const dir = blk: {
+        std.Io.Dir.cwd().access(io, rel, .{}) catch break :blk try std.fmt.allocPrint(a, "src/{s}", .{rel});
+        break :blk rel;
+    };
+    const specs = [_]struct { name: []const u8, src: []const u8, committed: []const u8 }{
+        .{ .name = "k_hc_up_mix4", .src = "trunk", .committed = @embedFile("vulkan/kernels/spv/k_hc_up_mix4.spv") },
+        .{ .name = "k_hc_up_mix4", .src = "trunk", .committed = @embedFile("vulkan/kernels/spv/k_hc_up_mix4.dot.spv") },
+        .{ .name = "k_hc_up_mix4_q6", .src = "q4", .committed = @embedFile("vulkan/kernels/spv/k_hc_up_mix4_q6.spv") },
+        .{ .name = "k_hc_up_mix4_q6", .src = "q4", .committed = @embedFile("vulkan/kernels/spv/k_hc_up_mix4_q6.dot.spv") },
+    };
+    inline for (specs, 0..) |sp, idx| {
+        const dot = idx % 2 == 1;
+        const out = try std.fmt.allocPrint(a, ".zig-cache/zinc-spirv-fresh-{s}{s}.spv", .{ sp.name, if (dot) ".dot" else "" });
+        defer std.Io.Dir.cwd().deleteFile(io, out) catch {};
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(a, &.{ glslc, "-fshader-stage=compute", "--target-env=vulkan1.2", "-O" });
+        try argv.append(a, try std.fmt.allocPrint(a, "-I{s}", .{dir}));
+        try argv.append(a, try std.fmt.allocPrint(a, "-DK_{s}", .{sp.name}));
+        if (dot) try argv.append(a, "-DDOT=1");
+        try argv.append(a, try std.fmt.allocPrint(a, "{s}/{s}.comp", .{ dir, sp.src }));
+        try argv.appendSlice(a, &.{ "-o", out });
+        var child = std.process.spawn(io, .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch |e| {
+            return if (e == error.FileNotFound) error.SkipZigTest else e;
+        };
+        const term = try child.wait(io);
+        try std.testing.expect(term == .exited and term.exited == 0);
+        const got = try std.Io.Dir.cwd().readFileAlloc(io, out, a, .limited(1 << 20));
+        // stale (rebuild with `zig build spirv`) if this differs
+        try std.testing.expectEqualSlices(u8, sp.committed, got);
+    }
+}
