@@ -278,7 +278,7 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         term.ring(); // (its thread waits for a key)
     }
     if (c.own_start == .ask) try begin.first(c, .ask);
-    if (restart_zig.handed) |h| if (h.remote) |rs| {
+    if (comptime @import("builtin").os.tag != .windows) if (restart_zig.handed) |h| if (h.remote) |rs| {
         // /remote crossed the exec: its sockets, secret, sign-ins and events are ours
         var auth: remote_auth.Auth = .{ .secret = @splat(0), .last_step = rs.last_step, .wrong = rs.wrong, .locked_until = rs.locked_until, .next_lock_s = rs.next_lock_s };
         _ = remote_auth.base32Decode(&auth.secret, rs.secret);

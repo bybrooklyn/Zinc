@@ -301,6 +301,7 @@ pub const Jobs = struct {
 
     /// An adopted job's thread: read its pipe into its file until its child ends.
     fn watch(j: *Job) void {
+        if (win) return; // (no job is ever adopted there: /restart does not take over)
         const a = j.ar.allocator();
         const io = j.io;
         var kept: shell.Kept = .{};
