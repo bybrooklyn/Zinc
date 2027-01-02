@@ -40,6 +40,8 @@ test "subagent: it has the user's request behind its task, and its number is wit
     try g.c.send("find the bad line in " ++ paste);
     const s = g.s.seen.items;
     try has(s[1], "Goal: which line.\\n\\n[For the background, what the user asked for in the chat; yours is only the task above: \\\"find the bad line in [pasted text]\\\"]\\n\\nYou are a subagent for this one task.");
+    try has(s[1], "each finding under a short heading, worst first, in at most two sentences");
+    try has(s[1], "Add a chart when there are counts or numbers to compare.");
     try has(s[2], "Line 2, a.txt:2.\\n[Subagent 1.]");
     // the same one goes on: it has its first task and its report still
     for ([_][]const u8{ "Goal: which line.", "Line 2, a.txt:2.", "And line 1?\\n\\nThen report as before" }) |x| try has(s[3], x);

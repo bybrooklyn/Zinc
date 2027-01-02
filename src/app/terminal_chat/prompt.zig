@@ -164,7 +164,8 @@ const tone = "Write dry and blunt: the outcome first, short, plain and honest, w
 const plain = "Write like a person who knows the work: no \"it's not X, it's Y\", \"honestly\" or \"worth noting\", no three things in a row for the sound, no bold word before every point, no more word about a mistake once it is put right, no closing line that sums up or offers more.";
 
 /// What mermaid.zig draws (xychart-beta both ways round), and the page of `zn serve` too.
-const pictures = " A ```mermaid block is shown as a picture: chart numbers compared across several things or changing over time without being asked, rather than listing them, in xychart-beta and xychart-beta horizontal (both drawn); the reader sees it as a picture, so never write a script, an image file or ASCII art to show a chart.";
+const pictures = " Reports are for skimming: short headings, one finding each in at most two sentences, worst first, and a chart when there are counts or numbers to compare." ++
+    " A ```mermaid block is shown as a picture: chart numbers compared across several things or changing over time without being asked, rather than listing them, in xychart-beta and xychart-beta horizontal (both drawn); the reader sees it as a picture, so never write a script, an image file or ASCII art to show a chart.";
 
 const talk = "\n\n" ++ tone ++
     \\
@@ -228,7 +229,7 @@ test "prompt: both texts have the facts, the large model's says nothing that a t
     for ([_]bool{ false, true }) |far| for ([_]bool{ false, true }) |run| {
         const s = try system(a, .{ .run = run, .user = true, .far = far, .why = if (run) "" else "They cannot be kept to the project here (no bwrap)." });
         try testing.expect(std.mem.startsWith(u8, s, if (far) opening ++ " You are in the project's folder" else opening ++ "\n\n"));
-        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check", "```mermaid block is shown", "xychart-beta", "xychart-beta horizontal", "without being asked", "never write a script", "image file or ASCII art" }) |x| try testing.expect(has(s, x));
+        for ([_][]const u8{ "A question gets an answer, not a change.", "/tmp", "only when asked to", "unfinished changes", "Never search for tokens", "file:line", "gets the room it needs", "dry and blunt", "not tested always stands there with its reason", "never \"the user\"", "no lecture", "about code, tests and results you still check", "Reports are for skimming: short headings, one finding each in at most two sentences, worst first, and a chart when there are counts or numbers to compare.", "```mermaid block is shown", "xychart-beta", "xychart-beta horizontal", "without being asked", "never write a script", "image file or ASCII art" }) |x| try testing.expect(has(s, x));
         try testing.expectEqual(!far, has(s, "ask_user"));
         try testing.expectEqual(!far, has(s, "read_file shows"));
         for ([_][]const u8{ "\u{2014}", "\u{2013}", "  " }) |x| try testing.expect(!has(s, x));
