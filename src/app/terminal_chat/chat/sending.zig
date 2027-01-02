@@ -704,7 +704,7 @@ pub fn reply(c: *Chat, more: bool) !bool {
             error.NoVision => try c.fail("this model has no vision encoder; images are refused", .{}),
             else => try c.fail("Zinc did not answer ({s}). /retry tries again; zn doctor shows what to fix.", .{@errorName(e)}),
             error.InvalidImage => try c.fail("the image could not be read (PNG, JPEG or WebP only)", .{}),
-            error.Interrupted => try c.note("Stopped.", .{}),
+            error.Interrupted => if (!c.restart_pending.load(.acquire)) try c.note("Stopped.", .{}),
         }
         if (e == error.Interrupted) @import("../extensions/hook_more.zig").interrupted(c) else @import("../extensions/hook_more.zig").failed(c, e);
         return error.ReplyFailed;
@@ -732,6 +732,11 @@ pub fn reply(c: *Chat, more: bool) !bool {
     defer c.diag.flush(c.gpa, c.log, c.log_color);
     const asked = c.owed; // this is the answer it was asked for; what comes after thinks again
     c.owed = false;
+    if (r.stats.interrupted and c.restart_pending.load(.acquire)) {
+        // (/restart stopped this reply to take the chat over at once: the part that
+        // came is not kept as the answer, so it is asked again after the exec)
+        return false;
+    }
     if (!more and calls.len == 0 and !r.stats.interrupted and !r.stats.context_full and !r.stats.truncated and std.mem.trim(u8, r.text, " \r\n").len == 0 and std.mem.trim(u8, r.reasoning, " \r\n").len == 0) {
         c.broke = true;
         try c.fail("{s} sent an empty answer.{s}", .{ if (c.info.model.len > 0) c.info.model else "The model", if (c.to == null) " /retry asks again." else "" });

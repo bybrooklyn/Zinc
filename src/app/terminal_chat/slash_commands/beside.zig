@@ -36,7 +36,7 @@ pub fn when(cmd: cmds.Cmd) When {
         .system => |s| if (s.len == 0) .word else .next, // (setting it rebuilds the prompt text)
         .sudo => |arg| if (std.mem.eql(u8, arg, "off")) .word else .wait, // (on: from the next message)
         .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .yolo, .remote => .now,
-        .model, .providers, .config, .memory, .diff, .copy, .find, .restart => .next, // (/restart acts at the next step, mid-turn: restart.zig)
+        .model, .providers, .config, .memory, .diff, .copy, .find, .restart => .next, // (/restart execs on the chat's thread, but its stream is stopped at Enter: composer/sending.zig)
         .plan => |what| if (what.len == 0) .now else .wait, // (toggle, or a task to plan)
         .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
     };
@@ -134,7 +134,8 @@ test "beside: a command that only tells is told now, a setting or panel at the n
         try std.testing.expect(!tells(c));
     }
     // taken at the next step, on the chat's thread: a panel, a prompt rebuild, a look at
-    // what the turn thread is changing, or /restart, which may wait for the turn
+    // what the turn thread is changing. /restart is taken there too, but Enter stops the
+    // running stream first, so that step comes at once (composer/sending.zig)
     for ([_][]const u8{ "/model", "/model zinc", "/providers", "/providers groq", "/config", "/settings", "/permissions", "/system be brief", "/system -", "/memory", "/diff", "/diff a.py", "/copy", "/find needle", "/restart" }) |l| {
         const c = cmds.parse(l).?;
         try eq(When.next, when(c));

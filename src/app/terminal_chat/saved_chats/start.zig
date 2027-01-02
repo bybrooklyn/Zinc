@@ -297,7 +297,7 @@ pub const Then = struct {
         var b: [std.fs.max_path_bytes:0]u8 = undefined;
         const exe = @import("../restart.zig").pathOf(&b) orelse return;
         if (exe.len >= b.len) return;
-        @memcpy(b[0..exe.len], exe);
+        if (@intFromPtr(exe.ptr) != @intFromPtr(&b)) @memcpy(b[0..exe.len], exe); // (pathOf read into b itself)
         b[exe.len] = 0;
         if (std.c.chdir(&t.folder) != 0) return;
         // the path, not /proc/self/exe: after an update that one is still the old program

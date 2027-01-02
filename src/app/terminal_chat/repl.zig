@@ -278,6 +278,9 @@ pub const Chat = struct {
     restart_freeze: ?struct { ctx: *anyopaque, f: *const fn (*anyopaque, bool) void } = null,
     /// A turn is running (sending.zig `work`): a restart then carries its reply on.
     working: std.atomic.Value(bool) = .init(false),
+    /// /restart was pressed while a turn ran (composer/sending.zig): its stream was
+    /// stopped at once, and the reply goes on after the exec (restart.zig `resume_work`).
+    restart_pending: std.atomic.Value(bool) = .init(false),
     /// This program was exec'd over a chat that stands (restart.zig): no banner,
     /// no replay - the screen is already what it was.
     seamless: bool = false,

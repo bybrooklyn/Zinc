@@ -3,8 +3,7 @@
 //! what is typed and queued, the mode and model, background jobs and /remote are handed
 //! over in a nameless file; a forked child first asks the new program to read it, so a
 //! new program that cannot start leaves this chat standing. A model loaded in this
-//! process (`--local`) cannot be handed over: its weights are gone with the exec, and
-//! /restart says so and stays.
+//! process (`--local`) loads again after the exec, as its startup options cross with it.
 const std = @import("std");
 const builtin = @import("builtin");
 const libc = @import("../../operating_systems/pc.zig").c;
@@ -263,13 +262,20 @@ pub fn checkFd(fd: c_int, a: std.mem.Allocator) bool {
     return true;
 }
 
+/// Empty it, not unsetenv: unsetenv memmoves the startup environment array in place,
+/// leaving a null hole in the block std.Io.Threaded snapshot at start, and the first
+/// spawn after the exec reads that hole and crashes. An empty value parses as no state.
+fn clearEnv() void {
+    _ = pc.setenv(env_name.ptr, "", 1);
+}
+
 /// At a restarted start: the state in the environment, read once and gone from
 /// there, so nothing this program starts inherits it.
 pub fn loadHanded(a: std.mem.Allocator) !State {
     const v = libc.getenv(env_name) orelse return error.NoState;
     const fd = std.fmt.parseInt(c_int, std.mem.span(v), 10) catch return error.NoState;
     defer {
-        _ = pc.unsetenv(env_name.ptr);
+        clearEnv();
         _ = libc.close(fd);
     }
     return readState(fd, a, true);
@@ -348,7 +354,7 @@ fn buildState(c: *Chat, a: std.mem.Allocator, snap: *const Snap) !?State {
         st.use_model = try std.fmt.allocPrint(a, "{s}/{s}", .{ x.entry.id, x.model.id });
     };
     const last = if (c.convo.msgs.items.len > 0) c.convo.msgs.items[c.convo.msgs.items.len - 1] else null;
-    st.resume_work = c.working.load(.acquire) and (last == null or last.?.role != .assistant);
+    st.resume_work = (c.working.load(.acquire) or c.restart_pending.load(.acquire)) and (last == null or last.?.role != .assistant);
     // background jobs: a running one crosses with its child and its output pipe
     if (c.coder) |k| if (k.jobs) |s| {
         s.lock();
@@ -432,6 +438,7 @@ fn buildState(c: *Chat, a: std.mem.Allocator, snap: *const Snap) !?State {
 /// steps of a running turn as much as at rest, with what is typed and queued
 /// handed over instead of refused.
 pub fn run(c: *Chat) !bool {
+    defer c.restart_pending.store(false, .release); // (staying: the stop it asked for is spent; an exec never returns here)
     if (builtin.os.tag == .windows or !start.Then.can) {
         try c.note("/restart is not available on this system. Leave with /exit and start zinc again to use the new program.", .{});
         return true;
@@ -440,12 +447,8 @@ pub fn run(c: *Chat) !bool {
         try c.note("/restart only at this terminal. Nothing was restarted.", .{});
         return true;
     }
-    if (c.eng == .local) {
-        // (a model loaded in this process dies with the exec; a server's or a
-        // provider's model is another process and answers there as here)
-        try c.note("/restart cannot keep this chat's model: it is loaded in this process (--local), and would have to load again with no way back. Leave with /exit and start zinc again to use the new program.", .{});
-        return true;
-    }
+    // (a model loaded in this process (--local) is gone with the exec and loads again
+    // in the new program, from the startup options that cross with it (start.zig Then))
     if (!replaced(c)) {
         try c.note("Zinc on disk is the one running here. Nothing to restart.", .{});
         return true;
@@ -479,7 +482,7 @@ pub fn run(c: *Chat) !bool {
         fn go(c_: *Chat, fd_: c_int, st_: *const State) void {
             keepFds(st_, fd_, true);
             _ = libc.close(fd_);
-            _ = pc.unsetenv(env_name.ptr);
+            _ = pc.unsetenv(env_name.ptr); // (here setenv already moved the array: no hole in the startup block)
             if (c_.restart_freeze) |f| f.f(f.ctx, false);
         }
     }.go;
@@ -614,6 +617,52 @@ test "restart: a replaced program is told once; the hand-over names folder, chat
     c.restart_snap = .{ .ctx = &dummy, .f = PanelSnap.f };
     try t.expect(try run(&c));
     try t.expect(test_state_json != null); // (still the first exec: none was recorded anew)
+}
+
+test "restart: a chat on this program's own model (--local) is handed over too, to load again there" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const t = std.testing;
+    const a = t.allocator;
+    const io = t.io;
+    const engine = @import("../../engine/models/qwen4/model.zig");
+    const testdata = @import("../../tests/testdata.zig");
+    var ar: std.heap.ArenaAllocator = .init(a);
+    defer ar.deinit();
+    const aa = ar.allocator();
+    var ckpt = engine.Checkpoint.init(a);
+    defer ckpt.deinit();
+    try ckpt.addSafetensors(testdata.model);
+    var model = try engine.Model.init(a, &ckpt, testdata.config);
+    defer model.deinit();
+    var session = try engine.Session.init(a, &model, null);
+    defer session.deinit();
+    var tok = try @import("chat_test.zig").tinyTokenizer(aa); // (the arena's)
+    var eng: @import("turn.zig").Engine = .{ .gpa = a, .session = &session, .tok = &tok };
+    defer eng.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "zn", .data = "old program" });
+    const exe = try tmp.dir.realPathFileAlloc(io, "zn", aa);
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    var c = Chat.init(a, io, .{ .local = &eng }, &out.writer, false);
+    defer c.deinit();
+    c.typed = true;
+    c.exe_stamp = Stamp.of(io, exe);
+    defer c.exe_stamp.?.path = "";
+    try tmp.dir.writeFile(io, .{ .sub_path = "zn", .data = "new program, longer" });
+    try c.convo.add(.{ .role = .user, .content = "hello" });
+    c.restart_pending.store(true, .release); // (/restart at Enter stopped its stream; the turn unwound)
+    defer {
+        if (test_state_json) |j| a.free(j);
+        test_state_json = null;
+    }
+    defer test_then = null;
+    try t.expect(try run(&c)); // (in a test the exec is recorded, not made)
+    try t.expect(test_then != null and test_then.?.handover); // not refused: it loads again there
+    try t.expect(std.mem.indexOf(u8, out.written(), "cannot keep this chat's model") == null);
+    try t.expect(std.mem.indexOf(u8, test_state_json.?, "\"resume_work\":true") != null); // (the stopped reply goes on)
+    try t.expect(!c.restart_pending.load(.acquire));
 }
 
 test "restart: the handed-over state reads back whole, and a corrupt one is refused" {

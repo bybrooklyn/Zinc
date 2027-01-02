@@ -740,7 +740,7 @@ test "chat composer: Esc at rest takes the last waiting message back, and what i
     try eq("one", got.line.shown);
 }
 
-test "chat composer: while Zinc works /yolo and /remote act at once, /restart is taken at the next step in place" {
+test "chat composer: while Zinc works /yolo and /remote act at once, /restart stops the stream at Enter and is taken in place" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const io = std.testing.io;
@@ -768,10 +768,16 @@ test "chat composer: while Zinc works /yolo and /remote act at once, /restart is
     try x.keys_("/restart\r");
     try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 1);
     try eq("/restart", x.b.now_cmds.items[0]);
+    // (the moment Enter was pressed, before any step: the stream is stopped and the
+    // chat knows its reply is to go on after the exec, not to stand as stopped)
+    try std.testing.expect(x.b.stop.load(.acquire));
+    try std.testing.expect(x.c.restart_pending.load(.acquire));
     try std.testing.expect(try x.c.applyNow());
     // (in a test the exec is recorded, not made: the hand-over is ready, mid-turn)
     try std.testing.expect(restart_zig.test_then != null and restart_zig.test_then.?.handover);
     try std.testing.expect(restart_zig.test_state_json != null);
+    try std.testing.expect(std.mem.indexOf(u8, restart_zig.test_state_json.?, "\"resume_work\":true") != null);
+    try std.testing.expect(!x.c.restart_pending.load(.acquire)); // (spent, once the hand-over stands)
     try std.testing.expect(!x.c.leave.now());
     restart_zig.test_then = null;
     if (restart_zig.test_state_json) |j| x.c.gpa.free(j);
