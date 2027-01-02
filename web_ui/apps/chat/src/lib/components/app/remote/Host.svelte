@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { isCode } from './remote.ts';
-	import { Folder, Key, LogOut, Plus, Square, Terminal } from '@lucide/svelte';
+	import { Folder, LogOut, Plus, Square, Terminal } from '@lucide/svelte';
 	import { onMount, tick } from 'svelte';
 
 	interface Project { name: string; path: string; root: string }
@@ -148,20 +148,18 @@
 		<p class="quiet centre">Checking zn host…</p>
 	{:else if phase === 'down'}
 		<div class="centrewrap">
-			<div class="card">
+			<div class="signin">
 				<h1>zn host did not answer</h1>
 				<p>Is <code>zn host</code> running on that computer?</p>
 				<button class="primary" onclick={() => void loadState()}>Try again</button>
 			</div>
 		</div>
 	{:else if phase === 'signin'}
-		<div class="centrewrap">
-			<div class="card">
-				<div class="bigicon"><Terminal size={26} /></div>
-				<h1>Zinc chats to go</h1>
-				<p>Start and steer chats on this computer, in its approved folders, from a browser. Enter the 6-digit code from the authenticator app set up for this computer's Zinc.</p>
+		<div class="centrewrap signinwrap">
+			<div class="signin">
+				<h1>Sign in</h1>
 				<form onsubmit={signin}>
-					<label for="host-code"><Key size={15} /> Authenticator code</label>
+					<label for="host-code">Code</label>
 					<input
 						id="host-code"
 						bind:this={codeInput}
@@ -175,13 +173,12 @@
 					{#if codeError}<p class="errtext" id="host-code-err" role="alert">{codeError}</p>{/if}
 					<button class="primary wide" disabled={signing || code.length === 0}>{signing ? 'Signing in…' : 'Sign in'}</button>
 				</form>
-				<p class="fine">Five wrong codes lock sign-in for a while. On that computer, <code>zn host</code> shows a secret the first time it runs.</p>
+				<p class="fine">Enter the code shown by <code>zn host</code> on that computer.</p>
 			</div>
 		</div>
 	{:else if state}
 		<header class="pt-safe-3">
 			<div class="hrow">
-				<span class="hicon"><Terminal size={20} /></span>
 				<div class="htitle">
 					<strong>Zinc host</strong>
 					<span>Chats on this computer, in its approved folders.</span>
@@ -273,7 +270,7 @@
 		--box: #181513;
 		--ink: #ece6dc;
 		--mut: #a79f93;
-		--mut2: #8d8579;
+		--mut2: #ada596;
 		--line: #29241f;
 		--accent: #e8843c;
 		--accentink: #1a1816;
@@ -289,26 +286,28 @@
 	.quiet { color: var(--mut); }
 	.centre { text-align: center; padding: 3rem 1rem; }
 	.centrewrap { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem 1rem; }
-	.card { background: var(--panel); border-radius: 22px; box-shadow: inset 0 0 0 1px var(--line); padding: 34px 30px; max-width: 26rem; width: 100%; }
-	.card h1 { font-size: 23px; line-height: 1.4; color: #fff; font-weight: 600; margin-bottom: 10px; }
-	.card p { color: var(--mut); margin-bottom: 12px; }
-	.card code, .boxline code, .note code { font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 13.5px; }
-	.bigicon { width: 48px; height: 48px; border-radius: 14px; background: #382d23; color: var(--accent); display: grid; place-items: center; margin-bottom: 18px; }
-	.card label, .newform label { display: flex; align-items: center; gap: 7px; color: var(--mut); font-size: 14px; margin: 16px 0 8px; flex-direction: column; align-items: stretch; }
-	.card input {
-		width: 100%; background: var(--box); border: 0; box-shadow: inset 0 0 0 1px #342e29; border-radius: 12px;
+	.signin { max-width: 26rem; width: 100%; }
+	.signin h1 { font-size: 20px; line-height: 1.4; color: #fff; font-weight: 600; margin-bottom: 16px; }
+	.signin p { color: var(--mut); margin-bottom: 12px; }
+	.signin code, .boxline code, .note code { font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 13.5px; }
+	.newform label { display: flex; gap: 7px; color: var(--mut); font-size: 14px; margin: 16px 0 8px; flex-direction: column; align-items: stretch; }
+	.signin label { display: block; color: var(--mut); font-size: 14px; margin: 0 0 8px; }
+	.signin input {
+		width: 100%; background: var(--box); border: 1px solid #7d7468; border-radius: 4px;
 		color: var(--ink); font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 24px; letter-spacing: 0.35em;
 		text-align: center; padding: 12px 8px 12px 0.35em; margin-bottom: 14px;
 	}
-	.primary { display: inline-flex; align-items: center; gap: 7px; background: var(--accent); color: var(--accentink); border: 0; border-radius: 10px; font-weight: 600; padding: 10px 20px; font-size: 16px; text-decoration: none; cursor: pointer; }
+	.signin input::placeholder { color: var(--mut); }
+	.signin input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.signin input:focus { box-shadow: none; border-color: var(--line, currentColor); }
+	.primary { display: inline-flex; align-items: center; gap: 7px; background: var(--accent); color: var(--accentink); border: 0; border-radius: 4px; font-weight: 600; padding: 10px 20px; font-size: 16px; text-decoration: none; cursor: pointer; }
 	.primary:disabled { background: #3a332c; color: var(--mut2); cursor: default; }
 	.primary.small { padding: 7px 14px; font-size: 14.5px; flex: none; }
 	.wide { width: 100%; justify-content: center; }
-	.fine { font-size: 13px; color: var(--mut2); margin-top: 14px; }
+	.fine { font-size: 14px; color: var(--mut); margin-top: 12px; }
 	.errtext { color: var(--bad); font-size: 14px; margin-bottom: 12px; }
 	header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 20px; }
 	.hrow { display: flex; align-items: center; gap: 12px; max-width: 56rem; margin: 0 auto; width: 100%; }
-	.hicon { width: 38px; height: 38px; flex: none; border-radius: 11px; background: #382d23; color: var(--accent); display: grid; place-items: center; }
 	.htitle { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; flex: 1; }
 	.htitle strong { color: #fff; font-size: 16px; }
 	.htitle span { color: var(--mut2); font-size: 13px; }
@@ -318,21 +317,33 @@
 	.roothead { display: flex; align-items: center; gap: 7px; color: var(--mut); font-size: 14px; margin: 18px 0 8px; flex-wrap: wrap; }
 	.roothead strong { color: var(--ink); }
 	.sub { color: var(--mut2); font-size: 12.5px; overflow-wrap: anywhere; }
-	.row { display: flex; align-items: center; gap: 10px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); border-radius: 14px; padding: 10px 14px; margin-bottom: 8px; flex-wrap: wrap; }
+	.row { display: flex; align-items: center; gap: 10px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); border-radius: 4px; padding: 10px 14px; margin-bottom: 8px; flex-wrap: wrap; }
 	.rowicon { color: var(--accent); flex: none; display: grid; place-items: center; }
 	.rowmain { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 	.rowmain strong { color: var(--ink); font-weight: 600; }
 	select, .newform input {
-		background: var(--box); color: var(--ink); border: 0; box-shadow: inset 0 0 0 1px #342e29; border-radius: 10px;
+		background: var(--box); color: var(--ink); border: 1px solid #7d7468; border-radius: 4px;
 		font: inherit; font-size: 14px; padding: 8px 10px; max-width: 100%;
 	}
 	.ghostbtn { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: 0; color: var(--mut); font-size: 14px; cursor: pointer; padding: 7px 10px; flex: none; }
 	.ghostbtn:disabled { color: var(--mut2); cursor: default; }
-	.newform { display: flex; flex-direction: column; gap: 2px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); border-radius: 14px; padding: 6px 18px 18px; }
+	.newform { display: flex; flex-direction: column; gap: 2px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); border-radius: 4px; padding: 6px 18px 18px; }
 	.newform .primary { align-self: flex-start; margin-top: 14px; }
 	.note { color: var(--mut); font-size: 14.5px; margin-top: 10px; }
-	.boxline { background: var(--box); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); padding: 12px 18px; margin-top: 10px; }
+	.boxline { background: var(--box); border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); padding: 12px 18px; margin-top: 10px; }
 	@media (max-width: 640px) {
 		.signout span { display: none; }
 	}
+
+	/* a normal sign-in, centred, in the chat page's colours and type */
+	/* this page is always dark: the dark values of notebook.css */
+	.signinwrap { --nb-sheet: #211e1b; --nb-field: #312c27; --nb-press: #3b352f; --nb-margin: #5a5148; --nb-text: #ece6dc; --nb-dim: #aaa195; background: var(--nb-sheet); color: var(--nb-text); font-family: var(--nb-font); }
+	.signinwrap .signin { max-width: 20rem; text-align: center; }
+	.signinwrap h1 { font: 500 28px/1.2 var(--nb-font); color: var(--nb-text); margin-bottom: 28px; }
+	.signinwrap label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	.signinwrap input { height: 52px; margin-bottom: 12px; background: var(--nb-field); border: 1px solid var(--nb-margin); border-radius: 12px; color: var(--nb-text); font: 20px var(--nb-mono); letter-spacing: 0.3em; }
+	.signinwrap input:focus, .signinwrap input:focus-visible { outline: none; box-shadow: none; border-color: var(--nb-orange); }
+	.signinwrap .primary { justify-content: center; width: 100%; height: 48px; border-radius: 12px; background: var(--nb-orange); color: #1a1816; }
+	.signinwrap .primary:disabled { opacity: 1; background: var(--nb-press); color: var(--nb-dim); }
+	.signinwrap p { font-size: 14px; color: var(--nb-dim); margin-top: 16px; }
 </style>
