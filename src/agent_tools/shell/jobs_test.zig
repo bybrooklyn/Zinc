@@ -137,8 +137,8 @@ test "jobs: one that does nothing goes to the background early and says what it 
         var x = try options(&b, cmd);
         x.stall = .{ .tty_ms = 1500, .idle_ms = 1500 };
         const k = try s.start("x", x);
-        defer k.drop();
-        try testing.expect(try s.wait(k, .{ .limit_s = 25 }));
+        try testing.expect(try s.wait(k, .{ .limit_s = 25 })); // (in the background it would be the list's, dropped by `s`)
         try testing.expectEqual(@as(i32, 0), (try k.got).code);
+        k.drop();
     }
 }

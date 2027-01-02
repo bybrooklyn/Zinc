@@ -213,7 +213,7 @@ test "pictures: a kept picture stands large under a new id, and a cell on it nam
     }
     try testing.expect(first != null);
     var head: [80]u8 = undefined;
-    const want_head = try std.fmt.bufPrint(&head, "\x1b_Ga=T,U=1,q=2,f=100,i={d},c={d},r={d},m=0;", .{ big_id, g[0], g[1] });
+    const want_head = try std.fmt.bufPrint(&head, "\x1b_Ga=T,U=1,q=2,f=100,i={d},c={d},r={d},m=", .{ big_id, g[0], g[1] }); // (more pieces may follow than one)
     try testing.expect(std.mem.indexOf(u8, out.written(), want_head) != null);
     try testing.expect(p.find(big_id) == null); // (the large one's copy is the small one's, kept once)
     // a cell of the small one, in a screen: its id, and the frame beside it has none

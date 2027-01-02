@@ -27,7 +27,7 @@ pub const Told = struct {
 };
 
 const max_procs = 128;
-const busy_ticks = 5; // 50 ms of processor: a loop that only naps stays under it
+const busy_ticks = 2; // 20 ms of processor: a loop that only naps stays under it; a busy one starved by a loaded machine stays over it
 
 const Tree = struct {
     pids: [max_procs]linux.pid_t = undefined,
