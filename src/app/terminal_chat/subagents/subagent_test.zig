@@ -225,6 +225,7 @@ const Slow = struct {
     port: u16,
     dir: std.Io.Dir,
     saw: bool = false,
+    gate: []const u8 = "b.txt", // a search whose query holds "fastq" does not wait for it
 
     fn init(dir: std.Io.Dir) !Slow {
         const fd = libc.socket(libc.AF.INET, libc.SOCK.STREAM, 0);
@@ -239,21 +240,30 @@ const Slow = struct {
         while (true) {
             const c = libc.accept(s.fd, null, null);
             if (c < 0) return;
-            defer _ = libc.close(c);
-            var b: [8192]u8 = undefined;
-            if (libc.read(c, &b, b.len) <= 0) continue;
-            for (0..300) |_| {
-                s.dir.access(io, "b.txt", .{}) catch {
-                    @import("../../other_ai_providers/connection/fake.zig").nap(10);
-                    continue;
-                };
-                s.saw = true;
-                break;
-            }
-            const body = "{\"results\":[{\"url\":\"https://zig.example/io\",\"title\":\"Zig IO\",\"content\":\"all of zig io\"}]}";
-            const r = std.fmt.comptimePrint("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body });
-            _ = libc.write(c, r, r.len);
+            // one slow search must not hold a fast one behind it
+            (std.Thread.spawn(.{}, Slow.handle, .{ s, c }) catch {
+                Slow.handle(s, c);
+                continue;
+            }).detach();
         }
+    }
+
+    fn handle(s: *Slow, c: libc.fd_t) void {
+        defer _ = libc.close(c);
+        var b: [8192]u8 = undefined;
+        const n = libc.read(c, &b, b.len);
+        if (n <= 0) return;
+        if (std.mem.indexOf(u8, b[0..@intCast(n)], "fastq") == null) for (0..300) |_| {
+            s.dir.access(io, s.gate, .{}) catch {
+                @import("../../other_ai_providers/connection/fake.zig").nap(10);
+                continue;
+            };
+            s.saw = true;
+            break;
+        };
+        const body = "{\"results\":[{\"url\":\"https://zig.example/io\",\"title\":\"Zig IO\",\"content\":\"all of zig io\"}]}";
+        const r = std.fmt.comptimePrint("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body });
+        _ = libc.write(c, r, r.len);
     }
 };
 
@@ -308,6 +318,45 @@ test "subagent: a command that takes long holds nobody up, and /undo knows whose
     };
     try t.expectEqualSlices(usize, &.{ 1, 1 }, &n);
     try t.expect(!g.k.project.writing and g.k.sink == null and !g.k.helper);
+}
+
+test "subagent: the first report comes while the second still runs, the model acts on it, and the turn waits for the rest" {
+    if (win) return error.SkipZigTest;
+    // one's search waits for go.txt, which only the chat writes; the other's answers at once
+    // (Slow: a query with "fastq"). After the fast report, with a still-running word for the
+    // slow one, the chat writes go.txt on that answer (it acts while the other runs); the slow
+    // report then arrives as its own message, and only then does the turn finish.
+    const slow_look = comptime calls(&.{.{ "web_search", "{\\\"query\\\":\\\"slowq zig io\\\"}" }});
+    const fast_look = comptime calls(&.{.{ "web_search", "{\\\"query\\\":\\\"fastq zig io\\\"}" }});
+    const go = comptime calls(&.{.{ "write_file", "{\\\"path\\\":\\\"go.txt\\\",\\\"content\\\":\\\"y\\\"}" }});
+    var s: Two = undefined;
+    try s.init(&.{}, &.{ .{ .body = comptime calls(&.{ task("slow", "p", ""), task("writer", "p", "") }) }, .{ .body = slow_look }, .{ .body = fast_look }, .{ .body = comptime says("writer report done") }, .{ .body = go }, .{ .body = comptime says("slow report done") }, .{ .body = comptime says("both reports in") }, .{ .body = comptime says("both reports in") } });
+    defer s.deinit();
+    try s.connect();
+    var slow: Slow = try .init(s.g.tmp.dir);
+    slow.gate = "go.txt";
+    const th = try std.Thread.spawn(.{}, Slow.serve, .{&slow});
+    defer @import("../../../operating_systems/pc.zig").closeListener(slow.fd, slow.port, th);
+    const ga = s.g.ar.allocator();
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(ga, "{s}/search.json", .{s.w.data}), .data = try std.fmt.allocPrint(ga, "{{\"backend\":\"searxng\",\"url\":\"http://127.0.0.1:{d}\"}}", .{slow.port}) });
+    s.g.k.mode = .auto;
+    try s.w.use(&s.g.r, "at-x/big");
+    try s.g.c.changed();
+    try s.g.c.send("go");
+    const seen = s.f.seen.items;
+    try t.expectEqual(@as(usize, 8), seen.len); // (one more request after the wait: the turn did not end)
+    // the request that writes go.txt: the fast report in it, the slow one still running, no aside yet
+    try has(seen[4].body, "writer report done");
+    try has(seen[4].body, "is still running. Go on with what you have");
+    try t.expect(std.mem.indexOf(u8, seen[4].body, "[Subagent report:") == null);
+    // at the end: the slow report arrived as its own message, behind what the chat did on the first
+    const last = seen[seen.len - 1].body;
+    try has(last, "[Subagent report:");
+    try t.expect((std.mem.indexOf(u8, last, "writer report done") orelse return error.TestUnexpectedResult) < (std.mem.indexOf(u8, last, "[Subagent report:") orelse return error.TestUnexpectedResult));
+    try has(s.g.out.written(), "both reports in");
+    try t.expectEqualStrings("y", try s.g.file("go.txt"));
+    try t.expectEqual(@as(usize, 0), s.g.c.teams.items.len);
+    try t.expect(!s.g.k.project.writing and s.g.k.sink == null and !s.g.k.helper);
 }
 
 test "subagent: commands that write run one after the other" {

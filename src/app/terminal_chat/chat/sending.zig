@@ -24,6 +24,7 @@ pub const picture = @import("../../../agent_tools/files/picture.zig");
 const media = @import("../typing/media.zig");
 const attach_zig = @import("../typing/attach.zig");
 const self_zig = @import("../who_answers/self.zig");
+const subagent = @import("../subagents/subagent.zig");
 const repl = @import("../repl.zig");
 const stepThink = repl.stepThink;
 const Chat = repl.Chat;
@@ -172,7 +173,11 @@ pub fn addUser(c: *Chat, msg: []const u8, aside: bool, ours: bool) !void {
     const planning = if (c.coder) |k| k.planning else false;
     const note_: []const u8 = if (planning) c.coder.?.plan_note else if (c.told_plan) convo_zig.plan_off else "";
     const skill = if (c.names_skills) try skills_zig.named(c, a, try c.pasted.without(a, msg[0..own_])) else ""; // (not what a pasted text names)
-    try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, media_text.items, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("../permissions/status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images.items, .videos = videos.items, .audios = audios.items, .aside = aside, .ours = ours });
+    {
+        const held = c.lockCrew();
+        defer c.unlockCrew(held);
+        try c.convo.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ got.text, media_text.items, if (skill.len > 0) convo_zig.skill_mark else "", skill, if (c.coder != null) @import("../permissions/status.zig").hint(msg) else "", if (c.coder) |k| k.sudo.news() else "", try self_zig.news(c, a), note_ }), .images = images.items, .videos = videos.items, .audios = audios.items, .aside = aside, .ours = ours });
+    }
     c.told_plan = planning;
     if (c.coder) |k| k.wish.heard(try c.pasted.without(a, c.convo.last().?.said()));
     for (media_notes.items) |n| try c.note("{s}", .{n});
@@ -225,7 +230,11 @@ pub fn heldBack(c: *Chat) !bool {
     if (s.stop) return false;
     c.nags += 1;
     try c.note("A hook keeps it going: {s}", .{why});
-    try c.convo.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo_zig.hook_mark, why }) });
+    {
+        const held = c.lockCrew();
+        defer c.unlockCrew(held);
+        try c.convo.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo_zig.hook_mark, why }) });
+    }
     return true;
 }
 
@@ -270,6 +279,7 @@ pub fn send(c: *Chat, msg_: []const u8) !void {
 pub fn work(c: *Chat, new: ?usize) !void {
     c.working.store(true, .release);
     defer c.working.store(false, .release);
+    defer subagent.finishAll(c); // still owed when the user stopped: join them, report nothing more
     const cuts = c.shortened;
     c.failed = .none;
     if (c.still) |s| s.take(c);
@@ -418,10 +428,19 @@ pub fn generate(c: *Chat) !void {
     };
     while (true) : (n += 1) {
         c.lastWords();
-        if (!try c.reply(false) and !try c.heldBack()) {
-            try @import("../permissions/audit_run.zig").feed(c, true);
-            const s_ = c.sink();
-            if (s_.stop(s_.ctx) or c.leave.now() or !try @import("../permissions/audit_run.zig").deliver(c, true, null)) break; // (else it goes on with what was found)
+        if (try c.reply(false)) {
+            _ = try subagent.take(c, false); // finished meanwhile: with the model before it thinks again
+        } else {
+            // a subagent is still owed: the turn does not end. Wait for the next report, append it, go on.
+            if (c.teams.items.len > 0 and (c.max_replies == 0 or n < c.max_replies) and try subagent.take(c, true)) {
+                if (c.coder != null) journal.step(c, from);
+                continue;
+            }
+            if (!try c.heldBack()) {
+                try @import("../permissions/audit_run.zig").feed(c, true);
+                const s_ = c.sink();
+                if (s_.stop(s_.ctx) or c.leave.now() or !try @import("../permissions/audit_run.zig").deliver(c, true, null)) break; // (else it goes on with what was found)
+            }
         }
         if (c.coder != null) journal.step(c, from);
         if (c.leave.now()) return c.leaves();
@@ -431,8 +450,20 @@ pub fn generate(c: *Chat) !void {
         }
         if (c.convo.think == .auto) c.step_level = .{ .tokens = stepThink(c.convo.changedSince(from), c.troubled()) };
         c.fresh = trim.since(c, c.counted);
-        if (try trim.run(c, trim.full(c))) try c.note("Old output left out to stay fast: about {d}K tokens now.", .{(c.eng.last().context + c.fresh) / 1024});
-        if (try trim.fit(c)) try c.note("That was more than fits into this chat, so its middle was left out.", .{});
+        {
+            const held = c.lockCrew(); // a subagent starting reads the chat under it
+            const trimmed = trim.run(c, trim.full(c)) catch |e| {
+                c.unlockCrew(held);
+                return e;
+            };
+            const fitted = trim.fit(c) catch |e| {
+                c.unlockCrew(held);
+                return e;
+            };
+            c.unlockCrew(held);
+            if (trimmed) try c.note("Old output left out to stay fast: about {d}K tokens now.", .{(c.eng.last().context + c.fresh) / 1024});
+            if (fitted) try c.note("That was more than fits into this chat, so its middle was left out.", .{});
+        }
         if (n == c.max_replies) {
             try c.lastTurn();
             c.cut = true;
@@ -464,7 +495,11 @@ pub fn tells(c: *Chat, s: Title.State) void {
 pub fn lastTurn(c: *Chat) !void {
     const s = c.sink();
     if (c.coder == null or s.stop(s.ctx)) return;
-    try c.convo.add(.{ .role = .user, .aside = true, .content = "[This run has reached its step limit: no tool runs any more. Answer now: what you found, what you did, and what is still open or not checked.]" });
+    {
+        const held = c.lockCrew();
+        defer c.unlockCrew(held);
+        try c.convo.add(.{ .role = .user, .aside = true, .content = "[This run has reached its step limit: no tool runs any more. Answer now: what you found, what you did, and what is still open or not checked.]" });
+    }
     c.ending = true;
     defer c.ending = false;
     c.step_level = .off;
@@ -748,9 +783,17 @@ pub fn reply(c: *Chat, more: bool) !bool {
         defer c.gpa.free(t);
         const rs = try std.mem.concat(c.gpa, u8, &.{ was.reasoning, r.reasoning });
         defer c.gpa.free(rs);
-        _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
-        try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
-    } else try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, calls) else null });
+        {
+            const held = c.lockCrew();
+            defer c.unlockCrew(held);
+            _ = c.convo.pop(); // only now: an allocation failure above keeps the old reply
+            try c.convo.add(.{ .role = .assistant, .content = t, .reasoning = rs });
+        }
+    } else {
+        const held = c.lockCrew();
+        defer c.unlockCrew(held);
+        try c.convo.add(.{ .role = .assistant, .content = r.text, .reasoning = r.reasoning, .calls = calls, .by = r.by, .proof = r.proof, .searched = r.searched, .brief = if (calls.len > 0) try convo_zig.gist(c.convo.arena.allocator(), r.text, calls) else null });
+    }
     c.kept(&r);
     // (a reply cut short because the time was nearly over is nobody's Esc)
     if (r.stats.interrupted and !(if (c.coder) |k| k.time.closing(c.io) else false)) @import("../extensions/hook_more.zig").interrupted(c);
@@ -768,7 +811,11 @@ pub fn reply(c: *Chat, more: bool) !bool {
         _ = c.convo.pop();
         const ask = try convo_zig.answerNow(c.gpa, r.reasoning, cut_off);
         defer c.gpa.free(ask);
-        try c.convo.add(.{ .role = .user, .aside = true, .content = ask });
+        {
+            const held = c.lockCrew();
+            defer c.unlockCrew(held);
+            try c.convo.add(.{ .role = .user, .aside = true, .content = ask });
+        }
         c.owed = true;
         return true;
     }

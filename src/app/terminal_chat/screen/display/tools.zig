@@ -241,56 +241,24 @@ pub fn pastTask(buf: []u8, now: []const u8) []const u8 {
     return text.completePrefix(w.buffered());
 }
 
-fn deedText(tmp: []u8, tmp2: []u8, x: *const Display.Done) []const u8 {
-    const line = std.mem.trim(u8, x.deed.line, " ");
-    if (line.len == 0) {
-        if (x.deed.change.len == 0) return "";
-        return std.fmt.bufPrint(tmp, "Changed {s}", .{x.deed.change}) catch "";
-    }
-    const out = "Ran outside the sandbox: ";
-    const cmd = if (std.mem.startsWith(u8, line, out)) line[out.len..] else if (std.mem.startsWith(u8, line, "Ran ")) line[4..] else return line;
-    return pastTask(tmp2, plainTask(tmp, cmd));
-}
-
-/// How many finished steps stand over the live line while a turn runs.
-pub const steps_shown = 3;
-
-/// The last finished steps and the one that runs, short rows over the live line
-/// ('\n' after each). They come from the deeds not settled yet, so they fold into
-/// the usual count when the turn says more or ends (steps.zig `settle`).
+/// The finished deeds not settled yet, as the one count settle writes ('\n' after it).
+/// The step that runs is not here: the live line says it, once.
 pub fn stepsAbove(d: *Display, buf: []u8, width: usize) []const u8 {
     d.lock.lockUncancelable(d.io);
     defer d.lock.unlock(d.io);
     if (!d.docked or buf.len == 0) return "";
     var cb: [256]u8 = undefined;
     if (d.crew.now(&cb).len > 0) return ""; // a subagent's own pane says what goes on there
+    if (d.since >= d.deeds.items.len) return "";
+    for (d.since..d.deeds.items.len) |i| d.deeds.items[i].deed.red = deeds_zig.broken(d.deeds.items, i);
+    var lb: [400]u8 = undefined;
+    var lw: std.Io.Writer = .fixed(&lb);
+    deeds_zig.write(&lw, d.deeds.items[d.since..], d.color) catch {};
     var w: std.Io.Writer = .fixed(buf);
-    var total: usize = 0;
-    if (d.since < d.deeds.items.len) for (d.deeds.items[d.since..]) |*x| {
-        if (x.deed.line.len > 0 or x.deed.change.len > 0) total += 1;
-    };
-    var seen: usize = 0;
-    if (d.since < d.deeds.items.len) for (d.deeds.items[d.since..]) |*x| {
-        if (x.deed.line.len == 0 and x.deed.change.len == 0) continue;
-        seen += 1;
-        if (seen <= total -| steps_shown) continue;
-        var tb: [256]u8 = undefined;
-        var pb: [256]u8 = undefined;
-        const said = deedText(&tb, &pb, x);
-        var lb: [320]u8 = undefined;
-        var lw: std.Io.Writer = .fixed(&lb);
-        lw.writeAll(said) catch {};
-        if (x.deed.bad and std.mem.indexOf(u8, said, "failed") == null) lw.writeAll(" failed") catch {};
-        var cut: [400]u8 = undefined;
-        w.print("{s}\n", .{wrap.truncate(&cut, text.completePrefix(lw.buffered()), width)}) catch {};
-    };
-    if (d.st.phase == .tool and d.st.tool_len > 0) {
-        var cut: [400]u8 = undefined;
-        w.print("{s}\n", .{wrap.truncate(&cut, d.st.tool_line[0..d.st.tool_len], width)}) catch {};
-    }
+    var cut: [400]u8 = undefined;
+    w.print("{s}\n", .{wrap.truncate(&cut, text.completePrefix(lw.buffered()), width)}) catch {};
     return text.completePrefix(w.buffered());
 }
-
 fn unquote(t: []const u8) []const u8 {
     if (t.len >= 2 and (t[0] == '"' or t[0] == '\'') and t[t.len - 1] == t[0]) return t[1 .. t.len - 1];
     return t;

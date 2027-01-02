@@ -345,16 +345,17 @@ test "live line: the steps stand over it while a turn runs, and fold into the co
     d.begin();
     try std.testing.expectEqualStrings("", d.stepsAbove(&above, 80));
     try s.tool_start.?(s.ctx, "Reading MEMORY.md");
-    try std.testing.expectEqualStrings("Reading MEMORY.md\n", d.stepsAbove(&above, 80));
+    try std.testing.expectEqualStrings("Reading MEMORY.md", d.now(&b, &t, &q, 80).what); // (the live line says it, once)
+    try std.testing.expectEqualStrings("", d.stepsAbove(&above, 80));
     try s.tool.?(s.ctx, "{\"name\":\"read_file\",\"arguments\":{\"path\":\"MEMORY.md\"}}", "Read MEMORY.md, 3 lines", "", true, 5);
-    try std.testing.expectEqualStrings("Read MEMORY.md, 3 lines\n", d.stepsAbove(&above, 80));
+    try std.testing.expectEqualStrings("Read 1 file\n", d.stepsAbove(&above, 80));
     var run: [300]u8 = undefined;
     try s.tool_start.?(s.ctx, try std.fmt.bufPrint(&run, "Run F={s} tail -n 20 {s}", .{ tail, tail }));
     try std.testing.expectEqualStrings("Running tail on 768fb8b1….jsonl", d.now(&b, &t, &q, 80).what);
-    try std.testing.expectEqualStrings("Read MEMORY.md, 3 lines\nRunning tail on 768fb8b1….jsonl\n", d.stepsAbove(&above, 80));
+    try std.testing.expectEqualStrings("Read 1 file\n", d.stepsAbove(&above, 80)); // (no second Running line)
     var sum: [300]u8 = undefined;
     try s.tool.?(s.ctx, "{\"name\":\"run_command\",\"arguments\":{\"command\":\"tail\"}}", try std.fmt.bufPrint(&sum, "Ran F={s} tail -n 20 {s}", .{ tail, tail }), "", true, 5);
-    try std.testing.expectEqualStrings("Read MEMORY.md, 3 lines\nRan tail on 768fb8b1….jsonl\n", d.stepsAbove(&above, 80));
+    try std.testing.expectEqualStrings("Read 1 file, ran 1 command\n", d.stepsAbove(&above, 80));
     // (the turn speaks: the steps are gone, and the usual count stands in their place)
     out.clearRetainingCapacity();
     try s.text(s.ctx, "Done.\n");

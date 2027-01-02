@@ -207,8 +207,7 @@ pub const Crew = struct {
         while (i > 0) {
             i -= 1;
             const x = c.all.items[i];
-            if (x.batch != c.batch) return 0;
-            if (x.line == 0 or !std.mem.eql(u8, x.title[0..x.title_n], title[0..@min(title.len, x.title_n)])) continue;
+            if (x.line == 0 or !std.mem.eql(u8, x.title[0..x.title_n], title[0..@min(title.len, x.title_n)])) continue; // (also an older batch: its report can come late)
             defer x.line = 0;
             return x.line;
         }
