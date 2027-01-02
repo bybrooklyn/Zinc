@@ -5,6 +5,7 @@ pub const keys = @import("../typing/keys.zig");
 pub const Waiting = @import("../typing/waiting.zig").Waiting;
 const attach = @import("../typing/attach.zig");
 const far_clip = @import("../typing/far_clip.zig");
+const cmds = @import("../slash_commands/commands.zig");
 const loop = @import("../loop.zig");
 const Composer = loop.Composer;
 
@@ -111,5 +112,11 @@ pub fn pastePicture(b: *Composer, a: std.mem.Allocator, x: []const u8) !void {
 pub fn push(b: *Composer, x: Waiting.What) !void {
     if (x == .line) b.start.over();
     try b.waiting.push(x);
+    // a message entered while a command is waited for slips in with its next result: the wait
+    // ends now and the command goes on in the background (the Ctrl+B key, keys.zig), instead of
+    // after its minutes. Esc instead stops the work (halt, keys.zig) and the message goes then.
+    if (b.busy and x == .line and !x.line.ours and cmds.parse(x.line.shown) == null and cmds.own(x.line.shown) == null) {
+        if (b.jobs()) |s| if (s.waits.load(.acquire)) s.key.store(true, .release);
+    }
     b.cond.signal(b.c.io);
 }
