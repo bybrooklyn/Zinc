@@ -238,6 +238,67 @@ test "takeback: what stays is named: a commit, a push, a command outside, what g
     try testing.expect(std.mem.indexOf(u8, r.said(), "What git") == null);
 }
 
+test "takeback: /undo puts the typed message back in the line, with the files as they were" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("a", "2"), says("two") });
+    defer r.deinit();
+    const g = &r.g;
+    try g.c.send("make a");
+    try g.c.send("change it\nplease");
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectEqualStrings("change it\nplease", g.c.refill.?); // to be changed and sent again
+    try testing.expectEqual(@as(usize, 4), r.msgs()); // the exchange is out of the chat: the model forgets it
+    try testing.expectEqualStrings("1", try g.file("a"));
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectEqualStrings("make a", g.c.refill.?);
+    try testing.expectEqual(@as(usize, 0), r.msgs());
+    try testing.expectError(error.FileNotFound, g.file("a"));
+    g.c.failed = .{ .held = "never sent" }; // a hook held it: it never reached the chat
+    try testing.expect(try g.c.line("/undo"));
+    try testing.expectEqualStrings("never sent", g.c.refill.?);
+}
+
+test "takeback: edits made since the turn are the user's and stay; what the turn made goes" {
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "model-a"), comptime write("made/f", "turn"), comptime write("c", "model-c"), says("ok") });
+    defer r.deinit();
+    const g = &r.g;
+    const a = g.ar.allocator();
+    try r.sh("echo old-a > a; echo old-c > c");
+    _ = try g.k.project.read(a, "a", 1, 100);
+    _ = try g.k.project.read(a, "c", 1, 100);
+    try g.c.send("make it");
+    try r.sh("printf 'mine-a' > a; printf 'mine-c' > c; echo mine > made/mine; echo brand > newfile"); // the user's own, meanwhile
+    try testing.expect(try g.c.line("/undo"));
+    errdefer std.debug.print("{s}\n", .{r.said()});
+    try has(r.said(), "Left alone, changed since by somebody else: a, c");
+    try testing.expectEqualStrings("mine-a", try g.file("a"));
+    try testing.expectEqualStrings("mine-c", try g.file("c"));
+    try testing.expectError(error.FileNotFound, g.file("made/f")); // the turn's file goes
+    try testing.expectEqualStrings("mine\n", try g.file("made/mine")); // the user's, in the turn's folder, stays
+    try testing.expectEqualStrings("brand\n", try g.file("newfile"));
+    try testing.expectEqualStrings("make it", g.c.refill.?);
+}
+
+test "takeback: what a --whole-machine command did stays, and /undo says so plainly" {
+    if (!linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(&.{ comptime write("a", "1"), comptime run("cp src.txt whole-in.txt"), says("ok") });
+    defer r.deinit();
+    const g = &r.g;
+    g.k.whole = true;
+    g.k.cache = try std.fmt.allocPrint(g.ar.allocator(), "{s}/cache", .{r.store.dir});
+    try r.sh("echo seed > src.txt");
+    try g.c.send("go whole");
+    try testing.expectEqualStrings("seed\n", try g.file("whole-in.txt"));
+    try testing.expect(try g.c.line("/undo"));
+    errdefer std.debug.print("{s}\n", .{r.said()});
+    try has(r.said(), "What cp src.txt whole-in.txt did outside the project stays.");
+    try testing.expectError(error.FileNotFound, g.file("a")); // what the tools did in the project goes back
+    try testing.expectEqualStrings("seed\n", try g.file("whole-in.txt")); // what the command did on this machine stays
+    try testing.expectEqualStrings("go whole", g.c.refill.?);
+}
+
 test "takeback: /retry starts from the files as they were" {
     var r: Rig = undefined;
     try r.init(&.{ comptime write("a", "1"), says("one"), comptime write("b", "2"), says("two") });

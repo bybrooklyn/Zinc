@@ -431,12 +431,24 @@ pub fn anywhere(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Res
     defer apart.wait(sink, false);
     const r = if (c.jobs) |s| blk: {
         const j = s.start(try does.name(a, cmd), opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
-        if (!(s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true)) return c.goesOn(a, j, asked);
+        if (!(s.wait(j, .{ .limit_s = if (asked) 2 else limit_s, .stop = sink.stop, .ctx = sink.ctx, .leave = &s.key }) catch true)) {
+            // (still running on this machine: /undo is told what it may have done)
+            var stays: std.ArrayList(Stay) = .empty;
+            try takeback.elsewhere(a, cmd, true, .{ .text = "", .code = 0, .end = .exited, .ms = 0 }, &stays);
+            if (stays.items.len == 0) try stays.append(a, .{ .outside = first });
+            try c.project.undo.add(.{ .stays = stays.items });
+            return c.goesOn(a, j, asked);
+        }
         defer j.drop();
         var r = j.got catch |e| return bad(a, "run_command", shell_zig.inWords(e));
         r.text = try a.dupe(u8, r.text);
         break :blk r;
     } else shell_zig.run(a, c.project.io, opts) catch |e| return bad(a, "run_command", shell_zig.inWords(e));
+    { // (no watch here: what it did beyond the project, /undo is told plainly)
+        var stays: std.ArrayList(Stay) = .empty;
+        try takeback.elsewhere(a, cmd, true, r, &stays);
+        if (stays.items.len > 0) try c.project.undo.add(.{ .stays = stays.items });
+    }
     const good = r.end == .exited and (r.code == 0 or try exit_line.noHit(a, cmd, r.code));
     const end = switch (r.end) {
         .exited => try std.fmt.allocPrint(a, "exit {d}", .{r.code}),
