@@ -387,8 +387,9 @@ test "mermaid: bars lie, each with its number" {
     ,
         \\Speed   tokens per second
         \\
-        \\Zinc       ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 80
-        \\llama.cpp  ━━━━━━━━━━━━━━━━━ 41.5
+        \\     Zinc │██████████████████████████████████ 80
+        \\          │
+        \\llama.cpp │█████████████████▋ 41.5
     );
 }
 
@@ -417,7 +418,7 @@ test "mermaid: horizontal bars have their names on the left and numbers at the e
         try std.testing.expectEqualStrings(vertical, got);
         var it = std.mem.splitScalar(u8, got, '\n');
         while (it.next()) |line| {
-            const bar = std.mem.indexOf(u8, line, "\u{2501}") orelse continue;
+            const bar = std.mem.indexOf(u8, line, "█") orelse continue;
             try std.testing.expect(std.mem.indexOfAny(u8, line[0..bar], "Zl") != null);
             const t = std.mem.trimEnd(u8, line, " ");
             try std.testing.expect(std.mem.endsWith(u8, t, "80") or std.mem.endsWith(u8, t, "41.5"));
@@ -425,7 +426,7 @@ test "mermaid: horizontal bars have their names on the left and numbers at the e
     }
 }
 
-test "mermaid: lines have their last number and their name at the end" {
+test "mermaid: lines have their own marks and strokes, and every number under its name" {
     try drawn(50,
         \\xychart-beta
         \\    x-axis [Mon, Tue, Wed, Thu]
@@ -435,20 +436,23 @@ test "mermaid: lines have their last number and their name at the end" {
     ,
         \\ms
         \\
-        \\40 ┐──╮
-        \\   │  ╰───╮
-        \\   │      ╰───╮           ╭─╮
-        \\30 ┤          ╰───────────╯ ╰───╮
-        \\   │                            ╰───╮
-        \\   │                                ╰─── 22  p95
-        \\20 ┤────╮
-        \\   │    ╰─────╮    ╭───────────╮
-        \\   │          ╰────╯           ╰───╮
-        \\10 ┤                               ╰───╮
-        \\   │                                   ╰ 8  p50
-        \\   │
-        \\ 0 └────────────────────────────────────
-        \\   Mon        Tue         Wed         Thu
+        \\    40 ┤◆┄┄╮   ·   ·   ·   ·   ·   ·   ·   ·   ·
+        \\       │   ╰┄┄┄╮
+        \\       │       ╰┄┄┄╮            ╭┄◆╮
+        \\    30 ┤   ·   ·   ╰┄◆┄┄┄┄┄┄┄┄┄┄╯  ╰┄┄┄╮   ·   ·
+        \\       │                               ╰┄┄┄┄╮
+        \\       │                                    ╰┄┄◆
+        \\    20 ┤●───╮  ·   ·   ·   ·   ·   ·   ·   ·   ·
+        \\       │    ╰──────╮     ╭────────●───╮
+        \\       │           ╰─●───╯            ╰────╮
+        \\    10 ┤   ·   ·   ·   ·   ·   ·   ·   ·   ╰───╮
+        \\       │                                       ●
+        \\       │
+        \\     0 └────────────────────────────────────────
+        \\       Mon          Tue          Wed          Thu
+        \\
+        \\● p50  20           14           18            8
+        \\◆ p95  40           30           32           22
     );
 }
 
@@ -460,8 +464,26 @@ test "mermaid: a pie says how much of the whole" {
     ,
         \\Time
         \\
-        \\Reading  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 75%
-        \\Writing  ━━━━━━━━━━━━ 25%
+        \\Reading │████████████████████████████████  75%  30
+        \\        │
+        \\Writing │██████████▋  25%  10
+    );
+}
+
+test "mermaid: bars of two series are made of two things, and one below zero goes left" {
+    try drawn(40,
+        \\xychart-beta
+        \\    x-axis [a, b]
+        \\    bar "old" [4, -2]
+        \\    bar "new" [2, 1500]
+    ,
+        \\  a     │
+        \\old     │▏ 4
+        \\new     │▏ 2
+        \\        │
+        \\  b     │
+        \\old -2 █│
+        \\new     │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ 1,500
     );
 }
 

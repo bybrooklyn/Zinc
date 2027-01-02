@@ -5,7 +5,7 @@ const text = @import("../screen/text.zig");
 const theme = @import("../screen/theme.zig");
 const Allocator = std.mem.Allocator;
 
-pub const Look = enum { none, line, words, strong, quiet, mark };
+pub const Look = enum { none, line, words, strong, quiet, mark, sand };
 
 pub const up: u8 = 1;
 pub const down: u8 = 2;
@@ -182,6 +182,7 @@ pub fn seq(th: *const theme.Theme, l: Look) []const u8 {
         .strong => theme.bold,
         .quiet => theme.dim,
         .mark => th.blue.seq(),
+        .sand => th.code_word.seq(),
     };
 }
 
