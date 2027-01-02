@@ -555,25 +555,25 @@ test "chat composer: Ctrl+S keeps a picture with the draft, and search keeps its
     try eq("x", x.b.kept.?.shown);
 }
 
-test "chat composer: while Zinc works a setting is not queued, it is taken at the next step; work still waits" {
+test "chat composer: while Zinc works a setting acts at once, a panel waits for the next step; work still waits" {
     var x: Typed = undefined;
     x.init();
     defer x.deinit();
     const eq = std.testing.expectEqualStrings;
     x.c.now_cmd = .{ .ctx = &x.b, .f = Composer.takeNow };
     x.b.busy = true;
-    // /think, /model and (with no beside box to tell from) /help: not queued behind the work
+    // /think acts the moment Enter is pressed, on its own thread: set, not queued
     try x.keys_("/think low\r");
-    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 1);
-    try eq("/think low", x.b.now_cmds.items[0]);
-    try x.keys_("/model\r");
-    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 2);
-    try eq("/model", x.b.now_cmds.items[1]);
-    try x.keys_("/help\r");
-    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 3);
-    // at the next step, on the chat's thread: the effort is set, the queue is untouched
-    try std.testing.expect(try x.c.applyNow());
+    Composer.settleNow(&x.b);
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 0);
     try std.testing.expect(std.meta.eql(x.c.convo.think, cmds.parse("/think low").?.think.?.level));
+    // /model opens its panel: at the next step, on the chat's thread, not queued behind the work
+    try x.keys_("/model\r");
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 1);
+    try eq("/model", x.b.now_cmds.items[0]);
+    try x.keys_("/help\r");
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 2);
+    try std.testing.expect(try x.c.applyNow());
     try std.testing.expect(x.b.now_cmds.items.len == 0);
     // work and plain words still wait their turn
     try x.keys_("/compact\r");
@@ -740,7 +740,7 @@ test "chat composer: Esc at rest takes the last waiting message back, and what i
     try eq("one", got.line.shown);
 }
 
-test "chat composer: while Zinc works /yolo, /remote and /restart are not queued; /restart leaves at the next step" {
+test "chat composer: while Zinc works /yolo and /remote act at once, /restart is not queued and leaves at the next step" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const io = std.testing.io;
@@ -761,11 +761,13 @@ test "chat composer: while Zinc works /yolo, /remote and /restart are not queued
     x.c.held = .{ .ctx = &x.b, .f = Composer.held };
     defer @import("../saved_chats/start.zig").then = null;
     x.b.busy = true;
-    try x.keys_("/yolo\r/remote on\r/restart\r");
-    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 3);
-    try eq("/yolo", x.b.now_cmds.items[0]);
-    try eq("/remote on", x.b.now_cmds.items[1]);
-    try eq("/restart", x.b.now_cmds.items[2]);
+    try x.keys_("/yolo\r");
+    Composer.settleNow(&x.b); // (at once, on its own thread: not in the queue)
+    try x.keys_("/remote on\r");
+    Composer.settleNow(&x.b);
+    try x.keys_("/restart\r");
+    try std.testing.expect(x.b.waiting.lines() == 0 and x.b.now_cmds.items.len == 1);
+    try eq("/restart", x.b.now_cmds.items[0]);
     try std.testing.expect(try x.c.applyNow());
     try std.testing.expect(@import("../saved_chats/start.zig").then != null and x.c.leave.now());
 }
@@ -833,8 +835,86 @@ test "chat composer: a setting taken at the next step is not lost when the chat 
     x.init();
     defer x.deinit();
     x.b.busy = true;
-    try x.keys_("/yolo\r");
+    try x.keys_("/restart\r"); // (still taken at the next step: not lost when the chat is left)
     try std.testing.expect(x.b.now_cmds.items.len == 1);
     x.b.unsent();
-    try std.testing.expect(std.mem.indexOf(u8, x.c.leave.line, "/yolo") != null or std.mem.indexOf(u8, x.c.leave.unrun, "/yolo") != null);
+    try std.testing.expect(std.mem.indexOf(u8, x.c.leave.line, "/restart") != null or std.mem.indexOf(u8, x.c.leave.unrun, "/restart") != null);
+}
+
+test "chat composer: /yolo and /remote act while a tool call is blocked, and the turn goes on undisturbed" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const rig = @import("../coding/coder_test.zig");
+    var g: rig.Rig = undefined;
+    try g.init(&.{
+        rig.calls(&.{.{ "write_file", "{\\\"path\\\":\\\"a.txt\\\",\\\"content\\\":\\\"one\\\"}" }}),
+        rig.says("wrote"),
+    });
+    defer g.deinit();
+    g.k.mode = .manual;
+    const Blocker = struct {
+        entered: std.atomic.Value(bool) = .init(false),
+        go: std.atomic.Value(bool) = .init(false),
+        fn answer(ctx: *anyopaque, _: ?*std.Io.Writer) anyerror![]const u8 {
+            const b: *@This() = @ptrCast(@alignCast(ctx));
+            b.entered.store(true, .release);
+            while (!b.go.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+            return "y";
+        }
+    };
+    var blocker: Blocker = .{};
+    g.c.disp.ask = .{ .ctx = &blocker, .f = Blocker.answer }; // (the approval waits here: the tool call is blocked)
+    var hist = History.init(a, 10);
+    defer hist.deinit();
+    var b: Composer = .{ .c = &g.c, .dock = .{ .gpa = a, .io = io, .fd = -1, .cols = 100, .rows = 60, .scr = .{ .gpa = a } }, .ed = .init(a, &hist), .menu = .{ .gpa = a, .io = io }, .waiting = .{ .gpa = a }, .busy = true };
+    defer b.deinit();
+    const ctl = @import("../permissions/remote_ctl.zig").Ctl;
+    var box: ctl = .{ .chat = @import("../permissions/remote_srv.zig").forComposer(&b), .addrs = &.{.{ 127, 0, 0, 1 }} };
+    g.c.ctl = &box;
+    defer box.stopAll(&g.c);
+    g.c.home = try g.tmp.dir.realPathFileAlloc(io, ".", g.ar.allocator());
+    g.c.typed = true;
+    try std.testing.expect(try g.c.line("/remote on"));
+    try std.testing.expect(box.srv != null and g.c.tee != null);
+
+    const Turn = struct {
+        g: *rig.Rig,
+        ok: bool = false,
+        done: std.atomic.Value(bool) = .init(false),
+        fn run(t: *@This()) void {
+            t.ok = t.g.c.line("write a.txt") catch false;
+            t.done.store(true, .release);
+        }
+    };
+    var turn: Turn = .{ .g = &g };
+    const th = try std.Thread.spawn(.{}, Turn.run, .{&turn});
+    var joined = false;
+    defer if (!joined) th.join();
+    defer blocker.go.store(true, .release); // (before the join above: a failed test must not hang)
+    for (0..5000) |_| {
+        if (blocker.entered.load(.acquire)) break;
+        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try std.testing.expect(blocker.entered.load(.acquire) and !turn.done.load(.acquire));
+    const keys = struct {
+        fn f(x: *Composer, s: []const u8) !void {
+            for (s) |ch| if (x.ed.parser.feed(ch)) |k| try x.key(k);
+        }
+    }.f;
+    try keys(&b, "/yolo\r");
+    Composer.settleNow(&b); // acted at once, while the call is still blocked
+    try std.testing.expect(g.k.yolo and !turn.done.load(.acquire));
+    try keys(&b, "/remote off\r");
+    Composer.settleNow(&b);
+    try std.testing.expect(box.srv == null and g.c.tee == null); // off at once
+    try std.testing.expectEqual(@as(usize, 1), box.retired.items.len); // its Tee lives until a step boundary
+    blocker.go.store(true, .release);
+    th.join();
+    joined = true;
+    try std.testing.expect(turn.ok and turn.done.load(.acquire)); // the turn went on and ended as it would have
+    try std.testing.expectEqualStrings("wrote", g.c.convo.last().?.content);
+    try std.testing.expectEqualStrings("one", try g.file("a.txt"));
+    _ = try g.c.applyNow(); // (a step boundary: the retired Tee is freed now)
+    try std.testing.expectEqual(@as(usize, 0), box.retired.items.len);
 }

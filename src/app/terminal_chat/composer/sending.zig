@@ -75,7 +75,7 @@ pub fn unstash(b: *Composer) void {
 }
 
 /// While Zinc works: what a command has to tell shows now, over the line, what only shows or
-/// sets is taken at the next step instead of queued (beside.zig, `when`), and /exit ends the
+/// sets runs at once on its own thread (spawnNow, beside.zig `when`), and /exit ends the
 /// chat after this step (Ctrl+D at once). The other commands wait. A skill's name and a task
 /// command are messages, never commands here, whatever they are called (commands.zig `line`).
 pub fn atOnce(b: *Composer, t: []const u8) !bool {
@@ -93,6 +93,7 @@ pub fn atOnce(b: *Composer, t: []const u8) !bool {
     return switch (beside.when(cmd)) {
         .wait => false,
         .word => if (b.c.isMessage(t)) false else if (try wordNow(b, t, cmd)) true else nowCmd(b, t), // (no still to tell from: at the next step)
+        .now => if (b.c.isMessage(t)) false else spawnNow(b, t),
         .next => if (b.c.isMessage(t)) false else nowCmd(b, t),
     };
 }
@@ -108,9 +109,52 @@ fn wordNow(b: *Composer, t: []const u8, cmd: cmds.Cmd) !bool {
     return true;
 }
 
-/// A command that only shows or sets, while Zinc works: it is not queued behind the work. The
-/// chat's thread takes it at its next step (chat/sending.zig applyNow), so a changed model or
-/// effort counts from the next request and the running one is never broken.
+/// A command that only shows or sets, typed while Zinc works: it runs at once, the moment
+/// Enter is pressed, on its own thread against the chat (repl.zig runNow), never queued
+/// behind the work and never stopping it. This thread holds the dock's lock, which the
+/// command's own notes need, so it cannot run here; /remote's secret and QR go to the real
+/// log from that thread, where panels are not opened (`next` keeps those). One at a time:
+/// Enter while one still runs queues this one for the next step instead (nowCmd), so two
+/// never write the chat at once and order stands. True: it was taken. False is not used:
+/// a thread that cannot start queues it (nowCmd).
+fn spawnNow(b: *Composer, t: []const u8) !bool {
+    if (b.now_th) |th| {
+        if (!b.now_done.load(.acquire)) return nowCmd(b, t); // (still running: no second writer)
+        th.join();
+        b.now_th = null;
+    }
+    b.c.gpa.free(b.now_line);
+    b.now_line = try b.c.gpa.dupe(u8, t);
+    b.now_done.store(false, .release);
+    b.now_th = std.Thread.spawn(.{}, nowRun, .{b}) catch {
+        b.c.gpa.free(b.now_line);
+        b.now_line = &.{};
+        return nowCmd(b, t); // (no thread: at the next step, as before)
+    };
+    b.ed.reset();
+    return true;
+}
+
+fn nowRun(b: *Composer) void {
+    defer b.now_done.store(true, .release);
+    const cmd = cmds.parse(b.now_line) orelse return;
+    b.c.runNow(cmd) catch |e| {
+        b.c.fail("That was not applied ({s}). Type it again once nothing runs, or leave it.", .{@errorName(e)}) catch {};
+    };
+}
+
+/// Wait for a command running at once to be over. For deinit and tests; never called with
+/// the dock's lock held, which that command's notes wait for.
+pub fn settleNow(b: *Composer) void {
+    if (b.now_th) |th| {
+        th.join();
+        b.now_th = null;
+    }
+}
+
+/// A command that only shows or sets, while Zinc works, taken at the next step instead of
+/// queued behind the work. The chat's thread takes it there (chat/sending.zig applyNow), so
+/// a changed model or effort counts from the next request and the running one is never broken.
 fn nowCmd(b: *Composer, t: []const u8) !bool {
     try b.now_cmds.append(b.c.gpa, try b.c.gpa.dupe(u8, t));
     b.ed.reset();

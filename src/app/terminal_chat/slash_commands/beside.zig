@@ -14,27 +14,30 @@ const Theme = @import("../screen/theme.zig").Theme;
 pub const Look = struct { width: usize = 80, color: bool = false, th: *const Theme = &.{} };
 
 /// When a command typed while Zinc works happens. `word`: answered at once over the line, from
-/// the still (say, below): it only tells, or ends sudo or a job. `next`: not queued behind the
-/// work either, but taken by the chat's own thread at its next step (chat/sending.zig applyNow,
-/// composer/sending.zig atOnce): it only shows or changes a setting, or opens its panel there.
+/// the still (say, below): it only tells, or ends sudo or a job. `now`: runs at once on its own
+/// thread against the chat (composer/sending.zig atOnce, repl.zig runNow): it only shows or
+/// changes a setting the turn thread reads at its next request or tool question, and nothing
+/// the running request has already taken. `next`: taken by the chat's own thread at its next
+/// step (chat/sending.zig applyNow): it opens a panel or rebuilds what a request is made of.
 /// A panel cannot open from the box's thread: ask would block the very thread that must feed
 /// its keys, and there is one panel slot (composer/questions.zig ask). On the chat's thread it
 /// stands between two steps, like a question for a tool: the running request is never broken,
 /// what is set counts from the next request, and the generation pauses while a panel stands.
 /// `wait`: queued for its turn: it starts model work, changes the conversation, or enables
 /// project code, so it counts from the next message, not from the middle of this one.
-pub const When = enum { word, next, wait };
+pub const When = enum { word, now, next, wait };
 
 pub fn when(cmd: cmds.Cmd) When {
     return switch (cmd) {
         .help, .stats, .context, .instructions, .skills, .tasks, .bad, .unknown, .save => .word,
         .hooks, .plugins, .mcp => |arg| if (std.mem.startsWith(u8, arg, "add")) .wait else .word,
-        .think => |t| if (t == null) .word else .next, // (show the setting, or set it)
-        .max => |n| if (n == null) .word else .next,
-        .system => |s| if (s.len == 0) .word else .next,
+        .think => |t| if (t == null) .word else .now, // (show the setting, or set it)
+        .max => |n| if (n == null) .word else .now,
+        .system => |s| if (s.len == 0) .word else .next, // (setting it rebuilds the prompt text)
         .sudo => |arg| if (std.mem.eql(u8, arg, "off")) .word else .wait, // (on: from the next message)
-        .model, .providers, .config, .memory, .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .diff, .copy, .find, .yolo, .remote, .restart => .next,
-        .plan => |what| if (what.len == 0) .next else .wait, // (toggle, or a task to plan)
+        .temp, .top_p, .top_k, .presence, .frequency, .repetition, .seed, .yolo, .remote => .now,
+        .model, .providers, .config, .memory, .diff, .copy, .find, .restart => .next, // (/restart may wait for the turn)
+        .plan => |what| if (what.len == 0) .now else .wait, // (toggle, or a task to plan)
         .clear, .image, .load, .retry, .undo, .redo, .rewind, .history, .compact, .superverify, .recon, .feedback, .exit, .subagents, .cont => .wait,
     };
 }
@@ -123,9 +126,16 @@ test "beside: a command that only tells is told now, a setting or panel at the n
         try eq(When.word, when(c));
         try std.testing.expect(tells(c));
     }
-    // taken at the next step, on the chat's thread: it only shows or changes a setting, or
-    // opens its panel there; a changed model or effort counts from the next request
-    for ([_][]const u8{ "/model", "/model zinc", "/providers", "/providers groq", "/think low", "/think off", "/think show", "/think hide", "/temp 0.7", "/top_p 0.9", "/top_k 40", "/presence 0.1", "/frequency 0.2", "/repetition 1.1", "/seed 3", "/max 100", "/config", "/settings", "/permissions", "/system be brief", "/system -", "/plan", "/memory", "/diff", "/diff a.py", "/copy", "/find needle", "/yolo", "/yolo on", "/yolo off", "/remote", "/remote on", "/remote off", "/remote reset", "/restart" }) |l| {
+    // runs at once, on its own thread, while the turn goes on: it only shows or changes a
+    // setting the next request or tool question reads; the running request is never broken
+    for ([_][]const u8{ "/think low", "/think off", "/think show", "/think hide", "/temp 0.7", "/top_p 0.9", "/top_k 40", "/presence 0.1", "/frequency 0.2", "/repetition 1.1", "/seed 3", "/seed random", "/max 100", "/plan", "/yolo", "/yolo on", "/yolo off", "/remote", "/remote on", "/remote off", "/remote reset" }) |l| {
+        const c = cmds.parse(l).?;
+        try eq(When.now, when(c));
+        try std.testing.expect(!tells(c));
+    }
+    // taken at the next step, on the chat's thread: a panel, a prompt rebuild, a look at
+    // what the turn thread is changing, or /restart, which may wait for the turn
+    for ([_][]const u8{ "/model", "/model zinc", "/providers", "/providers groq", "/config", "/settings", "/permissions", "/system be brief", "/system -", "/memory", "/diff", "/diff a.py", "/copy", "/find needle", "/restart" }) |l| {
         const c = cmds.parse(l).?;
         try eq(When.next, when(c));
         try std.testing.expect(!tells(c));

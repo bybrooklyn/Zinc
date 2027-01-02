@@ -333,7 +333,7 @@ const clip_key = if (@import("builtin").os.tag == .windows) "Alt+V" else "Ctrl+V
 
 /// What "?" shows while it stands alone in the line.
 pub const keys = [_]Named{
-    .{ .name = "Enter", .desc = "send; while Zinc works it is read at the next step" },
+    .{ .name = "Enter", .desc = "send; a setting (/yolo, /remote, /think) applies at once while Zinc works" },
     .{ .name = "Shift+Enter", .desc = "a new line (also " ++ alt ++ "+Enter, Ctrl+J, or \\ at the end)" },
     .{ .name = "Shift+Tab", .desc = "Auto, Plan, Manual" },
     .{ .name = "Esc", .desc = "stop the work; twice at rest: back to an earlier message" },

@@ -448,6 +448,27 @@ pub const Chat = struct {
         }
     }
 
+    /// A command that only shows or sets, beside.when `now`, typed while a turn runs: on its
+    /// own thread, against this chat, the moment Enter is pressed. Only fields the turn thread
+    /// reads at its next request or tool question are touched (the sampling knobs, the thinking
+    /// level and its showing, the coder's yolo and planning flags, /remote's box-side control);
+    /// the running request has its copies already, and a long tool call is not stopped or held.
+    /// /seed is the one exception to run(): reseeding Zinc's own session here would move the
+    /// sampler under the running reply, so only the seed is stored; the next reply reseeds from
+    /// it as it always does (turn.zig Engine.run).
+    pub fn runNow(c: *Chat, cmd: cmds.Cmd) !void {
+        if (cmd == .seed) {
+            c.eng.knobs().seed.* = cmd.seed;
+            if (!c.quiet) {
+                var ar: std.heap.ArenaAllocator = .init(c.gpa);
+                defer ar.deinit();
+                if (try setting.said(ar.allocator(), c, cmd)) |s| try c.note("{s}", .{s});
+            }
+            return;
+        }
+        _ = try c.run(cmd);
+    }
+
     pub fn run(c: *Chat, cmd: cmds.Cmd) anyerror!bool { // (named: applyNow calls it from inside a reply)
         const k = c.eng.knobs();
         switch (cmd) {

@@ -356,7 +356,10 @@ pub const Composer = struct {
     slides: enum { text, end, panel, menu } = .text, // and of what: the text (to its end), or the mark in a list
     slid_at: i64 = 0,
     kept: ?ed_zig.Line = null, // a draft that is put away (stash)
-    now_cmds: std.ArrayList([]u8) = .empty, // commands that only show or set, typed while Zinc works: taken at the next step, not queued
+    now_cmds: std.ArrayList([]u8) = .empty, // commands taken at the next step, not queued (beside.zig `next`, and a `now` that could not start)
+    now_th: ?std.Thread = null, // a `now` command running at once on its own thread (composer/sending.zig spawnNow)
+    now_done: std.atomic.Value(bool) = .init(true),
+    now_line: []u8 = &.{}, // that command as typed, freed when the next one starts or the box goes
     uses: @import("typing/uses.zig").Uses = .{ .ar = .init(std.heap.page_allocator) },
     tty: ?*term.Raw = null,
     drawn: Panel.Drawn = .{}, // the question as it stands
@@ -418,6 +421,8 @@ pub const Composer = struct {
     };
 
     pub fn deinit(b: *Composer) void {
+        sending.settleNow(b); // (it writes the chat: nothing of it outlives the box)
+        b.c.gpa.free(b.now_line);
         if (b.big) |x| { // (nothing is drawn any more here: the sheet just goes)
             if (b.dock.over == x.sheet) b.dock.over = null;
             x.sheet.deinit();
@@ -522,6 +527,7 @@ pub const Composer = struct {
     pub const stash = sending.stash;
     pub const unstash = sending.unstash;
     pub const atOnce = sending.atOnce;
+    pub const settleNow = sending.settleNow;
     pub const takeBack = sending.takeBack;
     pub const giveBack = sending.giveBack;
     pub const halt = sending.halt;
