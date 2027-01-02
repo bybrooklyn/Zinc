@@ -164,7 +164,7 @@ pub fn plainTask(buf: []u8, cmd_: []const u8) []const u8 {
     }
     if (at >= nt) {
         if (slept.len > 0) {
-            w.writeAll("Waiting ") catch {};
+            w.writeAll("Running sleep ") catch {};
             w.writeAll(slept) catch {};
             if (allDigits(slept)) w.writeAll(" s") catch {};
         } else w.print("Running {s}", .{cmd[0..@min(cmd.len, 80)]}) catch {};
@@ -241,22 +241,29 @@ pub fn pastTask(buf: []u8, now: []const u8) []const u8 {
     return text.completePrefix(w.buffered());
 }
 
-/// The finished deeds not settled yet, as the one count settle writes ('\n' after it).
-/// The step that runs is not here: the live line says it, once.
+/// The finished deeds not settled yet, as the one count settle writes ('\n' after it), and
+/// over the live line the command that runs, while it runs; afterwards it folds into the count.
 pub fn stepsAbove(d: *Display, buf: []u8, width: usize) []const u8 {
     d.lock.lockUncancelable(d.io);
     defer d.lock.unlock(d.io);
     if (!d.docked or buf.len == 0) return "";
     var cb: [256]u8 = undefined;
     if (d.crew.now(&cb).len > 0) return ""; // a subagent's own pane says what goes on there
-    if (d.since >= d.deeds.items.len) return "";
-    for (d.since..d.deeds.items.len) |i| d.deeds.items[i].deed.red = deeds_zig.broken(d.deeds.items, i);
-    var lb: [400]u8 = undefined;
-    var lw: std.Io.Writer = .fixed(&lb);
-    deeds_zig.write(&lw, d.deeds.items[d.since..], d.color) catch {};
+    const running = d.st.phase == .tool and d.st.command and d.st.tool_len > 0;
+    if (d.since >= d.deeds.items.len and !running) return "";
     var w: std.Io.Writer = .fixed(buf);
-    var cut: [400]u8 = undefined;
-    w.print("{s}\n", .{wrap.truncate(&cut, text.completePrefix(lw.buffered()), width)}) catch {};
+    if (d.since < d.deeds.items.len) {
+        for (d.since..d.deeds.items.len) |i| d.deeds.items[i].deed.red = deeds_zig.broken(d.deeds.items, i);
+        var lb: [400]u8 = undefined;
+        var lw: std.Io.Writer = .fixed(&lb);
+        deeds_zig.write(&lw, d.deeds.items[d.since..], d.color) catch {};
+        var cut: [400]u8 = undefined;
+        w.print("{s}\n", .{wrap.truncate(&cut, text.completePrefix(lw.buffered()), width)}) catch {};
+    }
+    if (running) {
+        var cut: [400]u8 = undefined;
+        w.print("{s}\n", .{wrap.truncate(&cut, d.st.tool_line[0..d.st.tool_len], width)}) catch {};
+    }
     return text.completePrefix(w.buffered());
 }
 fn unquote(t: []const u8) []const u8 {

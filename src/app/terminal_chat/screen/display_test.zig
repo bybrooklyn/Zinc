@@ -21,7 +21,7 @@ test "what goes on: reading, thinking, a file being written, and the tokens of t
     var q: [600]u8 = undefined;
     d.began();
     s.progress.?(s.ctx, 4096, 8400);
-    try std.testing.expectEqualStrings("Reading", d.now(&b, &t, &q, 40).what);
+    try std.testing.expectEqualStrings("Reading…", d.now(&b, &t, &q, 40).what);
     try std.testing.expectEqual([2]usize{ 4096, 8400 }, d.now(&b, &t, &q, 40).read);
     try s.thinking(s.ctx, "The test fails.\nSo ");
     const n = d.now(&b, &t, &q, 40);
@@ -29,7 +29,7 @@ test "what goes on: reading, thinking, a file being written, and the tokens of t
     s.writing.?(s.ctx, "write_file", "a/b.py", 1, 8);
     s.writing.?(s.ctx, "write_file", "a/b.py", 12, 96);
     const w = d.now(&b, &t, &q, 40);
-    try std.testing.expectEqualStrings("Writing a/b.py, line 12", w.what);
+    try std.testing.expectEqualStrings("Writing…", w.what);
     try std.testing.expectEqualStrings("", w.thought);
     try std.testing.expectEqual(@as(usize, 97), w.tokens);
     d.counted(120); // the server's own count
@@ -292,7 +292,7 @@ test "what a running command prints shows in its last rows, a progress bar as it
     try std.testing.expectEqualStrings("", d.now(&b, &t, &q, 40).tail);
     peek.add(n, "one\ntwo\n\n10%\r50%\r\nfour\x1b[2Jx\n");
     try std.testing.expectEqualStrings("two\n50%\nfourx\n", d.now(&b, &t, &q, 40).tail);
-    try std.testing.expectEqualStrings("Running make", d.now(&b, &t, &q, 40).what);
+    try std.testing.expectEqualStrings("Building…", d.now(&b, &t, &q, 40).what);
     try s.tool_start.?(s.ctx, "Checking a.py");
     try std.testing.expectEqualStrings("", d.now(&b, &t, &q, 40).tail);
 }
@@ -314,9 +314,9 @@ test "live line: a shell line is said in plain words, by the program it ends up 
         .{ "F=/home/u/x FOO=1 make", "Running make" },
         .{ "cd x; FOO=1 make test 2>&1 | tail -5", "Running make test" },
         .{ "for i in 1 2 3; do grep needle f; done", "Searching for needle" },
-        .{ "for i in $(seq 1 60); do sleep 1; done", "Waiting 1 s" },
+        .{ "for i in $(seq 1 60); do sleep 1; done", "Running sleep 1 s" },
         .{ "for i in 1 2 3; do sleep 30; grep needle f; done", "Searching for needle" },
-        .{ "sleep 30", "Waiting 30 s" },
+        .{ "sleep 30", "Running sleep 30 s" },
         .{ "timeout 20 python3 -m unittest tests.test_store", "Running python3 -m unittest" },
         .{ "sudo -n make test", "Running make test" },
         .{ "curl -s https://a.org/b", "Fetching a.org/b" },
@@ -345,14 +345,14 @@ test "live line: the steps stand over it while a turn runs, and fold into the co
     d.begin();
     try std.testing.expectEqualStrings("", d.stepsAbove(&above, 80));
     try s.tool_start.?(s.ctx, "Reading MEMORY.md");
-    try std.testing.expectEqualStrings("Reading MEMORY.md", d.now(&b, &t, &q, 80).what); // (the live line says it, once)
+    try std.testing.expectEqualStrings("Reading…", d.now(&b, &t, &q, 80).what); // (the live line says one word)
     try std.testing.expectEqualStrings("", d.stepsAbove(&above, 80));
     try s.tool.?(s.ctx, "{\"name\":\"read_file\",\"arguments\":{\"path\":\"MEMORY.md\"}}", "Read MEMORY.md, 3 lines", "", true, 5);
     try std.testing.expectEqualStrings("Read 1 file\n", d.stepsAbove(&above, 80));
     var run: [300]u8 = undefined;
     try s.tool_start.?(s.ctx, try std.fmt.bufPrint(&run, "Run F={s} tail -n 20 {s}", .{ tail, tail }));
-    try std.testing.expectEqualStrings("Running tail on 768fb8b1….jsonl", d.now(&b, &t, &q, 80).what);
-    try std.testing.expectEqualStrings("Read 1 file\n", d.stepsAbove(&above, 80)); // (no second Running line)
+    try std.testing.expectEqualStrings("Running…", d.now(&b, &t, &q, 80).what);
+    try std.testing.expectEqualStrings("Read 1 file\nRunning tail on 768fb8b1….jsonl\n", d.stepsAbove(&above, 80)); // (the running command over the line, while it runs)
     var sum: [300]u8 = undefined;
     try s.tool.?(s.ctx, "{\"name\":\"run_command\",\"arguments\":{\"command\":\"tail\"}}", try std.fmt.bufPrint(&sum, "Ran F={s} tail -n 20 {s}", .{ tail, tail }), "", true, 5);
     try std.testing.expectEqualStrings("Read 1 file, ran 1 command\n", d.stepsAbove(&above, 80));
@@ -361,6 +361,29 @@ test "live line: the steps stand over it while a turn runs, and fold into the co
     try s.text(s.ctx, "Done.\n");
     try std.testing.expectEqualStrings("", d.stepsAbove(&above, 80));
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "Read 1 file, ran 1 command") != null);
+}
+
+test "live line: a command runs over it by name and under it by one word; waiting on its job the same" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var d: Display = .{ .out = &out.writer, .io = std.testing.io, .color = false, .width = 80, .gpa = std.testing.allocator, .docked = true };
+    defer d.deinit();
+    const s = d.sink();
+    var above: [1200]u8 = undefined;
+    var b: [256]u8 = undefined;
+    var t: [600]u8 = undefined;
+    var q: [900]u8 = undefined;
+    d.begin();
+    try s.tool_start.?(s.ctx, "Run zig build");
+    try std.testing.expectEqualStrings("Building…", d.now(&b, &t, &q, 80).what);
+    try std.testing.expectEqualStrings("Running zig build\n", d.stepsAbove(&above, 80));
+    try s.tool_start.?(s.ctx, "Run zig test");
+    try std.testing.expectEqualStrings("Testing…", d.now(&b, &t, &q, 80).what);
+    try std.testing.expectEqualStrings("Running zig test\n", d.stepsAbove(&above, 80));
+    // waiting on a background job is told as its command again, never as a job waited for
+    try s.tool_start.?(s.ctx, "Waiting for job 1: zig build");
+    try std.testing.expectEqualStrings("Building…", d.now(&b, &t, &q, 80).what);
+    try std.testing.expect(std.mem.indexOf(u8, d.now(&b, &t, &q, 80).what, "Waiting") == null);
 }
 
 test "a step begins anew with what runs, not with its words: the same command twice is two, a file's next line is none" {

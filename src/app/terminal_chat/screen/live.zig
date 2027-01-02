@@ -208,8 +208,108 @@ pub fn same(line: []const u8) []const u8 {
 
 /// So long without a word, in the middle of a reply, is told.
 pub const hush_ms = 8000;
-/// And so long before its first one.
-const long_ms = 30_000;
+
+/// The one word for what a line says is doing: "Reading MEMORY.md" is "Reading",
+/// "Running zig build" is "Building", a job waited for is its command's word.
+/// Never "Waiting", a job number or the command itself.
+pub fn word(buf: []u8, line_: []const u8) []const u8 {
+    var line = std.mem.trimStart(u8, line_, " \t");
+    if (std.mem.startsWith(u8, line, "Waiting for job")) { // (a job waited for: its own word)
+        line = if (std.mem.indexOf(u8, line, ": ")) |i| std.mem.trimStart(u8, line[i + 2 ..], " \t") else "Running";
+        return word(buf, line);
+    }
+    const first = token(line);
+    if (first.len == 0) return put(buf, "Thinking");
+    const rest = std.mem.trimStart(u8, line[first.len..], " \t");
+    // a command being built or tested, by the program it runs
+    const run = among(first, &.{ "Run", "Runs", "Running", "run", "runs", "running" });
+    const cmd = if (run) rest else line;
+    if (buildWord(cmd)) |w| return put(buf, w);
+    if (run) return put(buf, "Running");
+    const said = [_][2][]const u8{
+        .{ "Read", "Reading" },      .{ "Reads", "Reading" },      .{ "Reading", "Reading" },     .{ "reads", "Reading" },      .{ "reading", "Reading" },
+        .{ "Search", "Searching" },  .{ "Searches", "Searching" }, .{ "Searching", "Searching" }, .{ "searches", "Searching" }, .{ "searching", "Searching" },
+        .{ "Write", "Writing" },     .{ "Writes", "Writing" },     .{ "Writing", "Writing" },     .{ "Wrote", "Writing" },      .{ "writes", "Writing" },
+        .{ "writing", "Writing" },   .{ "Edit", "Writing" },       .{ "Edits", "Writing" },       .{ "Editing", "Writing" },    .{ "Change", "Writing" },
+        .{ "Changes", "Writing" },   .{ "Changing", "Writing" },   .{ "Changed", "Writing" },     .{ "changes", "Writing" },    .{ "changing", "Writing" },
+        .{ "Create", "Writing" },    .{ "Creates", "Writing" },    .{ "Creating", "Writing" },    .{ "Created", "Writing" },    .{ "creates", "Writing" },
+        .{ "creating", "Writing" },  .{ "Build", "Building" },     .{ "Builds", "Building" },     .{ "Building", "Building" },  .{ "builds", "Building" },
+        .{ "building", "Building" }, .{ "Test", "Testing" },       .{ "Tests", "Testing" },       .{ "Testing", "Testing" },    .{ "tests", "Testing" },
+        .{ "testing", "Testing" },   .{ "Check", "Checking" },     .{ "Checks", "Checking" },     .{ "Checking", "Checking" },  .{ "Checked", "Checking" },
+        .{ "checks", "Checking" },   .{ "checking", "Checking" },  .{ "List", "Listing" },        .{ "Lists", "Listing" },      .{ "Listing", "Listing" },
+        .{ "lists", "Listing" },     .{ "listing", "Listing" },    .{ "Listed", "Listing" },      .{ "Fetch", "Fetching" },     .{ "Fetches", "Fetching" },
+        .{ "Fetching", "Fetching" }, .{ "Fetched", "Fetching" },   .{ "Think", "Thinking" },      .{ "Thinks", "Thinking" },    .{ "Thinking", "Thinking" },
+        .{ "thinks", "Thinking" },   .{ "thinking", "Thinking" },  .{ "Open", "Opening" },        .{ "Opens", "Opening" },      .{ "Opening", "Opening" },
+        .{ "Opened", "Opening" },    .{ "opens", "Opening" },      .{ "Look", "Looking" },        .{ "Looks", "Looking" },      .{ "Looking", "Looking" },
+        .{ "looks", "Looking" },     .{ "looking", "Looking" },    .{ "Ask", "Thinking" },        .{ "Asks", "Thinking" },      .{ "Asking", "Thinking" },
+        .{ "asks", "Thinking" },     .{ "asking", "Thinking" },    .{ "Call", "Running" },        .{ "Calls", "Running" },      .{ "Calling", "Running" },
+        .{ "Called", "Running" },    .{ "calls", "Running" },      .{ "calling", "Running" },     .{ "Load", "Reading" },       .{ "Loads", "Reading" },
+        .{ "Loading", "Reading" },   .{ "Loaded", "Reading" },     .{ "loads", "Reading" },       .{ "Start", "Running" },      .{ "Starts", "Running" },
+        .{ "Started", "Running" },   .{ "starts", "Running" },     .{ "Wait", "Running" },        .{ "Waits", "Running" },      .{ "Waiting", "Running" },
+        .{ "waits", "Running" },     .{ "waiting", "Running" },
+    };
+    for (said) |x| {
+        if (!std.mem.eql(u8, first, x[0])) continue;
+        // waiting on a server or a connection is the model's pause, not a command
+        if (std.mem.eql(u8, x[1], "Running") and (std.mem.indexOf(u8, line, "server") != null or std.mem.indexOf(u8, line, "connection") != null)) return put(buf, "Thinking");
+        return put(buf, x[1]);
+    }
+    if (std.mem.endsWith(u8, first, "ing")) { // "Noting …", "Shortening …": the word it begins with
+        if (buf.len < first.len) return put(buf, "Thinking");
+        @memcpy(buf[0..first.len], first);
+        if (first.len > 0) buf[0] = std.ascii.toUpper(buf[0]);
+        return buf[0..first.len];
+    }
+    // a bare program name: a fetcher reads, the rest runs
+    const prog = base(first);
+    if (among(prog, &.{ "cat", "head", "tail", "curl", "wget", "ls" })) return put(buf, "Reading");
+    if (among(prog, &.{ "grep", "rg", "ag", "ack", "find" })) return put(buf, "Searching");
+    if (std.mem.indexOf(u8, line, "Trying again") != null) return put(buf, "Thinking");
+    return put(buf, if (rest.len > 0 and std.ascii.isDigit(first[0])) "Thinking" else "Running");
+}
+
+fn put(buf: []u8, s: []const u8) []const u8 {
+    const n = @min(s.len, buf.len);
+    @memcpy(buf[0..n], s[0..n]);
+    return buf[0..n];
+}
+
+fn token(s: []const u8) []const u8 {
+    var i: usize = 0;
+    while (i < s.len and std.ascii.isAlphabetic(s[i])) i += 1;
+    return s[0..i];
+}
+
+fn base(t: []const u8) []const u8 {
+    var s = t;
+    while (s.len > 1 and s[s.len - 1] == '/') s = s[0 .. s.len - 1];
+    return std.fs.path.basename(s);
+}
+
+fn among(s: []const u8, l: []const []const u8) bool {
+    for (l) |x| if (std.mem.eql(u8, s, x)) return true;
+    return false;
+}
+
+/// "zig build" is Building, "make test" is Testing; null: neither.
+fn buildWord(cmd_: []const u8) ?[]const u8 {
+    var toks: [4][]const u8 = undefined;
+    var n: usize = 0;
+    var it = std.mem.tokenizeAny(u8, cmd_, " \t;|&");
+    while (it.next()) |t| {
+        if (n == toks.len) break;
+        toks[n] = base(t);
+        n += 1;
+    }
+    if (n == 0) return null;
+    for (toks[0..n]) |t| if (std.mem.eql(u8, t, "unittest") or std.mem.eql(u8, t, "pytest")) return "Testing";
+    const builders = &.{ "zig", "cargo", "make", "mvn", "gradle", "bun", "npm", "pnpm", "yarn", "cmake", "ninja", "go", "dotnet", "swift", "bazel", "ant" };
+    const testers = &.{ "zig", "cargo", "make", "bun", "npm", "pnpm", "yarn", "go", "mvn", "gradle", "ctest", "swift", "dotnet", "pytest", "python3", "python" };
+    if (n >= 2 and among(toks[0], builders) and std.mem.eql(u8, toks[1], "build")) return "Building";
+    if (n >= 2 and among(toks[0], testers) and among(toks[1], &.{ "test", "tests", "testing" })) return "Testing";
+    if (std.mem.eql(u8, toks[0], "make") and n == 1) return "Building";
+    return null;
+}
 
 /// What goes on, for the box at the bottom, which adds the time.
 pub fn label(buf: []u8, st: *State, width: usize) []const u8 {
@@ -217,17 +317,18 @@ pub fn label(buf: []u8, st: *State, width: usize) []const u8 {
 }
 
 fn labelAt(buf: []u8, st: *State, width: usize, now: i64) []const u8 {
-    var wb: [300]u8 = undefined;
-    const who = st.who[0..st.who_n];
-    const hush = if (st.heard > 0 and who.len > 0) now - st.heard else 0;
-    var s: []const u8 = switch (st.phase) {
-        .writing => "Writing",
-        .prompt => if (st.total > 0 or who.len == 0) (if (st.first and who.len == 0 and (st.total == 0 or st.total > 1500)) "Reading Zinc's instructions" else "Reading") else if (hush < long_ms) std.fmt.bufPrint(&wb, "Waiting for {s}", .{who}) catch "Reading" else std.fmt.bufPrint(&wb, "Waiting for {s}. Some models think for minutes before the first word", .{who}) catch "Reading",
-        .tool => st.tool_line[0..st.tool_len],
-        .thinking => "Thinking", // its last lines stand above (a title made of them reads badly)
+    _ = now;
+    var wb: [64]u8 = undefined;
+    var xb: [64]u8 = undefined;
+    const s: []const u8 = switch (st.phase) {
+        .writing => "Writing…",
+        .prompt => "Reading…",
+        .tool => blk: {
+            const w = word(&wb, st.tool_line[0..st.tool_len]);
+            break :blk std.fmt.bufPrint(&xb, "{s}…", .{w}) catch "Running…";
+        },
+        .thinking => "Thinking…",
     };
-    if (hush >= hush_ms and (st.phase == .writing or st.phase == .thinking or (st.phase == .tool and st.theirs)))
-        s = std.fmt.bufPrint(&wb, "{s}, but nothing new from {s} for {d} s", .{ wrap.truncate(buf, s, 40), who, @divTrunc(hush, 1000) }) catch s;
     const t = wrap.truncate(buf, s, width);
     if (t.ptr == buf.ptr) return t;
     const n = @min(t.len, buf.len);
@@ -280,33 +381,47 @@ pub fn frame(w: *std.Io.Writer, st: *State, tick: usize, secs: f64, width: usize
     return 1;
 }
 
-test "live: it says who is waited for, and for how long nothing came of a reply that had begun" {
+test "live: one word with an ellipsis, whatever is waited for or runs" {
     const eq = std.testing.expectEqualStrings;
     var st: State = .{ .heard = 1000 };
     var b: [120]u8 = undefined;
-    try eq("Reading", labelAt(&b, &st, 100, 1000));
+    try eq("Reading…", labelAt(&b, &st, 100, 1000));
     @memcpy(st.who[0..12], "Ollama Cloud");
     st.who_n = 12;
-    try eq("Waiting for Ollama Cloud", labelAt(&b, &st, 100, 1000));
-    try eq("Waiting for Ollama Cloud. Some models think for minutes before the first word", labelAt(&b, &st, 100, 31_000));
-    st.who_n = 0; // the first message to Qwen4: thousands of tokens before it, a minute on a small Mac
+    try eq("Reading…", labelAt(&b, &st, 100, 31_000)); // never who is waited for
     st.first = true;
-    try eq("Reading Zinc's instructions", labelAt(&b, &st, 100, 1000));
     st.total = 4800;
-    try eq("Reading Zinc's instructions", labelAt(&b, &st, 100, 1000));
-    st.total = 300; // (kept from before)
-    try eq("Reading", labelAt(&b, &st, 100, 1000));
-    st.first = false;
-    st.who_n = 12;
-    st.total = 100; // Zinc's own server says how far it is
-    try eq("Reading", labelAt(&b, &st, 100, 1000));
+    try eq("Reading…", labelAt(&b, &st, 100, 1000));
     st.phase = .thinking;
-    try eq("Thinking", labelAt(&b, &st, 100, 8999));
-    try eq("Thinking, but nothing new from Ollama Cloud for 8 s", labelAt(&b, &st, 100, 9000));
-    st.setTool("Writing a.zig, line 7"); // the terminal's own step: nobody is waited for
-    try eq("Writing a.zig, line 7", labelAt(&b, &st, 100, 60_000));
-    st.theirs = true;
-    try eq("Writing a.zig, line 7, but nothing new from Ollama Cloud for 59 s", labelAt(&b, &st, 100, 60_000));
+    try eq("Thinking…", labelAt(&b, &st, 100, 60_000));
+    st.phase = .writing;
+    try eq("Writing…", labelAt(&b, &st, 100, 1000));
+    for ([_][2][]const u8{
+        .{ "Reading MEMORY.md", "Reading…" },
+        .{ "Searching for needle in src", "Searching…" },
+        .{ "Writing a.zig, line 7", "Writing…" },
+        .{ "Changing a.zig", "Writing…" },
+        .{ "Checking a.py", "Checking…" },
+        .{ "Running zig build", "Building…" },
+        .{ "Running zig test", "Testing…" },
+        .{ "Running make test", "Testing…" },
+        .{ "Running cargo test -q", "Testing…" },
+        .{ "Running make", "Building…" },
+        .{ "Running tail -f x.log", "Running…" },
+        .{ "Waiting for job 1: zig build", "Building…" },
+        .{ "Waiting for job 2: sleep 30", "Running…" },
+        .{ "Waiting for the server to come back", "Thinking…" },
+        .{ "reads a.ts", "Reading…" },
+        .{ "runs zig build", "Building…" },
+        .{ "thinks", "Thinking…" },
+    }) |x| {
+        st.setTool(x[0]);
+        try eq(x[1], labelAt(&b, &st, 100, 1000));
+    }
+    var wb: [64]u8 = undefined;
+    try eq("Building", word(&wb, "zig build"));
+    try eq("Testing", word(&wb, "cargo test"));
+    try eq("Searching", word(&wb, "grep -rn needle src"));
 }
 
 /// "  ctx {d}%" when the limit is known, plus "  {d} tok/s" once tokens flow
