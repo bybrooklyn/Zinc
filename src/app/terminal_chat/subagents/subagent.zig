@@ -223,6 +223,12 @@ pub const Team = struct {
         t.waitSome();
     }
 
+    /// A command that may write runs, or waits for its turn (apart.zig).
+    fn writingOn(c: *Chat) bool {
+        const k = c.coder orelse return false;
+        return k.project.writing or k.project.turn_wait > 0;
+    }
+
     /// Wait until at least one is over (or the user stopped it), then for a quiet spell.
     fn waitSome(t: *Team) void {
         if (t.jobs.len == 0) return;
@@ -241,6 +247,8 @@ pub const Team = struct {
             if (now != seen) {
                 seen = now;
                 last = at;
+            } else if (writingOn(c)) {
+                last = at; // a writing command runs, or waits for its turn: its report is right behind
             } else if (@divTrunc(at - last, std.time.ns_per_ms) >= 30) return;
         }
     }

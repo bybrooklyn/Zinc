@@ -41,6 +41,7 @@ pub const Project = struct {
     mine: bool = false, // the sandbox's /tmp: no file in it is the user's
     no_hint: bool = false, // a folder named in full (a skill's, another folder, /tmp): a path in it is not how the model calls it
     writing: bool = false, // a command that may change files runs (chat/apart.zig)
+    turn_wait: usize = 0, // commands waiting for that one to finish (apart.zig `turn`)
     runner: ?*const diagnose.Runner = null, // for tests: in place of the checkers
     undo: undo_zig.Undo,
 
