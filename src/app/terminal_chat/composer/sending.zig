@@ -97,7 +97,9 @@ pub fn atOnce(b: *Composer, t: []const u8) !bool {
         // stream (or call) is stopped now, so that thread is free at once. The reply
         // it stopped is not kept as an answer: it carries on after the exec.)
         _ = try nowCmd(b, t);
-        if (b.panel == null) {
+        // With no new program on disk there is nothing to take over: the work goes on,
+        // and the queued command only says so at the next step.
+        if (b.panel == null and @import("../restart.zig").replaced(b.c)) {
             b.c.restart_pending.store(true, .release);
             b.halt();
         }
