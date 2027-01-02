@@ -296,7 +296,11 @@ fn tell(c: *Chat, a: Allocator, p: proof.Proven, out: ?*std.ArrayList(u8)) !void
         if (o.items.len > 0) try o.appendSlice(c.gpa, "\n\n");
         return o.appendSlice(c.gpa, text);
     }
-    try c.convo.add(.{ .role = .user, .aside = true, .content = try c.convo.arena.allocator().dupe(u8, text) });
+    {
+        const held = c.lockCrew();
+        defer c.unlockCrew(held);
+        try c.convo.add(.{ .role = .user, .aside = true, .content = try c.convo.arena.allocator().dupe(u8, text) });
+    }
 }
 
 /// One quiet line for what was checked since the last one.

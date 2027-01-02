@@ -509,20 +509,29 @@ pub fn goesOn(c: *const Coder, a: Allocator, j: *const Job, asked: bool) !Result
     };
 }
 
+/// A job's name as the command it runs ("Waiting 30 s" is "sleep 30 s").
+fn jobCmd(a: Allocator, name: []const u8) ![]const u8 {
+    if (std.mem.startsWith(u8, name, "Waiting ")) return try std.fmt.allocPrint(a, "sleep {s}", .{name["Waiting ".len..]});
+    if (std.mem.eql(u8, name, "Waiting")) return "sleep";
+    return name;
+}
+
 /// The tool `background`: wait for a job, or stop it.
 pub fn background(c: *Coder, a: Allocator, o: std.json.ObjectMap, sink: Sink) !Result {
     const s = c.jobs orelse return bad(a, "background", "nothing can run in the background here");
     const id = count(o, "job", 0);
     const j = s.get(@intCast(@min(id, std.math.maxInt(u32)))) orelse return bad(a, "background", try std.fmt.allocPrint(a, "there is no job {d}", .{id}));
-    if (std.mem.eql(u8, tool.str(o, "do") orelse "wait", "stop")) j.halt.store(true, .release);
-    if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "Waiting for job {d}: {s}", .{ j.id, j.name }));
+    const stop = std.mem.eql(u8, tool.str(o, "do") orelse "wait", "stop");
+    if (stop) j.halt.store(true, .release);
+    // while waiting, the live line shows the job's word and the line over it its command
+    if (!stop) if (sink.tool_start) |f| try f(sink.ctx, try std.fmt.allocPrint(a, "Run {s}", .{try jobCmd(a, j.name)}));
     const t0 = std.Io.Clock.awake.now(c.project.io).nanoseconds;
     // one wait is bounded as a command's is: after that the turn goes on, and the job's end is told
     const most = @as(i96, c.limit(@min(count(o, "timeout", 600), c.waits_s))) * std.time.ns_per_s;
     while (!j.done.load(.acquire)) {
         apart.nap(c, sink, 30);
-        if (sink.stop(sink.ctx)) return .{ .ok = false, .text = "The user stopped the waiting. The job goes on.", .summary = try std.fmt.allocPrint(a, "Stopped waiting for job {d}", .{j.id}) };
-        if (std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 > most) return .{ .ok = true, .text = try c.stillRuns(a, j), .summary = try std.fmt.allocPrint(a, "Job {d} is still running", .{j.id}) };
+        if (sink.stop(sink.ctx)) return .{ .ok = false, .text = "The user stopped the waiting. The job goes on.", .summary = try std.fmt.allocPrint(a, "Left running in the background: {s}", .{j.name}) };
+        if (std.Io.Clock.awake.now(c.project.io).nanoseconds - t0 > most) return .{ .ok = true, .text = try c.stillRuns(a, j), .summary = try std.fmt.allocPrint(a, "In the background, job {d}: {s}", .{ j.id, j.name }) };
     }
     j.told = true;
     _ = c.behind.settle(c.jobs);
@@ -537,7 +546,7 @@ pub fn stillRuns(c: *const Coder, a: Allocator, j: *Job) ![]const u8 {
     const name = if (j.o.cut) |x| x.name else j.log.name;
     const size = j.printed();
     defer j.heard = size;
-    return std.fmt.allocPrint(a, "Job {d} is still running, {d} s by now. {s}{s}{s}{s}", .{
+    return std.fmt.allocPrint(a, "Job {d} has been running, {d} s by now. {s}{s}{s}{s}", .{
         j.id,
         @divTrunc(j.ms(), 1000),
         if (size > j.heard) "What it printed by now: read_file /tmp/" else if (size > 0) "It has printed nothing new since your last wait. You can read what it printed (read_file /tmp/" else "It has printed nothing so far. You can wait on, stop it, or answer without it and say so.",

@@ -6,6 +6,7 @@ const text = @import("../screen/text.zig");
 const term = @import("../screen/term.zig");
 const Item = @import("../screen/under.zig").Item;
 const Pane = @import("../screen/pane.zig").Pane;
+const live = @import("../screen/live.zig");
 
 const kept = 100; // more than that, and the oldest go
 
@@ -207,8 +208,7 @@ pub const Crew = struct {
         while (i > 0) {
             i -= 1;
             const x = c.all.items[i];
-            if (x.batch != c.batch) return 0;
-            if (x.line == 0 or !std.mem.eql(u8, x.title[0..x.title_n], title[0..@min(title.len, x.title_n)])) continue;
+            if (x.line == 0 or !std.mem.eql(u8, x.title[0..x.title_n], title[0..@min(title.len, x.title_n)])) continue; // (also an older batch: its report can come late)
             defer x.line = 0;
             return x.line;
         }
@@ -246,6 +246,30 @@ pub const Crew = struct {
         var s: usize = 0;
         for (c.all.items) |x| s += x.tokens;
         return s;
+    }
+
+    /// The one word for what the first of them at work does ("Reading…"); "": none is.
+    pub fn word(c: *Crew, buf: []u8) []const u8 {
+        var db: [160]u8 = undefined;
+        @memset(&db, 0);
+        var have = false;
+        c.lock();
+        defer c.busy.unlock();
+        if (!c.live) return "";
+        for (c.all.items) |x| {
+            if (x.batch != c.batch or (x.is != .waits and x.is != .works)) continue;
+            have = true;
+            if (x.does_n > 0) {
+                const n = @min(x.does_n, db.len);
+                @memcpy(db[0..n], x.does[0..n]);
+                db[n] = 0;
+                break;
+            }
+        }
+        if (!have) return "";
+        var wb: [64]u8 = undefined;
+        const w = live.word(&wb, if (std.mem.indexOfScalar(u8, &db, 0)) |i| db[0..i] else "thinks");
+        return std.fmt.bufPrint(buf, "{s}…", .{w}) catch "";
     }
 
     /// "6 subagents at work", "3 of 6 subagents at work"; "": none is.
@@ -307,12 +331,15 @@ test "crew: those at work first, and those of before stay" {
     defer c.deinit();
     var b: [64]u8 = undefined;
     try std.testing.expectEqualStrings("", c.now(&b));
+    try std.testing.expectEqualStrings("", c.word(&b));
     c.start();
     const x = c.add("Audit site\nmore");
     const y = c.add("Audit codecs");
     try std.testing.expectEqualStrings("2 subagents at work", c.now(&b));
+    try std.testing.expectEqualStrings("Thinking…", c.word(&b)); // (none has begun: it thinks)
     c.begin(x);
     c.doing(x, "reads a.ts");
+    try std.testing.expectEqualStrings("Reading…", c.word(&b)); // (the live line's one word, not the count)
     c.wrote(x, null); // (it thinks about it)
     try std.testing.expectEqual(@as(usize, 1), c.tokens());
     c.replied(x, 1200); // (its row keeps them, the running count has them no more)

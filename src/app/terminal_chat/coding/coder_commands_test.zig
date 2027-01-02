@@ -214,7 +214,8 @@ test "coder: waiting for a job is bounded as a command is, however long the mode
     const t0 = std.Io.Clock.awake.now(io).nanoseconds;
     try g.c.send("go");
     try testing.expect(std.Io.Clock.awake.now(io).nanoseconds - t0 < 20 * std.time.ns_per_s);
-    try has(g.s.seen.items[1], "Job 1 is still running,");
+    try has(g.s.seen.items[1], "Job 1 has been running,");
+    try testing.expect(std.mem.indexOf(u8, g.out.written(), "Waiting for job") == null and std.mem.indexOf(u8, g.out.written(), "Job 1 is still running") == null);
     try testing.expectEqualStrings("Waiting 30 s", jobs.get(1).?.name);
 }
 

@@ -472,7 +472,7 @@ test "retry: Esc ends a hook that does not come to its end; the message is kept 
     var b: [128]u8 = undefined;
     var t: [64]u8 = undefined;
     var q: [64]u8 = undefined;
-    try testing.expectEqualStrings("Your hook runs: sleep 20", g.c.disp.now(&b, &t, &q, 80).what);
+    try testing.expectEqualStrings("Running…", g.c.disp.now(&b, &t, &q, 80).what);
     g.c.disp.poll = null;
     g.c.hooks.all = &.{};
     try testing.expect(try g.c.line("/retry"));

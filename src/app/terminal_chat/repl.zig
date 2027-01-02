@@ -242,6 +242,8 @@ pub const Chat = struct {
     mcp: mcp_zig.Here = .{},
     memory: @import("memory/memory.zig").Memory = .{}, // what it remembers of earlier chats
     mates: @import("subagents/mates.zig").Mates = .{}, // subagents that are over and can go on
+    teams: std.ArrayList(*subagent.Team) = .empty, // subagents still at work, reports owed
+    crew_gate: subagent.Shared = .{}, // their calls and the chat's own take turns under it
     /// Where replies go instead of the display (-p's JSON and time limit); null: the display.
     to: ?turn.Sink = null,
     tee: ?*@import("events.zig").Tee = null, // `to` writes events down: it hears where a reply begins and ends, and the user's lines and notes
@@ -306,6 +308,15 @@ pub const Chat = struct {
         return c.to orelse c.disp.sink();
     }
 
+    /// The shared gate while subagents run (subagent.zig `lockCrew`).
+    pub fn lockCrew(c: *Chat) bool {
+        return subagent.lockCrew(c);
+    }
+
+    pub fn unlockCrew(c: *Chat, held: bool) void {
+        subagent.unlockCrew(c, held);
+    }
+
     pub const bare_rules = "This chat has no tools: you cannot run commands, read or write files, or look anything up. Never write that you are about to run or check something, and never write a command as if it ran. Answer from what you know and what the user gives you; when something has to be run or read, ask the user to do it and show you.";
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, eng: Backend, out: *std.Io.Writer, color: bool) Chat {
@@ -318,6 +329,8 @@ pub const Chat = struct {
     }
 
     pub fn deinit(c: *Chat) void {
+        subagent.finishAll(c);
+        c.teams.deinit(c.gpa);
         if (c.exe_stamp) |s| if (s.path.len > 0) c.gpa.free(s.path);
         c.audit.deinit();
         if (c.live) |l| l.leave(c);
@@ -358,15 +371,22 @@ pub const Chat = struct {
         var pics: std.ArrayList(picture.Picture) = .empty; // read one after the other: side by side
         var go = true;
         defer k.rest = &.{};
-        var team: ?[]?coder_zig.Coder.Answer = null; // the subagents' answers, once the first is called
+        var team: ?*subagent.Team = null; // this reply's subagents, once the first task is called
+        var jobi: usize = 0; // the next of them
+        var gate = subagent.Gate.init(c, sk); // the chat's own calls, while they run
         var webbed: usize = 0; // calls up to here ran side by side (side_web.zig)
         for (calls, 0..) |x, i| {
             if (i < webbed) continue;
             if (rep.doneFor(x.id)) |m| {
-                try c.convo.add(m);
+                const held = c.lockCrew();
+                c.convo.add(m) catch |e| {
+                    c.unlockCrew(held);
+                    return e;
+                };
+                c.unlockCrew(held);
                 continue;
             }
-            const n_web = if (go and r0.far() != null and k.who != null and !k.time.closing(c.io)) side_web.many(calls[i..]) else 0;
+            const n_web = if (go and c.teams.items.len == 0 and r0.far() != null and k.who != null and !k.time.closing(c.io)) side_web.many(calls[i..]) else 0;
             if (n_web > 1 and for (calls[i..][0..n_web]) |y| {
                 if (rep.doneFor(y.id) != null) break false;
             } else true) {
@@ -376,18 +396,50 @@ pub const Chat = struct {
                 continue;
             }
             c.steps += 1;
-            k.rest = calls[i + 1 ..];
+            if (c.teams.items.len == 0) k.rest = calls[i + 1 ..]; // (else under the gate, below)
             if (!std.mem.eql(u8, x.name, "read_file")) try show(sk, &pics);
             const shut = k.time.closing(c.io);
-            const ask_ = std.mem.eql(u8, x.name, subagent.name) and (team != null or !shut); // (else `call` says that it is too late)
-            if (go and team == null and ask_) team = try subagent.runAll(c, a, calls, sk);
-            var r: coder_zig.Coder.Answer = if (!go) .{ .text = "Not run: the user broke in." } else if (ask_) team.?[i].? else try k.call(a, x, sk);
+            const is_task = std.mem.eql(u8, x.name, subagent.name);
+            var r: coder_zig.Coder.Answer = undefined;
+            if (is_task and (team != null or (go and !shut))) { // (else `call` says that it is too late)
+                if (team == null) {
+                    team = try subagent.startTeam(c, calls, sk);
+                    team.?.waitFirst(); // the first report comes before the model thinks again
+                }
+                if (!go) {
+                    r = .{ .text = "Not run: the user broke in." };
+                } else {
+                    r = try team.?.answer(a, jobi, sk);
+                    // news of background jobs rides on the last report still owed, in `take`
+                    if (team.?.allReported()) {
+                        const more = try k.news(a);
+                        if (more.len > 0) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n", more });
+                    }
+                }
+                jobi += 1;
+            } else if (!go) {
+                r = .{ .text = "Not run: the user broke in." };
+            } else if (c.teams.items.len > 0) {
+                gate.lock();
+                k.rest = calls[i + 1 ..];
+                r = k.call(a, x, gate.sink()) catch |e| {
+                    gate.release();
+                    return e;
+                };
+                gate.release();
+            } else {
+                r = try k.call(a, x, sk);
+            }
             if (!shut and i + 1 == calls.len and k.time.closing(c.io)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[", try k.time.late(a, c.io), "]" });
             if (r.picture) |p| try pics.append(a, p);
             try pics.appendSlice(a, r.pics);
             if (c.leave.unanswered.swap(false, .acq_rel)) r.text = try std.mem.concat(a, u8, &.{ r.text, "\n[Nobody could answer: the user's terminal was gone. That is not a no: ask again if it still matters.]" });
-            try c.convo.lent(a, c.io, x);
-            try c.convo.add(try c.resultOf(a, x.id, r));
+            {
+                const held = c.lockCrew(); // a subagent starting reads the chat (behind) under it
+                defer c.unlockCrew(held);
+                try c.convo.lent(a, c.io, x);
+                try c.convo.add(try c.resultOf(a, x.id, r));
+            }
             if (r.stop or sk.stop(sk.ctx)) go = false;
             r0.web = r0.web or k.web; // kept with the chat (saved.zig)
         }

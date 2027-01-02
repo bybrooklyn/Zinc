@@ -23,6 +23,7 @@ const Mate = mates.Mate;
 const pages = @import("../coding/pages.zig");
 const searches = @import("../../other_ai_providers/formats/searches.zig");
 const sub_model = @import("sub_model.zig");
+const apart_zig = @import("apart.zig");
 const Allocator = std.mem.Allocator;
 const Answer = coder.Coder.Answer;
 
@@ -68,6 +69,8 @@ const Job = struct {
     dollars: f64 = 0,
     changed: std.ArrayList([]const u8) = .empty, // files
     got: Got = .{ .ok = false, .text = "It did not run." },
+    over: std.atomic.Value(bool) = .init(false), // its fields stand; the chat thread may read them
+    reported: bool = false, // (chat thread) its report reached the model
 
     /// Where its work is drawn for who wants to look.
     fn pane(j: *const Job) ?*Pane {
@@ -82,20 +85,31 @@ const Job = struct {
 
 const Got = struct { ok: bool = true, stop: bool = false, text: []const u8 };
 
-/// All the tasks among a reply's calls. One answer for each call; the other calls' are null.
-pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink) ![]?Answer {
-    const out = try a.alloc(?Answer, calls.len);
-    @memset(out, null);
+/// The lock the chat's own calls and the subagents' share, and the one who may ask the user.
+/// On the Chat, so teams of different replies share them too.
+pub const Shared = struct {
+    mu: std.Io.Mutex = .init,
+    asking: std.Io.Mutex = .init,
+};
+
+/// Start every task among a reply's calls, in the background. What each gets is settled here,
+/// before any starts; the calls' texts are copied into each job's own arena, which outlives
+/// the reply. Reports are taken with `Team.answer` and `take` as they finish.
+pub fn startTeam(c: *Chat, calls: []const convo.Call, sink: turn.Sink) !*Team {
     var jobs: std.ArrayList(*Job) = .empty;
-    defer for (jobs.items) |j| {
+    errdefer for (jobs.items) |j| {
         if (j.mate) |m| c.mates.keep(m);
         j.arena.deinit();
+        c.gpa.destroy(j);
     };
     for (calls) |x| if (std.mem.eql(u8, x.name, name)) {
-        const j = try a.create(Job);
-        j.* = .{ .arena = .init(c.gpa), .x = x };
-        try jobs.append(a, j);
-        const v = std.json.parseFromSliceLeaky(std.json.Value, a, x.args, .{}) catch continue;
+        const j = try c.gpa.create(Job);
+        j.* = .{ .arena = .init(c.gpa), .x = .{ .id = "", .name = name, .args = "" } };
+        try jobs.append(c.gpa, j);
+        const a = j.arena.allocator();
+        j.x.id = try a.dupe(u8, x.id);
+        j.x.args = try a.dupe(u8, x.args);
+        const v = std.json.parseFromSliceLeaky(std.json.Value, a, j.x.args, .{}) catch continue;
         if (v != .object) continue;
         j.prompt = tool.str(v.object, "prompt");
         if (tool.str(v.object, "title")) |t| j.title = t;
@@ -125,9 +139,13 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
             continue;
         };
     };
-    if (jobs.items.len == 0) return out;
+    const team = try c.gpa.create(Team);
+    errdefer c.gpa.destroy(team);
+    team.* = .{ .c = c, .jobs = &.{}, .to = sink };
+    team.jobs = try jobs.toOwnedSlice(c.gpa);
+    jobs.items = team.jobs;
+    try c.teams.append(c.gpa, team);
     c.disp.crew.start();
-    defer c.disp.crew.over();
     for (jobs.items) |j| {
         j.row = c.disp.crew.add(j.title);
         const x = j.row orelse continue;
@@ -135,8 +153,10 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
         p.disp.said(j.prompt orelse j.title) catch {}; // its task, all of it
         x.pane = p;
     }
-    if (sink.tool_start) |f| try f(sink.ctx, if (jobs.items.len == 1) "1 subagent at work" else try std.fmt.allocPrint(a, "{d} subagents at work", .{jobs.items.len}));
-    var team: Team = .{ .c = c, .jobs = jobs.items, .to = sink };
+    if (sink.tool_start) |f| {
+        var b: [32]u8 = undefined;
+        try f(sink.ctx, if (jobs.items.len == 1) "1 subagent at work" else std.fmt.bufPrint(&b, "{d} subagents at work", .{jobs.items.len}) catch "subagents at work");
+    }
     const slots = if (c.eng == .remote) c.eng.remote.slots -| 1 else 1;
     var away: usize = 0; // those that other computers work on do not wait for this one's slots
     for (jobs.items) |j| away += @intFromBool(switch (j.model.as) {
@@ -145,20 +165,14 @@ pub fn runAll(c: *Chat, a: Allocator, calls: []const convo.Call, sink: turn.Sink
         .other => true,
     });
     const n = @min(jobs.items.len, @max(1, @min(slots, @import("debug_env").subagents() orelse side)) + @min(away, 4));
-    var threads: [8]std.Thread = undefined;
-    var up: usize = 0;
-    while (up + 1 < @min(n, threads.len)) : (up += 1) threads[up] = std.Thread.spawn(.{}, Team.work, .{&team}) catch break;
-    team.work(); // this thread is one of them
-    for (threads[0..up]) |t| t.join();
-    var i: usize = 0;
-    for (calls, out) |x, *o| if (std.mem.eql(u8, x.name, name)) {
-        o.* = try tell(c, a, jobs.items, i, sink);
-        i += 1;
-        if (i < jobs.items.len) continue;
-        const more = if (c.coder) |k| try k.news(a) else ""; // what ended meanwhile in the background
-        if (more.len > 0) o.*.?.text = try std.mem.concat(a, u8, &.{ o.*.?.text, "\n", more });
-    };
-    return out;
+    const nw = @min(n, 8);
+    team.threads = c.gpa.alloc(std.Thread, nw) catch &.{};
+    while (team.spawned < team.threads.len) {
+        team.threads[team.spawned] = std.Thread.spawn(.{}, Team.work, .{team}) catch break;
+        team.spawned += 1;
+    }
+    team.direct = team.spawned == 0; // no thread came up: the chat thread works them itself, in `waitFirst`
+    return team;
 }
 
 /// Its line in the chat, and its answer for the model.
@@ -168,7 +182,7 @@ fn tell(c: *Chat, a: Allocator, jobs: []const *Job, at: usize, sink: turn.Sink) 
     try out.appendSlice(a, j.got.text);
     if (j.model.note.len > 0) try out.print(a, "\n[{s}]", .{j.model.note});
     if (j.changed.items.len > 0) try out.print(a, "\n[It changed {s}]", .{try std.mem.join(a, ", ", j.changed.items)});
-    for (jobs) |o| if (o != j) for (j.changed.items) |x| for (o.changed.items) |y| if (std.mem.eql(u8, x, y))
+    for (jobs) |o| if (o != j and o.over.load(.acquire)) for (j.changed.items) |x| for (o.changed.items) |y| if (std.mem.eql(u8, x, y))
         try out.print(a, "\n[The subagent \"{s}\" changed {s}, too: look at the file as it is now, not at what either says of it]", .{ o.title, x });
     var b: [32]u8 = undefined;
     const cost = if (j.dollars > 0) who.money(&b, j.dollars) else "";
@@ -191,14 +205,89 @@ fn same(c: *const Chat, as: sub_model.As) bool {
     };
 }
 
-const Team = struct {
+/// One reply's tasks, at work in the background until every report is with the model.
+pub const Team = struct {
     c: *Chat,
     jobs: []*Job,
     to: turn.Sink,
     next: std.atomic.Value(usize) = .init(0),
-    /// the project and the chat's own state: one subagent at a time, and not while its call waits (apart.zig)
-    mu: std.Io.Mutex = .init,
-    asking: std.Io.Mutex = .init, // the user, who answers one of them at a time (taken before the other lock)
+    finished: std.atomic.Value(usize) = .init(0),
+    threads: []std.Thread = &.{},
+    spawned: usize = 0,
+    direct: bool = false,
+    cleaned: bool = false,
+
+    /// Wait for the first finish, then a short quiet (30 ms) for ones finishing right behind it.
+    pub fn waitFirst(t: *Team) void {
+        if (t.direct) return t.work();
+        t.waitSome();
+    }
+
+    /// Wait until at least one is over (or the user stopped it), then for a quiet spell.
+    fn waitSome(t: *Team) void {
+        if (t.jobs.len == 0) return;
+        const c = t.c;
+        while (t.finished.load(.acquire) == 0) {
+            if (t.to.stop(t.to.ctx)) return;
+            c.io.sleep(.fromMilliseconds(5), .awake) catch return;
+        }
+        var seen = t.finished.load(.acquire);
+        var last = std.Io.Clock.awake.now(c.io).nanoseconds;
+        while (seen < t.jobs.len) {
+            if (t.to.stop(t.to.ctx)) return;
+            c.io.sleep(.fromMilliseconds(2), .awake) catch return;
+            const now = t.finished.load(.acquire);
+            const at = std.Io.Clock.awake.now(c.io).nanoseconds;
+            if (now != seen) {
+                seen = now;
+                last = at;
+            } else if (@divTrunc(at - last, std.time.ns_per_ms) >= 30) return;
+        }
+    }
+
+    pub fn allReported(t: *const Team) bool {
+        for (t.jobs) |j| if (!j.over.load(.acquire) or !j.reported) return false;
+        return true;
+    }
+
+    /// Join, keep the mates for `go_on`, and free the jobs. Chat thread only, once.
+    fn finish(t: *Team) void {
+        const c = t.c;
+        if (t.cleaned) return;
+        t.cleaned = true;
+        if (t.direct and t.finished.load(.acquire) < t.jobs.len) t.work();
+        for (t.threads[0..t.spawned]) |th| th.join();
+        if (c.teams.items.len == 1) c.disp.crew.over();
+        var i: usize = 0;
+        while (i < c.teams.items.len) : (i += 1) if (c.teams.items[i] == t) {
+            _ = c.teams.orderedRemove(i);
+            break;
+        };
+        for (t.jobs) |j| {
+            if (j.mate) |m| c.mates.keep(m);
+            j.arena.deinit();
+            c.gpa.destroy(j);
+        }
+        c.gpa.free(t.jobs);
+        c.gpa.free(t.threads);
+        c.gpa.destroy(t);
+    }
+
+    /// The answer for job `at` of this team, for the call that sent it: its report when it is
+    /// over, else word that it is still running and its report follows as its own message.
+    /// (The call must have an answer before the model thinks again; the history is only appended to.)
+    pub fn answer(t: *Team, a: Allocator, at: usize, sink: turn.Sink) !Answer {
+        const j = t.jobs[at];
+        if (!j.over.load(.acquire)) {
+            const sum = try std.fmt.allocPrint(a, "Subagent: {s}, still running", .{j.title});
+            return .{
+                .text = try std.fmt.allocPrint(a, "Subagent \"{s}\" is still running. Go on with what you have: its report follows in a separate message when it finishes. Do not wrap up without it.", .{j.title}),
+                .step = .{ .sum = sum, .show = "", .ok = true, .ms = 0 },
+            };
+        }
+        j.reported = true;
+        return tell(t.c, a, t.jobs, at, sink);
+    }
 
     fn work(t: *Team) void {
         while (true) {
@@ -212,7 +301,267 @@ const Team = struct {
             j.ms = @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds - t0, std.time.ns_per_ms));
             if (j.pane()) |p| p.over(if (j.got.ok) "" else j.got.text, j.ms) catch {};
             t.c.disp.subOver(j.row, j.got.ok, j.got.text);
+            j.over.store(true, .release);
+            _ = t.finished.fetchAdd(1, .acq_rel);
         }
+    }
+};
+
+/// Reports that finished since they were last taken, appended as messages of their own:
+/// the history only grows, so what was sent before stands as it was sent. With `wait`, first
+/// wait for the next finish when none is waiting (the turn does not end while one is owed).
+/// True: a message was appended.
+pub fn take(c: *Chat, wait: bool) !bool {
+    if (c.teams.items.len == 0) return false;
+    if (wait) {
+        while (true) {
+            var due = false;
+            var owed = false;
+            for (c.teams.items) |t| for (t.jobs) |j| {
+                if (j.over.load(.acquire) and !j.reported) due = true;
+                if (!j.over.load(.acquire)) owed = true;
+            };
+            if (due or !owed) break;
+            const s = c.teams.items[0].to;
+            if (s.stop(s.ctx)) return false;
+            c.io.sleep(.fromMilliseconds(10), .awake) catch return false;
+        }
+        for (c.teams.items) |t| {
+            var due = false;
+            for (t.jobs) |j| if (j.over.load(.acquire) and !j.reported) {
+                due = true;
+            };
+            if (due) {
+                t.waitSome();
+                break;
+            }
+        }
+    }
+    var arena = std.heap.ArenaAllocator.init(c.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const teams = try a.dupe(*Team, c.teams.items);
+    var any = false;
+    for (teams) |t| for (t.jobs, 0..) |j, at| {
+        if (!j.over.load(.acquire) or j.reported) continue;
+        j.reported = true;
+        const ans = try tell(c, a, t.jobs, at, t.to);
+        var body = try std.fmt.allocPrint(a, "[Subagent report: \"{s}\"]\n{s}", .{ j.title, ans.text });
+        var last = true;
+        for (teams) |o| for (o.jobs) |x| if (!x.reported) {
+            last = false;
+        };
+        if (last) if (c.coder) |k| { // what ended meanwhile in the background, as before with the last report
+            const more = try k.news(a);
+            if (more.len > 0) body = try std.mem.concat(a, u8, &.{ body, "\n", more });
+        };
+        const held = lockCrew(c);
+        defer unlockCrew(c, held);
+        try c.convo.add(.{ .role = .user, .aside = true, .content = body });
+        any = true;
+    };
+    for (teams) |t| if (t.allReported()) t.finish();
+    return any;
+}
+
+/// Join and free every team still owed (the user stopped, or the chat ends). Nothing is reported.
+pub fn finishAll(c: *Chat) void {
+    while (c.teams.items.len > 0) c.teams.items[c.teams.items.len - 1].finish();
+}
+
+/// Lock the shared gate when a team is at work; the chat's own calls then take turns with the
+/// subagents' like subagents do among themselves. False: nothing at work, nothing held.
+pub fn lockCrew(c: *Chat) bool {
+    if (c.teams.items.len == 0) return false;
+    c.crew_gate.mu.lockUncancelable(c.io);
+    return true;
+}
+
+pub fn unlockCrew(c: *Chat, held: bool) void {
+    if (held) c.crew_gate.mu.unlock(c.io);
+}
+
+/// The chat's own calls while subagents run: under the shared lock, and the only ones asking
+/// the user at a time. A call that waits stands aside (apart.zig), lock given up meanwhile.
+pub const Gate = struct {
+    c: *Chat,
+    inner: turn.Sink,
+    held: bool = false,
+    asked: bool = false,
+    own: apart_zig.Own = undefined,
+    has_own: bool = false,
+
+    pub fn init(c: *Chat, inner: turn.Sink) Gate {
+        return .{ .c = c, .inner = inner };
+    }
+
+    pub fn lock(g: *Gate) void {
+        g.c.crew_gate.mu.lockUncancelable(g.c.io);
+        g.held = true;
+    }
+
+    /// After a call: the asking lock if a diff took it, and the shared one.
+    pub fn release(g: *Gate) void {
+        g.releaseAsking();
+        if (g.held) {
+            g.c.crew_gate.mu.unlock(g.c.io);
+            g.held = false;
+        }
+    }
+
+    fn releaseAsking(g: *Gate) void {
+        if (!g.asked) return;
+        g.asked = false;
+        g.c.crew_gate.asking.unlock(g.c.io);
+    }
+
+    fn out(g: *Gate) void {
+        if (!g.held) return;
+        g.own = apart_zig.Own.out(g.c.coder.?);
+        g.has_own = true;
+        g.c.crew_gate.mu.unlock(g.c.io);
+        g.held = false;
+    }
+
+    fn back(g: *Gate) void {
+        if (g.held) return;
+        g.c.crew_gate.mu.lockUncancelable(g.c.io);
+        g.held = true;
+        if (g.has_own) g.own.back(g.c.coder.?);
+    }
+
+    fn mayAsk(g: *Gate) void {
+        if (g.asked) return;
+        g.out();
+        g.c.crew_gate.asking.lockUncancelable(g.c.io);
+        g.asked = true;
+        g.back();
+    }
+
+    pub fn sink(g: *Gate) turn.Sink {
+        var s: turn.Sink = .{ .ctx = g, .thinking = thinkingFn, .text = textFn, .stop = stopFn };
+        if (g.inner.again) |_| s.again = againFn;
+        if (g.inner.answer_now) |_| s.answer_now = answerNowFn;
+        if (g.inner.progress) |_| s.progress = progressFn;
+        if (g.inner.writing) |_| s.writing = writingFn;
+        if (g.inner.wrote) |_| s.wrote = wroteFn;
+        if (g.inner.waits) |_| s.waits = waitsFn;
+        if (g.inner.tool_start) |_| s.tool_start = toolStartFn;
+        if (g.inner.tool) |_| s.tool = toolFn;
+        if (g.inner.tool_all) |_| s.tool_all = toolAllFn;
+        if (g.inner.pictures) |_| s.pictures = picturesFn;
+        if (g.inner.diff) |_| s.diff = diff;
+        if (g.inner.approve) |_| s.approve = approve;
+        if (g.inner.denied) |_| s.denied = deniedFn;
+        if (g.inner.ran) |_| s.ran = ranFn;
+        s.apart = apartFn;
+        s.peek = g.inner.peek;
+        if (g.inner.questions != null) s.questions = questions;
+        return s;
+    }
+
+    fn of(ctx: *anyopaque) *Gate {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn thinkingFn(ctx: *anyopaque, s: []const u8) anyerror!void {
+        const g = of(ctx);
+        return g.inner.thinking(g.inner.ctx, s);
+    }
+    fn textFn(ctx: *anyopaque, s: []const u8) anyerror!void {
+        const g = of(ctx);
+        return g.inner.text(g.inner.ctx, s);
+    }
+    fn stopFn(ctx: *anyopaque) bool {
+        const g = of(ctx);
+        return g.inner.stop(g.inner.ctx);
+    }
+    fn againFn(ctx: *anyopaque, s: []const u8) anyerror!void {
+        const g = of(ctx);
+        return g.inner.again.?(g.inner.ctx, s);
+    }
+    fn answerNowFn(ctx: *anyopaque) bool {
+        const g = of(ctx);
+        return g.inner.answer_now.?(g.inner.ctx);
+    }
+    fn progressFn(ctx: *anyopaque, n: usize, whole: usize) void {
+        const g = of(ctx);
+        g.inner.progress.?(g.inner.ctx, n, whole);
+    }
+    fn writingFn(ctx: *anyopaque, t: []const u8, what: []const u8, lines: usize, tokens: usize) void {
+        const g = of(ctx);
+        g.inner.writing.?(g.inner.ctx, t, what, lines, tokens);
+    }
+    fn wroteFn(ctx: *anyopaque, n: usize) void {
+        const g = of(ctx);
+        g.inner.wrote.?(g.inner.ctx, n);
+    }
+    fn waitsFn(ctx: *anyopaque, n: []const u8) void {
+        const g = of(ctx);
+        g.inner.waits.?(g.inner.ctx, n);
+    }
+    fn toolStartFn(ctx: *anyopaque, s: []const u8) anyerror!void {
+        const g = of(ctx);
+        return g.inner.tool_start.?(g.inner.ctx, s);
+    }
+    fn toolFn(ctx: *anyopaque, call: []const u8, sum: []const u8, show: []const u8, ok: bool, ms: i64) anyerror!void {
+        const g = of(ctx);
+        return g.inner.tool.?(g.inner.ctx, call, sum, show, ok, ms);
+    }
+    fn toolAllFn(ctx: *anyopaque, s: []const u8) anyerror!void {
+        const g = of(ctx);
+        return g.inner.tool_all.?(g.inner.ctx, s);
+    }
+    fn picturesFn(ctx: *anyopaque, list: []const @import("../../../agent_tools/files/picture.zig").Picture) anyerror!void {
+        const g = of(ctx);
+        return g.inner.pictures.?(g.inner.ctx, list);
+    }
+    fn deniedFn(ctx: *anyopaque, what: []const u8, why: []const u8) anyerror!void {
+        const g = of(ctx);
+        return g.inner.denied.?(g.inner.ctx, what, why);
+    }
+    fn ranFn(ctx: *anyopaque, cmd: []const u8, how: []const u8, code: ?i32) anyerror!void {
+        const g = of(ctx);
+        return g.inner.ran.?(g.inner.ctx, cmd, how, code);
+    }
+
+    fn approve(ctx: *anyopaque, n: []const u8, args: []const u8, conv: []const u8) anyerror![]const u8 {
+        const g = of(ctx);
+        g.mayAsk();
+        g.out();
+        const got = g.inner.approve.?(g.inner.ctx, n, args, conv) catch |e| {
+            g.releaseAsking();
+            g.back();
+            return e;
+        };
+        g.releaseAsking();
+        g.back();
+        return got;
+    }
+
+    fn questions(ctx: *anyopaque, a: Allocator, qs: []const panel.Question) anyerror!?[]const []const u8 {
+        const g = of(ctx);
+        g.mayAsk();
+        g.out();
+        const got = g.inner.questions.?(g.inner.ctx, a, qs) catch |e| {
+            g.releaseAsking();
+            g.back();
+            return e;
+        };
+        g.releaseAsking();
+        g.back();
+        return got;
+    }
+
+    fn diff(ctx: *anyopaque, what: []const u8, d: []const u8) anyerror!void {
+        const g = of(ctx);
+        g.mayAsk();
+        return g.inner.diff.?(g.inner.ctx, what, d);
+    }
+
+    fn apartFn(ctx: *anyopaque, out_: bool) void {
+        const g = of(ctx);
+        if (out_) g.out() else g.back();
     }
 };
 
@@ -250,8 +599,8 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
         const told = std.mem.eql(u8, self_zig.in(m.cv.system), self);
         const role = if (j.agent) |i| try std.fmt.allocPrint(a, "Your role, from the agent file \"{s}\":\n{s}\n\nYour task:\n", .{ c.agents.all[i].name, c.agents.all[i].role }) else "";
         m.think = think_all;
-        t.mu.lockUncancelable(c.io);
-        defer t.mu.unlock(c.io);
+        c.crew_gate.mu.lockUncancelable(c.io);
+        defer c.crew_gate.mu.unlock(c.io);
         m.id = c.mates.number();
         const added = try hook_more.subagent(c, a, .SubagentStart, m.id, kindName(c, m), "", false, t.to) orelse "";
         try m.cv.add(.{ .role = .user, .content = try std.mem.concat(a, u8, &.{ added, if (added.len > 0) "\n\n" else "", role, prompt, try behind(c, a), rules, if (told) "" else "\n\n", if (told) "" else self }) });
@@ -266,8 +615,8 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     var again: usize = 0;
     while (got.ok and again < 3 and !t.to.stop(t.to.ctx)) : (again += 1) {
         const why = blk: {
-            t.mu.lockUncancelable(c.io);
-            defer t.mu.unlock(c.io);
+            c.crew_gate.mu.lockUncancelable(c.io);
+            defer c.crew_gate.mu.unlock(c.io);
             break :blk try hook_more.subagent(c, a, .SubagentStop, m.id, kindName(c, m), got.text, again > 0, t.to) orelse break;
         };
         try m.cv.add(.{ .role = .user, .aside = true, .content = try std.mem.concat(a, u8, &.{ convo.hook_mark, why }) });
@@ -275,8 +624,8 @@ fn begin(t: *Team, j: *Job, prompt: []const u8) !Got {
     }
     j.dollars = r.paid;
     if (!got.ok) got.text = try mates.unfinished(a, m.cv.msgs.items[from..], m.id, got.text);
-    t.mu.lockUncancelable(c.io); // (the others' pages come into the second one)
-    defer t.mu.unlock(c.io);
+    c.crew_gate.mu.lockUncancelable(c.io); // (the others' pages come into the second one)
+    defer c.crew_gate.mu.unlock(c.io);
     for (m.cv.msgs.items[from..]) |*x| for (searches.read(a, x.searched)) |y| for (y.s) |z| try m.pages.put(z.n, z.t, z.u);
     got.text = try pages.linked(a, got.text, if (c.eng.remote.who) |w| &.{ &m.pages, &w.web.pages } else &.{&m.pages});
     const more = try m.pages.missing(a, got.text);
@@ -486,23 +835,23 @@ const Quiet = struct {
         if (q.asks) return;
         const in = q.held;
         if (in) apart(q, true);
-        q.t.asking.lockUncancelable(q.t.c.io);
+        q.t.c.crew_gate.asking.lockUncancelable(q.t.c.io);
         q.asks = true;
         if (in) apart(q, false);
     }
     fn asked(q: *Quiet) void {
         if (!q.asks) return;
         q.asks = false;
-        q.t.asking.unlock(q.t.c.io);
+        q.t.c.crew_gate.asking.unlock(q.t.c.io);
     }
 
     fn lock(q: *Quiet) void {
-        q.t.mu.lockUncancelable(q.t.c.io);
+        q.t.c.crew_gate.mu.lockUncancelable(q.t.c.io);
         q.held = true;
     }
     fn unlock(q: *Quiet) void {
         q.held = false;
-        q.t.mu.unlock(q.t.c.io);
+        q.t.c.crew_gate.mu.unlock(q.t.c.io);
     }
 
     fn sink(q: *Quiet) turn.Sink {

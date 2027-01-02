@@ -180,7 +180,7 @@ pub fn now(d: *Display, buf: []u8, thought: []u8, tail: []u8, width: usize) Now 
             n += s.len;
         }
     }
-    const team = d.crew.now(buf); // (a question of one of them ends the step, and the others go on)
+    const team = d.crew.word(buf); // (a question of one of them ends the step, and the others go on); the list under the box still says theirs
     if (team.len > 0) return .{ .what = team, .tokens = d.wrote + d.chunks + d.crew.tokens(), .thought = "", .read = .{ 0, 0 }, .tail = "", .since = d.crew.from };
     return .{
         .what = live.label(buf, &d.st, 80),
