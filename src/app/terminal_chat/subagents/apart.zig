@@ -21,7 +21,6 @@ pub const Own = struct {
     /// The Coder is as between two calls afterwards.
     pub fn out(k: *Coder) Own {
         var o: Own = .{ .sink = k.sink, .waited = k.waited, .rest = k.rest, .root = k.root, .by_plugin = k.by_plugin, .failed = k.quiet.failed, .second = k.quiet.second };
-        k.sink = null; // (between calls: nobody's sink stands there for the next call to restore)
         k.root = null;
         k.by_plugin = false;
         k.quiet.failed = false;
@@ -64,8 +63,6 @@ pub fn nap(k: *Coder, sink: Sink, ms: u32) void {
 pub fn turn(k: *Coder, sink: Sink) enum { at_once, waited, no } {
     if (!k.project.writing) return .at_once;
     if (sink.tool_start) |f| f(sink.ctx, "Waiting for another subagent's command") catch {};
-    k.project.turn_wait += 1; // (the chat waits for these too, subagent.zig `waitSome`)
-    defer k.project.turn_wait -= 1;
     while (k.project.writing) {
         nap(k, sink, 20);
         if (sink.stop(sink.ctx)) return .no;
