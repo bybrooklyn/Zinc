@@ -50,6 +50,10 @@ pub fn run(b: *Composer) void {
     var shown: i64 = 0; // the last picture
     var still: Still = .{};
     while (!b.quit.load(.acquire)) {
+        if (b.frozen.load(.acquire)) { // (/restart's hand-over: keys not read stay in the terminal)
+            std.Io.sleep(b.c.io, .fromMilliseconds(2), .awake) catch {};
+            continue;
+        }
         var eof = false;
         b.dock.lock();
         const beat = b.rhythm();

@@ -17,7 +17,100 @@ const panel_zig = @import("../screen/panel.zig");
 pub const Panel = loop.Panel;
 const Composer = loop.Composer;
 const oneLine = loop.oneLine;
+const restart_zig = @import("../restart.zig");
 pub const of = Composer.of;
+
+fn b64(a: std.mem.Allocator, bytes: []const u8) ![]const u8 {
+    const enc = std.base64.standard.Encoder;
+    const buf = try a.alloc(u8, enc.calcSize(bytes.len));
+    return enc.encode(buf, bytes);
+}
+
+fn lineCopy(a: std.mem.Allocator, l: ed_zig.Line) !restart_zig.LineS {
+    const p = try a.alloc([]const u8, l.pastes.len);
+    for (l.pastes, p) |x, *y| y.* = try a.dupe(u8, x);
+    return .{ .shown = try a.dupe(u8, l.shown), .pastes = p, .ours = l.ours };
+}
+
+fn lineOwn(a: std.mem.Allocator, l: restart_zig.LineS) !ed_zig.Line {
+    const p = try a.alloc([]u8, l.pastes.len);
+    for (l.pastes, p) |x, *y| y.* = try a.dupe(u8, x);
+    return .{ .shown = try a.dupe(u8, l.shown), .pastes = p, .ours = l.ours };
+}
+
+/// /restart's snapshot, under the dock's lock: the line with its cursor, what
+/// waits (and the one being changed in it), the put-away draft, the own
+/// screen's text and the terminal's settings.
+pub fn snapState(ctx: *anyopaque, a: std.mem.Allocator, out: *restart_zig.Snap) anyerror!bool {
+    const b = of(ctx);
+    b.dock.lock();
+    defer b.dock.unlock();
+    if (b.panel != null) {
+        out.panel = true;
+        return true;
+    }
+    out.typed = try lineCopy(a, .{ .shown = b.ed.buf.items, .pastes = b.ed.pastes.items });
+    out.typed_cur = b.ed.cur;
+    var q: std.ArrayList(restart_zig.LineS) = .empty;
+    var open_idx: i64 = -1;
+    for (b.waiting.items.items) |x| if (x.what == .line) {
+        if (b.waiting.open == x.id) open_idx = @intCast(q.items.len);
+        try q.append(a, try lineCopy(a, x.what.line));
+    };
+    out.queue = q.items;
+    out.open_idx = open_idx;
+    out.queue_held = b.waiting.held;
+    if (b.waiting.draft) |d| out.draft = try lineCopy(a, d);
+    if (b.kept) |l| out.kept = try lineCopy(a, l);
+    var nc: std.ArrayList([]const u8) = .empty;
+    for (b.now_cmds.items) |s| try nc.append(a, try a.dupe(u8, s));
+    out.now_cmds = nc.items;
+    if (b.dock.scr) |*x| {
+        out.screen_b64 = try b64(a, x.b.items);
+        out.screen_style_b64 = try b64(a, x.style.items);
+        out.screen_width = x.width;
+        var rows: std.ArrayList(restart_zig.RowS) = .empty;
+        for (x.rows.items) |r| try rows.append(a, .{ .line = r.line, .from = r.from, .to = r.to });
+        out.screen_rows = rows.items;
+    }
+    if (b.tty) |r| {
+        if (comptime @import("builtin").os.tag != .windows) {
+            out.termios_b64 = try b64(a, std.mem.asBytes(&r.saved));
+            out.termios_raw_b64 = try b64(a, std.mem.asBytes(&r.raw));
+        }
+    }
+    return true;
+}
+
+/// The snapshot back into a fresh box (loop.zig, after a restart's exec).
+pub fn restoreSnap(b: *Composer, s: *const restart_zig.Snap) !void {
+    const gpa = b.c.gpa;
+    b.dock.lock();
+    defer b.dock.unlock();
+    for (s.queue) |l| try b.push(.{ .line = try lineOwn(gpa, l) });
+    if (s.open_idx >= 0) {
+        var n: usize = 0;
+        for (b.waiting.items.items) |x| if (x.what == .line) {
+            if (n == @as(usize, @intCast(s.open_idx))) {
+                b.waiting.open = x.id;
+                break;
+            }
+            n += 1;
+        };
+    }
+    if (s.draft) |d| b.waiting.draft = try lineOwn(gpa, d);
+    b.waiting.held = s.queue_held;
+    if (s.kept) |k| b.kept = try lineOwn(gpa, k);
+    for (s.now_cmds) |t| try b.now_cmds.append(gpa, try gpa.dupe(u8, t));
+    b.ed.lay(try lineOwn(gpa, s.typed));
+    b.ed.cur = @min(s.typed_cur, b.ed.buf.items.len);
+}
+
+/// The box's thread stands still (a restart's last snapshot, then the exec).
+pub fn freeze(ctx: *anyopaque, on: bool) void {
+    of(ctx).frozen.store(on, .release);
+    if (on) term.ring(); // wake its read, so it sees the freeze at once
+}
 
 /// The server reads what stands before the next message, unless that is here already.
 pub fn ahead(b: *Composer) void {

@@ -101,6 +101,13 @@ pub const Ctx = struct {
         c.then_ours = x.o.then_ours;
         c.asks = x.asks;
         c.own_start = x.own_start;
+        if (@import("../../terminal_chat/restart.zig").handed) |h| {
+            // a restart exec'd over this chat (restart.zig): it stands as it was
+            c.seamless = true;
+            c.go_on_at_start = h.resume_work;
+            if (h.refill.len > 0) c.refill = x.gpa.dupe(u8, h.refill) catch null;
+            if (h.remote_off) c.remote_want = .off;
+        }
         if (x.o.via_dash_p) c.by = .script;
         c.pasted.note(x.gpa, &.{x.piped}) catch {};
         c.disp.show_thinking = x.o.show_thinking;
@@ -287,9 +294,11 @@ pub const Ctx = struct {
             };
             const code = try x.flags(c, false); // the chat came with its own settings: what was asked for now counts
             x.restartMode(c);
+            x.handedMode(c);
             return code;
         }
         x.restartMode(c);
+        x.handedMode(c);
         return null;
     }
 
@@ -322,6 +331,19 @@ pub const Ctx = struct {
         if (try @import("../../terminal_chat/saved_chats/last.zig").of(x.arena, x.io, c.last_file, k.project.root)) |id| return id;
         try c.note("No earlier chat here. This is a new one.", .{});
         return null;
+    }
+
+    /// A restart's settings (restart.zig), over the stored chat's and the flags':
+    /// thinking, the sampling knobs, the seed and budget, and the user's system text.
+    fn handedMode(x: Ctx, c: *repl.Chat) void {
+        const h = @import("../../terminal_chat/restart.zig").handed orelse return;
+        if (@import("../../../engine/text_generation/thinking/think_level.zig").parse(h.think)) |l| c.convo.think = l;
+        c.disp.show_thinking = h.show_thinking;
+        const k = c.eng.knobs();
+        k.params.* = h.params;
+        k.seed.* = h.seed;
+        k.max.* = h.max_tokens;
+        if (h.system_user.len > 0) c.system_user = x.gpa.dupe(u8, h.system_user) catch c.system_user;
     }
 
     /// Flags, instructions and hooks of a chat with a screen of its own. What they have to say would

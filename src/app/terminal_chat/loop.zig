@@ -68,6 +68,23 @@ pub fn oneShot(c: *Chat, msg: []const u8) !u8 {
     return 0;
 }
 
+fn b64decode(a: std.mem.Allocator, s: []const u8) ?[]u8 {
+    const dec = std.base64.standard.Decoder;
+    const buf = a.alloc(u8, dec.calcSizeForSlice(s) catch return null) catch return null;
+    dec.decode(buf, s) catch return null;
+    return buf;
+}
+
+/// A restart's saved terminal settings (restart.zig), as the Raw that tracks them.
+fn termiosOf(a: std.mem.Allocator, s: []const u8) ?shutdown.TermState {
+    if (comptime @import("builtin").os.tag == .windows) return null;
+    const bytes = b64decode(a, s) orelse return null;
+    var t: shutdown.TermState = undefined;
+    if (bytes.len != @sizeOf(shutdown.TermState)) return null;
+    @memcpy(std.mem.asBytes(&t), bytes);
+    return t;
+}
+
 pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     var installed = false;
     defer if (installed) shutdown.uninstall();
@@ -84,7 +101,15 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         return cooked(c, &hist);
     }
     const out = c.disp.out;
-    var raw = term.Raw.enter(0, out) catch {
+    var raw = (blk: {
+        // a restart kept the terminal raw, with its saved settings handed over
+        if (restart_zig.handed) |h| if (h.snap.termios_b64.len > 0 and h.snap.termios_raw_b64.len > 0) {
+            const saved = termiosOf(c.gpa, h.snap.termios_b64) orelse break :blk null;
+            const raw_ = termiosOf(c.gpa, h.snap.termios_raw_b64) orelse break :blk null;
+            break :blk term.Raw.adopt(0, out, saved, raw_) catch null;
+        };
+        break :blk null;
+    }) orelse term.Raw.enter(0, out) catch {
         try c.banner();
         return cooked(c, &hist);
     };
@@ -147,7 +172,25 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     }
     if (c.eng == .remote) b.btw = .{ .gpa = c.gpa, .io = c.io, .remote = c.eng.remote.* };
     const own = c.own_screen and @import("builtin").os.tag != .windows;
-    if (own) b.dock.scr = .{ .gpa = c.gpa, .th = &b.theme };
+    if (own) {
+        // a restart kept this screen standing: its text is ours again, not drawn anew
+        var seeded = false;
+        if (restart_zig.handed) |h| if (h.snap.screen_b64.len > 0) {
+            if (b64decode(c.gpa, h.snap.screen_b64)) |bytes| {
+                var scr: screen.Screen = .{ .gpa = c.gpa, .th = &b.theme, .width = h.snap.screen_width };
+                scr.b = .fromOwnedSlice(bytes);
+                if (b64decode(c.gpa, h.snap.screen_style_b64)) |style| scr.style = .fromOwnedSlice(style);
+                for (h.snap.screen_rows) |r| scr.rows.append(c.gpa, .{ .line = r.line, .from = r.from, .to = r.to }) catch {};
+                b.dock.scr = scr;
+                seeded = true;
+            }
+        };
+        if (!seeded) b.dock.scr = .{ .gpa = c.gpa, .th = &b.theme };
+    }
+    if (c.seamless) {
+        b.dock.adopted = true;
+        if (restart_zig.handed) |h| b.restoreSnap(&h.snap) catch {}; // typed, queued, put away
+    }
     b.dock.start();
     if (c.coder) |k| {
         var fb: [600]u8 = undefined;
@@ -181,6 +224,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.steer = .{ .ctx = &b, .f = Composer.take };
     c.now_cmd = .{ .ctx = &b, .f = Composer.takeNow };
     c.held = .{ .ctx = &b, .f = Composer.held };
+    c.restart_snap = .{ .ctx = &b, .f = Composer.snapState };
+    c.restart_freeze = .{ .ctx = &b, .f = Composer.freeze };
     c.told = .{ .ctx = &b, .f = Composer.told };
     c.names_skills = true;
     c.still = &still;
@@ -200,6 +245,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         c.steer = null;
         c.now_cmd = null;
         c.held = null;
+        c.restart_snap = null;
+        c.restart_freeze = null;
         c.told = null;
         c.names_skills = false;
         c.still = null;
@@ -211,8 +258,8 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
     c.diag.lead = "  ";
     b.dock.hold(true);
     try c.banner();
-    if (c.convo.msgs.items.len > 0 or c.returns.len > 0) try @import("saved_chats/replay.zig").all(c);
-    try saidBefore(c);
+    if (!c.seamless and (c.convo.msgs.items.len > 0 or c.returns.len > 0)) try @import("saved_chats/replay.zig").all(c);
+    if (!c.seamless) try saidBefore(c);
     b.dock.hold(false);
     if (c.asks) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, "/model zinc") } }); // (it asks before it starts anything)
     if (c.first.len > 0) try b.waiting.push(.{ .line = .{ .shown = try c.gpa.dupe(u8, c.first), .ours = c.first_ours } });
@@ -231,7 +278,41 @@ pub fn interactive(c: *Chat, hist_path: []const u8) !void {
         term.ring(); // (its thread waits for a key)
     }
     if (c.own_start == .ask) try begin.first(c, .ask);
+    if (restart_zig.handed) |h| if (h.remote) |rs| {
+        // /remote crossed the exec: its sockets, secret, sign-ins and events are ours
+        var auth: remote_auth.Auth = .{ .secret = @splat(0), .last_step = rs.last_step, .wrong = rs.wrong, .locked_until = rs.locked_until, .next_lock_s = rs.next_lock_s };
+        _ = remote_auth.base32Decode(&auth.secret, rs.secret);
+        for (rs.sessions) |s| {
+            if (s.token.len != 64) continue;
+            for (&auth.sessions) |*slot| if (!slot.active) {
+                @memcpy(&slot.token, s.token[0..64]);
+                slot.until = s.until;
+                slot.active = true;
+                break;
+            };
+        }
+        var kept: std.ArrayList(events.Event) = .empty;
+        defer kept.deinit(c.gpa);
+        for (rs.events) |e| kept.append(c.gpa, .{ .seq = e.seq, .kind = e.kind, .data = e.data }) catch {};
+        const listeners: []std.c.fd_t = c.gpa.alloc(std.c.fd_t, rs.listeners.len) catch &.{};
+        if (listeners.len == rs.listeners.len) {
+            for (rs.listeners, listeners) |f, *x| {
+                x.* = f;
+                _ = std.c.fcntl(f, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
+            }
+            const bound: [][4]u8 = c.gpa.alloc([4]u8, rs.bound.len) catch &.{};
+            for (rs.bound, bound) |ad, *x| x.* = ad;
+            ctl.adopt(c, auth, kept.items, rs.events_last, listeners, bound, rs.port) catch |e| c.note("/remote could not be taken over ({s}). It is off here; /remote on starts it again.", .{@errorName(e)}) catch {};
+        }
+    };
     ctl.atStart(c); // chat.remote: on, off, or asked once here (never in -p, a pipe, or a test)
+    if (c.go_on_at_start) { // a restart interrupted this reply: it carries on by itself
+        c.go_on_at_start = false;
+        c.work(null) catch |e| if (e != error.ReplyFailed) return e else {
+            c.broke = true;
+            try b.giveBack(false);
+        };
+    }
     work: while (blk: {
         _ = try c.applyNow(); // (what was set while the last turn ran, taken now that nothing runs)
         b.offer();
@@ -334,6 +415,7 @@ pub const Composer = struct {
     eof: bool = false,
     stop: std.atomic.Value(bool) = .init(false),
     quit: std.atomic.Value(bool) = .init(false),
+    frozen: std.atomic.Value(bool) = .init(false), // a restart froze this thread for its last snapshot
     panel: ?*Panel = null, // a question stands instead of the line
     panel_gen: u64 = 0, // bumped when a panel stands or clears; a remote answer names the one standing
     last_key: i64 = 0,
@@ -474,6 +556,9 @@ pub const Composer = struct {
     pub const take = questions.take;
     pub const takeNow = questions.takeNow;
     pub const held = questions.held;
+    pub const snapState = questions.snapState;
+    pub const restoreSnap = questions.restoreSnap;
+    pub const freeze = questions.freeze;
     pub const ask = questions.ask;
     pub const raw = questions.raw;
     pub const told = questions.told;
@@ -789,7 +874,7 @@ fn cooked(c: *Chat, hist: *History) !void {
     };
     c.disp.poll = .{ .ctx = c, .f = Halt.f };
     defer c.disp.poll = null;
-    try saidBefore(c);
+    if (!c.seamless) try saidBefore(c);
     try begin.plainly(c, c.own_start);
     if (c.first.len > 0 and !try oneLineAs(c, c.first, c.first_ours)) return;
     if (c.then.len > 0 and !try oneLineAs(c, c.then, c.then_ours)) return;

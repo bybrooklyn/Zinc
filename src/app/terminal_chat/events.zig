@@ -67,6 +67,20 @@ pub const Log = struct {
         l.more.broadcast(l.io);
     }
 
+    /// Events a restart handed over, numbers and all: a screen that stayed open
+    /// goes on where it was.
+    pub fn restore(l: *Log, kept: []const Event, last: u64) !void {
+        l.mu.lockUncancelable(l.io);
+        defer l.mu.unlock(l.io);
+        for (kept) |e| {
+            // (`kind` is not owned here, as in `add`: the caller's stands for the chat)
+            try l.list.append(l.gpa, .{ .seq = e.seq, .kind = e.kind, .data = try l.gpa.dupe(u8, e.data) });
+            l.bytes += e.data.len;
+        }
+        l.last = @max(l.last, last);
+        for (kept) |e| l.last = @max(l.last, e.seq);
+    }
+
     pub const Kept = struct { seq: u64, events: []Event };
 
     /// What is still kept, copied on `a`, with the newest number: a screen that joins late

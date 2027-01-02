@@ -185,6 +185,7 @@ pub const Dock = struct {
     fresh: bool = true, // the text's place is at the start of a row, once all that waits is written
     ended: bool = true, // and as it stands now
     scr: ?screen.Screen = null, // the conversation, when it has a screen of its own
+    adopted: bool = false, // a restart kept this screen and box: do not enter them anew
     over: ?*Sheet = null, // what shows instead of it: a subagent's work (pane.zig)
     held: bool = false, // much is on its way: drawn once it is all there (`hold`)
     /// The terminal is on another computer: the text is drawn at the composer's beat (`due`),
@@ -254,9 +255,9 @@ pub const Dock = struct {
         d.o.clearRetainingCapacity();
         if (d.scr) |*x| {
             x.width = d.cols;
-            d.print("{s}", .{screen.enter});
+            if (!d.adopted) d.print("{s}", .{screen.enter});
         } else {
-            d.addN('\n', d.h);
+            if (!d.adopted) d.addN('\n', d.h);
             d.region();
         }
         if (d.keys) d.print("{s}", .{screen.keys_on});

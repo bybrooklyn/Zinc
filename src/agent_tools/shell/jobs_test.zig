@@ -63,6 +63,36 @@ test "jobs: Ctrl+B and the time limit send it to the background; it goes on, and
     try testing.expect(s.news().? == two and s.get(2).? == two and s.running() == 0);
 }
 
+test "jobs: an adopted job reads its handed-over pipe to its end, and is tracked" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "run");
+    var ar: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer ar.deinit();
+    const run_dir = try tmp.dir.realPathFileAlloc(io, "run", ar.allocator());
+    const child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "echo one; sleep 0.3; echo two; exit 3" }, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore });
+    var s: jobs.Jobs = .{ .gpa = testing.allocator, .io = io };
+    defer s.deinit();
+    try s.adopt(&.{.{
+        .id = 7,
+        .name = "sh",
+        .command = "echo one; sleep 0.3; echo two; exit 3",
+        .tmp = run_dir,
+        .log_name = "job-7.txt",
+        .pid = child.id.?,
+        .fd = child.stdout.?.handle,
+        .from_ms = @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms)),
+    }}, 7, 0);
+    const j = s.get(7) orelse return error.TestUnexpectedResult;
+    try until(j);
+    const r = try j.got;
+    try testing.expect(r.code == 3 and r.end == .exited);
+    try testing.expect(std.mem.indexOf(u8, r.text, "one\n") != null and std.mem.indexOf(u8, r.text, "two") != null);
+    try testing.expectEqualStrings("one\ntwo\n", try tmp.dir.readFileAlloc(io, "run/job-7.txt", ar.allocator(), .limited(1 << 16)));
+    try testing.expect(s.last == 7 and s.running() == 0);
+}
+
 test "jobs: Ctrl+C ends one; without a place for its output the limit does; the rest end with the chat" {
     var b: Box = undefined;
     try b.init();

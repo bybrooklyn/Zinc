@@ -136,6 +136,17 @@ pub const Raw = struct {
         return .{ .fd = fd, .saved = saved, .out = out, .raw = t };
     }
 
+    /// A restart (exec) kept the terminal raw and its saved settings with it: ours
+    /// again, word for word, without asking the terminal afresh.
+    pub fn adopt(fd: libc.fd_t, out: *std.Io.Writer, saved: shutdown.TermState, raw_: shutdown.TermState) !Raw {
+        if (win) return error.NotATerminal;
+        try shutdown.tcset(fd, raw_);
+        shutdown.trackTerm(fd, saved);
+        try out.writeAll(on);
+        try out.flush();
+        return .{ .fd = fd, .saved = saved, .out = out, .raw = raw_ };
+    }
+
     /// The terminal as it was, for another program (`to`), or as it is for the chat again.
     pub fn lend(r: *Raw, to: bool) void {
         if (win) {
@@ -267,6 +278,22 @@ test "raw mode is undone by leave and by the exit path (signal, panic)" {
         const t = try shutdown.tcget(p.s);
         try std.testing.expect(t.lflag.ECHO and t.lflag.ICANON and t.lflag.ISIG);
     }
+}
+
+test "raw mode adopted over a restart: raw again, and leave puts the handed-over settings back" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows: no pty
+    const Pty = @import("../../../operating_systems/shutdown_test.zig").Pty;
+    const p = Pty.open() orelse return error.SkipZigTest;
+    defer p.close();
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    var first = try Raw.enter(p.s, &sink.writer);
+    const saved, const raw_ = .{ first.saved, first.raw };
+    first.leave(); // (the exec: no leave runs - the settings cross instead)
+    var r = try Raw.adopt(p.s, &sink.writer, saved, raw_);
+    try std.testing.expect(!(try shutdown.tcget(p.s)).lflag.ECHO);
+    r.leave();
+    const t = try shutdown.tcget(p.s);
+    try std.testing.expect(t.lflag.ECHO and t.lflag.ICANON and t.lflag.ISIG);
 }
 
 test "a terminal that was stopped with Ctrl+S under another program goes on" {

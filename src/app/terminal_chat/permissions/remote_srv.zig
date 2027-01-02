@@ -165,6 +165,16 @@ pub const Server = struct {
         return s;
     }
 
+    /// A restart's listeners, already bound at this port: accept on them as before.
+    /// The sockets stay the caller's until the accept loop ends, as in `start`.
+    pub fn adopt(cfg: Config, listeners: []libc.fd_t, bound: [][4]u8, port: u16) !*Server {
+        const s = try cfg.gpa.create(Server);
+        errdefer cfg.gpa.destroy(s);
+        s.* = .{ .cfg = cfg, .listeners = listeners, .bound = bound, .port = port };
+        s.thread = std.Thread.spawn(.{}, acceptLoop, .{s}) catch return error.ThreadFailed;
+        return s;
+    }
+
     /// Revoke every token, close every connection, end the accept thread. Bounded: a
     /// connection thread that will not end within two seconds is left detached on a socket
     /// already shut down, never waited on forever. Safe to call twice.

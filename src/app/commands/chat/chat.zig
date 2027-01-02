@@ -125,6 +125,19 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, args: []const []const u8, stdout:
         try stderr.flush();
         return @backingInt(config.ExitCode.usage);
     };
+    @import("../../terminal_chat/saved_chats/start.zig").my_args = args;
+    if (o.restart_handover) {
+        // exec'd over a running chat (restart.zig): the state was read and probed
+        // by the program that handed it over; here it is taken in, once.
+        const h = @import("../../terminal_chat/restart.zig").loadHanded(arena) catch {
+            try stderr.writeAll("zinc: the chat handed over to this program could not be read; it was not taken over\n");
+            try stderr.flush();
+            return @backingInt(config.ExitCode.usage);
+        };
+        @import("../../terminal_chat/restart.zig").handed = h;
+        o.first = null; // (the chat as it stands is resumed, nothing sent again)
+        o.then = null;
+    }
     if (learn_on) {
         o.learn = true;
         o.learn_text = learn_text;
@@ -519,6 +532,33 @@ pub fn remote(x: Ctx, t: running.Target, server_up: bool) !u8 {
         try x.tellRules(&c, &k);
         if (x.who == null or !other_pc.on(x.who.?)) c.mcp = @import("../../terminal_chat/extensions/mcp.zig").look(x.arena, x.io, x.home, k.project.root) catch .{};
         try x.findHooks(&c, &k);
+        if (@import("../../terminal_chat/restart.zig").handed) |h| if (h.jobs.len > 0) if (k.jobs) |s| {
+            // background jobs kept running through the exec (restart.zig): tracked again
+            const jobs_mod = @import("../../../agent_tools/shell/jobs.zig");
+            var list: std.ArrayList(jobs_mod.Jobs.Adopt) = .empty;
+            defer list.deinit(x.arena);
+            for (h.jobs) |j| try list.append(x.arena, .{
+                .id = j.id,
+                .name = j.name,
+                .command = j.command,
+                .tmp = j.tmp,
+                .log_name = j.log_name,
+                .pid = j.pid,
+                .fd = j.fd,
+                .from_ms = j.from_ms,
+                .told = j.told,
+                .said = j.said,
+                .heard = j.heard,
+                .late = j.late,
+                .halted = j.halted,
+                .got_text = j.got_text,
+                .got_code = j.got_code,
+                .got_end = std.meta.stringToEnum(@import("../../../agent_tools/shell/shell.zig").End, j.got_end) orelse .exited,
+                .got_ms = j.got_ms,
+                .root = j.root,
+            });
+            s.adopt(list.items, h.jobs_last, h.jobs_before) catch |e| try c.note("/restart: background jobs could not be taken over ({s}).", .{@errorName(e)});
+        };
     }
     return x.drive(&c);
 }

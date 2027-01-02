@@ -50,6 +50,12 @@ fn run(init: std.process.Init) !u8 {
     const io = zinc.win_spawn.guard(init.io);
     // zn doctor's GPU probe (app/setup/doctor_gpu.zig): a child that only asks one driver
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-probe")) return zinc.doctor_gpu.child(args[2]);
+    // a restart's probe (restart.zig): read the handed-over state, say nothing, exit
+    if (args.len == 2 and std.mem.eql(u8, args[1], "__restart-check")) {
+        const v = zinc.libc.getenv("ZINC_RESTART_FD") orelse return 2;
+        const fd = std.fmt.parseInt(zinc.libc.fd_t, std.mem.span(v), 10) catch return 2;
+        return if (zinc.restart_handover.checkFd(fd, arena)) 0 else 2;
+    }
     if (args.len == 2 and std.mem.eql(u8, args[1], zinc.card_ready.verb)) return zinc.card_ready.child(init.gpa, io);
     if (args.len == 3 and std.mem.eql(u8, args[1], "__gpu-trial")) return zinc.gpu_trial.child(init.gpa, args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], zinc.update_cmd.check_verb)) return zinc.update_cmd.child(init.gpa, io);

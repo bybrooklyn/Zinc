@@ -90,6 +90,19 @@ pub fn atOnce(b: *Composer, t: []const u8) !bool {
         b.leave(.closed);
         return true;
     }
+    if (cmd == .restart) {
+        if (b.c.isMessage(t)) return false;
+        // (/restart takes over the moment Enter is pressed, not at the next step: it is
+        // queued for the chat's thread, which execs between steps, and the running
+        // stream (or call) is stopped now, so that thread is free at once. The reply
+        // it stopped is not kept as an answer: it carries on after the exec.)
+        _ = try nowCmd(b, t);
+        if (b.panel == null) {
+            b.c.restart_pending.store(true, .release);
+            b.halt();
+        }
+        return true;
+    }
     return switch (beside.when(cmd)) {
         .wait => false,
         .word => if (b.c.isMessage(t)) false else if (try wordNow(b, t, cmd)) true else nowCmd(b, t), // (no still to tell from: at the next step)
