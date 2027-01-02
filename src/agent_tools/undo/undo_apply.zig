@@ -72,8 +72,10 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
             x.to.file.no = .old;
         }
         x.now = look(u, a, x.path, (x.from == .file and x.from.file.hash != 0) or (x.to == .file and x.to.file.hash != 0));
-        // (`.other` as `from` is not known: what stands there now is not this chat's to take)
-        const outsider = !x.now.same(x.from) or (x.from == .other and x.now != .other);
+        // (`.other` as `from` was only seen as its kind: what stands there now in another kind is not
+        // this chat's to take. `.hidden` only says it could not be seen then, in a folder the chat
+        // shut: seen again once that folder is open, it is still the chat's.)
+        const outsider = x.from != .hidden and !x.now.same(x.from);
         if (x.now.same(x.to)) x.did = .nothing else if (outsider and !(x.now == .dir and x.from == .dir)) x.did = .changed;
         if (x.did == .waits and x.now == .dir and x.to == .dir and x.to.dir & 0o700 == 0o700) { // now, or what is in it cannot be seen
             try back.append(a, .{ .path = x.path, .from = x.to, .to = x.now });
@@ -126,7 +128,7 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
         try back.append(a, .{ .path = x.path, .from = x.to, .to = if (over) .{ .file = saved(u, x.path, x.now.file) } else x.now });
     };
     // what goes; new folders; files that go back by name; folders that go, the deepest first; contents
-    for (items) |*x| if (x.did == .waits and !x.taken and (x.now == .file or x.now == .link) and (x.to == .none or x.to == .dir)) run(x, remove(u, x.path));
+    for (items) |*x| if (x.did == .waits and !x.taken and (x.now == .file or x.now == .link or (x.now == .other and x.from == .other)) and (x.to == .none or x.to == .dir)) run(x, remove(u, x.path));
     for (items) |*x| if (x.to == .dir and x.now != .dir and (x.did == .waits or x.did == .back)) run(x, folder(u, x));
     renames(u, items);
     var i = items.len;

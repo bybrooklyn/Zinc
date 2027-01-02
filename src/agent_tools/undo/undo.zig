@@ -49,11 +49,12 @@ pub const State = union(enum) {
     file: File,
     link: []const u8,
     dir: u16, // its mode
-    other, // a socket or the like; after a command: out of sight, in a folder it shut
+    other, // a socket or the like, as it was seen
+    hidden, // after a command: out of sight, in a folder it shut
 
     pub fn same(x: State, y: State) bool {
         return switch (x) {
-            .none, .other => std.meta.activeTag(x) == std.meta.activeTag(y),
+            .none, .other, .hidden => std.meta.activeTag(x) == std.meta.activeTag(y),
             .file => |f| y == .file and sameMode(f.mode, y.file.mode) and f.sameBytes(y.file),
             .link => |l| y == .link and std.mem.eql(u8, l, y.link),
             .dir => |m| y == .dir and sameMode(m, y.dir),

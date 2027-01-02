@@ -239,7 +239,7 @@ fn contents(u: *Undo, a: Allocator, pairs: []Pair) !void {
         };
     };
     for (pairs) |*p| {
-        if (p.hidden) p.new = .other;
+        if (p.hidden) p.new = .hidden;
         const b = p.was orelse continue;
         p.old = state(b);
         if (b.kind != .file) {
@@ -332,6 +332,7 @@ fn state(e: *const Entry) State {
         .dir => .{ .dir = e.mode },
         .link => .{ .link = e.to },
         .file => .{ .file = .{ .size = e.size, .mode = e.mode, .mtime = e.mtime, .ino = e.ino, .no = e.no } },
+        .other => .other,
     };
 }
 

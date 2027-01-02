@@ -36,7 +36,7 @@ pub const Why = enum {
 
 pub const Entry = struct {
     path: []const u8, // from the project's folder
-    kind: enum { file, link, dir },
+    kind: enum { file, link, dir, other },
     out: enum { no, ignored, build } = .no,
     mode: u16,
     size: u64,
@@ -202,7 +202,7 @@ const Walk = struct {
                 i += d.reclen;
                 if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.eql(u8, name, ".git")) continue;
                 if (len + name.len + 1 >= w.path.len) continue;
-                if (d.type != linux.DT.DIR and d.type != linux.DT.REG and d.type != linux.DT.LNK and d.type != linux.DT.UNKNOWN) continue;
+                if (d.type != linux.DT.DIR and d.type != linux.DT.REG and d.type != linux.DT.LNK and d.type != linux.DT.UNKNOWN and d.type != linux.DT.FIFO and d.type != linux.DT.SOCK and d.type != linux.DT.CHR and d.type != linux.DT.BLK) continue;
                 @memcpy(w.path[len..][0..name.len], name);
                 const full = w.path[0 .. len + name.len];
                 var e = stat(fd, name) orelse {
@@ -351,7 +351,7 @@ fn statWith(dir: i32, name: [*:0]const u8, flags: u32) ?Entry {
             linux.S.IFREG => .file,
             linux.S.IFLNK => .link,
             linux.S.IFDIR => .dir,
-            else => return null,
+            else => .other,
         },
         .mode = st.mode & 0o7777,
         .size = st.size,
