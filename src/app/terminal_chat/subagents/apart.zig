@@ -21,6 +21,7 @@ pub const Own = struct {
     /// The Coder is as between two calls afterwards.
     pub fn out(k: *Coder) Own {
         var o: Own = .{ .sink = k.sink, .waited = k.waited, .rest = k.rest, .root = k.root, .by_plugin = k.by_plugin, .failed = k.quiet.failed, .second = k.quiet.second };
+        k.sink = null; // (between calls: nobody's sink stands there for the next call to restore)
         k.root = null;
         k.by_plugin = false;
         k.quiet.failed = false;

@@ -399,6 +399,7 @@ pub const Gate = struct {
     c: *Chat,
     inner: turn.Sink,
     held: bool = false,
+    away: bool = false, // standing aside (`out` taken); a second `out` or `back` does nothing
     asked: bool = false,
     own: apart_zig.Own = undefined,
     has_own: bool = false,
@@ -410,11 +411,13 @@ pub const Gate = struct {
     pub fn lock(g: *Gate) void {
         g.c.crew_gate.mu.lockUncancelable(g.c.io);
         g.held = true;
+        g.away = false;
     }
 
     /// After a call: the asking lock if a diff took it, and the shared one.
     pub fn release(g: *Gate) void {
         g.releaseAsking();
+        g.away = false;
         if (g.held) {
             g.c.crew_gate.mu.unlock(g.c.io);
             g.held = false;
@@ -429,7 +432,8 @@ pub const Gate = struct {
     }
 
     fn out(g: *Gate) void {
-        if (!g.held) return;
+        if (g.away or !g.held) return;
+        g.away = true;
         g.own = apart_zig.Own.out(g.c.coder.?);
         g.has_own = true;
         g.c.crew_gate.mu.unlock(g.c.io);
@@ -437,7 +441,8 @@ pub const Gate = struct {
     }
 
     fn back(g: *Gate) void {
-        if (g.held) return;
+        if (g.held or !g.away) return;
+        g.away = false;
         g.c.crew_gate.mu.lockUncancelable(g.c.io);
         g.held = true;
         if (g.has_own) g.own.back(g.c.coder.?);
@@ -809,12 +814,14 @@ const Quiet = struct {
     own: ?turn.Sink, // its view
     change: []u8 = &.{}, // what it was asked about: the view gets it once it is made
     held: bool = false, // it has the team's lock
+    away: bool = false, // standing aside (`apart` out taken); a second `out` or `back` does nothing
     aside: @import("apart.zig").Own = undefined, // what is its call's in the Coder, while that waits
     asks: bool = false, // it is its turn to ask the user
     said: std.ArrayList(u8) = .empty, // what they answered
 
     /// What is this one's own in the Coder while a call of its runs.
     fn enter(q: *Quiet, k: *coder.Coder) !void {
+        q.away = false;
         try q.m.files.enter(k, q.j.arena.allocator());
         k.helper = true;
         k.pages = &q.m.pages;
@@ -833,10 +840,14 @@ const Quiet = struct {
         const q = of(ctx);
         const k = q.t.c.coder.?;
         if (out) {
+            if (q.away or !q.held) return;
+            q.away = true;
             q.aside = .out(k);
             q.leave(k);
             q.unlock();
         } else {
+            if (!q.away) return;
+            q.away = false;
             q.lock();
             q.enter(k) catch {};
             q.aside.back(k);
