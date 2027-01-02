@@ -170,6 +170,13 @@ fn end(c: *Chat) void {
     c.whole.store(false, .release);
 }
 
+/// The typed message stands in the line again, to be changed and sent (composer/questions.zig).
+fn inLine(c: *Chat, text: []const u8) void {
+    if (text.len == 0) return;
+    if (c.refill) |x| c.gpa.free(x);
+    c.refill = c.gpa.dupe(u8, text) catch null;
+}
+
 pub fn undo(c: *Chat) !void {
     begin(c, "Undoing");
     defer end(c);
@@ -177,8 +184,12 @@ pub fn undo(c: *Chat) !void {
     c.failed = .none;
     switch (failed) { // that message is the last thing the user sees, and it is out already
         .none, .here => {},
-        .held => |t| return c.note("Took back: {s}", .{try head(c.convo.arena.allocator(), &.{ .role = .user, .content = t })}),
+        .held => |t| {
+            inLine(c, t);
+            return c.note("Took back: {s}", .{try head(c.convo.arena.allocator(), &.{ .role = .user, .content = t })});
+        },
         .out => |m| {
+            inLine(c, m.request());
             if (c.conv_id != null) try c.persist();
             return c.note("Took back: {s}", .{try head(c.convo.arena.allocator(), &m)});
         },
@@ -215,6 +226,7 @@ fn backTo(c: *Chat, at: usize) !void {
     const a = ar.allocator();
     const row = saved.rowOf(c.convo.msgs.items, at);
     const msgs = try a.dupe(convo.Msg, c.convo.msgs.items[at..]);
+    const typed = if (asked(&msgs[0])) msgs[0].request() else "";
     try c.note("Took back: {s}", .{try heads(a, msgs)});
     const took = try files(c, a, row);
     cutTo(c, at);
@@ -222,6 +234,7 @@ fn backTo(c: *Chat, at: usize) !void {
     c.cut = false;
     if (c.conv_id != null) try c.persist();
     try c.back.taken.append(c.gpa, .{ .ar = ar, .msgs = msgs, .files = took, .at = at });
+    inLine(c, typed); // the message that began it stands in the line again
     redo_zig.keep(c);
 }
 
@@ -248,17 +261,10 @@ pub fn rewind(c: *Chat) !void {
     }
     if (at.items.len == 0) return c.note("Nothing to go back to.", .{});
     const k = try @import("../slash_commands/prefs.zig").pick(c, show, .{ .text = "Go back to before which message?", .note = "It goes back into the line. What followed leaves the chat and the files. /redo brings it back.", .choices = list.items, .other = "" }) orelse return;
-    const m = &c.convo.msgs.items[at.items[k]];
-    const again_ = try c.gpa.dupe(u8, m.request());
     c.failed = .none;
     begin(c, "Going back");
     defer end(c);
-    backTo(c, at.items[k]) catch |e| {
-        c.gpa.free(again_);
-        return e;
-    };
-    if (c.refill) |x| c.gpa.free(x);
-    c.refill = again_;
+    try backTo(c, at.items[k]); // (the message stands in the line again, as after /undo)
 }
 
 /// /retry: the files as they were before the exchange at `at`, whose first message stays. Until

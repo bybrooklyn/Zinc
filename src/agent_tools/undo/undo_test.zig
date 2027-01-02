@@ -199,6 +199,20 @@ test "undo: what somebody else did since stays, and so does what lies in a folde
     try b.user("test $(cat a) = theirs");
 }
 
+test "undo: a file somebody else put where a pipe was stays: `.other` is not known to be the chat's" {
+    var b: Box = undefined;
+    try b.init();
+    defer b.deinit();
+    try b.user("echo 1 > a");
+    try b.run("mkfifo pipe; echo 2 > a");
+    try b.user("rm pipe; echo mine > pipe"); // the user's file, where the chat's pipe was
+    const items = try b.undo(0);
+    errdefer std.debug.print("pipe: {s}\n", .{did(items, "pipe")});
+    try testing.expectEqualStrings("changed", did(items, "pipe"));
+    try testing.expectEqualStrings("back", did(items, "a"));
+    try b.user("test $(cat pipe) = mine; test $(cat a) = 1");
+}
+
 test "undo: tools and commands one after the other on one file" {
     var b: Box = undefined;
     try b.init();

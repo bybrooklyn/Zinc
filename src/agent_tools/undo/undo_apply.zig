@@ -72,7 +72,9 @@ pub fn apply(u: *Undo, a: Allocator, items: []Item) ![]Item {
             x.to.file.no = .old;
         }
         x.now = look(u, a, x.path, (x.from == .file and x.from.file.hash != 0) or (x.to == .file and x.to.file.hash != 0));
-        if (x.now.same(x.to)) x.did = .nothing else if (!x.now.same(x.from) and !(x.now == .dir and x.from == .dir) and x.from != .other) x.did = .changed;
+        // (`.other` as `from` is not known: what stands there now is not this chat's to take)
+        const outsider = !x.now.same(x.from) or (x.from == .other and x.now != .other);
+        if (x.now.same(x.to)) x.did = .nothing else if (outsider and !(x.now == .dir and x.from == .dir)) x.did = .changed;
         if (x.did == .waits and x.now == .dir and x.to == .dir and x.to.dir & 0o700 == 0o700) { // now, or what is in it cannot be seen
             try back.append(a, .{ .path = x.path, .from = x.to, .to = x.now });
             run(x, modeOf(u, x));
